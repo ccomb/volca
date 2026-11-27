@@ -7,7 +7,7 @@ user guide on the site explains the same rule with examples:
 
 A method writes a factor per substance, medium and subcompartment; a database
 files each flow under its own. The compartment mapping (`data/compartments.csv`,
-replaced with `[[compartment-mappings]]`) holds two kinds of row, named in its
+replaced with `[[compartment-mappings]]`) holds three kinds of row, named in its
 `kind` column:
 
 - `same` (the default): one place written another way. SimaPro's `Air / low.
@@ -21,6 +21,25 @@ replaced with `[[compartment-mappings]]`) holds two kinds of row, named in its
   a method with forestry factors of its own keeps them. A comparison of two
   method collections reads the row's two places as one only when each
   collection writes one of them and never the other.
+- `within`: the first place is part of the second.
+  `water,lake,,water,surface water,,within` says that a lake is surface
+  water. Scoring reads the row exactly as an `if_absent` row, so no score
+  depends on which of the two a row is.
+
+`if_absent` and `within` answer two different questions. `if_absent` answers
+« which factor does a flow read when the method writes none for its place? »:
+the flow keeps its place, only the factor is borrowed, and the borrowing can be
+a bare approximation (`groundwater` reads `surface water`'s factor, yet a
+groundwater emission does not end up in a river). `within` answers « is this
+place part of that one? »: a fact about the places, not a choice of factor.
+
+The difference matters when a database is exported under the flow names of
+another tool, because renaming rewrites the flow itself. A lake emission
+written « surface water » loses precision and says nothing false; a groundwater
+emission written « surface water » tells the tool that reads it the emission
+went to a river. A rename follows `same` rows, and `within` rows when the
+target list has no flow at all at the source's place; never an `if_absent`
+row. Every `within` row is an `if_absent` row as well, never the reverse.
 
 A flow reads a factor at these places, in this order, and nowhere else:
 

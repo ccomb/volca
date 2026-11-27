@@ -56,6 +56,7 @@ refData =
                     , ((Soil, Subcompartment "industrial"), Subcompartment "non-agricultural")
                     ]
                 )
+                M.empty
         , cmcUnits = units
         , cmcLocations = M.fromList [(Location "FR", [Location "GLO"]), (Location "Europe, Western", [Location "GLO"]), (Location "GLO", [])]
         }

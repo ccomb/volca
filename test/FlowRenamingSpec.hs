@@ -1,0 +1,134 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Which target flow a source elementary flow is the same as, or why there is
+none: identity proved by identifier, name, CAS number or a pair of the synonym
+table, at the same place, and only when exactly one target qualifies.
+-}
+module FlowRenamingSpec (spec) where
+
+import qualified Data.ByteString.Lazy.Char8 as BL8
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import Data.Text (Text)
+import qualified Data.UUID as UUID
+import Test.Hspec
+
+import Database.FlowRenaming
+import Database.FlowTarget (FlowTarget (..))
+import EcoSpold.Parser1 (generateUnitUUID)
+import Method.Types (CompartmentMap (..), buildCompartmentMapFromCSV)
+import SynonymDB (SynonymDB, buildFromCSV)
+import Types (BiosphereFlow (..), Compartment (..), Medium (..), Unit (..))
+import UnitConversion (defaultUnitConfig)
+
+-- | A flow with a numbered identifier, at a medium and subcompartment, in kg.
+flow :: Int -> Text -> Medium -> Maybe Text -> Maybe Text -> BiosphereFlow
+flow n name medium sub cas =
+    BiosphereFlow
+        { bfId = UUID.fromWords 0 0 0 (fromIntegral n)
+        , bfName = name
+        , bfUnitId = generateUnitUUID "kg"
+        , bfSynonyms = M.empty
+        , bfCAS = cas
+        , bfSubstanceId = Nothing
+        , bfCompartment = Just (Compartment medium sub)
+        }
+
+target :: [BiosphereFlow] -> FlowTarget
+target fs = FlowTarget "target" fs (M.singleton (generateUnitUUID "kg") (Unit (generateUnitUUID "kg") "kg" "kg" "")) S.empty
+
+compartments :: CompartmentMap
+compartments =
+    either error id . buildCompartmentMapFromCSV . BL8.pack . unlines $
+        [ "source_medium,source_sub,source_qualifier,target_medium,target_sub,target_qualifier,kind"
+        , "water,river,,water,surface water,"
+        , "water,lake,,water,surface water,,within"
+        , "water,groundwater,,water,surface water,,if_absent"
+        ]
+
+synonyms :: [String] -> SynonymDB
+synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
+
+decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
+decide rows targets = decideRename (renameContext defaultUnitConfig compartments (synonyms rows) (target targets))
+
+-- | What a match says, in a form a test can compare.
+data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
+    deriving (Eq, Show)
+
+seen :: Match -> Seen
+seen = \case
+    Matched t rules place -> SeenMatched (bfName t) rules place
+    Unmatched (Several a b more) -> SeenSeveral (map bfName (a : b : more))
+    Unmatched NoCandidate -> SeenNone
+    Unmatched TargetUnitUnknown -> SeenUnknownUnit
+    Unmatched (UnknownConversion _ _) -> error "decideRename converts no unit"
+
+air :: Maybe Text
+air = Just "urban air close to ground"
+
+spec :: Spec
+spec = describe "decideRename" $ do
+    it "renames to the one target of the same name" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) SamePlace
+    it "names every rule that reached the target" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] (flow 1 "Lead" Air air Nothing))
+            `shouldBe` SeenMatched "Lead" (SameId :| [SameName]) SamePlace
+    it "counts a target reached by name and by CAS once" $
+        seen (decide [] [flow 1 "Lead" Air air (Just "007439-92-1")] (flow 9 "Lead" Air air (Just "7439-92-1")))
+            `shouldBe` SeenMatched "Lead" (SameName :| [SameCAS]) SamePlace
+    it "renames through a pair of the synonym table" $
+        seen (decide ["Mercury,Mercury II"] [flow 1 "Mercury II" Air air Nothing] (flow 9 "Mercury" Air air Nothing))
+            `shouldBe` SeenMatched "Mercury II" (SynonymPair :| []) SamePlace
+    it "does not follow a chain of pairs" $
+        seen (decide ["Acrylic acid,Acrylate", "Acrylate,\"Acrylate, ion\""] [flow 1 "Acrylate, ion" Water Nothing Nothing] (flow 9 "Acrylic acid" Water Nothing Nothing))
+            `shouldBe` SeenNone
+    it "keeps the source name when two targets qualify, naming both" $
+        seen (decide ["Zinc,Zinc II"] [flow 1 "Zinc" Air air Nothing, flow 2 "Zinc II" Air air Nothing] (flow 9 "Zinc" Air air Nothing))
+            `shouldBe` SeenSeveral ["Zinc", "Zinc II"]
+    it "does not reach, by CAS, a target the synonym table files as another substance" $
+        seen
+            ( decide
+                ["\"Methane, fossil\",\"Methane, from fossil\"", "\"Methane, non-fossil\",\"Methane, biogenic\""]
+                [flow 1 "Methane, fossil" Air air (Just "74-82-8"), flow 2 "Methane, non-fossil" Air air (Just "74-82-8")]
+                (flow 9 "Methane, fossil" Air air (Just "74-82-8"))
+            )
+            `shouldBe` SeenMatched "Methane, fossil" (SameName :| [SameCAS]) SamePlace
+    it "renames into the same place spelt another way" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "river") Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) Respelt
+    it "widens to the place that contains the source's, when the target has none of the source's place" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) Widened
+    it "does not widen when the target writes the source's place for any flow" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing, flow 2 "Zinc" Water (Just "lake") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenNone
+    it "never borrows a place through an if_absent row" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "groundwater") Nothing))
+            `shouldBe` SeenNone
+    it "never renames into another medium" $
+        seen (decide [] [flow 1 "Water" Air air Nothing] (flow 9 "Water" Water Nothing Nothing))
+            `shouldBe` SeenNone
+    it "says when the one target's unit is unknown" $ do
+        let t = flow 1 "Lead" Air air Nothing
+            ctx = renameContext defaultUnitConfig compartments (synonyms []) ((target [t]){ftUnknownUnits = S.singleton (bfId t)})
+        seen (decideRename ctx (flow 9 "Lead" Air air Nothing)) `shouldBe` SeenUnknownUnit
+    it "never renames a flow that states no compartment" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
+            `shouldBe` SeenNone
+    it "follows a resource-only pair for a resource, never for an emission" $ do
+        let pair = ["Water,\"Water, well\",input"]
+        seen (decide pair [flow 1 "Water, well" Water Nothing Nothing] (flow 9 "Water" Water Nothing Nothing))
+            `shouldBe` SeenNone
+        seen (decide pair [flow 1 "Water, well" NaturalResource Nothing Nothing] (flow 9 "Water" NaturalResource Nothing Nothing))
+            `shouldBe` SeenMatched "Water, well" (SynonymPair :| []) SamePlace
+    describe "a within row of the compartment table" $ do
+        it "lends a factor as an if_absent row does, and widens a place" $
+            fmap (\c -> (M.size (cmIfAbsent c), M.size (cmWithin c))) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,surface water,,within\n"))
+                `shouldBe` Right (1, 1)
+        it "is not an if_absent row's twin: an if_absent row widens nothing" $
+            fmap (\c -> (M.size (cmIfAbsent c), M.size (cmWithin c))) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,groundwater,,water,surface water,,if_absent\n"))
+                `shouldBe` Right (1, 0)

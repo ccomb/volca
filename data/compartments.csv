@@ -48,9 +48,9 @@ air,low population density,,air,non-urban air or from high stacks,
 air,stratosphere + troposphere,,air,lower stratosphere + upper troposphere,
 air,lower stratosphere and upper troposphere,,air,lower stratosphere + upper troposphere,
 inventory indicator,waste,,waste,,
-soil,forestry,,soil,non-agricultural,,if_absent
-soil,industrial,,soil,non-agricultural,,if_absent
+soil,forestry,,soil,non-agricultural,,within
+soil,industrial,,soil,non-agricultural,,within
 water,groundwater,,water,surface water,,if_absent
-water,lake,,water,surface water,,if_absent
-water,"groundwater, long-term",,water,unspecified (long-term),,if_absent
-air,"low population density, long-term",,air,unspecified (long-term),,if_absent
+water,lake,,water,surface water,,within
+water,"groundwater, long-term",,water,unspecified (long-term),,within
+air,"low population density, long-term",,air,unspecified (long-term),,within

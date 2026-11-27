@@ -19,6 +19,7 @@ module Method.Mapping (
     isPatternCF,
     patternPrefix,
     viewFor,
+    flowMediumSub,
     isExclusionCF,
     expandPatternCF,
     dropExcludedMappings,

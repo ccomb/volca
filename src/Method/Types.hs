@@ -356,7 +356,7 @@ resolveComputed env formulas = do
         Expr.NoValue err -> "Computed variable '" <> T.unpack name <> "': " <> T.unpack (Expr.describeRefusal err)
         Expr.Ambiguous _ -> "Computed variable '" <> T.unpack name <> "': " <> T.unpack (Expr.describeUnsettled why)
 
-{- | What @compartments.csv@ says about compartments, in its two kinds of row.
+{- | What @compartments.csv@ says about compartments, in its three kinds of row.
 
 A @same@ row names one place written another way – SimaPro's @low. pop.@ is
 ecoinvent's @non-urban air or from high stacks@ – and rewrites both a flow and
@@ -368,39 +368,51 @@ the first reads the factor written at the second, but only for a method that
 never writes the first. The EF 3.1 flow list has no forestry soil, so a flow
 emitted to it reads the method's non-agricultural soil, while a method with its
 own forestry factors keeps them. It rewrites no method line.
+
+A @within@ row says more: the first place is part of the second. A lake is
+surface water, a forest soil a non-agricultural soil. Scoring reads it as an
+@if_absent@ row, so no score depends on which of the two a row is. The
+difference is for a rename: writing a lake emission « surface water » loses
+precision and says nothing false, while the groundwater emission an @if_absent@
+row lends surface water's factor to would, written « surface water », tell the
+tool that reads it the emission went to a river.
 -}
 data CompartmentMap = CompartmentMap
     { cmSpellings :: !(M.Map (Text, Text, Text) Compartment)
     -- ^ @same@ rows: (lowercase source medium, sub, qualifier) → target.
     , cmIfAbsent :: !(M.Map (Medium, Subcompartment) Subcompartment)
-    -- ^ @if_absent@ rows: (medium, lowercase sub) → the sub read instead.
+    -- ^ @if_absent@ and @within@ rows: (medium, lowercase sub) → the sub read instead.
+    , cmWithin :: !(M.Map (Medium, Subcompartment) Subcompartment)
+    -- ^ @within@ rows alone: (medium, lowercase sub) → the sub that contains it.
     }
     deriving (Eq, Show, Generic, NFData)
 
 -- | First wins on either kind, as the merged tables have always been read.
 instance Semigroup CompartmentMap where
-    CompartmentMap a b <> CompartmentMap c d = CompartmentMap (M.union a c) (M.union b d)
+    CompartmentMap a b c <> CompartmentMap d e f = CompartmentMap (M.union a d) (M.union b e) (M.union c f)
 
 instance Monoid CompartmentMap where
-    mempty = CompartmentMap M.empty M.empty
+    mempty = CompartmentMap M.empty M.empty M.empty
 
--- | The two kinds of row a compartment table holds; see 'CompartmentMap'.
-data RowKind = SameRow | IfAbsentRow
+-- | The three kinds of row a compartment table holds; see 'CompartmentMap'.
+data RowKind = SameRow | IfAbsentRow | WithinRow
+    deriving (Eq)
 
 {- | Build a CompartmentMap from CSV content.
 CSV columns: source_medium, source_sub, source_qualifier, target_medium,
 target_sub, target_qualifier, and an optional seventh, kind (@same@, the
-default, or @if_absent@).
+default, @if_absent@ or @within@).
 -}
 buildCompartmentMapFromCSV :: BL.ByteString -> Either String CompartmentMap
 buildCompartmentMapFromCSV csvData = do
     rows <- first ("CSV parse error: " <>) (decode HasHeader csvData)
     parsed <- traverse parseRow (V.toList (rows :: V.Vector [Text]))
     spellings <- first repeatedCompartments (uniqueIndex [(k, c) | Left (k, c) <- parsed])
-    ifAbsent <- first repeatedIfAbsent (uniqueIndex [(k, t) | Right (k, t) <- parsed])
-    pure (CompartmentMap spellings ifAbsent)
+    ifAbsent <- first repeatedIfAbsent (uniqueIndex [(k, t) | Right (_, k, t) <- parsed])
+    within <- first repeatedIfAbsent (uniqueIndex [(k, t) | Right (WithinRow, k, t) <- parsed])
+    pure (CompartmentMap spellings ifAbsent within)
   where
-    parseRow :: [Text] -> Either String (Either ((Text, Text, Text), Compartment) ((Medium, Subcompartment), Subcompartment))
+    parseRow :: [Text] -> Either String (Either ((Text, Text, Text), Compartment) (RowKind, (Medium, Subcompartment), Subcompartment))
     parseRow cells = case map T.strip cells of
         [sm, ss, sq, tm, ts, tq] -> row SameRow sm ss sq tm ts tq
         [sm, ss, sq, tm, ts, tq, kind] -> kindOf kind >>= \k -> row k sm ss sq tm ts tq
@@ -411,20 +423,21 @@ buildCompartmentMapFromCSV csvData = do
         "" -> Right SameRow
         "same" -> Right SameRow
         "if_absent" -> Right IfAbsentRow
-        other -> Left ("unknown kind \"" <> other <> "\", expected same or if_absent")
+        "within" -> Right WithinRow
+        other -> Left ("unknown kind \"" <> other <> "\", expected same, if_absent or within")
 
     row kind sm ss sq tm ts tq = case kind of
         SameRow -> Right (Left ((T.toLower sm, T.toLower ss, T.toLower sq), Compartment tm ts tq))
-        IfAbsentRow
+        _
             | not (T.null sq && T.null tq) -> refuse "takes no qualifier"
             | T.null ss || T.null ts -> refuse "names a subcompartment on both sides"
             | T.toLower sm /= T.toLower tm -> refuse "stays in one medium"
             | T.toLower ss == T.toLower ts -> refuse "names two different subcompartments"
             | otherwise -> case parseMedium sm of
                 Left _ -> refuse "names a medium this reader knows"
-                Right medium -> Right (Right ((medium, Subcompartment (T.toLower ss)), Subcompartment (T.toLower ts)))
+                Right medium -> Right (Right (kind, (medium, Subcompartment (T.toLower ss)), Subcompartment (T.toLower ts)))
       where
-        refuse why = Left ("an if_absent row " <> why <> ": " <> T.unpack (T.intercalate (T.pack ",") [sm, ss, sq, tm, ts, tq]))
+        refuse why = Left ((if kind == WithinRow then "a within row " else "an if_absent row ") <> why <> ": " <> T.unpack (T.intercalate (T.pack ",") [sm, ss, sq, tm, ts, tq]))
 
     -- Two rows for one source compartment give two targets, and the file says
     -- nothing about which was meant.
@@ -435,7 +448,7 @@ buildCompartmentMapFromCSV csvData = do
 
     repeatedIfAbsent :: NonEmpty (Medium, Subcompartment) -> String
     repeatedIfAbsent keys =
-        "two if_absent rows redirect the same compartment: "
+        "two if_absent or within rows redirect the same compartment: "
             <> T.unpack (T.intercalate (T.pack "; ") [mediumText m <> T.pack "," <> s | (m, Subcompartment s) <- NE.toList keys])
 
     spelt :: (Text, Text, Text) -> Text
