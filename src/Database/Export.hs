@@ -39,6 +39,7 @@ import Data.Time.Calendar (Day)
 import qualified BrightwayExcel.Writer as BE
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
+import Database.FlowRenaming (Decision (..), RenameContext, ReportRow (..), renameElementaryFlows, renamingFile)
 import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
@@ -114,9 +115,13 @@ written under that supplier's product and identity ('namedAfterLinks').
 
 The day given is the export's: EcoSpold 1 dates a dataset that states no date
 of its own with it.
+
+Given a target list of flows, every elementary flow is then written under the
+name of the one target flow it is the same as ('renameElementaryFlows'), and
+the report on every flow comes back beside the bytes.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text])
-serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence} db = fmap (fmap (linkWarnings <>)) $ case fmt of
+serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> Maybe RenameContext -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text], Maybe [ReportRow])
+serializeDatabase units today fmt saved dependencies renaming ExportedAs{eaName = name, eaRelease = release, eaLicence = licence} db = fmap (\(bytes, said) -> (bytes, linkWarnings <> renameWarnings <> said, report)) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
     SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
@@ -137,7 +142,16 @@ serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, e
     UnknownFormat ->
         Left "cannot export to an unknown format"
   where
-    (sdb, linkWarnings) = case dependencies of
+    (sdb, report) = case renaming of
+        Nothing -> (linked, Nothing)
+        Just ctx -> Just <$> renameElementaryFlows ctx linked
+    renameWarnings =
+        [ T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " elementary flows keep their source names: " <> T.pack renamingFile <> " says why."
+        | Just rows <- [report]
+        , let kept = length [() | ReportRow{rrDecision = Kept _} <- rows]
+        , kept > 0
+        ]
+    (linked, linkWarnings) = case dependencies of
         Right deps -> namedAfterLinks units (referenceConventionOf fmt) deps (dbCrossDBLinks db) (toSimpleDatabase db)
         Left _ -> (toSimpleDatabase db, ["The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
     -- These writers write no parameter: what they write as values is said.

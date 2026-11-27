@@ -8,20 +8,32 @@ table, at the same place, and only when exactly one target qualifies.
 module FlowRenamingSpec (spec) where
 
 import qualified Data.ByteString.Lazy.Char8 as BL8
+import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
+import System.IO (hClose)
+import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
 
+import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
+import qualified BrightwayExcel.Writer as BE
 import Database.FlowRenaming
 import Database.FlowTarget (FlowTarget (..))
 import EcoSpold.Parser1 (generateUnitUUID)
+import qualified EcoSpold.Writer1 as ES1
 import Method.Types (CompartmentMap (..), buildCompartmentMapFromCSV)
+import qualified SimaPro.Writer as SP
 import SynonymDB (SynonymDB, buildFromCSV)
-import Types (BiosphereFlow (..), Compartment (..), Medium (..), Unit (..))
-import UnitConversion (defaultUnitConfig)
+import TestHelpers (mkActivity, mkTechFlow, reference)
+import qualified TestHelpers
+import Types
+import UnitConversion (UnitConfig, defaultUnitConfig)
+import qualified UnitConversion
 
 -- | A flow with a numbered identifier, at a medium and subcompartment, in kg.
 flow :: Int -> Text -> Medium -> Maybe Text -> Maybe Text -> BiosphereFlow
@@ -37,7 +49,10 @@ flow n name medium sub cas =
         }
 
 target :: [BiosphereFlow] -> FlowTarget
-target fs = FlowTarget "target" fs (M.singleton (generateUnitUUID "kg") (Unit (generateUnitUUID "kg") "kg" "kg" "")) S.empty
+target fs = FlowTarget "target" fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq"]]) S.empty
+
+unitNamed :: Text -> Unit
+unitNamed name = Unit (generateUnitUUID name) name name ""
 
 compartments :: CompartmentMap
 compartments =
@@ -65,12 +80,22 @@ seen = \case
     Unmatched NoCandidate -> SeenNone
     Unmatched TargetUnitUnknown -> SeenUnknownUnit
     Unmatched (UnknownConversion _ _) -> error "decideRename converts no unit"
+    Unmatched (TargetIdHeld _) -> error "decideRename sees no database"
 
 air :: Maybe Text
 air = Just "urban air close to ground"
 
 spec :: Spec
-spec = describe "decideRename" $ do
+spec = do
+    describe "decideRename" decideSpec
+    describe "renameElementaryFlows" renameSpec
+    describe "renamingReportCSV" $
+        it "writes the header the report promises" $
+            takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
+                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,unit_factors,rules,place,kept_because,candidates"
+
+decideSpec :: Spec
+decideSpec = do
     it "renames to the one target of the same name" $
         seen (decide [] [flow 1 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
             `shouldBe` SeenMatched "Lead" (SameName :| []) SamePlace
@@ -132,3 +157,134 @@ spec = describe "decideRename" $ do
         it "is not an if_absent row's twin: an if_absent row widens nothing" $
             fmap (\c -> (M.size (cmIfAbsent c), M.size (cmWithin c))) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,groundwater,,water,surface water,,if_absent\n"))
                 `shouldBe` Right (1, 0)
+
+-- ---------------------------------------------------------------------------
+-- A whole database renamed
+-- ---------------------------------------------------------------------------
+
+productId :: UUID
+productId = UUID.fromWords 7 0 0 0
+
+-- | One activity making a kilogram of a product, with the elementary lines given.
+inventory :: [BiosphereFlow] -> [Exchange] -> SimpleDatabase
+inventory flows lines' =
+    SimpleDatabase
+        { sdbActivities = M.singleton (UUID.fromWords 8 0 0 0, productId) (mkActivity "Making" (reference productId : lines'))
+        , sdbTechFlows = M.singleton productId (mkTechFlow productId "Product")
+        , sdbBioFlows = M.fromList [(bfId f, f) | f <- flows]
+        , sdbWasteFlows = M.empty
+        , sdbUnits = TestHelpers.units <> M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "g", "m3", "kBq", "Bq"]]
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+
+-- | An emission line of a flow, in a unit, of an amount.
+line :: BiosphereFlow -> Text -> Double -> Exchange
+line f unit amount =
+    BiosphereExchange
+        { bioFlowId = bfId f
+        , bioAmount = amount
+        , bioUnitId = generateUnitUUID unit
+        , bioDirection = Emission
+        , bioLocation = ""
+        , bioComment = Nothing
+        , bioPedigree = Nothing
+        , bioFormula = Nothing
+        }
+
+inUnit :: Text -> BiosphereFlow -> BiosphereFlow
+inUnit unit f = f{bfUnitId = generateUnitUUID unit}
+
+renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameInto rows targets = renameElementaryFlows (renameContext unitTable compartments (synonyms rows) (target targets))
+
+unitTable :: UnitConfig
+unitTable =
+    either (error . T.unpack) id . UnitConversion.buildFromCSV . BL8.pack . unlines $
+        ["name,dimension,factor", "kg,mass,1.0", "g,mass,0.001", "m3,volume,1.0", "kBq,/time,1.0", "Bq,/time,0.001"]
+
+-- | The elementary lines of the one activity.
+elementaryLines :: SimpleDatabase -> [Exchange]
+elementaryLines sdb = [ex | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+
+-- | Each elementary line's flow name, amount and unit name.
+elementary :: SimpleDatabase -> [(Text, Double, Text)]
+elementary sdb =
+    [ (maybe "?" bfName (M.lookup (bioFlowId ex) (sdbBioFlows sdb)), bioAmount ex, maybe "?" unitName (M.lookup (bioUnitId ex) (sdbUnits sdb)))
+    | ex <- elementaryLines sdb
+    ]
+
+-- | What each row decided, by source name.
+decisions :: [ReportRow] -> [(Text, Text)]
+decisions = map (\r -> (bfName (rrSource r), said (rrDecision r)))
+  where
+    said = \case
+        Renamed{rnTarget = t} -> "renamed " <> bfName t
+        Kept NoCandidate -> "no candidate"
+        Kept Several{} -> "several"
+        Kept (UnknownConversion a b) -> "no conversion " <> a <> " to " <> b
+        Kept TargetUnitUnknown -> "target unit unknown"
+        Kept (TargetIdHeld t) -> "id held, " <> bfName t
+
+renameSpec :: Spec
+renameSpec = do
+    let mercury = flow 11 "Mercury" Air air Nothing
+        noise = flow 12 "Noise" Air air Nothing
+        mercuryT = flow 21 "Mercury" Air air Nothing
+        radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
+        radonT = inUnit "Bq" (flow 23 "Radon-222" Air air Nothing)
+    it "points a renamed flow's lines at the target, leaves a kept one, and reports both in name order" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury, noise] [line noise "kg" 1, line mercury "kg" 2])
+        map bioFlowId (elementaryLines sdb) `shouldBe` [bfId noise, bfId mercuryT]
+        decisions rows `shouldBe` [("Mercury", "renamed Mercury"), ("Noise", "no candidate")]
+    it "converts a line into the target's unit" $
+        elementary (fst (renameInto [] [radonT] (inventory [radon] [line radon "kBq" 2])))
+            `shouldBe` [("Radon-222", 2000, "Bq")]
+    it "converts each line by its own unit" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500])
+        elementary sdb `shouldBe` [("Mercury", 3, "kg"), ("Mercury", 0.5, "kg")]
+        [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("g", 1.0e-3), ("kg", 1)]]
+    it "keeps a flow whole when one of its lines does not convert" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500, line mercury "m3" 1])
+        decisions rows `shouldBe` [("Mercury", "no conversion m3 to kg")]
+        map bioFlowId (elementaryLines sdb) `shouldBe` replicate 3 (bfId mercury)
+    it "scales a renamed line's formula with its amount" $ do
+        let withFormula = (line radon "kBq" 2){bioFormula = Just (ExchangeFormula Nothing "a*2")}
+        map bioFormula (elementaryLines (fst (renameInto [] [radonT] (inventory [radon] [withFormula]))))
+            `shouldBe` [bioFormula (scaleExchange 1000 withFormula)]
+    describe "when the source and the target share an identifier" $ do
+        let shared = flow 30 "Mercury" Air air Nothing
+            source = inventory [shared] [line shared "kg" 1]
+            renamed = fst (renameInto ["Mercury,\"Mercury, ion\""] [flow 30 "Mercury, ion" Air air Nothing] source)
+        it "holds the identifier under the target's name" $
+            fmap bfName (M.lookup (bfId shared) (sdbBioFlows renamed)) `shouldBe` Just "Mercury, ion"
+        it "writes as many SimaPro lines as before" $
+            fmap (length . BL8.lines . BL8.fromStrict) (SP.serializeSimaProCSV SP.defaultWriterConfig renamed)
+                `shouldBe` fmap (length . BL8.lines . BL8.fromStrict) (SP.serializeSimaProCSV SP.defaultWriterConfig source)
+        it "writes as many Brightway exchanges as before" $ do
+            let exchangesIn sdb = case BE.renderWorkbook BE.defaultWriterConfig sdb of
+                    Left err -> pure (Left err)
+                    Right bytes -> withSystemTempFile "renamed.xlsx" $ \path h -> do
+                        BL8.hPut h bytes >> hClose h
+                        fmap (map (length . exchanges) . wbActivities) <$> parseBrightwayExcel defaultUnitConfig path
+            after <- exchangesIn renamed
+            before <- exchangesIn source
+            after `shouldBe` before
+    it "never overwrites a kept flow with a target holding its identifier" $ do
+        let kept = flow 40 "Noise" Water Nothing Nothing
+            heading = flow 41 "Lead" Air air Nothing
+            (sdb, rows) = renameInto [] [flow 40 "Lead" Air air Nothing] (inventory [kept, heading] [line kept "kg" 1, line heading "kg" 1])
+        fmap bfName (M.lookup (bfId kept) (sdbBioFlows sdb)) `shouldBe` Just "Noise"
+        decisions rows `shouldBe` [("Lead", "id held, Lead"), ("Noise", "no candidate")]
+    it "writes two flows renamed into one target as two lines, which EcoSpold 1 writes as one of their sum" $ do
+        let viaName = flow 50 "Mercury" Air air Nothing
+            viaPair = flow 51 "Mercury II" Air air Nothing
+            (sdb, _) = renameInto ["\"Mercury II\",Mercury"] [mercuryT] (inventory [viaName, viaPair] [line viaName "kg" 1, line viaPair "kg" 2])
+        map bioFlowId (elementaryLines sdb) `shouldBe` [bfId mercuryT, bfId mercuryT]
+        case ES1.writeSimpleDatabase (ES1.canonicalWriterOptions (fromGregorian 2026 11 28)) sdb of
+            Left err -> expectationFailure (T.unpack err)
+            Right xml -> do
+                length (T.breakOnAll "name=\"Mercury\"" xml) `shouldBe` 1
+                T.unpack xml `shouldSatisfy` isInfixOf "meanValue=\"3.0\""

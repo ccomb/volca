@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
 
 {- | Which flow of a target list a source elementary flow is the same as.
 
@@ -20,8 +21,15 @@ module Database.FlowRenaming (
     Place (..),
     Kept (..),
     Match (..),
+    Decision (..),
+    ReportRow (..),
+    renameElementaryFlows,
+    renamingReportCSV,
+    renamingFile,
 ) where
 
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.Csv as Csv
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
@@ -31,15 +39,31 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
+import qualified Data.UUID as UUID
 
 import Data.Indexing (groupInOrder)
 import Database.FlowTarget (FlowTarget (..))
+import EcoSpold.Common (showFFloatTrim)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), FlowDirection (..), Subcompartment (..))
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
-import Types (BiosphereFlow (..), Compartment (..), Medium (..))
-import UnitConversion (UnitConfig)
+import Types (
+    Activity (..),
+    BiosphereFlow (..),
+    Compartment (..),
+    Exchange (..),
+    Medium (..),
+    SimpleDatabase (..),
+    Unit (..),
+    UnitDB,
+    exchangeFlowIds,
+    exchanges,
+    mediumText,
+    packExchanges,
+    scaleExchange,
+ )
+import UnitConversion (UnitConfig, convertUnit, unitKey)
 
 -- | What proved a source flow and a target flow the same.
 data Rule = SameId | SameName | SameCAS | SynonymPair
@@ -63,15 +87,23 @@ data Kept
       UnknownConversion Text Text
     | -- | The one target states a unit no flow is measured in.
       TargetUnitUnknown
+    | {- | The one target's identifier is held by a flow of the database that
+      keeps its name, which the target would overwrite.
+      -}
+      TargetIdHeld BiosphereFlow
+    deriving (Show)
 
 -- | The identity and place of a source flow's one target, or why there is none.
 data Match
     = Matched {mTarget :: BiosphereFlow, mRules :: NonEmpty Rule, mPlace :: Place}
     | Unmatched Kept
+    deriving (Show)
 
 -- | A target list indexed for the decision.
 data RenameContext = RenameContext
-    { rcCompartments :: !CompartmentMap
+    { rcUnitConfig :: !UnitConfig
+    , rcTargetUnits :: !UnitDB
+    , rcCompartments :: !CompartmentMap
     , rcSynonyms :: !SynonymDB
     , rcUnknownUnits :: !(S.Set UUID)
     , rcById :: !(M.Map UUID BiosphereFlow)
@@ -86,9 +118,11 @@ auto-extracted set may join names a method can share a factor across, which
 proves no identity.
 -}
 renameContext :: UnitConfig -> CompartmentMap -> SynonymDB -> FlowTarget -> RenameContext
-renameContext _ cmap syn target =
+renameContext cfg cmap syn target =
     RenameContext
-        { rcCompartments = cmap
+        { rcUnitConfig = cfg
+        , rcTargetUnits = ftUnits target
+        , rcCompartments = cmap
         , rcSynonyms = syn
         , rcUnknownUnits = ftUnknownUnits target
         , rcById = M.fromList [(bfId f, f) | f <- flows]
@@ -145,3 +179,171 @@ decideRename ctx source = case bfCompartment source of
         (a, _) : (b, _) : more -> Unmatched (Several a b (map fst more))
     placeOf a b = if rawPlace a == rawPlace b then SamePlace else Respelt
     rawPlace f = (compartmentName <$> bfCompartment f, T.toLower . T.strip <$> (compartmentSub =<< bfCompartment f))
+
+-- | What the report says of a source flow, once every line's unit is converted.
+data Decision
+    = Renamed
+        { rnTarget :: BiosphereFlow
+        -- ^ Stated in the unit its renamed lines are written in.
+        , rnTargetUnit :: Text
+        , rnUnitFactors :: M.Map Text Double
+        -- ^ Each unit a line of the source flow is written in, and its factor into the target's unit.
+        , rnRules :: NonEmpty Rule
+        , rnPlace :: Place
+        }
+    | Kept Kept
+    deriving (Show)
+
+-- | One elementary flow some line of the database uses, and what became of it.
+data ReportRow = ReportRow
+    { rrSource :: BiosphereFlow
+    , rrSourceUnit :: Text
+    -- ^ The flow's own unit.
+    , rrDecision :: Decision
+    }
+    deriving (Show)
+
+-- | Where a renamed flow's lines go: the target, its unit, and each line unit's factor into it.
+data Move = Move
+    { mvTarget :: !BiosphereFlow
+    , mvUnit :: !Unit
+    , mvFactors :: !(M.Map UUID Double)
+    }
+
+-- | The report's name beside the export.
+renamingFile :: FilePath
+renamingFile = "FLOW-RENAMING.csv"
+
+{- | Every elementary flow some line uses, renamed into its one target or kept,
+with one report row per flow in source name order.
+
+A renamed flow's lines point at the target and are written in its unit, each
+converted by its own unit's factor: a flow's lines may be stated in several
+units. When one line's unit does not convert, the whole flow keeps its name,
+since half its lines under another flow would split one substance in two. A
+target never overwrites a flow that keeps its name and holds the target's
+identifier: the flows heading there keep theirs too.
+-}
+renameElementaryFlows :: RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameElementaryFlows ctx sdb =
+    ( sdb
+        { sdbActivities = M.map rewritten (sdbActivities sdb)
+        , sdbBioFlows = foldr (\mv -> M.insert (bfId (mvTarget mv)) (mvTarget mv)) (M.withoutKeys (sdbBioFlows sdb) (M.keysSet moves)) moves
+        , sdbUnits = foldr (\mv -> M.insertWith (\_ kept -> kept) (unitId (mvUnit mv)) (mvUnit mv)) (sdbUnits sdb) moves
+        }
+    , sortOn (bfName . rrSource) [ReportRow f (unitNameOf (bfUnitId f)) (either Kept fst d) | (f, d) <- M.elems settled]
+    )
+  where
+    cfg = rcUnitConfig ctx
+    settled = withoutClashes (M.mapMaybeWithKey (\fid us -> (\f -> (f, decide f us)) <$> M.lookup fid (sdbBioFlows sdb)) lineUnits)
+    moves = M.mapMaybe (either (const Nothing) (Just . snd) . snd) settled
+
+    -- Every unit the lines of each flow are written in.
+    lineUnits :: M.Map UUID (S.Set UUID)
+    lineUnits = M.fromListWith S.union [(bioFlowId ex, S.singleton (bioUnitId ex)) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+
+    decide :: BiosphereFlow -> S.Set UUID -> Either Kept (Decision, Move)
+    decide f us = case decideRename ctx f of
+        Unmatched why -> Left why
+        Matched t rules place -> do
+            stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
+            factors <- traverse (\uid -> (,) uid <$> factorInto (unitName stated) uid) (S.toAscList us)
+            -- The database's own unit of that name, where it has one, so no unit is written twice.
+            let written = M.findWithDefault stated (unitName stated) unitsByName
+                target' = t{bfUnitId = unitId written}
+            pure
+                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place
+                , Move target' written (M.fromDistinctAscList factors)
+                )
+
+    factorInto :: Text -> UUID -> Either Kept Double
+    factorInto targetUnit uid
+        | unitKey cfg lineUnit == unitKey cfg targetUnit = Right 1
+        | otherwise = maybe (Left (UnknownConversion lineUnit targetUnit)) Right (convertUnit cfg lineUnit targetUnit 1)
+      where
+        lineUnit = unitNameOf uid
+
+    -- Turning back the flows heading to a held identifier frees no identifier
+    -- a renamed flow had, so each round turns back at least one flow or ends.
+    withoutClashes decided
+        | any clashes decided = withoutClashes (M.map turnedBack decided)
+        | otherwise = decided
+      where
+        held = M.keysSet (sdbBioFlows sdb) `S.difference` M.keysSet (M.filter (either (const False) (const True) . snd) decided)
+        clashes (_, d) = either (const False) (\(_, mv) -> S.member (bfId (mvTarget mv)) held) d
+        turnedBack (f, Right (_, mv)) | S.member (bfId (mvTarget mv)) held = (f, Left (TargetIdHeld (mvTarget mv)))
+        turnedBack other = other
+
+    rewritten act
+        | any (`M.member` moves) (exchangeFlowIds act) = act{activityLines = packExchanges (map moved (exchanges act))}
+        | otherwise = act
+    moved ex@BiosphereExchange{bioFlowId = fid, bioUnitId = uid}
+        | Just mv <- M.lookup fid moves =
+            let pointed = ex{bioFlowId = bfId (mvTarget mv), bioUnitId = unitId (mvUnit mv)}
+             in case M.lookup uid (mvFactors mv) of
+                    Just k | k /= 1 -> scaleExchange k pointed
+                    _ -> pointed
+    moved ex = ex
+
+    unitNameOf uid = maybe (UUID.toText uid) unitName (M.lookup uid (sdbUnits sdb))
+    unitsByName = M.fromListWith (\_ kept -> kept) [(unitName u, u) | u <- M.elems (sdbUnits sdb)]
+
+-- | The report, one row per flow: what it was renamed into and why, or why it kept its name.
+renamingReportCSV :: [ReportRow] -> BL.ByteString
+renamingReportCSV rows = Csv.encode (header : map row rows)
+  where
+    header :: [Text]
+    header =
+        [ "source_name"
+        , "source_compartment"
+        , "source_subcompartment"
+        , "source_unit"
+        , "target_name"
+        , "target_compartment"
+        , "target_subcompartment"
+        , "target_unit"
+        , "target_id"
+        , "unit_factors"
+        , "rules"
+        , "place"
+        , "kept_because"
+        , "candidates"
+        ]
+    row (ReportRow source sourceUnit decision) =
+        [bfName source, medium source, sub source, sourceUnit] <> case decision of
+            Renamed t unit factors rules place ->
+                [ bfName t
+                , medium t
+                , sub t
+                , unit
+                , UUID.toText (bfId t)
+                , T.intercalate ";" [u <> "=" <> T.pack (showFFloatTrim k) | (u, k) <- M.toList factors]
+                , T.intercalate ";" (map ruleText (NE.toList rules))
+                , placeText place
+                , ""
+                , ""
+                ]
+            Kept why -> replicate 8 "" <> [keptText why, candidatesOf why]
+    medium f = maybe "" (mediumText . compartmentName) (bfCompartment f)
+    sub f = fromMaybe "" (compartmentSub =<< bfCompartment f)
+    placeOf f = T.intercalate ", " (filter (not . T.null) [medium f, sub f])
+    ruleText = \case
+        SameId -> "id"
+        SameName -> "name"
+        SameCAS -> "cas"
+        SynonymPair -> "synonym table"
+    placeText = \case
+        SamePlace -> "same"
+        Respelt -> "respelt"
+        Widened -> "widened"
+    keptText = \case
+        NoCandidate -> "no candidate"
+        Several{} -> "several candidates"
+        UnknownConversion from to -> "unknown unit conversion: " <> from <> " to " <> to
+        TargetUnitUnknown -> "target unit unknown"
+        TargetIdHeld _ -> "target identifier held"
+    candidatesOf = \case
+        Several a b more -> named (a : b : more)
+        TargetIdHeld t -> named [t]
+        _ -> ""
+    named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]

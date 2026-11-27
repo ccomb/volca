@@ -20,7 +20,7 @@ import Database.UploadedDatabase (getMethodUploadsDir)
 import Method.Edit
 import Method.EditPlan (FactorEdit (..), FactorTarget (..))
 import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, contestedFactors)
-import Method.Types (Compartment (..), CompartmentMap (..), Method (..), MethodCF (..), MethodCollection (..))
+import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..))
 import Service.Compare (Sides (..))
 import Service.CompareMethods (CompareMethodsContext (..), Scope (..), compareCollections)
 import SynonymDB (buildFromPairs)
