@@ -89,10 +89,24 @@ spec :: Spec
 spec = do
     describe "decideRename" decideSpec
     describe "renameElementaryFlows" renameSpec
-    describe "renamingReportCSV" $
+    describe "renamingReportCSV" $ do
         it "writes the header the report promises" $
             takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
                 `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,unit_factors,rules,place,kept_because,candidates"
+        it "writes what each flow became, or why it kept its name" $ do
+            let radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
+                radonT = inUnit "Bq" (flow 23 "Radon-222" Water (Just "surface water") Nothing)
+                zinc = flow 14 "Zinc" Air air Nothing
+                rows =
+                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt)
+                    , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) []))
+                    , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg"))
+                    ]
+            drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
+                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,Bq=1;kBq=1000,name;synonym table,respelt,,"
+                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,several candidates,\"Zinc (air, urban air close to ground);Zinc II (air)\""
+                           , "Zinc,air,urban air close to ground,kg,,,,kg,,m3=,,,unknown unit conversion,"
+                           ]
 
 decideSpec :: Spec
 decideSpec = do

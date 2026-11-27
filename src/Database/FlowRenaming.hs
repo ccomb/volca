@@ -317,12 +317,14 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
                 , sub t
                 , unit
                 , UUID.toText (bfId t)
-                , T.intercalate ";" [u <> "=" <> T.pack (showFFloatTrim k) | (u, k) <- M.toList factors]
+                , T.intercalate ";" [u <> "=" <> number k | (u, k) <- M.toList factors]
                 , T.intercalate ";" (map ruleText (NE.toList rules))
                 , placeText place
                 , ""
                 , ""
                 ]
+            -- A line unit that does not convert is written with no factor.
+            Kept (UnknownConversion from to) -> ["", "", "", to, "", from <> "=", "", "", keptText (UnknownConversion from to), ""]
             Kept why -> replicate 8 "" <> [keptText why, candidatesOf why]
     medium f = maybe "" (mediumText . compartmentName) (bfCompartment f)
     sub f = fromMaybe "" (compartmentSub =<< bfCompartment f)
@@ -339,7 +341,7 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
     keptText = \case
         NoCandidate -> "no candidate"
         Several{} -> "several candidates"
-        UnknownConversion from to -> "unknown unit conversion: " <> from <> " to " <> to
+        UnknownConversion{} -> "unknown unit conversion"
         TargetUnitUnknown -> "target unit unknown"
         TargetIdHeld _ -> "target identifier held"
     candidatesOf = \case
@@ -347,3 +349,4 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         TargetIdHeld t -> named [t]
         _ -> ""
     named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]
+    number k = let written = T.pack (showFFloatTrim k) in fromMaybe written (T.stripSuffix ".0" written)

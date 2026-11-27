@@ -27,9 +27,12 @@ import Test.Hspec
 import qualified Database as DB
 import Database.Export (ExportedAs (..), MethodExportFormat (..), namedAfterLinks, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
+import Database.FlowRenaming (renameContext)
+import Database.FlowTarget (FlowTarget (..))
 import Database.Upload (DatabaseFormat (..))
 import qualified ILCD.Writer as ILCD
 import qualified Method.Types as MT
+import SynonymDB (emptySynonymDB)
 import Types
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
@@ -62,6 +65,20 @@ spec = describe "Database.Export dispatcher" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         serializeDatabase defaultUnitConfig exportDay OpenLcaImpactCategory M.empty (Right noDependencies) Nothing (ExportedAs "exported" Nothing LicenceUnstated) db `shouldSatisfy` isLeft
         serializeDatabase defaultUnitConfig exportDay UnknownFormat M.empty (Right noDependencies) Nothing (ExportedAs "exported" Nothing LicenceUnstated) db `shouldSatisfy` isLeft
+
+    it "writes each flow under its target's name, and says how many keep theirs" $ do
+        db <- buildFixture (Compartment Air (Just "unspecified"))
+        let co2 = head (M.elems (dbBioFlows db))
+            into targets = serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (Just (renameContext defaultUnitConfig mempty emptySynonymDB (FlowTarget "list" targets (dbUnits db) mempty))) "exported" db
+        case into [co2{bfName = "Carbon dioxide, fossil"}] of
+            Left err -> expectationFailure (T.unpack err)
+            Right (bytes, said, report) -> do
+                BLC.unpack bytes `shouldSatisfy` isInfixOf "Carbon dioxide, fossil"
+                fmap length report `shouldBe` Just 1
+                said `shouldSatisfy` (not . any (T.isInfixOf "keep their source names"))
+        case into [co2{bfId = UUID.nil, bfName = "Methane"}] of
+            Left err -> expectationFailure (T.unpack err)
+            Right (_, said, _) -> said `shouldSatisfy` elem "1 of 1 elementary flows keep their source names: FLOW-RENAMING.csv says why."
 
     it "writes an exclusion row only to the format that reads the marker back" $ do
         -- VoLCA's own columnar CSV parses "!…" as an exception and must keep it,
