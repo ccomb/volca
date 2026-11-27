@@ -39,6 +39,7 @@ input licence =
         , ciFormat = EcoSpold2
         , ciChanges = Nothing
         , ciMadeFrom = ReadFrom sources
+        , ciRenamedAfter = Nothing
         }
 
 sources :: Identity
@@ -228,6 +229,19 @@ spec = do
 
         it "reads back as its export alone" $
             fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
+
+    describe "a package whose flows were renamed after a target" $ do
+        let renamed = (input LicenceUnstated){ciRenamedAfter = Just (RenamedFlows "the flow list reader-flows" "source_name,target_name\r\nMercury,Mercury\r\n")}
+            metadata = crateMetadata "bread" renamed payload
+        it "names the target in its description" $
+            (entity "./" metadata >>= field "description" >>= text) `shouldSatisfy` maybe False ("named after the flow list reader-flows" `T.isInfixOf`)
+
+        it "carries the report on every flow, as a CSV file it lists" $ do
+            (entity "FLOW-RENAMING.csv" metadata >>= field "encodingFormat") `shouldBe` Just (String "text/csv")
+            references metadata `shouldSatisfy` elem "FLOW-RENAMING.csv"
+
+        it "reads back as its export alone" $
+            fmap pkPayload <$> openPackage (packageExport "bread" renamed payload) `shouldBe` Right (Just payload)
 
     describe "openPackage" $ do
         let packaged licence = packageExport "bread" (input licence) payload

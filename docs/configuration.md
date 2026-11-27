@@ -197,6 +197,11 @@ text = '''
 1. Search the process with `search_activities`...
 '''
 
+[[flow-lists]]                 # flows a database can be exported under the names of
+name = "reader-flows"
+path = "lists/MasterData/ElementaryExchanges.xml"
+description = "The elementary flows the reader's software knows"
+
 # [hosting] tunes upload/API limits when the engine runs behind a manager:
 # max_uploads, max_upload_mb, max_loaded_uploads, api_access,
 # upgrade_upload, upgrade_api, upgrade_vm_size, read_only, read_only_message,
@@ -279,7 +284,19 @@ on one line and cannot hold `---`; a name or description that breaks these
 rules stops the engine at start, with the reason. Changing a skill takes a
 restart.
 
-## Usage log
+## Flow lists
+
+A `[[flow-lists]]` entry names a list of elementary flows that an export can
+write a database's flows under the names of (`flowsLike` on
+`POST /api/v1/db/{name}/export`, `--flows-like flow-list:NAME` on the command
+line). Its `path` is a master data file in the format an EcoSpold 2 release
+ships its flows in (`MasterData/ElementaryExchanges.xml`); a relative path is
+read from the directory of this file. `GET /api/v1/flow-lists` lists the
+entries by name and description, never by path. A file that cannot be read
+refuses the export that names it, with the path. The engine reads the file
+when an export names it; at start it only says which configured files are
+missing, and starts all the same.
+
 
 With `usage_log = true` under `[server]`, the engine keeps one line for each computation on a process: reading it (its exchanges, supply chain, path, consumers), its inventory, its scores, what weighs in a score, or a comparison. A line names the kind, the database and process, what the database calls the process (`heldAs`: its activity name, product name and location; null once the database no longer holds it), the time and the reader, copied from the request's `Volca-Reader` header when one is sent. Only computations that answered are kept, from REST and MCP alike, and only when a database read asks its computations counted (`usage` beside `accept = true`, so its readers accepted the clause): without a release nothing says whose data was read, and without the clause nobody asked for a count. The databases read are the one computed on and every database it depends on, transitively, a copy or a re-keyed database counting as a read of the one whose files it reads. `counted` lists the releases of those that ask, and only those, each with `disclosure`: `anonymous`, or `organizations` when the publisher sees the reader's organization and email domain. A batch keeps one line per process it scored, and a comparison one per side.
 

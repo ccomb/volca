@@ -12,6 +12,7 @@ context itself so a reader does not depend on the published context carrying it.
 -}
 module Database.Crate (
     CrateInput (..),
+    RenamedFlows (..),
     Changes (..),
     MadeFrom (..),
     Identity (..),
@@ -54,6 +55,7 @@ import Data.Time.Format.ISO8601 (iso8601Show)
 import Numeric (showFFloat)
 
 import Config (DatabaseConfig (..))
+import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), formatDisplayText)
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
@@ -102,6 +104,14 @@ data CrateInput = CrateInput
     , ciChanges :: !(Maybe Changes)
     -- ^ What was changed, for a database whose data differ from its original
     , ciMadeFrom :: !MadeFrom
+    , ciRenamedAfter :: !(Maybe RenamedFlows)
+    -- ^ The target its elementary flows were renamed after, for an export that renamed them
+    }
+
+-- | The target an export named its elementary flows after, and the report on every flow.
+data RenamedFlows = RenamedFlows
+    { rfTarget :: !Text
+    , rfReport :: !Text
     }
 
 {- | What a database was made from, named by digest so a reader can tell two
@@ -186,7 +196,7 @@ licenceText = \case
 
 -- | The files beside the export and its description, each with its content.
 companions :: CrateInput -> [(FilePath, Text)]
-companions input = changed <> divided
+companions input = changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
   where
     changed = case ciChanges input of
         -- An unchanged database's package keeps the one file engines already read.
@@ -262,7 +272,7 @@ crateMetadata name input payload =
             [ "@id" .= ("./" :: Text)
             , "@type" .= ("Dataset" :: Text)
             , "name" .= ciName input
-            , "description" .= maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input)
+            , "description" .= (maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input) <> foldMap renamedSentence (ciRenamedAfter input))
             , "datePublished" .= iso8601Show (ciPublished input)
             , "hasPart" .= refs (T.pack path : map (T.pack . fst) (companions input))
             ]
@@ -318,6 +328,7 @@ crateMetadata name input payload =
             , "sha256" .= digestOf (BL.fromStrict bytes)
             ]
                 <> ["description" .= traceDescription | companionPath == traceFile]
+                <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [ciRenamedAfter input]]
       where
         bytes = T.encodeUtf8 text
 
@@ -326,7 +337,15 @@ crateMetadata name input payload =
         | companionPath == changesFile = "text/markdown"
         | companionPath == modelFile = "application/toml"
         | companionPath == traceFile = "text/csv"
+        | companionPath == renamingFile = "text/csv"
         | otherwise = "text/plain"
+
+    renamedSentence :: RenamedFlows -> Text
+    renamedSentence renamed = " Its elementary flows are named after " <> rfTarget renamed <> "."
+
+    renamingDescription :: RenamedFlows -> Text
+    renamingDescription renamed =
+        "Each elementary flow of the export, with the flow of " <> rfTarget renamed <> " it was renamed after, or why it kept its own name."
 
     traceDescription :: Text
     traceDescription =

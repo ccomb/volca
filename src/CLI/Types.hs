@@ -2,6 +2,7 @@
 
 module CLI.Types where
 
+import API.Types.Database (FlowsLike)
 import Data.Char (isAsciiUpper)
 import Data.Text (Text)
 import GHC.Generics
@@ -120,6 +121,8 @@ data DbExportArgs = DbExportArgs
     -- ^ Output file path (@--out@)
     , deaPackage :: Maybe Text
     -- ^ @--package ro-crate@: the export packaged with its description
+    , deaFlowsLike :: Maybe FlowsLike
+    -- ^ @--flows-like@: the target whose names its elementary flows are written under
     }
     deriving (Eq, Show, Generic)
 

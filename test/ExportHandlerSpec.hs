@@ -1,5 +1,6 @@
 {-# LANGUAGE DataKinds #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 {- | Tests for the HTTP export handler's error mapping. A failed export must
 surface as the right HTTP status (400 bad format / unexportable data, 404 not
@@ -12,17 +13,27 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler)
-import API.Types (BinaryContent, DatabaseExportRequest (..))
+import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler, flowListsHandler)
+import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..))
 import App.Env (AppEnv (..), runApp)
-import Config (defaultConfig)
+import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
+import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), defaultConfig)
 import qualified Data.Aeson as A
+import qualified Data.ByteString.Char8 as BC
+import qualified Data.ByteString.Lazy as BL
+import Data.List (sort)
+import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
-import Database.Manager (CachePolicy (..), initDatabaseManager)
-import Servant (Header, Headers, ServerError, errHTTPCode, runHandler)
+import qualified Data.Text.Encoding as T
+import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
+import Servant (Header, Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..))
 
 {- | Run the export handler against an empty database manager. The success type
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
@@ -31,19 +42,103 @@ pattern never forces it.
 runExport :: Text -> Text -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
 runExport dbName fmt = do
     dbm <- initDatabaseManager defaultConfig NoCache
-    let env =
-            AppEnv
-                { aeDbManager = dbm
-                , aeMaxTreeDepth = 10
-                , aePassword = Nothing
-                , aeHostingConfig = Nothing
-                , aeClassificationPresets = []
-                , aeDataVersion = Nothing
-                , aeUsageLog = Nothing
-                , aeReader = Nothing
-                , aeAuthor = Nothing
-                }
-    runHandler (runApp env (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing)))
+    runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing Nothing)))
+
+envOf :: DatabaseManager -> AppEnv
+envOf dbm =
+    AppEnv
+        { aeDbManager = dbm
+        , aeMaxTreeDepth = 10
+        , aePassword = Nothing
+        , aeHostingConfig = Nothing
+        , aeClassificationPresets = []
+        , aeDataVersion = Nothing
+        , aeUsageLog = Nothing
+        , aeReader = Nothing
+        , aeAuthor = Nothing
+        }
+
+{- | A list of flows written by hand for these tests, in the master data format
+an EcoSpold 2 release ships its flows in: two flows, and a third whose
+identifier is not a UUID, which the list leaves out.
+-}
+fixtureList :: String
+fixtureList =
+    concat
+        [ "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        , "<validElementaryExchanges xmlns=\"http://www.EcoInvent.org/EcoSpold02\">"
+        , "<elementaryExchange id=\"5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11\" casNumber=\"000124-38-9\">"
+        , "<name xml:lang=\"en\">Carbon dioxide, fossil</name><unitName xml:lang=\"en\">kg</unitName>"
+        , "<compartment><compartment xml:lang=\"en\">air</compartment><subcompartment xml:lang=\"en\">unspecified</subcompartment></compartment>"
+        , "</elementaryExchange>"
+        , "<elementaryExchange id=\"c2d7e0a4-1f6b-4b8e-a3c9-7e4d5f6a8b20\">"
+        , "<name xml:lang=\"en\">Water</name><unitName xml:lang=\"en\">m3</unitName>"
+        , "<compartment><compartment xml:lang=\"en\">water</compartment><subcompartment xml:lang=\"en\">unspecified</subcompartment></compartment>"
+        , "</elementaryExchange>"
+        , "<elementaryExchange id=\"not-an-identifier\">"
+        , "<name xml:lang=\"en\">Noise</name><unitName xml:lang=\"en\">kg</unitName>"
+        , "<compartment><compartment xml:lang=\"en\">air</compartment><subcompartment xml:lang=\"en\">unspecified</subcompartment></compartment>"
+        , "</elementaryExchange>"
+        , "</validElementaryExchanges>"
+        ]
+
+-- | The four-activity fixture, under the name and licence given.
+sampleNamed :: Text -> Licence -> DatabaseConfig
+sampleNamed name licence =
+    DatabaseConfig
+        { dcName = name
+        , dcDisplayName = name
+        , dcPath = "test-data/SAMPLE.min"
+        , dcDescription = Nothing
+        , dcLoad = False
+        , dcDefault = False
+        , dcDepends = Unsettled
+        , dcLocationAliases = M.empty
+        , dcFormat = Nothing
+        , dcIsUploaded = False
+        , dcDeletable = False
+        , dcGeographyPolicy = GeoGlobal
+        , dcReading = FromFiles ReadDeclared
+        , dcPatches = []
+        , dcSource = Nothing
+        , dcLicence = licence
+        , dcRelease = Nothing
+        , dcRequires = []
+        , dcAdded = Nothing
+        }
+
+{- | A manager holding the sample database, configured with the hand-made flow
+list, and a second database whose licence keeps its inventory to itself.
+-}
+withRenamingManager :: (DatabaseManager -> IO a) -> IO a
+withRenamingManager body =
+    withSystemTempDirectory "flow-list" $ \dir -> do
+        let path = dir </> "ElementaryExchanges.xml"
+        writeFile path fixtureList
+        dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "fixture" path (Just "Two flows written for the tests"), FlowListConfig "moved" (dir </> "moved.xml") Nothing]} NoCache
+        addDatabase dbm (sampleNamed "sample" LicenceUnstated)
+        addDatabase dbm (sampleNamed "kept" (LicenceOwn OwnLicence{ownText = "Ours", ownRefused = S.fromList [ReadInventory], ownAttribution = AttributionRequired, ownAcceptance = NoAcceptance}))
+        loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
+        body dbm
+
+-- | Export the sample database under the target given.
+exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
+exportLike dbm fmt package target =
+    runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just target))))
+
+-- | The status an export is refused with, 'Nothing' when it is sent.
+statusOf :: Either ServerError a -> Maybe Int
+statusOf = either (Just . errHTTPCode) (const Nothing)
+
+-- | The files of a zipped body, sorted.
+filesOf :: Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent) -> IO [FilePath]
+filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . unBinary . getResponse)
+  where
+    unBinary (BinaryContent bytes) = bytes
+
+-- | The report on every flow, out of a zipped body.
+reportOf :: Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent -> Text
+reportOf (getResponse -> BinaryContent bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
 
 spec :: Spec
 spec = do
@@ -66,6 +161,69 @@ spec = do
 
         it "reads a request that names no package" $
             (derPackage <$> A.decode "{\"format\":\"ecospold2\"}") `shouldBe` Just Nothing
+
+        it "reads the three kinds of target a request can name its flows after" $
+            map (fmap derFlowsLike . A.decode) ["{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"database\":\"b\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"methodCollection\":\"c\"}}"]
+                `shouldBe` map (Just . Just) [LikeFlowList "a", LikeDatabase "b", LikeMethodCollection "c"]
+
+        -- Read as absent, a misspelt target would send the export under its source names.
+        it "refuses a misspelt kind of target rather than export under the source names" $
+            isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowLsit\":\"a\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True
+
+        -- An engine of an earlier revision reads the request closed: a key it does not know, even null, refuses the export.
+        it "leaves out of the request a target it was not given" $
+            A.encode (DatabaseExportRequest "simapro" Nothing Nothing) `shouldBe` "{\"format\":\"simapro\"}"
+
+        it "refuses a target naming two kinds at once" $
+            isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\",\"database\":\"b\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True
+
+    describe "exporting under the names of a target" $ do
+        it "sends, without a package, the export and the report on every flow in one zip" $
+            withRenamingManager $ \dbm ->
+                (filesOf =<< exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
+
+        it "writes the carbon dioxide of the database under the identifier the list gives it" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
+                let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
+                (length carbon, all ("5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11" `T.isInfixOf`) carbon) `shouldBe` (1, True)
+
+        it "puts the report in the package with ro-crate" $
+            withRenamingManager $ \dbm -> do
+                files <- filesOf =<< exportLike dbm "ecospold1" (Just "ro-crate") (LikeFlowList "fixture")
+                files `shouldSatisfy` elem "FLOW-RENAMING.csv"
+
+        it "names its flows after a loaded database" $
+            withRenamingManager $ \dbm ->
+                (filesOf =<< exportLike dbm "ecospold1" Nothing (LikeDatabase "sample")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
+
+        it "answers 404 for a flow list the configuration does not name" $
+            withRenamingManager $ \dbm ->
+                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeFlowList "nowhere")) `shouldReturn` Just 404
+
+        it "answers 404 for a method collection that is not loaded" $
+            withRenamingManager $ \dbm ->
+                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeMethodCollection "nowhere")) `shouldReturn` Just 404
+
+        it "refuses a database whose licence keeps the flows of its inventory to itself" $
+            withRenamingManager $ \dbm ->
+                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeDatabase "kept")) `shouldReturn` Just 403
+
+        it "lists the configured flow lists by name and description" $
+            withRenamingManager $ \dbm ->
+                (fmap (map (\l -> (fliName l, fliDescription l))) <$> runHandler (runApp (envOf dbm) flowListsHandler))
+                    `shouldReturn` Right [("fixture", Just "Two flows written for the tests"), ("moved", Nothing)]
+
+        it "answers 400 naming the file of a flow list that cannot be read" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "moved")
+                (statusOf res, either (BC.isInfixOf "moved.xml" . BL.toStrict . errBody) (const False) res) `shouldBe` (Just 400, True)
+
+        it "says, among the export's warnings, which flows of the list were left out" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                either (const []) (map snd . getHeaders) res `shouldSatisfy` any (BC.isInfixOf "left%20out")
 
     describe "encodeExportWarnings" $ do
         it "carries a short list whole" $ do

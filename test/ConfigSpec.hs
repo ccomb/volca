@@ -8,6 +8,7 @@ import Config (
     ClassificationPreset (..),
     Config (..),
     DatabaseConfig (..),
+    FlowListConfig (..),
     HostingConfig (..),
     Listen (..),
     MethodConfig (..),
@@ -92,6 +93,20 @@ withParsedPaths dbPath methodPath body =
 
 spec :: Spec
 spec = do
+    describe "a [[flow-lists]] entry" $ do
+        let list = FlowListConfig{flName = "reader-flows", flPath = "lists/ElementaryExchanges.xml", flDescription = Just "The flows a reader's software knows"}
+        it "reads the name, the path and the description of a list of flows" $
+            case TOML.decode "[[flow-lists]]\nname = \"reader-flows\"\npath = \"lists/ElementaryExchanges.xml\"\ndescription = \"The flows a reader's software knows\"\n" :: Either TOML.TOMLError Config of
+                Right cfg -> cfgFlowLists cfg `shouldBe` [list]
+                Left err -> expectationFailure (show err)
+
+        it "finds the list's file from the directory the configuration sits in" $
+            map flPath (cfgFlowLists (resolveConfigPaths (Just "/etc/volca/volca.toml") defaultConfig{cfgFlowLists = [list]}))
+                `shouldBe` [normalise "/etc/volca/lists/ElementaryExchanges.xml"]
+
+        it "refuses two lists of one name, which an export request could not tell apart" $
+            validateConfig defaultConfig{cfgFlowLists = [list, list]} `shouldSatisfy` isLeft
+
     describe "an entry missing a field it needs" $ do
         -- One entry without its name used to make the whole list read as
         -- absent: the engine started with no database and said nothing.

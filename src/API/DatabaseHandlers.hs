@@ -47,6 +47,7 @@ module API.DatabaseHandlers (
     saveScenarioHandler,
     dropScenarioHandler,
     exportDatabaseHandler,
+    flowListsHandler,
     documentFileHandler,
     setLicenceHandler,
     setReleaseHandler,
@@ -123,7 +124,7 @@ import Network.HTTP.Types.URI (urlEncode)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
 import qualified System.Directory
-import System.FilePath (takeDirectory, takeExtension, (</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
 
 -- Flow synonyms
@@ -165,6 +166,8 @@ import API.Types (
     ExplainedMatchAPI (..),
     ExplainedStepAPI (..),
     ExportRequest (..),
+    FlowListInfo (..),
+    FlowsLike (..),
     GapConsumerAPI (..),
     GapEntryAPI (..),
     GapReportAPI (..),
@@ -198,7 +201,7 @@ import API.Types (
     toParameterEdits,
  )
 import App.Env (AppEnv (..), AppM, httpOrigin)
-import Config (DatabaseConfig (..), Dependencies (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
+import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad.Reader (asks)
 import Data.Aeson (Value)
@@ -215,7 +218,7 @@ import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), openPackage, packageExport, parsePackaging, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -245,6 +248,8 @@ import Database.Edit (
  )
 import Database.Export (ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
+import Database.FlowRenaming (RenameContext, renameContext, renamingFile, renamingReportCSV)
+import Database.FlowTarget (FlowTarget, flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -275,10 +280,13 @@ import Database.Manager (
     databaseModification,
     databaseQualityReport,
     finalizeDatabase,
+    flowListNamed,
     flowSynonymsUploadsDir,
+    getBuiltinSynonymDB,
     getDatabase,
     getDatabaseSetupInfo,
     getFlowSynonymGroups,
+    getMergedCompartmentMap,
     getMergedUnitConfig,
     getMethodCollection,
     listCompartmentMappings,
@@ -387,7 +395,9 @@ import Types (
     splitByMode,
     withheldSentence,
  )
+import UnitConversion (UnitConfig)
 import Xlsx (Workbook, openWorkbook)
+import Zip (zipFiles)
 
 -- | List all databases
 getDatabases :: AppM DatabaseListResponse
@@ -1044,11 +1054,15 @@ first byte leaves). EcoSpold 2 / ILCD multi-file trees are zipped; single-file
 formats carry their bytes directly. Best-effort approximation warnings ride the
 @X-Volca-Export-Warnings@ header, percent-encoded because activity names are
 arbitrary Unicode and joined with newlines. With @package@ (@ro-crate@), the
-body is a zip holding that export beside its RO-Crate description. Failures
-surface as HTTP errors: 400 for an unknown format or package, data the target
-format cannot represent, or a package whose dependency declares no release
-(refused before the export is built), 404 for a
-database that is not loaded, never a 200 with a failure flag.
+body is a zip holding that export beside its RO-Crate description. With
+@flowsLike@, its elementary flows are written under the names of the target,
+and the report on every flow ('renamingFile') goes with the export: in the
+package, or else in a zip holding the two. Failures surface as HTTP errors:
+400 for an unknown format or package, data the target format cannot represent,
+a package whose dependency declares no release (refused before the export is
+built) or a configured flow list whose file cannot be read, 403 for a target
+database whose licence keeps its inventory, 404 for a database, a flow list or
+a method collection the engine does not hold, never a 200 with a failure flag.
 -}
 exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent)
 exportDatabaseHandler dbName req = do
@@ -1060,19 +1074,32 @@ exportDatabaseHandler dbName req = do
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure mLoaded
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     modification <- liftIO (databaseModification configs (ldConfig ld))
-    package <- case packaging of
+    crate <- case packaging of
         Plain
             | isModified modification -> failWith err400 "This database was modified: export it with package ro-crate, which carries its changes report."
-            | otherwise -> pure id
-        RoCrate -> packageExport dbName <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
+            | otherwise -> pure Nothing
+        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
+    target <- traverse (\like -> (,) like <$> flowTargetOf dbManager configs units like) (derFlowsLike req)
+    renaming <- liftIO (traverse (renamingContextFor dbManager units . fst . snd) target)
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
-    (bytes, warnings, _) <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) Nothing (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld))) (ldDatabase ld))
-    pure (addHeader (encodeExportWarnings (warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent (package bytes)))
+    (bytes, warnings, report) <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) renaming (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld))) (ldDatabase ld))
+    let renamed = RenamedFlows <$> fmap (likeSentence . fst) target <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
+        body = case (crate, renamed) of
+            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
+            (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
+            (Nothing, Nothing) -> bytes
+    pure (addHeader (encodeExportWarnings (foldMap (snd . snd) target <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
   where
+    likeSentence :: FlowsLike -> Text
+    likeSentence = \case
+        LikeFlowList name -> "the flow list " <> name
+        LikeDatabase name -> "the database " <> name
+        LikeMethodCollection name -> "the method collection " <> name
+
     unread :: WriteRefusal -> [Text]
     unread refusal = ["the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
 
@@ -1095,6 +1122,46 @@ exportDatabaseHandler dbName req = do
             | (kind, n) <- [("scenarios shipped with the database", length (filter saShipped scenarios)), ("saved scenarios", length (filter (not . saShipped) scenarios))]
             , n > 0
             ]
+
+{- | The flows an export names its own after, and the sentences saying which
+flows of a master data file were left out of them. 404 for a target the
+engine does not hold; 403 for a database whose licence keeps its inventory,
+since its flows are what an export would carry away; 400 naming the file of a
+flow list that cannot be read.
+-}
+flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> FlowsLike -> AppM (FlowTarget, [Text])
+flowTargetOf manager configs units = \case
+    LikeFlowList name -> do
+        list <- maybe (failWith err404 ("No flow list is named " <> name <> " in this engine's configuration.")) pure (flowListNamed manager name)
+        fromMasterFile name (flPath list)
+    LikeDatabase name -> do
+        refuseUnlessGranted ReadInventory name
+        master <- liftIO (maybe (pure Nothing) masterDataOf (M.lookup name configs))
+        case master of
+            Just path -> fromMasterFile name path
+            Nothing -> do
+                loaded <- liftIO (getDatabase manager name)
+                maybe (failWith err404 ("Database not loaded: " <> name)) (\ld -> pure (flowTargetFromDatabase name (ldDatabase ld), [])) loaded
+    LikeMethodCollection name -> do
+        collection <- liftIO (getMethodCollection manager name)
+        maybe (failWith err404 ("Method collection not loaded: " <> name)) (\c -> pure (flowTargetFromCollection units name c, [])) collection
+  where
+    fromMasterFile :: Text -> FilePath -> AppM (FlowTarget, [Text])
+    fromMasterFile name path = do
+        read' <- liftIO (try (BS.readFile path))
+        bytes <- either (\e -> unreadable (T.pack (show (e :: SomeException)))) pure read'
+        flowTargetFromMaster name <$> either (unreadable . T.pack) pure (parseElementaryExchanges bytes)
+      where
+        unreadable :: Text -> AppM a
+        unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
+
+-- | What renaming flows after a target reads: the engine's units and compartments, and its built-in synonym table.
+renamingContextFor :: DatabaseManager -> UnitConfig -> FlowTarget -> IO RenameContext
+renamingContextFor manager units target = renameContext units <$> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager <*> pure target
+
+-- | The lists of flows the configuration names, for an export to name its flows after.
+flowListsHandler :: AppM [FlowListInfo]
+flowListsHandler = asks (map (\l -> FlowListInfo (flName l) (flDescription l)) . dmFlowLists . aeDbManager)
 
 {- | What the package of a loaded database says of it: the licence it is served
 under, and the releases of the databases it links to.
@@ -1120,6 +1187,7 @@ crateInput manager ld fmt modification = do
                 , ciFormat = fmt
                 , ciChanges = changes
                 , ciMadeFrom = madeFrom'
+                , ciRenamedAfter = Nothing
                 }
   where
     config :: DatabaseConfig

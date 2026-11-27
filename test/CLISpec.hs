@@ -11,11 +11,12 @@ import Options.Applicative (
 import System.Exit (ExitCode (..))
 import Test.Hspec
 
+import API.Types.Database (FlowsLike (..))
 import CLI.Client (ImpactTarget (..), MethodRow (..), contributionPath, requireWire, resolveImpactTarget)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
 import Data.Aeson (object, (.=))
-import Data.Either (isLeft)
+import Data.Either (fromLeft, isLeft)
 import qualified Data.Text as T
 import Database.Edit (SpareChoice (..))
 
@@ -178,6 +179,14 @@ spec = do
         it "parses `database` with no subcommand → DbList" $ do
             cmd <- parseCmd ["database"]
             cmd `shouldBe` Database DbList
+
+        it "reads the target of `database export --flows-like` as kind:NAME, the name keeping any colon" $ do
+            let target t = case runParse ["database", "export", "x", "--format", "simapro", "--out", "x.zip", "--flows-like", t] of
+                    Right CLIConfig{command = Just (Database (DbExport args))} -> Right (deaFlowsLike args)
+                    other -> Left (fromLeft "another command" other)
+            map target ["flow-list:reader", "database:agb:3.2", "method-collection:EF"]
+                `shouldBe` map (Right . Just) [LikeFlowList "reader", LikeDatabase "agb:3.2", LikeMethodCollection "EF"]
+            map (isLeft . target) ["flow-list:", "list:reader", "reader"] `shouldBe` [True, True, True]
 
         it "parses `database list`" $ do
             cmd <- parseCmd ["database", "list"]

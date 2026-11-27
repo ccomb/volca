@@ -1,0 +1,15 @@
+- A database can be exported with its elementary flows written under the names
+  another piece of software knows: those of a list of flows the configuration
+  names, of a loaded database, or of a loaded method collection. Each flow
+  takes the name of the one flow of that list it is the same substance as, in
+  the same place or in a place that contains its own; a flow that has none, or
+  more than one, keeps its own name. The report on every flow
+  (`FLOW-RENAMING.csv`: the name it took or why it kept its own) comes with
+  the export, in the `ro-crate` package or in a zip holding the two. On the
+  command line: `database export DB --flows-like flow-list:NAME`
+  (or `database:NAME`, `method-collection:NAME`). A configuration names its
+  lists in `[[flow-lists]]` entries (`name`, `path` to the master data file of
+  the flows, `description`). Wire revision 131: `flowsLike` on
+  `POST /api/v1/db/{name}/export` (`{"flowList": name}`, `{"database": name}`
+  or `{"methodCollection": name}`), and `GET /api/v1/flow-lists`, which lists
+  the configured lists by name and description.
