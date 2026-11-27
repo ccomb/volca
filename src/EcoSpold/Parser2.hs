@@ -1403,7 +1403,9 @@ describes it: what a table of characterization factors, which names its flows
 by name and compartment alone, is missing to be read as a method.
 -}
 data MasterFlow = MasterFlow
-    { mfName :: !Text
+    { mfId :: !Text
+    -- ^ The @id@ attribute as written, empty when absent.
+    , mfName :: !Text
     , mfCompartment :: !Text
     , mfSubcompartment :: !Text
     , mfUnit :: !Text
@@ -1426,7 +1428,8 @@ parseElementaryExchanges bytes = do
         unit <- required "unitName" node
         Right
             MasterFlow
-                { mfName = name
+                { mfId = maybe "" bsToText (lookup "id" (XD.attributes node))
+                , mfName = name
                 , mfCompartment = top
                 , mfSubcompartment = fromMaybe "" (englishText "subcompartment" compartment)
                 , mfUnit = unit

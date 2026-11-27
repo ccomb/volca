@@ -180,6 +180,7 @@ library
                      , Database.Requirements
                      , Database.DependencyChoices
                      , Database.Export
+                     , Database.FlowTarget
                      , Database.ExportFormulas
                      , Database.ExportSupplier
                      , Search.Normalize
@@ -442,6 +443,7 @@ test-suite lca-tests
                      , MethodCacheSpec
                      , MethodUploadSpec
                      , FactorTableSpec
+                     , FlowTargetSpec
                      , MethodCatalogSpec
                      , MethodWriterCSVSpec
                      , MethodParserCSVStrictSpec

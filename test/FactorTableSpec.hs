@@ -39,10 +39,10 @@ indicator family category ind unit = map CT [family, category, ind, unit]
 
 master :: [MasterFlow]
 master =
-    [ MasterFlow "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9")
-    , MasterFlow "Occupation, forest" "natural resource" "land" "m2*year" Nothing
-    , MasterFlow "Nitrogen" "water" "unspecified" "kg" (Just "007727-37-9")
-    , MasterFlow "Nitrogen, organic bound" "water" "unspecified" "kg" (Just "7727-37-9")
+    [ MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9")
+    , MasterFlow "" "Occupation, forest" "natural resource" "land" "m2*year" Nothing
+    , MasterFlow "" "Nitrogen" "water" "unspecified" "kg" (Just "007727-37-9")
+    , MasterFlow "" "Nitrogen, organic bound" "water" "unspecified" "kg" (Just "7727-37-9")
     ]
 
 -- | The collections a workbook of these sheets reads to, against 'master'.
@@ -145,7 +145,7 @@ spec = do
         it "takes a flow the master data lists twice alike as one, and refuses one listed with two units" $ do
             let read' flows = void (familyCollections flows =<< readFactorTable =<< openWorkbook (buildWorkbook standard))
             read' (master <> take 1 master) `shouldBe` Right ()
-            read' (master <> [MasterFlow "Carbon dioxide, fossil" "air" "unspecified" "g" (Just "000124-38-9")])
+            read' (master <> [MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "g" (Just "000124-38-9")])
                 `shouldBe` Left "the master data gives these flows two units or CAS numbers: Carbon dioxide, fossil (air/unspecified)"
 
     describe "isFactorTable" $ do
@@ -172,7 +172,7 @@ spec = do
     describe "parseElementaryExchanges" $ do
         it "reads name, compartment, unit and CAS number" $
             parseElementaryExchanges masterXml
-                `shouldBe` Right [MasterFlow "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9"), MasterFlow "Water" "natural resource" "" "m3" Nothing]
+                `shouldBe` Right [MasterFlow "1" "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9"), MasterFlow "2" "Water" "natural resource" "" "m3" Nothing]
         it "refuses an exchange without a unit" $
             parseElementaryExchanges (BS8.pack "<validElementaryExchanges><elementaryExchange><name xml:lang=\"en\">X</name><compartment><compartment xml:lang=\"en\">air</compartment></compartment></elementaryExchange></validElementaryExchanges>")
                 `shouldSatisfy` isLeft
