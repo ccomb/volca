@@ -14,11 +14,11 @@ replaced with `[[compartment-mappings]]`) holds three kinds of row, named in its
   pop.` is EcoSpold 2's `air / non-urban air or from high stacks`. The row
   rewrites a flow and a factor line alike, and never joins two places one
   vocabulary keeps apart.
-- `if_absent`: two different places. `soil,forestry,,soil,non-agricultural,,if_absent`
-  says that a flow emitted to forest soil reads the factor written for
-  non-agricultural soil, but only under a method whose collection never writes
-  forestry. The EF 3.1 package has no forest soil, so the row holds there;
-  a method with forestry factors of its own keeps them. A comparison of two
+- `if_absent`: two different places. `water,groundwater,,water,surface water,,if_absent`
+  says that a flow emitted to groundwater reads the factor written for surface
+  water, but only under a method whose collection never writes groundwater.
+  The EF 3.1 package has no groundwater, so the row holds there; a method with
+  groundwater factors of its own keeps them. A comparison of two
   method collections reads the row's two places as one only when each
   collection writes one of them and never the other.
 - `within`: the first place is part of the second.
