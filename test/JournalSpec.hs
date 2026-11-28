@@ -297,6 +297,12 @@ spec = do
             replayOutcome ctx [event (Deleted [cheeseKey]), event (Created [cheese] [cheeseKey])]
                 `shouldSatisfy` failsWith "journal event 1 (delete)"
 
+        it "refuses a delete that would leave no process read from elsewhere" $
+            -- The supplier was read from the fixture, not written here: a
+            -- replay that would empty the database stops, as the live delete does.
+            replayOutcome ctx [event (Deleted [supplierPid])]
+                `shouldSatisfy` failsWith "no processes"
+
         it "refuses a delete of something the database does not have" $
             replayOutcome ctx [event (Deleted [cheeseKey])]
                 `shouldSatisfy` failsWith "Unknown process id"

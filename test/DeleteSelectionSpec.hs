@@ -261,12 +261,12 @@ spec = describe "Database.Edit delete-by-selection primitive" $ do
                 Left _ -> pure ()
                 Right _ -> expectationFailure "expected out-of-range ProcessId to fail"
 
-        it "refuses to delete every activity" $ do
+        it "rebuilds a database with no process when every activity goes" $ do
+            -- Whether a delete may empty a database is the caller's call
+            -- (refused below for one read from files); the rebuild just obeys.
             db <- buildOrFail (chainDB 500)
             let allPids = [0 .. dbActivityCount db - 1]
-            case deleteActivities allPids db of
-                Left _ -> pure ()
-                Right _ -> expectationFailure "expected delete-all to be refused"
+            fmap dbActivityCount (deleteActivities allPids db) `shouldBe` Right 0
 
     describe "planDeletion" $ do
         it "spares the suppliers the remaining activities use, however far upstream" $ do

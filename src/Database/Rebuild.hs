@@ -107,9 +107,11 @@ Steps, all pure:
   3. Rebuild interning tables, indexes, matrices and the product index from
      the surviving activity map via the shared loader builders.
 
-Fails (Left) when an out-of-range 'ProcessId' is requested, when the result
-would be empty, or when matrix construction reports an inconsistency (e.g. an
-unknown unit conversion under the given config).
+Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
+construction reports an inconsistency (e.g. an unknown unit conversion under
+the given config). A result with no process is a database like any other:
+whether a delete may empty one is the caller's to decide
+('Database.Journal.applyOp').
 -}
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do
@@ -120,9 +122,7 @@ deleteActivitiesWith unitConfig pids db = do
     let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (activityMap db)
         unlink = unlinkActivity survivors (M.map suppliedFrom removed)
         unlinkedMap = M.map unlink survivors
-    if M.null unlinkedMap
-        then Left "Refusing to delete: the result would have no processes"
-        else rebuildFromActivities unitConfig db unlinkedMap
+    rebuildFromActivities unitConfig db unlinkedMap
 
 {- | Resolve each requested 'ProcessId' to its @(activityUUID, productUUID)@ key.
 Every id must be in range – an out-of-range id is a caller error, surfaced as

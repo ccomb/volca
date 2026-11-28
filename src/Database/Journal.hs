@@ -101,6 +101,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
+import qualified Data.Vector as V
 import Data.Word (Word64)
 import System.Directory (doesFileExist, getFileSize)
 import System.FilePath ((</>))
@@ -125,6 +126,7 @@ import Database.Author (
     unitsStated,
     validateRecorded,
     withStatedUnits,
+    writtenHere,
  )
 import Database.Rebuild (
     deleteActivitiesWith,
@@ -135,7 +137,7 @@ import Database.Rebuild (
  )
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
-import Types (AllocationProperty (..), BioDirection (..), Compartment (..), Database (..), ExchangeLocation, Parameter (..), ParameterDefinition (..), ProcessRef (..), getActivity, locationCode, parseProcessRef, processRefText, propertyName, readExchangeLocation)
+import Types (Activity, AllocationProperty (..), BioDirection (..), Compartment (..), Database (..), ExchangeLocation, Parameter (..), ParameterDefinition (..), ProcessRef (..), getActivity, locationCode, parseProcessRef, processRefText, propertyName, readExchangeLocation)
 
 -- ---------------------------------------------------------------------------
 -- What a journal records
@@ -460,7 +462,15 @@ applyOne ctx = \case
             others -> Left (drift [target] others)
     Deleted targets -> do
         pids <- traverse (resolveProcess (acDb ctx)) targets
-        deleteActivitiesWith (acUnitConfig ctx) pids (acDb ctx)
+        remaining <- deleteActivitiesWith (acUnitConfig ctx) pids (acDb ctx)
+        -- A selection matching every process read from files or divided from
+        -- a parent is far more often a filter too wide, or a parent that
+        -- shrank, than a wish to empty the database. A database made only of
+        -- processes written here, as one created empty is, started with none,
+        -- and deleting its last one brings it back there.
+        if dbActivityCount remaining == 0 && not (all (uncurry writtenHere) (processes (acDb ctx)))
+            then Left "Refusing to delete: the result would have no processes"
+            else Right remaining
     Edited target editLines -> do
         inserts <- editedInserts ctx target editLines
         replaceActivities (acUnitConfig ctx) inserts (acDb ctx)
@@ -470,6 +480,8 @@ applyOne ctx = \case
         restatedRows <- traverse (restatedRow withParameters) (M.toList moved)
         replaceActivities (acUnitConfig ctx) restatedRows withParameters
   where
+    processes :: Database -> [(ProcessRef, Activity)]
+    processes db = zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable db))) (V.toList (dbActivities db))
     restatedRow db (pid, act) = do
         key <- processKey db pid
         pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}

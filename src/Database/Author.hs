@@ -74,6 +74,7 @@ module Database.Author (
     applyExchangeEdits,
     amountsBeforeEach,
     retextsAuthoredIdentity,
+    writtenHere,
     describeSelector,
     nameAdded,
     ChosenLines (..),
@@ -666,6 +667,14 @@ data ActivityText
       ActivityDescription [Text]
     deriving (Eq, Show)
 
+{- | Whether a process was written by an author here rather than read from a
+file or divided from a parent: its activity half is the one its name and
+location mint ('authoredActivityUUID'). An authored activity cannot be renamed
+in place ('retextsAuthoredIdentity'), so the two never drift apart.
+-}
+writtenHere :: ProcessRef -> Activity -> Bool
+writtenHere key act = prActivity key == authoredActivityUUID (activityName act) (activityLocation act)
+
 {- | Why an edit cannot restate this activity's texts, when it cannot. An
 authored activity's identity is minted from its name and location
 ('authoredActivityUUID'), so restating either would leave it under a key its
@@ -675,7 +684,7 @@ moves it to the identity its new name mints.
 -}
 retextsAuthoredIdentity :: ProcessRef -> Activity -> [ExchangeEdit] -> Maybe Text
 retextsAuthoredIdentity key act edits
-    | prActivity key == authoredActivityUUID (activityName act) (activityLocation act)
+    | writtenHere key act
     , any entersIdentity edits =
         Just "This process was written here and its name and location make its identity: rewrite it to rename or relocate it."
     | otherwise = Nothing
