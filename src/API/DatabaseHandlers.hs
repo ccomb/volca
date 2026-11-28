@@ -287,6 +287,7 @@ import Database.Manager (
     getDatabaseSetupInfo,
     getFlowSynonymGroups,
     getMergedCompartmentMap,
+    getMergedEnergyDensities,
     getMergedUnitConfig,
     getMethodCollection,
     listCompartmentMappings,
@@ -1155,9 +1156,9 @@ flowTargetOf manager configs units = \case
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
 
--- | What renaming flows after a target reads: the engine's units and compartments, and its built-in synonym table.
+-- | What renaming flows after a target reads: the engine's units, densities and compartments, and its built-in synonym table.
 renamingContextFor :: DatabaseManager -> UnitConfig -> FlowTarget -> IO RenameContext
-renamingContextFor manager units target = renameContext units <$> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager <*> pure target
+renamingContextFor manager units target = renameContext units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager <*> pure target
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]

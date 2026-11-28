@@ -28,13 +28,15 @@ module Database.FlowRenaming (
     renamingFile,
 ) where
 
+import Control.Applicative ((<|>))
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Csv as Csv
+import Data.Foldable (asum)
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, maybeToList)
+import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -45,7 +47,7 @@ import Data.Indexing (groupInOrder)
 import Database.FlowTarget (FlowTarget (..))
 import EcoSpold.Common (showFFloatTrim)
 import Method.Mapping (flowMediumSub, viewFor)
-import Method.Types (CompartmentMap (..), FlowDirection (..), Subcompartment (..))
+import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Subcompartment (..), lookupEnergyDensity)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
 import Types (
@@ -102,6 +104,7 @@ data Match
 -- | A target list indexed for the decision.
 data RenameContext = RenameContext
     { rcUnitConfig :: !UnitConfig
+    , rcDensities :: !EnergyDensityMap
     , rcTargetUnits :: !UnitDB
     , rcCompartments :: !CompartmentMap
     , rcSynonyms :: !SynonymDB
@@ -117,10 +120,11 @@ data RenameContext = RenameContext
 auto-extracted set may join names a method can share a factor across, which
 proves no identity.
 -}
-renameContext :: UnitConfig -> CompartmentMap -> SynonymDB -> FlowTarget -> RenameContext
-renameContext cfg cmap syn target =
+renameContext :: UnitConfig -> EnergyDensityMap -> CompartmentMap -> SynonymDB -> FlowTarget -> RenameContext
+renameContext cfg densities cmap syn target =
     RenameContext
         { rcUnitConfig = cfg
+        , rcDensities = densities
         , rcTargetUnits = ftUnits target
         , rcCompartments = cmap
         , rcSynonyms = syn
@@ -247,7 +251,7 @@ renameElementaryFlows ctx sdb =
         Unmatched why -> Left why
         Matched t rules place -> do
             stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
-            factors <- traverse (\uid -> (,) uid <$> factorInto (unitName stated) uid) (S.toAscList us)
+            factors <- traverse (\uid -> (,) uid <$> factorInto [f, t] (unitName stated) uid) (S.toAscList us)
             -- The database's own unit of that name, where it has one, so no unit is written twice.
             let written = M.findWithDefault stated (unitName stated) unitsByName
                 target' = t{bfUnitId = unitId written}
@@ -256,12 +260,24 @@ renameElementaryFlows ctx sdb =
                 , Move target' written (M.fromDistinctAscList factors)
                 )
 
-    factorInto :: Text -> UUID -> Either Kept Double
-    factorInto targetUnit uid
-        | unitKey cfg lineUnit == unitKey cfg targetUnit = Right 1
-        | otherwise = maybe (Left (UnknownConversion lineUnit targetUnit)) Right (convertUnit cfg lineUnit targetUnit 1)
+    -- A line of another dimension than the target (water in kg against m3)
+    -- crosses through the density scoring reads for the source's name, or
+    -- else the target's.
+    factorInto :: [BiosphereFlow] -> Text -> UUID -> Either Kept Double
+    factorInto named targetUnit uid =
+        maybe (Left (UnknownConversion lineUnit targetUnit)) Right $
+            sameDimension lineUnit targetUnit
+                <|> asum [densityFactor d | d <- mapMaybe (lookupEnergyDensity (rcDensities ctx) . bfName) named]
       where
         lineUnit = unitNameOf uid
+        densityFactor (EnergyDensity value perUnit ofUnit) =
+            ((\a b -> a * value * b) <$> sameDimension lineUnit ofUnit <*> sameDimension perUnit targetUnit)
+                <|> ((\a b -> a / value * b) <$> sameDimension lineUnit perUnit <*> sameDimension ofUnit targetUnit)
+
+    sameDimension :: Text -> Text -> Maybe Double
+    sameDimension from to
+        | unitKey cfg from == unitKey cfg to = Just 1
+        | otherwise = convertUnit cfg from to 1
 
     -- Turning back the flows heading to a held identifier frees no identifier
     -- a renamed flow had, so each round turns back at least one flow or ends.

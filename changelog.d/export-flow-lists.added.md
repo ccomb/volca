@@ -3,7 +3,9 @@
   names, of a loaded database, or of a loaded method collection. Each flow
   takes the name of the one flow of that list it is the same substance as, in
   the same place or in a place that contains its own; a flow that has none, or
-  more than one, keeps its own name. The report on every flow
+  more than one, keeps its own name. A quantity is converted into the unit of
+  the flow it takes, through the density scoring uses when the two units
+  measure different things (water written in kg, for a flow in m3). The report on every flow
   (`FLOW-RENAMING.csv`: the name it took or why it kept its own) comes with
   the export, in the `ro-crate` package or in a zip holding the two. On the
   command line: `database export DB --flows-like flow-list:NAME`

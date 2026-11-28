@@ -26,7 +26,7 @@ import Database.FlowRenaming
 import Database.FlowTarget (FlowTarget (..))
 import EcoSpold.Parser1 (generateUnitUUID)
 import qualified EcoSpold.Writer1 as ES1
-import Method.Types (CompartmentMap (..), buildCompartmentMapFromCSV)
+import Method.Types (CompartmentMap (..), EnergyDensityMap, buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
 import qualified SimaPro.Writer as SP
 import SynonymDB (SynonymDB, buildFromCSV)
 import TestHelpers (mkActivity, mkTechFlow, reference)
@@ -49,7 +49,7 @@ flow n name medium sub cas =
         }
 
 target :: [BiosphereFlow] -> FlowTarget
-target fs = FlowTarget "target" fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq"]]) S.empty
+target fs = FlowTarget "target" fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]]) S.empty
 
 unitNamed :: Text -> Unit
 unitNamed name = Unit (generateUnitUUID name) name name ""
@@ -67,7 +67,7 @@ synonyms :: [String] -> SynonymDB
 synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
 
 decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
-decide rows targets = decideRename (renameContext defaultUnitConfig compartments (synonyms rows) (target targets))
+decide rows targets = decideRename (renameContext defaultUnitConfig mempty compartments (synonyms rows) (target targets))
 
 -- | What a match says, in a form a test can compare.
 data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
@@ -153,7 +153,7 @@ decideSpec = do
             `shouldBe` SeenNone
     it "says when the one target's unit is unknown" $ do
         let t = flow 1 "Lead" Air air Nothing
-            ctx = renameContext defaultUnitConfig compartments (synonyms []) ((target [t]){ftUnknownUnits = S.singleton (bfId t)})
+            ctx = renameContext defaultUnitConfig mempty compartments (synonyms []) ((target [t]){ftUnknownUnits = S.singleton (bfId t)})
         seen (decideRename ctx (flow 9 "Lead" Air air Nothing)) `shouldBe` SeenUnknownUnit
     it "never renames a flow that states no compartment" $
         seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
@@ -212,7 +212,10 @@ inUnit :: Text -> BiosphereFlow -> BiosphereFlow
 inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameInto rows targets = renameElementaryFlows (renameContext unitTable compartments (synonyms rows) (target targets))
+renameInto rows targets = renameElementaryFlows (renameContext unitTable densities compartments (synonyms rows) (target targets))
+
+densities :: EnergyDensityMap
+densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
 
 unitTable :: UnitConfig
 unitTable =
@@ -260,6 +263,13 @@ renameSpec = do
         let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500])
         elementary sdb `shouldBe` [("Mercury", 3, "kg"), ("Mercury", 0.5, "kg")]
         [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("g", 1.0e-3), ("kg", 1)]]
+    it "converts a line of another dimension through the substance's density" $ do
+        let water = flow 14 "Water" Air air Nothing
+            waterT = inUnit "m3" (flow 24 "Water" Air air Nothing)
+            (sdb, rows) = renameInto [] [waterT] (inventory [water] [line water "kg" 2000])
+        decisions rows `shouldBe` [("Water", "renamed Water")]
+        elementary sdb `shouldBe` [("Water", 2, "m3")]
+        [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("kg", 1.0e-3)]]
     it "keeps a flow whole when one of its lines does not convert" $ do
         let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500, line mercury "m3" 1])
         decisions rows `shouldBe` [("Mercury", "no conversion m3 to kg")]

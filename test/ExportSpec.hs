@@ -69,7 +69,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "writes each flow under its target's name, and says how many keep theirs" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         let co2 = head (M.elems (dbBioFlows db))
-            into targets = serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (Just (renameContext defaultUnitConfig mempty emptySynonymDB (FlowTarget "list" targets (dbUnits db) mempty))) "exported" db
+            into targets = serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (Just (renameContext defaultUnitConfig mempty mempty emptySynonymDB (FlowTarget "list" targets (dbUnits db) mempty))) "exported" db
         case into [co2{bfName = "Carbon dioxide, fossil"}] of
             Left err -> expectationFailure (T.unpack err)
             Right (bytes, said, report) -> do
