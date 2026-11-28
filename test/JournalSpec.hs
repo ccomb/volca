@@ -42,6 +42,9 @@ import Database.Author (
     ExchangeSelector (..),
     FlowRef (..),
     ResolvedInsert (..),
+    authoredActivityUUID,
+    authoredProductUUID,
+    editingContext,
     validateAuthored,
  )
 import Database.Journal (
@@ -105,6 +108,8 @@ rightOf = either (const Nothing) Just
 spec :: Spec
 spec = do
     fixture <- runIO buildFixture
+    dependency <- runIO buildDepFixture
+    spellings <- runIO (either (fail . T.unpack) pure (buildFromCSV spellingsCSV))
     let ctx = AuthorContext{acDb = fixture, acDeps = [], acUnitConfig = defaultUnitConfig}
         cheeseKey = mintedKey fixture cheese
 
@@ -228,6 +233,43 @@ spec = do
                     let added = M.difference (dbUnits db) (dbUnits fixture)
                     map unitName (M.elems added) `shouldBe` ["t"]
                     [ex | act <- V.toList (dbActivities db), ex <- exchanges act, M.notMember (exchangeUnitId ex) (dbUnits db)] `shouldBe` []
+
+        it "keeps a process's identity once a dependency names its unit another way" $ do
+            -- Written in "t" when no row said "t": the write minted one, and
+            -- the identity came from it. A dependency added since brings a
+            -- "tonne" row, which answers "t" on replay; the identity the
+            -- journal recorded must still be the one the process gets, and
+            -- the second activity of the batch keeps its own.
+            let perTonne = cheese{aaProductUnit = "t"}
+                written = map (processRefText . riKey) (either (const []) fst (validateAuthored ctx{acUnitConfig = spellings} [perTonne, butter]))
+                later = editingContext spellings fixture [dependency{dbUnits = M.insert tonneUnitId (namedUnit tonneUnitId "tonne") (dbUnits dependency)}]
+            length written `shouldBe` 2
+            case replayJournal later [event (Created [perTonne, butter] written)] of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db -> S.fromList written `S.isSubsetOf` processKeys db `shouldBe` True
+
+        it "replays twins whose units are one unit spelt twice, and rewrites the second" $ do
+            -- A database with rows "kg" and "kilogram" held two processes,
+            -- one per row, before identities followed the unit. They stay two.
+            let twin = cheese{aaProductUnit = "kilogram"}
+                withKilogram = fixture{dbUnits = M.insert kilogramUnitId (namedUnit kilogramUnitId "kilogram") (dbUnits fixture)}
+                twinKey = processRefText (ProcessRef (authoredActivityUUID (aaName twin) (aaLocation twin)) (authoredProductUUID (aaProductName twin) "kilogram"))
+                journal =
+                    [ event (Created [cheese] [cheeseKey])
+                    , event (Created [twin] [twinKey])
+                    , event (Replaced twinKey twin{aaProductAmount = 2})
+                    ]
+            case replayJournal ctx{acDb = withKilogram, acUnitConfig = spellings} journal of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db -> S.fromList [cheeseKey, twinKey] `S.isSubsetOf` processKeys db `shouldBe` True
+
+        it "takes a process restated under another spelling of its unit for the one already there" $ do
+            -- The database has a "kilogram" row of its own, so the restatement
+            -- would otherwise mint from that row a twin of the cheese per "kg".
+            let withKilogram = fixture{dbUnits = M.insert kilogramUnitId (namedUnit kilogramUnitId "kilogram") (dbUnits fixture)}
+            withCheese <- either (fail . T.unpack) pure (replayJournal ctx{acDb = withKilogram} [event (Created [cheese] [cheeseKey])])
+            fmap (map (processRefText . riKey) . fst) (validateAuthored ctx{acDb = withCheese, acUnitConfig = spellings} [cheese{aaProductUnit = "kilogram"}])
+                `shouldBe` Right [cheeseKey]
 
         it "gives the same database every time it is replayed" $
             let journal = [event (Created [cheese] [cheeseKey]), event (Replaced cheeseKey cheese{aaProductAmount = 2})]
@@ -865,6 +907,17 @@ depActivity =
                     }
                 ]
         }
+
+-- | A unit table where each unit has several spellings, as the engine's own does.
+spellingsCSV :: BL.ByteString
+spellingsCSV = "name,dimension,factor\nkg,mass,1.0\nkilogram,mass,1.0\nt,mass,1000\ntonne,mass,1000"
+
+tonneUnitId, kilogramUnitId :: UUID
+tonneUnitId = mkUUID 11
+kilogramUnitId = mkUUID 12
+
+namedUnit :: UUID -> Text -> Unit
+namedUnit uid name = Unit{unitId = uid, unitName = name, unitSymbol = name, unitComment = ""}
 
 unitTable :: M.Map UUID Unit
 unitTable =

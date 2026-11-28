@@ -119,10 +119,11 @@ import Database.Author (
     ExchangeSelector (..),
     FlowRef (..),
     ResolvedInsert (..),
+    WithIdentity (..),
     applyExchangeEdits,
     unitsAdded,
     unitsStated,
-    validateAuthored,
+    validateRecorded,
     withStatedUnits,
  )
 import Database.Rebuild (
@@ -445,13 +446,14 @@ runs = \case
 applyOne :: AuthorContext -> JournalOp -> Either Text Database
 applyOne ctx = \case
     Created activities written -> do
-        resolved <- resolve activities
+        -- Paired by rank: a list of another length is a drift the comparison reports.
+        resolved <- resolve (zipWith WithIdentity activities (map parseProcessRef written <> repeat Nothing))
         let minted = map (processRefText . riKey) resolved
         if minted == written
             then insertActivities (acUnitConfig ctx) resolved (acDb ctx)
             else Left (drift written minted)
     Replaced target activity -> do
-        resolved <- resolve [activity]
+        resolved <- resolve [WithIdentity activity (parseProcessRef target)]
         case map (processRefText . riKey) resolved of
             [minted]
                 | minted == target -> replaceActivities (acUnitConfig ctx) resolved (acDb ctx)
@@ -471,7 +473,7 @@ applyOne ctx = \case
     restatedRow db (pid, act) = do
         key <- processKey db pid
         pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
-    resolve = bimap (T.intercalate "; ") fst . validateAuthored ctx
+    resolve = bimap (T.intercalate "; ") fst . validateRecorded ctx
 
 {- | The rows an edit writes: the edited activity, and its siblings when the
 edit changes what belongs to the activity rather than to one product.

@@ -103,13 +103,14 @@ import Database.Author (
     ExchangeSelector,
     ResolvedInsert (..),
     RestatedLine (..),
+    WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
     editingContext,
     inputSelector,
     lineSelector,
     retextsAuthoredIdentity,
-    validateAuthored,
+    validateRecorded,
  )
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.History (Carried, Journal (..), Provenance (..), describeJournal, namerFor)
@@ -819,11 +820,17 @@ judgeWrite manager dbName verb authored =
                 ctx <- authorContext manager (ldDatabase loaded)
                 required <- stillRequired manager dbName
                 pure $ do
-                    (resolved, warnings) <- first Malformed (validateAuthored ctx authored)
+                    (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
                     maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
                     required
                     JudgedWrite ctx resolved warnings <$> operation resolved
   where
+    -- A replace keeps the identity of the process it addresses, whichever
+    -- spelling of its unit the body states.
+    addressed :: Database -> Maybe ProcessRef
+    addressed db = case verb of
+        CreateActivities -> Nothing
+        ReplaceActivity target -> parseProcessRef (canonicalTarget db target)
     {- The operation is what gets journalled and what gets applied - one
     description, so the record and the result cannot disagree. Its identities
     are the canonical ones minted here, which is also what a replay compares
