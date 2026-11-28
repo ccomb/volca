@@ -249,7 +249,7 @@ import Database.Edit (
 import Database.Export (ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenameContext, renameContext, renamingFile, renamingReportCSV)
-import Database.FlowTarget (FlowTarget, flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster)
+import Database.FlowTarget (FlowTarget, flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -313,6 +313,7 @@ import Database.Manager (
     removeFlowSynonyms,
     removeMethodCollection,
     removeUnitDefs,
+    resolveDataPath,
     setDataPath,
     setUploadDescription,
     setUploadDisplayName,
@@ -353,6 +354,7 @@ import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), provenanceStr
 import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
+import OlcaSchema.Package (isOlcaPackage, readPackage)
 import Service (Exclusions (..))
 import Types (
     AddedAt,
@@ -1134,12 +1136,12 @@ flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> Fl
 flowTargetOf manager configs units = \case
     LikeFlowList name -> do
         list <- maybe (failWith err404 ("No flow list is named " <> name <> " in this engine's configuration.")) pure (flowListNamed manager name)
-        fromMasterFile name (flPath list)
+        flowsAt name (flPath list)
     LikeDatabase name -> do
         refuseUnlessGranted ReadInventory name
         master <- liftIO (maybe (pure Nothing) masterDataOf (M.lookup name configs))
         case master of
-            Just path -> fromMasterFile name path
+            Just path -> flowsAt name path
             Nothing -> do
                 loaded <- liftIO (getDatabase manager name)
                 maybe (failWith err404 ("Database not loaded: " <> name)) (\ld -> pure (flowTargetFromDatabase name (ldDatabase ld), [])) loaded
@@ -1147,11 +1149,17 @@ flowTargetOf manager configs units = \case
         collection <- liftIO (getMethodCollection manager name)
         maybe (failWith err404 ("Method collection not loaded: " <> name)) (\c -> pure (flowTargetFromCollection units name c, [])) collection
   where
-    fromMasterFile :: Text -> FilePath -> AppM (FlowTarget, [Text])
-    fromMasterFile name path = do
-        read' <- liftIO (try (BS.readFile path))
-        bytes <- either (\e -> unreadable (T.pack (show (e :: SomeException)))) pure read'
-        flowTargetFromMaster name <$> either (unreadable . T.pack) pure (parseElementaryExchanges bytes)
+    -- A master data file, or an openLCA package of reference flows (a zip, or its extracted folder).
+    flowsAt :: Text -> FilePath -> AppM (FlowTarget, [Text])
+    flowsAt name path = do
+        resolved <- either unreadable pure =<< liftIO (resolveDataPath path)
+        package <- liftIO (isOlcaPackage resolved)
+        if package
+            then flowTargetFromPackage name <$> (either unreadable pure =<< liftIO (readPackage resolved))
+            else do
+                read' <- liftIO (try (BS.readFile resolved))
+                bytes <- either (\e -> unreadable (T.pack (show (e :: SomeException)))) pure read'
+                flowTargetFromMaster name <$> either (unreadable . T.pack) pure (parseElementaryExchanges bytes)
       where
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)

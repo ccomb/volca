@@ -7,6 +7,7 @@ module FlowTargetSpec (spec) where
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
+import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
@@ -19,6 +20,9 @@ import Database.FlowTarget
 import EcoSpold.Parser2 (MasterFlow (..), parseElementaryExchanges)
 import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
 import Method.Types
+import OlcaPackageFixture (writePackage)
+import OlcaSchema.Package (readPackage)
+import System.IO.Temp (withSystemTempDirectory)
 import TestHelpers (loadSampleDatabase)
 import Types (BiosphereFlow (..), Database (..), Medium (..))
 import qualified Types as VT
@@ -97,6 +101,24 @@ spec = do
             why `shouldSatisfy` any (\s -> "not-a-uuid" `T.isInfixOf` s && "Bad" `T.isInfixOf` s)
         it "knows every unit" $
             ftUnknownUnits target `shouldBe` S.empty
+
+    describe "flowTargetFromPackage" $ do
+        let fromFixture = withSystemTempDirectory "olca-list" $ \dir -> do
+                writePackage dir
+                either (fail . T.unpack) (pure . flowTargetFromPackage "olca") =<< readPackage dir
+        it "takes the elementary flows of an openLCA package, each under its medium" $ do
+            (target, _) <- fromFixture
+            sort [(bfName f, VT.bfCompartment f) | f <- ftFlows target]
+                `shouldBe` [ ("carbon dioxide", Just (VT.Compartment Air Nothing))
+                           , ("iron ore", Just (VT.Compartment NaturalResource (Just "ground")))
+                           , ("zinc", Just (VT.Compartment Soil Nothing))
+                           ]
+        it "states each flow in the reference unit of its reference property" $ do
+            (target, _) <- fromFixture
+            [VT.unitName <$> M.lookup (bfUnitId f) (ftUnits target) | f <- ftFlows target] `shouldBe` replicate 3 (Just "kg")
+        it "leaves out an elementary flow whose category names no medium, and says so" $ do
+            (_, leftOut) <- fromFixture
+            leftOut `shouldSatisfy` any ("pollination" `T.isInfixOf`)
 
     describe "flowTargetFromDatabase" $
         it "takes the database's flows and units as they are" $ do

@@ -34,6 +34,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..))
+import Zip (zipFiles)
 
 {- | Run the export handler against an empty database manager. The success type
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
@@ -82,6 +83,23 @@ fixtureList =
         , "</validElementaryExchanges>"
         ]
 
+{- | An openLCA package holding one elementary flow, carbon dioxide, written as
+openLCA writes its reference flows: the flow, its property, its unit group.
+-}
+fixturePackage :: BL.ByteString
+fixturePackage =
+    zipFiles
+        [ ("openlca.json", "{\"schemaVersion\":5}")
+        , ("unit_groups/" <> massGroup <> ".json", "{\"@type\":\"UnitGroup\",\"@id\":\"" <> BC.pack massGroup <> "\",\"name\":\"Units of mass\",\"units\":[{\"@type\":\"Unit\",\"@id\":\"" <> BC.pack kg <> "\",\"name\":\"kg\",\"conversionFactor\":1.0,\"isRefUnit\":true}]}")
+        , ("flow_properties/" <> mass <> ".json", "{\"@type\":\"FlowProperty\",\"@id\":\"" <> BC.pack mass <> "\",\"name\":\"Mass\",\"unitGroup\":{\"@id\":\"" <> BC.pack massGroup <> "\"}}")
+        , ("flows/" <> carbon <> ".json", "{\"@type\":\"Flow\",\"@id\":\"" <> BC.pack carbon <> "\",\"name\":\"Carbon dioxide, fossil\",\"category\":\"Elementary flows/Emission to air/unspecified\",\"flowType\":\"ELEMENTARY_FLOW\",\"cas\":\"000124-38-9\",\"flowProperties\":[{\"@type\":\"FlowPropertyFactor\",\"isRefFlowProperty\":true,\"flowProperty\":{\"@id\":\"" <> BC.pack mass <> "\"},\"conversionFactor\":1.0}]}")
+        ]
+  where
+    massGroup = "93a60a57-a4c8-11da-a746-0800200c9a66"
+    kg = "20aadc24-a391-41cf-b340-3e4529f44bde"
+    mass = "93a60a56-a3c8-11da-a746-0800200b9a66"
+    carbon = "7e1f2c3d-4b5a-4c6d-8e9f-0a1b2c3d4e5f"
+
 -- | The four-activity fixture, under the name and licence given.
 sampleNamed :: Text -> Licence -> DatabaseConfig
 sampleNamed name licence =
@@ -115,7 +133,8 @@ withRenamingManager body =
     withSystemTempDirectory "flow-list" $ \dir -> do
         let path = dir </> "ElementaryExchanges.xml"
         writeFile path fixtureList
-        dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "fixture" path (Just "Two flows written for the tests"), FlowListConfig "moved" (dir </> "moved.xml") Nothing]} NoCache
+        BL.writeFile (dir </> "reference-flows.zip") fixturePackage
+        dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "fixture" path (Just "Two flows written for the tests"), FlowListConfig "moved" (dir </> "moved.xml") Nothing, FlowListConfig "package" (dir </> "reference-flows.zip") Nothing]} NoCache
         addDatabase dbm (sampleNamed "sample" LicenceUnstated)
         addDatabase dbm (sampleNamed "kept" (LicenceOwn OwnLicence{ownText = "Ours", ownRefused = S.fromList [ReadInventory], ownAttribution = AttributionRequired, ownAcceptance = NoAcceptance}))
         loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
@@ -189,6 +208,13 @@ spec = do
                 let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
                 (length carbon, all ("5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11" `T.isInfixOf`) carbon) `shouldBe` (1, True)
 
+        it "names its flows after an openLCA package of reference flows" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "package")
+                report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
+                let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
+                (length carbon, all ("7e1f2c3d-4b5a-4c6d-8e9f-0a1b2c3d4e5f" `T.isInfixOf`) carbon) `shouldBe` (1, True)
+
         it "puts the report in the package with ro-crate" $
             withRenamingManager $ \dbm -> do
                 files <- filesOf =<< exportLike dbm "ecospold1" (Just "ro-crate") (LikeFlowList "fixture")
@@ -213,7 +239,7 @@ spec = do
         it "lists the configured flow lists by name and description" $
             withRenamingManager $ \dbm ->
                 (fmap (map (\l -> (fliName l, fliDescription l))) <$> runHandler (runApp (envOf dbm) flowListsHandler))
-                    `shouldReturn` Right [("fixture", Just "Two flows written for the tests"), ("moved", Nothing)]
+                    `shouldReturn` Right [("fixture", Just "Two flows written for the tests"), ("moved", Nothing), ("package", Nothing)]
 
         it "answers 400 naming the file of a flow list that cannot be read" $
             withRenamingManager $ \dbm -> do

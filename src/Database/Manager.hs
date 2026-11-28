@@ -28,6 +28,7 @@ module Database.Manager (
 
     -- * Format detection
     detectDirectoryFormat,
+    resolveDataPath,
 
     -- * Re-exports
     DepLoadResult (..),

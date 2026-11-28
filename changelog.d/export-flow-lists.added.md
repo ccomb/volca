@@ -12,7 +12,7 @@
   command line: `database export DB --flows-like flow-list:NAME`
   (or `database:NAME`, `method-collection:NAME`). A configuration names its
   lists in `[[flow-lists]]` entries (`name`, `path` to the master data file of
-  the flows, `description`). Wire revision 131: `flowsLike` on
+  the flows or to an openLCA JSON-LD package of them, `description`). Wire revision 131: `flowsLike` on
   `POST /api/v1/db/{name}/export` (`{"flowList": name}`, `{"database": name}`
   or `{"methodCollection": name}`), and `GET /api/v1/flow-lists`, which lists
   the configured lists by name and description.

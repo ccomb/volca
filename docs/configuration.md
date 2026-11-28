@@ -290,8 +290,10 @@ A `[[flow-lists]]` entry names a list of elementary flows that an export can
 write a database's flows under the names of (`flowsLike` on
 `POST /api/v1/db/{name}/export`, `--flows-like flow-list:NAME` on the command
 line). Its `path` is a master data file in the format an EcoSpold 2 release
-ships its flows in (`MasterData/ElementaryExchanges.xml`); a relative path is
-read from the directory of this file. `GET /api/v1/flow-lists` lists the
+ships its flows in (`MasterData/ElementaryExchanges.xml`), or an openLCA JSON-LD
+package of elementary flows (a zip, or the folder it extracts to), each flow
+placed by its category and stated in the reference unit of its reference
+property; a relative path is read from the directory of this file. `GET /api/v1/flow-lists` lists the
 entries by name and description, never by path. A file that cannot be read
 refuses the export that names it, with the path. The engine reads the file
 when an export names it; at start it only says which configured files are
