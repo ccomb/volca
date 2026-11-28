@@ -54,6 +54,7 @@ module Database.Author (
     -- * What the database can take
     ResolvedInsert (..),
     validateAuthored,
+    validateRecorded,
     resolveProcess,
     withStatedUnits,
     unitsStated,
@@ -85,10 +86,12 @@ module Database.Author (
     authoredBioFlowUUID,
 ) where
 
+import Control.Applicative ((<|>))
+import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
 import Data.Indexing (repeated)
-import Data.List (nub)
+import Data.List (find, nub)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Text (Text)
@@ -150,7 +153,7 @@ import Types (
     withAmount,
     withFormula,
  )
-import UnitConversion (UnitConfig, UnitReading (..), convertUnit, isKnownUnit, readUnit, unitKey)
+import UnitConversion (UnitConfig (ucUnits), UnitReading (..), convertUnit, isKnownUnit, readUnit, unitKey)
 
 -- ---------------------------------------------------------------------------
 -- Deterministic identity
@@ -287,9 +290,11 @@ read from SimaPro records each amount in the base unit of its dimension, so it
 has no row for a kWh or a t*km, and writing it a link to an EcoSpold 2
 supplier sold by the kWh would be refused for want of one. The dependency's
 row is adopted instead, as its product flow already is. A unit the edited
-database names itself, under any of its spellings, keeps its own row, and of
-two dependencies naming one unit the first one's row is adopted, so every
-spelling keeps one row.
+database has a row for, under any spelling, keeps its own row, and of two
+dependencies naming one unit the first one's row is adopted, so every unit
+keeps one row: a line in @t*km@ against a @tkm@ row would otherwise meet a
+second answer in a dependency's @metric ton*km@ row, and be refused as
+ambiguous.
 -}
 editingContext :: UnitConfig -> Database -> [Database] -> AuthorContext
 editingContext cfg db deps =
@@ -300,7 +305,7 @@ editingContext cfg db deps =
 
     adopt :: UnitDB -> Unit -> UnitDB
     adopt units u
-        | any (`M.member` unitIndex cfg units) (spellings u) = units
+        | or [sameUnit cfg s held | s <- spellings u, held <- M.keys (unitIndex cfg units)] = units
         | otherwise = M.insert (unitId u) u units
 
     spellings :: Unit -> [Text]
@@ -341,8 +346,22 @@ that check, each in the direction it means. What *is* checked here is that the
 batch does not mint one key twice, since no intent makes that coherent.
 -}
 validateAuthored :: AuthorContext -> [AuthoredActivity] -> Either [Text] ([ResolvedInsert], [Text])
-validateAuthored given activities =
-    case partitionEithers (map (validateOne ctx) activities) of
+validateAuthored given = validateRecorded given . map (,Nothing)
+
+{- | 'validateAuthored' for activities that may already have an identity: the
+one a journal recorded when it wrote them, or the process a replace addresses.
+
+An identity is minted from the name of the unit row the product unit resolves
+to, and which row answers depends on the dependencies of the moment: a product
+written in @t@ when no row said @t@ got a row of its own, and once a dependency
+bringing a @tonne@ row is added, that row answers instead. The recorded
+identity is kept whenever a spelling of the same unit mints it, so the process
+keeps its identity, and a replay still stops on an identity no spelling mints,
+which only a change in minting itself produces.
+-}
+validateRecorded :: AuthorContext -> [(AuthoredActivity, Maybe ProcessRef)] -> Either [Text] ([ResolvedInsert], [Text])
+validateRecorded given activities =
+    case partitionEithers (map (uncurry (validateOne ctx)) activities) of
         ([], oks) ->
             let inserts = map fst oks
              in case repeated (map riKey inserts) of
@@ -351,7 +370,7 @@ validateAuthored given activities =
         (errs, _) -> Left (concat errs)
   where
     ctx :: AuthorContext
-    ctx = withStatedUnits (concatMap unitsStated activities) given
+    ctx = withStatedUnits (concatMap (unitsStated . fst) activities) given
 
     duplicateMessage :: ProcessRef -> Text
     duplicateMessage key =
@@ -359,11 +378,11 @@ validateAuthored given activities =
             <> processRefText key
             <> "): same name, location, product and unit."
 
-validateOne :: AuthorContext -> AuthoredActivity -> Either [Text] (ResolvedInsert, [Text])
-validateOne ctx a =
+validateOne :: AuthorContext -> AuthoredActivity -> Maybe ProcessRef -> Either [Text] (ResolvedInsert, [Text])
+validateOne ctx a recorded =
     case (productChecks, partitionEithers (map (resolveExchange . alExchange) (aaExchanges a)), mProductUnit) of
         ([], ([], resolved), Just (unitRef, unitLabel)) ->
-            let key = ProcessRef (authoredActivityUUID (aaName a) (aaLocation a)) (authoredProductUUID (aaProductName a) unitLabel)
+            let key = identityOf ctx a recorded unitLabel
                 productExchange =
                     TechnosphereExchange
                         { techFlowId = prProduct key
@@ -1778,6 +1797,34 @@ withStatedUnits stated given = foldl' record given stated
                 db = acDb ctx
              in ctx{acDb = db{dbUnits = M.insert (unitId minted) minted (dbUnits db)}}
         | otherwise = ctx
+
+{- | The identity of an authored activity whose product unit resolved to the row
+named @label@.
+
+Each spelling of that unit, in the table or among the database's rows, mints
+an identity the activity may already have: the recorded one when it is among
+them, else one the database already holds, so a process restated under
+another spelling of its unit is the process already there, else the one the
+row's own name mints.
+-}
+identityOf :: AuthorContext -> AuthoredActivity -> Maybe ProcessRef -> Text -> ProcessRef
+identityOf ctx a recorded label =
+    fromMaybe (keyFor label) (mfilter (`elem` possible) recorded <|> find held possible)
+  where
+    cfg :: UnitConfig
+    cfg = acUnitConfig ctx
+
+    keyFor :: Text -> ProcessRef
+    keyFor unit = ProcessRef (authoredActivityUUID (aaName a) (aaLocation a)) (authoredProductUUID (aaProductName a) unit)
+
+    possible :: [ProcessRef]
+    possible = map keyFor (nub (label : filter (sameUnit cfg label) spellings))
+
+    spellings :: [Text]
+    spellings = M.keys (ucUnits cfg) <> [key | u <- M.elems (dbUnits (acDb ctx)), key <- [unitName u, unitSymbol u], not (T.null (T.strip key))]
+
+    held :: ProcessRef -> Bool
+    held key = M.member (prActivity key, prProduct key) (dbProcessIdLookup (acDb ctx))
 
 -- | A unit row an author's statement brings in, keyed on the table's spelling of it.
 mintedUnit :: Text -> Unit
