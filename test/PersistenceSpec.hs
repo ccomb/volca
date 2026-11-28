@@ -542,6 +542,19 @@ spec = describe "persisting an edit" $ do
                 processKeysOf restarted "lyocell" `shouldReturn` keys
                 suppliersOf restarted "lyocell" `shouldReturn` Set.singleton "mill"
 
+        it "lets its last process go, and loads empty after a restart" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                milled <- head' <$> processKeysOf manager "mill"
+                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
+                fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
+                keys <- processKeysOf manager "lyocell"
+                (void <$> deleteActivitiesInDB manager "lyocell" noOrigin (deleteIds keys)) `shouldReturn` Right ()
+                processKeysOf manager "lyocell" `shouldReturn` []
+                restarted <- initDatabaseManager defaultConfig UseCache
+                mustLoad restarted "lyocell"
+                processKeysOf restarted "lyocell" `shouldReturn` []
+
         it "is deleted with its home" $
             withBakeryAndMill $ \dataRoot manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
