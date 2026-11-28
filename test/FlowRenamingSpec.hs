@@ -85,6 +85,9 @@ seen = \case
 air :: Maybe Text
 air = Just "urban air close to ground"
 
+co2 :: Maybe Text
+co2 = Just "124-38-9"
+
 spec :: Spec
 spec = do
     describe "decideRename" decideSpec
@@ -125,9 +128,23 @@ decideSpec = do
     it "does not follow a chain of pairs" $
         seen (decide ["Acrylic acid,Acrylate", "Acrylate,\"Acrylate, ion\""] [flow 1 "Acrylate, ion" Water Nothing Nothing] (flow 9 "Acrylic acid" Water Nothing Nothing))
             `shouldBe` SeenNone
-    it "keeps the source name when two targets qualify, naming both" $
-        seen (decide ["Zinc,Zinc II"] [flow 1 "Zinc" Air air Nothing, flow 2 "Zinc II" Air air Nothing] (flow 9 "Zinc" Air air Nothing))
-            `shouldBe` SeenSeveral ["Zinc", "Zinc II"]
+    it "takes, among several targets at its place, the one bearing its own name" $
+        seen
+            ( decide
+                []
+                [flow 1 "Carbon dioxide" Air air co2, flow 2 "Carbon dioxide, fossil" Air air co2, flow 3 "Carbon dioxide, peat oxidation" Air air co2]
+                (flow 9 "Carbon dioxide, fossil" Air air co2)
+            )
+            `shouldBe` SeenMatched "Carbon dioxide, fossil" (SameName :| [SameCAS]) SamePlace
+    it "keeps the source name when two targets qualify and none bears its name, naming both" $
+        seen (decide ["Zinc,Zinc II", "Zinc,\"Zinc, ion\""] [flow 1 "Zinc II" Air air Nothing, flow 2 "Zinc, ion" Air air Nothing] (flow 9 "Zinc" Air air Nothing))
+            `shouldBe` SeenSeveral ["Zinc II", "Zinc, ion"]
+    it "keeps the source name when two targets at its place bear its name" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing, flow 2 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead"]
+    it "lets no name settle a tie in a wider place" $
+        seen (decide ["Lead,Lead II"] [flow 1 "Lead" Water (Just "surface water") Nothing, flow 2 "Lead II" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead II"]
     it "does not reach, by CAS, a target the synonym table files as another substance" $
         seen
             ( decide

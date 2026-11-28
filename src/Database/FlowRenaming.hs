@@ -6,7 +6,8 @@
 A flow is renamed only on proof of identity, and only when the proof points at
 exactly one target: the same identifier, the same name, the same CAS number for
 the same substance, or one row of the built-in synonym table joining the two
-names. The target must sit at the source's place, spelt through the @same@ rows
+names. When several targets at the source's own place qualify, the one bearing
+the source's name is taken, if only one does. The target must sit at the source's place, spelt through the @same@ rows
 of the compartment table; when the target list has no flow at all at that
 place, at the place a @within@ row says contains it. An @if_absent@ row lends a
 factor between two places neither of which contains the other, so it never
@@ -143,7 +144,7 @@ decideRename :: RenameContext -> BiosphereFlow -> Match
 decideRename ctx source = case bfCompartment source of
     Nothing -> Unmatched NoCandidate
     Just _
-        | not (null exact) -> settle (placeOf source) exact
+        | not (null exact) -> settle (placeOf source) (ownNameWins exact)
         | S.notMember place (rcPlaces ctx)
         , Just wider <- widened ->
             settle (const Widened) [c | c@(f, _) <- candidates, flowMediumSub cmap f == wider]
@@ -152,6 +153,13 @@ decideRename ctx source = case bfCompartment source of
     cmap = rcCompartments ctx
     place = flowMediumSub cmap source
     exact = [c | c@(f, _) <- candidates, flowMediumSub cmap f == place]
+    -- A name the target spells as the source does outweighs a CAS number or
+    -- a table row, which a family of substances can share ("Carbon dioxide,
+    -- fossil" and "Carbon dioxide"); only at the source's own place, and only
+    -- when one target bears it.
+    ownNameWins cs = case filter (elem SameName . snd) cs of
+        [one] -> [one]
+        _ -> cs
     widened = case place of
         (Just medium, sub) -> (,) (Just medium) <$> M.lookup (medium, sub) (cmWithin cmap)
         _ -> Nothing
