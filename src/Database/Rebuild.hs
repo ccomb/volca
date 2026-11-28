@@ -111,7 +111,7 @@ Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
 construction reports an inconsistency (e.g. an unknown unit conversion under
 the given config). A result with no process is a database like any other:
 whether a delete may empty one is the caller's to decide
-('Database.Edit.deleteActivitiesInDB').
+('Database.Journal.applyOp').
 -}
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do

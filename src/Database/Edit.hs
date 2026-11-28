@@ -1630,7 +1630,6 @@ deleteActivitiesInDB manager dbName origin req =
         -- and no line in the journal saying an empty deletion happened.
         Right [] -> pure (Right (outcome plan uploaded []))
         Right targets
-            | emptiesFiles targets -> pure (Left "Refusing to delete: the result would have no processes")
             | drRun req == DryRun ->
                 fmap (outcome plan uploaded . dryRunWarnings)
                     <$> editedDatabase manager dbName loaded (pure (Deleted targets))
@@ -1640,15 +1639,6 @@ deleteActivitiesInDB manager dbName origin req =
       where
         uploaded :: Bool
         uploaded = dcIsUploaded (ldConfig loaded)
-
-        -- A selection that matches every process of a database read from
-        -- files is far more often a filter too wide than a wish to empty it.
-        -- A database created empty is only its journal: having no process is
-        -- where it started, and where deleting its last one brings it back.
-        emptiesFiles :: [Text] -> Bool
-        emptiesFiles targets =
-            dcReading (ldConfig loaded) /= FromJournal
-                && length targets == V.length (dbActivities (ldDatabase loaded))
 
         -- A database with files relinks when the edit is saved; one without
         -- cannot, and the dry run says what the real call will warn.
