@@ -142,6 +142,12 @@ decideSpec = do
     it "keeps the source name when two targets at its place bear its name" $
         seen (decide [] [flow 1 "Lead" Air air Nothing, flow 2 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
             `shouldBe` SeenSeveral ["Lead", "Lead"]
+    it "takes, among targets of one name at its place, the one that spells the place as it does" $
+        seen (decide [] [flow 1 "Butanol" Water (Just "surface water") Nothing, flow 2 "Butanol" Water (Just "river") Nothing] (flow 9 "Butanol" Water (Just "river") Nothing))
+            `shouldBe` SeenMatched "Butanol" (SameName :| []) SamePlace
+    it "keeps the source name when two targets spell its place as it does" $
+        seen (decide [] [flow 1 "Lead" Water (Just "river") Nothing, flow 2 "Lead" Water (Just "river") Nothing, flow 3 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "river") Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead", "Lead"]
     it "lets no name settle a tie in a wider place" $
         seen (decide ["Lead,Lead II"] [flow 1 "Lead" Water (Just "surface water") Nothing, flow 2 "Lead II" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
             `shouldBe` SeenSeveral ["Lead", "Lead II"]

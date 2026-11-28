@@ -7,7 +7,8 @@ A flow is renamed only on proof of identity, and only when the proof points at
 exactly one target: the same identifier, the same name, the same CAS number for
 the same substance, or one row of the built-in synonym table joining the two
 names. When several targets at the source's own place qualify, the one bearing
-the source's name is taken, if only one does. The target must sit at the source's place, spelt through the @same@ rows
+the source's name is taken, if only one does; then the one spelling the place
+as the source does, if only one does. The target must sit at the source's place, spelt through the @same@ rows
 of the compartment table; when the target list has no flow at all at that
 place, at the place a @within@ row says contains it. An @if_absent@ row lends a
 factor between two places neither of which contains the other, so it never
@@ -144,7 +145,7 @@ decideRename :: RenameContext -> BiosphereFlow -> Match
 decideRename ctx source = case bfCompartment source of
     Nothing -> Unmatched NoCandidate
     Just _
-        | not (null exact) -> settle (placeOf source) (ownNameWins exact)
+        | not (null exact) -> settle (placeOf source) (ownPlaceWins (ownNameWins exact))
         | S.notMember place (rcPlaces ctx)
         , Just wider <- widened ->
             settle (const Widened) [c | c@(f, _) <- candidates, flowMediumSub cmap f == wider]
@@ -157,7 +158,11 @@ decideRename ctx source = case bfCompartment source of
     -- a table row, which a family of substances can share ("Carbon dioxide,
     -- fossil" and "Carbon dioxide"); only at the source's own place, and only
     -- when one target bears it.
-    ownNameWins cs = case filter (elem SameName . snd) cs of
+    ownNameWins = onlyOne (elem SameName . snd)
+    -- Likewise the place spelt as the source spells it, among the spellings a
+    -- list writes one place in ("river", "surface water", "fresh water").
+    ownPlaceWins = onlyOne ((== SamePlace) . placeOf source . fst)
+    onlyOne keep cs = case filter keep cs of
         [one] -> [one]
         _ -> cs
     widened = case place of

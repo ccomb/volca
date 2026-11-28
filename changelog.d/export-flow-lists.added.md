@@ -3,7 +3,8 @@
   names, of a loaded database, or of a loaded method collection. Each flow
   takes the name of the one flow of that list it is the same substance as, in
   the same place or in a place that contains its own. When several qualify at
-  its own place, the one spelt as the flow is taken, if only one is; a flow
+  its own place, the one spelt as the flow is taken, if only one is, then the one whose place is
+  spelt as the flow's, if only one is; a flow
   that has none, or several otherwise, keeps its own name. A quantity is converted into the unit of
   the flow it takes, through the density scoring uses when the two units
   measure different things (water written in kg, for a flow in m3). The report on every flow
