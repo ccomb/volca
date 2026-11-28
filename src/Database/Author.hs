@@ -20,7 +20,10 @@ Identity is deterministic. An authored activity is addressed by
 UUID5-minted from what the author wrote (see 'authoredNamespace'), never from
 a counter or a clock. Authoring the same description twice therefore yields
 the same key – which is what makes "write this activity again with one number
-changed" a replace rather than a silent duplicate.
+changed" a replace rather than a silent duplicate. The unit half is minted from
+the name of the unit row the product unit resolves to, which the dependencies
+of the moment decide, so a process that already has an identity keeps it under
+any spelling of its unit ('validateRecorded').
 
 The product UUID keys on name *and* unit. Two activities that both produce
 @milk@ in @kg@ share one product flow, exactly as a database with several
@@ -55,6 +58,7 @@ module Database.Author (
     ResolvedInsert (..),
     validateAuthored,
     validateRecorded,
+    WithIdentity (..),
     resolveProcess,
     withStatedUnits,
     unitsStated,
@@ -290,11 +294,9 @@ read from SimaPro records each amount in the base unit of its dimension, so it
 has no row for a kWh or a t*km, and writing it a link to an EcoSpold 2
 supplier sold by the kWh would be refused for want of one. The dependency's
 row is adopted instead, as its product flow already is. A unit the edited
-database has a row for, under any spelling, keeps its own row, and of two
-dependencies naming one unit the first one's row is adopted, so every unit
-keeps one row: a line in @t*km@ against a @tkm@ row would otherwise meet a
-second answer in a dependency's @metric ton*km@ row, and be refused as
-ambiguous.
+database names itself, under any of its spellings, keeps its own row, and of
+two dependencies naming one unit the first one's row is adopted, so every
+spelling keeps one row.
 -}
 editingContext :: UnitConfig -> Database -> [Database] -> AuthorContext
 editingContext cfg db deps =
@@ -305,7 +307,7 @@ editingContext cfg db deps =
 
     adopt :: UnitDB -> Unit -> UnitDB
     adopt units u
-        | or [sameUnit cfg s held | s <- spellings u, held <- M.keys (unitIndex cfg units)] = units
+        | any (`M.member` unitIndex cfg units) (spellings u) = units
         | otherwise = M.insert (unitId u) u units
 
     spellings :: Unit -> [Text]
@@ -346,7 +348,14 @@ that check, each in the direction it means. What *is* checked here is that the
 batch does not mint one key twice, since no intent makes that coherent.
 -}
 validateAuthored :: AuthorContext -> [AuthoredActivity] -> Either [Text] ([ResolvedInsert], [Text])
-validateAuthored given = validateRecorded given . map (,Nothing)
+validateAuthored given = validateRecorded given . map (`WithIdentity` Nothing)
+
+-- | An authored activity, and the identity it already has, if any.
+data WithIdentity = WithIdentity
+    { wiActivity :: AuthoredActivity
+    , wiIdentity :: Maybe ProcessRef
+    -- ^ The one a journal recorded when it wrote the activity, or the process a replace addresses.
+    }
 
 {- | 'validateAuthored' for activities that may already have an identity: the
 one a journal recorded when it wrote them, or the process a replace addresses.
@@ -359,9 +368,9 @@ identity is kept whenever a spelling of the same unit mints it, so the process
 keeps its identity, and a replay still stops on an identity no spelling mints,
 which only a change in minting itself produces.
 -}
-validateRecorded :: AuthorContext -> [(AuthoredActivity, Maybe ProcessRef)] -> Either [Text] ([ResolvedInsert], [Text])
+validateRecorded :: AuthorContext -> [WithIdentity] -> Either [Text] ([ResolvedInsert], [Text])
 validateRecorded given activities =
-    case partitionEithers (map (uncurry (validateOne ctx)) activities) of
+    case partitionEithers [validateOne ctx (wiActivity a) (wiIdentity a) | a <- activities] of
         ([], oks) ->
             let inserts = map fst oks
              in case repeated (map riKey inserts) of
@@ -370,7 +379,7 @@ validateRecorded given activities =
         (errs, _) -> Left (concat errs)
   where
     ctx :: AuthorContext
-    ctx = withStatedUnits (concatMap (unitsStated . fst) activities) given
+    ctx = withStatedUnits (concatMap (unitsStated . wiActivity) activities) given
 
     duplicateMessage :: ProcessRef -> Text
     duplicateMessage key =

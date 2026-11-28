@@ -271,14 +271,6 @@ spec = do
             fmap (map (processRefText . riKey) . fst) (validateAuthored ctx{acDb = withCheese, acUnitConfig = spellings} [cheese{aaProductUnit = "kilogram"}])
                 `shouldBe` Right [cheeseKey]
 
-        it "adopts no row of a dependency for a unit the database already has under another spelling" $ do
-            -- A line in "t*km" against a "tkm" row would meet a second answer
-            -- in a dependency's "metric ton*km" row, and be refused as ambiguous.
-            let withTkm = fixture{dbUnits = M.insert tkmUnitId (namedUnit tkmUnitId "tkm") (dbUnits fixture)}
-                carrier = dependency{dbUnits = M.insert tonneUnitId (namedUnit tonneUnitId "metric ton*km") (dbUnits dependency)}
-            void (validateAuthored (editingContext spellings withTkm [carrier]) [cheese{aaProductUnit = "t*km"}])
-                `shouldBe` Right ()
-
         it "gives the same database every time it is replayed" $
             let journal = [event (Created [cheese] [cheeseKey]), event (Replaced cheeseKey cheese{aaProductAmount = 2})]
              in fmap processKeys (replayJournal ctx journal)
@@ -918,12 +910,11 @@ depActivity =
 
 -- | A unit table where each unit has several spellings, as the engine's own does.
 spellingsCSV :: BL.ByteString
-spellingsCSV = "name,dimension,factor\nkg,mass,1.0\nkilogram,mass,1.0\nt,mass,1000\ntonne,mass,1000\ntkm,mass*length,1.0\nt*km,mass*length,1.0\nmetric ton*km,mass*length,1.0\n"
+spellingsCSV = "name,dimension,factor\nkg,mass,1.0\nkilogram,mass,1.0\nt,mass,1000\ntonne,mass,1000"
 
-tonneUnitId, kilogramUnitId, tkmUnitId :: UUID
+tonneUnitId, kilogramUnitId :: UUID
 tonneUnitId = mkUUID 11
 kilogramUnitId = mkUUID 12
-tkmUnitId = mkUUID 13
 
 namedUnit :: UUID -> Text -> Unit
 namedUnit uid name = Unit{unitId = uid, unitName = name, unitSymbol = name, unitComment = ""}

@@ -1,7 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : Database.Edit
@@ -104,6 +103,7 @@ import Database.Author (
     ExchangeSelector,
     ResolvedInsert (..),
     RestatedLine (..),
+    WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
     editingContext,
@@ -820,13 +820,14 @@ judgeWrite manager dbName verb authored =
                 ctx <- authorContext manager (ldDatabase loaded)
                 required <- stillRequired manager dbName
                 pure $ do
-                    (resolved, warnings) <- first Malformed (validateRecorded ctx (map (,addressed (ldDatabase loaded)) authored))
+                    (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
                     maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
                     required
                     JudgedWrite ctx resolved warnings <$> operation resolved
   where
     -- A replace keeps the identity of the process it addresses, whichever
     -- spelling of its unit the body states.
+    addressed :: Database -> Maybe ProcessRef
     addressed db = case verb of
         CreateActivities -> Nothing
         ReplaceActivity target -> parseProcessRef (canonicalTarget db target)
