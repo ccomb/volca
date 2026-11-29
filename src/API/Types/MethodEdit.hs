@@ -138,8 +138,13 @@ out, or null, is the empty one, as in a category imported from a CSV.
 -}
 instance FromJSON CompartmentAPI where
     parseJSON = withObject "CompartmentAPI" $ \o ->
-        parseClosed (Object (KM.union (KM.filter (/= Null) o) blank))
+        parseClosed (Object (KM.unionWith orBlank o blank))
       where
+        -- Only the two known keys take a default: an unknown one, null or not, is refused.
+        orBlank :: Value -> Value -> Value
+        orBlank Null given = given
+        orBlank sent _ = sent
+        blank :: KM.KeyMap Value
         blank = KM.fromList [("subcompartment", String ""), ("qualifier", String "")]
 
 -- | What one request does to a collection's categories. Read from the five words below; any other is refused naming them.

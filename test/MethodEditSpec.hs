@@ -143,6 +143,7 @@ spec = describe "changing a method collection of one's own" $ do
         eitherDecode "{\"medium\":\"air\"}" `shouldBe` air
         eitherDecode "{\"medium\":\"air\",\"subcompartment\":null,\"qualifier\":null}" `shouldBe` air
         (eitherDecode "{\"medium\":\"air\",\"sub\":\"urban\"}" :: Either String CompartmentAPI) `shouldSatisfy` isLeft
+        (eitherDecode "{\"medium\":\"air\",\"subcompartement\":null}" :: Either String CompartmentAPI) `shouldSatisfy` isLeft
     it "sets a factor, records one line, and a reload gives the same collection" $
         withScratchDataDir $ do
             (manager, category, methane) <- copyWithMethane
