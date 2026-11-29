@@ -19,7 +19,7 @@ module Database.FlowTarget (
 import Data.Either (partitionEithers)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import qualified Data.Set as S
+
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
@@ -29,7 +29,7 @@ import Data.Indexing (groupInOrder)
 import EcoSpold.Parser1 (generateUnitUUID)
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Mapping (isExclusionCF, isPatternCF)
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..))
+import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..))
 import qualified Method.Types as MT
 import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
@@ -37,15 +37,15 @@ import Types (BiosphereFlow (..), Compartment (..), Database (..), Unit (..), Un
 import UnitConversion (UnitConfig, isKnownUnit)
 
 data FlowTarget = FlowTarget
-    { ftName :: !Text
-    -- ^ The configured name the export request used.
-    , ftFlows :: ![BiosphereFlow]
+    { ftFlows :: ![BiosphereFlow]
     , ftUnits :: !UnitDB
-    -- ^ Every unit a flow of 'ftFlows' is stated in.
-    , ftUnknownUnits :: !(S.Set UUID)
-    {- ^ Flows whose stated unit is not one a flow is measured in: a method
-    collection read from ILCD states the unit of its result there.
+    {- ^ Every unit a flow of 'ftFlows' is measured in. A method collection
+    read from ILCD states some factors in the unit of its result, which is
+    not here: a flow renamed into one would be written in no unit a reader
+    knows.
     -}
+    , ftLeftOut :: ![Text]
+    -- ^ One sentence per reason flows of the source were left out.
     }
 
 -- | Why a flow of a list cannot be a target.
@@ -57,11 +57,9 @@ left out: a compartment that names no medium, or an identifier that is not a
 UUID, either of which would make a renamed flow say something the list never
 said.
 -}
-flowTargetFromMaster :: Text -> [MasterFlow] -> (FlowTarget, [Text])
+flowTargetFromMaster :: Text -> [MasterFlow] -> FlowTarget
 flowTargetFromMaster name masters =
-    ( FlowTarget name flows (unitsOf (map mfUnit masters)) S.empty
-    , leftOutSentences name leftOut
-    )
+    FlowTarget flows (unitsOf (map mfUnit masters)) (leftOutSentences name leftOut)
   where
     (leftOut, flows) = partitionEithers (map fromMaster masters)
     fromMaster mf = case (UUID.fromText (mfId mf), parseMedium (mfCompartment mf)) of
@@ -84,9 +82,9 @@ flows are written: each placed by its category and stated in the reference unit
 of its reference property. A flow with neither place nor unit is left out, and
 said.
 -}
-flowTargetFromPackage :: Text -> P.Package -> (FlowTarget, [Text])
+flowTargetFromPackage :: Text -> P.Package -> FlowTarget
 flowTargetFromPackage name pkg =
-    (FlowTarget name flows (referenceUnits pkg) S.empty, leftOutSentences name leftOut)
+    FlowTarget flows (referenceUnits pkg) (leftOutSentences name leftOut)
   where
     (leftOut, flows) = partitionEithers [fromFlow f | f <- M.elems (P.pkFlows pkg), P.flType f == P.ElementaryFlow]
     fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
@@ -107,22 +105,25 @@ leftOutSentences name leftOut =
         NoUnit -> "their reference property has no unit"
 
 -- | A loaded database's flows and units as they are.
-flowTargetFromDatabase :: Text -> Database -> FlowTarget
-flowTargetFromDatabase name db = FlowTarget name (M.elems (dbBioFlows db)) (dbUnits db) S.empty
+flowTargetFromDatabase :: Database -> FlowTarget
+flowTargetFromDatabase db = FlowTarget (M.elems (dbBioFlows db)) (dbUnits db) []
 
 {- | One flow per identifier a method collection characterises, named, placed
 and stated as the first of its factors writes it. Pattern and exclusion rows
-characterise families of flows, not a flow, and give none.
+characterise families of flows, not a flow, and give none. A factor is placed
+as scoring places it, through the compartment table; one whose compartment
+still names no medium is left out, and said.
 -}
-flowTargetFromCollection :: UnitConfig -> Text -> MethodCollection -> FlowTarget
-flowTargetFromCollection cfg name collection =
+flowTargetFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> FlowTarget
+flowTargetFromCollection cfg cmap name collection =
     FlowTarget
-        { ftName = name
-        , ftFlows = map toFlow (M.elems firstById)
-        , ftUnits = unitsOf (map mcfUnit (M.elems firstById))
-        , ftUnknownUnits = M.keysSet (M.filter (not . isKnownUnit cfg . mcfUnit) firstById)
+        { ftFlows = flows
+        , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
+        , ftLeftOut = leftOutSentences name leftOut
         }
   where
+    (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
+    firstById :: M.Map UUID MethodCF
     firstById =
         M.fromListWith
             (\_ first' -> first')
@@ -131,19 +132,26 @@ flowTargetFromCollection cfg name collection =
             , cf <- methodFactors m
             , not (isExclusionCF cf || isPatternCF cf)
             ]
-    toFlow cf =
-        BiosphereFlow
-            { bfId = mcfFlowRef cf
-            , bfName = mcfFlowName cf
-            , bfUnitId = generateUnitUUID (mcfUnit cf)
-            , bfSynonyms = M.empty
-            , bfCAS = mcfCAS cf
-            , bfSubstanceId = Nothing
-            , bfCompartment = mcfCompartment cf >>= placed
-            }
+    toFlow :: MethodCF -> Either (LeftOut, Text) BiosphereFlow
+    toFlow cf = case mcfCompartment cf of
+        Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\", with no compartment")
+        Just stated@(MT.Compartment medium _ _) -> case placed (MT.normalizeCompartment cmap stated) of
+            Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\" at \"" <> medium <> "\"")
+            Just place ->
+                Right
+                    BiosphereFlow
+                        { bfId = mcfFlowRef cf
+                        , bfName = mcfFlowName cf
+                        , bfUnitId = generateUnitUUID (mcfUnit cf)
+                        , bfSynonyms = M.empty
+                        , bfCAS = mcfCAS cf
+                        , bfSubstanceId = Nothing
+                        , bfCompartment = Just place
+                        }
     -- A qualifier stays in the subcompartment, as databases write it
     -- (@groundwater, long-term@), so a long-term target is never taken for
     -- the place without it.
+    placed :: MT.Compartment -> Maybe Compartment
     placed (MT.Compartment medium sub qualifier) =
         either (const Nothing) (\m -> Just (Compartment m (nonEmpty (T.intercalate ", " (filter (not . T.null) [sub, qualifier]))))) (parseMedium medium)
 

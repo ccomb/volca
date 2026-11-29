@@ -11,7 +11,6 @@ import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
@@ -26,7 +25,7 @@ import Database.FlowRenaming
 import Database.FlowTarget (FlowTarget (..))
 import EcoSpold.Parser1 (generateUnitUUID)
 import qualified EcoSpold.Writer1 as ES1
-import Method.Types (CompartmentMap (..), EnergyDensityMap, buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
+import Method.Types (CompartmentMap (..), EnergyDensityMap, Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
 import qualified SimaPro.Writer as SP
 import SynonymDB (SynonymDB, buildFromCSV)
 import TestHelpers (mkActivity, mkTechFlow, reference)
@@ -49,7 +48,7 @@ flow n name medium sub cas =
         }
 
 target :: [BiosphereFlow] -> FlowTarget
-target fs = FlowTarget "target" fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]]) S.empty
+target fs = FlowTarget fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]]) []
 
 unitNamed :: Text -> Unit
 unitNamed name = Unit (generateUnitUUID name) name name ""
@@ -67,7 +66,7 @@ synonyms :: [String] -> SynonymDB
 synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
 
 decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
-decide rows targets = decideRename (renameContext defaultUnitConfig mempty compartments (synonyms rows) (target targets))
+decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows)) (target targets))
 
 -- | What a match says, in a form a test can compare.
 data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
@@ -174,10 +173,10 @@ decideSpec = do
     it "never renames into another medium" $
         seen (decide [] [flow 1 "Water" Air air Nothing] (flow 9 "Water" Water Nothing Nothing))
             `shouldBe` SeenNone
-    it "says when the one target's unit is unknown" $ do
-        let t = flow 1 "Lead" Air air Nothing
-            ctx = renameContext defaultUnitConfig mempty compartments (synonyms []) ((target [t]){ftUnknownUnits = S.singleton (bfId t)})
-        seen (decideRename ctx (flow 9 "Lead" Air air Nothing)) `shouldBe` SeenUnknownUnit
+    it "widens nothing where a table read first makes the place an if_absent row" $ do
+        let theirs = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,fresh water,,if_absent\n"))
+            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms [])) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
+        seen (decideRename ctx (flow 9 "Lead" Water (Just "lake") Nothing)) `shouldBe` SeenNone
     it "never renames a flow that states no compartment" $
         seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
             `shouldBe` SeenNone
@@ -189,11 +188,11 @@ decideSpec = do
             `shouldBe` SeenMatched "Water, well" (SynonymPair :| []) SamePlace
     describe "a within row of the compartment table" $ do
         it "lends a factor as an if_absent row does, and widens a place" $
-            fmap (\c -> (M.size (cmIfAbsent c), M.size (cmWithin c))) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,surface water,,within\n"))
-                `shouldBe` Right (1, 1)
+            fmap (M.elems . cmRedirects) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,surface water,,within\n"))
+                `shouldBe` Right [Within (Subcompartment "surface water")]
         it "is not an if_absent row's twin: an if_absent row widens nothing" $
-            fmap (\c -> (M.size (cmIfAbsent c), M.size (cmWithin c))) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,groundwater,,water,surface water,,if_absent\n"))
-                `shouldBe` Right (1, 0)
+            fmap (M.elems . cmRedirects) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,groundwater,,water,surface water,,if_absent\n"))
+                `shouldBe` Right [IfAbsent (Subcompartment "surface water")]
 
 -- ---------------------------------------------------------------------------
 -- A whole database renamed
@@ -210,7 +209,7 @@ inventory flows lines' =
         , sdbTechFlows = M.singleton productId (mkTechFlow productId "Product")
         , sdbBioFlows = M.fromList [(bfId f, f) | f <- flows]
         , sdbWasteFlows = M.empty
-        , sdbUnits = TestHelpers.units <> M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "g", "m3", "kBq", "Bq"]]
+        , sdbUnits = TestHelpers.units <> M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "g", "m3", "MJ", "kBq", "Bq"]]
         , sdbDocumentation = noDocumentation
         , sdbParameters = M.empty
         , sdbProductSystems = []
@@ -235,7 +234,7 @@ inUnit :: Text -> BiosphereFlow -> BiosphereFlow
 inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameInto rows targets = renameElementaryFlows (renameContext unitTable densities compartments (synonyms rows) (target targets))
+renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets))
 
 densities :: EnergyDensityMap
 densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
@@ -243,7 +242,7 @@ densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,v
 unitTable :: UnitConfig
 unitTable =
     either (error . T.unpack) id . UnitConversion.buildFromCSV . BL8.pack . unlines $
-        ["name,dimension,factor", "kg,mass,1.0", "g,mass,0.001", "m3,volume,1.0", "kBq,/time,1.0", "Bq,/time,0.001"]
+        ["name,dimension,factor", "kg,mass,1.0", "g,mass,0.001", "m3,volume,1.0", "MJ,energy,1.0", "kBq,/time,1.0", "Bq,/time,0.001"]
 
 -- | The elementary lines of the one activity.
 elementaryLines :: SimpleDatabase -> [Exchange]
@@ -293,6 +292,16 @@ renameSpec = do
         decisions rows `shouldBe` [("Water", "renamed Water")]
         elementary sdb `shouldBe` [("Water", 2, "m3")]
         [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("kg", 1.0e-3)]]
+    it "keeps a flow whose name states a density of zero, rather than divide by it" $ do
+        let gas = inUnit "MJ" (flow 15 "Gas, 0 MJ per kg" Air air Nothing)
+            gasT = flow 25 "Gas, 0 MJ per kg" Air air Nothing
+        decisions (snd (renameInto [] [gasT] (inventory [gas] [line gas "MJ" 1])))
+            `shouldBe` [("Gas, 0 MJ per kg", "no conversion MJ to kg")]
+    it "keeps a flow whose one target is stated in a unit the target does not hold" $ do
+        let lead = flow 16 "Lead" Air air Nothing
+            leadT = inUnit "kg CO2 eq" (flow 26 "Lead" Air air Nothing)
+        decisions (snd (renameInto [] [leadT] (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Lead", "target unit unknown")]
     it "keeps a flow whole when one of its lines does not convert" $ do
         let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500, line mercury "m3" 1])
         decisions rows `shouldBe` [("Mercury", "no conversion m3 to kg")]

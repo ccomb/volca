@@ -102,7 +102,7 @@ import API.Types (
     ValueReading (..),
  )
 import Method.Mapping (isExclusionCF, isPatternCF, patternPrefix, viewFor)
-import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Subcompartment (..), normalizeCompartment)
+import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Subcompartment (..), normalizeCompartment, redirectTarget)
 import Service.Compare (Cascade (..), Rung (..), Sides (..), cascadeWith, close, pairOn, refusing)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeNameKeepUnit)
@@ -619,7 +619,7 @@ crossings cmap (Sides b o) = Sides (across b o) (across o b)
         reached :: M.Map (Text, Text) Int
         reached = M.fromListWith (+) [(to, 1) | (_, to) <- admitted]
     rows :: [((Text, Text), (Text, Text))]
-    rows = [(placeKey medium from, placeKey medium to) | ((medium, Subcompartment from), Subcompartment to) <- M.toList (cmIfAbsent cmap)]
+    rows = [(placeKey medium from, placeKey medium to) | ((medium, Subcompartment from), Subcompartment to) <- M.toList (redirectTarget <$> cmRedirects cmap)]
     -- The row's places are canonical spellings: only the folding a factor's place goes through applies.
     placeKey :: Medium -> Text -> (Text, Text)
     placeKey medium sub = let key = compartmentKey mempty (Compartment (mediumText medium) sub T.empty) in (ckMedium key, ckSub key)

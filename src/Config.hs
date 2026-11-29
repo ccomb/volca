@@ -170,8 +170,9 @@ data Config = Config
     deriving (Show, Eq, Generic)
 
 {- | A list of elementary flows a database can be exported under the names of:
-the master data file of the flows another piece of software knows, as an
-EcoSpold 2 release ships it (@MasterData/ElementaryExchanges.xml@).
+the flows another piece of software knows, in the master data file an EcoSpold
+2 release ships (@MasterData/ElementaryExchanges.xml@), or in an openLCA
+JSON-LD package of elementary flows (a zip, or the folder it extracts to).
 -}
 data FlowListConfig = FlowListConfig
     { flName :: !Text

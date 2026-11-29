@@ -7,10 +7,10 @@ module FlowTargetSpec (spec) where
 
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
-import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -78,7 +78,8 @@ spec = do
 
     describe "flowTargetFromMaster" $ do
         let Right masters = parseElementaryExchanges masterXml
-            (target, leftOut) = flowTargetFromMaster "list" masters
+            target = flowTargetFromMaster "list" masters
+            leftOut = ftLeftOut target
         it "files each flow under its medium and subcompartment" $
             map VT.bfCompartment (ftFlows target)
                 `shouldBe` [Just (VT.Compartment Air (Just "urban air close to ground")), Just (VT.Compartment NaturalResource (Just "in ground"))]
@@ -91,39 +92,37 @@ spec = do
             leftOut `shouldBe` []
         it "leaves out a flow whose compartment names no medium, and says so" $ do
             let odd' = MasterFlow idA "Odd" "nonsense" "" "kg" Nothing
-                (t, why) = flowTargetFromMaster "list" (odd' : drop 1 masters)
+                t = flowTargetFromMaster "list" (odd' : drop 1 masters)
             map bfName (ftFlows t) `shouldBe` ["Gravel"]
-            why `shouldSatisfy` any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s)
+            ftLeftOut t `shouldSatisfy` any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s)
         it "leaves out a flow whose identifier is not a UUID, and says so" $ do
             let bad = MasterFlow "not-a-uuid" "Bad" "air" "" "kg" Nothing
-                (t, why) = flowTargetFromMaster "list" (bad : drop 1 masters)
+                t = flowTargetFromMaster "list" (bad : drop 1 masters)
             map bfName (ftFlows t) `shouldBe` ["Gravel"]
-            why `shouldSatisfy` any (\s -> "not-a-uuid" `T.isInfixOf` s && "Bad" `T.isInfixOf` s)
-        it "knows every unit" $
-            ftUnknownUnits target `shouldBe` S.empty
+            ftLeftOut t `shouldSatisfy` any (\s -> "not-a-uuid" `T.isInfixOf` s && "Bad" `T.isInfixOf` s)
 
     describe "flowTargetFromPackage" $ do
         let fromFixture = withSystemTempDirectory "olca-list" $ \dir -> do
                 writePackage dir
                 either (fail . T.unpack) (pure . flowTargetFromPackage "olca") =<< readPackage dir
         it "takes the elementary flows of an openLCA package, each under its medium" $ do
-            (target, _) <- fromFixture
+            target <- fromFixture
             sort [(bfName f, VT.bfCompartment f) | f <- ftFlows target]
                 `shouldBe` [ ("carbon dioxide", Just (VT.Compartment Air Nothing))
                            , ("iron ore", Just (VT.Compartment NaturalResource (Just "ground")))
                            , ("zinc", Just (VT.Compartment Soil Nothing))
                            ]
         it "states each flow in the reference unit of its reference property" $ do
-            (target, _) <- fromFixture
+            target <- fromFixture
             [VT.unitName <$> M.lookup (bfUnitId f) (ftUnits target) | f <- ftFlows target] `shouldBe` replicate 3 (Just "kg")
         it "leaves out an elementary flow whose category names no medium, and says so" $ do
-            (_, leftOut) <- fromFixture
+            leftOut <- ftLeftOut <$> fromFixture
             leftOut `shouldSatisfy` any ("pollination" `T.isInfixOf`)
 
     describe "flowTargetFromDatabase" $
         it "takes the database's flows and units as they are" $ do
             db <- loadSampleDatabase "SAMPLE.min"
-            let target = flowTargetFromDatabase "db" db
+            let target = flowTargetFromDatabase db
             length (ftFlows target) `shouldBe` M.size (dbBioFlows db)
             all (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` True
 
@@ -131,23 +130,32 @@ spec = do
         it "holds one flow per identifier, whatever the methods characterising it" $ do
             let exclusion = (factor idB "!Carbon dioxide" "kg"){mcfFlowRef = uuid idB}
                 target =
-                    flowTargetFromCollection defaultUnitConfig "c" $
+                    flowTargetFromCollection defaultUnitConfig mempty "c" $
                         collection [method "one" [factor idA "Carbon dioxide" "kg", exclusion], method "two" [factor idA "Carbon dioxide" "kg"]]
             map bfId (ftFlows target) `shouldBe` [uuid idA]
         it "leaves out pattern rows" $
-            map bfName (ftFlows (flowTargetFromCollection defaultUnitConfig "c" (collection [method "one" [factor idA "Occupation, *" "m2*year"]])))
+            map bfName (ftFlows (flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Occupation, *" "m2*year"]])))
                 `shouldBe` []
-        it "takes a factor stated in a result's unit as a flow of unknown unit" $ do
+        it "holds no unit for a factor stated in a result's unit" $ do
             let target =
-                    flowTargetFromCollection defaultUnitConfig "c" $
+                    flowTargetFromCollection defaultUnitConfig mempty "c" $
                         collection [method "one" [factor idA "Carbon dioxide" "kg CO2 eq", factor idB "Methane" "kg"]]
-            ftUnknownUnits target `shouldBe` S.singleton (uuid idA)
+            [(bfName f, M.member (bfUnitId f) (ftUnits target)) | f <- ftFlows target] `shouldBe` [("Carbon dioxide", False), ("Methane", True)]
+        it "places a factor through the compartment table, as scoring does" $ do
+            let land = (factor idA "Occupation, forest" "m2*year"){mcfCompartment = Just (Compartment "land occupation" "" "")}
+                table = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f\nland occupation,,,natural resource,land,\n"))
+            map VT.bfCompartment (ftFlows (flowTargetFromCollection defaultUnitConfig table "c" (collection [method "one" [land]])))
+                `shouldBe` [Just (VT.Compartment NaturalResource (Just "land"))]
+        it "leaves out a factor whose compartment names no medium, and says so" $ do
+            let odd' = (factor idA "Odd" "kg"){mcfCompartment = Just (Compartment "nonsense" "" "")}
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [odd', factor idB "Methane" "kg"]])
+            (map bfName (ftFlows target), ftLeftOut target) `shouldSatisfy` \(names, why) -> names == ["Methane"] && any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s) why
         it "holds the unit of every flow" $ do
-            let target = flowTargetFromCollection defaultUnitConfig "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
+            let target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
             map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True]
         it "keeps a long-term qualifier in the subcompartment" $ do
             let longTerm = (factor idA "Zinc" "kg"){mcfCompartment = Just (Compartment "water" "groundwater" "long-term")}
-                target = flowTargetFromCollection defaultUnitConfig "c" (collection [method "one" [longTerm]])
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])
             map VT.bfCompartment (ftFlows target) `shouldBe` [Just (VT.Compartment Water (Just "groundwater, long-term"))]
 
     describe "an openLCA impact category" $

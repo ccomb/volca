@@ -246,10 +246,10 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (Exported (..), ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
-import Database.FlowRenaming (RenameContext, renameContext, renamingFile, renamingReportCSV)
-import Database.FlowTarget (FlowTarget, flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage)
+import Database.FlowRenaming (RenameContext, RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
+import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -313,7 +313,6 @@ import Database.Manager (
     removeFlowSynonyms,
     removeMethodCollection,
     removeUnitDefs,
-    resolveDataPath,
     setDataPath,
     setUploadDescription,
     setUploadDisplayName,
@@ -326,6 +325,7 @@ import Database.Manager (
     unloadDatabase,
     unloadFlowSynonyms,
     unloadUnitDefs,
+    withExtracted,
  )
 import qualified Database.Quality as Quality
 import Database.RelinkMapping (readSupplierMapping)
@@ -1084,18 +1084,18 @@ exportDatabaseHandler dbName req = do
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
     target <- traverse (\like -> (,) like <$> flowTargetOf dbManager configs units like) (derFlowsLike req)
-    renaming <- liftIO (traverse (renamingContextFor dbManager units . fst . snd) target)
+    renaming <- liftIO (traverse (renamingContextFor dbManager units . snd) target)
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
-    (bytes, warnings, report) <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (likeSentence . fst) target <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
             (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
             (Nothing, Nothing) -> bytes
-    pure (addHeader (encodeExportWarnings (foldMap (snd . snd) target <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
+    pure (addHeader (encodeExportWarnings (foldMap (ftLeftOut . snd) target <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = \case
@@ -1126,13 +1126,13 @@ exportDatabaseHandler dbName req = do
             , n > 0
             ]
 
-{- | The flows an export names its own after, and the sentences saying which
-flows of a master data file were left out of them. 404 for a target the
-engine does not hold; 403 for a database whose licence keeps its inventory,
-since its flows are what an export would carry away; 400 naming the file of a
-flow list that cannot be read.
+{- | The flows an export names its own after, with the sentences saying which
+flows of the source were left out of them. 404 for a target the engine does
+not hold; 403 for a database whose licence keeps its inventory, since its
+flows are what an export would carry away; 400 naming the file of a flow list
+that cannot be read.
 -}
-flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> FlowsLike -> AppM (FlowTarget, [Text])
+flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> FlowsLike -> AppM FlowTarget
 flowTargetOf manager configs units = \case
     LikeFlowList name -> do
         list <- maybe (failWith err404 ("No flow list is named " <> name <> " in this engine's configuration.")) pure (flowListNamed manager name)
@@ -1144,29 +1144,32 @@ flowTargetOf manager configs units = \case
             Just path -> flowsAt name path
             Nothing -> do
                 loaded <- liftIO (getDatabase manager name)
-                maybe (failWith err404 ("Database not loaded: " <> name)) (\ld -> pure (flowTargetFromDatabase name (ldDatabase ld), [])) loaded
+                maybe (failWith err404 ("Database not loaded: " <> name)) (pure . flowTargetFromDatabase . ldDatabase) loaded
     LikeMethodCollection name -> do
         collection <- liftIO (getMethodCollection manager name)
-        maybe (failWith err404 ("Method collection not loaded: " <> name)) (\c -> pure (flowTargetFromCollection units name c, [])) collection
+        cmap <- liftIO (getMergedCompartmentMap manager)
+        maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . flowTargetFromCollection units cmap name) collection
   where
     -- A master data file, or an openLCA package of reference flows (a zip, or its extracted folder).
-    flowsAt :: Text -> FilePath -> AppM (FlowTarget, [Text])
-    flowsAt name path = do
-        resolved <- either unreadable pure =<< liftIO (resolveDataPath path)
-        package <- liftIO (isOlcaPackage resolved)
-        if package
-            then flowTargetFromPackage name <$> (either unreadable pure =<< liftIO (readPackage resolved))
-            else do
-                read' <- liftIO (try (BS.readFile resolved))
-                bytes <- either (\e -> unreadable (T.pack (show (e :: SomeException)))) pure read'
-                flowTargetFromMaster name <$> either (unreadable . T.pack) pure (parseElementaryExchanges bytes)
+    flowsAt :: Text -> FilePath -> AppM FlowTarget
+    flowsAt name path = either unreadable pure =<< liftIO (withExtracted path readFlows)
       where
+        readFlows :: FilePath -> IO (Either Text FlowTarget)
+        readFlows resolved = do
+            package <- isOlcaPackage resolved
+            if package
+                then fmap (flowTargetFromPackage name) <$> readPackage resolved
+                else do
+                    read' <- try (BS.readFile resolved)
+                    pure $ case read' of
+                        Left e -> Left (T.pack (show (e :: SomeException)))
+                        Right bytes -> either (Left . T.pack) (Right . flowTargetFromMaster name) (parseElementaryExchanges bytes)
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
 
 -- | What renaming flows after a target reads: the engine's units, densities and compartments, and its built-in synonym table.
 renamingContextFor :: DatabaseManager -> UnitConfig -> FlowTarget -> IO RenameContext
-renamingContextFor manager units target = renameContext units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager <*> pure target
+renamingContextFor manager units target = renameContext <$> (RenamingTables units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager) <*> pure target
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]

@@ -341,11 +341,11 @@ crateMetadata name input payload =
         | otherwise = "text/plain"
 
     renamedSentence :: RenamedFlows -> Text
-    renamedSentence renamed = " Its elementary flows are named after " <> rfTarget renamed <> "."
+    renamedSentence renamed = " Its emissions and resources are named after " <> rfTarget renamed <> "."
 
     renamingDescription :: RenamedFlows -> Text
     renamingDescription renamed =
-        "Each elementary flow of the export, with the flow of " <> rfTarget renamed <> " it was renamed after, or why it kept its own name."
+        "Each emission and resource of the export, with the flow of " <> rfTarget renamed <> " it was renamed after, or why it kept its own name."
 
     traceDescription :: Text
     traceDescription =

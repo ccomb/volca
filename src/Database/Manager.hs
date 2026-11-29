@@ -29,6 +29,7 @@ module Database.Manager (
     -- * Format detection
     detectDirectoryFormat,
     resolveDataPath,
+    withExtracted,
 
     -- * Re-exports
     DepLoadResult (..),
@@ -229,8 +230,9 @@ import Database.Crate (Division (..), Identity (..), MadeFrom (..))
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath (addTrailingPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
 
@@ -1590,7 +1592,7 @@ initDatabaseManager config cachePolicy = do
 
     autoLoadRefDataSources manager refData
     forM_ (cfgFlowLists config) $ \list -> do
-        present <- doesFileExist (flPath list)
+        present <- doesPathExist (flPath list)
         unless present $
             reportProgress Warning $
                 "Flow list " <> T.unpack (flName list) <> ": no file at " <> flPath list <> "; an export naming it is refused until there is one"
@@ -2636,6 +2638,22 @@ resolveDataPath path =
     hasContent dir = do
         exists <- doesDirectoryExist dir
         if exists then not . null <$> listDirectory dir else return False
+
+{- | Read a path that may name an archive, extracting it into a directory of its
+own that is removed once read. Unlike 'resolveDataPath', which keeps an
+extraction beside the archive for the next start, nothing is written beside
+the file: a file the operator replaces is read anew, two reads at once never
+see each other's half-written extraction, and a read-only directory serves.
+-}
+withExtracted :: FilePath -> (FilePath -> IO (Either Text a)) -> IO (Either Text a)
+withExtracted path body =
+    archiveExtraction path >>= \case
+        Nothing -> body path
+        Just _ -> withSystemTempDirectory "volca-extract" $ \dir -> do
+            extracted <- either (Left . T.pack . show) id <$> try @SomeException (Upload.extractArchiveFile path dir)
+            case extracted of
+                Left err -> pure (Left ("Archive could not be extracted: " <> T.pack path <> ": " <> err))
+                Right () -> body =<< Upload.findDataDirectory dir
 
 -- | The directory a path is extracted to, when it names an archive file.
 archiveExtraction :: FilePath -> IO (Maybe FilePath)

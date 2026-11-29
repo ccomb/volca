@@ -193,6 +193,7 @@ library
                      , Builtin.Literals
   build-depends:       base >=4.14 && <5
                      , optparse-applicative
+                     , temporary
                      , text
                      , containers
                      , xeno

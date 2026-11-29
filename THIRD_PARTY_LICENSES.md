@@ -78,6 +78,7 @@ which `scripts/collect-haskell-licenses.py` writes from the build plan.
 | servant-server | BSD-3-Clause | <https://hackage.haskell.org/package/servant-server> |
 | stm | BSD-3-Clause | bundled with GHC |
 | store | MIT | <https://hackage.haskell.org/package/store> |
+| temporary | BSD-3-Clause | <https://hackage.haskell.org/package/temporary> |
 | text | BSD-2-Clause | bundled with GHC |
 | time | BSD-3-Clause | bundled with GHC |
 | toml-reader | BSD-3-Clause | <https://hackage.haskell.org/package/toml-reader> |

@@ -1,4 +1,4 @@
-- A database can be exported with its elementary flows written under the names
+- A database can be exported with its emissions and resources written under the names
   another piece of software knows: those of a list of flows the configuration
   names, of a loaded database, or of a loaded method collection. Each flow
   takes the name of the one flow of that list it is the same substance as, in

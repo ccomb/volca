@@ -14,7 +14,7 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 
 import API.Types
-import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Subcompartment (..))
+import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Redirect (..), Subcompartment (..))
 import Service.Compare (Sides (..))
 import Service.CompareMethods (CollectionSide (..), CompareMethodsContext (..), CompareMethodsRefusal (..), ForcedPair (..), Scope (..), compareCollections, factorReading, parseForcedPair, profileCollection)
 import SynonymDB (buildFromPairs)
@@ -51,12 +51,11 @@ refData =
             CompartmentMap
                 M.empty
                 ( M.fromList
-                    [ ((Air, Subcompartment "low population density, long-term"), Subcompartment "unspecified (long-term)")
-                    , ((Soil, Subcompartment "forestry"), Subcompartment "non-agricultural")
-                    , ((Soil, Subcompartment "industrial"), Subcompartment "non-agricultural")
+                    [ ((Air, Subcompartment "low population density, long-term"), IfAbsent (Subcompartment "unspecified (long-term)"))
+                    , ((Soil, Subcompartment "forestry"), IfAbsent (Subcompartment "non-agricultural"))
+                    , ((Soil, Subcompartment "industrial"), IfAbsent (Subcompartment "non-agricultural"))
                     ]
                 )
-                M.empty
         , cmcUnits = units
         , cmcLocations = M.fromList [(Location "FR", [Location "GLO"]), (Location "Europe, Western", [Location "GLO"]), (Location "GLO", [])]
         }

@@ -16,6 +16,7 @@ emit a silent empty file.
 module Database.Export (
     serializeDatabase,
     ExportedAs (..),
+    Exported (..),
     namedAfterLinks,
     MethodExportFormat (..),
     parseMethodExportFormat,
@@ -91,6 +92,14 @@ data ExportedAs = ExportedAs
     , eaFlowsLike :: !(Maybe RenameContext)
     }
 
+-- | A database written: the bytes, what the writers had to approximate, and the report on every flow when it was renamed.
+data Exported = Exported
+    { exBytes :: !BL.ByteString
+    , exWarnings :: ![Text]
+    , exRenaming :: !(Maybe [ReportRow])
+    }
+    deriving (Show)
+
 {- | Serialize a database to a single byte stream in the requested format, paired
 with any best-effort approximation warnings. Pure: the multi-file formats are
 zipped in-memory. Fails loudly for formats without a writer. The saved
@@ -123,8 +132,8 @@ Given a target list of flows, every elementary flow is then written under the
 name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text], Maybe [ReportRow])
-serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> (bytes, linkWarnings <> renameWarnings <> said, report)) $ case fmt of
+serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
+serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
     SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
@@ -149,7 +158,7 @@ serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, e
         Nothing -> (linked, Nothing)
         Just ctx -> Just <$> renameElementaryFlows ctx linked
     renameWarnings =
-        [ T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " elementary flows keep their source names: " <> T.pack renamingFile <> " says why."
+        [ T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " emissions and resources keep their source names: " <> T.pack renamingFile <> " says why."
         | Just rows <- [report]
         , let kept = length [() | ReportRow{rrDecision = Kept _} <- rows]
         , kept > 0

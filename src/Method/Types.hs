@@ -29,6 +29,8 @@ module Method.Types (
 
     -- * Compartment Mapping
     CompartmentMap (..),
+    Redirect (..),
+    redirectTarget,
     buildCompartmentMapFromCSV,
     normalizeCompartment,
     compartmentMapSize,
@@ -380,19 +382,28 @@ tool that reads it the emission went to a river.
 data CompartmentMap = CompartmentMap
     { cmSpellings :: !(M.Map (Text, Text, Text) Compartment)
     -- ^ @same@ rows: (lowercase source medium, sub, qualifier) → target.
-    , cmIfAbsent :: !(M.Map (Medium, Subcompartment) Subcompartment)
-    -- ^ @if_absent@ and @within@ rows: (medium, lowercase sub) → the sub read instead.
-    , cmWithin :: !(M.Map (Medium, Subcompartment) Subcompartment)
-    -- ^ @within@ rows alone: (medium, lowercase sub) → the sub that contains it.
+    , cmRedirects :: !(M.Map (Medium, Subcompartment) Redirect)
+    -- ^ @if_absent@ and @within@ rows: (medium, lowercase sub) → the sub read instead, and which row said so.
     }
     deriving (Eq, Show, Generic, NFData)
 
+-- | Where an @if_absent@ or a @within@ row sends a subcompartment.
+data Redirect
+    = IfAbsent !Subcompartment
+    | Within !Subcompartment
+    deriving (Eq, Show, Generic, NFData)
+
+-- | The subcompartment a row sends a flow's factor to, whichever its kind.
+redirectTarget :: Redirect -> Subcompartment
+redirectTarget (IfAbsent to) = to
+redirectTarget (Within to) = to
+
 -- | First wins on either kind, as the merged tables have always been read.
 instance Semigroup CompartmentMap where
-    CompartmentMap a b c <> CompartmentMap d e f = CompartmentMap (M.union a d) (M.union b e) (M.union c f)
+    CompartmentMap a b <> CompartmentMap c d = CompartmentMap (M.union a c) (M.union b d)
 
 instance Monoid CompartmentMap where
-    mempty = CompartmentMap M.empty M.empty M.empty
+    mempty = CompartmentMap M.empty M.empty
 
 -- | The three kinds of row a compartment table holds; see 'CompartmentMap'.
 data RowKind = SameRow | IfAbsentRow | WithinRow
@@ -408,11 +419,10 @@ buildCompartmentMapFromCSV csvData = do
     rows <- first ("CSV parse error: " <>) (decode HasHeader csvData)
     parsed <- traverse parseRow (V.toList (rows :: V.Vector [Text]))
     spellings <- first repeatedCompartments (uniqueIndex [(k, c) | Left (k, c) <- parsed])
-    ifAbsent <- first repeatedIfAbsent (uniqueIndex [(k, t) | Right (_, k, t) <- parsed])
-    within <- first repeatedIfAbsent (uniqueIndex [(k, t) | Right (WithinRow, k, t) <- parsed])
-    pure (CompartmentMap spellings ifAbsent within)
+    redirects <- first repeatedIfAbsent (uniqueIndex [(k, r) | Right (k, r) <- parsed])
+    pure (CompartmentMap spellings redirects)
   where
-    parseRow :: [Text] -> Either String (Either ((Text, Text, Text), Compartment) (RowKind, (Medium, Subcompartment), Subcompartment))
+    parseRow :: [Text] -> Either String (Either ((Text, Text, Text), Compartment) ((Medium, Subcompartment), Redirect))
     parseRow cells = case map T.strip cells of
         [sm, ss, sq, tm, ts, tq] -> row SameRow sm ss sq tm ts tq
         [sm, ss, sq, tm, ts, tq, kind] -> kindOf kind >>= \k -> row k sm ss sq tm ts tq
@@ -426,18 +436,24 @@ buildCompartmentMapFromCSV csvData = do
         "within" -> Right WithinRow
         other -> Left ("unknown kind \"" <> other <> "\", expected same, if_absent or within")
 
+    row :: RowKind -> Text -> Text -> Text -> Text -> Text -> Text -> Either String (Either ((Text, Text, Text), Compartment) ((Medium, Subcompartment), Redirect))
     row kind sm ss sq tm ts tq = case kind of
         SameRow -> Right (Left ((T.toLower sm, T.toLower ss, T.toLower sq), Compartment tm ts tq))
-        _
-            | not (T.null sq && T.null tq) -> refuse "takes no qualifier"
-            | T.null ss || T.null ts -> refuse "names a subcompartment on both sides"
-            | T.toLower sm /= T.toLower tm -> refuse "stays in one medium"
-            | T.toLower ss == T.toLower ts -> refuse "names two different subcompartments"
-            | otherwise -> case parseMedium sm of
-                Left _ -> refuse "names a medium this reader knows"
-                Right medium -> Right (Right (kind, (medium, Subcompartment (T.toLower ss)), Subcompartment (T.toLower ts)))
+        IfAbsentRow -> redirect IfAbsent "an if_absent row "
+        WithinRow -> redirect Within "a within row "
       where
-        refuse why = Left ((if kind == WithinRow then "a within row " else "an if_absent row ") <> why <> ": " <> T.unpack (T.intercalate (T.pack ",") [sm, ss, sq, tm, ts, tq]))
+        redirect :: (Subcompartment -> Redirect) -> String -> Either String (Either a ((Medium, Subcompartment), Redirect))
+        redirect kindOf' named
+            | not (T.null sq && T.null tq) = refuse "takes no qualifier"
+            | T.null ss || T.null ts = refuse "names a subcompartment on both sides"
+            | T.toLower sm /= T.toLower tm = refuse "stays in one medium"
+            | T.toLower ss == T.toLower ts = refuse "names two different subcompartments"
+            | otherwise = case parseMedium sm of
+                Left _ -> refuse "names a medium this reader knows"
+                Right medium -> Right (Right ((medium, Subcompartment (T.toLower ss)), kindOf' (Subcompartment (T.toLower ts))))
+          where
+            refuse :: String -> Either String b
+            refuse why = Left (named <> why <> ": " <> T.unpack (T.intercalate (T.pack ",") [sm, ss, sq, tm, ts, tq]))
 
     -- Two rows for one source compartment give two targets, and the file says
     -- nothing about which was meant.
@@ -482,7 +498,7 @@ normalizeCompartment cmap (Compartment med sub qual) =
 
 -- | Number of entries in the compartment map.
 compartmentMapSize :: CompartmentMap -> Int
-compartmentMapSize cmap = M.size (cmSpellings cmap) + M.size (cmIfAbsent cmap)
+compartmentMapSize cmap = M.size (cmSpellings cmap) + M.size (cmRedirects cmap)
 
 {- | Physical content of a flow per native unit – a calorific value (MJ per kg
 of coal) or a mass density (m³ per kg of water) – used to characterize a CF
