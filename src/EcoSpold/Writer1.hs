@@ -45,10 +45,10 @@ __canonical and deterministic__:
   * attributes appear in a fixed order, classification maps are sorted by
     key, numbers use a fixed textual form, and there is no insignificant
     whitespace beyond a single newline between top-level lines;
-  * the @timestamp@ is the activity's own creation date, the volatile
-    @generator@ is pinned or omitted via 'WriterOptions', and so is the export
-    day an undated dataset is dated by, so a write→parse→write round-trip with
-    the same options is byte-stable.
+  * the @timestamp@ is the activity's own creation date, or the export day
+    'WriterOptions' pins for an undated dataset, and the @generator@ is always
+    "VoLCA", so a write→parse→write round-trip with the same options is
+    byte-stable.
 
 The mapping mirrors 'EcoSpold.Parser1.buildExchange' exactly:
 
@@ -97,8 +97,9 @@ of +1 still waiting for a supplier, and a technosphere input keeps it.
 Flow names, categories, CAS numbers and units are not stored on the
 'Exchange'; they live on the flow / unit tables and are resolved by UUID.
 A biosphere flow's @category@ / @subCategory@ come from its 'Compartment';
-technosphere flows carry no category (the parser only used it to seed the
-UUID), and a waste flow borrows whichever of the two shapes its row was
+a product, and an input bought from a dataset of the file, carry the category
+of the activity making it ('exchangeAttrs'), other technosphere lines none,
+and a waste flow borrows whichever of the two shapes its row was
 written in.
 -}
 module EcoSpold.Writer1 (
@@ -136,7 +137,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -233,7 +234,7 @@ prepared opts sdb =
             , rSupplierNumbers = suppliers
             , rFlowNumbers = flowNumberIndex said (1 + foldr max 0 suppliers) ordered
             , rDatasetNames = datasetNames techs ordered <> M.fromList (supplierNames deps sdb)
-            , rCategories = M.fromList [(activity, categoriesOf act) | ((activity, _), act) <- ordered]
+            , rCategories = categoryIndex ordered
             , rUnitConfig = woUnits opts
             }
         ordered
@@ -447,6 +448,7 @@ blockWarnings opts sdb = mapMaybe counted kinds
         , ("datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", [nameOf w | w <- written, length (w1Lines w) < length (exchanges (w1Activity w))])
         , ("datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = tooLong w, not (null long)])
         , ("datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = overLong w, not (null long)])
+        , ("datasets carry a CAS number the schema refuses, which is left out:", [nameOf w <> ": " <> T.intercalate ", " refused | w <- written, let refused = refusedCAS w, not (null refused)])
         , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
         , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
         ]
@@ -458,10 +460,20 @@ blockWarnings opts sdb = mapMaybe counted kinds
     overLong w = nubOrd ([v | v <- names, T.length v > 255] ++ [u | u <- units, T.length u > 20])
       where
         act = w1Activity w
-        (category, subCategory) = categoriesOf act
+        filing = filingOf act
         fields = [flowFieldsIn (sdbTechFlows sdb) (sdbBioFlows sdb) (sdbWasteFlows sdb) ex | (_, ex) <- w1Lines w]
-        names = activityName act : category : subCategory : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
+        names = activityName act : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
         units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
+
+    -- A 0 says the substance has none, which leaving it out keeps.
+    refusedCAS :: Written1 -> [Text]
+    refusedCAS w = nubOrd [cas | (_, ex) <- w1Lines w, Just cas <- [statedCAS ex], T.strip cas `notElem` ["", "0"], isNothing (casNumber cas)]
+
+    statedCAS :: Exchange -> Maybe Text
+    statedCAS = \case
+        TechnosphereExchange{techFlowId = fid} -> M.lookup fid (sdbTechFlows sdb) >>= tfCAS
+        BiosphereExchange{bioFlowId = fid} -> M.lookup fid (sdbBioFlows sdb) >>= bfCAS
+        WasteExchange{waFlowId = fid} -> M.lookup fid (sdbWasteFlows sdb) >>= wfCAS
 
     placesOf :: Written1 -> [Text]
     placesOf w = activityLocation (w1Activity w) : map (exchangeLocation . snd) (w1Lines w)
@@ -528,6 +540,17 @@ supplierNumberIndex ordered =
   where
     coproducts :: [(UUID, UUID)]
     coproducts = [(activity, exchangeFlowId ex) | ((activity, _), act) <- ordered, ex <- exchanges act, isCoproduct ex]
+
+{- | The category and sub-category a supplier's lines say, under the pairs of
+'supplierNumberIndex': a dataset's own, and its block's for a coproduct of a
+block kept whole. The key is the whole pair because each process of an
+allocated activity keeps the category of its own product.
+-}
+categoryIndex :: [((UUID, UUID), Activity)] -> M.Map (UUID, UUID) Filing
+categoryIndex ordered =
+    M.fromList (coproducts <> [(row, filingOf act) | (row, act) <- ordered])
+  where
+    coproducts = [((activity, exchangeFlowId ex), filingOf act) | ((activity, _), act) <- ordered, ex <- exchanges act, isCoproduct ex]
 
 {- | Map each flow that is not a reference product to the number the export
 gives it, once, across every dataset that carries it.
@@ -853,7 +876,7 @@ data Resolvers = Resolvers
     , rFlowNumbers :: !(M.Map UUID Int)
     , rDatasetNames :: !(M.Map (UUID, UUID) Text)
     -- ^ The name each supplier row is written under: a dataset of the file, or the activity of a dependency.
-    , rCategories :: !(M.Map UUID (Text, Text))
+    , rCategories :: !(M.Map (UUID, UUID) Filing)
     -- ^ The category and sub-category of each activity of the file, which the lines of its products say too.
     , rUnitConfig :: !UnitConfig
     }
@@ -1212,12 +1235,15 @@ refFunctionAttrs name act amount =
         <> attr (activityUnit act)
         <> optAttr "generalComment" generalComment
   where
-    (category, subCategory) = categoriesOf act
+    Filing category subCategory = filingOf act
     generalComment = T.intercalate "\n" (activityDescription act)
 
--- | The category and sub-category an activity is filed under, empty where it states none.
-categoriesOf :: Activity -> (Text, Text)
-categoriesOf act = (classif "Category", classif "SubCategory")
+-- | The category and sub-category a dataset is filed under, empty where it states none.
+data Filing = Filing {filingCategory :: !Text, filingSubCategory :: !Text}
+
+-- | What an activity's classification files it under.
+filingOf :: Activity -> Filing
+filingOf act = Filing (classif "Category") (classif "SubCategory")
   where
     classif k = M.findWithDefault "" k (activityClassification act)
 
@@ -1325,11 +1351,11 @@ exchangeAttrs res number key ex =
     -- compares the two, and a sub-category written without its category
     -- stops its importer.
     categoryAttrs = case maker >>= (`M.lookup` rCategories res) of
-        Just (category, subCategory) -> " category=" <> attr category <> " subCategory=" <> attr subCategory
+        Just filing -> " category=" <> attr (filingCategory filing) <> " subCategory=" <> attr (filingSubCategory filing)
         Nothing -> optAttr "category" flowCategory <> optAttr "subCategory" flowSubCategory
     maker
-        | exchangeIsReference ex || isCoproduct ex = Just (fst key)
-        | otherwise = fst <$> suppliedBy ex
+        | exchangeIsReference ex || isCoproduct ex = Just key
+        | otherwise = suppliedBy ex
 
 {- | The name a line is written under: its dataset's for a reference exchange,
 its supplier's for a bought input ('datasetNames'), its flow's otherwise. An

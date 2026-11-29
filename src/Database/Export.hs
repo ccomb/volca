@@ -15,6 +15,7 @@ emit a silent empty file.
 -}
 module Database.Export (
     serializeDatabase,
+    ExportedAs (..),
     namedAfterLinks,
     MethodExportFormat (..),
     parseMethodExportFormat,
@@ -75,6 +76,17 @@ import Types (
 import UnitConversion (UnitConfig)
 import Zip (zipFiles)
 
+{- | What a database says of itself that a format writes: its name, which
+Brightway's rows use to tell the file's own products from bought ones, its
+release, which EcoSpold 1 cites as every dataset's source, and its licence,
+from which EcoSpold 1 says whether the data is under copyright.
+-}
+data ExportedAs = ExportedAs
+    { eaName :: !Text
+    , eaRelease :: !(Maybe Release)
+    , eaLicence :: !Licence
+    }
+
 {- | Serialize a database to a single byte stream in the requested format, paired
 with any best-effort approximation warnings. Pure: the multi-file formats are
 zipped in-memory. Fails loudly for formats without a writer. The saved
@@ -101,12 +113,10 @@ name, which its rows use to tell the file's own products from bought ones. Befor
 written under that supplier's product and identity ('namedAfterLinks').
 
 The day given is the export's: EcoSpold 1 dates a dataset that states no date
-of its own with it. The release and the licence are the database's: EcoSpold 1
-cites the one as every dataset's source, and says from the other whether the
-data is under copyright.
+of its own with it.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> Text -> Maybe Release -> Licence -> Database -> Either Text (BL.ByteString, [Text])
-serializeDatabase units today fmt saved dependencies name release licence db = fmap (fmap (linkWarnings <>)) $ case fmt of
+serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text])
+serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence} db = fmap (fmap (linkWarnings <>)) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
     SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb

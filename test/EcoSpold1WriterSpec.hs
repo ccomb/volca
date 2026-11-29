@@ -577,10 +577,10 @@ spec = do
     describe "the EcoSpold 1 schema" $ do
         it "accepts a dataset citing its release, its version as the schema spells one or not" $
             forM_ [("2.2", "2.2"), ("2026 v1", "1.0")] $ \(stated, written) -> do
-                let opts = (canonicalWriterOptions exportDay){woRelease = Just (Release "BAFU" stated Nothing), woLicence = LicenceStandard CC0}
+                let opts = (canonicalWriterOptions exportDay){woRelease = Just (Release "Inventory" stated Nothing), woLicence = LicenceStandard CC0}
                 xml <- writeOk opts (linkedDb supplierLink)
                 T.isInfixOf (" version=\"" <> written <> "\" internalVersion=\"" <> written <> "\" ") xml `shouldBe` True
-                T.isInfixOf ("title=\"BAFU " <> stated <> "\"") xml `shouldBe` True
+                T.isInfixOf ("title=\"Inventory " <> stated <> "\"") xml `shouldBe` True
                 T.isInfixOf "copyright=\"false\"" xml `shouldBe` True
                 schemaErrors xml >>= (`shouldBe` "")
 
@@ -606,6 +606,12 @@ spec = do
                 let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
                 xml <- writeOk (canonicalWriterOptions exportDay) stated
                 (T.isInfixOf "CASNumber=" xml, T.isInfixOf ("CASNumber=\"" <> cas <> "\"") xml) `shouldBe` (kept, kept)
+
+        it "says it leaves out a number the schema refuses, but not a 0" $ do
+            sdb <- fixtureDb
+            let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
+            blockWarnings (canonicalWriterOptions exportDay) (stated "64-17-5; 67-56-1") `shouldSatisfy` any (T.isInfixOf "64-17-5; 67-56-1")
+            blockWarnings (canonicalWriterOptions exportDay) (stated "0") `shouldSatisfy` not . any (T.isInfixOf "CAS")
 
     -- The input would carry its dataset's number, which its reference already carries.
     -- Brightway links a line to the dataset of the same name, category, unit and place.
