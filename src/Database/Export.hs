@@ -77,15 +77,18 @@ import Types (
 import UnitConversion (UnitConfig)
 import Zip (zipFiles)
 
-{- | What a database says of itself that a format writes: its name, which
-Brightway's rows use to tell the file's own products from bought ones, its
-release, which EcoSpold 1 cites as every dataset's source, and its licence,
-from which EcoSpold 1 says whether the data is under copyright.
+{- | How a database is written: what it says of itself that a format writes
+(its name, which Brightway's rows use to tell the file's own products from
+bought ones, its release, which EcoSpold 1 cites as every dataset's source,
+and its licence, from which EcoSpold 1 says whether the data is under
+copyright), and the target list of flows whose names its elementary flows are
+written under, if any.
 -}
 data ExportedAs = ExportedAs
     { eaName :: !Text
     , eaRelease :: !(Maybe Release)
     , eaLicence :: !Licence
+    , eaFlowsLike :: !(Maybe RenameContext)
     }
 
 {- | Serialize a database to a single byte stream in the requested format, paired
@@ -120,8 +123,8 @@ Given a target list of flows, every elementary flow is then written under the
 name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> Maybe RenameContext -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text], Maybe [ReportRow])
-serializeDatabase units today fmt saved dependencies renaming ExportedAs{eaName = name, eaRelease = release, eaLicence = licence} db = fmap (\(bytes, said) -> (bytes, linkWarnings <> renameWarnings <> said, report)) $ case fmt of
+serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text], Maybe [ReportRow])
+serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> (bytes, linkWarnings <> renameWarnings <> said, report)) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
     SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
