@@ -36,7 +36,7 @@ import Method.Mapping (
     fillBroadcastVector,
     methodVocabulary,
  )
-import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), MethodCF (..), Subcompartment (..))
+import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), MethodCF (..), Redirect (..), Subcompartment (..))
 import SynonymDB (normalizeName)
 import TestHelpers (unitDef)
 import Types (
@@ -293,7 +293,7 @@ spec = do
             let forest = flowIn 4 "Zinc" Soil (Just "forestry")
                 soilLine sub v = (cfLine "Zinc" "" "kg" v){mcfCompartment = Just (Compartment "soil" sub "")}
                 lines' = [soilLine "non-agricultural" 3.0]
-                cmap = mempty{cmIfAbsent = M.singleton (Soil, Subcompartment "forestry") (Subcompartment "non-agricultural")}
+                cmap = mempty{cmRedirects = M.singleton (Soil, Subcompartment "forestry") (IfAbsent (Subcompartment "non-agricultural"))}
                 tables =
                     fillBroadcastVector defaultUnitConfig unitDB (flowDBOf [forest]) $
                         buildMethodTables (Placing cmap (methodVocabulary cmap lines')) defaultUnitConfig M.empty [(l, Just (Resolution forest ByName)) | l <- lines']
@@ -313,7 +313,7 @@ spec = do
             let forest = flowIn 5 "Zinc" Soil (Just "forestry")
                 soilLine sub v = (cfLine "Zinc" "" "kg" v){mcfCompartment = Just (Compartment "soil" sub "")}
                 lines' = [soilLine "non-agricultural" 3.0, soilLine "" 1.0]
-                cmap = mempty{cmIfAbsent = M.singleton (Soil, Subcompartment "forestry") (Subcompartment "non-agricultural")}
+                cmap = mempty{cmRedirects = M.singleton (Soil, Subcompartment "forestry") (IfAbsent (Subcompartment "non-agricultural"))}
                 tables =
                     fillBroadcastVector defaultUnitConfig unitDB (flowDBOf [forest]) $
                         buildMethodTables (Placing cmap (methodVocabulary cmap lines')) defaultUnitConfig M.empty [(l, Just (Resolution forest ByName)) | l <- lines']

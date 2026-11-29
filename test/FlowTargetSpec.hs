@@ -1,0 +1,165 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | The set of flows an export renames its elementary flows into: read from a
+master data file, a loaded database or a loaded method collection.
+-}
+module FlowTargetSpec (spec) where
+
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Lazy.Char8 as BL8
+import Data.List (sort)
+import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.UUID as UUID
+import Test.Hspec
+
+import Database.FlowTarget
+import EcoSpold.Parser2 (MasterFlow (..), parseElementaryExchanges)
+import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
+import Method.Types
+import OlcaPackageFixture (writePackage)
+import OlcaSchema.Package (readPackage)
+import System.IO.Temp (withSystemTempDirectory)
+import TestHelpers (loadSampleDatabase)
+import Types (BiosphereFlow (..), Database (..), Medium (..))
+import qualified Types as VT
+import UnitConversion (defaultUnitConfig)
+
+idA, idB :: Text
+idA = "0d9f52b2-f2d5-46a3-90a3-e22ef252cc37"
+idB = "ab37a7bb-2a5c-4c6c-8a1d-4f0e6f1f9a10"
+
+uuid :: Text -> UUID.UUID
+uuid t = fromMaybe (error ("not a UUID: " <> T.unpack t)) (UUID.fromText t)
+
+masterXml :: BS.ByteString
+masterXml =
+    BS8.pack . concat $
+        [ "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        , "<validElementaryExchanges xmlns=\"http://www.EcoInvent.org/EcoSpold02\">"
+        , "<elementaryExchange id=\"" <> T.unpack idA <> "\" casNumber=\"007439-97-6\">"
+        , "<name xml:lang=\"en\">Mercury II</name><unitName xml:lang=\"en\">kg</unitName>"
+        , "<compartment><compartment xml:lang=\"en\">air</compartment><subcompartment xml:lang=\"en\">urban air close to ground</subcompartment></compartment>"
+        , "</elementaryExchange>"
+        , "<elementaryExchange id=\"" <> T.unpack idB <> "\">"
+        , "<name xml:lang=\"en\">Gravel</name><unitName xml:lang=\"en\">kg</unitName>"
+        , "<compartment><compartment xml:lang=\"en\">natural resource</compartment><subcompartment xml:lang=\"en\">in ground</subcompartment></compartment>"
+        , "</elementaryExchange>"
+        , "</validElementaryExchanges>"
+        ]
+
+factor :: Text -> Text -> Text -> MethodCF
+factor ref name unit =
+    MethodCF
+        { mcfFlowRef = uuid ref
+        , mcfFlowName = name
+        , mcfDirection = Output
+        , mcfValue = 1
+        , mcfCompartment = Just (Compartment "air" "unspecified" "")
+        , mcfCAS = Nothing
+        , mcfUnit = unit
+        , mcfConsumerLocation = Nothing
+        }
+
+method :: Text -> [MethodCF] -> Method
+method name = Method (uuid idB) name Nothing "kg CO2 eq" name Nothing
+
+collection :: [Method] -> MethodCollection
+collection ms = MethodCollection ms [] []
+
+spec :: Spec
+spec = do
+    describe "parseElementaryExchanges" $
+        it "keeps each flow's identifier as written" $
+            map mfId <$> parseElementaryExchanges masterXml `shouldBe` Right [idA, idB]
+
+    describe "flowTargetFromMaster" $ do
+        let Right masters = parseElementaryExchanges masterXml
+            target = flowTargetFromMaster "list" masters
+            leftOut = ftLeftOut target
+        it "files each flow under its medium and subcompartment" $
+            map VT.bfCompartment (ftFlows target)
+                `shouldBe` [Just (VT.Compartment Air (Just "urban air close to ground")), Just (VT.Compartment NaturalResource (Just "in ground"))]
+        it "keeps identifiers, names and CAS numbers" $
+            map (\f -> (bfId f, bfName f, bfCAS f)) (ftFlows target)
+                `shouldBe` [(uuid idA, "Mercury II", Just "007439-97-6"), (uuid idB, "Gravel", Nothing)]
+        it "holds the unit of every flow" $
+            map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True, True]
+        it "says nothing when every flow is kept" $
+            leftOut `shouldBe` []
+        it "leaves out a flow whose compartment names no medium, and says so" $ do
+            let odd' = MasterFlow idA "Odd" "nonsense" "" "kg" Nothing
+                t = flowTargetFromMaster "list" (odd' : drop 1 masters)
+            map bfName (ftFlows t) `shouldBe` ["Gravel"]
+            ftLeftOut t `shouldSatisfy` any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s)
+        it "leaves out a flow whose identifier is not a UUID, and says so" $ do
+            let bad = MasterFlow "not-a-uuid" "Bad" "air" "" "kg" Nothing
+                t = flowTargetFromMaster "list" (bad : drop 1 masters)
+            map bfName (ftFlows t) `shouldBe` ["Gravel"]
+            ftLeftOut t `shouldSatisfy` any (\s -> "not-a-uuid" `T.isInfixOf` s && "Bad" `T.isInfixOf` s)
+
+    describe "flowTargetFromPackage" $ do
+        let fromFixture = withSystemTempDirectory "olca-list" $ \dir -> do
+                writePackage dir
+                either (fail . T.unpack) (pure . flowTargetFromPackage "olca") =<< readPackage dir
+        it "takes the elementary flows of an openLCA package, each under its medium" $ do
+            target <- fromFixture
+            sort [(bfName f, VT.bfCompartment f) | f <- ftFlows target]
+                `shouldBe` [ ("carbon dioxide", Just (VT.Compartment Air Nothing))
+                           , ("iron ore", Just (VT.Compartment NaturalResource (Just "ground")))
+                           , ("zinc", Just (VT.Compartment Soil Nothing))
+                           ]
+        it "states each flow in the reference unit of its reference property" $ do
+            target <- fromFixture
+            [VT.unitName <$> M.lookup (bfUnitId f) (ftUnits target) | f <- ftFlows target] `shouldBe` replicate 3 (Just "kg")
+        it "leaves out an elementary flow whose category names no medium, and says so" $ do
+            leftOut <- ftLeftOut <$> fromFixture
+            leftOut `shouldSatisfy` any ("pollination" `T.isInfixOf`)
+
+    describe "flowTargetFromDatabase" $
+        it "takes the database's flows and units as they are" $ do
+            db <- loadSampleDatabase "SAMPLE.min"
+            let target = flowTargetFromDatabase db
+            length (ftFlows target) `shouldBe` M.size (dbBioFlows db)
+            all (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` True
+
+    describe "flowTargetFromCollection" $ do
+        it "holds one flow per identifier, whatever the methods characterising it" $ do
+            let exclusion = (factor idB "!Carbon dioxide" "kg"){mcfFlowRef = uuid idB}
+                target =
+                    flowTargetFromCollection defaultUnitConfig mempty "c" $
+                        collection [method "one" [factor idA "Carbon dioxide" "kg", exclusion], method "two" [factor idA "Carbon dioxide" "kg"]]
+            map bfId (ftFlows target) `shouldBe` [uuid idA]
+        it "leaves out pattern rows" $
+            map bfName (ftFlows (flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Occupation, *" "m2*year"]])))
+                `shouldBe` []
+        it "holds no unit for a factor stated in a result's unit" $ do
+            let target =
+                    flowTargetFromCollection defaultUnitConfig mempty "c" $
+                        collection [method "one" [factor idA "Carbon dioxide" "kg CO2 eq", factor idB "Methane" "kg"]]
+            [(bfName f, M.member (bfUnitId f) (ftUnits target)) | f <- ftFlows target] `shouldBe` [("Carbon dioxide", False), ("Methane", True)]
+        it "places a factor through the compartment table, as scoring does" $ do
+            let land = (factor idA "Occupation, forest" "m2*year"){mcfCompartment = Just (Compartment "land occupation" "" "")}
+                table = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f\nland occupation,,,natural resource,land,\n"))
+            map VT.bfCompartment (ftFlows (flowTargetFromCollection defaultUnitConfig table "c" (collection [method "one" [land]])))
+                `shouldBe` [Just (VT.Compartment NaturalResource (Just "land"))]
+        it "leaves out a factor whose compartment names no medium, and says so" $ do
+            let odd' = (factor idA "Odd" "kg"){mcfCompartment = Just (Compartment "nonsense" "" "")}
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [odd', factor idB "Methane" "kg"]])
+            (map bfName (ftFlows target), ftLeftOut target) `shouldSatisfy` \(names, why) -> names == ["Methane"] && any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s) why
+        it "holds the unit of every flow" $ do
+            let target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
+            map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True]
+        it "keeps a long-term qualifier in the subcompartment" $ do
+            let longTerm = (factor idA "Zinc" "kg"){mcfCompartment = Just (Compartment "water" "groundwater" "long-term")}
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])
+            map VT.bfCompartment (ftFlows target) `shouldBe` [Just (VT.Compartment Water (Just "groundwater, long-term"))]
+
+    describe "an openLCA impact category" $
+        it "states each factor in its flow's unit" $ do
+            bytes <- BS.readFile "test-data/olca-schema-mini/impact-category-mini.json"
+            fmap (map (\cf -> (mcfFlowName cf, mcfUnit cf)) . methodFactors) (parseOlcaImpactCategoryBytes bytes)
+                `shouldBe` Right (replicate 3 ("Occupation, agriculture", "m2*year") <> [("Water consumption", "m3")])

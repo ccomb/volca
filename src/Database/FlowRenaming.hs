@@ -1,0 +1,414 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Which flow of a target list a source elementary flow is the same as.
+
+A flow is renamed only on proof of identity, and only when the proof points at
+exactly one target: the same identifier, the same name, the same CAS number for
+the same substance, or one row of the built-in synonym table joining the two
+names. When several targets at the source's own place qualify, the one bearing
+the source's name is taken, if only one does; then the one spelling the place
+as the source does, if only one does. The target must sit at the source's place, spelt through the @same@ rows
+of the compartment table; when the target list has no flow at all at that
+place, at the place a @within@ row says contains it. An @if_absent@ row lends a
+factor between two places neither of which contains the other, so it never
+moves a flow: a groundwater emission written « surface water » would tell the
+reading tool it went to a river.
+-}
+module Database.FlowRenaming (
+    RenameContext,
+    RenamingTables (..),
+    renameContext,
+    decideRename,
+    Rule (..),
+    Place (..),
+    Kept (..),
+    Match (..),
+    Decision (..),
+    ReportRow (..),
+    renameElementaryFlows,
+    renamingReportCSV,
+    renamingFile,
+) where
+
+import Control.Applicative ((<|>))
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.Csv as Csv
+import Data.Foldable (asum)
+import Data.List (sortOn)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
+import qualified Data.Set as S
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.UUID (UUID)
+import qualified Data.UUID as UUID
+
+import Data.Indexing (groupInOrder)
+import Database.FlowTarget (FlowTarget (..))
+import EcoSpold.Common (showFFloatTrim)
+import Method.Mapping (flowMediumSub, viewFor)
+import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
+import SubstanceRegistry (nonEmptyCAS)
+import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
+import Types (
+    Activity (..),
+    BiosphereFlow (..),
+    Compartment (..),
+    Exchange (..),
+    Medium (..),
+    SimpleDatabase (..),
+    Unit (..),
+    UnitDB,
+    exchangeFlowIds,
+    exchanges,
+    mediumText,
+    packExchanges,
+    scaleExchange,
+ )
+import UnitConversion (UnitConfig, convertUnit, unitKey)
+
+-- | What proved a source flow and a target flow the same.
+data Rule = SameId | SameName | SameCAS | SynonymPair
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+-- | Where the target sits, against the source.
+data Place
+    = SamePlace
+    | -- | The same place spelt another way, through a @same@ row.
+      Respelt
+    | -- | A place that contains the source's, through a @within@ row.
+      Widened
+    deriving (Eq, Show)
+
+-- | Why a source flow keeps its own name.
+data Kept
+    = NoCandidate
+    | -- | Two or more targets qualify; the type holds at least two.
+      Several BiosphereFlow BiosphereFlow [BiosphereFlow]
+    | -- | A line's unit, and the target's unit it does not convert into.
+      UnknownConversion Text Text
+    | -- | The one target states a unit no flow is measured in.
+      TargetUnitUnknown
+    | {- | The one target's identifier is held by a flow of the database that
+      keeps its name, which the target would overwrite.
+      -}
+      TargetIdHeld BiosphereFlow
+    deriving (Show)
+
+-- | The identity and place of a source flow's one target, or why there is none.
+data Match
+    = Matched {mTarget :: BiosphereFlow, mRules :: NonEmpty Rule, mPlace :: Place}
+    | Unmatched Kept
+    deriving (Show)
+
+-- | A target list indexed for the decision.
+data RenameContext = RenameContext
+    { rcUnitConfig :: !UnitConfig
+    , rcDensities :: !EnergyDensityMap
+    , rcTargetUnits :: !UnitDB
+    , rcCompartments :: !CompartmentMap
+    , rcSynonyms :: !SynonymDB
+    , rcById :: !(M.Map UUID BiosphereFlow)
+    , rcByName :: !(M.Map Text (NonEmpty BiosphereFlow))
+    , rcByCAS :: !(M.Map Text (NonEmpty BiosphereFlow))
+    , rcPairs :: !(M.Map Text [(Text, BridgeDirection)])
+    , rcPlaces :: !(S.Set (Maybe Medium, Subcompartment))
+    }
+
+-- | The engine's tables a renaming reads, whatever the target.
+data RenamingTables = RenamingTables
+    { rtUnits :: !UnitConfig
+    , rtDensities :: !EnergyDensityMap
+    , rtCompartments :: !CompartmentMap
+    , rtSynonyms :: !SynonymDB
+    }
+
+{- | Index a target list. The synonym table is the built-in one: an uploaded or
+auto-extracted set may join names a method can share a factor across, which
+proves no identity.
+-}
+renameContext :: RenamingTables -> FlowTarget -> RenameContext
+renameContext (RenamingTables cfg densities cmap syn) target =
+    RenameContext
+        { rcUnitConfig = cfg
+        , rcDensities = densities
+        , rcTargetUnits = ftUnits target
+        , rcCompartments = cmap
+        , rcSynonyms = syn
+        , rcById = M.fromList [(bfId f, f) | f <- flows]
+        , rcByName = groupInOrder [(normalizeName (bfName f), f) | f <- flows]
+        , rcByCAS = groupInOrder [(cas, f) | f <- flows, cas <- maybeToList (bfCAS f >>= nonEmptyCAS)]
+        , rcPairs = M.fromListWith (<>) (concat [[(seA e, [(seB e, seDir e)]), (seB e, [(seA e, seDir e)])] | e <- synEdges syn])
+        , rcPlaces = S.fromList (map (flowMediumSub cmap) flows)
+        }
+  where
+    flows = ftFlows target
+
+-- | The one target a source flow is the same as, or why it keeps its name.
+decideRename :: RenameContext -> BiosphereFlow -> Match
+decideRename ctx source = case bfCompartment source of
+    Nothing -> Unmatched NoCandidate
+    Just _
+        | not (null exact) -> settle (placeOf source) (ownPlaceWins (ownNameWins exact))
+        | S.notMember place (rcPlaces ctx)
+        , Just wider <- widened ->
+            settle (const Widened) [c | c@(f, _) <- candidates, flowMediumSub cmap f == wider]
+        | otherwise -> Unmatched NoCandidate
+  where
+    cmap :: CompartmentMap
+    cmap = rcCompartments ctx
+    place :: (Maybe Medium, Subcompartment)
+    place = flowMediumSub cmap source
+    exact :: [(BiosphereFlow, NonEmpty Rule)]
+    exact = [c | c@(f, _) <- candidates, flowMediumSub cmap f == place]
+    -- A name the target spells as the source does outweighs a CAS number or
+    -- a table row, which a family of substances can share ("Carbon dioxide,
+    -- fossil" and "Carbon dioxide"); only at the source's own place, and only
+    -- when one target bears it.
+    ownNameWins :: [(BiosphereFlow, NonEmpty Rule)] -> [(BiosphereFlow, NonEmpty Rule)]
+    ownNameWins = onlyOne (elem SameName . snd)
+    -- Likewise the place spelt as the source spells it, among the spellings a
+    -- list writes one place in ("river", "surface water", "fresh water").
+    ownPlaceWins :: [(BiosphereFlow, NonEmpty Rule)] -> [(BiosphereFlow, NonEmpty Rule)]
+    ownPlaceWins = onlyOne ((== SamePlace) . placeOf source . fst)
+    onlyOne :: (a -> Bool) -> [a] -> [a]
+    onlyOne keep cs = case filter keep cs of
+        [one] -> [one]
+        _ -> cs
+    -- Only a within row widens: an if_absent row's two places are apart.
+    widened :: Maybe (Maybe Medium, Subcompartment)
+    widened = case place of
+        (Just medium, sub) -> case M.lookup (medium, sub) (cmRedirects cmap) of
+            Just (Within wider) -> Just (Just medium, wider)
+            Just (IfAbsent _) -> Nothing
+            Nothing -> Nothing
+        (Nothing, _) -> Nothing
+    candidates :: [(BiosphereFlow, NonEmpty Rule)]
+    candidates = M.elems (M.fromListWith merge [(bfId f, (f, rule :| [])) | (rule, f) <- reached])
+    merge :: (BiosphereFlow, NonEmpty Rule) -> (BiosphereFlow, NonEmpty Rule) -> (BiosphereFlow, NonEmpty Rule)
+    merge (f, a) (_, b) = (f, NE.sort (NE.nub (a <> b)))
+    reached :: [(Rule, BiosphereFlow)]
+    reached =
+        [(SameId, f) | f <- maybeToList (M.lookup (bfId source) (rcById ctx))]
+            <> [(SameName, f) | f <- byName (normalizeName (bfName source))]
+            <> [(SameCAS, f) | cas <- maybeToList (bfCAS source >>= nonEmptyCAS), f <- foldMap NE.toList (M.lookup cas (rcByCAS ctx)), sameSubstance f]
+            <> [(SynonymPair, f) | (other, dir) <- fromMaybe [] (M.lookup (normalizeName (bfName source)) (rcPairs ctx)), allows dir, f <- byName other]
+    byName :: Text -> [BiosphereFlow]
+    byName n = foldMap NE.toList (M.lookup n (rcByName ctx))
+    direction :: FlowDirection
+    direction = if fmap compartmentName (bfCompartment source) == Just NaturalResource then Input else Output
+    allows :: BridgeDirection -> Bool
+    allows = \case
+        BridgeBoth -> True
+        BridgeInput -> direction == Input
+        BridgeOutput -> direction == Output
+    -- The guard the method mapping keeps for CAS numbers several substances
+    -- share (fossil and biogenic methane): two names the table files apart
+    -- are two substances.
+    sameSubstance :: BiosphereFlow -> Bool
+    sameSubstance f = case (substanceOf (bfName source), substanceOf (bfName f)) of
+        (Just a, Just b) -> a == b
+        _ -> True
+    substanceOf :: Text -> Maybe Int
+    substanceOf = lookupSynonymGroup (viewFor direction (rcSynonyms ctx))
+    settle :: (BiosphereFlow -> Place) -> [(BiosphereFlow, NonEmpty Rule)] -> Match
+    settle placed found = case sortOn (bfName . fst) found of
+        [] -> Unmatched NoCandidate
+        [(f, rules)] -> Matched f rules (placed f)
+        (a, _) : (b, _) : more -> Unmatched (Several a b (map fst more))
+    placeOf :: BiosphereFlow -> BiosphereFlow -> Place
+    placeOf a b = if rawPlace a == rawPlace b then SamePlace else Respelt
+    rawPlace :: BiosphereFlow -> (Maybe Medium, Maybe Text)
+    rawPlace f = (compartmentName <$> bfCompartment f, T.toLower . T.strip <$> (compartmentSub =<< bfCompartment f))
+
+-- | What the report says of a source flow, once every line's unit is converted.
+data Decision
+    = Renamed
+        { rnTarget :: BiosphereFlow
+        -- ^ Stated in the unit its renamed lines are written in.
+        , rnTargetUnit :: Text
+        , rnUnitFactors :: M.Map Text Double
+        -- ^ Each unit a line of the source flow is written in, and its factor into the target's unit.
+        , rnRules :: NonEmpty Rule
+        , rnPlace :: Place
+        }
+    | Kept Kept
+    deriving (Show)
+
+-- | One elementary flow some line of the database uses, and what became of it.
+data ReportRow = ReportRow
+    { rrSource :: BiosphereFlow
+    , rrSourceUnit :: Text
+    -- ^ The flow's own unit.
+    , rrDecision :: Decision
+    }
+    deriving (Show)
+
+-- | Where a renamed flow's lines go: the target, its unit, and each line unit's factor into it.
+data Move = Move
+    { mvTarget :: !BiosphereFlow
+    , mvUnit :: !Unit
+    , mvFactors :: !(M.Map UUID Double)
+    }
+
+-- | The report's name beside the export.
+renamingFile :: FilePath
+renamingFile = "FLOW-RENAMING.csv"
+
+{- | Every elementary flow some line uses, renamed into its one target or kept,
+with one report row per flow in source name order.
+
+A renamed flow's lines point at the target and are written in its unit, each
+converted by its own unit's factor: a flow's lines may be stated in several
+units. When one line's unit does not convert, the whole flow keeps its name,
+since half its lines under another flow would split one substance in two. A
+target never overwrites a flow that keeps its name and holds the target's
+identifier: the flows heading there keep theirs too.
+-}
+renameElementaryFlows :: RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameElementaryFlows ctx sdb =
+    ( sdb
+        { sdbActivities = M.map rewritten (sdbActivities sdb)
+        , sdbBioFlows = foldr (\mv -> M.insert (bfId (mvTarget mv)) (mvTarget mv)) (M.withoutKeys (sdbBioFlows sdb) (M.keysSet moves)) moves
+        , sdbUnits = foldr (\mv -> M.insertWith (\_ kept -> kept) (unitId (mvUnit mv)) (mvUnit mv)) (sdbUnits sdb) moves
+        }
+    , sortOn (bfName . rrSource) [ReportRow f (unitNameOf (bfUnitId f)) (either Kept fst d) | (f, d) <- M.elems settled]
+    )
+  where
+    cfg = rcUnitConfig ctx
+    settled = withoutClashes (M.mapMaybeWithKey (\fid us -> (\f -> (f, decide f us)) <$> M.lookup fid (sdbBioFlows sdb)) lineUnits)
+    moves = M.mapMaybe (either (const Nothing) (Just . snd) . snd) settled
+
+    -- Every unit the lines of each flow are written in.
+    lineUnits :: M.Map UUID (S.Set UUID)
+    lineUnits = M.fromListWith S.union [(bioFlowId ex, S.singleton (bioUnitId ex)) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+
+    decide :: BiosphereFlow -> S.Set UUID -> Either Kept (Decision, Move)
+    decide f us = case decideRename ctx f of
+        Unmatched why -> Left why
+        Matched t rules place -> do
+            stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
+            factors <- traverse (\uid -> (,) uid <$> factorInto [f, t] (unitName stated) uid) (S.toAscList us)
+            -- The database's own unit of that name, where it has one, so no unit is written twice.
+            let written = M.findWithDefault stated (unitName stated) unitsByName
+                target' = t{bfUnitId = unitId written}
+            pure
+                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place
+                , Move target' written (M.fromDistinctAscList factors)
+                )
+
+    -- A line of another dimension than the target (water in kg against m3)
+    -- crosses through the density scoring reads for the source's name, or
+    -- else the target's.
+    factorInto :: [BiosphereFlow] -> Text -> UUID -> Either Kept Double
+    factorInto named targetUnit uid =
+        maybe (Left (UnknownConversion lineUnit targetUnit)) Right $
+            sameDimension lineUnit targetUnit
+                <|> asum [densityFactor d | d <- mapMaybe (lookupEnergyDensity (rcDensities ctx) . bfName) named]
+      where
+        lineUnit = unitNameOf uid
+        -- A zero density would divide, and a negative one silently flip the sign.
+        densityFactor :: EnergyDensity -> Maybe Double
+        densityFactor (EnergyDensity value perUnit ofUnit)
+            | value > 0 =
+                ((\a b -> a * value * b) <$> sameDimension lineUnit ofUnit <*> sameDimension perUnit targetUnit)
+                    <|> ((\a b -> a / value * b) <$> sameDimension lineUnit perUnit <*> sameDimension ofUnit targetUnit)
+            | otherwise = Nothing
+
+    sameDimension :: Text -> Text -> Maybe Double
+    sameDimension from to
+        | unitKey cfg from == unitKey cfg to = Just 1
+        | otherwise = convertUnit cfg from to 1
+
+    -- Turning back the flows heading to a held identifier frees no identifier
+    -- a renamed flow had, so each round turns back at least one flow or ends.
+    withoutClashes decided
+        | any clashes decided = withoutClashes (M.map turnedBack decided)
+        | otherwise = decided
+      where
+        held = M.keysSet (sdbBioFlows sdb) `S.difference` M.keysSet (M.filter (either (const False) (const True) . snd) decided)
+        clashes (_, d) = either (const False) (\(_, mv) -> S.member (bfId (mvTarget mv)) held) d
+        turnedBack (f, Right (_, mv)) | S.member (bfId (mvTarget mv)) held = (f, Left (TargetIdHeld (mvTarget mv)))
+        turnedBack other = other
+
+    rewritten act
+        | any (`M.member` moves) (exchangeFlowIds act) = act{activityLines = packExchanges (map moved (exchanges act))}
+        | otherwise = act
+    moved ex@BiosphereExchange{bioFlowId = fid, bioUnitId = uid}
+        | Just mv <- M.lookup fid moves =
+            let pointed = ex{bioFlowId = bfId (mvTarget mv), bioUnitId = unitId (mvUnit mv)}
+             in case M.lookup uid (mvFactors mv) of
+                    Just k | k /= 1 -> scaleExchange k pointed
+                    _ -> pointed
+    moved ex = ex
+
+    unitNameOf uid = maybe (UUID.toText uid) unitName (M.lookup uid (sdbUnits sdb))
+    unitsByName = M.fromListWith (\_ kept -> kept) [(unitName u, u) | u <- M.elems (sdbUnits sdb)]
+
+-- | The report, one row per flow: what it was renamed into and why, or why it kept its name.
+renamingReportCSV :: [ReportRow] -> BL.ByteString
+renamingReportCSV rows = Csv.encode (header : map row rows)
+  where
+    header :: [Text]
+    header =
+        [ "source_name"
+        , "source_compartment"
+        , "source_subcompartment"
+        , "source_unit"
+        , "target_name"
+        , "target_compartment"
+        , "target_subcompartment"
+        , "target_unit"
+        , "target_id"
+        , "unit_factors"
+        , "rules"
+        , "place"
+        , "kept_because"
+        , "candidates"
+        ]
+    row (ReportRow source sourceUnit decision) =
+        [bfName source, medium source, sub source, sourceUnit] <> case decision of
+            Renamed t unit factors rules place ->
+                [ bfName t
+                , medium t
+                , sub t
+                , unit
+                , UUID.toText (bfId t)
+                , T.intercalate ";" [u <> "=" <> number k | (u, k) <- M.toList factors]
+                , T.intercalate ";" (map ruleText (NE.toList rules))
+                , placeText place
+                , ""
+                , ""
+                ]
+            -- A line unit that does not convert is written with no factor.
+            Kept (UnknownConversion from to) -> ["", "", "", to, "", from <> "=", "", "", keptText (UnknownConversion from to), ""]
+            Kept why -> replicate 8 "" <> [keptText why, candidatesOf why]
+    medium f = maybe "" (mediumText . compartmentName) (bfCompartment f)
+    sub f = fromMaybe "" (compartmentSub =<< bfCompartment f)
+    placeOf f = T.intercalate ", " (filter (not . T.null) [medium f, sub f])
+    ruleText = \case
+        SameId -> "id"
+        SameName -> "name"
+        SameCAS -> "cas"
+        SynonymPair -> "synonym table"
+    placeText = \case
+        SamePlace -> "same"
+        Respelt -> "respelt"
+        Widened -> "widened"
+    keptText = \case
+        NoCandidate -> "no candidate"
+        Several{} -> "several candidates"
+        UnknownConversion{} -> "unknown unit conversion"
+        TargetUnitUnknown -> "target unit unknown"
+        TargetIdHeld _ -> "target identifier held"
+    candidatesOf = \case
+        Several a b more -> named (a : b : more)
+        TargetIdHeld t -> named [t]
+        NoCandidate -> ""
+        UnknownConversion{} -> ""
+        TargetUnitUnknown -> ""
+    named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]
+    number k = let written = T.pack (showFFloatTrim k) in fromMaybe written (T.stripSuffix ".0" written)

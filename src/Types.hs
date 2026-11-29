@@ -460,7 +460,7 @@ data BiosphereFlow = BiosphereFlow
     avoid silently broadening LCIA matches in 'Method.Mapping'.
     -}
     }
-    deriving (Generic, NFData, Store)
+    deriving (Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped BiosphereFlow)
 
 {- | A waste flow – a residual output that a process generates and which a

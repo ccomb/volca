@@ -19,6 +19,7 @@ module Method.Mapping (
     isPatternCF,
     patternPrefix,
     viewFor,
+    flowMediumSub,
     isExclusionCF,
     expandPatternCF,
     dropExcludedMappings,
@@ -3281,7 +3282,7 @@ withSynonymNames synDB vocabulary =
 -- | The @if_absent@ rows that hold for a method whose collection writes the given places.
 ifAbsentInForce :: CompartmentMap -> MethodVocabulary -> M.Map (MediumKey, Subcompartment) Subcompartment
 ifAbsentInForce cmap vocabulary =
-    M.filterWithKey (\key _ -> not (S.member key (mvPlaces vocabulary))) (M.mapKeysMonotonic (first Just) (cmIfAbsent cmap))
+    M.filterWithKey (\key _ -> not (S.member key (mvPlaces vocabulary))) (M.mapKeysMonotonic (first Just) (redirectTarget <$> cmRedirects cmap))
 
 {- | Whether delayed long-term (> 100 yr) biosphere emissions count toward the
 impact score. 'IncludeLongTerm' is the default and preserves the standard

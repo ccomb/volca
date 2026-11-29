@@ -197,6 +197,11 @@ text = '''
 1. Search the process with `search_activities`...
 '''
 
+[[flow-lists]]                 # flows a database can be exported under the names of
+name = "reader-flows"
+path = "lists/MasterData/ElementaryExchanges.xml"
+description = "The emissions and resources the reader's software knows"
+
 # [hosting] tunes upload/API limits when the engine runs behind a manager:
 # max_uploads, max_upload_mb, max_loaded_uploads, api_access,
 # upgrade_upload, upgrade_api, upgrade_vm_size, read_only, read_only_message,
@@ -278,6 +283,22 @@ header from `name` and `description`, so the description must be printable
 on one line and cannot hold `---`; a name or description that breaks these
 rules stops the engine at start, with the reason. Changing a skill takes a
 restart.
+
+## Flow lists
+
+A `[[flow-lists]]` entry names a list of emissions and resources that an export can
+write a database's flows under the names of (`flowsLike` on
+`POST /api/v1/db/{name}/export`, `--flows-like flow-list:NAME` on the command
+line). Its `path` is a master data file in the format an EcoSpold 2 release
+ships its flows in (`MasterData/ElementaryExchanges.xml`), or an openLCA JSON-LD
+package of emissions and resources (a zip, or the folder it extracts to), each flow
+placed by its category and stated in the reference unit of its reference
+property; a relative path is read from the directory of this file. `GET /api/v1/flow-lists` lists the
+entries by name and description, never by path. A file that cannot be read
+refuses the export that names it, with the path. The engine reads the file
+when an export names it, a zip into a folder of its own each time, so a file
+replaced is read as it now is and nothing is written beside it; at start it
+only says which configured files are missing, and starts all the same.
 
 ## Usage log
 

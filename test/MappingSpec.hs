@@ -18,7 +18,7 @@ import Method.ChemSynonyms (emptyChemSynonyms, parseChemSynonymsCSV)
 import Method.FlowResolver (parseCompartment)
 import Method.Mapping
 import Method.ParserCSV (parseMethodCSVBytes)
-import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), FlowDirection (..), Method (..), MethodCF (..), Subcompartment (..), buildCompartmentMapFromCSV)
+import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), FlowDirection (..), Method (..), MethodCF (..), Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV)
 import SynonymDB (BridgeDirection (..), SynEdge (..), buildFromEdges, buildFromPairs, emptySynonymDB, normalizeName)
 import TestHelpers (unitDef)
 import Types (
@@ -253,7 +253,7 @@ spec = do
             let fForest = mkFlow fidForest "zinc" Soil (Just "forestry")
                 fAgri = mkFlow fidAgri "zinc" Soil (Just "agricultural")
                 byName = FlowsByName $ M.singleton "zinc" [fAgri, fForest]
-                cmap = mempty{cmIfAbsent = M.singleton (Soil, Subcompartment "forestry") (Subcompartment "non-agricultural")}
+                cmap = mempty{cmRedirects = M.singleton (Soil, Subcompartment "forestry") (IfAbsent (Subcompartment "non-agricultural"))}
                 comp = Compartment "soil" "non-agricultural" ""
                 speaksForest = methodVocabulary cmap [mkCFComp "zinc" "soil" "forestry" 1.0]
             fmap bfId (findFlowByNameComp (Placing cmap mempty) byName "zinc" (Just comp)) `shouldBe` Just fidForest
@@ -819,7 +819,7 @@ spec = do
                         )
             it "reads an if_absent row as a redirection within one medium, and no spelling" $
                 buildCompartmentMapFromCSV (header <> "soil,Forestry,,soil,non-agricultural,,if_absent\n")
-                    `shouldBe` Right mempty{cmIfAbsent = M.singleton (Soil, Subcompartment "forestry") (Subcompartment "non-agricultural")}
+                    `shouldBe` Right mempty{cmRedirects = M.singleton (Soil, Subcompartment "forestry") (IfAbsent (Subcompartment "non-agricultural"))}
             it "refuses an if_absent row that leaves its medium, lacks a side, or names one place twice" $ do
                 buildCompartmentMapFromCSV (header <> "soil,forestry,,water,surface water,,if_absent\n") `shouldSatisfy` isLeft
                 buildCompartmentMapFromCSV (header <> "soil,,,soil,non-agricultural,,if_absent\n") `shouldSatisfy` isLeft

@@ -20,7 +20,7 @@ import Database.UploadedDatabase (getMethodUploadsDir)
 import Method.Edit
 import Method.EditPlan (FactorEdit (..), FactorTarget (..))
 import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, contestedFactors)
-import Method.Types (Compartment (..), CompartmentMap (..), Method (..), MethodCF (..), MethodCollection (..))
+import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..))
 import Service.Compare (Sides (..))
 import Service.CompareMethods (CompareMethodsContext (..), Scope (..), compareCollections)
 import SynonymDB (buildFromPairs)
@@ -71,7 +71,7 @@ byPrefix prefix = MethodPatchMatch Nothing Nothing (Just prefix) Nothing Nothing
 
 -- | A comparison that knows no synonym, no compartment crossing and no location: a copy is compared with its source.
 plainContext :: CompareMethodsContext
-plainContext = CompareMethodsContext (buildFromPairs []) (CompartmentMap M.empty M.empty) defaultUnitConfig M.empty
+plainContext = CompareMethodsContext (buildFromPairs []) mempty defaultUnitConfig M.empty
 
 -- | The plain indicators collection, a copy of it, and the copy's categories by name.
 copied :: IO (DatabaseManager, M.Map Text Method)

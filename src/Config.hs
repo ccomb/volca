@@ -32,6 +32,7 @@ module Config (
     readOnlyRefusal,
     readOnlyRefusalFor,
     ClassificationPreset (..),
+    FlowListConfig (..),
     ClassificationEntry (..),
     expandClassificationPreset,
 
@@ -164,6 +165,19 @@ data Config = Config
     , cfgClassificationPresets :: ![ClassificationPreset]
     , cfgSkills :: ![Skill]
     -- ^ The file's own skills once decoded; every skill served once loaded, the built-in ones included ('withServedSkills').
+    , cfgFlowLists :: ![FlowListConfig]
+    }
+    deriving (Show, Eq, Generic)
+
+{- | A list of elementary flows a database can be exported under the names of:
+the flows another piece of software knows, in the master data file an EcoSpold
+2 release ships (@MasterData/ElementaryExchanges.xml@), or in an openLCA
+JSON-LD package of elementary flows (a zip, or the folder it extracts to).
+-}
+data FlowListConfig = FlowListConfig
+    { flName :: !Text
+    , flPath :: !FilePath
+    , flDescription :: !(Maybe Text)
     }
     deriving (Show, Eq, Generic)
 
@@ -596,6 +610,7 @@ defaultConfig =
             , cfgSubstanceEdges = Nothing
             , cfgClassificationPresets = []
             , cfgSkills = []
+            , cfgFlowLists = []
             }
 
 {- | The built-in table of every kind a configuration says nothing about. A
@@ -728,6 +743,7 @@ instance DecodeTOML Config where
         cfgSubstanceEdges <- getFieldOpt "substance-edges"
         cfgClassificationPresets <- fromMaybe [] <$> getFieldOptWith (getArrayOf tomlDecoder) "classification-presets"
         cfgSkills <- fromMaybe [] <$> getFieldOptWith (getArrayOf skillDecoder) "skills"
+        cfgFlowLists <- fromMaybe [] <$> getFieldOptWith (getArrayOf tomlDecoder) "flow-lists"
         pure Config{..}
 
 -- | A @[[skills]]@ entry, refused here when the skill could not be served as written.
@@ -996,6 +1012,9 @@ instance DecodeTOML ClassificationEntry where
             Right (Excluding _) -> fail ("a classification preset keeps what it names: mode '" <> T.unpack word <> "' leaves it out; use exact, contains or starts-with")
             Left err -> fail (T.unpack err)
 
+instance DecodeTOML FlowListConfig where
+    tomlDecoder = FlowListConfig <$> getField "name" <*> getField "path" <*> getFieldOpt "description"
+
 instance DecodeTOML ClassificationPreset where
     tomlDecoder = do
         cpName <- getField "name"
@@ -1105,6 +1124,7 @@ configKeys =
                     <> [("filters", keys (map plain ["system", "value", "mode"]))]
             )
         , ("skills", keys (map plain ["name", "description", "text"]))
+        , ("flow-lists", keys (map plain ["name", "path", "description"]))
         ]
   where
     keys = Accepts . M.fromList
@@ -1288,6 +1308,7 @@ overPaths f cfg =
         , cfgGeographies = fmap reference (cfgGeographies cfg)
         , cfgChemSynonyms = fmap reference (cfgChemSynonyms cfg)
         , cfgSubstanceEdges = fmap reference (cfgSubstanceEdges cfg)
+        , cfgFlowLists = map (\l -> l{flPath = content (flPath l)}) (cfgFlowLists cfg)
         }
   where
     reference = f ReferenceDataPath
@@ -1356,6 +1377,11 @@ validateConfig cfg = do
     unless (null skillDupes) $
         Left $
             "Duplicate skill names: " <> T.intercalate ", " skillDupes
+
+    let flowListDupes = repeated (map flName (cfgFlowLists cfg))
+    unless (null flowListDupes) $
+        Left $
+            "Duplicate flow list names: " <> T.intercalate ", " flowListDupes
 
     let methodDupes = repeated (map mcName (cfgMethods cfg))
     unless (null methodDupes) $

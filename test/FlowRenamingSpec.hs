@@ -1,0 +1,346 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | Which target flow a source elementary flow is the same as, or why there is
+none: identity proved by identifier, name, CAS number or a pair of the synonym
+table, at the same place, and only when exactly one target qualifies.
+-}
+module FlowRenamingSpec (spec) where
+
+import qualified Data.ByteString.Lazy.Char8 as BL8
+import Data.List (isInfixOf)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as M
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Time.Calendar (fromGregorian)
+import qualified Data.UUID as UUID
+import System.IO (hClose)
+import System.IO.Temp (withSystemTempFile)
+import Test.Hspec
+
+import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
+import qualified BrightwayExcel.Writer as BE
+import Database.FlowRenaming
+import Database.FlowTarget (FlowTarget (..))
+import EcoSpold.Parser1 (generateUnitUUID)
+import qualified EcoSpold.Writer1 as ES1
+import Method.Types (CompartmentMap (..), EnergyDensityMap, Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
+import qualified SimaPro.Writer as SP
+import SynonymDB (SynonymDB, buildFromCSV)
+import TestHelpers (mkActivity, mkTechFlow, reference)
+import qualified TestHelpers
+import Types
+import UnitConversion (UnitConfig, defaultUnitConfig)
+import qualified UnitConversion
+
+-- | A flow with a numbered identifier, at a medium and subcompartment, in kg.
+flow :: Int -> Text -> Medium -> Maybe Text -> Maybe Text -> BiosphereFlow
+flow n name medium sub cas =
+    BiosphereFlow
+        { bfId = UUID.fromWords 0 0 0 (fromIntegral n)
+        , bfName = name
+        , bfUnitId = generateUnitUUID "kg"
+        , bfSynonyms = M.empty
+        , bfCAS = cas
+        , bfSubstanceId = Nothing
+        , bfCompartment = Just (Compartment medium sub)
+        }
+
+target :: [BiosphereFlow] -> FlowTarget
+target fs = FlowTarget fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]]) []
+
+unitNamed :: Text -> Unit
+unitNamed name = Unit (generateUnitUUID name) name name ""
+
+compartments :: CompartmentMap
+compartments =
+    either error id . buildCompartmentMapFromCSV . BL8.pack . unlines $
+        [ "source_medium,source_sub,source_qualifier,target_medium,target_sub,target_qualifier,kind"
+        , "water,river,,water,surface water,"
+        , "water,lake,,water,surface water,,within"
+        , "water,groundwater,,water,surface water,,if_absent"
+        ]
+
+synonyms :: [String] -> SynonymDB
+synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
+
+decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
+decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows)) (target targets))
+
+-- | What a match says, in a form a test can compare.
+data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
+    deriving (Eq, Show)
+
+seen :: Match -> Seen
+seen = \case
+    Matched t rules place -> SeenMatched (bfName t) rules place
+    Unmatched (Several a b more) -> SeenSeveral (map bfName (a : b : more))
+    Unmatched NoCandidate -> SeenNone
+    Unmatched TargetUnitUnknown -> SeenUnknownUnit
+    Unmatched (UnknownConversion _ _) -> error "decideRename converts no unit"
+    Unmatched (TargetIdHeld _) -> error "decideRename sees no database"
+
+air :: Maybe Text
+air = Just "urban air close to ground"
+
+co2 :: Maybe Text
+co2 = Just "124-38-9"
+
+spec :: Spec
+spec = do
+    describe "decideRename" decideSpec
+    describe "renameElementaryFlows" renameSpec
+    describe "renamingReportCSV" $ do
+        it "writes the header the report promises" $
+            takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
+                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,unit_factors,rules,place,kept_because,candidates"
+        it "writes what each flow became, or why it kept its name" $ do
+            let radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
+                radonT = inUnit "Bq" (flow 23 "Radon-222" Water (Just "surface water") Nothing)
+                zinc = flow 14 "Zinc" Air air Nothing
+                rows =
+                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt)
+                    , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) []))
+                    , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg"))
+                    ]
+            drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
+                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,Bq=1;kBq=1000,name;synonym table,respelt,,"
+                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,several candidates,\"Zinc (air, urban air close to ground);Zinc II (air)\""
+                           , "Zinc,air,urban air close to ground,kg,,,,kg,,m3=,,,unknown unit conversion,"
+                           ]
+
+decideSpec :: Spec
+decideSpec = do
+    it "renames to the one target of the same name" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) SamePlace
+    it "names every rule that reached the target" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] (flow 1 "Lead" Air air Nothing))
+            `shouldBe` SeenMatched "Lead" (SameId :| [SameName]) SamePlace
+    it "counts a target reached by name and by CAS once" $
+        seen (decide [] [flow 1 "Lead" Air air (Just "007439-92-1")] (flow 9 "Lead" Air air (Just "7439-92-1")))
+            `shouldBe` SeenMatched "Lead" (SameName :| [SameCAS]) SamePlace
+    it "renames through a pair of the synonym table" $
+        seen (decide ["Mercury,Mercury II"] [flow 1 "Mercury II" Air air Nothing] (flow 9 "Mercury" Air air Nothing))
+            `shouldBe` SeenMatched "Mercury II" (SynonymPair :| []) SamePlace
+    it "does not follow a chain of pairs" $
+        seen (decide ["Acrylic acid,Acrylate", "Acrylate,\"Acrylate, ion\""] [flow 1 "Acrylate, ion" Water Nothing Nothing] (flow 9 "Acrylic acid" Water Nothing Nothing))
+            `shouldBe` SeenNone
+    it "takes, among several targets at its place, the one bearing its own name" $
+        seen
+            ( decide
+                []
+                [flow 1 "Carbon dioxide" Air air co2, flow 2 "Carbon dioxide, fossil" Air air co2, flow 3 "Carbon dioxide, peat oxidation" Air air co2]
+                (flow 9 "Carbon dioxide, fossil" Air air co2)
+            )
+            `shouldBe` SeenMatched "Carbon dioxide, fossil" (SameName :| [SameCAS]) SamePlace
+    it "keeps the source name when two targets qualify and none bears its name, naming both" $
+        seen (decide ["Zinc,Zinc II", "Zinc,\"Zinc, ion\""] [flow 1 "Zinc II" Air air Nothing, flow 2 "Zinc, ion" Air air Nothing] (flow 9 "Zinc" Air air Nothing))
+            `shouldBe` SeenSeveral ["Zinc II", "Zinc, ion"]
+    it "keeps the source name when two targets at its place bear its name" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing, flow 2 "Lead" Air air Nothing] (flow 9 "Lead" Air air Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead"]
+    it "takes, among targets of one name at its place, the one that spells the place as it does" $
+        seen (decide [] [flow 1 "Butanol" Water (Just "surface water") Nothing, flow 2 "Butanol" Water (Just "river") Nothing] (flow 9 "Butanol" Water (Just "river") Nothing))
+            `shouldBe` SeenMatched "Butanol" (SameName :| []) SamePlace
+    it "keeps the source name when two targets spell its place as it does" $
+        seen (decide [] [flow 1 "Lead" Water (Just "river") Nothing, flow 2 "Lead" Water (Just "river") Nothing, flow 3 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "river") Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead", "Lead"]
+    it "lets no name settle a tie in a wider place" $
+        seen (decide ["Lead,Lead II"] [flow 1 "Lead" Water (Just "surface water") Nothing, flow 2 "Lead II" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenSeveral ["Lead", "Lead II"]
+    it "does not reach, by CAS, a target the synonym table files as another substance" $
+        seen
+            ( decide
+                ["\"Methane, fossil\",\"Methane, from fossil\"", "\"Methane, non-fossil\",\"Methane, biogenic\""]
+                [flow 1 "Methane, fossil" Air air (Just "74-82-8"), flow 2 "Methane, non-fossil" Air air (Just "74-82-8")]
+                (flow 9 "Methane, fossil" Air air (Just "74-82-8"))
+            )
+            `shouldBe` SeenMatched "Methane, fossil" (SameName :| [SameCAS]) SamePlace
+    it "renames into the same place spelt another way" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "river") Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) Respelt
+    it "widens to the place that contains the source's, when the target has none of the source's place" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenMatched "Lead" (SameName :| []) Widened
+    it "does not widen when the target writes the source's place for any flow" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing, flow 2 "Zinc" Water (Just "lake") Nothing] (flow 9 "Lead" Water (Just "lake") Nothing))
+            `shouldBe` SeenNone
+    it "never borrows a place through an if_absent row" $
+        seen (decide [] [flow 1 "Lead" Water (Just "surface water") Nothing] (flow 9 "Lead" Water (Just "groundwater") Nothing))
+            `shouldBe` SeenNone
+    it "never renames into another medium" $
+        seen (decide [] [flow 1 "Water" Air air Nothing] (flow 9 "Water" Water Nothing Nothing))
+            `shouldBe` SeenNone
+    it "widens nothing where a table read first makes the place an if_absent row" $ do
+        let theirs = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,fresh water,,if_absent\n"))
+            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms [])) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
+        seen (decideRename ctx (flow 9 "Lead" Water (Just "lake") Nothing)) `shouldBe` SeenNone
+    it "never renames a flow that states no compartment" $
+        seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
+            `shouldBe` SeenNone
+    it "follows a resource-only pair for a resource, never for an emission" $ do
+        let pair = ["Water,\"Water, well\",input"]
+        seen (decide pair [flow 1 "Water, well" Water Nothing Nothing] (flow 9 "Water" Water Nothing Nothing))
+            `shouldBe` SeenNone
+        seen (decide pair [flow 1 "Water, well" NaturalResource Nothing Nothing] (flow 9 "Water" NaturalResource Nothing Nothing))
+            `shouldBe` SeenMatched "Water, well" (SynonymPair :| []) SamePlace
+    describe "a within row of the compartment table" $ do
+        it "lends a factor as an if_absent row does, and widens a place" $
+            fmap (M.elems . cmRedirects) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,surface water,,within\n"))
+                `shouldBe` Right [Within (Subcompartment "surface water")]
+        it "is not an if_absent row's twin: an if_absent row widens nothing" $
+            fmap (M.elems . cmRedirects) (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,groundwater,,water,surface water,,if_absent\n"))
+                `shouldBe` Right [IfAbsent (Subcompartment "surface water")]
+
+-- ---------------------------------------------------------------------------
+-- A whole database renamed
+-- ---------------------------------------------------------------------------
+
+productId :: UUID
+productId = UUID.fromWords 7 0 0 0
+
+-- | One activity making a kilogram of a product, with the elementary lines given.
+inventory :: [BiosphereFlow] -> [Exchange] -> SimpleDatabase
+inventory flows lines' =
+    SimpleDatabase
+        { sdbActivities = M.singleton (UUID.fromWords 8 0 0 0, productId) (mkActivity "Making" (reference productId : lines'))
+        , sdbTechFlows = M.singleton productId (mkTechFlow productId "Product")
+        , sdbBioFlows = M.fromList [(bfId f, f) | f <- flows]
+        , sdbWasteFlows = M.empty
+        , sdbUnits = TestHelpers.units <> M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "g", "m3", "MJ", "kBq", "Bq"]]
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+
+-- | An emission line of a flow, in a unit, of an amount.
+line :: BiosphereFlow -> Text -> Double -> Exchange
+line f unit amount =
+    BiosphereExchange
+        { bioFlowId = bfId f
+        , bioAmount = amount
+        , bioUnitId = generateUnitUUID unit
+        , bioDirection = Emission
+        , bioLocation = ""
+        , bioComment = Nothing
+        , bioPedigree = Nothing
+        , bioFormula = Nothing
+        }
+
+inUnit :: Text -> BiosphereFlow -> BiosphereFlow
+inUnit unit f = f{bfUnitId = generateUnitUUID unit}
+
+renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets))
+
+densities :: EnergyDensityMap
+densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
+
+unitTable :: UnitConfig
+unitTable =
+    either (error . T.unpack) id . UnitConversion.buildFromCSV . BL8.pack . unlines $
+        ["name,dimension,factor", "kg,mass,1.0", "g,mass,0.001", "m3,volume,1.0", "MJ,energy,1.0", "kBq,/time,1.0", "Bq,/time,0.001"]
+
+-- | The elementary lines of the one activity.
+elementaryLines :: SimpleDatabase -> [Exchange]
+elementaryLines sdb = [ex | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+
+-- | Each elementary line's flow name, amount and unit name.
+elementary :: SimpleDatabase -> [(Text, Double, Text)]
+elementary sdb =
+    [ (maybe "?" bfName (M.lookup (bioFlowId ex) (sdbBioFlows sdb)), bioAmount ex, maybe "?" unitName (M.lookup (bioUnitId ex) (sdbUnits sdb)))
+    | ex <- elementaryLines sdb
+    ]
+
+-- | What each row decided, by source name.
+decisions :: [ReportRow] -> [(Text, Text)]
+decisions = map (\r -> (bfName (rrSource r), said (rrDecision r)))
+  where
+    said = \case
+        Renamed{rnTarget = t} -> "renamed " <> bfName t
+        Kept NoCandidate -> "no candidate"
+        Kept Several{} -> "several"
+        Kept (UnknownConversion a b) -> "no conversion " <> a <> " to " <> b
+        Kept TargetUnitUnknown -> "target unit unknown"
+        Kept (TargetIdHeld t) -> "id held, " <> bfName t
+
+renameSpec :: Spec
+renameSpec = do
+    let mercury = flow 11 "Mercury" Air air Nothing
+        noise = flow 12 "Noise" Air air Nothing
+        mercuryT = flow 21 "Mercury" Air air Nothing
+        radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
+        radonT = inUnit "Bq" (flow 23 "Radon-222" Air air Nothing)
+    it "points a renamed flow's lines at the target, leaves a kept one, and reports both in name order" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury, noise] [line noise "kg" 1, line mercury "kg" 2])
+        map bioFlowId (elementaryLines sdb) `shouldBe` [bfId noise, bfId mercuryT]
+        decisions rows `shouldBe` [("Mercury", "renamed Mercury"), ("Noise", "no candidate")]
+    it "converts a line into the target's unit" $
+        elementary (fst (renameInto [] [radonT] (inventory [radon] [line radon "kBq" 2])))
+            `shouldBe` [("Radon-222", 2000, "Bq")]
+    it "converts each line by its own unit" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500])
+        elementary sdb `shouldBe` [("Mercury", 3, "kg"), ("Mercury", 0.5, "kg")]
+        [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("g", 1.0e-3), ("kg", 1)]]
+    it "converts a line of another dimension through the substance's density" $ do
+        let water = flow 14 "Water" Air air Nothing
+            waterT = inUnit "m3" (flow 24 "Water" Air air Nothing)
+            (sdb, rows) = renameInto [] [waterT] (inventory [water] [line water "kg" 2000])
+        decisions rows `shouldBe` [("Water", "renamed Water")]
+        elementary sdb `shouldBe` [("Water", 2, "m3")]
+        [rnUnitFactors d | ReportRow{rrDecision = d@Renamed{}} <- rows] `shouldBe` [M.fromList [("kg", 1.0e-3)]]
+    it "keeps a flow whose name states a density of zero, rather than divide by it" $ do
+        let gas = inUnit "MJ" (flow 15 "Gas, 0 MJ per kg" Air air Nothing)
+            gasT = flow 25 "Gas, 0 MJ per kg" Air air Nothing
+        decisions (snd (renameInto [] [gasT] (inventory [gas] [line gas "MJ" 1])))
+            `shouldBe` [("Gas, 0 MJ per kg", "no conversion MJ to kg")]
+    it "keeps a flow whose one target is stated in a unit the target does not hold" $ do
+        let lead = flow 16 "Lead" Air air Nothing
+            leadT = inUnit "kg CO2 eq" (flow 26 "Lead" Air air Nothing)
+        decisions (snd (renameInto [] [leadT] (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Lead", "target unit unknown")]
+    it "keeps a flow whole when one of its lines does not convert" $ do
+        let (sdb, rows) = renameInto [] [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500, line mercury "m3" 1])
+        decisions rows `shouldBe` [("Mercury", "no conversion m3 to kg")]
+        map bioFlowId (elementaryLines sdb) `shouldBe` replicate 3 (bfId mercury)
+    it "scales a renamed line's formula with its amount" $ do
+        let withFormula = (line radon "kBq" 2){bioFormula = Just (ExchangeFormula Nothing "a*2")}
+        map bioFormula (elementaryLines (fst (renameInto [] [radonT] (inventory [radon] [withFormula]))))
+            `shouldBe` [bioFormula (scaleExchange 1000 withFormula)]
+    describe "when the source and the target share an identifier" $ do
+        let shared = flow 30 "Mercury" Air air Nothing
+            source = inventory [shared] [line shared "kg" 1]
+            renamed = fst (renameInto ["Mercury,\"Mercury, ion\""] [flow 30 "Mercury, ion" Air air Nothing] source)
+        it "holds the identifier under the target's name" $
+            fmap bfName (M.lookup (bfId shared) (sdbBioFlows renamed)) `shouldBe` Just "Mercury, ion"
+        it "writes as many SimaPro lines as before" $
+            fmap (length . BL8.lines . BL8.fromStrict) (SP.serializeSimaProCSV SP.defaultWriterConfig renamed)
+                `shouldBe` fmap (length . BL8.lines . BL8.fromStrict) (SP.serializeSimaProCSV SP.defaultWriterConfig source)
+        it "writes as many Brightway exchanges as before" $ do
+            let exchangesIn sdb = case BE.renderWorkbook BE.defaultWriterConfig sdb of
+                    Left err -> pure (Left err)
+                    Right bytes -> withSystemTempFile "renamed.xlsx" $ \path h -> do
+                        BL8.hPut h bytes >> hClose h
+                        fmap (map (length . exchanges) . wbActivities) <$> parseBrightwayExcel defaultUnitConfig path
+            after <- exchangesIn renamed
+            before <- exchangesIn source
+            after `shouldBe` before
+    it "never overwrites a kept flow with a target holding its identifier" $ do
+        let kept = flow 40 "Noise" Water Nothing Nothing
+            heading = flow 41 "Lead" Air air Nothing
+            (sdb, rows) = renameInto [] [flow 40 "Lead" Air air Nothing] (inventory [kept, heading] [line kept "kg" 1, line heading "kg" 1])
+        fmap bfName (M.lookup (bfId kept) (sdbBioFlows sdb)) `shouldBe` Just "Noise"
+        decisions rows `shouldBe` [("Lead", "id held, Lead"), ("Noise", "no candidate")]
+    it "writes two flows renamed into one target as two lines, which EcoSpold 1 writes as one of their sum" $ do
+        let viaName = flow 50 "Mercury" Air air Nothing
+            viaPair = flow 51 "Mercury II" Air air Nothing
+            (sdb, _) = renameInto ["\"Mercury II\",Mercury"] [mercuryT] (inventory [viaName, viaPair] [line viaName "kg" 1, line viaPair "kg" 2])
+        map bioFlowId (elementaryLines sdb) `shouldBe` [bfId mercuryT, bfId mercuryT]
+        case ES1.writeSimpleDatabase (ES1.canonicalWriterOptions (fromGregorian 2026 11 28)) sdb of
+            Left err -> expectationFailure (T.unpack err)
+            Right xml -> do
+                length (T.breakOnAll "name=\"Mercury\"" xml) `shouldBe` 1
+                T.unpack xml `shouldSatisfy` isInfixOf "meanValue=\"3.0\""

@@ -7,8 +7,9 @@ module API.Types.Database where
 
 import API.JsonOptions (Stripped (..), parseClosed, stripLowerPrefix)
 import Data.Aeson
+import Data.Char (toLower)
 import Data.JournalFile (Source)
-import Data.OpenApi (ToSchema (..))
+import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
 import Data.Text (Text)
 import GHC.Generics
 import Types (
@@ -567,20 +568,61 @@ newtype ExportRequest = ExportRequest
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ExportRequest)
 
-{- | Request for a database export: the format, and @package@ (@ro-crate@) to
+{- | Request for a database export: the format, @package@ (@ro-crate@) to
 receive it packaged with the description of its licence and of the releases it
-links to. A method collection has no package, so it keeps 'ExportRequest'.
+links to, and @flowsLike@ to receive its elementary flows under the names of a
+target, with the report on every flow. A method collection has no package, so
+it keeps 'ExportRequest'.
 -}
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
     , derPackage :: Maybe Text
+    , derFlowsLike :: Maybe FlowsLike
     }
     deriving (Generic)
-    deriving (ToJSON, ToSchema) via (Stripped DatabaseExportRequest)
+    deriving (ToSchema) via (Stripped DatabaseExportRequest)
+
+-- An absent field is left out: an engine of an earlier revision reads the request closed, and refuses a key it does not know even when null.
+instance ToJSON DatabaseExportRequest where
+    toJSON = genericToJSON stripLowerPrefix{omitNothingFields = True}
 
 -- Closed: a misspelt @package@ would be read as absent, and the export sent without its description.
 instance FromJSON DatabaseExportRequest where
     parseJSON = parseClosed
+
+{- | What an export names its elementary flows after: a list of flows the
+configuration names (@{"flowList": name}@), a database (@{"database": name}@)
+or a method collection (@{"methodCollection": name}@). Exactly one key, so a
+misspelt one is refused rather than read as no target.
+-}
+data FlowsLike
+    = LikeFlowList Text
+    | LikeDatabase Text
+    | LikeMethodCollection Text
+    deriving (Eq, Show, Generic)
+
+flowsLikeOptions :: Options
+flowsLikeOptions = defaultOptions{sumEncoding = ObjectWithSingleField, constructorTagModifier = lowerFirst . drop (length ("Like" :: String))}
+  where
+    lowerFirst (c : cs) = toLower c : cs
+    lowerFirst [] = []
+
+instance ToJSON FlowsLike where
+    toJSON = genericToJSON flowsLikeOptions
+
+instance FromJSON FlowsLike where
+    parseJSON = genericParseJSON flowsLikeOptions
+
+instance ToSchema FlowsLike where
+    declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions flowsLikeOptions)
+
+-- | A list of flows the configuration names, as @GET /flow-lists@ lists it.
+data FlowListInfo = FlowListInfo
+    { fliName :: Text
+    , fliDescription :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowListInfo)
 
 {- | Response for database upload. A failure is an HTTP error, so
 @uprSuccess@ is always true: it stays on the wire for clients that still read

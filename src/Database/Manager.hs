@@ -28,6 +28,8 @@ module Database.Manager (
 
     -- * Format detection
     detectDirectoryFormat,
+    resolveDataPath,
+    withExtracted,
 
     -- * Re-exports
     DepLoadResult (..),
@@ -114,6 +116,8 @@ module Database.Manager (
     unitDefsUploadsDir,
     getFlowSynonymGroups,
     getMergedSynonymDB,
+    getBuiltinSynonymDB,
+    flowListNamed,
     getMergedCompartmentMap,
     getMergedEnergyDensities,
     getMergedUnitConfig,
@@ -226,12 +230,13 @@ import Database.Crate (Division (..), Identity (..), MadeFrom (..))
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectoryRecursive, removeFile)
 import System.FilePath (addTrailingPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
 
-import Builtin (BuiltinMethod, builtinContent, builtinGeographies, builtinMethodContent, builtinMethodName, builtinMethods)
+import Builtin (BuiltinMethod, BuiltinTable (BuiltinFlowSynonyms), builtinContent, builtinGeographies, builtinMethodContent, builtinMethodName, builtinMethods, builtinName)
 import Config
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -760,6 +765,8 @@ data DatabaseManager = DatabaseManager
       dmAvailableEnergyDensities :: !(TVar (Map Text RefDataConfig))
     , dmLoadedEnergyDensities :: !(TVar (Map Text EnergyDensityMap))
     , dmCachePolicy :: !CachePolicy
+    , dmFlowLists :: ![FlowListConfig]
+    -- ^ The lists of flows a database can be exported under the names of, as configured
     , dmGeographies :: !(Map Text (Text, [Text])) -- code → (display_name, parent_codes)
     , dmLocationHierarchy :: !(Map Location [Location])
     {- ^ 'dmGeographies' in the shape the regionalized scoring path and the
@@ -1544,6 +1551,7 @@ data ManagerSeed = ManagerSeed
     , msSubstanceEdges :: ![SubstanceEdge]
     , msCasBindings :: !(Map NormName CASNumber)
     , msScoringSlots :: !(Maybe Int)
+    , msFlowLists :: ![FlowListConfig]
     }
 
 -- | The four kinds of reference data, each configured plus whatever was uploaded.
@@ -1579,9 +1587,15 @@ initDatabaseManager config cachePolicy = do
                 , msSubstanceEdges = substanceEdges
                 , msCasBindings = casBindings
                 , msScoringSlots = hcMaxConcurrentScoring =<< cfgHosting config
+                , msFlowLists = cfgFlowLists config
                 }
 
     autoLoadRefDataSources manager refData
+    forM_ (cfgFlowLists config) $ \list -> do
+        present <- doesPathExist (flPath list)
+        unless present $
+            reportProgress Warning $
+                "Flow list " <> T.unpack (flName list) <> ": no file at " <> flPath list <> "; an export naming it is refused until there is one"
 
     totalStart <- getCurrentTime
     loadAllDatabases manager databases
@@ -1823,6 +1837,7 @@ newManager ManagerSeed{..} = do
             , dmAvailableEnergyDensities = availableEnergyDensitiesVar
             , dmLoadedEnergyDensities = loadedEnergyDensitiesVar
             , dmCachePolicy = msCachePolicy
+            , dmFlowLists = msFlowLists
             , dmGeographies = msGeographies
             , dmLocationHierarchy = hierarchyFromGeographies msGeographies
             , dmMethodMappingCache = methodMappingCacheVar
@@ -2623,6 +2638,22 @@ resolveDataPath path =
     hasContent dir = do
         exists <- doesDirectoryExist dir
         if exists then not . null <$> listDirectory dir else return False
+
+{- | Read a path that may name an archive, extracting it into a directory of its
+own that is removed once read. Unlike 'resolveDataPath', which keeps an
+extraction beside the archive for the next start, nothing is written beside
+the file: a file the operator replaces is read anew, two reads at once never
+see each other's half-written extraction, and a read-only directory serves.
+-}
+withExtracted :: FilePath -> (FilePath -> IO (Either Text a)) -> IO (Either Text a)
+withExtracted path body =
+    archiveExtraction path >>= \case
+        Nothing -> body path
+        Just _ -> withSystemTempDirectory "volca-extract" $ \dir -> do
+            extracted <- either (Left . T.pack . show) id <$> try @SomeException (Upload.extractArchiveFile path dir)
+            case extracted of
+                Left err -> pure (Left ("Archive could not be extracted: " <> T.pack path <> ": " <> err))
+                Right () -> body =<< Upload.findDataDirectory dir
 
 -- | The directory a path is extracted to, when it names an archive file.
 archiveExtraction :: FilePath -> IO (Maybe FilePath)
@@ -5912,6 +5943,19 @@ warnReopenedBridges synDB =
     dirLabel BridgeBoth = "both"
     dirLabel BridgeInput = "input"
     dirLabel BridgeOutput = "output"
+
+{- | The table registered under the built-in synonym table's name, alone: an
+export renaming its flows reads the curated table, not the uploaded or
+extracted ones merged with it. That is the engine's own table unless the
+operator named a file of their own in its place; empty when they switched it
+off.
+-}
+getBuiltinSynonymDB :: DatabaseManager -> IO SynonymDB
+getBuiltinSynonymDB manager = fromMaybe emptySynonymDB . M.lookup (builtinName BuiltinFlowSynonyms) <$> readTVarIO (dmLoadedFlowSyns manager)
+
+-- | The configured list of flows of that name.
+flowListNamed :: DatabaseManager -> Text -> Maybe FlowListConfig
+flowListNamed manager name = find ((== name) . flName) (dmFlowLists manager)
 
 -- | Get the merged CompartmentMap from all loaded compartment mappings.
 getMergedCompartmentMap :: DatabaseManager -> IO CompartmentMap

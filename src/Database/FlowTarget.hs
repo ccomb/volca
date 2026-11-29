@@ -1,0 +1,162 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | The elementary flows an export renames its own into: the flows of the tool
+that will read the export, taken from a list of flows, from a loaded database,
+an openLCA package of reference flows, or from what a loaded method collection
+characterises. Whatever the source, the
+renaming sees one set of flows with their identifier, name, place, unit and CAS
+number.
+-}
+module Database.FlowTarget (
+    FlowTarget (..),
+    flowTargetFromMaster,
+    flowTargetFromPackage,
+    flowTargetFromDatabase,
+    flowTargetFromCollection,
+) where
+
+import Data.Either (partitionEithers)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map.Strict as M
+
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.UUID (UUID)
+import qualified Data.UUID as UUID
+
+import Data.Indexing (groupInOrder)
+import EcoSpold.Parser1 (generateUnitUUID)
+import EcoSpold.Parser2 (MasterFlow (..))
+import Method.Mapping (isExclusionCF, isPatternCF)
+import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..))
+import qualified Method.Types as MT
+import qualified OlcaSchema.Package as P
+import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
+import Types (BiosphereFlow (..), Compartment (..), Database (..), Unit (..), UnitDB, parseMedium)
+import UnitConversion (UnitConfig, isKnownUnit)
+
+data FlowTarget = FlowTarget
+    { ftFlows :: ![BiosphereFlow]
+    , ftUnits :: !UnitDB
+    {- ^ Every unit a flow of 'ftFlows' is measured in. A method collection
+    read from ILCD states some factors in the unit of its result, which is
+    not here: a flow renamed into one would be written in no unit a reader
+    knows.
+    -}
+    , ftLeftOut :: ![Text]
+    -- ^ One sentence per reason flows of the source were left out.
+    }
+
+-- | Why a flow of a list cannot be a target.
+data LeftOut = NoMedium | NotAUUID | NoUnit
+    deriving (Eq, Ord)
+
+{- | The flows of a master data file, with one sentence per reason some were
+left out: a compartment that names no medium, or an identifier that is not a
+UUID, either of which would make a renamed flow say something the list never
+said.
+-}
+flowTargetFromMaster :: Text -> [MasterFlow] -> FlowTarget
+flowTargetFromMaster name masters =
+    FlowTarget flows (unitsOf (map mfUnit masters)) (leftOutSentences name leftOut)
+  where
+    (leftOut, flows) = partitionEithers (map fromMaster masters)
+    fromMaster mf = case (UUID.fromText (mfId mf), parseMedium (mfCompartment mf)) of
+        (Nothing, _) -> Left (NotAUUID, "\"" <> mfName mf <> "\", id \"" <> mfId mf <> "\"")
+        (_, Left _) -> Left (NoMedium, "\"" <> mfName mf <> "\" at \"" <> mfCompartment mf <> "\"")
+        (Just uuid, Right medium) ->
+            Right
+                BiosphereFlow
+                    { bfId = uuid
+                    , bfName = mfName mf
+                    , bfUnitId = generateUnitUUID (mfUnit mf)
+                    , bfSynonyms = M.empty
+                    , bfCAS = mfCAS mf
+                    , bfSubstanceId = Nothing
+                    , bfCompartment = Just (Compartment medium (nonEmpty (mfSubcompartment mf)))
+                    }
+
+{- | The elementary flows of an openLCA package, as openLCA's own reference
+flows are written: each placed by its category and stated in the reference unit
+of its reference property. A flow with neither place nor unit is left out, and
+said.
+-}
+flowTargetFromPackage :: Text -> P.Package -> FlowTarget
+flowTargetFromPackage name pkg =
+    FlowTarget flows (referenceUnits pkg) (leftOutSentences name leftOut)
+  where
+    (leftOut, flows) = partitionEithers [fromFlow f | f <- M.elems (P.pkFlows pkg), P.flType f == P.ElementaryFlow]
+    fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
+        (Nothing, _) -> Left (NoMedium, "\"" <> P.flName f <> "\" at \"" <> P.flCategory f <> "\"")
+        (_, Nothing) -> Left (NoUnit, "\"" <> P.flName f <> "\"")
+        (Just place, Just unit) -> Right (BiosphereFlow (P.flId f) (P.flName f) unit M.empty (P.flCas f) Nothing (Just place))
+
+-- | One sentence per reason flows of a list were left out, with one of them for example.
+leftOutSentences :: Text -> [(LeftOut, Text)] -> [Text]
+leftOutSentences name leftOut =
+    [ T.pack (show (length examples)) <> " flows of " <> name <> " are left out: " <> reason why <> " (for example " <> example <> ")."
+    | (why, examples@(example :| _)) <- M.toList (groupInOrder leftOut)
+    ]
+  where
+    reason = \case
+        NoMedium -> "their compartment names no medium"
+        NotAUUID -> "their identifier is not a UUID"
+        NoUnit -> "their reference property has no unit"
+
+-- | A loaded database's flows and units as they are.
+flowTargetFromDatabase :: Database -> FlowTarget
+flowTargetFromDatabase db = FlowTarget (M.elems (dbBioFlows db)) (dbUnits db) []
+
+{- | One flow per identifier a method collection characterises, named, placed
+and stated as the first of its factors writes it. Pattern and exclusion rows
+characterise families of flows, not a flow, and give none. A factor is placed
+as scoring places it, through the compartment table; one whose compartment
+still names no medium is left out, and said.
+-}
+flowTargetFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> FlowTarget
+flowTargetFromCollection cfg cmap name collection =
+    FlowTarget
+        { ftFlows = flows
+        , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
+        , ftLeftOut = leftOutSentences name leftOut
+        }
+  where
+    (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
+    firstById :: M.Map UUID MethodCF
+    firstById =
+        M.fromListWith
+            (\_ first' -> first')
+            [ (mcfFlowRef cf, cf)
+            | m <- mcMethods collection
+            , cf <- methodFactors m
+            , not (isExclusionCF cf || isPatternCF cf)
+            ]
+    toFlow :: MethodCF -> Either (LeftOut, Text) BiosphereFlow
+    toFlow cf = case mcfCompartment cf of
+        Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\", with no compartment")
+        Just stated@(MT.Compartment medium _ _) -> case placed (MT.normalizeCompartment cmap stated) of
+            Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\" at \"" <> medium <> "\"")
+            Just place ->
+                Right
+                    BiosphereFlow
+                        { bfId = mcfFlowRef cf
+                        , bfName = mcfFlowName cf
+                        , bfUnitId = generateUnitUUID (mcfUnit cf)
+                        , bfSynonyms = M.empty
+                        , bfCAS = mcfCAS cf
+                        , bfSubstanceId = Nothing
+                        , bfCompartment = Just place
+                        }
+    -- A qualifier stays in the subcompartment, as databases write it
+    -- (@groundwater, long-term@), so a long-term target is never taken for
+    -- the place without it.
+    placed :: MT.Compartment -> Maybe Compartment
+    placed (MT.Compartment medium sub qualifier) =
+        either (const Nothing) (\m -> Just (Compartment m (nonEmpty (T.intercalate ", " (filter (not . T.null) [sub, qualifier]))))) (parseMedium medium)
+
+unitsOf :: [Text] -> UnitDB
+unitsOf names = M.fromList [(generateUnitUUID u, Unit (generateUnitUUID u) u u "") | u <- names]
+
+nonEmpty :: Text -> Maybe Text
+nonEmpty t = if T.null (T.strip t) then Nothing else Just t

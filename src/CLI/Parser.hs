@@ -3,6 +3,7 @@
 
 module CLI.Parser where
 
+import API.Types.Database (FlowsLike (..))
 import CLI.Types
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -168,8 +169,9 @@ relinkArgsParser =
         <*> textOpt "to" Nothing "DEP_DB" "Dependency database to link against"
         <*> strOpt "mapping" Nothing "CSV" "Path to the supplier alias CSV (columns source and target: the old and the new supplier, by name or identity; optional locations and unit conversion)"
 
-{- | Export parser: positional DB, @--format@ keyword, @--out@ file path.
-Mirrors @db export <db> --format <fmt> --out <file>@.
+{- | Export parser: positional DB, @--format@ keyword, @--out@ file path,
+optional @--package@ and @--flows-like@. Mirrors
+@db export <db> --format <fmt> --out <file>@.
 -}
 exportArgsParser :: Parser DbExportArgs
 exportArgsParser =
@@ -178,6 +180,15 @@ exportArgsParser =
         <*> textOpt "format" Nothing "FMT" "Target format: simapro|ecospold1|ecospold2|ilcd|brightway|openlca"
         <*> strOpt "out" Nothing "FILE" "Output file path"
         <*> optTextOpt "package" Nothing "PACKAGE" "ro-crate: package the export with its licence and the releases it links to"
+        <*> optional (option flowsLikeReader (long "flows-like" <> metavar "TARGET" <> help "Write the emissions and resources under the names of flow-list:NAME (a list the configuration names), database:NAME or method-collection:NAME. The output is then a zip holding the export and FLOW-RENAMING.csv, the report on every flow (or the ro-crate package holding both)"))
+
+-- | A target written @kind:NAME@, as @--flows-like@ takes it.
+flowsLikeReader :: ReadM FlowsLike
+flowsLikeReader = eitherReader $ \s -> case break (== ':') s of
+    ("flow-list", ':' : name) | not (null name) -> Right (LikeFlowList (T.pack name))
+    ("database", ':' : name) | not (null name) -> Right (LikeDatabase (T.pack name))
+    ("method-collection", ':' : name) | not (null name) -> Right (LikeMethodCollection (T.pack name))
+    _ -> Left ("expected flow-list:NAME, database:NAME or method-collection:NAME, not " <> s)
 
 {- | Authoring parser: positional DB plus @--from@, the JSON file holding the
 activities. The file is the same document the HTTP endpoint accepts

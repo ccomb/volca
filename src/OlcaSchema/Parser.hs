@@ -22,6 +22,9 @@ module OlcaSchema.Parser (
     describeNotices,
     directionOf,
     shippedScenarios,
+    compartmentOf,
+    flowUnit,
+    referenceUnits,
 ) where
 
 import Control.DeepSeq (NFData, force)
