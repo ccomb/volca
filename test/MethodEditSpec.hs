@@ -6,6 +6,8 @@ import Control.Concurrent (forkIO)
 import Control.Concurrent.MVar (newEmptyMVar, putMVar, readMVar, takeMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (replicateM_, void)
+import Data.Aeson (eitherDecode)
+import Data.Either (isLeft)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -19,7 +21,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Timeout (timeout)
 import Test.Hspec
 
-import API.Types.MethodEdit (CategoryEditOp (..), CategoryEditRequest (..), toCategoryEdit)
+import API.Types.MethodEdit (CategoryEditOp (..), CategoryEditRequest (..), CompartmentAPI (..), toCategoryEdit)
 import Config (Config (..), MethodOrigin (..), MethodPatch (..), MethodPatchMatch (..), ScoringSetConfig (..), defaultConfig)
 import qualified Config
 import Data.JournalFile (journalPath, noOrigin)
@@ -136,6 +138,12 @@ emptyIndex = MethodIndex V.empty V.empty M.empty M.empty
 
 spec :: Spec
 spec = describe "changing a method collection of one's own" $ do
+    it "reads a factor's medium alone as the empty sub-compartment and qualifier, and still refuses an unknown field" $ do
+        let air = Right (CompartmentAPI "air" "" "")
+        eitherDecode "{\"medium\":\"air\"}" `shouldBe` air
+        eitherDecode "{\"medium\":\"air\",\"subcompartment\":null,\"qualifier\":null}" `shouldBe` air
+        (eitherDecode "{\"medium\":\"air\",\"sub\":\"urban\"}" :: Either String CompartmentAPI) `shouldSatisfy` isLeft
+        (eitherDecode "{\"medium\":\"air\",\"subcompartement\":null}" :: Either String CompartmentAPI) `shouldSatisfy` isLeft
     it "sets a factor, records one line, and a reload gives the same collection" $
         withScratchDataDir $ do
             (manager, category, methane) <- copyWithMethane

@@ -2023,7 +2023,7 @@ params r = case r of
         , Param "new_value" "number" Optional "The value to write, for set and set-all"
         , Param "scale" "number" Optional "The factor to multiply by, for scale"
         , Param "match" "object" Optional "The selector, for scale and set-all: {category, flowName, flowNamePrefix, cas, subcompartmentContains}, at least one of them"
-        , Param "factor" "object" Optional "The factor to add: {flowId, name, direction (Input or Output), value, unit, compartment {medium, subcompartment, qualifier}, cas, location}"
+        , Param "factor" "object" Optional "The factor to add: {flowId, name, direction (Input or Output), value, unit, compartment {medium, subcompartment, qualifier} (sub-compartment and qualifier optional), cas, location}"
         ]
     EditMethodCategories ->
         [ Param "collection" "string" Required "Loaded method collection of one's own: a copy, an upload or one created empty"

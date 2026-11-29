@@ -11,6 +11,7 @@ import API.Types.MethodComparison
 import Config (MethodPatch (..), MethodPatchMatch (..))
 import Control.Lens ((&), (?~))
 import Data.Aeson
+import qualified Data.Aeson.KeyMap as KM
 import Data.Indexing (groupInOrder)
 import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -132,8 +133,19 @@ data CompartmentAPI = CompartmentAPI
     deriving (Eq, Ord, Show, Generic)
     deriving (ToJSON, ToSchema) via (Stripped CompartmentAPI)
 
+{- | A medium alone is a compartment: a sub-compartment or a qualifier left
+out, or null, is the empty one, as in a category imported from a CSV.
+-}
 instance FromJSON CompartmentAPI where
-    parseJSON = parseClosed
+    parseJSON = withObject "CompartmentAPI" $ \o ->
+        parseClosed (Object (KM.unionWith orBlank o blank))
+      where
+        -- Only the two known keys take a default: an unknown one, null or not, is refused.
+        orBlank :: Value -> Value -> Value
+        orBlank Null given = given
+        orBlank sent _ = sent
+        blank :: KM.KeyMap Value
+        blank = KM.fromList [("subcompartment", String ""), ("qualifier", String "")]
 
 -- | What one request does to a collection's categories. Read from the five words below; any other is refused naming them.
 data CategoryEditOp = AddCategoryOp | RenameCategoryOp | SetCategoryUnitOp | RemoveCategoryOp | ImportCategoryOp
