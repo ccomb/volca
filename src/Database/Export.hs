@@ -15,6 +15,7 @@ emit a silent empty file.
 -}
 module Database.Export (
     serializeDatabase,
+    ExportedAs (..),
     namedAfterLinks,
     MethodExportFormat (..),
     parseMethodExportFormat,
@@ -58,7 +59,9 @@ import Types (
     CrossDBLink (..),
     Database (..),
     Exchange (..),
+    Licence,
     ReferenceConvention (..),
+    Release,
     ScenarioValue,
     SimpleDatabase (..),
     TechnosphereFlow (..),
@@ -72,6 +75,17 @@ import Types (
  )
 import UnitConversion (UnitConfig)
 import Zip (zipFiles)
+
+{- | What a database says of itself that a format writes: its name, which
+Brightway's rows use to tell the file's own products from bought ones, its
+release, which EcoSpold 1 cites as every dataset's source, and its licence,
+from which EcoSpold 1 says whether the data is under copyright.
+-}
+data ExportedAs = ExportedAs
+    { eaName :: !Text
+    , eaRelease :: !(Maybe Release)
+    , eaLicence :: !Licence
+    }
 
 {- | Serialize a database to a single byte stream in the requested format, paired
 with any best-effort approximation warnings. Pure: the multi-file formats are
@@ -101,8 +115,8 @@ written under that supplier's product and identity ('namedAfterLinks').
 The day given is the export's: EcoSpold 1 dates a dataset that states no date
 of its own with it.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> Text -> Database -> Either Text (BL.ByteString, [Text])
-serializeDatabase units today fmt saved dependencies name db = fmap (fmap (linkWarnings <>)) $ case fmt of
+serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text (BL.ByteString, [Text])
+serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence} db = fmap (fmap (linkWarnings <>)) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
     SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
@@ -110,7 +124,7 @@ serializeDatabase units today fmt saved dependencies name db = fmap (fmap (linkW
     -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
     EcoSpold1 ->
         dependencies >>= \deps ->
-            let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units}
+            let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
              in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.unlinkableByProduct deps sdb ++ ES1.blockWarnings opts sdb) (BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
     EcoSpold2 -> first zipText <$> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb
     ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (ILCD.splitWarnings sdb) (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)

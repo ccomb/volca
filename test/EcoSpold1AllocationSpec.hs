@@ -392,10 +392,10 @@ spec = do
             db <- loadAs ReadWhole (withBuyers [key 10 "80" everyLine, key 11 "20" everyLine])
             xml <- writtenFile db
             let says part = BC.unpack xml `shouldSatisfy` (part `isIn`)
-            says "<referenceFunction name=\"cheese and whey production\""
+            says " name=\"cheese and whey production\" localName="
             BC.unpack xml `shouldSatisfy` (not . ("allocationMethod" `isIn`))
-            says "name=\"cheese\" location=\"CH\" unit=\"kg\" meanValue=\"0.2\""
-            says "name=\"whey\" location=\"CH\" unit=\"kg\" meanValue=\"3.0\""
+            says "name=\"cheese\" category=\"\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"0.2\""
+            says "name=\"whey\" category=\"\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"3.0\""
 
         it "divides the block read back as the source divides it" $ do
             let source = withBuyers [key 10 "80" everyLine, key 11 "20" everyLine]
@@ -403,6 +403,18 @@ spec = do
             original <- loadAs ReadDeclared source
             back <- loadAs ReadDeclared xml
             mapM_ (\product -> M.toList (inventoryOf back product) `shouldBe` M.toList (inventoryOf original product)) ["cheese", "whey"]
+
+        it "says on each product's lines the category of the process making it, once divided" $ do
+            db <- loadAs ReadDeclared (withBuyers [key 10 "80" everyLine, key 11 "20" everyLine])
+            let filed category act = act{activityClassification = M.singleton "Category" category}
+                byProduct (_, product) act = case tfName <$> M.lookup product (sdbTechFlows db) of
+                    Just "cheese" -> filed "dairy" act
+                    Just "whey" -> filed "feed" act
+                    _ -> act
+            xml <- writtenFile db{sdbActivities = M.mapWithKey byProduct (sdbActivities db)}
+            let says part = BC.unpack xml `shouldSatisfy` (part `isIn`)
+            says "category=\"dairy\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"0.2\""
+            says "category=\"feed\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"3.0\""
 
         it "weighs the products by their prices first, as an economic key" $ do
             db <- onProducts (\ex -> pricedAt (if exchangeIsReference ex then 5 else 0.1) ex) <$> loadAs ReadWhole (withBuyers [key 10 "80" everyLine, key 11 "20" everyLine])

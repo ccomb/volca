@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Round-trip contract for the EcoSpold1 writer (the inverse of
@@ -15,8 +16,10 @@
 -}
 module EcoSpold1WriterSpec (spec) where
 
+import Control.Exception (IOException, try)
 import Control.Monad (forM_)
 import qualified Data.ByteString.Char8 as BC
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
 import qualified Data.Map.Strict as M
@@ -26,9 +29,15 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day, fromGregorian)
 import qualified Data.UUID as UUID
+import System.Directory (makeAbsolute)
+import System.Exit (ExitCode (..))
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
+import System.Process (proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
 import qualified Database as DB
+import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import EcoSpold.Common (ParsedDataset (..))
 import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
@@ -251,6 +260,26 @@ linkedDb link =
     supplier = mkAct "aaa supplier" supU []
     -- The consumer's input consumes the supplier's product and links to it.
     consumer = mkAct "bbb consumer" conU [TechnosphereExchange supU 2.0 kgUnit Input (Just link) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing]
+
+isBio :: Exchange -> Bool
+isBio = \case
+    BiosphereExchange{} -> True
+    _ -> False
+
+-- | 'linkedDb' whose supplier also buys a tenth of its own product, from itself.
+selfBuyingDb :: SimpleDatabase
+selfBuyingDb = db{sdbActivities = M.adjust buysItself (supplierLink, supplierLink) (sdbActivities db)}
+  where
+    db = linkedDb supplierLink
+    buysItself a = a{activityLines = packExchanges (exchanges a ++ [TechnosphereExchange supplierLink 0.1 kgUnit Input (Just supplierLink) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])}
+
+-- | Whether each input of a tenth, the one 'selfBuyingDb' adds, is bought from its own dataset's activity.
+fromItself :: SimpleDatabase -> [Bool]
+fromItself sdb =
+    [ link == Just activity
+    | ((activity, _), act) <- M.toList (sdbActivities sdb)
+    , TechnosphereExchange{techRole = Input, techAmount = 0.1, techActivityLinkId = link} <- exchanges act
+    ]
 
 -- | 'linkedDb' with every activity dated so.
 datedLinkedDb :: DatasetDates -> SimpleDatabase
@@ -499,6 +528,22 @@ writeOk opts sdb =
     either (\e -> expectationFailure (T.unpack e) >> pure "") pure $
         writeSimpleDatabase opts sdb
 
+{- | What @xmllint@ says of a written file against the EcoSpold 1 schema,
+nothing when it is valid. Missing @xmllint@ is a failure, not a skip: Brightway
+refuses a whole file the schema refuses, and this check is what keeps the
+writer inside it.
+-}
+schemaErrors :: Text -> IO String
+schemaErrors xml = withSystemTempDirectory "ecospold1-schema-spec" $ \dir -> do
+    let file = dir </> "export.xml"
+    BC.writeFile file (TE.encodeUtf8 xml)
+    xsd <- makeAbsolute "test-data/ecospold1-schemas/EcoSpold01Dataset.xsd"
+    r <- try (readCreateProcessWithExitCode (proc "xmllint" ["--nonet", "--noout", "--schema", xsd, file]) "") :: IO (Either IOException (ExitCode, String, String))
+    pure $ case r of
+        Left e -> "xmllint could not run (install libxml2's xmllint): " <> show e
+        Right (ExitSuccess, _, _) -> ""
+        Right (ExitFailure _, _, err) -> err
+
 -- | Build a full 'Database' from a 'SimpleDatabase' so we can score it.
 buildDb :: SimpleDatabase -> IO Database
 buildDb sdb = do
@@ -529,6 +574,118 @@ inventoryByName db = do
 
 spec :: Spec
 spec = do
+    describe "the EcoSpold 1 schema" $ do
+        it "accepts a dataset citing its release, its version as the schema spells one or not" $
+            forM_ [("2.2", "2.2"), ("2026 v1", "1.0")] $ \(stated, written) -> do
+                let opts = (canonicalWriterOptions exportDay){woRelease = Just (Release "Inventory" stated Nothing), woLicence = LicenceStandard CC0}
+                xml <- writeOk opts (linkedDb supplierLink)
+                T.isInfixOf (" version=\"" <> written <> "\" internalVersion=\"" <> written <> "\" ") xml `shouldBe` True
+                T.isInfixOf ("title=\"Inventory " <> stated <> "\"") xml `shouldBe` True
+                T.isInfixOf "copyright=\"false\"" xml `shouldBe` True
+                schemaErrors xml >>= (`shouldBe` "")
+
+        it "accepts every database the writer writes" $ do
+            parsed <- fixtureDb
+            let databases =
+                    [ ("parsed", parsed)
+                    , ("linked", linkedDb supplierLink)
+                    , ("avoided", avoidedDb)
+                    , ("coproducts", coproductDb)
+                    , ("tap water", tapWaterDb tapWaterU)
+                    ]
+            forM_ databases $ \(name, sdb) -> do
+                xml <- writeOk (canonicalWriterOptions exportDay) sdb
+                errs <- schemaErrors xml
+                (name, errs) `shouldBe` (name :: String, "")
+
+    -- Some sources write 0 for a substance with no CAS number, which the schema refuses.
+    describe "a CAS number" $ do
+        forM_ [("0", False), ("124-38-9", True)] $ \(cas, kept) ->
+            it ("writes " <> T.unpack cas <> (if kept then "" else " as no CAS number")) $ do
+                sdb <- fixtureDb
+                let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
+                xml <- writeOk (canonicalWriterOptions exportDay) stated
+                (T.isInfixOf "CASNumber=" xml, T.isInfixOf ("CASNumber=\"" <> cas <> "\"") xml) `shouldBe` (kept, kept)
+
+        it "says it leaves out a number the schema refuses, but not a 0" $ do
+            sdb <- fixtureDb
+            let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
+            blockWarnings (canonicalWriterOptions exportDay) (stated "64-17-5; 67-56-1") `shouldSatisfy` any (T.isInfixOf "64-17-5; 67-56-1")
+            blockWarnings (canonicalWriterOptions exportDay) (stated "0") `shouldSatisfy` not . any (T.isInfixOf "CAS")
+
+    -- The input would carry its dataset's number, which its reference already carries.
+    -- Brightway links a line to the dataset of the same name, category, unit and place.
+    describe "a product and the inputs buying it" $ do
+        let classified = (linkedDb supplierLink){sdbActivities = M.adjust (\a -> a{activityClassification = M.fromList [("Category", "chemicals"), ("SubCategory", "organics")]}) (supplierLink, supplierLink) (sdbActivities (linkedDb supplierLink))}
+        it "carry the category of the dataset making it" $ do
+            xml <- writeOk (canonicalWriterOptions exportDay) classified
+            T.count " name=\"aaa supplier\" category=\"chemicals\" subCategory=\"organics\" " xml `shouldBe` 2
+
+        it "carry a sub-category stated alone beside an empty category" $ do
+            let subOnly = classified{sdbActivities = M.adjust (\a -> a{activityClassification = M.fromList [("SubCategory", "organics")]}) (supplierLink, supplierLink) (sdbActivities classified)}
+            xml <- writeOk (canonicalWriterOptions exportDay) subOnly
+            T.count " name=\"aaa supplier\" category=\"\" subCategory=\"organics\" " xml `shouldBe` 2
+
+        it "write the same file once reloaded" $
+            withSystemTempDirectory "classified" $ \dir -> do
+                xml <- writeOk (canonicalWriterOptions exportDay) classified
+                BC.writeFile (dir </> "export.xml") (TE.encodeUtf8 xml)
+                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                fmap (writeSimpleDatabase (canonicalWriterOptions exportDay)) loaded `shouldBe` Right (Right xml)
+
+    describe "a dataset buying its own product" $ do
+        it "gives the input a number of its own, which the schema accepts" $ do
+            xml <- writeOk (canonicalWriterOptions exportDay) selfBuyingDb
+            schemaErrors xml >>= (`shouldBe` "")
+
+        it "still buys from itself once reloaded" $
+            withSystemTempDirectory "self-buying" $ \dir -> do
+                xml <- writeOk (canonicalWriterOptions exportDay) selfBuyingDb
+                BC.writeFile (dir </> "export.xml") (TE.encodeUtf8 xml)
+                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                fmap fromItself loaded `shouldBe` Right [True]
+
+    -- The schema gives a location 7 characters.
+    describe "a place with a long name" $ do
+        let placed place sdb = sdb{sdbActivities = M.map (\a -> a{activityLocation = place, activityLines = packExchanges [located place ex | ex <- exchanges a]}) (sdbActivities sdb)}
+            located place ex = case ex of
+                BiosphereExchange{} -> ex{bioLocation = LocationCode place}
+                _ -> ex
+        it "is written by its code, which the schema accepts" $ do
+            sdb <- placed "Europe without Switzerland" <$> fixtureDb
+            xml <- writeOk (canonicalWriterOptions exportDay) sdb
+            T.isInfixOf "<geography location=\"RER-CH\" text=\"Europe without Switzerland\"/>" xml `shouldBe` True
+            T.isInfixOf "location=\"Europe" xml `shouldBe` False
+            schemaErrors xml >>= (`shouldBe` "")
+
+        it "reads back from its code" $ do
+            sdb <- placed "Europe without Switzerland" <$> fixtureDb
+            fmap (\db -> nubOrd (concat [activityLocation a : map exchangeLocation (filter isBio (exchanges a)) | a <- M.elems (sdbActivities db)])) (roundTrip sdb)
+                `shouldBe` Right ["Europe without Switzerland"]
+
+        it "is named when a database spells a place as another's code" $ do
+            sdb <- placed "RER-CH" <$> fixtureDb
+            blockWarnings (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "reads back as that other place")
+
+        it "is written whole when it has no code, and named" $ do
+            sdb <- placed "Somewhere far away" <$> fixtureDb
+            xml <- writeOk (canonicalWriterOptions exportDay) sdb
+            T.isInfixOf "<geography location=\"Somewhere far away\"/>" xml `shouldBe` True
+            blockWarnings (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "Somewhere far away")
+
+    describe "a value longer than the schema allows" $
+        it "is named" $ do
+            let long = T.replicate 256 "n"
+                renamed = (linkedDb supplierLink){sdbActivities = M.map (\a -> a{activityName = long}) (sdbActivities (linkedDb supplierLink))}
+            blockWarnings (canonicalWriterOptions exportDay) renamed `shouldSatisfy` any (T.isInfixOf "255 characters")
+
+    describe "a dataset giving one number to several lines" $
+        it "is named, the schema refusing it" $ do
+            sdb <- fixtureDb
+            let twice a = a{activityLines = packExchanges (exchanges a ++ [ex{bioLocation = LocationCode "CH"} | ex@BiosphereExchange{} <- exchanges a])}
+            blockWarnings (canonicalWriterOptions exportDay) sdb{sdbActivities = M.map twice (sdbActivities sdb)}
+                `shouldSatisfy` any (T.isInfixOf "which the schema refuses")
+
     describe "escapeXmlAttr" $ do
         it "escapes the five metacharacters and newlines" $
             escapeXmlAttr "a<b>&\"'\n"
@@ -568,38 +725,32 @@ spec = do
                 Left err -> expectationFailure ("re-parse failed: " ++ err)
                 Right results -> length results `shouldBe` 1
 
-        it "omits volatile attributes under canonicalWriterOptions" $ do
+        it "names VoLCA as the generator of every dataset" $ do
             sdb <- fixtureDb
             xml <- writeOk (canonicalWriterOptions exportDay) sdb
-            T.isInfixOf "generator=" xml `shouldBe` False
-            T.isInfixOf "<dataset number=\"1\">" xml `shouldBe` True
-
-        it "includes a pinned generator under defaultWriterOptions" $ do
-            sdb <- fixtureDb
-            xml <- writeOk (defaultWriterOptions exportDay) sdb
-            T.isInfixOf "generator=\"VoLCA\"" xml `shouldBe` True
+            T.isInfixOf "<dataset number=\"1\" generator=\"VoLCA\" " xml `shouldBe` True
 
     -- Brightway's reader dereferences each of these on every dataset and
     -- stops on the first one missing.
     describe "the metadata a reader of the format needs" $ do
         it "writes every element Brightway reads" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) (linkedDb supplierLink)
-            forM_ ["<technology ", "<timePeriod", "<startDate>", "<endDate>", "<dataSetInformation ", "<modellingAndValidation/>", "<dataEntryBy person=\"1\"/>", "<person number=\"1\" "] $ \element ->
+            forM_ ["<technology ", "<timePeriod", "<startDate>", "<endDate>", "<dataSetInformation ", "<source number=\"1\" ", "<dataEntryBy person=\"1\"/>", "<dataGeneratorAndPublication person=\"1\" ", "<person number=\"1\" "] $ \element ->
                 (element, length (T.breakOnAll element xml)) `shouldBe` (element, 2)
 
         it "dates a dataset stating no date by the export, and says so" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) (linkedDb supplierLink)
-            T.isInfixOf "<dataSetInformation timestamp=\"2026-11-25T00:00:00\"/>" xml `shouldBe` True
+            T.isInfixOf " timestamp=\"2026-11-25T00:00:00\" version=" xml `shouldBe` True
             T.isInfixOf "<startDate>2026-01-01</startDate>" xml `shouldBe` True
             T.isInfixOf "<endDate>2026-12-31</endDate>" xml `shouldBe` True
             T.isInfixOf "The source states no creation date: the year of the export." xml `shouldBe` True
 
         it "dates a dataset by the day it was created" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) (datedLinkedDb noDates{datesCreated = Just (fromGregorian 2011 6 30)})
-            T.isInfixOf "<dataSetInformation timestamp=\"2011-06-30T00:00:00\"/>" xml `shouldBe` True
+            T.isInfixOf " timestamp=\"2011-06-30T00:00:00\" version=" xml `shouldBe` True
             T.isInfixOf "<startDate>2011-01-01</startDate>" xml `shouldBe` True
             T.isInfixOf "the year of the export" xml `shouldBe` False
-            T.isInfixOf "<timePeriod text=\"The year the dataset was created.\">" xml `shouldBe` True
+            T.isInfixOf "<timePeriod dataValidForEntirePeriod=\"true\" text=\"The year the dataset was created.\">" xml `shouldBe` True
 
         -- The format reads back the creation alone: a dataset dated by another
         -- day would be dated by the export once read back and written again.

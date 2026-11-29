@@ -243,7 +243,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
@@ -1070,7 +1070,7 @@ exportDatabaseHandler dbName req = do
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
-    (bytes, warnings) <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) dbName (ldDatabase ld))
+    (bytes, warnings) <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld))) (ldDatabase ld))
     pure (addHeader (encodeExportWarnings (warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent (package bytes)))
   where
     unread :: WriteRefusal -> [Text]
