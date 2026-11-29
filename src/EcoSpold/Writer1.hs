@@ -104,7 +104,6 @@ written in.
 module EcoSpold.Writer1 (
     -- * Options
     WriterOptions (..),
-    defaultWriterOptions,
     canonicalWriterOptions,
 
     -- * Writers
@@ -129,6 +128,7 @@ module EcoSpold.Writer1 (
 ) where
 
 import Amount (readAmount)
+import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.Either (lefts)
 import Data.Indexing (groupInOrder)
@@ -147,7 +147,7 @@ import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKey
 import Database.CrossLinking (normalizeText)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
-import EcoSpold.Common (showFFloatTrim)
+import EcoSpold.Common (placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -155,16 +155,12 @@ import UnitConversion (UnitConfig, defaultUnitConfig)
 -- Options
 -- ----------------------------------------------------------------------------
 
-{- | Knobs controlling the volatile, non-semantic parts of the output.
-Keeping these out of band lets a round-trip be byte-stable: write with
-'canonicalWriterOptions' (no @generator@) on one day and the second write
-reproduces the first exactly. The @timestamp@ is not one of them: it is the
-dataset's creation date, and comes from the activity.
+{- | What the output depends on beyond the database itself. Given the same
+options, a round-trip is byte-stable: write on one day and the second write
+reproduces the first exactly.
 -}
 data WriterOptions = WriterOptions
-    { woGenerator :: Maybe Text
-    -- ^ Value of the @\<dataset generator=...\>@ attribute, or 'Nothing' to omit.
-    , woExportDay :: Day
+    { woExportDay :: Day
     {- ^ The day of the export. A dataset stating no date of its own is written
     with it, since a reader such as Brightway's needs a timestamp and a period
     of validity on every dataset.
@@ -175,18 +171,16 @@ data WriterOptions = WriterOptions
     -}
     , woUnits :: UnitConfig
     -- ^ What each unit is worth, to compare the prices weighing the products of a block.
+    , woRelease :: Maybe Release
+    -- ^ The release the database is, which every dataset cites as its source.
+    , woLicence :: Licence
+    -- ^ What its publisher allows, which says whether the data is under copyright.
     }
     deriving (Eq, Show)
 
--- | Self-describing default: pins generator to "VoLCA".
-defaultWriterOptions :: Day -> WriterOptions
-defaultWriterOptions day = WriterOptions (Just "VoLCA") day noDependencies defaultUnitConfig
-
-{- | Omits the volatile generator: given the same day, the output is stable,
-for round-trip / golden tests.
--}
+-- | The options of a database depending on none, of no declared release and no stated licence.
 canonicalWriterOptions :: Day -> WriterOptions
-canonicalWriterOptions day = WriterOptions Nothing day noDependencies defaultUnitConfig
+canonicalWriterOptions day = WriterOptions day noDependencies defaultUnitConfig Nothing LicenceUnstated
 
 -- ----------------------------------------------------------------------------
 -- Top-level writers
@@ -239,6 +233,7 @@ prepared opts sdb =
             , rSupplierNumbers = suppliers
             , rFlowNumbers = flowNumberIndex said (1 + foldr max 0 suppliers) ordered
             , rDatasetNames = datasetNames techs ordered <> M.fromList (supplierNames deps sdb)
+            , rCategories = M.fromList [(activity, categoriesOf act) | ((activity, _), act) <- ordered]
             , rUnitConfig = woUnits opts
             }
         ordered
@@ -450,7 +445,26 @@ blockWarnings opts sdb = mapMaybe counted kinds
         , ("datasets declare shares adding up to other than 100 %, written scaled to 100 %:", [nameOf w <> " (" <> T.pack (show total) <> " %)" | w <- byShares, let total = sum (map dsPercent (declared w)), abs (total - 100) > 0.01])
         , ("datasets have a share formula, which the format has no place for, and are written at the share's value:", [nameOf w | w <- byShares, any (isJust . dsFormula) (declared w)])
         , ("datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", [nameOf w | w <- written, length (w1Lines w) < length (exchanges (w1Activity w))])
+        , ("datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = tooLong w, not (null long)])
+        , ("datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = overLong w, not (null long)])
+        , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
+        , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
         ]
+
+    tooLong :: Written1 -> [Text]
+    tooLong w = nubOrd [place | place <- placesOf w, T.length (writtenLocation place) > 7]
+
+    overLong :: Written1 -> [Text]
+    overLong w = nubOrd ([v | v <- names, T.length v > 255] ++ [u | u <- units, T.length u > 20])
+      where
+        act = w1Activity w
+        (category, subCategory) = categoriesOf act
+        fields = [flowFieldsIn (sdbTechFlows sdb) (sdbBioFlows sdb) (sdbWasteFlows sdb) ex | (_, ex) <- w1Lines w]
+        names = activityName act : category : subCategory : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
+        units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
+
+    placesOf :: Written1 -> [Text]
+    placesOf w = activityLocation (w1Activity w) : map (exchangeLocation . snd) (w1Lines w)
 
     byShares :: [Written1]
     byShares = [w | w <- written, Keyed basis _ <- [w1Division w], fromShares basis]
@@ -839,6 +853,8 @@ data Resolvers = Resolvers
     , rFlowNumbers :: !(M.Map UUID Int)
     , rDatasetNames :: !(M.Map (UUID, UUID) Text)
     -- ^ The name each supplier row is written under: a dataset of the file, or the activity of a dependency.
+    , rCategories :: !(M.Map UUID (Text, Text))
+    -- ^ The category and sub-category of each activity of the file, which the lines of its products say too.
     , rUnitConfig :: !UnitConfig
     }
 
@@ -1046,20 +1062,23 @@ the export, said as such.
 -}
 datasetLines :: WriterOptions -> Resolvers -> Int -> ((UUID, UUID), Activity) -> [Text]
 datasetLines opts res num (key, act) =
-    [ indent 1 <> "<dataset" <> datasetAttrs opts num (activityDates act) <> ">"
+    [ indent 1 <> "<dataset number=" <> attr (T.pack (show num)) <> " generator=\"VoLCA\" timestamp=" <> attr stamp <> ">"
     , indent 2 <> "<metaInformation>"
     , indent 3 <> "<processInformation>"
-    , indent 4 <> "<referenceFunction" <> refFunctionAttrs (referenceFunctionName res key act) act <> "/>"
-    , indent 4 <> "<geography location=" <> attr (activityLocation act) <> "/>"
+    , indent 4 <> "<referenceFunction" <> refFunctionAttrs (referenceFunctionName res key act) act referenceAmount <> "/>"
+    , indent 4 <> "<geography location=" <> attr (writtenLocation place) <> (if writtenLocation place == place then "" else " text=" <> attr place) <> "/>"
     , indent 4 <> "<technology text=" <> attr (documented "Technology" act) <> "/>"
     ]
         ++ periodLines dated
-        ++ [ indent 4 <> "<dataSetInformation timestamp=" <> attr (isoDateTime (datedDay dated)) <> "/>"
+        ++ [ indent 4 <> "<dataSetInformation type=" <> attr kind <> " impactAssessmentResult=\"false\" timestamp=" <> attr stamp <> " version=" <> attr version <> " internalVersion=" <> attr version <> " energyValues=\"0\"/>"
            , indent 3 <> "</processInformation>"
-           , indent 3 <> "<modellingAndValidation/>"
+           , indent 3 <> "<modellingAndValidation>"
+           , indent 4 <> "<source number=\"1\"" <> sourceAttrs opts <> "/>"
+           , indent 3 <> "</modellingAndValidation>"
            , indent 3 <> "<administrativeInformation>"
            , indent 4 <> "<dataEntryBy person=\"1\"/>"
-           , indent 4 <> "<person number=\"1\" name=\"VoLCA\"/>"
+           , indent 4 <> "<dataGeneratorAndPublication person=\"1\" copyright=" <> attr (if underCopyright (woLicence opts) then "true" else "false") <> "/>"
+           , indent 4 <> "<person number=\"1\" name=\"VoLCA\" address=\"not stated\" companyCode=\"VoLCA\" countryCode=\"FR\"/>"
            , indent 3 <> "</administrativeInformation>"
            , indent 2 <> "</metaInformation>"
            , indent 2 <> "<flowData>"
@@ -1070,8 +1089,15 @@ datasetLines opts res num (key, act) =
            , indent 1 <> "</dataset>"
            ]
   where
+    place = activityLocation act
     dated = datedBy opts (activityDates act)
+    stamp = isoDateTime (datedDay dated)
     w = written1 res num (key, act)
+    -- 'checkEcoSpold1Exportable' leaves every dataset exactly one reference.
+    referenceAmount = sum [writtenAmount ex | (_, ex) <- w1Lines w, exchangeIsReference ex]
+    -- 5 is the format's multi-output process, 1 its unit process.
+    kind = if makesCoproducts act then "5" else "1"
+    version = maybe "1.0" (\r -> if isDatasetVersion (releaseVersion r) then releaseVersion r else "1.0") (woRelease opts)
 
     allocationLines :: Allocation1 -> [Text]
     allocationLines k =
@@ -1087,6 +1113,33 @@ datasetLines opts res num (key, act) =
         Keyed (SharesOverPrices _) _ -> ""
         SingleProduct -> ""
         Unkeyed _ -> ""
+
+{- | Whether a release's version reads as the format's dataset version: the
+schema wants one or two digits, a dot and one or two digits (@2.2@, never
+@2026 v1@), which the source's title keeps whole.
+-}
+isDatasetVersion :: Text -> Bool
+isDatasetVersion v = case T.splitOn "." v of
+    [major, minor] -> all (\part -> T.length part `elem` [1, 2] && T.all isDigit part) [major, minor]
+    _ -> False
+
+{- | The one source every dataset cites, the schema wanting one: the release
+the database is, else none stated. A release names no author nor place, and
+the year is the export's.
+-}
+sourceAttrs :: WriterOptions -> Text
+sourceAttrs opts =
+    " firstAuthor=\"not stated\" year="
+        <> attr (T.pack (show year))
+        <> " title="
+        <> attr (maybe "not stated" (\r -> releaseName r <> " " <> releaseVersion r) (woRelease opts))
+        <> " placeOfPublications=\"not stated\""
+  where
+    (year, _, _) = toGregorian (woExportDay opts)
+
+-- | Whether data under this licence is under copyright: all but data dedicated to the public domain.
+underCopyright :: Licence -> Bool
+underCopyright licence = licence /= LicenceStandard CC0
 
 -- | The text of the documentation section a dataset states under this label, or nothing.
 documented :: Text -> Activity -> Text
@@ -1117,7 +1170,7 @@ as the text of its documentation, which the format has no dates for.
 -}
 periodLines :: Dated -> [Text]
 periodLines dated =
-    [ indent 4 <> "<timePeriod text=" <> attr note <> ">"
+    [ indent 4 <> "<timePeriod dataValidForEntirePeriod=\"true\" text=" <> attr note <> ">"
     , indent 5 <> "<startDate>" <> T.pack (iso8601Show (fromGregorian year 1 1)) <> "</startDate>"
     , indent 5 <> "<endDate>" <> T.pack (iso8601Show (fromGregorian year 12 31)) <> "</endDate>"
     , indent 4 <> "</timePeriod>"
@@ -1126,40 +1179,47 @@ periodLines dated =
     (year, _, _) = toGregorian (datedDay dated)
     note = case dated of
         Created _ -> "The year the dataset was created."
-        ExportedOn _ -> "The source states no creation date: the year of the export."
+        ExportedOn _ -> undatedPeriod
 
-{- | @\<dataset\>@ attributes: @number@ always, the volatile @generator@ when
-the options provide it, and @timestamp@ when the dataset states its creation,
-the one date this format has a place for.
--}
-datasetAttrs :: WriterOptions -> Int -> DatasetDates -> Text
-datasetAttrs opts num dates =
-    " number="
-        <> attr (T.pack (show num))
-        <> maybe "" (\g -> " generator=" <> attr g) (woGenerator opts)
-        <> maybe "" (\d -> " timestamp=" <> attr (isoDateTime d)) (datesCreated dates)
-
-{- | @\<referenceFunction\>@ attributes in a fixed order. @category@ /
+{- | @\<referenceFunction\>@ attributes in a fixed order, each the schema
+requires written, empty when the activity states nothing for it. @category@ /
 @subCategory@ come from 'activityClassification' (the parser's @Category@ /
-@SubCategory@ keys); a non-empty activity description is joined and emitted
-as @generalComment@.
+@SubCategory@ keys), and the local name and categories repeat them, the
+database stating no second language; a non-empty activity description is
+joined and emitted as @generalComment@.
 
 Note: @generalComment@ is a single ES1 attribute, so paragraph cardinality
 does not round-trip – the joined text survives, but 'Parser1' reads it back
 as a one-element 'activityDescription' regardless of how many paragraphs went in.
 -}
-refFunctionAttrs :: Text -> Activity -> Text
-refFunctionAttrs name act =
-    " name="
+refFunctionAttrs :: Text -> Activity -> Double -> Text
+refFunctionAttrs name act amount =
+    " datasetRelatesToProduct=\"true\" name="
         <> attr name
-        <> optAttr "category" (classif "Category")
-        <> optAttr "subCategory" (classif "SubCategory")
+        <> " localName="
+        <> attr name
+        <> " infrastructureProcess=\"false\" amount="
+        <> attr (formatAmount amount)
+        <> " category="
+        <> attr category
+        <> " subCategory="
+        <> attr subCategory
+        <> " localCategory="
+        <> attr category
+        <> " localSubCategory="
+        <> attr subCategory
         <> " unit="
         <> attr (activityUnit act)
         <> optAttr "generalComment" generalComment
   where
-    classif k = M.findWithDefault "" k (activityClassification act)
+    (category, subCategory) = categoriesOf act
     generalComment = T.intercalate "\n" (activityDescription act)
+
+-- | The category and sub-category an activity is filed under, empty where it states none.
+categoriesOf :: Activity -> (Text, Text)
+categoriesOf act = (classif "Category", classif "SubCategory")
+  where
+    classif k = M.findWithDefault "" k (activityClassification act)
 
 -- ----------------------------------------------------------------------------
 -- Exchange rendering
@@ -1196,11 +1256,17 @@ pair is present in the supplier index before export, so that fallback is
 taken only by an input bought from a database it depends on, on purpose: no
 dataset of the file is its supplier. The flow index covers every non-reference
 exchange by construction.
+
+An input a dataset buys from itself carries its flow's number, not the
+dataset's, which its reference already carries and the schema wants unique in
+a dataset. A flow number is past every dataset number, so it names no
+supplier, and the loader finds this one by its name and place.
 -}
 exchangeNumber :: Resolvers -> (UUID, UUID) -> Int -> Exchange -> Int
-exchangeNumber res (activity, _) datasetNum ex
+exchangeNumber res key@(activity, _) datasetNum ex
     | exchangeIsReference ex = datasetNum
     | isCoproduct ex = supplierNumber (activity, exchangeFlowId ex)
+    | suppliedBy ex == Just key = flowNum
     | Just supplier <- suppliedBy ex = supplierNumber supplier
     | otherwise = flowNum
   where
@@ -1233,6 +1299,11 @@ file, say that dataset's name ('datasetNames'), the one name the format has for
 it; an input bought from a database it depends on says its supplier's
 activity, the name that database gives the dataset; every other exchange says
 its flow's.
+
+A product, and an input bought from a dataset of the file, also say the
+category of the activity making it, as the source files of the format do: a
+reader such as Brightway's links a line to the dataset of the same name,
+category, unit and place, and links none without it.
 -}
 exchangeAttrs :: Resolvers -> Int -> (UUID, UUID) -> Exchange -> Text
 exchangeAttrs res number key ex =
@@ -1240,9 +1311,8 @@ exchangeAttrs res number key ex =
         <> attr (T.pack (show number))
         <> " name="
         <> attr (writtenName res key ex)
-        <> optAttr "category" category
-        <> optAttr "subCategory" subCategory
-        <> optAttr "location" (exchangeLocation ex)
+        <> categoryAttrs
+        <> optAttr "location" (writtenLocation (exchangeLocation ex))
         <> " unit="
         <> attr (unitNameFor (rUnits res) (exchangeUnitId ex))
         <> " meanValue="
@@ -1250,7 +1320,16 @@ exchangeAttrs res number key ex =
         <> maybe "" (\c -> " CASNumber=" <> attr c) cas
         <> maybe "" (\c -> " generalComment=" <> attr c) (exchangeComment ex)
   where
-    FlowFields _ category subCategory cas = flowFields res ex
+    FlowFields _ flowCategory flowSubCategory cas = flowFields res ex
+    -- A maker's pair is written whole, as its dataset writes it: Brightway
+    -- compares the two, and a sub-category written without its category
+    -- stops its importer.
+    categoryAttrs = case maker >>= (`M.lookup` rCategories res) of
+        Just (category, subCategory) -> " category=" <> attr category <> " subCategory=" <> attr subCategory
+        Nothing -> optAttr "category" flowCategory <> optAttr "subCategory" flowSubCategory
+    maker
+        | exchangeIsReference ex || isCoproduct ex = Just (fst key)
+        | otherwise = fst <$> suppliedBy ex
 
 {- | The name a line is written under: its dataset's for a reference exchange,
 its supplier's for a bought input ('datasetNames'), its flow's otherwise. An
@@ -1318,7 +1397,7 @@ flowFieldsIn :: TechFlowDB -> BioFlowDB -> WasteFlowDB -> Exchange -> FlowFields
 flowFieldsIn techs bios wastes ex = case ex of
     TechnosphereExchange{techFlowId = fid} ->
         case M.lookup fid techs of
-            Just tf -> FlowFields (tfName tf) "" "" (tfCAS tf)
+            Just tf -> FlowFields (tfName tf) "" "" (casNumber =<< tfCAS tf)
             Nothing -> FlowFields "" "" "" Nothing
     BiosphereExchange{bioFlowId = fid} ->
         case M.lookup fid bios of
@@ -1327,13 +1406,26 @@ flowFieldsIn techs bios wastes ex = case ex of
                     (bfName bf)
                     (maybe "" (categoryText . compartmentName) (bfCompartment bf))
                     (fromMaybe "" (bfCompartmentSub bf))
-                    (bfCAS bf)
+                    (casNumber =<< bfCAS bf)
             Nothing -> FlowFields "" "" "" Nothing
     WasteExchange{waFlowId = fid, waIsInput = isInput} ->
         let category = if isInput then "" else mediumText Waste
          in case M.lookup fid wastes of
-                Just wf -> FlowFields (wfName wf) category "" (wfCAS wf)
+                Just wf -> FlowFields (wfName wf) category "" (casNumber =<< wfCAS wf)
                 Nothing -> FlowFields "" category "" Nothing
+
+{- | A CAS registry number as the schema spells one (two to seven digits, two,
+one, joined by dashes), else none: some sources write @0@ for a substance that
+has no number, which the schema refuses. Taken here, where the flow's fields
+are, so that the flow numbers ordered by them do not move on reading back.
+-}
+casNumber :: Text -> Maybe Text
+casNumber cas = case T.splitOn "-" cas of
+    [a, b, c] | digits 2 7 a && digits 2 2 b && digits 1 1 c -> Just cas
+    _ -> Nothing
+  where
+    digits :: Int -> Int -> Text -> Bool
+    digits lo hi part = T.all isDigit part && T.length part >= lo && T.length part <= hi
 
 {- | A medium as EcoSpold 1 spells it in @category@.
 

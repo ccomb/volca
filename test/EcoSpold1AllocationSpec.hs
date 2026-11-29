@@ -392,10 +392,10 @@ spec = do
             db <- loadAs ReadWhole (withBuyers [key 10 "80" everyLine, key 11 "20" everyLine])
             xml <- writtenFile db
             let says part = BC.unpack xml `shouldSatisfy` (part `isIn`)
-            says "<referenceFunction name=\"cheese and whey production\""
+            says " name=\"cheese and whey production\" localName="
             BC.unpack xml `shouldSatisfy` (not . ("allocationMethod" `isIn`))
-            says "name=\"cheese\" location=\"CH\" unit=\"kg\" meanValue=\"0.2\""
-            says "name=\"whey\" location=\"CH\" unit=\"kg\" meanValue=\"3.0\""
+            says "name=\"cheese\" category=\"\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"0.2\""
+            says "name=\"whey\" category=\"\" subCategory=\"\" location=\"CH\" unit=\"kg\" meanValue=\"3.0\""
 
         it "divides the block read back as the source divides it" $ do
             let source = withBuyers [key 10 "80" everyLine, key 11 "20" everyLine]

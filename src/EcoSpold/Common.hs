@@ -19,13 +19,18 @@ module EcoSpold.Common (
 
     -- * What one dataset yields
     ParsedDataset (..),
+
+    -- * What the EcoSpold 1 writer and reader agree on
+    undatedPeriod,
+    writtenLocation,
+    placeOfCode,
 ) where
 
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import qualified Data.ByteString as BS
 import Data.Char (chr)
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -247,3 +252,27 @@ reader sees a property it does not know, and leaves it.
 -}
 deducedPriceProperty :: Text
 deducedPriceProperty = "price deduced from a declared share"
+
+{- | The text the EcoSpold 1 writer gives the period of a dataset stating no
+creation date. The schema wants a timestamp on every dataset, and the writer
+dates such a dataset by the export; the reader, finding this text, does not
+take that day for the dataset's creation, so the next export dates it anew.
+-}
+undatedPeriod :: Text
+undatedPeriod = "The source states no creation date: the year of the export."
+
+{- | The code EcoSpold 1 writes for a place whose name is longer than the
+seven characters its schema gives a location, and the place a code stands for
+on reading back. @RER@ is not « Europe without Switzerland »: it is the whole
+of Europe, and a database may hold one product in both.
+-}
+locationCodes :: [(Text, Text)]
+locationCodes = [("Europe without Switzerland", "RER-CH")]
+
+-- | The location EcoSpold 1 writes for a place: its code when it has one, else its name.
+writtenLocation :: Text -> Text
+writtenLocation place = fromMaybe place (lookup place locationCodes)
+
+-- | The place a location read from EcoSpold 1 names: the one its code stands for, else itself.
+placeOfCode :: Text -> Text
+placeOfCode location = fromMaybe location (lookup location [(code, place) | (place, code) <- locationCodes])

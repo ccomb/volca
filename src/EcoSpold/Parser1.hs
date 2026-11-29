@@ -36,7 +36,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
-import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText)
+import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, undatedPeriod)
 import Progress (ProgressLevel (..), reportProgress)
 import Types
 import qualified Xeno.SAX as X
@@ -366,7 +366,7 @@ onAttribute :: ParseState -> BS.ByteString -> BS.ByteString -> ParseState
 onAttribute state name value = case psContext state of
     InReferenceFunction -> setRefFunctionAttr name value state
     InGeography
-        | isElement name "location" -> state{psLocation = Just (bsToText value)}
+        | isElement name "location" -> state{psLocation = Just (placeOfCode (bsToText value))}
         | isElement name "text" -> setDocs (\d -> d{ddGeography = bsToText value})
         | otherwise -> state
     InExchange edata -> state{psContext = InExchange (setExchangeAttr name value edata)}
@@ -459,7 +459,7 @@ setExchangeAttr name value e
     | isElement name "name" = e{exName = bsToText value}
     | isElement name "category" = e{exCategory = bsToText value}
     | isElement name "subCategory" = e{exSubCategory = bsToText value}
-    | isElement name "location" = e{exLocation = bsToText value}
+    | isElement name "location" = e{exLocation = placeOfCode (bsToText value)}
     | isElement name "unit" = e{exUnit = bsToText value}
     -- The amount is the row's whole point, so a meanValue that will not read as
     -- a number is not stood in for: the row states none, and 'closeExchange'
@@ -1017,7 +1017,10 @@ buildResult :: ParseState -> Either String ParsedDataset
 buildResult st =
     let name = fromMaybe "Unknown Activity" (psActivityName st)
         location = fromMaybe "GLO" (psLocation st)
-        created = readIsoDate (ddTimestamp (psDocs st))
+        -- The writer dates a dataset stating no creation by the export, and says so.
+        created
+            | ddTimePeriod (psDocs st) == undatedPeriod = Right Nothing
+            | otherwise = readIsoDate (ddTimestamp (psDocs st))
         -- "GLO" above is this loader's stand-in, not something the dataset said:
         -- a dataset without a geography is recorded as declaring none.
         locationSource = maybe LocationUnspecified declaredLocationSource (psLocation st)
