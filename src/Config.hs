@@ -175,8 +175,9 @@ data Config = Config
 
 {- | A list of elementary flows a database can be exported under the names of:
 the flows another piece of software knows, in the master data file an EcoSpold
-2 release ships (@MasterData/ElementaryExchanges.xml@), or in an openLCA
-JSON-LD package of elementary flows (a zip, or the folder it extracts to).
+2 release ships (@MasterData/ElementaryExchanges.xml@), in an openLCA JSON-LD
+package of elementary flows (a zip, or the folder it extracts to), or in the
+substance list SimaPro exports (a CSV).
 -}
 data FlowListConfig = FlowListConfig
     { flName :: !Text

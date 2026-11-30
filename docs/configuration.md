@@ -299,7 +299,8 @@ line). Its `path` is a master data file in the format an EcoSpold 2 release
 ships its flows in (`MasterData/ElementaryExchanges.xml`), or an openLCA JSON-LD
 package of emissions and resources (a zip, or the folder it extracts to), each flow
 placed by its category and stated in the reference unit of its reference
-property; a relative path is read from the directory of this file. `GET /api/v1/flow-lists` lists the
+property, or the substance list SimaPro exports (a CSV whose first line is
+`{SimaPro …}`, or a zip holding one); a relative path is read from the directory of this file. `GET /api/v1/flow-lists` lists the
 entries by name and description, never by path. A file that cannot be read
 refuses the export that names it, with the path. The engine reads the file
 when an export names it, a zip into a folder of its own each time, so a file

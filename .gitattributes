@@ -14,3 +14,6 @@ pyvolca/CHANGELOG.md merge=union
 
 # Published with CRLF and padded lines; the reader is tested on those bytes.
 test/data/simapro_method_padded.csv -text
+
+# SimaPro writes CRLF lines in Windows-1252: the fixture keeps them byte for byte.
+test-data/simapro-substances.csv -text

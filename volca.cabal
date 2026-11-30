@@ -159,6 +159,7 @@ library
                      , EcoSpold.Parser1
                      , EcoSpold.Writer1
                      , SimaPro.Parser
+                     , SimaPro.Substances
                      , SimaPro.Writer
                      , BrightwayExcel.Parser
                      , Xlsx
@@ -447,6 +448,7 @@ test-suite lca-tests
                      , FactorTableSpec
                      , FlowRenamingSpec
                      , FlowTargetSpec
+                     , SimaProSubstancesSpec
                      , MethodCatalogSpec
                      , MethodWriterCSVSpec
                      , MethodParserCSVStrictSpec

@@ -10,15 +10,19 @@ number.
 -}
 module Database.FlowTarget (
     FlowTarget (..),
+    Subcompartments (..),
     flowTargetFromMaster,
     flowTargetFromPackage,
     flowTargetFromDatabase,
     flowTargetFromCollection,
+    flowTargetFromSimaPro,
+    simaProFlowId,
 ) where
 
 import Data.Either (partitionEithers)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -33,7 +37,9 @@ import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollectio
 import qualified Method.Types as MT
 import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
-import Types (BiosphereFlow (..), Compartment (..), Database (..), Unit (..), UnitDB, parseMedium)
+import SimaPro.Parser (generateFlowUUID, normalizeSimaProCompartment)
+import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..))
+import Types (BiosphereFlow (..), Compartment (..), Database (..), Medium, Unit (..), UnitDB, mediumText, parseMedium)
 import UnitConversion (UnitConfig, isKnownUnit)
 
 data FlowTarget = FlowTarget
@@ -46,7 +52,21 @@ data FlowTarget = FlowTarget
     -}
     , ftLeftOut :: ![Text]
     -- ^ One sentence per reason flows of the source were left out.
+    , ftSubcompartments :: !Subcompartments
     }
+
+-- | Where a flow of the target sits, against the place of a source flow it can be.
+data Subcompartments
+    = -- | At one place: the source's, spelt another way, or one containing it.
+      AtTheirPlace
+    | {- | Anywhere in its medium, as SimaPro lets a substance be written at
+      any subcompartment of its compartment: the renamed flow keeps the
+      source's place, in SimaPro's word for it, keyed by the place as the
+      compartment table makes it canonical. A place with no word keeps the
+      flow's source name.
+      -}
+      AnyOfTheirMedium (M.Map (Medium, MT.Subcompartment) Text)
+    deriving (Eq, Show)
 
 -- | Why a flow of a list cannot be a target.
 data LeftOut = NoMedium | NotAUUID | NoUnit
@@ -59,7 +79,7 @@ said.
 -}
 flowTargetFromMaster :: Text -> [MasterFlow] -> FlowTarget
 flowTargetFromMaster name masters =
-    FlowTarget flows (unitsOf (map mfUnit masters)) (leftOutSentences name leftOut)
+    FlowTarget{ftFlows = flows, ftUnits = unitsOf (map mfUnit masters), ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
   where
     (leftOut, flows) = partitionEithers (map fromMaster masters)
     fromMaster mf = case (UUID.fromText (mfId mf), parseMedium (mfCompartment mf)) of
@@ -84,7 +104,7 @@ said.
 -}
 flowTargetFromPackage :: Text -> P.Package -> FlowTarget
 flowTargetFromPackage name pkg =
-    FlowTarget flows (referenceUnits pkg) (leftOutSentences name leftOut)
+    FlowTarget{ftFlows = flows, ftUnits = referenceUnits pkg, ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
   where
     (leftOut, flows) = partitionEithers [fromFlow f | f <- M.elems (P.pkFlows pkg), P.flType f == P.ElementaryFlow]
     fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
@@ -106,7 +126,7 @@ leftOutSentences name leftOut =
 
 -- | A loaded database's flows and units as they are.
 flowTargetFromDatabase :: Database -> FlowTarget
-flowTargetFromDatabase db = FlowTarget (M.elems (dbBioFlows db)) (dbUnits db) []
+flowTargetFromDatabase db = FlowTarget{ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
 
 {- | One flow per identifier a method collection characterises, named, placed
 and stated as the first of its factors writes it. Pattern and exclusion rows
@@ -120,6 +140,7 @@ flowTargetFromCollection cfg cmap name collection =
         { ftFlows = flows
         , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
         , ftLeftOut = leftOutSentences name leftOut
+        , ftSubcompartments = AtTheirPlace
         }
   where
     (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
@@ -154,6 +175,42 @@ flowTargetFromCollection cfg cmap name collection =
     placed :: MT.Compartment -> Maybe Compartment
     placed (MT.Compartment medium sub qualifier) =
         either (const Nothing) (\m -> Just (Compartment m (nonEmpty (T.intercalate ", " (filter (not . T.null) [sub, qualifier]))))) (parseMedium medium)
+
+{- | The substances of a SimaPro substance list, each in its medium with no
+subcompartment, under the identifier the engine gives the flow when it reads a
+SimaPro file, renamed flows keeping their place in the words given. A section
+filing its rows under no medium is left out, and said.
+-}
+flowTargetFromSimaPro :: M.Map (Medium, MT.Subcompartment) Text -> Text -> SubstanceList -> FlowTarget
+flowTargetFromSimaPro spelling name list =
+    FlowTarget
+        { ftFlows = map toFlow (slSubstances list)
+        , ftUnits = unitsOf (map ssUnit (slSubstances list))
+        , ftLeftOut =
+            [ T.pack (show (usRows u)) <> " rows of " <> name <> " are left out: their section \"" <> usHeader u <> "\" files no substance under a medium."
+            | u <- slUnread list
+            ]
+        , ftSubcompartments = AnyOfTheirMedium spelling
+        }
+  where
+    toFlow :: SimaProSubstance -> BiosphereFlow
+    toFlow s =
+        BiosphereFlow
+            { bfId = simaProFlowId (ssName s) (ssMedium s) Nothing
+            , bfName = ssName s
+            , bfUnitId = generateUnitUUID (ssUnit s)
+            , bfSynonyms = M.empty
+            , bfCAS = ssCAS s
+            , bfSubstanceId = Nothing
+            , bfCompartment = Just (Compartment (ssMedium s) Nothing)
+            }
+
+{- | The identifier the engine gives a flow it reads from a SimaPro file, so a
+flow renamed into SimaPro's names is the one SimaPro's file, read back, holds:
+one per name and place.
+-}
+simaProFlowId :: Text -> Medium -> Maybe Text -> UUID
+simaProFlowId name medium sub = generateFlowUUID name (normalizeSimaProCompartment (mediumText medium) (fromMaybe "" sub))
 
 unitsOf :: [Text] -> UnitDB
 unitsOf names = M.fromList [(generateUnitUUID u, Unit (generateUnitUUID u) u u "") | u <- names]

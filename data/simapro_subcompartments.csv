@@ -1,0 +1,31 @@
+medium,subcompartment,simapro_subcompartment
+air,urban air close to ground,high. pop.
+air,non-urban air or from high stacks,low. pop.
+air,"low population density, long-term","low. pop., long-term"
+air,lower stratosphere + upper troposphere,stratosphere + troposphere
+air,indoor,indoor
+air,unspecified,
+water,surface water,river
+water,ocean,ocean
+water,groundwater,groundwater
+water,"groundwater, long-term","groundwater, long-term"
+water,lake,lake
+water,"river, long-term","river, long-term"
+water,fossilwater,fossilwater
+water,unspecified,
+soil,agricultural,agricultural
+soil,forestry,forestry
+soil,industrial,industrial
+soil,"urban, non industrial","urban, non industrial"
+soil,unspecified,
+natural resource,in ground,in ground
+natural resource,in water,in water
+natural resource,in air,in air
+natural resource,biotic,biotic
+natural resource,land,land
+natural resource,fossil well,fossil well
+natural resource,unspecified,
+waste,unspecified,
+social,unspecified,
+economic,unspecified,
+immaterial emission,unspecified,
