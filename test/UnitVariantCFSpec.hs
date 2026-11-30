@@ -22,7 +22,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
 
-import Method.Mapping (MatchStrategy (..), MethodTables, Resolution (..), buildMethodTables, cfValue, lookupCFForFlow)
+import Method.Mapping (MatchStrategy (..), MethodTables, Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
 import Types (
     BiosphereFlow (..),
@@ -68,6 +68,10 @@ mkFlowAt i name sub =
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource sub)
         }
+
+isAmbiguous :: Maybe RungOutcome -> Bool
+isAmbiguous (Just RungAmbiguous) = True
+isAmbiguous _ = False
 
 lookupFor :: MethodTables -> BiosphereFlow -> Maybe Double
 lookupFor tables flow = cfValue <$> lookupCFForFlow units tables (bfId flow) (Just flow)
@@ -154,8 +158,19 @@ spec = describe "per-unit method rows (unit-suffixed homonyms)" $ do
                     , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Nothing)
                     , (mkCF 21 "Gas, natural/Sm3" "Sm3" 36.0, Nothing)
                     ]
-        -- The rung refuses, and the cascade goes on to the crowned /kg row, as before.
-        lookupFor twoVolumes (inUnit 2 bareGas) `shouldBe` Just 43.1
+        -- The rung says it refused, and the cascade goes on to the crowned /kg row, as before.
+        let flow = inUnit 2 bareGas
+        isAmbiguous (lookup RungUnitVariant (cascadeTrail units twoVolumes (M.singleton (bfId flow) flow) (bfId flow))) `shouldBe` True
+        lookupFor twoVolumes flow `shouldBe` Just 43.1
+
+    it "leaves the method's two per-unit rows alone when they give the flow one factor" $ do
+        let sameFactor =
+                tablesOf
+                    [ (mkCF 1 "Gas, natural/kg" "kg" 43.1, Just (Resolution kgFlow ByUUID))
+                    , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Nothing)
+                    , (mkCF 21 "Gas, natural/Sm3" "Sm3" 34.5, Nothing)
+                    ]
+        lookupFor sameFactor (inUnit 2 bareGas) `shouldBe` Just 34.5
 
     it "keeps the base-row ride for a variant the method has no row for" $ do
         -- Method knows only the base substance: a suffixed flow still borrows

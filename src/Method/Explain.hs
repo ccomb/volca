@@ -312,7 +312,7 @@ rungSentence (CFMatch rung _ provenance) = case rung of
     RungUuid ->
         "The impact category declares a factor for this exact flow."
     RungUnitVariant ->
-        "No factor carries this flow's name on its own, but " <> lineName <> " is declared in this flow's unit, so that one applies."
+        "The factor line " <> lineName <> " is declared in this flow's unit, so it applies rather than a line of the same substance in a unit this flow cannot be converted to."
     RungExactName ->
         "The factor line " <> lineName <> " matches this flow's name and compartment."
     RungIfAbsent ->

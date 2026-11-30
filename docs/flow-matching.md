@@ -106,3 +106,13 @@ per place: the line that matched the flow more closely, and between two that
 matched alike, the larger value. Synonyms lead to the same choice when two
 names of a method reach one database flow. The log names each such place,
 with every value written there and the one read.
+
+A method can also write one line per unit of a substance, its unit at the
+end of the name: "Gas, natural/kg" at 43.1 MJ/kg and "Gas, natural/m3" at
+34.5 MJ/m3. A flow named with that unit reads its own line first
+(`same_unit_name`). A flow named without one, such as "Gas, natural, in
+ground" in m3, reads the line its name leads to like any other; when that
+line is in a unit the flow cannot be converted to, the flow reads instead
+the per-unit line its own unit converts to, here the one in m3. Two such
+lines that would give it different factors give it none (`explain-cf` says
+`ambiguous`), and the cascade goes on.

@@ -175,7 +175,7 @@ import qualified SubstanceRegistry as SR
 import SynonymDB
 import Types (Activity (..), BioFlowDB, BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
 import qualified Types as VT
-import UnitConversion (UnitConfig, convertOntoFactorBasis, convertUnit, isKnownUnit, normalizeToCanonical, unitKey, unitsCompatible)
+import UnitConversion (UnitConfig, convertOntoFactorBasis, convertUnit, isKnownUnit, normalizeToCanonical, unitKey)
 
 -- | Matching strategy used to find a flow
 data MatchStrategy
@@ -3000,27 +3000,34 @@ cascadeTrail unitDB tables flowDB fid =
         unitVariantOutcome
             | M.null (mtUnitVariantCF tables) = RungNotApplicable
             | kname /= name = plain (variantAt kname)
-            | otherwise = plain inOwnUnit
+            | otherwise = inOwnUnit
           where
             kname = SR.NormName (normalizeNameKeepUnit (bfName flow))
 
+        variantAt :: SR.NormName -> Maybe TableEntry
         variantAt key = firstAt readings (\sub -> M.lookup (key, baseMed, sub) (mtUnitVariantCF tables))
 
         -- A flow whose name carries no unit ("Gas, natural, in ground", in m3)
-        -- reads the line its method writes in a unit of the flow's dimension
-        -- ("Gas, natural/m3") – but only when the line its name collapses to
-        -- is in a unit it cannot convert from ("Gas, natural/kg"), so a
-        -- line that serves it today keeps serving it. Two such lines that
-        -- disagree resolve nothing.
-        inOwnUnit = do
-            flowUnit <- unitName <$> M.lookup (bfUnitId flow) unitDB
-            let fits = unitsCompatible (mtUnitConfig tables) flowUnit
-                collapsed = firstAt readings nameAt
-                SR.NormName base = name
-            guard (maybe True (\e -> let CFUnit u = cfUnit (teCF e) in not (fits u)) collapsed)
-            case [e | suffix <- unitSuffixes, fits (T.drop 1 suffix), Just e <- [variantAt (SR.NormName (base <> suffix))]] of
-                e : es | all ((== cfValue (teCF e)) . cfValue . teCF) es -> Just e
-                _ -> Nothing
+        -- reads the per-unit line its own unit converts to ("Gas, natural/m3")
+        -- – but only when the line its name collapses to is one scoring
+        -- cannot convert it to ("Gas, natural/kg"), so a line that serves it
+        -- today keeps serving it. Two such lines giving the flow different
+        -- factors resolve nothing.
+        inOwnUnit :: RungOutcome
+        inOwnUnit
+            | maybe False (isJust . perFlowUnit) (firstAt readings nameAt) = RungMiss
+            | otherwise = case [(e, f) | suffix <- unitSuffixes, Just e <- [variantAt (SR.NormName (base <> suffix))], Just f <- [perFlowUnit e]] of
+                [] -> RungMiss
+                (e, f) : rest
+                    | all ((== f) . snd) rest -> RungHit e
+                    | otherwise -> RungAmbiguous
+          where
+            SR.NormName base = name
+            -- The line's factor per unit of the flow, the conversion scoring makes.
+            perFlowUnit :: TableEntry -> Maybe Double
+            perFlowUnit e = case flowToCFOutcome (mtUnitConfig tables) unitDB (mtEnergyDensities tables) (Just flow) (cfUnit (teCF e)) 1 of
+                Converted q _ -> Just (q * cfValue (teCF e))
+                Unconvertible _ -> Nothing
 
         casOutcome = case bfCAS flow >>= SR.casKey of
             Nothing -> RungNotApplicable
