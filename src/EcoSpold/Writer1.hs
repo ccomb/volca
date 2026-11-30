@@ -358,8 +358,10 @@ input on them. It is the activity's name, which tells the activities of a file
 apart where their products need not: one file can make one yarn by three
 spinning processes, each its own activity. Activities sharing a name at one
 place are the datasets of one allocated activity, one per coproduct, and they
-keep their products' names, which tell them apart within that activity
-('renamedProducts' says so).
+are named after their coproduct and that activity, "biogas, from treatment of
+biowaste": the coproduct tells them apart within the activity, the activity
+tells them apart from another making the same coproduct at that place, and a
+reader tells activities apart by name and place.
 
 A dataset making several products names each product line after its product,
 and its @referenceFunction@ after the activity ('referenceFunctionName'): the
@@ -372,51 +374,64 @@ datasetNames techs ordered = M.fromList [(key, named key act) | (key, act) <- or
     place act = (activityName act, activityLocation act)
     shared = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(place act, 1) | (_, act) <- ordered]))
     named (_, productId) act
-        | makesCoproducts act || S.member (place act) shared = maybe (activityName act) tfName (M.lookup productId techs)
+        | makesCoproducts act = productName
+        | S.member (place act) shared && productName `notElem` ["", activityName act] && not (T.null (activityName act)) = productName <> ", from " <> activityName act
+        | S.member (place act) shared = productName
         | otherwise = activityName act
+      where
+        productName = maybe (activityName act) tfName (M.lookup productId techs)
 
 -- | The @referenceFunction@ name of a dataset: its activity's where it makes several products, else the name its buyers say.
 referenceFunctionName :: Resolvers -> (UUID, UUID) -> Activity -> Text
-referenceFunctionName res key act
+referenceFunctionName res = referenceNameIn (rDatasetNames res)
+
+-- | 'referenceFunctionName', from the names each dataset is written under ('datasetNames').
+referenceNameIn :: M.Map (UUID, UUID) Text -> (UUID, UUID) -> Activity -> Text
+referenceNameIn names key act
     | makesCoproducts act = activityName act
-    | otherwise = M.findWithDefault (activityName act) key (rDatasetNames res)
+    | otherwise = M.findWithDefault (activityName act) key names
+
+{- | The datasets written under the name and place of another, which a reader,
+telling datasets apart by them, reads back as one: said once, with the first
+datasets it concerns. Read from the names alone, so the datasets themselves
+are not held for it ('blockWarnings').
+-}
+repeatedNames :: SimpleDatabase -> [Text]
+repeatedNames sdb = case clashing of
+    [] -> []
+    _ -> ["EcoSpold 1: " <> T.pack (show (length clashing)) <> " datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:" <> foldMap ("\n  " <>) (take 10 clashing)]
+  where
+    ordered = orderedActivities (sdbTechFlows sdb) (sdbActivities sdb)
+    names = datasetNames (sdbTechFlows sdb) ordered
+    identity (key, act) = (referenceNameIn names key act, writtenLocation (activityLocation act))
+    repeated = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(identity row, 1) | row <- ordered]))
+    clashing = [name <> " @ " <> place <> " (" <> activityName act <> ")" | row@(_, act) <- ordered, let (name, place) = identity row, S.member (name, place) repeated]
 
 -- | Whether a dataset makes a product beside its reference.
 makesCoproducts :: Activity -> Bool
 makesCoproducts act = any isCoproduct (nonPlainExchanges act)
 
-{- | What writing one name per dataset costs, each said once with the first
-case: the products written under the name of the activity making them, and
-the datasets of activities making several products at one place, written
-under their product's name, the activity's name left out of the file.
+{- | What writing one name per dataset costs, said once with the first case:
+the products written under their dataset's name ('datasetNames'), which a
+database read beside the file does not know them by.
 -}
 renamedProducts :: SimpleDatabase -> [Text]
-renamedProducts sdb = products renamed ++ datasets unnamed
+renamedProducts sdb = products renamed
   where
     products = \case
         [] -> []
-        [(productName, name)] -> ["EcoSpold 1 gives a dataset one name: the product \"" <> productName <> "\" is written under the name of the activity making it, \"" <> name <> "\"."]
+        [(productName, name)] -> ["EcoSpold 1 gives a dataset one name: the product \"" <> productName <> "\" is written under its dataset's name, \"" <> name <> "\"."]
         all'@((productName, name) : _) ->
             [ "EcoSpold 1 gives a dataset one name: "
                 <> T.pack (show (length all'))
-                <> " products are written under the name of the activity making them, \""
+                <> " products are written under their dataset's name, \""
                 <> productName
                 <> "\" as \""
                 <> name
                 <> "\" first."
             ]
-    datasets = \case
-        [] -> []
-        all'@(activity : _) ->
-            [ "EcoSpold 1 gives a dataset one name: "
-                <> T.pack (show (length all'))
-                <> " datasets are written under their product's name, their activity making several products at one place, so the activity's name is not in the file, \""
-                <> activity
-                <> "\" first."
-            ]
     ordered = orderedActivities (sdbTechFlows sdb) (sdbActivities sdb)
     names = datasetNames (sdbTechFlows sdb) ordered
-    unnamed = [activityName act | (key, act) <- ordered, not (makesCoproducts act), M.lookup key names /= Just (activityName act)]
     renamed =
         [ (tfName flow, name)
         | (key@(_, productId), _) <- ordered
@@ -443,7 +458,7 @@ them kept for a second pass holds the whole database several times over,
 before the first byte of the file is sent.
 -}
 blockWarnings :: WriterOptions -> SimpleDatabase -> [Text]
-blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb)))
+blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb))) ++ repeatedNames sdb
   where
     readOne :: [Tally] -> Written1 -> [Tally]
     readOne tallies w = forced (zipWith (\(_, says) t -> tally t (says w)) kinds tallies)
@@ -487,7 +502,7 @@ blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' read
         act = w1Activity w
         filing = filingOf act
         fields = [flowFieldsIn (sdbTechFlows sdb) (sdbBioFlows sdb) (sdbWasteFlows sdb) ex | (_, ex) <- w1Lines w]
-        names = activityName act : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
+        names = w1Name w : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
         units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
 
     -- A 0 says the substance has none, which leaving it out keeps.
@@ -926,6 +941,8 @@ comment is the one kept ('blockWarnings' names the datasets).
 -}
 data Written1 = Written1
     { w1Key :: !(UUID, UUID)
+    , w1Name :: !Text
+    -- ^ Its @referenceFunction@ name, which a reader tells it by with its place
     , w1Activity :: !Activity
     , w1Lines :: ![(Int, Exchange)]
     , w1Division :: !Division1
@@ -942,6 +959,7 @@ written1 :: Resolvers -> Int -> ((UUID, UUID), Activity) -> Written1
 written1 res num (key, act) =
     Written1
         { w1Key = key
+        , w1Name = referenceFunctionName res key act
         , w1Activity = act
         , w1Lines = numbered
         , w1Division = division

@@ -338,6 +338,50 @@ coproductDb =
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
     inputOnA = TechnosphereExchange prodAU 2.0 kgUnit Input (Just supU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
 
+{- | Two activities at one place, each making biogas beside a digestate of its
+own, and two engines each buying the biogas of one of them, as two digestions
+of different wastes do in a database read from EcoSpold 2.
+-}
+twinsDb :: SimpleDatabase
+twinsDb =
+    SimpleDatabase
+        { sdbActivities =
+            M.fromList
+                [ ((digA, biogasU), mkAct "aaa digestion" biogasU [])
+                , ((digA, digestateA), mkAct "aaa digestion" digestateA [])
+                , ((digB, biogasU), mkAct "bbb digestion" biogasU [])
+                , ((digB, digestateB), mkAct "bbb digestion" digestateB [])
+                , ((engineC, engineC), mkAct "ccc engine" engineC [buying digA])
+                , ((engineD, engineD), mkAct "ddd engine" engineD [buying digB])
+                ]
+        , sdbTechFlows =
+            M.fromList
+                [ (biogasU, TechnosphereFlow biogasU "biogas" kgUnit M.empty Nothing Nothing)
+                , (digestateA, TechnosphereFlow digestateA "digestate a" kgUnit M.empty Nothing Nothing)
+                , (digestateB, TechnosphereFlow digestateB "digestate b" kgUnit M.empty Nothing Nothing)
+                , (engineC, TechnosphereFlow engineC "ccc engine" kgUnit M.empty Nothing Nothing)
+                , (engineD, TechnosphereFlow engineD "ddd engine" kgUnit M.empty Nothing Nothing)
+                ]
+        , sdbBioFlows = M.empty
+        , sdbWasteFlows = M.empty
+        , sdbUnits = units1
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+  where
+    digA = read "66666666-0000-4000-8000-00000000000a"
+    digB = read "66666666-0000-4000-8000-00000000000b"
+    biogasU = read "77777777-0000-4000-8000-000000000001"
+    digestateA = read "77777777-0000-4000-8000-00000000000a"
+    digestateB = read "77777777-0000-4000-8000-00000000000b"
+    engineC = read "88888888-0000-4000-8000-00000000000c"
+    engineD = read "88888888-0000-4000-8000-00000000000d"
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates
+    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    buying supplier = TechnosphereExchange biogasU 2.0 kgUnit Input (Just supplier) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+
 {- | Tap water made by two datasets, in Italy and in the Netherlands, and a
 consumer buying the Italian one through a link while stating no location, as an
 input written through the engine's API does. The Dutch water is given as its
@@ -796,16 +840,48 @@ spec = do
 
         it "says how many products it renamed" $
             renamedProducts (tapWaterDb (read "55555555-0000-4000-8000-000000000002"))
-                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under the name of the activity making them, \"tap water\" as \"aaa tap water\" first."]
+                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"tap water\" as \"aaa tap water\" first."]
 
-        it "keeps a coproduct's name, which tells apart the datasets of one activity, and says the activity's is lost" $ do
+        it "names the datasets of one activity after their coproduct and the activity" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) coproductDb
-            forM_ ["name=\"aaa product a\"", "name=\"aaa product b\""] $ \name ->
+            forM_ ["name=\"aaa product a, from aaa supplier\"", "name=\"aaa product b, from aaa supplier\""] $ \name ->
                 (name, T.isInfixOf name xml) `shouldBe` (name, True)
             renamedProducts coproductDb
-                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 datasets are written under their product's name, their activity making several products at one place, so the activity's name is not in the file, \"aaa supplier\" first."]
+                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"aaa product a\" as \"aaa product a, from aaa supplier\" first."]
 
-        it "numbers coproduct datasets the same once read back under their products' names" $ do
+        it "does not repeat the name of an activity its product shares" $ do
+            let same f = if tfName f == "aaa product a" then f{tfName = "aaa supplier"} else f
+            xml <- writeOk (canonicalWriterOptions exportDay) coproductDb{sdbTechFlows = M.map same (sdbTechFlows coproductDb)}
+            T.isInfixOf "name=\"aaa supplier\"" xml `shouldBe` True
+            T.isInfixOf "aaa supplier, from aaa supplier" xml `shouldBe` False
+
+        -- Named after their coproduct alone, the two biogas datasets shared a
+        -- name and a place, and the reader, which tells activities apart by
+        -- them, read both back as one.
+        it "tells apart two activities making one coproduct at one place" $ do
+            xml <- writeOk (canonicalWriterOptions exportDay) twinsDb
+            forM_ ["name=\"biogas, from aaa digestion\"", "name=\"biogas, from bbb digestion\""] $ \name ->
+                (name, T.isInfixOf name xml) `shouldBe` (name, True)
+            fmap (M.size . sdbActivities) (roundTrip twinsDb) `shouldBe` Right 6
+            -- Datasets 1 and 2 are the biogas of aaa and of bbb, numbered by name.
+            roundTripSupplierLinks twinsDb `shouldBe` Right [1, 2]
+
+        it "warns of a dataset written under the name and place of another" $ do
+            let renamed a = if activityName a == "ccc engine" then a{activityName = "biogas, from aaa digestion"} else a
+                clash = twinsDb{sdbActivities = M.map renamed (sdbActivities twinsDb)}
+                warned = filter (T.isInfixOf "share their name and place") . blockWarnings (canonicalWriterOptions exportDay)
+            warned twinsDb `shouldBe` []
+            warned clash `shouldBe` ["EcoSpold 1: 2 datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:\n  biogas, from aaa digestion @ GLO (aaa digestion)\n  biogas, from aaa digestion @ GLO (biogas, from aaa digestion)"]
+
+        it "writes the datasets of two activities making one coproduct the same once read back" $ do
+            -- The buyers are left out: a load links them, not the parser.
+            let suppliers = twinsDb{sdbActivities = M.filter (not . T.isSuffixOf "engine" . activityName) (sdbActivities twinsDb)}
+            f0 <- writeOk (canonicalWriterOptions exportDay) suppliers
+            case roundTrip suppliers of
+                Left err -> expectationFailure ("round-trip failed: " ++ err)
+                Right sdb' -> writeOk (canonicalWriterOptions exportDay) sdb' >>= (`shouldBe` f0)
+
+        it "numbers coproduct datasets the same once read back under the names written" $ do
             -- The row keyed first makes the product named last.
             let swapped = coproductDb{sdbActivities = M.filter ((== "aaa supplier") . activityName) (sdbActivities coproductDb), sdbTechFlows = M.map swap (sdbTechFlows coproductDb)}
                 swap f = f{tfName = fromMaybe (tfName f) (lookup (tfName f) [("aaa product a", "aaa product b"), ("aaa product b", "aaa product a")])}
