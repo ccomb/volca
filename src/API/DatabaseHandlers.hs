@@ -48,6 +48,7 @@ module API.DatabaseHandlers (
     dropScenarioHandler,
     exportDatabaseHandler,
     flowListsHandler,
+    softwareHandler,
     documentFileHandler,
     setLicenceHandler,
     setReleaseHandler,
@@ -188,6 +189,7 @@ import API.Types (
     RestatedLineAPI (..),
     ScenarioAPI (..),
     ScenarioSaveRequest (..),
+    SoftwareInfo (..),
     SupplyMissingRequest (..),
     SynonymGroupsResponse (..),
     SystemModelAPI (..),
@@ -201,7 +203,7 @@ import API.Types (
     toParameterEdits,
  )
 import App.Env (AppEnv (..), AppM, httpOrigin)
-import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
+import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad.Reader (asks)
 import Data.Aeson (Value)
@@ -344,6 +346,7 @@ import Database.Upload (
     isOlcaMethodPackage,
     listDirectoryRecursive,
     slugify,
+    writableKeyword,
  )
 import qualified Database.UploadedDatabase as UploadedDB
 import EcoSpold.Parser2 (parseElementaryExchanges)
@@ -1174,6 +1177,13 @@ renamingContextFor manager units target = renameContext <$> (RenamingTables unit
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]
 flowListsHandler = asks (map (\l -> FlowListInfo (flName l) (flDescription l)) . dmFlowLists . aeDbManager)
+
+-- | The software the configuration names, for the export page to ask which one will open the file.
+softwareHandler :: AppM [SoftwareInfo]
+softwareHandler = asks (map info . dmSoftware . aeDbManager)
+  where
+    info :: SoftwareConfig -> SoftwareInfo
+    info sw = SoftwareInfo (swName sw) (swDescription sw) (map writableKeyword (NE.toList (swFormats sw))) (swFlowList sw)
 
 {- | What the package of a loaded database says of it: the licence it is served
 under, and the releases of the databases it links to.

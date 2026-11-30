@@ -19,6 +19,7 @@ import Config (
     RefDataSource (..),
     ScoringSetConfig (..),
     ServerConfig (..),
+    SoftwareConfig (..),
     applyDataDir,
     builtinEntry,
     clientHost,
@@ -42,11 +43,13 @@ import Config (
  )
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
+import Database.Upload (WritableFormat (..))
 import System.FilePath (normalise)
 import TOML (getArrayOf, getFieldWith)
 import qualified TOML
@@ -106,6 +109,42 @@ spec = do
 
         it "refuses two lists of one name, which an export request could not tell apart" $
             validateConfig defaultConfig{cfgFlowLists = [list, list]} `shouldSatisfy` isLeft
+
+    describe "a [[software]] entry" $ do
+        let readsList = "[[flow-lists]]\nname = \"reader-flows\"\npath = \"lists/b.xml\"\n\n"
+            softwareOf t = cfgSoftware <$> (TOML.decode t :: Either TOML.TOMLError Config)
+            brightway =
+                SoftwareConfig
+                    { swName = "Brightway"
+                    , swDescription = Nothing
+                    , swFormats = WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]
+                    , swFlowList = Just "reader-flows"
+                    }
+            refusal t = either (T.pack . show) (const "") (softwareOf t)
+        it "reads its name, its formats in the order given and the flow list it links to" $
+            softwareOf (readsList <> "[[software]]\nname = \"Brightway\"\nformats = [\"brightway\", \"ecospold1\", \"ecospold2\", \"simapro\"]\nflow-list = \"reader-flows\"\n")
+                `shouldBe` Right [brightway]
+
+        it "reads a software with no flow list, whose names then stay the source's" $
+            map swFlowList <$> softwareOf "[[software]]\nname = \"SimaPro\"\nformats = [\"simapro\", \"ecospold1\"]\n"
+                `shouldBe` Right [Nothing]
+
+        it "refuses a format the engine does not write, naming it" $
+            refusal "[[software]]\nname = \"X\"\nformats = [\"papyrus\"]\n" `shouldSatisfy` T.isInfixOf "unknown export format: papyrus"
+
+        it "refuses a format listed twice, naming it" $
+            refusal "[[software]]\nname = \"X\"\nformats = [\"simapro\", \"SimaPro\"]\n" `shouldSatisfy` T.isInfixOf "simapro is listed twice"
+
+        it "refuses a software that reads no format" $
+            refusal "[[software]]\nname = \"X\"\nformats = []\n" `shouldSatisfy` T.isInfixOf "formats"
+
+        it "refuses a flow list no [[flow-lists]] entry names" $
+            validateConfig defaultConfig{cfgSoftware = [brightway{swFlowList = Just "nowhere"}]}
+                `shouldBe` Left "Software \"Brightway\" names an unknown flow list: \"nowhere\""
+
+        it "refuses two software of one name, which the page could not tell apart" $
+            validateConfig defaultConfig{cfgSoftware = [brightway{swFlowList = Nothing}, brightway{swFlowList = Nothing}]}
+                `shouldBe` Left "Duplicate software names: Brightway"
 
     describe "an entry missing a field it needs" $ do
         -- One entry without its name used to make the whole list read as
@@ -192,6 +231,10 @@ spec = do
         it "names a top-level key written under a section" $
             unread "[server]\nport = 8080\ngeographies = \"data/geographies.csv\"\n"
                 `shouldBe` ["server.geographies"]
+
+        it "names a key a [[software]] entry does not carry" $
+            unread "[[software]]\nname = \"X\"\nformats = [\"simapro\"]\nflow-lists = \"y\"\n"
+                `shouldBe` ["software[].flow-lists"]
 
         it "names a key an array of tables does not carry" $
             unread "[[databases]]\nname = \"a\"\npath = \"a.zip\"\nactive = true\n"

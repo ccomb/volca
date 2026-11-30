@@ -624,6 +624,19 @@ data FlowListInfo = FlowListInfo
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowListInfo)
 
+{- | A piece of software the configuration names, as @GET /software@ lists it:
+the formats it reads, by the keyword an export names them by, the first being
+the one proposed, and the list of flows it links to, when one is configured.
+-}
+data SoftwareInfo = SoftwareInfo
+    { siName :: Text
+    , siDescription :: Maybe Text
+    , siFormats :: [Text]
+    , siFlowList :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SoftwareInfo)
+
 {- | Response for database upload. A failure is an HTTP error, so
 @uprSuccess@ is always true: it stays on the wire for clients that still read
 it, until 0.16.0.

@@ -42,7 +42,7 @@ import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.FlowRenaming (Decision (..), RenameContext, ReportRow (..), renameElementaryFlows, renamingFile)
 import Database.Loader (lineInLinkUnit)
-import Database.Upload (DatabaseFormat (..), referenceConventionOf)
+import Database.Upload (DatabaseFormat (..), parseExportFormat, referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
 import qualified ILCD.Writer as ILCD
@@ -308,20 +308,6 @@ withoutExclusions :: MethodCollection -> MethodCollection
 withoutExclusions mc = mc{mcMethods = map dropExclusionRows (mcMethods mc)}
   where
     dropExclusionRows m = m{methodFactors = filter (not . isExclusionCF) (methodFactors m)}
-
-{- | Parse a user-facing export-format name (case- and whitespace-insensitive)
-to a 'DatabaseFormat'. Shared by the CLI and the HTTP handler so the accepted
-spellings and the error message stay in one place.
--}
-parseExportFormat :: Text -> Either Text DatabaseFormat
-parseExportFormat raw = case T.toLower (T.strip raw) of
-    "simapro" -> Right SimaProCSV
-    "ecospold1" -> Right EcoSpold1
-    "ecospold2" -> Right EcoSpold2
-    "ilcd" -> Right ILCDProcess
-    "brightway" -> Right BrightwayExcel
-    "openlca" -> Right OpenLcaPackage
-    other -> Left ("unknown export format: " <> other <> " (expected simapro|ecospold1|ecospold2|ilcd|brightway|openlca)")
 
 -- | File variant of 'serializeMethodCollection', for the CLI.
 exportMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> FilePath -> IO (Either Text [Text])
