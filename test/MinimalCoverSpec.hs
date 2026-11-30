@@ -5,7 +5,7 @@ module MinimalCoverSpec (spec) where
 import Data.Text (Text)
 import qualified Data.UUID as UUID
 import Test.Hspec
-import Types (CrossDBLink (..), computeMinimalSelectedDeps, crossDBRedundantSources)
+import Types (CrossDBLink (..), CrossDBLinkingStats (..), computeMinimalSelectedDeps, crossDBRedundantSources, foundDependencies)
 
 spec :: Spec
 spec = do
@@ -60,6 +60,25 @@ spec = do
                     ]
             computeMinimalSelectedDeps links `shouldBe` ["agribalyse-3-2", "ginko"]
 
+        {- An EcoSpold 2 dataset keeps its inputs of zero, and linking finds a
+        supplier for them in any database loaded beside it: counted, a complete
+        database depended on every other one, which was then loaded with it. -}
+        it "leaves out a database whose links carry no amount" $
+            computeMinimalSelectedDeps [mkLink "agribalyse-3-2" [], zero (mkLink "ecoinvent" [])]
+                `shouldBe` ["agribalyse-3-2"]
+
+    describe "foundDependencies" $ do
+        it "keeps the databases a link carrying an amount draws on, and the links into them alone" $ do
+            let links = [mkLink "agribalyse-3-2" [], zero (mkLink "agribalyse-3-2" []), zero (mkLink "ecoinvent" [])]
+                (names, kept) = foundDependencies mempty{cdlLinks = links}
+            names `shouldBe` ["agribalyse-3-2"]
+            map cdlSourceDatabase (cdlLinks kept) `shouldBe` ["agribalyse-3-2", "agribalyse-3-2"]
+
+        it "finds none when every link carries nothing" $ do
+            let (names, kept) = foundDependencies mempty{cdlLinks = [zero (mkLink "ecoinvent" [])]}
+            names `shouldBe` []
+            cdlLinks kept `shouldBe` []
+
     describe "crossDBRedundantSources" $ do
         it "returns winners that are not in the selected set" $ do
             let links =
@@ -73,8 +92,15 @@ spec = do
             let links = [mkLink "agribalyse-3-2" []]
             crossDBRedundantSources links ["agribalyse-3-2"] `shouldBe` []
 
+        it "does not offer a database whose links carry no amount" $
+            crossDBRedundantSources [zero (mkLink "ecoinvent" [])] [] `shouldBe` []
+
+-- | The same link, carrying no amount.
+zero :: CrossDBLink -> CrossDBLink
+zero link = link{cdlCoefficient = 0}
+
 {- | Build a minimal CrossDBLink whose only meaningful fields here are
-cdlSourceDatabase and cdlTiedAlternatives.
+cdlSourceDatabase and cdlTiedAlternatives. It carries an amount.
 -}
 mkLink :: Text -> [Text] -> CrossDBLink
 mkLink src tied =
@@ -84,7 +110,7 @@ mkLink src tied =
         , cdlConsumerFlowId = UUID.nil
         , cdlSupplierActUUID = UUID.nil
         , cdlSupplierProdUUID = UUID.nil
-        , cdlCoefficient = 0
+        , cdlCoefficient = 1
         , cdlExchangeUnit = ""
         , cdlFlowName = ""
         , cdlLocation = ""

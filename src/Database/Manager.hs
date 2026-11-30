@@ -357,7 +357,6 @@ import Types (
     bfCompartmentSub,
     blockerReason,
     computeMinimalSelectedDeps,
-    crossDBBySource,
     crossDBRedundantSources,
     dbBiosphereTriples,
     deduplicateAttributeFallbacks,
@@ -366,9 +365,11 @@ import Types (
     deduplicateUnresolved,
     enrichBioFlowCAS,
     flowClosure,
+    foundDependencies,
     granted,
     initializeRuntimeFields,
     licenceUsage,
+    linksInto,
     modelOf,
     modelTitle,
     noDocumentation,
@@ -2957,13 +2958,12 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
                 case dbResult of
                     Left err -> return $ Left err
                     Right db -> do
-                        let crossLinks = cdlLinks stats
-                            depDbs = M.keys (crossDBBySource stats)
+                        let (depDbs, kept) = foundDependencies stats
                             dbWithLinks =
                                 db
-                                    { dbCrossDBLinks = crossLinks
+                                    { dbCrossDBLinks = cdlLinks kept
                                     , dbDependsOn = depDbs
-                                    , dbLinkingStats = stats
+                                    , dbLinkingStats = kept
                                     }
                         when (rlCachePolicy == UseCache) $
                             Loader.saveCachedDatabaseWithMatrices rlDbName rlSourcePath dbWithLinks
@@ -3711,18 +3711,20 @@ relinkPlan RelinkInputs{..} =
     simple = toSimpleDatabase riDatabase
 
     -- The units a parse could not read are found only by the parse: kept.
-    newStats :: CrossDBLinkingStats
-    newStats = (Loader.findAllCrossDBLinks riContext simple){cdlTotalInputs = Loader.countTotalTechInputs simple, cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
+    linked :: CrossDBLinkingStats
+    linked = (Loader.findAllCrossDBLinks riContext simple){cdlTotalInputs = Loader.countTotalTechInputs simple, cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
 
     newLinks :: [CrossDBLink]
     newLinks = cdlLinks newStats
 
     -- Strict pin: settled dependencies are unchanged by relinking, only the
-    -- links within them are refreshed. Unsettled ones are what the links reach.
+    -- links within them are refreshed. Unsettled ones are what the links
+    -- carrying an amount reach, and the links are kept to them.
     newDeps :: [Text]
-    newDeps = case riPin of
-        KeepPin -> dbDependsOn riDatabase
-        PinFromLinks -> M.keys (crossDBBySource newStats)
+    newStats :: CrossDBLinkingStats
+    (newDeps, newStats) = case riPin of
+        KeepPin -> (dbDependsOn riDatabase, linked)
+        PinFromLinks -> foundDependencies linked
 
     db' :: Database
     db' =
@@ -4146,7 +4148,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
             Settled _ names -> pure (names, (stats, simpleDb))
             Unsettled ->
                 let minimalDeps = computeMinimalSelectedDeps (Loader.cdlLinks stats)
-                 in (minimalDeps,) <$> minimalCover indexedDbs synonymDB unitConfig minimalDeps simpleDb stats
+                 in (minimalDeps,) . first (linksInto minimalDeps) <$> minimalCover indexedDbs synonymDB unitConfig minimalDeps simpleDb stats
         mapping <- liftIO $ storedSupplierMapping manager dbConfig
         liftIO $
             stage "  [OK] Staged: " $
