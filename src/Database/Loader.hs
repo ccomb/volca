@@ -690,6 +690,10 @@ History of manual bumps:
      to the process making that product, where only a dataset's number
      linked. Nothing changes type, so a cache written just before would
      keep the input linked by name, or not at all.
+- 91: a database depends only on the databases its links carrying an amount
+     draw on, and keeps links into those alone. Nothing changes type, so a
+     cache written just before would keep a database depending on every
+     other one loaded beside it for its inputs of zero.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -697,7 +701,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 90
+     in hi `xor` lo `xor` 91
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
