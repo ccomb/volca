@@ -232,7 +232,7 @@ jobs:
           # never affect the dependency closure, so a release bump must NOT
           # invalidate the store (otherwise every `vX.Y.Z` PR forces a full
           # 5-platform re-prebuild). Keep this filter identical in both files.
-          HASH8=$( { grep -vE '^(version|synopsis|description):' volca.cabal; cat cabal.project; } | sha256sum | cut -c1-8)
+          HASH8=$( { grep -vE '^(version|synopsis|description):' volca.cabal; cat cabal.project dependencies.project; } | sha256sum | cut -c1-8)
           REV="${CABAL_PREBUILT_REVISION:-1}"
           TAG="cabal-store-prebuilt-ghc${GHC_VERSION}-${HASH8}-r${REV}"
           PLATFORM='${{ matrix.name }}'
@@ -279,7 +279,7 @@ jobs:
             ~/.cabal/store
             C:\cabal\store
             dist-newstyle
-          key: cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project') }}-v2
+          key: cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project', 'dependencies.project') }}-${{ steps.setup-haskell.outputs.index-state }}-v2
           # Two-level fallback: same GHC first (object files reusable), then
           # any GHC for the same matrix entry (cabal will re-resolve and
           # rebuild the deps closure but reuse what it can – better than
@@ -289,7 +289,7 @@ jobs:
           # paths, while we now force CABAL_DIR=~/.cabal – the dist-newstyle
           # plan would reference paths cabal can no longer resolve.
           restore-keys: |
-            cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project') }}-
+            cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project', 'dependencies.project') }}-
             cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-
             cabal-${{ matrix.name }}-
 
@@ -487,7 +487,7 @@ jobs:
             ~/.cabal/store
             C:\cabal\store
             dist-newstyle
-          key: cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project') }}-v2
+          key: cabal-${{ matrix.name }}-ghc${{ steps.versions.outputs.ghc }}-${{ hashFiles('volca.cabal', 'cabal.project', 'dependencies.project') }}-${{ steps.setup-haskell.outputs.index-state }}-v2
 
       # Both modes, so every build proves the license files of each linked
       # Haskell package are found on every platform, and the build artifact

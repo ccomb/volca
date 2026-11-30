@@ -1,0 +1,18 @@
+-- Which versions of the dependencies the solver may pick. Imported by
+-- cabal.project here and by the projects that build this package from
+-- outside, so that all of them resolve the same versions and the cabal store
+-- keeps one build of each.
+
+allow-newer: true
+
+-- insert-ordered-containers 0.3 changed its JSON instances, and openapi3 3.2.5
+-- answers by wrapping InsOrdHashMap in a compat newtype from that version on.
+-- Our schema code builds `properties` with the plain type, so the two no longer
+-- meet. Hold the old library until that code moves to openapi3's compat module.
+constraints: insert-ordered-containers < 0.3
+
+-- crypton 2.x routes RSA through s2n-bignum's x86-64 assembly, which Apple's
+-- assembler rejects ("unknown token in expression" in bignum_emontredc_8n.S),
+-- so a macOS Intel build that resolves afresh fails. Hold the 1.x series until
+-- an upstream release assembles there.
+constraints: crypton < 2

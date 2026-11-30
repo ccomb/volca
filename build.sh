@@ -425,6 +425,9 @@ LINK_MODE="$LINK_MODE" \
 VOLCA_OPT_LEVEL="$OPT_LEVEL" \
 ./gen-cabal-config.sh
 
+# Resolve against Hackage as of this week's Monday; fetches at most once a week.
+./update-hackage-index.sh >/dev/null
+
 # If --no-optimize was requested but a previous build left a UPX'd binary
 # in dist-newstyle, delete it so cabal re-links a clean (decompressible)
 # copy. cabal-install caches the link product and would otherwise re-use

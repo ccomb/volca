@@ -1,6 +1,8 @@
 packages: .
 
-allow-newer: true
+-- Which dependency versions the solver may pick, in a file of its own so that
+-- the other projects building this package resolve the same ones.
+import: dependencies.project
 
 jobs: $ncpus
 
@@ -16,15 +18,3 @@ program-options
 -- prebuilt-store hash includes this file).
 package *
   split-sections: True
-
--- insert-ordered-containers 0.3 changed its JSON instances, and openapi3 3.2.5
--- answers by wrapping InsOrdHashMap in a compat newtype from that version on.
--- Our schema code builds `properties` with the plain type, so the two no longer
--- meet. Hold the old library until that code moves to openapi3's compat module.
-constraints: insert-ordered-containers < 0.3
-
--- crypton 2.x routes RSA through s2n-bignum's x86-64 assembly, which Apple's
--- assembler rejects ("unknown token in expression" in bignum_emontredc_8n.S),
--- so a macOS Intel build that resolves afresh fails. Hold the 1.x series until
--- an upstream release assembles there.
-constraints: crypton < 2
