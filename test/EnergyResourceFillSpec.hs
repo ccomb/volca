@@ -115,7 +115,7 @@ familyTables =
 
 borrowedBy :: MethodTables -> Text -> Maybe Double
 borrowedBy tables flowName =
-    fmap cfValue (lookupCFForFlow tables (mkUUID 99) (Just (mkFlow 99 flowName)))
+    fmap cfValue (lookupCFForFlow M.empty tables (mkUUID 99) (Just (mkFlow 99 flowName)))
 
 borrowFor :: EnergyDensityMap -> Text -> Maybe Double
 borrowFor eds = borrowedBy (coalTables eds)
@@ -165,5 +165,5 @@ spec = do
         it "is nothing for a name that states no energy content" $
             borrowFor coalDensity "Water, per capita" `shouldBe` Nothing
         it "is nothing for an emission: only an extracted carrier is one" $
-            fmap cfValue (lookupCFForFlow (coalTables coalDensity) (mkUUID 98) (Just (mkFlowIn Air 98 "Coal, 18 MJ per kg")))
+            fmap cfValue (lookupCFForFlow M.empty (coalTables coalDensity) (mkUUID 98) (Just (mkFlowIn Air 98 "Coal, 18 MJ per kg")))
                 `shouldBe` Nothing

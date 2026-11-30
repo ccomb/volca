@@ -8,12 +8,16 @@ name key crowns a single winner and the losing variant's flow reads a
 dimensionally incompatible CF, whose unit conversion silently zeroes the score.
 
 'mtUnitVariantCF' keys those rows by their full (suffix-preserving) name so
-each suffixed flow finds the row declared in its own unit.
+each suffixed flow finds the row declared in its own unit. A flow named without
+its unit ("Gas, natural, in ground", in m3) finds there the row of its unit's
+dimension, when the collapsed name crowned a row it cannot convert from.
 -}
 module UnitVariantCFSpec (spec) where
 
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Lazy.Encoding as TLE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
@@ -23,9 +27,11 @@ import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
 import Types (
     BiosphereFlow (..),
     Medium (..),
+    Unit (..),
+    UnitDB,
  )
 import qualified Types as VT
-import UnitConversion (defaultUnitConfig)
+import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
 mkUUID :: Integer -> UUID
 mkUUID n = UUID.fromWords64 (fromIntegral n) 0
@@ -64,7 +70,26 @@ mkFlowAt i name sub =
         }
 
 lookupFor :: MethodTables -> BiosphereFlow -> Maybe Double
-lookupFor tables flow = cfValue <$> lookupCFForFlow tables (bfId flow) (Just flow)
+lookupFor tables flow = cfValue <$> lookupCFForFlow units tables (bfId flow) (Just flow)
+
+-- | A flow declared in the unit of that id ('units').
+inUnit :: Integer -> BiosphereFlow -> BiosphereFlow
+inUnit u flow = flow{bfUnitId = mkUUID u}
+
+-- | Ids 1 to 3 name kg, m3 and m³; id 0, the default of 'mkFlow', names none.
+units :: UnitDB
+units = M.fromList [(mkUUID i, Unit (mkUUID i) n n "") | (i, n) <- [(1, "kg"), (2, "m3"), (3, "m³")]]
+
+volumes :: UnitConfig
+volumes = either (error . ("test unit table: " <>) . T.unpack) id (buildFromCSV (TLE.encodeUtf8 "name,dimension,factor\nkg,mass,1.0\nm3,volume,1.0\nm³,volume,1.0\nSm3,volume,1.0\n"))
+
+-- | Tables built with a unit table that knows volumes.
+tablesOf :: [(MethodCF, Maybe Resolution)] -> MethodTables
+tablesOf = buildMethodTables mempty volumes M.empty
+
+-- | A flow named without its unit, the way most databases name it.
+bareGas :: BiosphereFlow
+bareGas = mkFlow 3 "Gas, natural, in ground"
 
 kgFlow, m3Flow :: BiosphereFlow
 kgFlow = mkFlow 1 "Gas, natural/kg"
@@ -75,12 +100,17 @@ m3Flow = mkFlow 2 "Gas, natural/m3"
 -- "gas natural" name key, which is exactly the failure this spec pins.
 perUnitTables :: MethodTables
 perUnitTables =
-    buildMethodTables
-        mempty
-        defaultUnitConfig
-        M.empty
+    tablesOf
         [ (mkCF 1 "Gas, natural/kg" "kg" 43.1, Just (Resolution kgFlow ByUUID))
         , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Just (Resolution m3Flow ByName))
+        ]
+
+-- The same rows, the /m3 one crowned on the collapsed name this time.
+m3CrownedTables :: MethodTables
+m3CrownedTables =
+    tablesOf
+        [ (mkCF 1 "Gas, natural/kg" "kg" 43.1, Just (Resolution kgFlow ByName))
+        , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Just (Resolution m3Flow ByUUID))
         ]
 
 spec :: Spec
@@ -89,10 +119,43 @@ spec = describe "per-unit method rows (unit-suffixed homonyms)" $ do
         lookupFor perUnitTables m3Flow `shouldBe` Just 34.5
         lookupFor perUnitTables kgFlow `shouldBe` Just 43.1
 
-    it "still resolves a bare (unsuffixed) flow through the collapsed name key" $
-        -- No behavior change outside the suffixed variants: the bare name never
-        -- keys into 'mtUnitVariantCF' and keeps today's collapsed-key winner.
+    it "keeps the collapsed-name winner for a flow whose unit is unknown" $
+        -- No unit to compare with: the bare name keeps today's collapsed-key winner.
         lookupFor perUnitTables (mkFlow 3 "Gas, natural") `shouldBe` Just 43.1
+
+    it "serves a flow named without its unit the row written in that unit" $ do
+        -- The collapsed name crowns the /kg row, which a flow in m3 cannot
+        -- convert from: it would score 0.
+        lookupFor perUnitTables (inUnit 2 bareGas) `shouldBe` Just 34.5
+        lookupFor m3CrownedTables (inUnit 1 bareGas) `shouldBe` Just 43.1
+
+    it "leaves a flow named without its unit on a crowned row it can convert from" $ do
+        lookupFor perUnitTables (inUnit 1 bareGas) `shouldBe` Just 43.1
+        lookupFor m3CrownedTables (inUnit 2 bareGas) `shouldBe` Just 34.5
+        -- A bare line in the flow's own unit keeps serving it, though a /m3
+        -- line says otherwise.
+        let bareLine =
+                tablesOf
+                    [ (mkCF 1 "Gas, natural" "m3" 40.0, Just (Resolution (mkFlow 1 "Gas, natural") ByUUID))
+                    , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Nothing)
+                    ]
+        lookupFor bareLine (inUnit 2 bareGas) `shouldBe` Just 40.0
+
+    it "reads the unit through the unit table, whatever its spelling" $
+        lookupFor perUnitTables (inUnit 3 bareGas) `shouldBe` Just 34.5
+
+    it "reads the row at the place the flow reads, its subcompartment or the whole medium" $
+        lookupFor perUnitTables (inUnit 2 (mkFlowAt 7 "Gas, natural, in ground" (Just "in ground"))) `shouldBe` Just 34.5
+
+    it "never guesses between two rows of the flow's dimension that disagree" $ do
+        let twoVolumes =
+                tablesOf
+                    [ (mkCF 1 "Gas, natural/kg" "kg" 43.1, Just (Resolution kgFlow ByUUID))
+                    , (mkCF 20 "Gas, natural/m3" "m3" 34.5, Nothing)
+                    , (mkCF 21 "Gas, natural/Sm3" "Sm3" 36.0, Nothing)
+                    ]
+        -- The rung refuses, and the cascade goes on to the crowned /kg row, as before.
+        lookupFor twoVolumes (inUnit 2 bareGas) `shouldBe` Just 43.1
 
     it "keeps the base-row ride for a variant the method has no row for" $ do
         -- Method knows only the base substance: a suffixed flow still borrows

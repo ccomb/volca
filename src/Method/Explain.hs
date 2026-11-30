@@ -152,7 +152,7 @@ explainFlowCF unitCfg unitDB tables fid flow =
     -- A singleton flow DB is what the cascade needs to reach the name, CAS and
     -- compartment rungs, and it is exactly what 'lookupCFForFlow' passes on
     -- the scoring side, so the replay sees what scoring sees.
-    trail = cascadeTrail tables (M.singleton fid flow) fid
+    trail = cascadeTrail unitDB tables (M.singleton fid flow) fid
 
     walked = case break (isHit . snd) trail of
         (before, hit : _) -> before ++ [hit]

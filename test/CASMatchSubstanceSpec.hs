@@ -75,7 +75,7 @@ factors :: SynonymDB -> [BiosphereFlow] -> IO [Maybe Double]
 factors synDB flows = do
     mappings <- mapMethodFlows context method
     let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-    pure [cfValue <$> lookupCFForFlow tables (bfId f) (Just f) | f <- flows]
+    pure [cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f) | f <- flows]
   where
     context =
         MapContext
