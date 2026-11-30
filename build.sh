@@ -425,7 +425,7 @@ LINK_MODE="$LINK_MODE" \
 VOLCA_OPT_LEVEL="$OPT_LEVEL" \
 ./gen-cabal-config.sh
 
-# index-state.project pins an index-state, and cabal refuses to plan when the local
+# dependencies.project pins an index-state, and cabal refuses to plan when the local
 # Hackage index predates it, which happens after each weekly bump. Fetch the
 # index only then, so an up-to-date machine builds without the network.
 if ! cabal build --dry-run "${STRICT_OPTS[@]}" >/dev/null 2>&1; then

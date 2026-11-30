@@ -1,6 +1,6 @@
 name: Bump index-state
 
-# index-state.project pins the Hackage index-state so that every build resolves the
+# dependencies.project pins the Hackage index-state so that every build resolves the
 # same dependency versions and the caches stay valid. Once a week this moves
 # the date to now in a pull request, whose build and tests decide whether the
 # new versions are taken. An unmerged pull request from a previous week is
@@ -29,8 +29,8 @@ jobs:
         id: bump
         run: |
           now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          sed -i "s/^index-state: .*/index-state: $now/" index-state.project
-          git diff --quiet && { echo "::error::no index-state line in index-state.project"; exit 1; }
+          sed -i "s/^index-state: .*/index-state: $now/" dependencies.project
+          git diff --quiet && { echo "::error::no index-state line in dependencies.project"; exit 1; }
           echo "now=$now" >> "$GITHUB_OUTPUT"
 
       - name: Push the branch and open the pull request
@@ -43,7 +43,7 @@ jobs:
           if [ "$(gh pr list --head "$BRANCH" --state open --json number --jq length)" = 0 ]; then
             gh pr create --head "$BRANCH" --base main \
               --title "Take the dependency versions published on Hackage this week" \
-              --body "Moves the index-state of index-state.project to the date of this run. The build and the tests on the five platforms say whether the newer versions of the dependencies still compile and give the same results. Opened by bump-index-state.yml."
+              --body "Moves the index-state of dependencies.project to the date of this run. The build and the tests on the five platforms say whether the newer versions of the dependencies still compile and give the same results. Opened by bump-index-state.yml."
           fi
 
       # A push or pull request made with this workflow's token starts no other
