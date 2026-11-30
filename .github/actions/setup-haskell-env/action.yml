@@ -11,7 +11,7 @@ inputs:
 outputs:
   ghcup-cache-hit: { description: Output of actions/cache/restore – empty when cache-ghcup is false. , value: "${{ steps.cache.outputs.cache-hit }}" }
   ghcup-cache-key: { description: Primary cache key for the matching save step.,                     value: "${{ steps.cache.outputs.cache-primary-key }}" }
-  index-state:     { description: Hackage index-state the build resolves against (Monday 00:00 UTC of this week), for the cabal cache key., value: "${{ steps.ghcup-windows.outputs.index-state || steps.ghcup-unix.outputs.index-state }}" }
+  index-state:     { description: Hackage index-state the build resolves against (Monday midnight UTC of this week) and so part of the cabal cache key., value: "${{ steps.ghcup-windows.outputs.index-state || steps.ghcup-unix.outputs.index-state }}" }
 
 runs:
   using: composite
