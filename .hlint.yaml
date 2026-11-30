@@ -90,6 +90,7 @@
       , Method.ParserNW
       , Method.Types
       , SimaPro.Parser
+      , SimaPro.Substances
       , UnitConversion
       ]
 

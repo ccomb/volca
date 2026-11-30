@@ -61,9 +61,11 @@ data Subcompartments
       AtTheirPlace
     | {- | Anywhere in its medium, as SimaPro lets a substance be written at
       any subcompartment of its compartment: the renamed flow keeps the
-      source's place.
+      source's place, in SimaPro's word for it, keyed by the place as the
+      compartment table makes it canonical. A place with no word keeps the
+      flow's source name.
       -}
-      AnyOfTheirMedium
+      AnyOfTheirMedium (M.Map (Medium, MT.Subcompartment) Text)
     deriving (Eq, Show)
 
 -- | Why a flow of a list cannot be a target.
@@ -176,10 +178,11 @@ flowTargetFromCollection cfg cmap name collection =
 
 {- | The substances of a SimaPro substance list, each in its medium with no
 subcompartment, under the identifier the engine gives the flow when it reads a
-SimaPro file. A section filing its rows under no medium is left out, and said.
+SimaPro file, renamed flows keeping their place in the words given. A section
+filing its rows under no medium is left out, and said.
 -}
-flowTargetFromSimaPro :: Text -> SubstanceList -> FlowTarget
-flowTargetFromSimaPro name list =
+flowTargetFromSimaPro :: M.Map (Medium, MT.Subcompartment) Text -> Text -> SubstanceList -> FlowTarget
+flowTargetFromSimaPro spelling name list =
     FlowTarget
         { ftFlows = map toFlow (slSubstances list)
         , ftUnits = unitsOf (map ssUnit (slSubstances list))
@@ -187,7 +190,7 @@ flowTargetFromSimaPro name list =
             [ T.pack (show (usRows u)) <> " rows of " <> name <> " are left out: their section \"" <> usHeader u <> "\" files no substance under a medium."
             | u <- slUnread list
             ]
-        , ftSubcompartments = AnyOfTheirMedium
+        , ftSubcompartments = AnyOfTheirMedium spelling
         }
   where
     toFlow :: SimaProSubstance -> BiosphereFlow

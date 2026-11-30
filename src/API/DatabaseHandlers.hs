@@ -1153,8 +1153,9 @@ flowTargetOf manager configs units = \case
         cmap <- liftIO (getMergedCompartmentMap manager)
         maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . flowTargetFromCollection units cmap name) collection
   where
-    {- A master data file, an openLCA package of reference flows, or SimaPro's
-    substance list (a CSV); each may come as a zip, or its extracted folder.
+    {- A master data file, an openLCA package of reference flows (a zip, or
+    its extracted folder), or SimaPro's substance list (a CSV, alone or in a
+    zip, or the folder holding it).
     -}
     flowsAt :: Text -> FilePath -> AppM FlowTarget
     flowsAt name path = either unreadable pure =<< liftIO (withExtracted path readFlows)
@@ -1178,14 +1179,14 @@ flowTargetOf manager configs units = \case
                 Left e -> Left (T.pack (show (e :: SomeException)))
                 Right bytes
                     | "{SimaPro" `BS.isPrefixOf` bytes || map toLower (takeExtension file) == ".csv" ->
-                        flowTargetFromSimaPro name <$> parseSimaProSubstances bytes
+                        flowTargetFromSimaPro shippedSimaProSpelling name <$> parseSimaProSubstances bytes
                     | otherwise -> either (Left . T.pack) (Right . flowTargetFromMaster name) (parseElementaryExchanges bytes)
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
 
 -- | What renaming flows after a target reads: the engine's units, densities and compartments, and its built-in synonym table.
 renamingContextFor :: DatabaseManager -> UnitConfig -> FlowTarget -> IO RenameContext
-renamingContextFor manager units target = renameContext <$> (RenamingTables units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager <*> pure shippedSimaProSpelling) <*> pure target
+renamingContextFor manager units target = renameContext <$> (RenamingTables units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager) <*> pure target
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]

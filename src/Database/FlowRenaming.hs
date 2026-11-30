@@ -10,7 +10,9 @@ names. When several targets at the source's own place qualify, the one bearing
 the source's name is taken, if only one does; then the one spelling the place
 as the source does, if only one does. The target must sit at the source's place, spelt through the @same@ rows
 of the compartment table; when the target list has no flow at all at that
-place, at the place a @within@ row says contains it. An @if_absent@ row lends a
+place, at the place a @within@ row says contains it. A SimaPro substance list,
+which files a substance under its medium alone, is matched in the medium, and
+the renamed flow keeps the source's place. An @if_absent@ row lends a
 factor between two places neither of which contains the other, so it never
 moves a flow: a groundwater emission written « surface water » would tell the
 reading tool it went to a river.
@@ -121,7 +123,6 @@ data RenameContext = RenameContext
     , rcPairs :: !(M.Map Text [(Text, BridgeDirection)])
     , rcPlaces :: !(S.Set (Maybe Medium, Subcompartment))
     , rcSubcompartments :: !Subcompartments
-    , rcSimaProSpelling :: !(M.Map (Medium, Subcompartment) Text)
     }
 
 -- | The engine's tables a renaming reads, whatever the target.
@@ -130,8 +131,6 @@ data RenamingTables = RenamingTables
     , rtDensities :: !EnergyDensityMap
     , rtCompartments :: !CompartmentMap
     , rtSynonyms :: !SynonymDB
-    , rtSimaProSpelling :: !(M.Map (Medium, Subcompartment) Text)
-    -- ^ How SimaPro spells each place, for a flow renamed into a SimaPro substance list.
     }
 
 {- | Index a target list. The synonym table is the built-in one: an uploaded or
@@ -139,7 +138,7 @@ auto-extracted set may join names a method can share a factor across, which
 proves no identity.
 -}
 renameContext :: RenamingTables -> FlowTarget -> RenameContext
-renameContext (RenamingTables cfg densities cmap syn spelling) target =
+renameContext (RenamingTables cfg densities cmap syn) target =
     RenameContext
         { rcUnitConfig = cfg
         , rcDensities = densities
@@ -152,7 +151,6 @@ renameContext (RenamingTables cfg densities cmap syn spelling) target =
         , rcPairs = M.fromListWith (<>) (concat [[(seA e, [(seB e, seDir e)]), (seB e, [(seA e, seDir e)])] | e <- synEdges syn])
         , rcPlaces = S.fromList (map (flowMediumSub cmap) flows)
         , rcSubcompartments = ftSubcompartments target
-        , rcSimaProSpelling = spelling
         }
   where
     flows = ftFlows target
@@ -161,7 +159,7 @@ renameContext (RenamingTables cfg densities cmap syn spelling) target =
 decideRename :: RenameContext -> BiosphereFlow -> Match
 decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     (Nothing, _) -> Unmatched NoCandidate
-    (Just _, AnyOfTheirMedium) -> inTheirMedium
+    (Just _, AnyOfTheirMedium spelling) -> inTheirMedium spelling
     (Just _, AtTheirPlace)
         | not (null exact) -> settle (placeOf source) (ownPlaceWins (ownNameWins exact))
         | S.notMember place (rcPlaces ctx)
@@ -172,11 +170,11 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     -- A list placing its substances at no subcompartment is matched on the
     -- medium alone, and the renamed flow keeps the source's place, spelt as
     -- SimaPro spells it: never a place SimaPro has no word for.
-    inTheirMedium :: Match
-    inTheirMedium = case settle (const SamePlace) (ownNameWins [c | c@(f, _) <- candidates, fst (flowMediumSub cmap f) == fst place]) of
+    inTheirMedium :: M.Map (Medium, Subcompartment) Text -> Match
+    inTheirMedium spelling = case settle (const SamePlace) (ownNameWins [c | c@(f, _) <- candidates, fst (flowMediumSub cmap f) == fst place]) of
         Matched t rules _ -> case fst place of
             Just medium
-                | Just spelt <- M.lookup (medium, snd place) (rcSimaProSpelling ctx) ->
+                | Just spelt <- M.lookup (medium, snd place) spelling ->
                     let sub = if T.null spelt then Nothing else Just spelt
                         placed = t{bfId = simaProFlowId (bfName t) medium sub, bfCompartment = Just (Compartment medium sub)}
                      in Matched placed rules (placeOf source placed)
@@ -190,8 +188,8 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     exact = [c | c@(f, _) <- candidates, flowMediumSub cmap f == place]
     -- A name the target spells as the source does outweighs a CAS number or
     -- a table row, which a family of substances can share ("Carbon dioxide,
-    -- fossil" and "Carbon dioxide"); only at the source's own place, and only
-    -- when one target bears it.
+    -- fossil" and "Carbon dioxide"); only among the targets at the source's
+    -- own place (in its medium, for a SimaPro list), and only when one bears it.
     ownNameWins :: [(BiosphereFlow, NonEmpty Rule)] -> [(BiosphereFlow, NonEmpty Rule)]
     ownNameWins = onlyOne (elem SameName . snd)
     -- Likewise the place spelt as the source spells it, among the spellings a

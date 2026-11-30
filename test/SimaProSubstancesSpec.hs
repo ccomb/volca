@@ -38,6 +38,11 @@ spellingSpec = do
                     ]
                 )
 
+    -- Kept last in silence, a second word would move every flow of that place to it.
+    it "refuses a place given two rows, naming it" $
+        parseSimaProSpelling (BL8.pack "medium,subcompartment,simapro_subcompartment\nair,indoor,indoor\nair,Indoor,inside\n")
+            `shouldSatisfy` either (T.isInfixOf "indoor") (const False)
+
     it "refuses a medium the flow model does not know, naming it" $
         parseSimaProSpelling (BL8.pack "medium,subcompartment,simapro_subcompartment\nspace,orbit,orbit\n")
             `shouldSatisfy` either (T.isInfixOf "space") (const False)
@@ -58,8 +63,22 @@ spellingSpec = do
         M.lookup (Waste, Subcompartment "unspecified") shippedSimaProSpelling `shouldBe` Just ""
         M.lookup (Soil, Subcompartment "non-agricultural") shippedSimaProSpelling `shouldBe` Nothing
 
+-- | A substance list of the lines given, after SimaPro's header.
+listOf :: [BS.ByteString] -> Either T.Text SubstanceList
+listOf body = parseSimaProSubstances (BS.intercalate "\n" (["{SimaPro 10.3}", "{CSV separator: Semicolon}", ""] <> body))
+
 substanceListSpec :: Spec
 substanceListSpec = do
+    -- One sentence per block would push every other warning of the export out of its header.
+    it "counts the rows of every section of one name together" $
+        fmap slUnread (listOf ["Process", "a;b", "End", "", "Process", "c;d", "e;f", "End", "", "Airborne emissions", "Lead;kg;", "End"])
+            `shouldBe` Right [UnreadSection "Process" 3]
+
+    -- A file whose rows use another separator than its header names would give an empty list, and every flow its source name.
+    it "refuses a row of a medium's section that does not split into a name and a unit, naming the section" $
+        listOf ["Airborne emissions", "Lead,kg,", "End"]
+            `shouldSatisfy` either (T.isInfixOf "Airborne emissions") (const False)
+
     it "reads a substance's name, unit, CAS number and the medium its section gives" $
         withList $ \list ->
             find ((== "Water, cooling, unspecified natural origin, AT") . ssName) (slSubstances list)

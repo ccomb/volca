@@ -68,7 +68,7 @@ synonyms :: [String] -> SynonymDB
 synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
 
 decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
-decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows) M.empty) (target targets))
+decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows)) (target targets))
 
 -- | What a match says, in a form a test can compare.
 data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
@@ -179,7 +179,7 @@ decideSpec = do
             `shouldBe` SeenNone
     it "widens nothing where a table read first makes the place an if_absent row" $ do
         let theirs = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,fresh water,,if_absent\n"))
-            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms []) M.empty) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
+            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms [])) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
         seen (decideRename ctx (flow 9 "Lead" Water (Just "lake") Nothing)) `shouldBe` SeenNone
     it "never renames a flow that states no compartment" $
         seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
@@ -238,7 +238,7 @@ inUnit :: Text -> BiosphereFlow -> BiosphereFlow
 inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows) M.empty) (target targets))
+renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets))
 
 densities :: EnergyDensityMap
 densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
@@ -291,7 +291,7 @@ simaProSpelling =
 
 renameIntoSimaPro :: [SimaProSubstance] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
 renameIntoSimaPro substances =
-    renameElementaryFlows (renameContext (RenamingTables unitTable densities simaProCompartments (synonyms []) simaProSpelling) (flowTargetFromSimaPro "simapro" (SubstanceList substances [])))
+    renameElementaryFlows (renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList substances [])))
 
 -- | Each flow a line points at, by name and subcompartment.
 placesOfLines :: SimpleDatabase -> [(Text, Maybe Text)]
@@ -325,7 +325,7 @@ simaProSpec = do
             `shouldBe` [("Plumbum", "several")]
 
     it "says how many rows of a section it could not file under a medium" $
-        ftLeftOut (flowTargetFromSimaPro "simapro" (SubstanceList [] [UnreadSection "Odd things" 3]))
+        ftLeftOut (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList [] [UnreadSection "Odd things" 3]))
             `shouldBe` ["3 rows of simapro are left out: their section \"Odd things\" files no substance under a medium."]
 
 renameSpec :: Spec
