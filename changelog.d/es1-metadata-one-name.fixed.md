@@ -10,5 +10,7 @@
   EcoSpold 1 gives a dataset one name, so the product, and every input buying
   it, is now written under the name of the activity making it, and the export
   warns how many products were renamed so. The datasets of an activity making
-  several products at one place keep their products' names, which tell them
-  apart, and the export warns that the activity's name is not in the file.
+  several products at one place are named after their product and that
+  activity, such as "biogas, from treatment of biowaste", which tells them
+  apart from each other and from another activity making the same product at
+  that place.

@@ -358,8 +358,10 @@ input on them. It is the activity's name, which tells the activities of a file
 apart where their products need not: one file can make one yarn by three
 spinning processes, each its own activity. Activities sharing a name at one
 place are the datasets of one allocated activity, one per coproduct, and they
-keep their products' names, which tell them apart within that activity
-('renamedProducts' says so).
+are named after their coproduct and that activity, "biogas, from treatment of
+biowaste": the coproduct tells them apart within the activity, the activity
+tells them apart from another making the same coproduct at that place, and a
+reader tells activities apart by name and place.
 
 A dataset making several products names each product line after its product,
 and its @referenceFunction@ after the activity ('referenceFunctionName'): the
@@ -372,8 +374,12 @@ datasetNames techs ordered = M.fromList [(key, named key act) | (key, act) <- or
     place act = (activityName act, activityLocation act)
     shared = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(place act, 1) | (_, act) <- ordered]))
     named (_, productId) act
-        | makesCoproducts act || S.member (place act) shared = maybe (activityName act) tfName (M.lookup productId techs)
+        | makesCoproducts act = productName
+        | S.member (place act) shared && not (T.null (activityName act)) = productName <> ", from " <> activityName act
+        | S.member (place act) shared = productName
         | otherwise = activityName act
+      where
+        productName = maybe (activityName act) tfName (M.lookup productId techs)
 
 -- | The @referenceFunction@ name of a dataset: its activity's where it makes several products, else the name its buyers say.
 referenceFunctionName :: Resolvers -> (UUID, UUID) -> Activity -> Text
@@ -385,13 +391,11 @@ referenceFunctionName res key act
 makesCoproducts :: Activity -> Bool
 makesCoproducts act = any isCoproduct (nonPlainExchanges act)
 
-{- | What writing one name per dataset costs, each said once with the first
-case: the products written under the name of the activity making them, and
-the datasets of activities making several products at one place, written
-under their product's name, the activity's name left out of the file.
+{- | What writing one name per dataset costs, said once with the first case:
+the products written under the name of the activity making them.
 -}
 renamedProducts :: SimpleDatabase -> [Text]
-renamedProducts sdb = products renamed ++ datasets unnamed
+renamedProducts sdb = products renamed
   where
     products = \case
         [] -> []
@@ -405,22 +409,13 @@ renamedProducts sdb = products renamed ++ datasets unnamed
                 <> name
                 <> "\" first."
             ]
-    datasets = \case
-        [] -> []
-        all'@(activity : _) ->
-            [ "EcoSpold 1 gives a dataset one name: "
-                <> T.pack (show (length all'))
-                <> " datasets are written under their product's name, their activity making several products at one place, so the activity's name is not in the file, \""
-                <> activity
-                <> "\" first."
-            ]
     ordered = orderedActivities (sdbTechFlows sdb) (sdbActivities sdb)
     names = datasetNames (sdbTechFlows sdb) ordered
-    unnamed = [activityName act | (key, act) <- ordered, not (makesCoproducts act), M.lookup key names /= Just (activityName act)]
     renamed =
         [ (tfName flow, name)
-        | (key@(_, productId), _) <- ordered
+        | (key@(_, productId), act) <- ordered
         , Just name <- [M.lookup key names]
+        , name == activityName act
         , Just flow <- [M.lookup productId (sdbTechFlows sdb)]
         , tfName flow /= name
         ]
@@ -451,7 +446,11 @@ blockWarnings opts sdb = mapMaybe counted kinds
         , ("datasets carry a CAS number the schema refuses, which is left out:", [nameOf w <> ": " <> T.intercalate ", " refused | w <- written, let refused = refusedCAS w, not (null refused)])
         , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
         , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
+        , ("datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:", [name <> " @ " <> place | ((name, place), n) <- M.toList (M.fromListWith (+) [(identity w, 1 :: Int) | w <- written]), n > 1])
         ]
+
+    identity :: Written1 -> (Text, Text)
+    identity w = (w1Name w, writtenLocation (activityLocation (w1Activity w)))
 
     tooLong :: Written1 -> [Text]
     tooLong w = nubOrd [place | place <- placesOf w, T.length (writtenLocation place) > 7]
@@ -462,7 +461,7 @@ blockWarnings opts sdb = mapMaybe counted kinds
         act = w1Activity w
         filing = filingOf act
         fields = [flowFieldsIn (sdbTechFlows sdb) (sdbBioFlows sdb) (sdbWasteFlows sdb) ex | (_, ex) <- w1Lines w]
-        names = activityName act : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
+        names = w1Name w : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
         units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
 
     -- A 0 says the substance has none, which leaving it out keeps.
@@ -898,6 +897,8 @@ comment is the one kept ('blockWarnings' names the datasets).
 -}
 data Written1 = Written1
     { w1Key :: !(UUID, UUID)
+    , w1Name :: !Text
+    -- ^ Its @referenceFunction@ name, which a reader tells it by with its place
     , w1Activity :: !Activity
     , w1Lines :: ![(Int, Exchange)]
     , w1Division :: !Division1
@@ -914,6 +915,7 @@ written1 :: Resolvers -> Int -> ((UUID, UUID), Activity) -> Written1
 written1 res num (key, act) =
     Written1
         { w1Key = key
+        , w1Name = referenceFunctionName res key act
         , w1Activity = act
         , w1Lines = numbered
         , w1Division = division
