@@ -3871,14 +3871,6 @@ linksInto names stats =
   where
     kept = (`S.member` S.fromList names)
 
-{- | The dependencies linking found, those a link carrying an amount draws on,
-and the links kept to them ('linksInto').
--}
-foundDependencies :: CrossDBLinkingStats -> ([Text], CrossDBLinkingStats)
-foundDependencies stats = (names, linksInto names stats)
-  where
-    names = M.keys (crossDBBySource stats)
-
 {- | Minimal set of source databases needed to preserve the best supplier
 choice of every link carrying an amount ('carryingLinks'). A DB is included iff at least one link cannot be supplied
 by any already-included DB at the same score (its tied set is disjoint

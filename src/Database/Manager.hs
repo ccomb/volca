@@ -357,6 +357,7 @@ import Types (
     bfCompartmentSub,
     blockerReason,
     computeMinimalSelectedDeps,
+    crossDBBySource,
     crossDBRedundantSources,
     dbBiosphereTriples,
     deduplicateAttributeFallbacks,
@@ -365,7 +366,6 @@ import Types (
     deduplicateUnresolved,
     enrichBioFlowCAS,
     flowClosure,
-    foundDependencies,
     granted,
     initializeRuntimeFields,
     licenceUsage,
@@ -2958,7 +2958,8 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
                 case dbResult of
                     Left err -> return $ Left err
                     Right db -> do
-                        let (depDbs, kept) = foundDependencies stats
+                        let depDbs = M.keys (crossDBBySource stats)
+                            kept = linksInto depDbs stats
                             dbWithLinks =
                                 db
                                     { dbCrossDBLinks = cdlLinks kept
@@ -3724,7 +3725,7 @@ relinkPlan RelinkInputs{..} =
     newStats :: CrossDBLinkingStats
     (newDeps, newStats) = case riPin of
         KeepPin -> (dbDependsOn riDatabase, linked)
-        PinFromLinks -> foundDependencies linked
+        PinFromLinks -> let found = M.keys (crossDBBySource linked) in (found, linksInto found linked)
 
     db' :: Database
     db' =

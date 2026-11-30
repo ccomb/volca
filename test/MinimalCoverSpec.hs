@@ -2,10 +2,11 @@
 
 module MinimalCoverSpec (spec) where
 
+import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.UUID as UUID
 import Test.Hspec
-import Types (CrossDBLink (..), CrossDBLinkingStats (..), SupplierAmbiguity (..), computeMinimalSelectedDeps, crossDBRedundantSources, foundDependencies)
+import Types (CrossDBLink (..), CrossDBLinkingStats (..), SupplierAmbiguity (..), computeMinimalSelectedDeps, crossDBBySource, crossDBRedundantSources, linksInto)
 
 spec :: Spec
 spec = do
@@ -64,25 +65,22 @@ spec = do
         supplier for them in any database loaded beside it: counted, a complete
         database depended on every other one, which was then loaded with it. -}
         it "leaves out a database whose links carry no amount" $
-            computeMinimalSelectedDeps [mkLink "agribalyse-3-2" [], zero (mkLink "ecoinvent" [])]
+            computeMinimalSelectedDeps [mkLink "agribalyse-3-2" [], zero (mkLink "elsewhere" [])]
                 `shouldBe` ["agribalyse-3-2"]
 
-    describe "foundDependencies" $ do
-        it "keeps the databases a link carrying an amount draws on, and the links into them alone" $ do
-            let links = [mkLink "agribalyse-3-2" [], zero (mkLink "agribalyse-3-2" []), zero (mkLink "ecoinvent" [])]
-                (names, kept) = foundDependencies mempty{cdlLinks = links}
-            names `shouldBe` ["agribalyse-3-2"]
-            map cdlSourceDatabase (cdlLinks kept) `shouldBe` ["agribalyse-3-2", "agribalyse-3-2"]
+    describe "crossDBBySource and linksInto" $ do
+        it "keep the databases a link carrying an amount draws on, and the links into them alone" $ do
+            let stats = mempty{cdlLinks = [mkLink "agribalyse-3-2" [], zero (mkLink "agribalyse-3-2" []), zero (mkLink "elsewhere" [])]}
+            M.keys (crossDBBySource stats) `shouldBe` ["agribalyse-3-2"]
+            map cdlSourceDatabase (cdlLinks (linksInto ["agribalyse-3-2"] stats)) `shouldBe` ["agribalyse-3-2", "agribalyse-3-2"]
 
         it "forgets what linking said of the suppliers of a database it leaves out" $ do
             let ambiguity = SupplierAmbiguity "dye" "" "dye production" 2
-                (_, kept) = foundDependencies mempty{cdlLinks = [mkLink "agribalyse-3-2" [], zero (mkLink "ecoinvent" [])], cdlSupplierAmbiguities = [ambiguity "agribalyse-3-2", ambiguity "ecoinvent"]}
-            map saSourceDatabase (cdlSupplierAmbiguities kept) `shouldBe` ["agribalyse-3-2"]
+                stats = mempty{cdlSupplierAmbiguities = [ambiguity "agribalyse-3-2", ambiguity "elsewhere"]}
+            map saSourceDatabase (cdlSupplierAmbiguities (linksInto ["agribalyse-3-2"] stats)) `shouldBe` ["agribalyse-3-2"]
 
         it "finds none when every link carries nothing" $ do
-            let (names, kept) = foundDependencies mempty{cdlLinks = [zero (mkLink "ecoinvent" [])]}
-            names `shouldBe` []
-            cdlLinks kept `shouldBe` []
+            M.keys (crossDBBySource mempty{cdlLinks = [zero (mkLink "elsewhere" [])]}) `shouldBe` []
 
     describe "crossDBRedundantSources" $ do
         it "returns winners that are not in the selected set" $ do
@@ -98,7 +96,7 @@ spec = do
             crossDBRedundantSources links ["agribalyse-3-2"] `shouldBe` []
 
         it "does not offer a database whose links carry no amount" $
-            crossDBRedundantSources [zero (mkLink "ecoinvent" [])] [] `shouldBe` []
+            crossDBRedundantSources [zero (mkLink "elsewhere" [])] [] `shouldBe` []
 
 -- | The same link, carrying no amount.
 zero :: CrossDBLink -> CrossDBLink
