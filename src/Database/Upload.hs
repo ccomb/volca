@@ -141,7 +141,9 @@ error message stay in one place.
 parseWritableFormat :: Text -> Either Text WritableFormat
 parseWritableFormat raw = maybe (Left unknown) Right (lookup word [(writableKeyword f, f) | f <- [minBound .. maxBound]])
   where
+    word :: Text
     word = T.toLower (T.strip raw)
+    unknown :: Text
     unknown = "unknown export format: " <> word <> " (expected " <> T.intercalate "|" (map writableKeyword [minBound .. maxBound]) <> ")"
 
 parseExportFormat :: Text -> Either Text DatabaseFormat

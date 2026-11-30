@@ -311,12 +311,12 @@ only says which configured files are missing, and starts all the same.
 A `[[software]]` entry names a piece of software an export can be written for,
 so that a page can ask which software will open the file rather than which
 format and which flow names. `name` and `formats` are required: `formats` lists
-the formats the software reads, by the keyword an export names them by
-(`simapro`, `ecospold1`, `ecospold2`, `ilcd`, `brightway`, `openlca`), the
+the formats the software reads, by the keyword an export names them by, the
 first being the one proposed. `flow-list` names the `[[flow-lists]]` entry the
-software links elementary flows to; without it, an export for that software
+software links its emissions and resources to; without it, an export for that software
 keeps the source's names. `description` is optional. The configuration is
-refused at load for a keyword the engine does not write, an empty `formats`, a
+refused at load for a keyword the engine does not write (the refusal lists
+those it writes), a keyword listed twice, an empty `formats`, a
 `flow-list` no `[[flow-lists]]` entry names, or two entries of one name.
 `GET /api/v1/software` lists the entries in the order written (an empty list
 when there are none); it does not read the files of their flow lists, whose

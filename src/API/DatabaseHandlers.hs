@@ -1182,6 +1182,7 @@ flowListsHandler = asks (map (\l -> FlowListInfo (flName l) (flDescription l)) .
 softwareHandler :: AppM [SoftwareInfo]
 softwareHandler = asks (map info . dmSoftware . aeDbManager)
   where
+    info :: SoftwareConfig -> SoftwareInfo
     info sw = SoftwareInfo (swName sw) (swDescription sw) (map writableKeyword (NE.toList (swFormats sw))) (swFlowList sw)
 
 {- | What the package of a loaded database says of it: the licence it is served

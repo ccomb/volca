@@ -88,7 +88,7 @@ import Builtin (BuiltinMethod (..), BuiltinTable (..), DataVersion (..), builtin
 import Control.Applicative ((<|>))
 import Control.Monad (forM_, mfilter, unless, when)
 import Data.Indexing (repeated)
-import Data.List (find, isPrefixOf, isSuffixOf)
+import Data.List (find, isPrefixOf, isSuffixOf, nub, (\\))
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -98,7 +98,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Database.Upload (DatabaseFormat (..), WritableFormat, parseWritableFormat)
+import Database.Upload (DatabaseFormat (..), WritableFormat, parseWritableFormat, writableKeyword)
 import GHC.Generics (Generic)
 import Progress (ProgressLevel (..), reportProgress)
 import Skill (Skill, SkillSource (..), skillFrom, skillName)
@@ -1039,6 +1039,9 @@ instance DecodeTOML SoftwareConfig where
         swDescription <- getFieldOpt "description"
         keywords <- getField "formats"
         formats <- either (fail . T.unpack) pure (traverse parseWritableFormat keywords)
+        case formats \\ nub formats of
+            twice : _ -> fail ("formats: " <> T.unpack (writableKeyword twice) <> " is listed twice")
+            [] -> pure ()
         swFormats <- maybe (fail "formats: a software reads at least one format") pure (NE.nonEmpty formats)
         swFlowList <- getFieldOpt "flow-list"
         pure SoftwareConfig{..}

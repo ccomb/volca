@@ -111,18 +111,18 @@ spec = do
             validateConfig defaultConfig{cfgFlowLists = [list, list]} `shouldSatisfy` isLeft
 
     describe "a [[software]] entry" $ do
-        let readsList = "[[flow-lists]]\nname = \"biosphere3-3.9\"\npath = \"lists/b.xml\"\n\n"
+        let readsList = "[[flow-lists]]\nname = \"reader-flows\"\npath = \"lists/b.xml\"\n\n"
             softwareOf t = cfgSoftware <$> (TOML.decode t :: Either TOML.TOMLError Config)
             brightway =
                 SoftwareConfig
                     { swName = "Brightway"
                     , swDescription = Nothing
                     , swFormats = WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]
-                    , swFlowList = Just "biosphere3-3.9"
+                    , swFlowList = Just "reader-flows"
                     }
             refusal t = either (T.pack . show) (const "") (softwareOf t)
         it "reads its name, its formats in the order given and the flow list it links to" $
-            softwareOf (readsList <> "[[software]]\nname = \"Brightway\"\nformats = [\"brightway\", \"ecospold1\", \"ecospold2\", \"simapro\"]\nflow-list = \"biosphere3-3.9\"\n")
+            softwareOf (readsList <> "[[software]]\nname = \"Brightway\"\nformats = [\"brightway\", \"ecospold1\", \"ecospold2\", \"simapro\"]\nflow-list = \"reader-flows\"\n")
                 `shouldBe` Right [brightway]
 
         it "reads a software with no flow list, whose names then stay the source's" $
@@ -130,7 +130,10 @@ spec = do
                 `shouldBe` Right [Nothing]
 
         it "refuses a format the engine does not write, naming it" $
-            refusal "[[software]]\nname = \"X\"\nformats = [\"gabi\"]\n" `shouldSatisfy` T.isInfixOf "unknown export format: gabi"
+            refusal "[[software]]\nname = \"X\"\nformats = [\"papyrus\"]\n" `shouldSatisfy` T.isInfixOf "unknown export format: papyrus"
+
+        it "refuses a format listed twice, naming it" $
+            refusal "[[software]]\nname = \"X\"\nformats = [\"simapro\", \"SimaPro\"]\n" `shouldSatisfy` T.isInfixOf "simapro is listed twice"
 
         it "refuses a software that reads no format" $
             refusal "[[software]]\nname = \"X\"\nformats = []\n" `shouldSatisfy` T.isInfixOf "formats"
