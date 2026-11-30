@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.15.0** speaks wire formats **113 to 133** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.15.0** speaks wire formats **113 to 134** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1160,10 +1160,11 @@ only as a package, which carries ``CHANGES.md``, the report of every
 change and its reason, and ``LICENCE.txt``: with ``package`` unset,
 pyvolca asks for ``ro-crate`` itself and warns that it did.
 
-The engine streams the payload as raw bytes. Best-effort approximation
-warnings arrive in the ``X-Volca-Export-Warnings`` response header
-(percent-encoded, newline-joined) and are surfaced through
-`warnings`. Raises VoLCAError on an HTTP error, a 403 when the
+The engine streams the payload as raw bytes. What the export says about
+itself arrives in the ``X-Volca-Export-Report`` response header and is
+surfaced through `warnings`, one `ExportNoteWarning` per
+note with its level (an engine before wire revision 134 sends only
+``X-Volca-Export-Warnings``, surfaced line by line). Raises VoLCAError on an HTTP error, a 403 when the
 database's ``licence`` refuses downloads.
 
 ##### `Client.export_method_collection(name: str, fmt: str = 'simapro') -> bytes`
@@ -1175,9 +1176,9 @@ Export a loaded method collection, returning the serialized bytes.
 spreadsheet view), ``openlca`` (a zip of openLCA JSON-LD impact
 categories), or ``ilcd`` (a zip of an ILCD LCIA-method package,
 one method dataset per impact category plus its flow datasets).
-Projection warnings (anything the format cannot
-carry faithfully) arrive in the ``X-Volca-Export-Warnings`` response
-header and are surfaced through `warnings`. Raises VoLCAError
+What the format cannot carry faithfully arrives in the
+``X-Volca-Export-Report`` response header and is surfaced through
+`warnings`, one `ExportNoteWarning` per note. Raises VoLCAError
 on an HTTP error, including a collection that is not loaded.
 
 ##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, package: str | None = None) -> None`
@@ -2411,6 +2412,20 @@ that supplies them lifts the refusal.
 ### `DownloadError`
 
 Raised when the download or verification fails.
+
+### `ExportNoteWarning`
+
+A note an export says about itself, as the engine's report sorts it.
+
+``level`` is ``"refused"`` (a reader that checks the format may refuse the
+whole file), ``"unlinked"`` (flows the reading software will not link,
+kept under their source names) or ``"changed"`` (the file says less or
+differently than the source); a level this client does not know reads as
+``"changed"``. ``items`` are the first ten things the note concerns,
+``count`` how many it concerns in all. The message is the sentence, then
+each item on a line of its own.
+
+**Constructor**: `ExportNoteWarning(level: str, sentence: str, items: list[str], count: int)`
 
 ### `VoLCAError`
 

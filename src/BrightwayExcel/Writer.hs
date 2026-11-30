@@ -94,6 +94,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 
 import Amount (readAmount)
 import Data.Indexing (collisions)
@@ -158,7 +159,7 @@ renderWorkbook :: WriterConfig -> SimpleDatabase -> Either Text BL.ByteString
 renderWorkbook cfg = fmap fst . renderWorkbookWithWarnings cfg
 
 -- | The workbook, and what it could not write as the database holds it.
-renderWorkbookWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BL.ByteString, [Text])
+renderWorkbookWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BL.ByteString, [ExportNote])
 renderWorkbookWithWarnings cfg db = do
     checkBrightwayExportable (wcUnits cfg) (wcDependencies cfg) db
     pure
@@ -172,8 +173,8 @@ renderWorkbookWithWarnings cfg db = do
         , wasteManifest (wcDependencies cfg) db
             <> unnamedWarnings (wcDependencies cfg) db
             <> frozenWarnings exported
-            <> [tshow (length spreadless) <> " parameters are written without their spread, a lognormal whose mean is not the amount or a number with no finite value:" <> foldMap ("\n  " <>) (take 10 spreadless) | not (null spreadless)]
-            <> [ tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:" <> foldMap ("\n  " <>) (take 10 unrecomputed)
+            <> [itemized Changed (tshow (length spreadless) <> " parameters are written without their spread, a lognormal whose mean is not the amount or a number with no finite value:") spreadless | not (null spreadless)]
+            <> [ itemized Changed (tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:") unrecomputed
                | not (null unrecomputed)
                ]
         )
@@ -268,10 +269,10 @@ classification is lost on re-import. (A waste linked to a treatment of the file
 would invert its sign and is rejected by 'checkBrightwayExportable'.)
 Report which activities are affected so the loss is never silent.
 -}
-wasteManifest :: Dependencies -> SimpleDatabase -> [Text]
+wasteManifest :: Dependencies -> SimpleDatabase -> [ExportNote]
 wasteManifest deps db = case wasteActs of
     [] -> []
-    _ -> [summary]
+    _ -> [changed summary]
   where
     wasteActs = activitiesWithWaste deps db Untreated
     summary =

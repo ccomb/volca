@@ -1,3 +1,4 @@
+{-# LANGUAGE DataKinds #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE LambdaCase #-}
@@ -25,6 +26,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics
+import Servant.API (Header)
 import Servant.API.ContentTypes (MimeRender (..), MimeUnrender (..), OctetStream)
 import Types (
     AllocationProperty,
@@ -516,6 +518,13 @@ instance ToSchema FunctionalUnit where
 -- (FromJSON (SearchResults a) above)
 
 -- openapi3 cannot derive ToSchema for BSL.ByteString directly
+
+{- | The two headers an export answers with: the notes as lines of text, which
+clients of revision 133 and earlier read, and the same notes as a JSON report,
+each with its level.
+-}
+type ExportHeaders = '[Header "X-Volca-Export-Warnings" Text, Header "X-Volca-Export-Report" Text]
+
 newtype BinaryContent = BinaryContent BSL.ByteString
 
 instance MimeRender OctetStream BinaryContent where

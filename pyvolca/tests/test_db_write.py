@@ -323,14 +323,19 @@ class TestDependencies:
 # ---------------------------------------------------------------------------
 
 
-def _raw(session, body: bytes, warnings_header: str | None = None) -> None:
+def _raw(
+    session, body: bytes, warnings_header: str | None = None, report: str | None = None
+) -> None:
     """Wire the mocked session's POST to return raw export bytes."""
     from tests.conftest import _make_response
 
     r = _make_response({})
     r.content = body
+    r.headers = {}
     if warnings_header is not None:
-        r.headers = {"X-Volca-Export-Warnings": warnings_header}
+        r.headers["X-Volca-Export-Warnings"] = warnings_header
+    if report is not None:
+        r.headers["X-Volca-Export-Report"] = report
     session.post.return_value = r
 
 
@@ -407,6 +412,50 @@ class TestExport:
             "orphan waste in Café crème",
             "second warning",
         ]
+
+    def test_report_surfaced_one_warning_per_note_with_its_level(self, mocked_client):
+        import json
+
+        from volca import ExportNoteWarning
+
+        client, session = mocked_client
+        report = {
+            "notes": [
+                {"level": "refused", "sentence": "1 name is too long:", "items": ["Ironing"], "count": 1},
+                {"level": "rounded", "sentence": "a newer kind of note", "items": [], "count": 0},
+            ],
+            "omitted": 2,
+        }
+        _raw(
+            session,
+            b"x",
+            warnings_header=urllib.parse.quote("old line"),
+            report=urllib.parse.quote(json.dumps(report)),
+        )
+        with pytest.warns(ExportNoteWarning) as caught:
+            client.export_database("ecospold1")
+        assert [(w.message.level, str(w.message)) for w in caught] == [
+            ("refused", "1 name is too long:\n  Ironing"),
+            ("changed", "a newer kind of note"),
+            ("changed", "2 more notes did not fit in the answer"),
+        ]
+        assert caught[0].message.items == ["Ironing"] and caught[0].message.count == 1
+
+    def test_report_that_does_not_read_falls_back_on_the_lines(self, mocked_client):
+        client, session = mocked_client
+        _raw(session, b"x", warnings_header=urllib.parse.quote("first\nsecond"), report="%7Bnot%20json")
+        with pytest.warns(UserWarning) as caught:
+            client.export_database("ecospold1")
+        assert [str(w.message) for w in caught] == ["first", "second"]
+
+    def test_no_header_no_warning(self, mocked_client):
+        import warnings as w
+
+        client, session = mocked_client
+        _raw(session, b"x")
+        with w.catch_warnings():
+            w.simplefilter("error")
+            client.export_database("ecospold1")
 
     def test_to_file_writes_bytes(self, mocked_client, tmp_path):
         client, session = mocked_client

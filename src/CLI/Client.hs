@@ -14,6 +14,7 @@ module CLI.Client (
     ImpactTarget (..),
     resolveImpactTarget,
     contributionPath,
+    exportWarnings,
 ) where
 
 import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
@@ -21,7 +22,7 @@ import CLI.Render (renderResult)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
 import Control.Exception (IOException, try)
-import Data.Aeson (FromJSON (..), Value (..), decode, eitherDecode, encode, object, toJSON, (.:), (.=))
+import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
 import Data.Bifunctor (first)
@@ -38,6 +39,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as TIO
+import Database.ExportNote (ExportReport (..), noteLines)
 import Network.HTTP.Client (
     HttpException (..),
     HttpExceptionContent (..),
@@ -52,7 +54,7 @@ import Network.HTTP.Client (
     responseStatus,
     setQueryString,
  )
-import Network.HTTP.Types.Header (HeaderName)
+import Network.HTTP.Types.Header (HeaderName, ResponseHeaders)
 import Network.HTTP.Types.Status (statusCode)
 import Network.HTTP.Types.URI (urlDecode)
 import qualified Network.HTTP.Types.URI as URI
@@ -502,7 +504,7 @@ executeRemoteExport mgr rc fmt jp args = do
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings r)
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (responseHeaders r))
             BL.writeFile (deaOut args) (responseBody r)
             output fmt jp (Right (object ["database" .= deaDb args, "format" .= deaFormat args, "out" .= deaOut args]))
 
@@ -515,21 +517,28 @@ executeRemoteMethodExport mgr rc fmt jp args = do
     case resp of
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings r)
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (responseHeaders r))
             BL.writeFile (meaOut args) (responseBody r)
             output fmt jp (Right (object ["collection" .= meaName args, "format" .= meaFormat args, "out" .= meaOut args]))
 
-{- | Decode the @X-Volca-Export-Warnings@ response header: percent-decode, then
-split on the newlines the server joined with. Absent or empty header = no
-warnings.
+{- | The lines an export's headers say, as the CLI reports them: the notes of
+the @X-Volca-Export-Report@ header, refusals first, and how many did not fit;
+from an engine sending no report, or one that does not read, the lines of the
+@X-Volca-Export-Warnings@ header. Neither header = no warnings.
 -}
-exportWarnings :: Response BL.ByteString -> [Text]
-exportWarnings r =
-    [ w
-    | Just raw <- [lookup "X-Volca-Export-Warnings" (responseHeaders r)]
-    , w <- T.splitOn "\n" (T.decodeUtf8 (urlDecode False raw))
-    , not (T.null w)
-    ]
+exportWarnings :: ResponseHeaders -> [Text]
+exportWarnings headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
+  where
+    fromReport :: ExportReport -> [Text]
+    fromReport report = concatMap (T.splitOn "\n" . noteLines) (erNotes report) <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" | erOmitted report > 0]
+
+    fromLines :: [Text]
+    fromLines =
+        [ w
+        | Just raw <- [lookup "X-Volca-Export-Warnings" headers]
+        , w <- T.splitOn "\n" (T.decodeUtf8 (urlDecode False raw))
+        , not (T.null w)
+        ]
 
 -- | The query parameters the supply-chain and consumers routes read alike.
 reachQuery :: ReachOptions -> [(String, Maybe String)]

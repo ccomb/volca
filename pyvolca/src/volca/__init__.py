@@ -4,7 +4,7 @@ See https://www.volca.run/docs/python/ for the full guide.
 """
 
 from ._download import DownloadError, Installed, download
-from .client import ChainRefused, Client, RefDataKind, VoLCAError
+from .client import ChainRefused, Client, ExportNoteWarning, RefDataKind, VoLCAError
 from .compare import ActivityDiff, ActivityDiffRow, compare_activities
 from .server import Server
 from .types import (
@@ -202,6 +202,7 @@ __all__ = [
     "DownloadError",
     "Exchange",
     "ExchangeChange",
+    "ExportNoteWarning",
     "ExchangeSelector",
     "ExplainCFResult",
     "CollectionFactors",

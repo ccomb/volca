@@ -22,6 +22,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day, fromGregorian)
 import qualified Data.UUID as UUID
+import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Test.Hspec
 
 import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
@@ -95,10 +96,10 @@ spec = describe "Database.Export dispatcher" $ do
             Right (Exported bytes said report) -> do
                 BLC.unpack bytes `shouldSatisfy` isInfixOf "Carbon dioxide, fossil"
                 fmap length report `shouldBe` Just 1
-                said `shouldSatisfy` (not . any (T.isInfixOf "keep their source names"))
+                map noteLines said `shouldSatisfy` (not . any (T.isInfixOf "keep their source names"))
         case into [co2{bfId = UUID.nil, bfName = "Methane"}] of
             Left err -> expectationFailure (T.unpack err)
-            Right (Exported _ said _) -> said `shouldSatisfy` elem "1 of 1 emissions and resources keep their source names: FLOW-RENAMING.csv says why."
+            Right (Exported _ said _) -> said `shouldSatisfy` elem (ExportNote Unlinked "1 of 1 emissions and resources keep their source names: FLOW-RENAMING.csv says why." [] 0)
 
     it "writes a flow renamed after SimaPro's list at its place in SimaPro's words, under the identifier SimaPro's file read back gives it" $ do
         db <- buildFixture (Compartment Air (Just "high population density"))
@@ -210,7 +211,7 @@ spec = describe "Database.Export dispatcher" $ do
             linked <- linkedSpinning
             case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold2 M.empty (Left "its supplier is not loaded") (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                 Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ said _) -> said `shouldSatisfy` any (T.isInfixOf "as their source named them")
+                Right (Exported _ said _) -> map noteLines said `shouldSatisfy` any (T.isInfixOf "as their source named them")
 
         it "exports to the formats that name or point at a supplier, two lines in MJ and kWh on one supplier included" $ do
             linked <- linkedSpinning
@@ -236,7 +237,7 @@ spec = describe "Database.Export dispatcher" $ do
                     let bought = filter (isInfixOf "name=\"Electricity, medium voltage, at grid\"") (lines (BLC.unpack bytes))
                     length bought `shouldBe` 1
                     bought `shouldSatisfy` all (\l -> all (`isInfixOf` l) ["location=\"RER\"", "unit=\"kWh\"", "meanValue=\"10.26\""] && not ("number=\"1\"" `isInfixOf` l))
-                    said `shouldSatisfy` any (T.isInfixOf "one line of their total")
+                    map noteLines said `shouldSatisfy` any (T.isInfixOf "one line of their total")
 
         it "writes for EcoSpold 1 the lines of two suppliers of one product as two lines, each under its supplier's name" $ do
             consumer <- built spinning
@@ -261,10 +262,10 @@ spec = describe "Database.Export dispatcher" $ do
             let market = gridInKwh{elActivity = "market for electricity, medium voltage"}
             case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, market), (2, market)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                 Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> warnings `shouldSatisfy` any (T.isInfixOf "2 such inputs name a supplier whose product is named otherwise, which a reader linking by product, as VoLCA does, does not find, \"market for electricity, medium voltage\" making \"Electricity, medium voltage, at grid\" first.")
+                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` any (T.isInfixOf "2 such inputs name a supplier whose product is named otherwise, which a reader linking by product, as VoLCA does, does not find, \"market for electricity, medium voltage\" making \"Electricity, medium voltage, at grid\" first.")
             case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, gridInKwh), (2, gridInKwh)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                 Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> warnings `shouldSatisfy` (not . any (T.isInfixOf "named otherwise"))
+                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` (not . any (T.isInfixOf "named otherwise"))
 
         forM_
             [ ("states no location", gridInKwh{elLocation = ""}, "states no location")

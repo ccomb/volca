@@ -36,6 +36,7 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 
 import Database.Allocation (producerKeyOf)
 import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, normalizeText)
@@ -243,12 +244,12 @@ clashing key makers = filter ((> 1) . NE.length) (NE.groupAllWith key (NE.toList
 those linked to a supplier nothing loaded holds, and those of a shared product
 linked to no maker, which no longer meet a product row named by its maker.
 -}
-unnamedWarnings :: Dependencies -> SimpleDatabase -> [Text]
+unnamedWarnings :: Dependencies -> SimpleDatabase -> [ExportNote]
 unnamedWarnings deps db =
-    [ T.pack (show (length dangling)) <> " inputs link to a supplier neither the database nor its dependencies hold, so a re-import looks for one by the product alone:" <> foldMap ("\n  " <>) (take 10 dangling)
+    [ itemized Changed (T.pack (show (length dangling)) <> " inputs link to a supplier neither the database nor its dependencies hold, so a re-import looks for one by the product alone:") dangling
     | not (null dangling)
     ]
-        <> [ T.pack (show (length unlinked)) <> " inputs consume a product several processes make and link to none of them, so a re-import links them to none:" <> foldMap ("\n  " <>) (take 10 unlinked)
+        <> [ itemized Changed (T.pack (show (length unlinked)) <> " inputs consume a product several processes make and link to none of them, so a re-import links them to none:") unlinked
            | not (null unlinked)
            ]
   where

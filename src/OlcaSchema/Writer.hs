@@ -71,6 +71,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
+import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import Numeric (readHex)
 
 import qualified Data.IntMap.Strict as IM
@@ -87,7 +88,7 @@ import UnitConversion (UnitConfig, convertUnit)
 from the database, its product systems carrying the saved scenarios given.
 'Left' names every line the format cannot carry.
 -}
-serializeOlcaPackage :: UnitConfig -> M.Map Text [ScenarioValue] -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [Text])
+serializeOlcaPackage :: UnitConfig -> M.Map Text [ScenarioValue] -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [ExportNote])
 serializeOlcaPackage units saved db = case (partitionEithers written, slashes) of
     (([], ok), []) ->
         let systems = productSystems cx saved ok
@@ -392,13 +393,13 @@ factors is read with the whole inventory, an input naming no supplier is
 linked by openLCA to a producer of the package, and formulas are written as
 their values.
 -}
-warnings :: Context -> [Written] -> [Text]
-warnings cx processes = splitWarnings (cxDb cx) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
+warnings :: Context -> [Written] -> [ExportNote]
+warnings cx processes = map changed (splitWarnings (cxDb cx)) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
   where
     acts = M.elems (sdbActivities (cxDb cx))
     counted (what, named) = case named of
         [] -> Nothing
-        _ -> Just (tshow (length named) <> " " <> what <> foldMap ("\n  " <>) (take 10 named))
+        _ -> Just (itemized Changed (tshow (length named) <> " " <> what) named)
     kinds =
         [ ("processes keep a product they did not allocate, and no price or share weighs it; openLCA reads it with the whole inventory:", [activityName (wrActivity w) | w <- processes, Unweighed <- [wrWeighing w]])
         , ("processes are weighed by the shares their products declare, since their prices cannot weigh them, and openLCA reads those as economic factors:", [activityName (wrActivity w) <> ": " <> why | w <- processes, ByDeclaredShare why _ <- [wrWeighing w]])
@@ -447,7 +448,7 @@ data Scope = Global | InProcess !UUID
 -- | The product systems as written, and what they say differently.
 data SystemsWritten = SystemsWritten
     { swDocuments :: ![(FilePath, BS.ByteString)]
-    , swWarnings :: ![Text]
+    , swWarnings :: ![ExportNote]
     }
 
 -- | A product system written around its reference row, with the parameter sets it carries.
@@ -641,10 +642,10 @@ productSystems cx saved written =
         OfImpactCategory category -> [pair "context" (pairs ("@type" .= ("ImpactCategory" :: Text) <> "@id" .= UUID.toText category))]
         OfOtherContext kind owner -> [pair "context" (pairs ("@type" .= kind <> foldMap (("@id" .=) . UUID.toText) owner))]
 
-    counted :: Text -> [Text] -> Maybe Text
+    counted :: Text -> [Text] -> Maybe ExportNote
     counted what = \case
         [] -> Nothing
-        named -> Just (tshow (length named) <> " " <> what <> foldMap ("\n  " <>) (take 10 named))
+        named -> Just (itemized Changed (tshow (length named) <> " " <> what) named)
 
 {- | A line openLCA links to a provider: a product input, an avoided product
 among them, or a waste output sent to its treatment.

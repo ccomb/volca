@@ -21,6 +21,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
+import Database.ExportNote (noteLines)
 import Database.Loader (defaultLoadOptions, loadDatabase, loadSimaProCSV)
 import EcoSpold.Writer2 (noVolatileMeta, writeEcoSpold2WithWarnings)
 import OlcaPackageFixture (throughPackage)
@@ -123,7 +124,7 @@ ecoSpold2Spec = describe "EcoSpold 2 export of parameters and formulas" $ do
         source <- loadBytes bakeryCSV
         let withParameter name definition = onBread (\a -> a{activityParameters = M.insert name (Parameter definition Nothing "") (activityParameters a)}) source
         writeEcoSpold2WithWarnings noVolatileMeta (withParameter "k" (InputParameter (1 / 0) Nothing)) `shouldSatisfy` isLeft
-        warnings <- either (fail . T.unpack) (pure . snd) (writeEcoSpold2WithWarnings noVolatileMeta (withParameter "zero" (InputParameter 0 (Just (Lognormal 0 1.2)))))
+        warnings <- either (fail . T.unpack) (pure . map noteLines . snd) (writeEcoSpold2WithWarnings noVolatileMeta (withParameter "zero" (InputParameter 0 (Just (Lognormal 0 1.2)))))
         warnings `shouldSatisfy` any ("1 parameters are written without their spread" `T.isInfixOf`)
 
     it "writes a copied database formula at the value it takes in the process" $ do
@@ -152,13 +153,13 @@ ecoSpold2Spec = describe "EcoSpold 2 export of parameters and formulas" $ do
     it "says how many of the database's parameters no process reads" $ do
         source <- loadBytes bakeryCSV
         let unread = source{sdbParameters = M.insert "salt" (Parameter (InputParameter 1 Nothing) Nothing "") (sdbParameters source)}
-        warnings <- either (fail . T.unpack) (pure . snd) (writeEcoSpold2WithWarnings noVolatileMeta unread)
+        warnings <- either (fail . T.unpack) (pure . map noteLines . snd) (writeEcoSpold2WithWarnings noVolatileMeta unread)
         warnings `shouldSatisfy` any ("1 parameters of the database are read by no process" `T.isInfixOf`)
 
     it "writes a formula EcoSpold 2 cannot read as its value, and says so" $ do
         source <- loadBytes bakeryCSV
         let rounded = source{sdbActivities = M.map (onFlour "round(flour_per_loaf)") (sdbActivities source)}
-        warnings <- either (fail . T.unpack) (pure . snd) (writeEcoSpold2WithWarnings noVolatileMeta rounded)
+        warnings <- either (fail . T.unpack) (pure . map noteLines . snd) (writeEcoSpold2WithWarnings noVolatileMeta rounded)
         warnings `shouldSatisfy` any ("Bread · Flour: round(flour_per_loaf)" `T.isInfixOf`)
         back <- throughEcoSpold2 rounded
         [exchangeFormula ex | a <- M.elems (sdbActivities back), activityName a == "Bread", ex@TechnosphereExchange{techRole = Input} <- exchanges a] `shouldBe` [Nothing]
@@ -293,7 +294,7 @@ olcaSpec = describe "openLCA export of parameters and formulas" $ do
     it "writes a formula openLCA reads otherwise as its value, and says so" $ do
         source <- loadBytes bakeryCSV
         let compared = source{sdbActivities = M.map comparing (sdbActivities source)}
-        either (fail . T.unpack) (pure . snd) (serializeOlcaPackage defaultUnitConfig M.empty compared)
+        either (fail . T.unpack) (pure . map noteLines . snd) (serializeOlcaPackage defaultUnitConfig M.empty compared)
             >>= (`shouldSatisfy` any ("Bread · Flour: (yield_rate < 1) * flour_per_loaf" `T.isInfixOf`))
   where
     comparing act = act{activityLines = packExchanges (map compareIt (exchanges act))}
@@ -375,7 +376,7 @@ throughBrightway sdb = withSystemTempFile "formulas.xlsx" $ \path h -> do
     either (fail . T.unpack) pure =<< loadDatabase defaultUnitConfig path
 
 brightwayWarnings :: SimpleDatabase -> IO [Text]
-brightwayWarnings = either (fail . T.unpack) (pure . snd) . BE.renderWorkbookWithWarnings BE.defaultWriterConfig
+brightwayWarnings = either (fail . T.unpack) (pure . map noteLines . snd) . BE.renderWorkbookWithWarnings BE.defaultWriterConfig
 
 -- | The database read back holds the source's amounts, and for random values of its yield rate moves every process as the source does.
 sameAmountsAt :: (SimpleDatabase -> IO SimpleDatabase) -> IO SimpleDatabase -> Property
@@ -416,7 +417,7 @@ written' :: SimpleDatabase -> IO BS.ByteString
 written' = either (fail . T.unpack) pure . serializeSimaProCSV defaultWriterConfig
 
 warningsOf :: SimpleDatabase -> IO [T.Text]
-warningsOf = either (fail . T.unpack) (pure . snd) . serializeSimaProCSVWithWarnings defaultWriterConfig
+warningsOf = either (fail . T.unpack) (pure . map noteLines . snd) . serializeSimaProCSVWithWarnings defaultWriterConfig
 
 built :: SimpleDatabase -> IO Database
 built sdb = either (fail . T.unpack) pure =<< buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadDeclared []) sdb

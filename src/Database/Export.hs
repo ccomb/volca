@@ -36,6 +36,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
+import Database.ExportNote (ExportNote (..), NoteLevel (..), changed)
 
 import qualified BrightwayExcel.Writer as BE
 import Data.List.NonEmpty (NonEmpty)
@@ -97,7 +98,7 @@ data ExportedAs = ExportedAs
 -- | A database written: the bytes, what the writers had to approximate, and the report on every flow when it was renamed.
 data Exported = Exported
     { exBytes :: !BL.ByteString
-    , exWarnings :: ![Text]
+    , exWarnings :: ![ExportNote]
     , exRenaming :: !(Maybe [ReportRow])
     }
     deriving (Show)
@@ -146,7 +147,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
              in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.unlinkableByProduct deps sdb ++ ES1.blockWarnings opts sdb) (BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
     EcoSpold2 -> first zipText <$> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb
-    ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (ILCD.splitWarnings sdb) (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)
+    ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (map changed (ILCD.splitWarnings sdb)) (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)
     BrightwayExcel -> dependencies >>= \deps -> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
     OpenLcaImpactCategory ->
         Left "openLCA JSON-LD export is not supported"
@@ -169,14 +170,14 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
         d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}
         Kept _ -> row
     renameWarnings =
-        [ T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " emissions and resources keep their source names: " <> T.pack renamingFile <> " says why."
+        [ ExportNote Unlinked (T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " emissions and resources keep their source names: " <> T.pack renamingFile <> " says why.") [] 0
         | Just rows <- [report]
         , let kept = length [() | ReportRow{rrDecision = Kept _} <- rows]
         , kept > 0
         ]
     (linked, linkWarnings) = case dependencies of
-        Right deps -> namedAfterLinks units (referenceConventionOf fmt) deps (dbCrossDBLinks db) (toSimpleDatabase db)
-        Left _ -> (toSimpleDatabase db, ["The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
+        Right deps -> map changed <$> namedAfterLinks units (referenceConventionOf fmt) deps (dbCrossDBLinks db) (toSimpleDatabase db)
+        Left _ -> (toSimpleDatabase db, [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
     -- These writers write no parameter: what they write as values is said.
     valuesOnlyWith own = fmap (,own <> valuesOnly sdb)
 
@@ -297,17 +298,18 @@ parseMethodExportFormat raw = case T.toLower (T.strip raw) of
 the projection warnings. The name is the collection's own (used as the
 file-level method name when the impact categories don't share a methodology).
 -}
-serializeMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> Either Text (BL.ByteString, [Text])
-serializeMethodCollection fmt name mc = case fmt of
-    MethodSimaProCSV ->
-        first BL.fromStrict
-            <$> MW.serializeSimaProMethodCSV SP.defaultWriterConfig name (withoutExclusions mc)
-    MethodColumnarCSV ->
-        first BL.fromStrict <$> MWC.serializeColumnarMethodCSV mc
-    MethodOpenLcaJsonLd ->
-        first zipFiles <$> MWO.serializeOlcaMethodEntries (withoutExclusions mc)
-    MethodIlcdXml ->
-        first zipFiles <$> MWI.serializeIlcdMethodEntries (withoutExclusions mc)
+serializeMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> Either Text (BL.ByteString, [ExportNote])
+serializeMethodCollection fmt name mc =
+    fmap (map changed) <$> case fmt of
+        MethodSimaProCSV ->
+            first BL.fromStrict
+                <$> MW.serializeSimaProMethodCSV SP.defaultWriterConfig name (withoutExclusions mc)
+        MethodColumnarCSV ->
+            first BL.fromStrict <$> MWC.serializeColumnarMethodCSV mc
+        MethodOpenLcaJsonLd ->
+            first zipFiles <$> MWO.serializeOlcaMethodEntries (withoutExclusions mc)
+        MethodIlcdXml ->
+            first zipFiles <$> MWI.serializeIlcdMethodEntries (withoutExclusions mc)
 
 {- | Drop the exclusion rows before writing a format that has no notion of one.
 A @"!Occupation, sea*"@ row would otherwise land as a flow characterized at the
@@ -321,11 +323,11 @@ withoutExclusions mc = mc{mcMethods = map dropExclusionRows (mcMethods mc)}
     dropExclusionRows m = m{methodFactors = filter (not . isExclusionCF) (methodFactors m)}
 
 -- | File variant of 'serializeMethodCollection', for the CLI.
-exportMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> FilePath -> IO (Either Text [Text])
+exportMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> FilePath -> IO (Either Text [ExportNote])
 exportMethodCollection fmt name mc path = writeExport path (serializeMethodCollection fmt name mc)
 
 -- | Write serialized bytes to @path@, passing the warnings through.
-writeExport :: FilePath -> Either Text (BL.ByteString, [Text]) -> IO (Either Text [Text])
+writeExport :: FilePath -> Either Text (BL.ByteString, [ExportNote]) -> IO (Either Text [ExportNote])
 writeExport path serialized = case serialized of
     Left err -> pure (Left err)
     Right (bytes, warnings) -> either (Left . renderErr) (const (Right warnings)) <$> try (BL.writeFile path bytes)

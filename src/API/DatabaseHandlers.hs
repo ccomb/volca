@@ -60,6 +60,7 @@ module API.DatabaseHandlers (
     refuseUnlessGranted,
     servedLicence,
     exportMethodHandler,
+    encodeExportReport,
     encodeExportWarnings,
     uploadDatabaseHandler,
     uploadMethodHandler,
@@ -115,13 +116,14 @@ import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Csv as Csv
-import Data.List (find, isPrefixOf, unsnoc)
+import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as T
 import Data.Word (Word64)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Network.HTTP.Types.URI (urlEncode)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
@@ -168,6 +170,7 @@ import API.Types (
     ExplainedFlowAPI (..),
     ExplainedMatchAPI (..),
     ExplainedStepAPI (..),
+    ExportHeaders,
     ExportRequest (..),
     FlowListInfo (..),
     FlowsLike (..),
@@ -1074,7 +1077,7 @@ built) or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
-exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent)
+exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders BinaryContent)
 exportDatabaseHandler dbName req = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
@@ -1104,7 +1107,7 @@ exportDatabaseHandler dbName req = do
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
             (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
             (Nothing, Nothing) -> bytes
-    pure (addHeader (encodeExportWarnings (foldMap (foldMap (ftLeftOut . snd)) targets <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
+    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (BinaryContent body))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
@@ -1115,13 +1118,13 @@ exportDatabaseHandler dbName req = do
         LikeDatabase name -> "database " <> name
         LikeMethodCollection name -> "method collection " <> name
 
-    unread :: WriteRefusal -> [Text]
-    unread refusal = ["the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
+    unread :: WriteRefusal -> [ExportNote]
+    unread refusal = [changed $ "the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
 
     -- An openLCA package keeps the scenarios on its product systems, and says itself which it could not; no other format keeps one.
-    scenariosLeftOut :: DatabaseFormat -> [Text] -> [ScenarioAPI] -> [Text]
+    scenariosLeftOut :: DatabaseFormat -> [Text] -> [ScenarioAPI] -> [ExportNote]
     scenariosLeftOut fmt problems scenarios = case fmt of
-        OpenLcaPackage -> [T.pack (show (length problems)) <> " saved scenarios have a problem and are not in the export:" <> foldMap ("\n  " <>) problems | not (null problems)]
+        OpenLcaPackage -> [itemized Changed (T.pack (show (length problems)) <> " saved scenarios have a problem and are not in the export:") problems | not (null problems)]
         SimaProCSV -> notKept
         EcoSpold1 -> notKept
         EcoSpold2 -> notKept
@@ -1131,9 +1134,9 @@ exportDatabaseHandler dbName req = do
         ColumnarCSV -> notKept
         UnknownFormat -> notKept
       where
-        notKept :: [Text]
+        notKept :: [ExportNote]
         notKept =
-            [ T.pack (show n) <> " " <> kind <> " are not in the export"
+            [ changed (T.pack (show n) <> " " <> kind <> " are not in the export")
             | (kind, n) <- [("scenarios shipped with the database", length (filter saShipped scenarios)), ("saved scenarios", length (filter (not . saShipped) scenarios))]
             , n > 0
             ]
@@ -1353,14 +1356,38 @@ export: raw octet-stream body, projection warnings percent-encoded in the
 @X-Volca-Export-Warnings@ header, 400 for a format without a method writer,
 404 for a collection that is not loaded.
 -}
-exportMethodHandler :: Text -> ExportRequest -> AppM (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent)
+exportMethodHandler :: Text -> ExportRequest -> AppM (Headers ExportHeaders BinaryContent)
 exportMethodHandler name req = do
     dbManager <- asks aeDbManager
     fmt <- either (failWith err400) pure (parseMethodExportFormat (exrFormat req))
     mColl <- liftIO (getMethodCollection dbManager name)
     coll <- maybe (failWith err404 ("Method collection not loaded: " <> name)) pure mColl
     (bytes, warnings) <- either (failWith err400) pure (serializeMethodCollection fmt name coll)
-    pure (addHeader (encodeExportWarnings warnings) (BinaryContent bytes))
+    pure (exportHeaders warnings (BinaryContent bytes))
+
+-- | Both headers of an export, from its notes.
+exportHeaders :: [ExportNote] -> a -> Headers ExportHeaders a
+exportHeaders notes = addHeader (encodeExportWarnings (map noteLines notes)) . addHeader (encodeExportReport notes)
+
+{- | The notes of an export as the JSON report a client sorts by level:
+@{"notes": [...], "omitted": k}@, percent-encoded, within
+'warningHeaderBudget'. The notes a reader may refuse the file over come first,
+then the flows left unlinked, then the rest. A note that does not fit whole
+goes without its items, keeping its level, sentence and count; one that does
+not fit even so is counted in @omitted@, and the notes after it still go in.
+-}
+encodeExportReport :: [ExportNote] -> Text
+encodeExportReport notes = encode (foldl' admit (ExportReport [] 0) (sortOn enLevel notes))
+  where
+    admit :: ExportReport -> ExportNote -> ExportReport
+    admit report note = fromMaybe report{erOmitted = erOmitted report + 1} (find fits [report{erNotes = erNotes report <> [shown]} | shown <- [note, note{enItems = []}]])
+
+    -- Measured with the most notes the report could leave out, so the count written never pushes it past the budget.
+    fits :: ExportReport -> Bool
+    fits report = T.length (encode report{erOmitted = length notes}) <= warningHeaderBudget
+
+    encode :: ExportReport -> Text
+    encode = T.decodeUtf8 . urlEncode False . BSL.toStrict . A.encode
 
 {- | Join export warnings for the response header, percent-encoded because
 flow and activity names are arbitrary Unicode.

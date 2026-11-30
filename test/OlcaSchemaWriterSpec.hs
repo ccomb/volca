@@ -15,6 +15,7 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import Database.ExportNote (noteLines)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -109,7 +110,7 @@ bio :: UUID -> Double -> BioDirection -> Exchange
 bio flow amount dir = BiosphereExchange flow amount kg dir "" Nothing Nothing Nothing
 
 warned :: SimpleDatabase -> [T.Text]
-warned sdb = either (error . T.unpack) snd (serializeOlcaPackage defaultUnitConfig M.empty sdb)
+warned sdb = either (error . T.unpack) (map noteLines . snd) (serializeOlcaPackage defaultUnitConfig M.empty sdb)
 
 -- | The elementary amounts of a database, in the order its lines are given.
 bioAmounts :: SimpleDatabase -> [Double]
@@ -121,7 +122,7 @@ systemDocs saved sdb = case serializeOlcaPackage defaultUnitConfig saved sdb of
     Left why -> (M.empty, [why])
     Right (files, warnings) ->
         ( M.fromList [(i, doc) | (path, bytes) <- files, take 16 path == "product_systems/", Just (Object doc) <- [decodeStrict bytes], Just (String t) <- [KM.lookup "@id" doc], Just i <- [UUID.fromText t]]
-        , warnings
+        , map noteLines warnings
         )
 
 -- | The written ids a field of a document lists, each under @\@id@ or under one more key.
