@@ -14,7 +14,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 module ExportHandlerSpec (spec) where
 
 import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
-import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), SoftwareInfo (..))
+import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
@@ -173,7 +173,7 @@ withSimaProLists body =
 -- | Export the sample database under the target given.
 exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
 exportLike dbm fmt package target =
-    runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just target))))
+    runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just (FlowsLikeTargets (target :| []))))))
 
 -- | The status an export is refused with, 'Nothing' when it is sent.
 statusOf :: Either ServerError a -> Maybe Int
@@ -213,7 +213,19 @@ spec = do
 
         it "reads the three kinds of target a request can name its flows after" $
             map (fmap derFlowsLike . A.decode) ["{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"database\":\"b\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"methodCollection\":\"c\"}}"]
-                `shouldBe` map (Just . Just) [LikeFlowList "a", LikeDatabase "b", LikeMethodCollection "c"]
+                `shouldBe` map (Just . Just . FlowsLikeTargets . pure) [LikeFlowList "a", LikeDatabase "b", LikeMethodCollection "c"]
+
+        it "reads several targets, in the order given" $
+            (derFlowsLike <$> A.decode "{\"format\":\"simapro\",\"flowsLike\":[{\"methodCollection\":\"c\"},{\"flowList\":\"a\"}]}")
+                `shouldBe` Just (Just (FlowsLikeTargets (LikeMethodCollection "c" :| [LikeFlowList "a"])))
+
+        it "refuses an empty list of targets rather than export under the source names" $
+            isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":[]}" :: Maybe DatabaseExportRequest) `shouldBe` True
+
+        -- An engine of an earlier revision reads one target as one object.
+        it "writes a request of one target as one object, and of several as a list" $
+            map (A.encode . FlowsLikeTargets) [LikeFlowList "a" :| [], LikeFlowList "a" :| [LikeDatabase "b"]]
+                `shouldBe` ["{\"flowList\":\"a\"}", "[{\"flowList\":\"a\"},{\"database\":\"b\"}]"]
 
         -- Read as absent, a misspelt target would send the export under its source names.
         it "refuses a misspelt kind of target rather than export under the source names" $

@@ -185,8 +185,15 @@ spec = do
                     Right CLIConfig{command = Just (Database (DbExport args))} -> Right (deaFlowsLike args)
                     other -> Left (fromLeft "another command" other)
             map target ["flow-list:reader", "database:agb:3.2", "method-collection:EF"]
-                `shouldBe` map (Right . Just) [LikeFlowList "reader", LikeDatabase "agb:3.2", LikeMethodCollection "EF"]
+                `shouldBe` map (Right . pure) [LikeFlowList "reader", LikeDatabase "agb:3.2", LikeMethodCollection "EF"]
             map (isLeft . target) ["flow-list:", "list:reader", "reader"] `shouldBe` [True, True, True]
+
+        it "keeps the targets of a repeated `--flows-like` in the order given" $
+            ( case runParse ["database", "export", "x", "--format", "simapro", "--out", "x.zip", "--flows-like", "method-collection:EF", "--flows-like", "flow-list:reader"] of
+                Right CLIConfig{command = Just (Database (DbExport args))} -> deaFlowsLike args
+                _ -> []
+            )
+                `shouldBe` [LikeMethodCollection "EF", LikeFlowList "reader"]
 
         it "parses `database list`" $ do
             cmd <- parseCmd ["database", "list"]

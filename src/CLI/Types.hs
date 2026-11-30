@@ -121,8 +121,8 @@ data DbExportArgs = DbExportArgs
     -- ^ Output file path (@--out@)
     , deaPackage :: Maybe Text
     -- ^ @--package ro-crate@: the export packaged with its description
-    , deaFlowsLike :: Maybe FlowsLike
-    -- ^ @--flows-like@: the target whose names its elementary flows are written under
+    , deaFlowsLike :: [FlowsLike]
+    -- ^ @--flows-like@, repeatable: the targets whose names its elementary flows are written under, asked in order
     }
     deriving (Eq, Show, Generic)
 

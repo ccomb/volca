@@ -74,7 +74,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "writes each flow under its target's name, and says how many keep theirs" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         let co2 = head (M.elems (dbBioFlows db))
-            into targets = serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}))) db
+            into targets = serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftName = "list", ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace})))) db
         case into [co2{bfName = "Carbon dioxide, fossil"}] of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported bytes said report) -> do
@@ -90,7 +90,7 @@ spec = describe "Database.Export dispatcher" $ do
         let compartments = either error id (MT.buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
             list = flowTargetFromSimaPro shippedSimaProSpelling "simapro" (SubstanceList [SimaProSubstance "Carbon dioxide" "kg" Nothing Air] [])
             tables = RenamingTables defaultUnitConfig mempty compartments emptySynonymDB
-        case serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (renameContext tables list))) db of
+        case serializeDatabase defaultUnitConfig exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext tables list)))) db of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported bytes _ _) -> withSystemTempDirectory "simapro-round-trip" $ \dir -> do
                 BL.writeFile (dir </> "exported.csv") bytes
