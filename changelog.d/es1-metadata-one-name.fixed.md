@@ -13,4 +13,5 @@
   several products at one place are named after their product and that
   activity, such as "biogas, from treatment of biowaste", which tells them
   apart from each other and from another activity making the same product at
-  that place.
+  that place. The export warns of any name still written for two datasets at
+  one place, which a reader would take for one.

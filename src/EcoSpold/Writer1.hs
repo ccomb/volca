@@ -375,7 +375,7 @@ datasetNames techs ordered = M.fromList [(key, named key act) | (key, act) <- or
     shared = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(place act, 1) | (_, act) <- ordered]))
     named (_, productId) act
         | makesCoproducts act = productName
-        | S.member (place act) shared && not (T.null (activityName act)) = productName <> ", from " <> activityName act
+        | S.member (place act) shared && productName `notElem` ["", activityName act] && not (T.null (activityName act)) = productName <> ", from " <> activityName act
         | S.member (place act) shared = productName
         | otherwise = activityName act
       where
@@ -392,18 +392,19 @@ makesCoproducts :: Activity -> Bool
 makesCoproducts act = any isCoproduct (nonPlainExchanges act)
 
 {- | What writing one name per dataset costs, said once with the first case:
-the products written under the name of the activity making them.
+the products written under their dataset's name ('datasetNames'), which a
+database read beside the file does not know them by.
 -}
 renamedProducts :: SimpleDatabase -> [Text]
 renamedProducts sdb = products renamed
   where
     products = \case
         [] -> []
-        [(productName, name)] -> ["EcoSpold 1 gives a dataset one name: the product \"" <> productName <> "\" is written under the name of the activity making it, \"" <> name <> "\"."]
+        [(productName, name)] -> ["EcoSpold 1 gives a dataset one name: the product \"" <> productName <> "\" is written under its dataset's name, \"" <> name <> "\"."]
         all'@((productName, name) : _) ->
             [ "EcoSpold 1 gives a dataset one name: "
                 <> T.pack (show (length all'))
-                <> " products are written under the name of the activity making them, \""
+                <> " products are written under their dataset's name, \""
                 <> productName
                 <> "\" as \""
                 <> name
@@ -413,9 +414,8 @@ renamedProducts sdb = products renamed
     names = datasetNames (sdbTechFlows sdb) ordered
     renamed =
         [ (tfName flow, name)
-        | (key@(_, productId), act) <- ordered
+        | (key@(_, productId), _) <- ordered
         , Just name <- [M.lookup key names]
-        , name == activityName act
         , Just flow <- [M.lookup productId (sdbTechFlows sdb)]
         , tfName flow /= name
         ]
@@ -446,8 +446,11 @@ blockWarnings opts sdb = mapMaybe counted kinds
         , ("datasets carry a CAS number the schema refuses, which is left out:", [nameOf w <> ": " <> T.intercalate ", " refused | w <- written, let refused = refusedCAS w, not (null refused)])
         , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
         , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
-        , ("datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:", [name <> " @ " <> place | ((name, place), n) <- M.toList (M.fromListWith (+) [(identity w, 1 :: Int) | w <- written]), n > 1])
+        , ("datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:", [w1Name w <> " @ " <> snd (identity w) <> " (" <> nameOf w <> ")" | w <- written, S.member (identity w) repeated])
         ]
+
+    repeated :: S.Set (Text, Text)
+    repeated = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(identity w, 1) | w <- written]))
 
     identity :: Written1 -> (Text, Text)
     identity w = (w1Name w, writtenLocation (activityLocation (w1Activity w)))

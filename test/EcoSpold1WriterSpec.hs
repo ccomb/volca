@@ -829,13 +829,20 @@ spec = do
 
         it "says how many products it renamed" $
             renamedProducts (tapWaterDb (read "55555555-0000-4000-8000-000000000002"))
-                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under the name of the activity making them, \"tap water\" as \"aaa tap water\" first."]
+                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"tap water\" as \"aaa tap water\" first."]
 
         it "names the datasets of one activity after their coproduct and the activity" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) coproductDb
             forM_ ["name=\"aaa product a, from aaa supplier\"", "name=\"aaa product b, from aaa supplier\""] $ \name ->
                 (name, T.isInfixOf name xml) `shouldBe` (name, True)
-            renamedProducts coproductDb `shouldBe` []
+            renamedProducts coproductDb
+                `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"aaa product a\" as \"aaa product a, from aaa supplier\" first."]
+
+        it "does not repeat the name of an activity its product shares" $ do
+            let same f = if tfName f == "aaa product a" then f{tfName = "aaa supplier"} else f
+            xml <- writeOk (canonicalWriterOptions exportDay) coproductDb{sdbTechFlows = M.map same (sdbTechFlows coproductDb)}
+            T.isInfixOf "name=\"aaa supplier\"" xml `shouldBe` True
+            T.isInfixOf "aaa supplier, from aaa supplier" xml `shouldBe` False
 
         -- Named after their coproduct alone, the two biogas datasets shared a
         -- name and a place, and the reader, which tells activities apart by
@@ -853,7 +860,7 @@ spec = do
                 clash = twinsDb{sdbActivities = M.map renamed (sdbActivities twinsDb)}
                 warned = filter (T.isInfixOf "share their name and place") . blockWarnings (canonicalWriterOptions exportDay)
             warned twinsDb `shouldBe` []
-            warned clash `shouldBe` ["EcoSpold 1: 1 datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:\n  biogas, from aaa digestion @ GLO"]
+            warned clash `shouldBe` ["EcoSpold 1: 2 datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:\n  biogas, from aaa digestion @ GLO (aaa digestion)\n  biogas, from aaa digestion @ GLO (biogas, from aaa digestion)"]
 
         it "writes the datasets of two activities making one coproduct the same once read back" $ do
             -- The buyers are left out: a load links them, not the parser.
@@ -863,7 +870,7 @@ spec = do
                 Left err -> expectationFailure ("round-trip failed: " ++ err)
                 Right sdb' -> writeOk (canonicalWriterOptions exportDay) sdb' >>= (`shouldBe` f0)
 
-        it "numbers coproduct datasets the same once read back under their products' names" $ do
+        it "numbers coproduct datasets the same once read back under the names written" $ do
             -- The row keyed first makes the product named last.
             let swapped = coproductDb{sdbActivities = M.filter ((== "aaa supplier") . activityName) (sdbActivities coproductDb), sdbTechFlows = M.map swap (sdbTechFlows coproductDb)}
                 swap f = f{tfName = fromMaybe (tfName f) (lookup (tfName f) [("aaa product a", "aaa product b"), ("aaa product b", "aaa product a")])}
