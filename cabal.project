@@ -2,6 +2,10 @@ packages: .
 
 allow-newer: true
 
+-- The Hackage index-state, in a file of its own so that the other projects
+-- building this package resolve the same versions.
+import: index-state.project
+
 jobs: $ncpus
 
 program-options

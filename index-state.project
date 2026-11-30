@@ -1,0 +1,8 @@
+-- Resolve against Hackage as it stood at this date, not as it stands at each
+-- `cabal update`. Otherwise one upload anywhere in the dependency tree gives
+-- every package above it a new hash: the cabal store compiles the same version
+-- again, and CI rebuilds the dependencies and the whole engine on each run.
+-- The weekly workflow bump-index-state.yml moves the date forward in a pull
+-- request. Imported by cabal.project here and by the projects that build this
+-- package from outside.
+index-state: 2026-11-29T11:57:00Z

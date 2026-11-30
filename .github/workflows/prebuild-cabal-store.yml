@@ -161,7 +161,7 @@ jobs:
           source versions.env
           echo "ghc=$GHC_VERSION" >> "$GITHUB_OUTPUT"
           echo "rev=${CABAL_PREBUILT_REVISION:-1}" >> "$GITHUB_OUTPUT"
-          echo "hash=$( { grep -vE '^(version|synopsis|description):' volca.cabal; cat cabal.project; } | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
+          echo "hash=$( { grep -vE '^(version|synopsis|description):' volca.cabal; cat cabal.project index-state.project; } | sha256sum | cut -c1-8)" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/publish-prebuilt-release
         with:
