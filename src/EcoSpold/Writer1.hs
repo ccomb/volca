@@ -137,7 +137,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -425,33 +425,58 @@ renamedProducts sdb = products renamed ++ datasets unnamed
         , tfName flow /= name
         ]
 
+-- | How many datasets a warning concerns, and the first ten of them, the latest first.
+data Tally = Tally !Int ![Text]
+
+tally :: Tally -> Maybe Text -> Tally
+tally t Nothing = t
+tally (Tally n named) (Just name)
+    | n < 10 = name `seq` Tally (n + 1) (name : named)
+    | otherwise = Tally (n + 1) named
+
 {- | What writing the datasets of several products, and merging repeated
 lines, costs the export: each kind once, with the first datasets it concerns.
+
+The datasets are read in one pass, each let go once every kind has read it.
+A dataset as written holds every line of its activity, unpacked, so a list of
+them kept for a second pass holds the whole database several times over,
+before the first byte of the file is sent.
 -}
 blockWarnings :: WriterOptions -> SimpleDatabase -> [Text]
-blockWarnings opts sdb = mapMaybe counted kinds
+blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb)))
   where
-    written = writtenDatasets opts sdb
+    readOne :: [Tally] -> Written1 -> [Tally]
+    readOne tallies w = forced (zipWith (\(_, says) t -> tally t (says w)) kinds tallies)
 
-    counted :: (Text, [Text]) -> Maybe Text
-    counted (what, named) = case named of
-        [] -> Nothing
-        _ -> Just ("EcoSpold 1: " <> T.pack (show (length named)) <> " " <> what <> foldMap ("\n  " <>) (take 10 named))
+    -- Every tally taken now, so none is left holding the dataset for later.
+    forced :: [Tally] -> [Tally]
+    forced tallies = foldr seq () tallies `seq` tallies
 
-    kinds :: [(Text, [Text])]
+    counted :: Text -> Tally -> Maybe Text
+    counted _ (Tally 0 _) = Nothing
+    counted what (Tally n named) = Just ("EcoSpold 1: " <> T.pack (show n) <> " " <> what <> foldMap ("\n  " <>) (reverse named))
+
+    naming :: Bool -> Text -> Maybe Text
+    naming concerned name = if concerned then Just name else Nothing
+
+    kinds :: [(Text, Written1 -> Maybe Text)]
     kinds =
-        [ ("datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:", [nameOf w <> ": " <> why | w <- written, Unkeyed why <- [w1Division w]])
-        , ("datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:", [nameOf w | w <- written, Keyed FromPrices shares <- [w1Division w], overridden shares (products w)])
-        , ("datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:", [nameOf w <> ": " <> why | w <- written, Keyed (SharesOverPrices why) _ <- [w1Division w]])
-        , ("datasets declare shares adding up to other than 100 %, written scaled to 100 %:", [nameOf w <> " (" <> T.pack (show total) <> " %)" | w <- byShares, let total = sum (map dsPercent (declared w)), abs (total - 100) > 0.01])
-        , ("datasets have a share formula, which the format has no place for, and are written at the share's value:", [nameOf w | w <- byShares, any (isJust . dsFormula) (declared w)])
-        , ("datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", [nameOf w | w <- written, length (w1Lines w) < length (exchanges (w1Activity w))])
-        , ("datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = tooLong w, not (null long)])
-        , ("datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w <> ": " <> T.intercalate ", " long | w <- written, let long = overLong w, not (null long)])
-        , ("datasets carry a CAS number the schema refuses, which is left out:", [nameOf w <> ": " <> T.intercalate ", " refused | w <- written, let refused = refusedCAS w, not (null refused)])
-        , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
-        , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
+        [ ("datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:", \w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); _ -> Nothing)
+        , ("datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:", \w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); _ -> Nothing)
+        , ("datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:", \w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); _ -> Nothing)
+        , ("datasets declare shares adding up to other than 100 %, written scaled to 100 %:", \w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
+        , ("datasets have a share formula, which the format has no place for, and are written at the share's value:", \w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
+        , ("datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", \w -> naming (length (w1Lines w) < length (exchanges (w1Activity w))) (nameOf w))
+        , ("datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> listed w (tooLong w))
+        , ("datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> listed w (overLong w))
+        , ("datasets carry a CAS number the schema refuses, which is left out:", \w -> listed w (refusedCAS w))
+        , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", \w -> listed w (nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w))))
+        , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> let numbers = map fst (w1Lines w) in naming (length (nubOrd numbers) < length numbers) (nameOf w))
         ]
+
+    -- A dataset named with what it holds that concerns this kind, if anything does.
+    listed :: Written1 -> [Text] -> Maybe Text
+    listed w found = naming (not (null found)) (nameOf w <> ": " <> T.intercalate ", " found)
 
     tooLong :: Written1 -> [Text]
     tooLong w = nubOrd [place | place <- placesOf w, T.length (writtenLocation place) > 7]
@@ -478,8 +503,10 @@ blockWarnings opts sdb = mapMaybe counted kinds
     placesOf :: Written1 -> [Text]
     placesOf w = activityLocation (w1Activity w) : map (exchangeLocation . snd) (w1Lines w)
 
-    byShares :: [Written1]
-    byShares = [w | w <- written, Keyed basis _ <- [w1Division w], fromShares basis]
+    byShares :: Written1 -> Bool
+    byShares w = case w1Division w of
+        Keyed basis _ -> fromShares basis
+        _ -> False
 
     fromShares :: KeyBasis -> Bool
     fromShares = \case
