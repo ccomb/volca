@@ -53,6 +53,7 @@ import Database.FlowTarget (FlowTarget (..), Subcompartments (..), simaProFlowId
 import EcoSpold.Common (showFFloatTrim)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
+import SimaPro.Substances (simaProPlace)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
 import Types (
@@ -172,13 +173,11 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     -- SimaPro spells it: never a place SimaPro has no word for.
     inTheirMedium :: M.Map (Medium, Subcompartment) Text -> Match
     inTheirMedium spelling = case settle (const SamePlace) (ownNameWins [c | c@(f, _) <- candidates, fst (flowMediumSub cmap f) == fst place]) of
-        Matched t rules _ -> case fst place of
-            Just medium
-                | Just spelt <- M.lookup (medium, snd place) spelling ->
-                    let sub = if T.null spelt then Nothing else Just spelt
-                        placed = t{bfId = simaProFlowId (bfName t) medium sub, bfCompartment = Just (Compartment medium sub)}
-                     in Matched placed rules (placeOf source placed)
-            _ -> Unmatched (NoSimaProSpelling (snd place))
+        Matched t rules _ -> case simaProPlace spelling cmap source of
+            Just spelt@(Compartment medium sub) ->
+                let placed = t{bfId = simaProFlowId (bfName t) medium sub, bfCompartment = Just spelt}
+                 in Matched placed rules (placeOf source placed)
+            Nothing -> Unmatched (NoSimaProSpelling (snd place))
         unmatched -> unmatched
     cmap :: CompartmentMap
     cmap = rcCompartments ctx

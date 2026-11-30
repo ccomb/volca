@@ -50,6 +50,13 @@ close to ground` is `high. pop.`). A place with no word there is never
 guessed: the flow keeps its source name, and the renaming report says « no
 SimaPro subcompartment ».
 
+A SimaPro export writes every elementary flow's place through the same table,
+whatever renamed the flow or none: a flow a method collection renamed, or one
+an EcoSpold database places in `high population density`, is written in
+`high. pop.`. The medium is never changed, only its word, and the renaming
+report states the place the file writes. A word already SimaPro's stays. A
+place with no SimaPro word keeps the database's, and the export says so.
+
 A flow reads a factor at these places, in this order, and nowhere else:
 
 1. its own subcompartment;

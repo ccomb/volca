@@ -53,9 +53,13 @@ the matrix are kept), never silently wrong:
   * an emission with an empty (unspecified) medium is written to
     @Emissions to air@ and re-parses as @air@ – SimaPro has no
     unspecified-emission section. This shifts the flow's medium (and hence its
-    generated UUID), so it is the one lossy case that can affect characterisation
-    for a cross-format export; air/water/soil media and all SimaPro-origin
-    emissions are unaffected;
+    generated UUID); air/water/soil media and all SimaPro-origin emissions are
+    unaffected;
+  * an export writes each place in SimaPro's words ('inSimaProWords'), so a
+    flow placed in @high population density@ re-parses at @high. pop.@, and
+    one at @air / unspecified@ at @air@ alone, each under the identifier
+    SimaPro's words give it. With the empty medium above, these are the lossy
+    cases that can affect characterisation for a cross-format export;
   * multi-paragraph descriptions are joined into the single physical @Comment@
     line with @\\x7f@ separators, so the re-parse reads one description entry
     holding the paragraph breaks rather than the original list. A description
@@ -80,6 +84,7 @@ module SimaPro.Writer (
     -- * Pure helpers (exposed for testing and for "Method.WriterSimaPro")
     escapeField,
     formatAmount,
+    inSimaProWords,
     headerLines,
 ) where
 
@@ -103,7 +108,9 @@ import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
 import qualified Expr
+import Method.Types (CompartmentMap)
 import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix)
+import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
@@ -1055,6 +1062,40 @@ serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
     pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), simaProWarnings db exported <> unnamedWarnings (wcDependencies cfg) db <> srWarnings registry)
+
+{- | Each elementary flow placed in SimaPro's words, read through the
+compartment table: SimaPro links a flow by its name and the word for its place,
+and reads no other spelling of that place. Only the word changes: the medium
+decides the section, which the table may read otherwise. A word already
+SimaPro's stays. A place SimaPro has no word for keeps the database's, and is
+said when a line writes it.
+-}
+inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [Text])
+inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null unspelt)])
+  where
+    respelt :: M.Map UUID (BiosphereFlow, Maybe Text)
+    respelt = M.map respell (sdbBioFlows db)
+
+    respell :: BiosphereFlow -> (BiosphereFlow, Maybe Text)
+    respell flow = case bfCompartment flow of
+        Just (Compartment medium sub)
+            | Just place <- simaProPlace shippedSimaProSpelling cmap flow, compartmentName place == medium -> (flow{bfCompartment = Just place}, Nothing)
+            -- A medium SimaPro gives no words for is written as it always was.
+            | S.member (medium, fromMaybe "" sub) simaProWords || S.notMember medium (S.map fst simaProWords) -> (flow, Nothing)
+            | otherwise -> (flow, Just (mediumText medium <> ", " <> fromMaybe "" sub))
+        Nothing -> (flow, Nothing)
+
+    simaProWords :: S.Set (Medium, Text)
+    simaProWords = S.fromList [(medium, spelt) | ((medium, _), spelt) <- M.toList shippedSimaProSpelling]
+
+    written :: S.Set UUID
+    written = S.fromList [exchangeFlowId ex | act <- M.elems (sdbActivities db), ex@BiosphereExchange{} <- exchanges act]
+
+    unspelt :: [Text]
+    unspelt = S.toList (S.fromList [place | (flowId, (_, Just place)) <- M.toList respelt, S.member flowId written])
+
+    said :: Text
+    said = "Places with no SimaPro subcompartment keep the database's word, which SimaPro will not link (" <> T.pack (show (length unspelt)) <> "):" <> foldMap ("\n  " <>) (take 10 unspelt)
 
 {- | Guard an export against a supplier in a dependency stating no location: a
 row names such a supplier by its location and its activity, and a designation

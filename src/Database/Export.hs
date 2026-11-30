@@ -40,7 +40,7 @@ import Data.Time.Calendar (Day)
 import qualified BrightwayExcel.Writer as BE
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
-import Database.FlowRenaming (Decision (..), RenameContext, ReportRow (..), renameElementaryFlows, renamingFile)
+import Database.FlowRenaming (Decision (..), RenameContext, RenamingTables (..), ReportRow (..), renameElementaryFlows, renamingFile)
 import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), parseExportFormat, referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
@@ -58,6 +58,7 @@ import qualified SimaPro.Writer as SP
 import Types (
     Activity (..),
     AnsweredExchange (..),
+    BiosphereFlow (..),
     CrossDBLink (..),
     Database (..),
     Exchange (..),
@@ -132,11 +133,11 @@ Given a target list of flows, every elementary flow is then written under the
 name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
-serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
+serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
+serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
-    SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
+    SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
     -- One lazy chunk per dataset, never one value holding the file: see
     -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
     EcoSpold1 ->
@@ -154,9 +155,18 @@ serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, e
     UnknownFormat ->
         Left "cannot export to an unknown format"
   where
-    (sdb, report) = case renaming of
+    units = rtUnits tables
+    (renamed, renamedReport) = case renaming of
         Nothing -> (linked, Nothing)
         Just ctx -> Just <$> renameElementaryFlows ctx linked
+    -- A SimaPro file writes each place in SimaPro's words, and the report states the place the file writes.
+    (sdb, spellingWarnings) = case fmt of
+        SimaProCSV -> SP.inSimaProWords (rtCompartments tables) renamed
+        _ -> (renamed, [])
+    report = map writtenPlace <$> renamedReport
+    writtenPlace row = case rrDecision row of
+        d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}
+        Kept _ -> row
     renameWarnings =
         [ T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " emissions and resources keep their source names: " <> T.pack renamingFile <> " says why."
         | Just rows <- [report]

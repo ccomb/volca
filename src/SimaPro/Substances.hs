@@ -14,6 +14,7 @@ module SimaPro.Substances (
     parseSimaProSubstances,
     parseSimaProSpelling,
     shippedSimaProSpelling,
+    simaProPlace,
 ) where
 
 import Data.Bifunctor (first)
@@ -30,9 +31,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 
 import Builtin (builtinSimaProSubcompartments)
-import Method.Types (Subcompartment (..))
+import Method.Mapping (flowMediumSub)
+import Method.Types (CompartmentMap, Subcompartment (..))
 import SimaPro.Parser (SimaProConfig (..), decodeBS, ensureUtf8, extractConfig, splitCSV)
-import Types (Medium (..), mediumText, parseMedium)
+import Types (BiosphereFlow, Compartment (..), Medium (..), mediumText, parseMedium)
 
 data SimaProSubstance = SimaProSubstance
     { ssName :: !Text
@@ -132,3 +134,12 @@ broken row fails a test rather than leave every flow under its source name.
 -}
 shippedSimaProSpelling :: M.Map (Medium, Subcompartment) Text
 shippedSimaProSpelling = fromRight M.empty (parseSimaProSpelling builtinSimaProSubcompartments)
+
+{- | A flow's place as SimaPro writes it: its medium as the compartment table
+reads it, and SimaPro's word for its subcompartment there, an empty word
+meaning none. Nothing where SimaPro has no word for the place.
+-}
+simaProPlace :: M.Map (Medium, Subcompartment) Text -> CompartmentMap -> BiosphereFlow -> Maybe Compartment
+simaProPlace spelling cmap flow = case flowMediumSub cmap flow of
+    (Just medium, sub) -> (\spelt -> Compartment medium (if T.null spelt then Nothing else Just spelt)) <$> M.lookup (medium, sub) spelling
+    (Nothing, _) -> Nothing
