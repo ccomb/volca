@@ -399,6 +399,23 @@ serBytes db =
 
 spec :: Spec
 spec = describe "SimaPro.Writer round-trip" $ do
+    describe "the subcompartment of an elementary flow" $ do
+        let writtenAt place = serBytes (emissionDb (Just (Compartment Air (Just place))))
+            notesAt place = either (const []) snd (serializeSimaProCSVWithWarnings defaultWriterConfig (emissionDb (Just (Compartment Air (Just place)))))
+        it "writes SimaPro's word for the place VoLCA names" $
+            writtenAt "urban air close to ground" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
+
+        it "writes SimaPro's word for a place another format spells its own way" $
+            writtenAt "high population density" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
+
+        it "keeps SimaPro's own word, and says nothing of it" $ do
+            writtenAt "high. pop." >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
+            notesAt "high. pop." `shouldSatisfy` not . any ("subcompartment" `T.isInfixOf`)
+
+        it "keeps the database's word for a place SimaPro has none for, and says so" $ do
+            writtenAt "beside the chimney" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;beside the chimney;")
+            notesAt "beside the chimney" `shouldSatisfy` any (\n -> "subcompartment" `T.isInfixOf` n && "air, beside the chimney" `T.isInfixOf` n)
+
     it "(pure) formatAmount round-trips integral and fractional values" $ do
         formatAmount 100 `shouldBe` "100"
         formatAmount 1 `shouldBe` "1"

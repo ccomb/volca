@@ -47,7 +47,7 @@ import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
 import qualified ILCD.Writer as ILCD
 import Method.Mapping (isExclusionCF)
-import Method.Types (Method (..), MethodCollection (..))
+import Method.Types (CompartmentMap, Method (..), MethodCollection (..))
 import qualified Method.WriterCSV as MWC
 import qualified Method.WriterILCD as MWI
 import qualified Method.WriterOlcaSchema as MWO
@@ -132,11 +132,11 @@ Given a target list of flows, every elementary flow is then written under the
 name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
-serializeDatabase :: UnitConfig -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
-serializeDatabase units today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
+serializeDatabase :: UnitConfig -> CompartmentMap -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
+serializeDatabase units compartments today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
-    SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
+    SimaProCSV -> dependencies >>= \deps -> first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps, SP.wcCompartments = compartments} sdb
     -- One lazy chunk per dataset, never one value holding the file: see
     -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
     EcoSpold1 ->

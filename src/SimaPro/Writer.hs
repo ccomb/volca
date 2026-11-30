@@ -93,7 +93,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Numeric (showEFloat)
 
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -103,7 +103,10 @@ import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
 import qualified Expr
+import Method.Mapping (flowMediumSub)
+import Method.Types (CompartmentMap, shippedCompartmentMap)
 import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix)
+import SimaPro.Substances (shippedSimaProSpelling)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
@@ -124,6 +127,8 @@ data WriterConfig = WriterConfig
     -- ^ Value of the banner line, the tool that wrote the file.
     , wcDependencies :: Dependencies
     -- ^ What the inputs buy from the databases this one depends on, which their rows name.
+    , wcCompartments :: CompartmentMap
+    -- ^ The compartment table, through which each place is read before SimaPro's word for it is written.
     }
     deriving (Eq, Show)
 
@@ -131,7 +136,7 @@ data WriterConfig = WriterConfig
 off as a SimaPro export, which SimaPro imports all the same.
 -}
 defaultWriterConfig :: WriterConfig
-defaultWriterConfig = WriterConfig{wcVersion = "VoLCA " <> T.pack Version.version, wcDependencies = noDependencies}
+defaultWriterConfig = WriterConfig{wcVersion = "VoLCA " <> T.pack Version.version, wcDependencies = noDependencies, wcCompartments = shippedCompartmentMap}
 
 -- ============================================================================
 -- Export guard
@@ -1044,7 +1049,8 @@ serializeSimaProCSV cfg db = fst <$> serializeSimaProCSVWithWarnings cfg db
 
 -- | The bytes 'serializeSimaProCSV' writes, and what they say differently from the database.
 serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [Text])
-serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
+serializeSimaProCSVWithWarnings cfg source = do
+    let (db@SimpleDatabase{..}, unspelt) = inSimaProWords (wcCompartments cfg) source
     checkSimaProExportable db
     let maker = makerOf (wcDependencies cfg) db
     checkLocatedSuppliers maker db
@@ -1054,7 +1060,38 @@ serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), simaProWarnings db exported <> unnamedWarnings (wcDependencies cfg) db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unspelt <> simaProWarnings db exported <> unnamedWarnings (wcDependencies cfg) db <> srWarnings registry)
+
+{- | Each elementary flow placed in SimaPro's words, read through the
+compartment table: SimaPro links a flow by its name and the word for its place,
+and reads no other spelling of that place. A place SimaPro has no word for
+keeps the database's, and is said.
+-}
+inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [Text])
+inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null unspelt)])
+  where
+    respelt :: M.Map UUID (BiosphereFlow, Maybe Text)
+    respelt = M.map respell (sdbBioFlows db)
+
+    respell :: BiosphereFlow -> (BiosphereFlow, Maybe Text)
+    respell flow = case (bfCompartment flow, flowMediumSub cmap flow) of
+        -- Only the word changes: the medium decides the section, which the table may read otherwise.
+        (Just (Compartment medium sub), (Just canonical, place))
+            | canonical == medium
+            , Just spelt <- M.lookup (medium, place) shippedSimaProSpelling ->
+                (flow{bfCompartment = Just (Compartment medium (if T.null spelt then Nothing else Just spelt))}, Nothing)
+            -- A medium SimaPro gives no words for is written as it always was.
+            | S.member medium spelledMedia -> (flow, Just (mediumText medium <> ", " <> fromMaybe "" sub))
+        _ -> (flow, Nothing)
+
+    spelledMedia :: S.Set Medium
+    spelledMedia = S.fromList (map fst (M.keys shippedSimaProSpelling))
+
+    unspelt :: [Text]
+    unspelt = S.toList (S.fromList (mapMaybe snd (M.elems respelt)))
+
+    said :: Text
+    said = "SimaPro has no subcompartment for these places, so their emissions and resources keep the database's word, which SimaPro will not link:" <> foldMap ("\n  " <>) (take 10 unspelt)
 
 {- | Guard an export against a supplier in a dependency stating no location: a
 row names such a supplier by its location and its activity, and a designation

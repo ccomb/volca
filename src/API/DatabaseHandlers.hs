@@ -1095,7 +1095,8 @@ exportDatabaseHandler dbName req = do
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
+    compartments <- liftIO (getMergedCompartmentMap dbManager)
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase units compartments today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (likeSentence . fst) target <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes

@@ -32,6 +32,7 @@ module Method.Types (
     Redirect (..),
     redirectTarget,
     buildCompartmentMapFromCSV,
+    shippedCompartmentMap,
     normalizeCompartment,
     compartmentMapSize,
 
@@ -48,6 +49,7 @@ module Method.Types (
     extractLocationSuffix,
 ) where
 
+import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
 import Control.Monad (unless)
@@ -56,6 +58,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAsciiLower, isAsciiUpper)
 import Data.Csv (HasHeader (..), decode)
+import Data.Either (fromRight)
 import Data.Indexing (collisions, uniqueIndex)
 import Data.List (intercalate)
 import Data.List.NonEmpty (NonEmpty)
@@ -408,6 +411,13 @@ instance Monoid CompartmentMap where
 -- | The three kinds of row a compartment table holds; see 'CompartmentMap'.
 data RowKind = SameRow | IfAbsentRow | WithinRow
     deriving (Eq)
+
+{- | The compartment table the binary carries, which the engine reads when
+the configuration names no other. 'BuiltinSpec' reads it, so a broken row
+fails a test rather than leave this table empty.
+-}
+shippedCompartmentMap :: CompartmentMap
+shippedCompartmentMap = fromRight (CompartmentMap M.empty M.empty) (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
 
 {- | Build a CompartmentMap from CSV content.
 CSV columns: source_medium, source_sub, source_qualifier, target_medium,
