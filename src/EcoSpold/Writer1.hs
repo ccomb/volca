@@ -461,9 +461,9 @@ blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' read
 
     kinds :: [(Text, Written1 -> Maybe Text)]
     kinds =
-        [ ("datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:", \w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); _ -> Nothing)
-        , ("datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:", \w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); _ -> Nothing)
-        , ("datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:", \w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); _ -> Nothing)
+        [ ("datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:", \w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); SingleProduct -> Nothing; Keyed _ _ -> Nothing)
+        , ("datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:", \w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); Keyed FromShares _ -> Nothing; Keyed (SharesOverPrices _) _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
+        , ("datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:", \w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); Keyed FromPrices _ -> Nothing; Keyed FromShares _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
         , ("datasets declare shares adding up to other than 100 %, written scaled to 100 %:", \w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
         , ("datasets have a share formula, which the format has no place for, and are written at the share's value:", \w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
         , ("datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", \w -> naming (length (w1Lines w) < length (exchanges (w1Activity w))) (nameOf w))
@@ -506,7 +506,8 @@ blockWarnings opts sdb = catMaybes (zipWith counted (map fst kinds) (foldl' read
     byShares :: Written1 -> Bool
     byShares w = case w1Division w of
         Keyed basis _ -> fromShares basis
-        _ -> False
+        SingleProduct -> False
+        Unkeyed _ -> False
 
     fromShares :: KeyBasis -> Bool
     fromShares = \case

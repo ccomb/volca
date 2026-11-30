@@ -673,11 +673,22 @@ spec = do
             T.isInfixOf "<geography location=\"Somewhere far away\"/>" xml `shouldBe` True
             blockWarnings (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "Somewhere far away")
 
-    describe "a value longer than the schema allows" $
+    describe "a value longer than the schema allows" $ do
         it "is named" $ do
             let long = T.replicate 256 "n"
                 renamed = (linkedDb supplierLink){sdbActivities = M.map (\a -> a{activityName = long}) (sdbActivities (linkedDb supplierLink))}
             blockWarnings (canonicalWriterOptions exportDay) renamed `shouldSatisfy` any (T.isInfixOf "255 characters")
+
+        it "counts every dataset it concerns and names the first ten, in the order they are written" $ do
+            let db = linkedDb supplierLink
+                ((_, product), act) = M.findMin (sdbActivities db)
+                long i = T.replicate 256 "n" <> T.pack (show (i :: Int))
+                copies = M.fromList [((UUID.fromWords 0 0 0 (fromIntegral i), product), act{activityName = long i}) | i <- [10 .. 21]]
+            case filter (T.isInfixOf "255 characters") (blockWarnings (canonicalWriterOptions exportDay) db{sdbActivities = sdbActivities db <> copies}) of
+                [warning] -> do
+                    T.isPrefixOf "EcoSpold 1: 12 " warning `shouldBe` True
+                    map (T.takeWhile (/= ':') . T.strip) (drop 1 (T.lines warning)) `shouldBe` map long [10 .. 19]
+                other -> expectationFailure ("expected one warning, got " <> show other)
 
     describe "a dataset giving one number to several lines" $
         it "is named, the schema refusing it" $ do
