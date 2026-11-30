@@ -60,6 +60,9 @@ groupSetsJson = "$(b64 data/group-sets.json)"
 
 chemSynonymsCsv :: String
 chemSynonymsCsv = "$(b64 data/chem_synonyms.csv)"
+
+simaProSubcompartmentsCsv :: String
+simaProSubcompartmentsCsv = "$(b64 data/simapro_subcompartments.csv)"
 EOF
 
 echo "Generated src/Builtin/Literals.hs (data version $DATA_VERSION)"

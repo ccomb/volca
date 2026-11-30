@@ -1,0 +1,42 @@
+{SimaPro 10.3.0.1}
+{Date: 30.11.2026}
+{CSV Format version: 9.0.0}
+{CSV separator: Comma}
+{Decimal separator: .}
+
+Raw materials
+"Water, cooling, unspecified natural origin, AT",m3,007732-18-5,AT = Austria
+"Gravel, in ground",kg,,
+
+End
+
+Airborne emissions
+"Methane, fossil",kg,000074-82-8,
+Méthyl test,kg,,
+
+End
+
+Final waste flows
+"Waste, unspecified",kg,,
+
+End
+
+Social issues
+Child labour,hr,,
+
+End
+
+Economic issues
+Value added,EUR,,
+
+End
+
+Odd things
+Something odd,kg,,
+
+End
+
+Non material emissions
+"Noise, road",p*km,,
+
+End

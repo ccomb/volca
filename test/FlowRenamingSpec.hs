@@ -11,6 +11,7 @@ import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
@@ -22,10 +23,11 @@ import Test.Hspec
 import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
 import qualified BrightwayExcel.Writer as BE
 import Database.FlowRenaming
-import Database.FlowTarget (FlowTarget (..))
+import Database.FlowTarget (FlowTarget (..), Subcompartments (..), flowTargetFromSimaPro)
 import EcoSpold.Parser1 (generateUnitUUID)
 import qualified EcoSpold.Writer1 as ES1
 import Method.Types (CompartmentMap (..), EnergyDensityMap, Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
+import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..))
 import qualified SimaPro.Writer as SP
 import SynonymDB (SynonymDB, buildFromCSV)
 import TestHelpers (mkActivity, mkTechFlow, reference)
@@ -48,7 +50,7 @@ flow n name medium sub cas =
         }
 
 target :: [BiosphereFlow] -> FlowTarget
-target fs = FlowTarget fs (M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]]) []
+target fs = FlowTarget{ftFlows = fs, ftUnits = M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]], ftLeftOut = [], ftSubcompartments = AtTheirPlace}
 
 unitNamed :: Text -> Unit
 unitNamed name = Unit (generateUnitUUID name) name name ""
@@ -66,7 +68,7 @@ synonyms :: [String] -> SynonymDB
 synonyms rows = either error id (buildFromCSV (BL8.pack (unlines ("name1,name2,direction,cas,note" : rows))))
 
 decide :: [String] -> [BiosphereFlow] -> BiosphereFlow -> Match
-decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows)) (target targets))
+decide rows targets = decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms rows) M.empty) (target targets))
 
 -- | What a match says, in a form a test can compare.
 data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNone | SeenUnknownUnit
@@ -80,6 +82,7 @@ seen = \case
     Unmatched TargetUnitUnknown -> SeenUnknownUnit
     Unmatched (UnknownConversion _ _) -> error "decideRename converts no unit"
     Unmatched (TargetIdHeld _) -> error "decideRename sees no database"
+    Unmatched (NoSimaProSpelling _) -> error "no SimaPro target here"
 
 air :: Maybe Text
 air = Just "urban air close to ground"
@@ -91,6 +94,7 @@ spec :: Spec
 spec = do
     describe "decideRename" decideSpec
     describe "renameElementaryFlows" renameSpec
+    describe "a SimaPro substance list as target" simaProSpec
     describe "renamingReportCSV" $ do
         it "writes the header the report promises" $
             takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
@@ -175,7 +179,7 @@ decideSpec = do
             `shouldBe` SeenNone
     it "widens nothing where a table read first makes the place an if_absent row" $ do
         let theirs = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f,kind\nwater,lake,,water,fresh water,,if_absent\n"))
-            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms [])) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
+            ctx = renameContext (RenamingTables defaultUnitConfig mempty (theirs <> compartments) (synonyms []) M.empty) (target [flow 1 "Lead" Water (Just "surface water") Nothing])
         seen (decideRename ctx (flow 9 "Lead" Water (Just "lake") Nothing)) `shouldBe` SeenNone
     it "never renames a flow that states no compartment" $
         seen (decide [] [flow 1 "Lead" Air air Nothing] ((flow 9 "Lead" Air air Nothing){bfCompartment = Nothing}))
@@ -234,7 +238,7 @@ inUnit :: Text -> BiosphereFlow -> BiosphereFlow
 inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets))
+renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows) M.empty) (target targets))
 
 densities :: EnergyDensityMap
 densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
@@ -266,6 +270,63 @@ decisions = map (\r -> (bfName (rrSource r), said (rrDecision r)))
         Kept (UnknownConversion a b) -> "no conversion " <> a <> " to " <> b
         Kept TargetUnitUnknown -> "target unit unknown"
         Kept (TargetIdHeld t) -> "id held, " <> bfName t
+        Kept (NoSimaProSpelling (Subcompartment sub)) -> "no SimaPro subcompartment for " <> sub
+
+-- | The places SimaPro spells its own way, and the canonical place each spelling leads to.
+simaProCompartments :: CompartmentMap
+simaProCompartments =
+    either error id . buildCompartmentMapFromCSV . BL8.pack . unlines $
+        [ "source_medium,source_sub,source_qualifier,target_medium,target_sub,target_qualifier,kind"
+        , "air,high population density,,air,urban air close to ground,"
+        , "air,high. pop.,,air,urban air close to ground,"
+        , "air,low. pop.,,air,non-urban air or from high stacks,"
+        ]
+
+simaProSpelling :: M.Map (Medium, Subcompartment) Text
+simaProSpelling =
+    M.fromList
+        [ ((Air, Subcompartment "urban air close to ground"), "high. pop.")
+        , ((Air, Subcompartment "non-urban air or from high stacks"), "low. pop.")
+        ]
+
+renameIntoSimaPro :: [SimaProSubstance] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameIntoSimaPro substances =
+    renameElementaryFlows (renameContext (RenamingTables unitTable densities simaProCompartments (synonyms []) simaProSpelling) (flowTargetFromSimaPro "simapro" (SubstanceList substances [])))
+
+-- | Each flow a line points at, by name and subcompartment.
+placesOfLines :: SimpleDatabase -> [(Text, Maybe Text)]
+placesOfLines sdb = [(bfName f, compartmentSub =<< bfCompartment f) | ex <- elementaryLines sdb, Just f <- [M.lookup (bioFlowId ex) (sdbBioFlows sdb)]]
+
+simaProSpec :: Spec
+simaProSpec = do
+    let methane = SimaProSubstance "Methane, fossil" "kg" (Just "000074-82-8") Air
+    it "renames a flow into the substance of its medium, written at its own place in SimaPro's words" $ do
+        let source = flow 31 "Methane, fossil" Air (Just "high population density") Nothing
+            (sdb, rows) = renameIntoSimaPro [methane] (inventory [source] [line source "kg" 1])
+        decisions rows `shouldBe` [("Methane, fossil", "renamed Methane, fossil")]
+        placesOfLines sdb `shouldBe` [("Methane, fossil", Just "high. pop.")]
+
+    it "keeps two places of one substance two flows" $ do
+        let urban = flow 32 "Methane, fossil" Air (Just "high. pop.") Nothing
+            rural = flow 33 "Methane, fossil" Air (Just "low. pop.") Nothing
+            (sdb, _) = renameIntoSimaPro [methane] (inventory [urban, rural] [line urban "kg" 1, line rural "kg" 2])
+        placesOfLines sdb `shouldBe` [("Methane, fossil", Just "high. pop."), ("Methane, fossil", Just "low. pop.")]
+        length (S.fromList (map bioFlowId (elementaryLines sdb))) `shouldBe` 2
+
+    it "keeps the name of a flow at a place SimaPro has no word for" $ do
+        let indoor = flow 34 "Methane, fossil" Air (Just "indoor") Nothing
+        decisions (snd (renameIntoSimaPro [methane] (inventory [indoor] [line indoor "kg" 1])))
+            `shouldBe` [("Methane, fossil", "no SimaPro subcompartment for indoor")]
+
+    it "keeps the name of a flow two substances of its medium qualify for" $ do
+        let lead = flow 35 "Plumbum" Air (Just "high. pop.") (Just "7439-92-1")
+            twoLeads = [SimaProSubstance "Lead" "kg" (Just "007439-92-1") Air, SimaProSubstance "Lead, ion" "kg" (Just "007439-92-1") Air]
+        decisions (snd (renameIntoSimaPro twoLeads (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Plumbum", "several")]
+
+    it "says how many rows of a section it could not file under a medium" $
+        ftLeftOut (flowTargetFromSimaPro "simapro" (SubstanceList [] [UnreadSection "Odd things" 3]))
+            `shouldBe` ["3 rows of simapro are left out: their section \"Odd things\" files no substance under a medium."]
 
 renameSpec :: Spec
 renameSpec = do

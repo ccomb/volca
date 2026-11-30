@@ -41,6 +41,15 @@ went to a river. A rename follows `same` rows, and `within` rows when the
 target list has no flow at all at the source's place; never an `if_absent`
 row. Every `within` row is an `if_absent` row as well, never the reverse.
 
+SimaPro's substance list places a substance in a compartment only: SimaPro
+writes any substance at any subcompartment of its compartment. A flow renamed
+after that list is matched in its medium alone, and keeps its own place,
+written in SimaPro's words: `data/simapro_subcompartments.csv` gives SimaPro's
+word for each place as the compartment table makes it canonical (`urban air
+close to ground` is `high. pop.`). A place with no word there is never
+guessed: the flow keeps its source name, and the renaming report says « no
+SimaPro subcompartment ».
+
 A flow reads a factor at these places, in this order, and nowhere else:
 
 1. its own subcompartment;

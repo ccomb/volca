@@ -28,13 +28,15 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
+import qualified Data.UUID as UUID
+import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
 import Servant (Header, Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..))
+import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..))
 import Zip (zipFiles)
 
 {- | Run the export handler against an empty database manager. The success type
@@ -147,6 +149,24 @@ withRenamingManagerIn body =
         addDatabase dbm (sampleNamed "kept" (LicenceOwn OwnLicence{ownText = "Ours", ownRefused = S.fromList [ReadInventory], ownAttribution = AttributionRequired, ownAcceptance = NoAcceptance}))
         loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
         body dir dbm
+
+-- | SimaPro's substance list as SimaPro exports it, holding the sample's carbon dioxide.
+simaProList :: BL.ByteString
+simaProList = "{SimaPro 10.3.0.1}\r\n{CSV separator: Comma}\r\n\r\nAirborne emissions\r\n\"Carbon dioxide, fossil\",kg,000124-38-9,\r\n\r\nEnd\r\n"
+
+{- | The sample manager with SimaPro's list configured as a CSV, as a zip
+holding it, and a CSV some other tool wrote.
+-}
+withSimaProLists :: (DatabaseManager -> IO a) -> IO a
+withSimaProLists body =
+    withSystemTempDirectory "simapro-list" $ \dir -> do
+        BL.writeFile (dir </> "substances.csv") simaProList
+        BL.writeFile (dir </> "substances.zip") (zipFiles [("substances.csv", BL.toStrict simaProList)])
+        BL.writeFile (dir </> "foreign.csv") "name,unit\r\nCarbon dioxide, fossil,kg\r\n"
+        dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "simapro" (dir </> "substances.csv") Nothing, FlowListConfig "simapro-zip" (dir </> "substances.zip") Nothing, FlowListConfig "foreign" (dir </> "foreign.csv") Nothing]} NoCache
+        addDatabase dbm (sampleNamed "sample" LicenceUnstated)
+        loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
+        body dbm
 
 -- | Export the sample database under the target given.
 exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
@@ -262,6 +282,19 @@ spec = do
             withRenamingManager $ \dbm -> do
                 res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "moved")
                 (statusOf res, either (BC.isInfixOf "moved.xml" . BL.toStrict . errBody) (const False) res) `shouldBe` (Just 400, True)
+
+        it "names its flows after SimaPro's substance list, under the identifier SimaPro's file read back gives them" $
+            withSimaProLists $ \dbm -> do
+                let carbonId = UUID.toText (simaProFlowId "Carbon dioxide, fossil" Air Nothing)
+                    carbonIn report = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
+                fromCsv <- exportLike dbm "ecospold1" Nothing (LikeFlowList "simapro")
+                fromZip <- exportLike dbm "ecospold1" Nothing (LikeFlowList "simapro-zip")
+                [map (carbonId `T.isInfixOf`) (either (const []) (carbonIn . reportOf) r) | r <- [fromCsv, fromZip]] `shouldBe` [[True], [True]]
+
+        it "answers 400 for a CSV flow list SimaPro did not write" $
+            withSimaProLists $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "foreign")
+                (statusOf res, either (BC.isInfixOf "The flows of foreign cannot be read from" . BL.toStrict . errBody) (const False) res) `shouldBe` (Just 400, True)
 
         it "says, among the export's warnings, which flows of the list were left out" $
             withRenamingManager $ \dbm -> do

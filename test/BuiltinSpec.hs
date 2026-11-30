@@ -69,6 +69,9 @@ spec = describe "Builtin" $ do
     it "carries the chemical names byte for byte" $
         BL.readFile "data/chem_synonyms.csv" >>= (builtinChemSynonyms `shouldBe`)
 
+    it "carries SimaPro's subcompartments byte for byte" $
+        BL.readFile "data/simapro_subcompartments.csv" >>= (builtinSimaProSubcompartments `shouldBe`)
+
     it "reports the version data/VERSION states" $ do
         v <- TIO.readFile "data/VERSION"
         builtinDataVersion `shouldBe` DataVersion (T.strip v)

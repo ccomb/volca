@@ -13,6 +13,7 @@ module Builtin (
     builtinContent,
     builtinGeographies,
     builtinChemSynonyms,
+    builtinSimaProSubcompartments,
     BuiltinMethod (..),
     builtinMethods,
     builtinMethodName,
@@ -63,6 +64,10 @@ builtinGeographies = decode L.geographiesCsv
 -- | The chemical names and formulas, each with its CAS, read when no @chem-synonyms@ file is configured.
 builtinChemSynonyms :: BL.ByteString
 builtinChemSynonyms = decode L.chemSynonymsCsv
+
+-- | SimaPro's word for each canonical place, as @data/simapro_subcompartments.csv@ writes it.
+builtinSimaProSubcompartments :: BL.ByteString
+builtinSimaProSubcompartments = decode L.simaProSubcompartmentsCsv
 
 -- | The method collections the binary carries, each a columnar method CSV.
 data BuiltinMethod = BuiltinPlainIndicators
