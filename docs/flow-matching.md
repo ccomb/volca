@@ -62,6 +62,13 @@ renaming report says which target renamed each flow (`target_list`, such as
 « flow list SimaPro »), and which targets it passed over and why
 (`passed_over`). A unit two targets name alike is written once.
 
+A SimaPro export writes every elementary flow's place through the same table,
+whatever renamed the flow or none: a flow a method collection renamed, or one
+an EcoSpold database places in `high population density`, is written in
+`high. pop.`. The medium is never changed, only its word, and the renaming
+report states the place the file writes. A word already SimaPro's stays. A
+place with no SimaPro word keeps the database's, and the export says so.
+
 A flow reads a factor at these places, in this order, and nowhere else:
 
 1. its own subcompartment;
@@ -118,3 +125,13 @@ per place: the line that matched the flow more closely, and between two that
 matched alike, the larger value. Synonyms lead to the same choice when two
 names of a method reach one database flow. The log names each such place,
 with every value written there and the one read.
+
+A method can also write one line per unit of a substance, its unit at the
+end of the name: "Gas, natural/kg" at 43.1 MJ/kg and "Gas, natural/m3" at
+34.5 MJ/m3. A flow named with that unit reads its own line first
+(`same_unit_name`). A flow named without one, such as "Gas, natural, in
+ground" in m3, reads the line its name leads to like any other; when that
+line is in a unit the flow cannot be converted to, the flow reads instead
+the per-unit line its own unit converts to, here the one in m3. Two such
+lines that would give it different factors give it none (`explain-cf` says
+`ambiguous`), and the cascade goes on.

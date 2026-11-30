@@ -63,10 +63,10 @@ tablesIn collection base val =
     buildMethodTables (Placing mempty (methodVocabulary mempty (baseCF base val : collection))) defaultUnitConfig M.empty [(baseCF base val, Just (Resolution (mkFlow 1 base) ByName))]
 
 scoreIn :: MethodTables -> Text -> Maybe Double
-scoreIn tables flowName = fmap cfValue (lookupCFForFlow tables (mkUUID 99) (Just (mkFlow 99 flowName)))
+scoreIn tables flowName = fmap cfValue (lookupCFForFlow M.empty tables (mkUUID 99) (Just (mkFlow 99 flowName)))
 
 regionStep :: MethodTables -> Text -> Maybe RungOutcome
-regionStep tables flowName = lookup RungRegionBase (cascadeTrail tables (M.singleton (mkUUID 99) (mkFlow 99 flowName)) (mkUUID 99))
+regionStep tables flowName = lookup RungRegionBase (cascadeTrail M.empty tables (M.singleton (mkUUID 99) (mkFlow 99 flowName)) (mkUUID 99))
 
 -- | A line of another category, for the regional name itself, in water.
 inWater :: Text -> MethodCF
@@ -75,7 +75,7 @@ inWater name = (baseCF name 940){mcfCompartment = Just (Compartment "water" "" "
 -- | Score a flow of the given name against those tables.
 scoreOf :: Text -> Double -> Text -> Maybe Double
 scoreOf base val flowName =
-    fmap cfValue (lookupCFForFlow (tablesFor base val) (mkUUID 99) (Just (mkFlow 99 flowName)))
+    fmap cfValue (lookupCFForFlow M.empty (tablesFor base val) (mkUUID 99) (Just (mkFlow 99 flowName)))
 
 spec :: Spec
 spec = do
@@ -126,7 +126,7 @@ spec = do
                 flow = (mkFlow 99 "Ammonia, FR"){bfCAS = Just cas}
                 tablesWith collection =
                     buildMethodTables (Placing mempty (methodVocabulary mempty (line : collection))) defaultUnitConfig M.empty [(line, Just (Resolution flow ByCAS))]
-                score tables = fmap cfValue (lookupCFForFlow tables (mkUUID 98) (Just flow{bfId = mkUUID 98}))
+                score tables = fmap cfValue (lookupCFForFlow M.empty tables (mkUUID 98) (Just flow{bfId = mkUUID 98}))
              in (score (tablesWith []), score (tablesWith [baseCF "Ammonia, FR" 30])) `shouldBe` (Just 11.5, Nothing)
 
     describe "lookupEnergyDensity strips the same suffix the CF lookup strips" $ do

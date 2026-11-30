@@ -253,7 +253,7 @@ import Database.Edit (
  )
 import Database.Export (Exported (..), ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
-import Database.FlowRenaming (RenameContext, RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
+import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
@@ -1092,12 +1092,13 @@ exportDatabaseHandler dbName req = do
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
-    renaming <- liftIO (traverse (traverse (renamingContextFor dbManager units . snd)) targets)
+    tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
+    let renaming = fmap (renameContext tables . snd) <$> targets
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase units today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
@@ -1191,10 +1192,6 @@ flowTargetOf manager configs units = \case
                     | otherwise -> either (Left . T.pack) (Right . flowTargetFromMaster name) (parseElementaryExchanges bytes)
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
-
--- | What renaming flows after a target reads: the engine's units, densities and compartments, and its built-in synonym table.
-renamingContextFor :: DatabaseManager -> UnitConfig -> FlowTarget -> IO RenameContext
-renamingContextFor manager units target = renameContext <$> (RenamingTables units <$> getMergedEnergyDensities manager <*> getMergedCompartmentMap manager <*> getBuiltinSynonymDB manager) <*> pure target
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]

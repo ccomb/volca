@@ -1603,7 +1603,7 @@ buildFlowEntry db tables uuid =
         -- exactly what scoring sees. Its provenance names the method line
         -- and strategy even for fallback-covered flows, which the build-side
         -- reverse index this used to read could not.
-        mServed = mFlow >>= \f -> lookupEntryForFlow tables uuid (Just f)
+        mServed = mFlow >>= \f -> lookupEntryForFlow (dbUnits db) tables uuid (Just f)
         provenance = teProvenance . snd <$> mServed
      in FlowCFEntry
             { fceFlowId = uuid
@@ -4112,7 +4112,7 @@ getMethodMapping dbName methodIdText mCollection = do
         -- factor resolves to at most one flow there, so counting resolved
         -- flows would miss every flow reached through a fallback and report a
         -- fraction of the method's real reach.
-        uniqueDbFlows = S.size (characterizedFlowIds tables (dbBioFlows db))
+        uniqueDbFlows = S.size (characterizedFlowIds (dbUnits db) tables (dbBioFlows db))
     return
         MappingStatus
             { mstMethodId = methodId method
@@ -4162,7 +4162,7 @@ getCollectionCoverage dbName collectionName = do
             { ccvCollection = DM.unCollectionName collectionName
             , ccvDbName = dbName
             , ccvTotalFlows = fromIntegral (dbBiosphereCount db)
-            , ccvCharacterizedFlows = S.size (S.unions (map (`characterizedFlowIds` dbBioFlows db) tablesList))
+            , ccvCharacterizedFlows = S.size (S.unions (map (\t -> characterizedFlowIds (dbUnits db) t (dbBioFlows db)) tablesList))
             }
 
 {- | Why one flow scores with the factor it does.

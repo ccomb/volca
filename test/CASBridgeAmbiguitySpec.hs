@@ -67,7 +67,7 @@ water = Just "7732-18-5"
 
 score :: [(MethodCF, Maybe Resolution)] -> BiosphereFlow -> Maybe Double
 score mappings flow =
-    fmap cfValue (lookupCFForFlow (buildMethodTables mempty defaultUnitConfig M.empty mappings) (bfId flow) (Just flow))
+    fmap cfValue (lookupCFForFlow M.empty (buildMethodTables mempty defaultUnitConfig M.empty mappings) (bfId flow) (Just flow))
 
 spec :: Spec
 spec = describe "CAS bridge ambiguity guard" $ do
@@ -146,7 +146,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
 
         it "a deliberately excluded flow stays uncharacterized" $ do
             let turbine = mkFlow 99 "Water, turbine use" water
-            fmap cfValue (lookupCFForFlow tables (bfId turbine) (Just turbine)) `shouldBe` Nothing
+            fmap cfValue (lookupCFForFlow M.empty tables (bfId turbine) (Just turbine)) `shouldBe` Nothing
 
         it "a suffixed flow keeps its own region's projected value" $
-            fmap cfValue (lookupCFForFlow tables (bfId chFlow) (Just chFlow)) `shouldBe` Just 1.44
+            fmap cfValue (lookupCFForFlow M.empty tables (bfId chFlow) (Just chFlow)) `shouldBe` Just 1.44

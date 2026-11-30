@@ -98,7 +98,7 @@ paddedRows =
     ]
 
 factorOf :: MethodTables -> BiosphereFlow -> Maybe Double
-factorOf tables f = cfValue <$> lookupCFForFlow tables (bfId f) (Just f)
+factorOf tables f = cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f)
 
 -- | The water factors the CAS bridges would lend, worldwide and by region.
 bridgedWater :: MethodTables -> [CASNumber]

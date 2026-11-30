@@ -880,8 +880,10 @@ data MethodTables = MethodTables
     variant's flow then reads a dimensionally incompatible CF and its unit
     conversion silently zeroes the score. This table keys each variant by its
     full name ('normalizeNameKeepUnit') so a suffixed flow finds the row
-    declared in its own unit. Consulted before the collapsed-name tables;
-    same-key rows that disagree are dropped ('agreedValue' – never guess).
+    declared in its own unit, and a flow named without a unit finds the row of
+    its unit's dimension when the collapsed-name winner is in another.
+    Consulted before the collapsed-name tables; same-key rows that disagree are
+    dropped ('agreedValue' – never guess).
     -}
     , mtExactCF :: !(M.Map (SR.NormName, MediumKey, Subcompartment) TableEntry)
     {- ^ (normalized name, medium, subcompartment) → CF. A line written with no
@@ -1942,12 +1944,12 @@ path the score takes, and a place counts only when that value is one of its
 own: a contest the flow reads past is not a choice this score made. Equal
 values are not a contest.
 -}
-contestedFactors :: CompartmentMap -> MethodTables -> [(MethodCF, Maybe Resolution)] -> [ContestedFactor]
-contestedFactors cmap tables mappings =
+contestedFactors :: CompartmentMap -> UnitDB -> MethodTables -> [(MethodCF, Maybe Resolution)] -> [ContestedFactor]
+contestedFactors cmap unitDB tables mappings =
     [ ContestedFactor flow cf (S.toAscList values) kept
     | ((fid, _), (flow, cf, values)) <- M.toList byPlace
     , S.size values > 1
-    , Just (_, entry) <- [lookupEntryForFlow tables fid (Just flow)]
+    , Just (_, entry) <- [lookupEntryForFlow unitDB tables fid (Just flow)]
     , let kept = cfValue (teCF entry)
     , S.member kept values
     ]
@@ -2102,7 +2104,7 @@ fillBroadcastVector unitConfig unitDB flowDB tables =
   where
     resolved = M.mapMaybeWithKey buildEntry flowDB
     buildEntry fid flow = do
-        (rung, entry) <- lookupCascadeEntry tables flowDB fid
+        (rung, entry) <- lookupCascadeEntry unitDB tables flowDB fid
         let CF cfVal cfu = teCF entry
             outcome = flowToCFOutcome unitConfig unitDB (mtEnergyDensities tables) (Just flow) cfu 1.0
         pure (convertedQuantity outcome * cfVal, FlowCFTag rung (refusalOf outcome))
@@ -2133,7 +2135,7 @@ zeroedMatchedCFs unitConfig unitDB flowDB tables =
             | (fid, tag) <- M.toList (mtResolution tables)
             , Just reason <- [ftRefusal tag]
             , Just flow <- [M.lookup fid flowDB]
-            , Just (_, entry) <- [lookupCascadeEntry tables flowDB fid]
+            , Just (_, entry) <- [lookupCascadeEntry unitDB tables flowDB fid]
             , cfValue (teCF entry) /= 0
             ]
     regionalZeroed =
@@ -2432,7 +2434,7 @@ computeLCIAScoreFromTables unitConfig unitDB flowDB inventory tables =
             Nothing -> legacyScoreFlow fid qty
         | otherwise = legacyScoreFlow fid qty
 
-    legacyScoreFlow fid qty = case lookupCascadeCF tables flowDB fid of
+    legacyScoreFlow fid qty = case lookupCascadeCF unitDB tables flowDB fid of
         Nothing -> Nothing
         Just cf -> Just (convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (M.lookup fid flowDB) cf qty)
 
@@ -2940,7 +2942,9 @@ whole trail.
 Rung order, and why: a unit-suffixed flow first tries the method row declared
 in its own unit ('mtUnitVariantCF') – the collapsed-name tables below crown
 one winner per base name, which for a sibling unit variant is dimensionally
-wrong and zeroes on conversion; a right-unit factor beats a wrong-unit one.
+wrong and zeroes on conversion; a right-unit factor beats a wrong-unit one. A
+flow named without a unit tries the row of its unit's dimension there only
+when that crowned row is in a unit it cannot convert from.
 Then the flow's name at each place 'subReadings' lets it read, one rung per
 place: its own subcompartment, the line written for the whole medium, the one
 an @if_absent@ row sends it to, a resource's @unspecified@ line. UUID/name
@@ -2950,8 +2954,8 @@ characterized, not just the one a CF resolved to at build time. The parametric
 rungs (region-stripped base name, energy content, ore grade) come last: they
 only fire when every direct lookup misses.
 -}
-cascadeTrail :: MethodTables -> BioFlowDB -> UUID -> [(RungId, RungOutcome)]
-cascadeTrail tables flowDB fid =
+cascadeTrail :: UnitDB -> MethodTables -> BioFlowDB -> UUID -> [(RungId, RungOutcome)]
+cascadeTrail unitDB tables flowDB fid =
     (RungUuid, plain (M.lookup fid (mtUuidCF tables)))
         : maybe [] namedRungs (M.lookup fid flowDB)
   where
@@ -2995,9 +2999,35 @@ cascadeTrail tables flowDB fid =
         -- that cannot answer.
         unitVariantOutcome
             | M.null (mtUnitVariantCF tables) = RungNotApplicable
-            | otherwise =
-                let kname = SR.NormName (normalizeNameKeepUnit (bfName flow))
-                 in plain (firstAt readings (\sub -> M.lookup (kname, baseMed, sub) (mtUnitVariantCF tables)))
+            | kname /= name = plain (variantAt kname)
+            | otherwise = inOwnUnit
+          where
+            kname = SR.NormName (normalizeNameKeepUnit (bfName flow))
+
+        variantAt :: SR.NormName -> Maybe TableEntry
+        variantAt key = firstAt readings (\sub -> M.lookup (key, baseMed, sub) (mtUnitVariantCF tables))
+
+        -- A flow whose name carries no unit ("Gas, natural, in ground", in m3)
+        -- reads the per-unit line its own unit converts to ("Gas, natural/m3")
+        -- – but only when the line its name collapses to is one scoring
+        -- cannot convert it to ("Gas, natural/kg"), so a line that serves it
+        -- today keeps serving it. Two such lines giving the flow different
+        -- factors resolve nothing.
+        inOwnUnit :: RungOutcome
+        inOwnUnit
+            | maybe False (isJust . perFlowUnit) (firstAt readings nameAt) = RungMiss
+            | otherwise = case [(e, f) | suffix <- unitSuffixes, Just e <- [variantAt (SR.NormName (base <> suffix))], Just f <- [perFlowUnit e]] of
+                [] -> RungMiss
+                (e, f) : rest
+                    | all ((== f) . snd) rest -> RungHit e
+                    | otherwise -> RungAmbiguous
+          where
+            SR.NormName base = name
+            -- The line's factor per unit of the flow, the conversion scoring makes.
+            perFlowUnit :: TableEntry -> Maybe Double
+            perFlowUnit e = case flowToCFOutcome (mtUnitConfig tables) unitDB (mtEnergyDensities tables) (Just flow) (cfUnit (teCF e)) 1 of
+                Converted q _ -> Just (q * cfValue (teCF e))
+                Unconvertible _ -> Nothing
 
         casOutcome = case bfCAS flow >>= SR.casKey of
             Nothing -> RungNotApplicable
@@ -3100,12 +3130,12 @@ cascadeTrail tables flowDB fid =
 {- | The first rung that answers, and with what – the score path's view of
 'cascadeTrail'.
 -}
-lookupCascadeEntry :: MethodTables -> BioFlowDB -> UUID -> Maybe (RungId, TableEntry)
-lookupCascadeEntry tables flowDB fid =
-    listToMaybe [(rid, e) | (rid, RungHit e) <- cascadeTrail tables flowDB fid]
+lookupCascadeEntry :: UnitDB -> MethodTables -> BioFlowDB -> UUID -> Maybe (RungId, TableEntry)
+lookupCascadeEntry unitDB tables flowDB fid =
+    listToMaybe [(rid, e) | (rid, RungHit e) <- cascadeTrail unitDB tables flowDB fid]
 
-lookupCascadeCF :: MethodTables -> BioFlowDB -> UUID -> Maybe CF
-lookupCascadeCF tables flowDB fid = teCF . snd <$> lookupCascadeEntry tables flowDB fid
+lookupCascadeCF :: UnitDB -> MethodTables -> BioFlowDB -> UUID -> Maybe CF
+lookupCascadeCF unitDB tables flowDB fid = teCF . snd <$> lookupCascadeEntry unitDB tables flowDB fid
 
 {- | True when a subcompartment marks a long-term (delayed) emission, e.g.
 @"groundwater, long-term"@ or @"unspecified (long-term)"@ – the emissions
@@ -3510,7 +3540,7 @@ inventoryContributions unitConfig unitDB flowDB inventory tables =
         | qty == 0 = (contribs, unknowns)
         | otherwise = case M.lookup fid flowDB of
             Nothing -> (contribs, fid : unknowns) -- metadata missing – surface it
-            Just flow -> case lookupCascadeCF tables flowDB fid of
+            Just flow -> case lookupCascadeCF unitDB tables flowDB fid of
                 Nothing -> (contribs, unknowns) -- no CF match – legitimately uncharacterized
                 Just found@(CF cfVal _) ->
                     let !contribution = convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just flow) found qty
@@ -3565,7 +3595,7 @@ processContributionsFromTables unitConfig unitDB flowDB ltMode db scalingVec tab
                 then 0
                 else case mflow of
                     Nothing -> 0
-                    Just _ -> case lookupCascadeCF tables flowDB flowUUID of
+                    Just _ -> case lookupCascadeCF unitDB tables flowDB flowUUID of
                         Nothing -> 0
                         Just cf -> convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) mflow cf 1.0
 
@@ -3839,7 +3869,7 @@ rowFactorsOf unitCfg unitDB flowDB ltMode db sets wanted = do
         _ -> factor
 
     cascade :: MethodTables -> UUID -> Double
-    cascade tables fid = maybe 0 (\cf -> convertAndMultiply unitCfg unitDB (mtEnergyDensities tables) (M.lookup fid flowDB) cf 1) (lookupCascadeCF tables flowDB fid)
+    cascade tables fid = maybe 0 (\cf -> convertAndMultiply unitCfg unitDB (mtEnergyDensities tables) (M.lookup fid flowDB) cf 1) (lookupCascadeCF unitDB tables flowDB fid)
 
     factorOf :: MethodSetEntry -> Either Text (Int32 -> Int32 -> Double)
     factorOf e
@@ -3939,7 +3969,7 @@ scoreBatched unitCfg unitDB flowDB bt inventory
             uuidIdx = btUuidIndex bt
             entriesV = btMethods bt
             cascadeContrib !tables !uuid !qty =
-                case lookupCascadeCF tables flowDB uuid of
+                case lookupCascadeCF unitDB tables flowDB uuid of
                     Nothing -> 0
                     Just cf ->
                         convertAndMultiply unitCfg unitDB (mtEnergyDensities tables) (M.lookup uuid flowDB) cf qty
@@ -3985,15 +4015,15 @@ DB) so the suggester sees exactly what scoring sees – including the CAS
 bridge – and 'findUncharacterized' never flags a flow the score path
 characterizes. Cold path; the singleton allocation is irrelevant here.
 -}
-lookupCFForFlow :: MethodTables -> UUID -> Maybe BiosphereFlow -> Maybe CF
-lookupCFForFlow tables fid mFlow = teCF . snd <$> lookupEntryForFlow tables fid mFlow
+lookupCFForFlow :: UnitDB -> MethodTables -> UUID -> Maybe BiosphereFlow -> Maybe CF
+lookupCFForFlow unitDB tables fid mFlow = teCF . snd <$> lookupEntryForFlow unitDB tables fid mFlow
 
 {- | 'lookupCFForFlow' with the served entry and the rung that answered –
 for surfaces that report how a flow is covered, not just by how much.
 -}
-lookupEntryForFlow :: MethodTables -> UUID -> Maybe BiosphereFlow -> Maybe (RungId, TableEntry)
-lookupEntryForFlow tables fid mFlow =
-    lookupCascadeEntry tables (maybe M.empty (M.singleton fid) mFlow) fid
+lookupEntryForFlow :: UnitDB -> MethodTables -> UUID -> Maybe BiosphereFlow -> Maybe (RungId, TableEntry)
+lookupEntryForFlow unitDB tables fid mFlow =
+    lookupCascadeEntry unitDB tables (maybe M.empty (M.singleton fid) mFlow) fid
 
 {- | The database flows a method's tables characterize, each probed with
 'lookupCFForFlow' – the read-side lookup scoring uses – so a flow reached
@@ -4006,12 +4036,12 @@ locations surfaces as a single flow. And because the answer is a set, a whole
 collection's reach is the union of its methods' sets – summing per-method
 counts would count a flow once per method that characterizes it.
 -}
-characterizedFlowIds :: MethodTables -> BioFlowDB -> S.Set UUID
-characterizedFlowIds tables bioFlows =
+characterizedFlowIds :: UnitDB -> MethodTables -> BioFlowDB -> S.Set UUID
+characterizedFlowIds unitDB tables bioFlows =
     S.fromList
         [ fid
         | (fid, flow) <- M.toList bioFlows
-        , isJust (lookupCFForFlow tables fid (Just flow))
+        , isJust (lookupCFForFlow unitDB tables fid (Just flow))
         ]
 
 {- | Where a method writes the substance of a flow it gives no factor, in the
@@ -4233,7 +4263,7 @@ findUncharacterized _ unitDB flowDB inventory tables syns idx opts
                 | (fid, qty) <- M.toList inventory
                 , qty /= 0
                 , Just flow <- [M.lookup fid flowDB]
-                , isNothing (lookupCFForFlow tables fid (Just flow))
+                , isNothing (lookupCFForFlow unitDB tables fid (Just flow))
                 , let w = abs qty / totalAbs
                 , w >= uoMinAbsWeight opts
                 ]
