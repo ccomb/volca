@@ -3844,12 +3844,35 @@ crossDBLinksCount = length . cdlLinks
 unresolvedCount :: CrossDBLinkingStats -> Int
 unresolvedCount = sum . map upDemands . M.elems . cdlUnresolvedRequests
 
--- | Cross-DB links grouped by source database
-crossDBBySource :: CrossDBLinkingStats -> M.Map Text Int
-crossDBBySource = M.fromListWith (+) . map (\l -> (cdlSourceDatabase l, 1)) . cdlLinks
+{- | The links that carry an amount. The solve leaves a link of zero out
+('Matrix.accumulateDepDemandsWith'), so it is no reason to depend on the
+database of its supplier: an EcoSpold 2 dataset keeps its inputs of zero, and
+linked, a complete database would depend on every other one loaded beside it.
+-}
+carryingLinks :: [CrossDBLink] -> [CrossDBLink]
+carryingLinks = filter ((/= 0) . cdlCoefficient)
 
-{- | Minimal set of source databases needed to preserve every link's best
-supplier choice. A DB is included iff at least one link cannot be supplied
+-- | Links carrying an amount, grouped by source database ('carryingLinks').
+crossDBBySource :: CrossDBLinkingStats -> M.Map Text Int
+crossDBBySource = M.fromListWith (+) . map (\l -> (cdlSourceDatabase l, 1)) . carryingLinks . cdlLinks
+
+{- | The links into these databases only, and what linking said of the
+suppliers it found there. A link into any other one would outlive it:
+unloading, relinking and the export follow a database's dependencies, never
+its links.
+-}
+linksInto :: [Text] -> CrossDBLinkingStats -> CrossDBLinkingStats
+linksInto names stats =
+    stats
+        { cdlLinks = filter (kept . cdlSourceDatabase) (cdlLinks stats)
+        , cdlAttributeFallbacks = filter (kept . afSourceDatabase) (cdlAttributeFallbacks stats)
+        , cdlSupplierAmbiguities = filter (kept . saSourceDatabase) (cdlSupplierAmbiguities stats)
+        }
+  where
+    kept = (`S.member` S.fromList names)
+
+{- | Minimal set of source databases needed to preserve the best supplier
+choice of every link carrying an amount ('carryingLinks'). A DB is included iff at least one link cannot be supplied
 by any already-included DB at the same score (its tied set is disjoint
 from the running selection). Ties between equally-valid DBs are broken
 alphabetically for determinism.
@@ -3859,7 +3882,7 @@ This is the canonical pre-selection rule: any DB that wins links only
 -}
 computeMinimalSelectedDeps :: [CrossDBLink] -> [Text]
 computeMinimalSelectedDeps links =
-    let tiedSets = [S.insert (cdlSourceDatabase l) (S.fromList (cdlTiedAlternatives l)) | l <- links]
+    let tiedSets = [S.insert (cdlSourceDatabase l) (S.fromList (cdlTiedAlternatives l)) | l <- carryingLinks links]
         essential = S.unions [s | s <- tiedSets, S.size s == 1]
         uncovered = filter (S.null . S.intersection essential) tiedSets
      in S.toAscList (greedyCover essential uncovered)
@@ -3872,13 +3895,13 @@ computeMinimalSelectedDeps links =
             uncov' = filter (S.notMember pick) uncov
          in greedyCover covered' uncov'
 
-{- | Databases that contributed at least one resolved link but are redundant
+{- | Databases that contributed at least one link carrying an amount but are redundant
 under 'computeMinimalSelectedDeps'. Useful to surface in the setup UI as
 "available but not needed".
 -}
 crossDBRedundantSources :: [CrossDBLink] -> [Text] -> [Text]
 crossDBRedundantSources links selected =
-    let winners = S.fromList (map cdlSourceDatabase links)
+    let winners = S.fromList (map cdlSourceDatabase (carryingLinks links))
      in S.toAscList (winners `S.difference` S.fromList selected)
 
 {- | Cross-database link: records that an exchange in this database
