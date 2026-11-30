@@ -383,9 +383,29 @@ datasetNames techs ordered = M.fromList [(key, named key act) | (key, act) <- or
 
 -- | The @referenceFunction@ name of a dataset: its activity's where it makes several products, else the name its buyers say.
 referenceFunctionName :: Resolvers -> (UUID, UUID) -> Activity -> Text
-referenceFunctionName res key act
+referenceFunctionName res = referenceNameIn (rDatasetNames res)
+
+-- | 'referenceFunctionName', from the names each dataset is written under ('datasetNames').
+referenceNameIn :: M.Map (UUID, UUID) Text -> (UUID, UUID) -> Activity -> Text
+referenceNameIn names key act
     | makesCoproducts act = activityName act
-    | otherwise = M.findWithDefault (activityName act) key (rDatasetNames res)
+    | otherwise = M.findWithDefault (activityName act) key names
+
+{- | The datasets written under the name and place of another, which a reader,
+telling datasets apart by them, reads back as one: said once, with the first
+datasets it concerns. Read from the names alone, so the datasets themselves
+are not held for it ('blockWarnings').
+-}
+repeatedNames :: SimpleDatabase -> [Text]
+repeatedNames sdb = case clashing of
+    [] -> []
+    _ -> ["EcoSpold 1: " <> T.pack (show (length clashing)) <> " datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:" <> foldMap ("\n  " <>) (take 10 clashing)]
+  where
+    ordered = orderedActivities (sdbTechFlows sdb) (sdbActivities sdb)
+    names = datasetNames (sdbTechFlows sdb) ordered
+    identity (key, act) = (referenceNameIn names key act, writtenLocation (activityLocation act))
+    repeated = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(identity row, 1) | row <- ordered]))
+    clashing = [name <> " @ " <> place <> " (" <> activityName act <> ")" | row@(_, act) <- ordered, let (name, place) = identity row, S.member (name, place) repeated]
 
 -- | Whether a dataset makes a product beside its reference.
 makesCoproducts :: Activity -> Bool
@@ -424,7 +444,7 @@ renamedProducts sdb = products renamed
 lines, costs the export: each kind once, with the first datasets it concerns.
 -}
 blockWarnings :: WriterOptions -> SimpleDatabase -> [Text]
-blockWarnings opts sdb = mapMaybe counted kinds
+blockWarnings opts sdb = mapMaybe counted kinds ++ repeatedNames sdb
   where
     written = writtenDatasets opts sdb
 
@@ -446,14 +466,7 @@ blockWarnings opts sdb = mapMaybe counted kinds
         , ("datasets carry a CAS number the schema refuses, which is left out:", [nameOf w <> ": " <> T.intercalate ", " refused | w <- written, let refused = refusedCAS w, not (null refused)])
         , ("datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", [nameOf w <> ": " <> T.intercalate ", " taken | w <- written, let taken = nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w)), not (null taken)])
         , ("datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", [nameOf w | w <- written, let numbers = map fst (w1Lines w), length (nubOrd numbers) < length numbers])
-        , ("datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:", [w1Name w <> " @ " <> snd (identity w) <> " (" <> nameOf w <> ")" | w <- written, S.member (identity w) repeated])
         ]
-
-    repeated :: S.Set (Text, Text)
-    repeated = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(identity w, 1) | w <- written]))
-
-    identity :: Written1 -> (Text, Text)
-    identity w = (w1Name w, writtenLocation (activityLocation (w1Activity w)))
 
     tooLong :: Written1 -> [Text]
     tooLong w = nubOrd [place | place <- placesOf w, T.length (writtenLocation place) > 7]
