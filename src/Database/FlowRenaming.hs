@@ -43,7 +43,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, mapMaybe, maybeToList)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -96,8 +96,9 @@ data Kept
       UnknownConversion Text Text
     | -- | The one target states a unit no flow is measured in.
       TargetUnitUnknown
-    | {- | The one target's identifier is held by a flow of the database that
-      keeps its name, which the target would overwrite.
+    | {- | The one target's identifier is held by another flow of the export,
+      which the target would overwrite: one that keeps its name, or the flow
+      an earlier target gave that identifier to.
       -}
       TargetIdHeld BiosphereFlow
     | {- | The one target sits in the source's medium at no stated place, and
@@ -302,18 +303,33 @@ outcome = \case
     PassedOn p rest -> (p :) <$> outcome rest
     Offered _ d mv _ -> (Right (d, mv), [])
 
-{- | Pass a route's offer on to the next target when a flow that keeps its
-name holds the offered identifier; with no target after it, the flow keeps
-its name.
+{- | Pass a route's offer on to the next target when another flow holds the
+offered identifier, as @holder@ says from the offer's target and how many
+targets came before it; with no target after it, the flow keeps its name.
 -}
-turnBack :: S.Set UUID -> Route -> Route
-turnBack held = \case
-    PassedOn p rest -> PassedOn p (turnBack held rest)
-    Offered name _ mv later
-        | S.member (bfId (mvTarget mv)) held ->
-            let why = TargetIdHeld (mvTarget mv)
-             in maybe (Stopped why) (PassedOn (Passed name why)) later
-    other -> other
+turnBack :: (Int -> BiosphereFlow -> Maybe BiosphereFlow) -> Route -> Route
+turnBack holder = go 0
+  where
+    go :: Int -> Route -> Route
+    go depth = \case
+        Stopped why -> Stopped why
+        PassedOn p rest -> PassedOn p (go (depth + 1) rest)
+        offer@(Offered name _ mv later) -> case holder depth (mvTarget mv) of
+            Just held -> let why = TargetIdHeld held in maybe (Stopped why) (PassedOn (Passed name why)) later
+            Nothing -> offer
+
+{- | Whether a target's reason for not renaming a flow sends it on to the next
+target. Doubt about which flow it is never does: a later target cannot settle
+which of two flows the earlier one meant.
+-}
+passesOn :: Kept -> Bool
+passesOn = \case
+    Several{} -> False
+    NoCandidate -> True
+    UnknownConversion{} -> True
+    TargetUnitUnknown -> True
+    TargetIdHeld _ -> True
+    NoSimaProSpelling _ -> True
 
 -- | Where a renamed flow's lines go: the target, its unit, and each line unit's factor into it.
 data Move = Move
@@ -336,7 +352,8 @@ converted by its own unit's factor: a flow's lines may be stated in several
 units. When one line's unit does not convert, the whole flow keeps its name,
 since half its lines under another flow would split one substance in two. A
 target never overwrites a flow that keeps its name and holds the target's
-identifier: the flows heading there go on to the next target, or keep theirs.
+identifier, nor the flow an earlier target gave that identifier to: the flows
+heading there go on to the next target, or keep theirs.
 -}
 renameElementaryFlows :: NonEmpty RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
 renameElementaryFlows contexts sdb =
@@ -360,8 +377,9 @@ renameElementaryFlows contexts sdb =
     -- Later targets are asked only when an earlier one passes the flow on.
     route :: NonEmpty RenameContext -> BiosphereFlow -> S.Set UUID -> Route
     route (ctx :| rest) f us = case decide ctx f us of
-        Left why@Several{} -> Stopped why
-        Left why -> maybe (Stopped why) (PassedOn (Passed (rcName ctx) why) . next) (NE.nonEmpty rest)
+        Left why
+            | passesOn why, Just more <- NE.nonEmpty rest -> PassedOn (Passed (rcName ctx) why) (next more)
+            | otherwise -> Stopped why
         Right (d, mv) -> Offered (rcName ctx) d mv (next <$> NE.nonEmpty rest)
       where
         next :: NonEmpty RenameContext -> Route
@@ -373,7 +391,7 @@ renameElementaryFlows contexts sdb =
         Matched t rules place -> do
             stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
             factors <- traverse (\uid -> (,) uid <$> factorInto ctx [f, t] (unitName stated) uid) (S.toAscList us)
-            -- The database's own unit of that name, where it has one, so no unit is written twice.
+            -- The database's own unit of that name, else the first target's, so no unit is written twice.
             let written = M.findWithDefault stated (unitName stated) unitsByName
                 target' = t{bfUnitId = unitId written}
             pure
@@ -405,17 +423,35 @@ renameElementaryFlows contexts sdb =
                     <|> ((\a b -> a / value * b) <$> sameDimension lineUnit perUnit <*> sameDimension ofUnit targetUnit)
             | otherwise = Nothing
 
-    -- Turning back the flows heading to a held identifier frees no identifier
-    -- a renamed flow had, and spends one offer of each, so the rounds end.
+    -- Turning back the flows heading to a held identifier spends one offer of
+    -- each, and offers only ever end, so the rounds end.
     withoutClashes :: M.Map UUID (BiosphereFlow, Route) -> M.Map UUID (BiosphereFlow, Route)
     withoutClashes routes
-        | any (heading . snd) routes = withoutClashes (M.map (fmap (turnBack held)) routes)
+        | any (heading . snd) routes = withoutClashes (M.map (fmap (turnBack holder)) routes)
         | otherwise = routes
       where
         held :: S.Set UUID
         held = M.keysSet (sdbBioFlows sdb) `S.difference` M.keysSet (M.filter (isRight . fst . outcome . snd) routes)
+
+        -- Each identifier offered, with the earliest target offering it and its flow there.
+        claims :: M.Map UUID (Int, BiosphereFlow)
+        claims = M.fromListWith (\a b -> if fst a <= fst b then a else b) [(bfId (mvTarget mv), (length passed, mvTarget mv)) | (_, r) <- M.elems routes, (Right (_, mv), passed) <- [outcome r]]
+
+        -- A kept flow holds its identifier; an earlier target's other flow holds the one it was offered under.
+        holder :: Int -> BiosphereFlow -> Maybe BiosphereFlow
+        holder depth t
+            | S.member (bfId t) held = Just t
+            | Just (earlier, other) <- M.lookup (bfId t) claims, earlier < depth, writtenAs other /= writtenAs t = Just other
+            | otherwise = Nothing
+
+        -- What a format writes of a flow under its identifier.
+        writtenAs :: BiosphereFlow -> (Text, Maybe Compartment, UUID)
+        writtenAs t = (bfName t, bfCompartment t, bfUnitId t)
+
         heading :: Route -> Bool
-        heading r = either (const False) (\(_, mv) -> S.member (bfId (mvTarget mv)) held) (fst (outcome r))
+        heading r = case outcome r of
+            (Right (_, mv), passed) -> isJust (holder (length passed) (mvTarget mv))
+            (Left _, _) -> False
 
     rewritten act
         | any (`M.member` moves) (exchangeFlowIds act) = act{activityLines = packExchanges (map moved (exchanges act))}
@@ -429,7 +465,7 @@ renameElementaryFlows contexts sdb =
     moved ex = ex
 
     unitNameOf uid = maybe (UUID.toText uid) unitName (M.lookup uid (sdbUnits sdb))
-    unitsByName = M.fromListWith (\_ kept -> kept) [(unitName u, u) | u <- M.elems (sdbUnits sdb)]
+    unitsByName = M.fromListWith (\_ kept -> kept) [(unitName u, u) | u <- M.elems (sdbUnits sdb) <> concatMap (M.elems . rcTargetUnits) (NE.toList contexts)]
 
 -- | The report, one row per flow: what it was renamed into and why, or why it kept its name.
 renamingReportCSV :: [ReportRow] -> BL.ByteString

@@ -1090,7 +1090,8 @@ exportDatabaseHandler dbName req = do
             | otherwise -> pure Nothing
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
-    targets <- traverse (traverse (\like -> (,) like <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
+    -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
+    targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     renaming <- liftIO (traverse (traverse (renamingContextFor dbManager units . snd)) targets)
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
@@ -1105,10 +1106,13 @@ exportDatabaseHandler dbName req = do
     pure (addHeader (encodeExportWarnings (foldMap (foldMap (ftLeftOut . snd)) targets <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
   where
     likeSentence :: FlowsLike -> Text
-    likeSentence = \case
-        LikeFlowList name -> "the flow list " <> name
-        LikeDatabase name -> "the database " <> name
-        LikeMethodCollection name -> "the method collection " <> name
+    likeSentence = ("the " <>) . likeLabel
+
+    likeLabel :: FlowsLike -> Text
+    likeLabel = \case
+        LikeFlowList name -> "flow list " <> name
+        LikeDatabase name -> "database " <> name
+        LikeMethodCollection name -> "method collection " <> name
 
     unread :: WriteRefusal -> [Text]
     unread refusal = ["the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]

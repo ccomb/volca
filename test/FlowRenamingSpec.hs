@@ -386,6 +386,24 @@ orderedSpec = do
         routes (snd (renameElementaryFlows (simapro :| [list]) (inventory [methane] [line methane "kg" 1])))
             `shouldBe` [("Methane, fossil", "renamed Methane, fossil", Just "list", [("simapro", "no SimaPro subcompartment for indoor")])]
 
+    it "keeps a flow whose target holds the identifier an earlier target gave another flow" $ do
+        let plumbum = flow 66 "Plumbum" Air air Nothing
+            (sdb, rows) = renameThrough [leadT] [flow 71 "Plumbum" Air air Nothing] (inventory [lead, plumbum] [line lead "kg" 1, line plumbum "kg" 1])
+        routes rows `shouldBe` [("Lead", "renamed Lead", Just "method", []), ("Plumbum", "id held, Lead", Nothing, [("method", "no candidate")])]
+        fmap bfName (M.lookup (bfId leadT) (sdbBioFlows sdb)) `shouldBe` Just "Lead"
+
+    it "writes once a unit two targets give two identifiers" $ do
+        let otherBq = Unit (UUID.fromWords 9 0 0 1) "Bq" "Bq" ""
+            radon = inUnit "kBq" (flow 64 "Radon-222" Air air Nothing)
+            krypton = inUnit "kBq" (flow 65 "Krypton-85" Air air Nothing)
+            tables = RenamingTables unitTable densities compartments (synonyms [])
+            method = targetNamed "method" [inUnit "Bq" (flow 86 "Radon-222" Air air Nothing)]
+            list = (targetNamed "list" [(flow 74 "Krypton-85" Air air Nothing){bfUnitId = unitId otherBq}]){ftUnits = M.singleton (unitId otherBq) otherBq}
+            source = inventory [radon, krypton] [line radon "kBq" 1, line krypton "kBq" 1]
+            (sdb, rows) = renameElementaryFlows (renameContext tables method :| [renameContext tables list]) source{sdbUnits = M.filter ((/= "Bq") . unitName) (sdbUnits source)}
+        map (\(name, d, l, _) -> (name, d, l)) (routes rows) `shouldBe` [("Krypton-85", "renamed Krypton-85", Just "list"), ("Radon-222", "renamed Radon-222", Just "method")]
+        length [u | u <- M.elems (sdbUnits sdb), unitName u == "Bq"] `shouldBe` 1
+
 renameSpec :: Spec
 renameSpec = do
     let mercury = flow 11 "Mercury" Air air Nothing

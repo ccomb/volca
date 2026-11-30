@@ -250,6 +250,12 @@ spec = do
                 let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
                 (length carbon, all ("5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11" `T.isInfixOf`) carbon) `shouldBe` (1, True)
 
+        it "names in the report the kind of target that renamed each flow" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
+                filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report) `shouldSatisfy` all (",flow list fixture," `T.isInfixOf`)
+
         it "names its flows after an openLCA package of reference flows" $
             withRenamingManager $ \dbm -> do
                 res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "package")
