@@ -150,3 +150,9 @@ text = '''
 name = "reader-flows"
 path = "lists/ElementaryExchanges.xml"
 description = "The flows a reader's software knows."
+
+[[software]]
+name = "Reader"
+description = "The software the reader opens the file in."
+formats = ["ecospold2", "ecospold1"]
+flow-list = "reader-flows"

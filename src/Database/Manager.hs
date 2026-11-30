@@ -768,6 +768,8 @@ data DatabaseManager = DatabaseManager
     , dmCachePolicy :: !CachePolicy
     , dmFlowLists :: ![FlowListConfig]
     -- ^ The lists of flows a database can be exported under the names of, as configured
+    , dmSoftware :: ![SoftwareConfig]
+    -- ^ The software an export can be written for, as configured
     , dmGeographies :: !(Map Text (Text, [Text])) -- code → (display_name, parent_codes)
     , dmLocationHierarchy :: !(Map Location [Location])
     {- ^ 'dmGeographies' in the shape the regionalized scoring path and the
@@ -1553,6 +1555,7 @@ data ManagerSeed = ManagerSeed
     , msCasBindings :: !(Map NormName CASNumber)
     , msScoringSlots :: !(Maybe Int)
     , msFlowLists :: ![FlowListConfig]
+    , msSoftware :: ![SoftwareConfig]
     }
 
 -- | The four kinds of reference data, each configured plus whatever was uploaded.
@@ -1589,6 +1592,7 @@ initDatabaseManager config cachePolicy = do
                 , msCasBindings = casBindings
                 , msScoringSlots = hcMaxConcurrentScoring =<< cfgHosting config
                 , msFlowLists = cfgFlowLists config
+                , msSoftware = cfgSoftware config
                 }
 
     autoLoadRefDataSources manager refData
@@ -1839,6 +1843,7 @@ newManager ManagerSeed{..} = do
             , dmLoadedEnergyDensities = loadedEnergyDensitiesVar
             , dmCachePolicy = msCachePolicy
             , dmFlowLists = msFlowLists
+            , dmSoftware = msSoftware
             , dmGeographies = msGeographies
             , dmLocationHierarchy = hierarchyFromGeographies msGeographies
             , dmMethodMappingCache = methodMappingCacheVar

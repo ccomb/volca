@@ -33,6 +33,7 @@ module Config (
     readOnlyRefusalFor,
     ClassificationPreset (..),
     FlowListConfig (..),
+    SoftwareConfig (..),
     ClassificationEntry (..),
     expandClassificationPreset,
 
@@ -88,6 +89,8 @@ import Control.Applicative ((<|>))
 import Control.Monad (forM_, mfilter, unless, when)
 import Data.Indexing (repeated)
 import Data.List (find, isPrefixOf, isSuffixOf)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -95,7 +98,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import Database.Upload (DatabaseFormat (..))
+import Database.Upload (DatabaseFormat (..), WritableFormat, parseWritableFormat)
 import GHC.Generics (Generic)
 import Progress (ProgressLevel (..), reportProgress)
 import Skill (Skill, SkillSource (..), skillFrom, skillName)
@@ -166,6 +169,7 @@ data Config = Config
     , cfgSkills :: ![Skill]
     -- ^ The file's own skills once decoded; every skill served once loaded, the built-in ones included ('withServedSkills').
     , cfgFlowLists :: ![FlowListConfig]
+    , cfgSoftware :: ![SoftwareConfig]
     }
     deriving (Show, Eq, Generic)
 
@@ -178,6 +182,18 @@ data FlowListConfig = FlowListConfig
     { flName :: !Text
     , flPath :: !FilePath
     , flDescription :: !(Maybe Text)
+    }
+    deriving (Show, Eq, Generic)
+
+{- | A piece of software an export can be written for: the formats it reads,
+the first being the one proposed, and the list of flows it links elementary
+flows to, when one is configured.
+-}
+data SoftwareConfig = SoftwareConfig
+    { swName :: !Text
+    , swDescription :: !(Maybe Text)
+    , swFormats :: !(NonEmpty WritableFormat)
+    , swFlowList :: !(Maybe Text)
     }
     deriving (Show, Eq, Generic)
 
@@ -611,6 +627,7 @@ defaultConfig =
             , cfgClassificationPresets = []
             , cfgSkills = []
             , cfgFlowLists = []
+            , cfgSoftware = []
             }
 
 {- | The built-in table of every kind a configuration says nothing about. A
@@ -744,6 +761,7 @@ instance DecodeTOML Config where
         cfgClassificationPresets <- fromMaybe [] <$> getFieldOptWith (getArrayOf tomlDecoder) "classification-presets"
         cfgSkills <- fromMaybe [] <$> getFieldOptWith (getArrayOf skillDecoder) "skills"
         cfgFlowLists <- fromMaybe [] <$> getFieldOptWith (getArrayOf tomlDecoder) "flow-lists"
+        cfgSoftware <- fromMaybe [] <$> getFieldOptWith (getArrayOf tomlDecoder) "software"
         pure Config{..}
 
 -- | A @[[skills]]@ entry, refused here when the skill could not be served as written.
@@ -1015,6 +1033,16 @@ instance DecodeTOML ClassificationEntry where
 instance DecodeTOML FlowListConfig where
     tomlDecoder = FlowListConfig <$> getField "name" <*> getField "path" <*> getFieldOpt "description"
 
+instance DecodeTOML SoftwareConfig where
+    tomlDecoder = do
+        swName <- getField "name"
+        swDescription <- getFieldOpt "description"
+        keywords <- getField "formats"
+        formats <- either (fail . T.unpack) pure (traverse parseWritableFormat keywords)
+        swFormats <- maybe (fail "formats: a software reads at least one format") pure (NE.nonEmpty formats)
+        swFlowList <- getFieldOpt "flow-list"
+        pure SoftwareConfig{..}
+
 instance DecodeTOML ClassificationPreset where
     tomlDecoder = do
         cpName <- getField "name"
@@ -1125,6 +1153,7 @@ configKeys =
             )
         , ("skills", keys (map plain ["name", "description", "text"]))
         , ("flow-lists", keys (map plain ["name", "path", "description"]))
+        , ("software", keys (map plain ["name", "description", "formats", "flow-list"]))
         ]
   where
     keys = Accepts . M.fromList
@@ -1382,6 +1411,17 @@ validateConfig cfg = do
     unless (null flowListDupes) $
         Left $
             "Duplicate flow list names: " <> T.intercalate ", " flowListDupes
+
+    let softwareDupes = repeated (map swName (cfgSoftware cfg))
+    unless (null softwareDupes) $
+        Left $
+            "Duplicate software names: " <> T.intercalate ", " softwareDupes
+
+    -- A software linking to a list nobody configured would be offered, then refuse every export made for it.
+    forM_ (cfgSoftware cfg) $ \sw -> forM_ (swFlowList sw) $ \list ->
+        unless (list `elem` map flName (cfgFlowLists cfg)) $
+            Left $
+                "Software \"" <> swName sw <> "\" names an unknown flow list: \"" <> list <> "\""
 
     let methodDupes = repeated (map mcName (cfgMethods cfg))
     unless (null methodDupes) $

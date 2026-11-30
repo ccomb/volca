@@ -10,6 +10,11 @@ module Database.Upload (
     UploadData (..),
     UploadResult (..),
     DatabaseFormat (..),
+    WritableFormat (..),
+    parseWritableFormat,
+    parseExportFormat,
+    writableKeyword,
+    writtenAs,
     ArchiveFormat (..),
     ProgressEvent (..),
 
@@ -99,6 +104,48 @@ instance ToJSON DatabaseFormat where
     toJSON BrightwayExcel = A.String "Brightway Excel"
     toJSON ColumnarCSV = A.String "Columnar CSV"
     toJSON UnknownFormat = A.String ""
+
+-- | A format the engine writes a database in, the only formats an export or a @[[software]]@ entry can name.
+data WritableFormat
+    = WriteSimaPro
+    | WriteEcoSpold1
+    | WriteEcoSpold2
+    | WriteIlcd
+    | WriteBrightway
+    | WriteOpenLca
+    deriving (Show, Eq, Ord, Enum, Bounded, Generic)
+
+-- | The word an export request, the command line and the configuration name a format by.
+writableKeyword :: WritableFormat -> Text
+writableKeyword = \case
+    WriteSimaPro -> "simapro"
+    WriteEcoSpold1 -> "ecospold1"
+    WriteEcoSpold2 -> "ecospold2"
+    WriteIlcd -> "ilcd"
+    WriteBrightway -> "brightway"
+    WriteOpenLca -> "openlca"
+
+writtenAs :: WritableFormat -> DatabaseFormat
+writtenAs = \case
+    WriteSimaPro -> SimaProCSV
+    WriteEcoSpold1 -> EcoSpold1
+    WriteEcoSpold2 -> EcoSpold2
+    WriteIlcd -> ILCDProcess
+    WriteBrightway -> BrightwayExcel
+    WriteOpenLca -> OpenLcaPackage
+
+{- | Parse a format's keyword (case- and whitespace-insensitive). Shared by the
+CLI, the HTTP handler and the configuration so the accepted spellings and the
+error message stay in one place.
+-}
+parseWritableFormat :: Text -> Either Text WritableFormat
+parseWritableFormat raw = maybe (Left unknown) Right (lookup word [(writableKeyword f, f) | f <- [minBound .. maxBound]])
+  where
+    word = T.toLower (T.strip raw)
+    unknown = "unknown export format: " <> word <> " (expected " <> T.intercalate "|" (map writableKeyword [minBound .. maxBound]) <> ")"
+
+parseExportFormat :: Text -> Either Text DatabaseFormat
+parseExportFormat = fmap writtenAs . parseWritableFormat
 
 {- | How a format writes a treatment, which is how its reader reads a line
 sent to one, and how an export into it has to write that line.

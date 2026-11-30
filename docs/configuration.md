@@ -202,6 +202,12 @@ name = "reader-flows"
 path = "lists/MasterData/ElementaryExchanges.xml"
 description = "The emissions and resources the reader's software knows"
 
+[[software]]                   # software an export can be written for
+name = "Reader"
+formats = ["ecospold2", "ecospold1"]   # the formats it reads, the first proposed
+flow-list = "reader-flows"     # optional: the [[flow-lists]] entry it links flows to
+description = "The software the reader opens the file in"
+
 # [hosting] tunes upload/API limits when the engine runs behind a manager:
 # max_uploads, max_upload_mb, max_loaded_uploads, api_access,
 # upgrade_upload, upgrade_api, upgrade_vm_size, read_only, read_only_message,
@@ -299,6 +305,22 @@ refuses the export that names it, with the path. The engine reads the file
 when an export names it, a zip into a folder of its own each time, so a file
 replaced is read as it now is and nothing is written beside it; at start it
 only says which configured files are missing, and starts all the same.
+
+## Software
+
+A `[[software]]` entry names a piece of software an export can be written for,
+so that a page can ask which software will open the file rather than which
+format and which flow names. `name` and `formats` are required: `formats` lists
+the formats the software reads, by the keyword an export names them by
+(`simapro`, `ecospold1`, `ecospold2`, `ilcd`, `brightway`, `openlca`), the
+first being the one proposed. `flow-list` names the `[[flow-lists]]` entry the
+software links elementary flows to; without it, an export for that software
+keeps the source's names. `description` is optional. The configuration is
+refused at load for a keyword the engine does not write, an empty `formats`, a
+`flow-list` no `[[flow-lists]]` entry names, or two entries of one name.
+`GET /api/v1/software` lists the entries in the order written (an empty list
+when there are none); it does not read the files of their flow lists, whose
+absence the export that names one says.
 
 ## Usage log
 

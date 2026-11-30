@@ -13,15 +13,16 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler, flowListsHandler)
-import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..))
+import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
+import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
-import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), defaultConfig)
+import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sort)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
 import qualified Data.Set as S
@@ -29,6 +30,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
+import Database.Upload (WritableFormat (..))
 import Servant (Header, Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
@@ -257,6 +259,26 @@ spec = do
             withRenamingManager $ \dbm ->
                 (fmap (map (\l -> (fliName l, fliDescription l))) <$> runHandler (runApp (envOf dbm) flowListsHandler))
                     `shouldReturn` Right [("fixture", Just "Two flows written for the tests"), ("moved", Nothing), ("package", Nothing)]
+
+        it "lists the configured software in their order, formats by the keyword an export names them by" $ do
+            let software =
+                    [ SoftwareConfig "Reader" (Just "Opens EcoSpold 2 first") (WriteEcoSpold2 :| [WriteEcoSpold1]) (Just "fixture")
+                    , SoftwareConfig "Other" Nothing (WriteBrightway :| [WriteSimaPro]) Nothing
+                    ]
+            dbm <- initDatabaseManager defaultConfig{cfgSoftware = software} NoCache
+            (fmap (map (\i -> (siName i, siDescription i, siFormats i, siFlowList i))) <$> runHandler (runApp (envOf dbm) softwareHandler))
+                `shouldReturn` Right [("Reader", Just "Opens EcoSpold 2 first", ["ecospold2", "ecospold1"], Just "fixture"), ("Other", Nothing, ["brightway", "simapro"], Nothing)]
+
+        it "lists no software when the configuration names none" $ do
+            dbm <- initDatabaseManager defaultConfig NoCache
+            (fmap (map siName) <$> runHandler (runApp (envOf dbm) softwareHandler)) `shouldReturn` Right []
+
+        -- The file of a list is read when an export names it, which then says
+        -- why it cannot: listing the software does not look at it.
+        it "still lists a software whose flow list file is missing" $
+            withSystemTempDirectory "software" $ \dir -> do
+                dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "moved" (dir </> "moved.xml") Nothing], cfgSoftware = [SoftwareConfig "Reader" Nothing (WriteEcoSpold1 :| []) (Just "moved")]} NoCache
+                (fmap (map siFlowList) <$> runHandler (runApp (envOf dbm) softwareHandler)) `shouldReturn` Right [Just "moved"]
 
         it "answers 400 naming the file of a flow list that cannot be read" $
             withRenamingManager $ \dbm -> do
