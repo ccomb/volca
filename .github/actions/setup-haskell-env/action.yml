@@ -11,6 +11,7 @@ inputs:
 outputs:
   ghcup-cache-hit: { description: Output of actions/cache/restore – empty when cache-ghcup is false. , value: "${{ steps.cache.outputs.cache-hit }}" }
   ghcup-cache-key: { description: Primary cache key for the matching save step.,                     value: "${{ steps.cache.outputs.cache-primary-key }}" }
+  index-state:     { description: Hackage index-state the build resolves against (Monday 00:00 UTC of this week), for the cabal cache key., value: "${{ steps.ghcup-windows.outputs.index-state || steps.ghcup-unix.outputs.index-state }}" }
 
 runs:
   using: composite
@@ -47,6 +48,7 @@ runs:
     # C:\ghcup took ~26 min to save (tar + zstd + upload of ~2.5 GB
     # of small NTFS files) vs. ~2 min to reinstall.
     - name: Install GHC via ghcup (Windows)
+      id: ghcup-windows
       if: inputs.matrix-os == 'windows'
       shell: 'msys2 {0}'
       run: |
@@ -59,7 +61,9 @@ runs:
         # MSYS2's CMD wrapper does not propagate GITHUB_PATH, so later
         # steps in the calling workflow re-source /d/ghcup/env themselves.
         source /d/ghcup/env
-        ghc --version && cabal --version && cabal update
+        ghc --version && cabal --version
+        state=$(./update-hackage-index.sh)
+        echo "index-state=$state" >> "$GITHUB_OUTPUT"
 
     # Alpine containers run as root and have no apt/sudo – install everything
     # via apk. Mirrors the package list from docker/Dockerfile.musl, the only
@@ -112,6 +116,7 @@ runs:
     # override pins install to ~/.ghcup (runner image defaults it to
     # /usr/local globally) and is also needed for `ghcup set` on warm runs.
     - name: Install GHC + Cabal via ghcup (Linux/macOS)
+      id: ghcup-unix
       if: (inputs.matrix-os == 'linux' || inputs.matrix-os == 'macos')
       shell: bash
       env:
@@ -147,10 +152,10 @@ runs:
         fi
         echo "$HOME/.ghcup/bin" >> "$GITHUB_PATH"
         "$HOME/.ghcup/bin/ghc" --numeric-version
-        # ~/.cabal/packages (Hackage index) lives outside ~/.ghcup, so
-        # always refresh – cold installs need it, warm runs need a
-        # current view for the solver.
-        "$HOME/.ghcup/bin/cabal" update
+        # ~/.cabal/packages (Hackage index) lives outside ~/.ghcup, so a
+        # cold or warm install alike fetches it, as of this week's Monday.
+        state=$(PATH="$HOME/.ghcup/bin:$PATH" ./update-hackage-index.sh)
+        echo "index-state=$state" >> "$GITHUB_OUTPUT"
         # Slim ~/.ghcup before the caller caches it. The full tree (~2-3 GB,
         # tens of thousands of small files) was overflowing the actions/cache
         # macOS restore timeout, so every run fell back to a cold 4-5 min GHC

@@ -425,13 +425,8 @@ LINK_MODE="$LINK_MODE" \
 VOLCA_OPT_LEVEL="$OPT_LEVEL" \
 ./gen-cabal-config.sh
 
-# dependencies.project pins an index-state, and cabal refuses to plan when the local
-# Hackage index predates it, which happens after each weekly bump. Fetch the
-# index only then, so an up-to-date machine builds without the network.
-if ! cabal build --dry-run "${STRICT_OPTS[@]}" >/dev/null 2>&1; then
-    log_info "Planning failed – updating the Hackage index, then retrying"
-    cabal update
-fi
+# Resolve against Hackage as of this week's Monday; fetches at most once a week.
+./update-hackage-index.sh >/dev/null
 
 # If --no-optimize was requested but a previous build left a UPX'd binary
 # in dist-newstyle, delete it so cabal re-links a clean (decompressible)
