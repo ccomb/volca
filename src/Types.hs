@@ -3856,12 +3856,20 @@ carryingLinks = filter ((/= 0) . cdlCoefficient)
 crossDBBySource :: CrossDBLinkingStats -> M.Map Text Int
 crossDBBySource = M.fromListWith (+) . map (\l -> (cdlSourceDatabase l, 1)) . carryingLinks . cdlLinks
 
-{- | The links into these databases only. A link into any other one would
-outlive it: unloading, relinking and the export follow a database's
-dependencies, never its links.
+{- | The links into these databases only, and what linking said of the
+suppliers it found there. A link into any other one would outlive it:
+unloading, relinking and the export follow a database's dependencies, never
+its links.
 -}
 linksInto :: [Text] -> CrossDBLinkingStats -> CrossDBLinkingStats
-linksInto names stats = stats{cdlLinks = filter ((`S.member` S.fromList names) . cdlSourceDatabase) (cdlLinks stats)}
+linksInto names stats =
+    stats
+        { cdlLinks = filter (kept . cdlSourceDatabase) (cdlLinks stats)
+        , cdlAttributeFallbacks = filter (kept . afSourceDatabase) (cdlAttributeFallbacks stats)
+        , cdlSupplierAmbiguities = filter (kept . saSourceDatabase) (cdlSupplierAmbiguities stats)
+        }
+  where
+    kept = (`S.member` S.fromList names)
 
 {- | The dependencies linking found, those a link carrying an amount draws on,
 and the links kept to them ('linksInto').

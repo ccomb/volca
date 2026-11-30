@@ -5,7 +5,7 @@ module MinimalCoverSpec (spec) where
 import Data.Text (Text)
 import qualified Data.UUID as UUID
 import Test.Hspec
-import Types (CrossDBLink (..), CrossDBLinkingStats (..), computeMinimalSelectedDeps, crossDBRedundantSources, foundDependencies)
+import Types (CrossDBLink (..), CrossDBLinkingStats (..), SupplierAmbiguity (..), computeMinimalSelectedDeps, crossDBRedundantSources, foundDependencies)
 
 spec :: Spec
 spec = do
@@ -73,6 +73,11 @@ spec = do
                 (names, kept) = foundDependencies mempty{cdlLinks = links}
             names `shouldBe` ["agribalyse-3-2"]
             map cdlSourceDatabase (cdlLinks kept) `shouldBe` ["agribalyse-3-2", "agribalyse-3-2"]
+
+        it "forgets what linking said of the suppliers of a database it leaves out" $ do
+            let ambiguity = SupplierAmbiguity "dye" "" "dye production" 2
+                (_, kept) = foundDependencies mempty{cdlLinks = [mkLink "agribalyse-3-2" [], zero (mkLink "ecoinvent" [])], cdlSupplierAmbiguities = [ambiguity "agribalyse-3-2", ambiguity "ecoinvent"]}
+            map saSourceDatabase (cdlSupplierAmbiguities kept) `shouldBe` ["agribalyse-3-2"]
 
         it "finds none when every link carries nothing" $ do
             let (names, kept) = foundDependencies mempty{cdlLinks = [zero (mkLink "ecoinvent" [])]}
