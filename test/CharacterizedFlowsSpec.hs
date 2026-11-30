@@ -76,16 +76,16 @@ methaneTables =
 spec :: Spec
 spec = describe "characterizedFlowIds" $ do
     it "counts every flow the read-side lookup covers, not just the one the factor resolved to" $
-        characterizedFlowIds ammoniaTables bioFlows
+        characterizedFlowIds M.empty ammoniaTables bioFlows
             `shouldBe` S.fromList [bfId ammoniaUrban, bfId ammoniaRural]
 
     it "leaves a flow no factor reaches out of the set" $
-        S.member (bfId methane) (characterizedFlowIds ammoniaTables bioFlows)
+        S.member (bfId methane) (characterizedFlowIds M.empty ammoniaTables bioFlows)
             `shouldBe` False
 
     it "lets a collection's reach be the union of its methods' sets" $
         S.size
             ( S.unions
-                (map (`characterizedFlowIds` bioFlows) [ammoniaTables, methaneTables])
+                (map (\t -> characterizedFlowIds M.empty t bioFlows) [ammoniaTables, methaneTables])
             )
             `shouldBe` 3

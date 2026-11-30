@@ -129,6 +129,6 @@ spec = describe "expandProxyEdges" $ do
         let edges = [proxyEdge (nameKey "phosphorus") (nameKey "phosphate") 0.5]
             tablesNoProxy = buildMethodTables mempty defaultUnitConfig M.empty baseMappings
             tablesProxy = buildMethodTables mempty defaultUnitConfig M.empty (expandProxyEdges byNameTargets edges baseMappings)
-            lookup' ts = lookupCFForFlow ts (bfId phosphateFlow) (Just phosphateFlow)
+            lookup' ts = lookupCFForFlow M.empty ts (bfId phosphateFlow) (Just phosphateFlow)
         lookup' tablesNoProxy `shouldBe` Nothing
         fmap cfValue (lookup' tablesProxy) `shouldBe` Just 1.0 -- 2.0 * 0.5

@@ -693,7 +693,7 @@ spec = do
                             , methodFactors = rows
                             }
                 let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-                pure [cfValue <$> lookupCFForFlow tables (bfId f) (Just f) | f <- [trivalent, hexavalent]]
+                pure [cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f) | f <- [trivalent, hexavalent]]
             spelled unstated iii vi =
                 [ mkCFComp unstated "air" "" 7.9836e-5
                 , mkCFComp unstated "air" "high. pop." 7.9836e-5
@@ -738,7 +738,7 @@ spec = do
                 let target = mkFlow targetId "phosphate" Water Nothing
                     probe = mkFlow probeId "phosphate" Water Nothing
                     tables = buildMethodTables mempty defaultUnitConfig M.empty (mappings target)
-                pure (cfValue <$> lookupCFForFlow tables probeId (Just probe))
+                pure (cfValue <$> lookupCFForFlow M.empty tables probeId (Just probe))
 
         it "loses the key to a larger factor a proxy match carries" $ do
             served <-

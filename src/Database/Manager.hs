@@ -1220,7 +1220,7 @@ buildMethodTablesFor manager dbName collection db method = do
         -- Precompute per-activity weights for regionalized methods so subsequent
         -- scoring is a dot product instead of one biosphere-triple walk per pid.
         !tables = fillRegionalActivityWeights unitConfig mUnits mFlows db hier withBroadcast
-    mapM_ (reportProgress Warning) (contestedWarning (contestedFactors cmap raw expanded))
+    mapM_ (reportProgress Warning) (contestedWarning (contestedFactors cmap mUnits raw expanded))
     mapM_ (reportProgress Warning) (regionalGapWarning (mtRegionalActivityWeights tables))
     mapM_
         (reportProgress Warning)
@@ -4576,7 +4576,7 @@ databaseCoverageReport manager dbName mCollection = do
         let methods = mcMethods mc
         tables <- mapM (mapMethodToTablesCached manager dbName (CollectionName collName) db) methods
         mappings <- mapM (effectiveMethodMappings manager dbName (CollectionName collName) db) methods
-        let characterized = S.size (S.unions (map (`characterizedFlowIds` dbBioFlows db) tables))
+        let characterized = S.size (S.unions (map (\t -> characterizedFlowIds (dbUnits db) t (dbBioFlows db)) tables))
             total = fromIntegral (dbBiosphereCount db)
         pure (Coverage.collectionBridges collName total characterized mappings)
 
