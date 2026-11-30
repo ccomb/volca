@@ -24,6 +24,7 @@ Three properties are pinned:
 -}
 module SimaProWriterSpec (spec) where
 
+import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
 import qualified Data.ByteString as BS
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
@@ -40,12 +41,14 @@ import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
+import Method.Types (buildCompartmentMapFromCSV)
 import SimaPro.Parser (SimaProFile (..), parseSimaProCSV)
 import SimaPro.Writer (
     checkSimaProExportable,
     defaultWriterConfig,
     escapeField,
     formatAmount,
+    inSimaProWords,
     serializeSimaProCSV,
     serializeSimaProCSVWithWarnings,
  )
@@ -400,8 +403,10 @@ serBytes db =
 spec :: Spec
 spec = describe "SimaPro.Writer round-trip" $ do
     describe "the subcompartment of an elementary flow" $ do
-        let writtenAt place = serBytes (emissionDb (Just (Compartment Air (Just place))))
-            notesAt place = either (const []) snd (serializeSimaProCSVWithWarnings defaultWriterConfig (emissionDb (Just (Compartment Air (Just place)))))
+        let compartments = either error id (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
+            respelt place = inSimaProWords compartments (emissionDb (Just (Compartment Air (Just place))))
+            writtenAt = serBytes . fst . respelt
+            notesAt = snd . respelt
         it "writes SimaPro's word for the place VoLCA names" $
             writtenAt "urban air close to ground" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
 
@@ -415,6 +420,19 @@ spec = describe "SimaPro.Writer round-trip" $ do
         it "keeps the database's word for a place SimaPro has none for, and says so" $ do
             writtenAt "beside the chimney" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;beside the chimney;")
             notesAt "beside the chimney" `shouldSatisfy` any (\n -> "subcompartment" `T.isInfixOf` n && "air, beside the chimney" `T.isInfixOf` n)
+
+        it "counts the places it names" $
+            notesAt "beside the chimney" `shouldSatisfy` any ("(1):" `T.isInfixOf`)
+
+        it "says nothing of a place no line of the file writes" $ do
+            let db = emissionDb (Just (Compartment Air (Just "urban air close to ground")))
+                unused = BiosphereFlow (testUUID 0xc1) "Unused emission" (testUUID 0x01) M.empty Nothing Nothing (Just (Compartment Air (Just "beside the chimney")))
+            snd (inSimaProWords compartments db{sdbBioFlows = M.insert (bfId unused) unused (sdbBioFlows db)}) `shouldBe` []
+
+        it "keeps a word that is already SimaPro's, even through a table that does not know it" $ do
+            let (db, said) = inSimaProWords mempty (emissionDb (Just (Compartment Air (Just "high. pop."))))
+            serBytes db >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
+            said `shouldBe` []
 
     it "(pure) formatAmount round-trips integral and fractional values" $ do
         formatAmount 100 `shouldBe` "100"

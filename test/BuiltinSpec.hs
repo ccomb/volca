@@ -4,7 +4,6 @@ module BuiltinSpec (spec) where
 
 import Builtin
 import qualified Data.ByteString.Lazy as BL
-import Data.Functor (void)
 import Data.List (nub)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
@@ -12,7 +11,6 @@ import Test.Hspec
 
 import Method.ParserCSV (parseMethodCSVBytes)
 import Method.SimaProScoring (factorClashes)
-import Method.Types (buildCompartmentMapFromCSV)
 
 import API.Routes (groupSetsOf, readGroups, readyGroupSets)
 import API.Types (GroupSet (..))
@@ -34,9 +32,6 @@ spec = describe "Builtin" $ do
             , (BuiltinUnits, "data/units.csv")
             , (BuiltinEnergyDensities, "data/energy_density.csv")
             ]
-
-    it "reads the compartment table it carries" $
-        void (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments)) `shouldBe` Right ()
 
     it "carries every method of data/methods/ byte for byte" $
         mapM_
