@@ -421,16 +421,31 @@ class TestExport:
             client.export_database("ecospold2", package="tarball")
         session.post.assert_not_called()
 
-    def test_omitted_notes_point_at_the_report_in_the_package(self, mocked_client):
+    def test_package_notes_end_on_the_report_in_the_zip(self, mocked_client):
         import json
 
         from volca import ExportNoteWarning
 
         client, session = mocked_client
-        _raw(session, b"x", report=urllib.parse.quote(json.dumps({"notes": [], "omitted": 3})))
+        report = {"notes": [{"level": "changed", "sentence": "3 inputs link to no supplier.", "items": [], "count": 3}], "omitted": 2}
+        _raw(session, b"x", report=urllib.parse.quote(json.dumps(report)))
         with pytest.warns(ExportNoteWarning) as caught:
             client.export_database("ecospold2")
-        assert [str(w.message) for w in caught] == ["3 more notes did not fit in the answer; EXPORT-REPORT.json in the zip has them all"]
+        assert [str(w.message) for w in caught] == [
+            "3 inputs link to no supplier.",
+            "2 more notes did not fit in the answer",
+            "Read EXPORT-REPORT.json in the zip for the items of these notes.",
+        ]
+
+    def test_package_without_notes_points_nowhere(self, mocked_client):
+        import json
+        import warnings
+
+        client, session = mocked_client
+        _raw(session, b"x", report=urllib.parse.quote(json.dumps({"notes": [], "omitted": 0})))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            client.export_database("ecospold2")
 
     def test_document_file_reads_the_database_it_names(self, mocked_client):
         client, session = mocked_client
