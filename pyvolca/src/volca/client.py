@@ -159,6 +159,10 @@ class ExportNoteWarning(UserWarning):
         self.count = count
         super().__init__("".join([sentence, *("\n  " + item for item in items)]))
 
+    def __reduce__(self):
+        # Rebuilt from its four parts: the message alone does not give them back.
+        return (type(self), (self.level, self.sentence, self.items, self.count))
+
 
 def _warn_export_notes(headers: Any) -> None:
     """Warn once per note of an export's ``X-Volca-Export-Report``, refusals

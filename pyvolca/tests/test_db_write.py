@@ -441,6 +441,22 @@ class TestExport:
         ]
         assert caught[0].message.items == ["Ironing"] and caught[0].message.count == 1
 
+    def test_note_warning_survives_a_copy_and_a_pickle(self):
+        import copy
+        import pickle
+
+        from volca import ExportNoteWarning
+
+        note = ExportNoteWarning("refused", "1 name is too long:", ["Ironing"], 1)
+        for again in (copy.copy(note), pickle.loads(pickle.dumps(note))):
+            assert (again.level, again.sentence, again.items, again.count, str(again)) == (
+                "refused",
+                "1 name is too long:",
+                ["Ironing"],
+                1,
+                "1 name is too long:\n  Ironing",
+            )
+
     def test_report_that_does_not_read_falls_back_on_the_lines(self, mocked_client):
         client, session = mocked_client
         _raw(session, b"x", warnings_header=urllib.parse.quote("first\nsecond"), report="%7Bnot%20json")

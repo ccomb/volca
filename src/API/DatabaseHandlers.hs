@@ -1371,20 +1371,31 @@ exportHeaders notes = addHeader (encodeExportWarnings (map noteLines notes)) . a
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within
-'warningHeaderBudget'. The notes a reader may refuse the file over come first,
-then the flows left unlinked, then the rest. A note that does not fit whole
-goes without its items, keeping its level, sentence and count; one that does
-not fit even so is counted in @omitted@, and the notes after it still go in.
+'reportHeaderBudget'. The notes a reader may refuse the file over come first,
+then the flows left unlinked, then the rest. Every note gets its level,
+sentence and count before any note gets its items: a note that does not fit
+even so is counted in @omitted@, and the notes after it still go in. The items
+then go back, note by note in the same order, as many of each as still fit.
 -}
 encodeExportReport :: [ExportNote] -> Text
-encodeExportReport notes = encode (foldl' admit (ExportReport [] 0) (sortOn enLevel notes))
+encodeExportReport notes = encode (ExportReport (withItems [] kept) (length notes - length kept))
   where
-    admit :: ExportReport -> ExportNote -> ExportReport
-    admit report note = fromMaybe report{erOmitted = erOmitted report + 1} (find fits [report{erNotes = erNotes report <> [shown]} | shown <- [note, note{enItems = []}]])
+    kept :: [ExportNote]
+    kept = foldl' (\taken note -> if fits (map bare (taken <> [note])) then taken <> [note] else taken) [] (sortOn enLevel notes)
+
+    withItems :: [ExportNote] -> [ExportNote] -> [ExportNote]
+    withItems done [] = done
+    withItems done (note : rest) = withItems (done <> [fromMaybe (bare note) (find (\shown -> fits (done <> [shown] <> map bare rest)) (longestFirst note))]) rest
+
+    longestFirst :: ExportNote -> [ExportNote]
+    longestFirst note = [note{enItems = take k (enItems note)} | k <- [length (enItems note), length (enItems note) - 1 .. 1]]
+
+    bare :: ExportNote -> ExportNote
+    bare note = note{enItems = []}
 
     -- Measured with the most notes the report could leave out, so the count written never pushes it past the budget.
-    fits :: ExportReport -> Bool
-    fits report = T.length (encode report{erOmitted = length notes}) <= warningHeaderBudget
+    fits :: [ExportNote] -> Bool
+    fits shown = T.length (encode (ExportReport shown (length notes))) <= reportHeaderBudget
 
     encode :: ExportReport -> Text
     encode = T.decodeUtf8 . urlEncode False . BSL.toStrict . A.encode
@@ -1396,27 +1407,25 @@ A header is not a log. An ILCD export of a full database names every activity it
 approximated, which on a twenty-thousand-activity database runs to hundreds of kilobytes,
 and a header that long is refused by every proxy and HTTP client on the way back: the
 archive itself is lost along with the warnings. So the header carries as many whole
-warnings as fit in 'warningHeaderBudget' and then says how many it left out, which is the
+warnings as fit in 'linesHeaderBudget' and then says how many it left out, which is the
 one thing a caller cannot work out for itself.
 -}
 encodeExportWarnings :: [Text] -> Text
-encodeExportWarnings warnings = encode (kept ++ [omitted | not (null dropped)])
+encodeExportWarnings warnings = encode (kept ++ [omitted (length dropped) | not (null dropped)])
   where
     encode :: [Text] -> Text
     encode = T.decodeUtf8 . urlEncode False . T.encodeUtf8 . T.intercalate "\n"
 
+    -- Room kept for the line counting the rest, at its longest, so it never pushes the header past the budget.
     kept :: [Text]
-    kept = fitting warningHeaderBudget warnings
+    kept = fitting (linesHeaderBudget - T.length (encode [omitted (length warnings)]) - 3) warnings
 
     dropped :: [Text]
     dropped = drop (length kept) warnings
 
-    omitted :: Text
-    omitted = "and " <> T.pack (show n) <> plural <> ", too many to carry in a header"
+    omitted :: Int -> Text
+    omitted n = "and " <> T.pack (show n) <> plural <> ", too many to carry in a header"
       where
-        n :: Int
-        n = length dropped
-
         plural :: Text
         plural = if n == 1 then " further warning" else " further warnings"
 
@@ -1431,12 +1440,18 @@ encodeExportWarnings warnings = encode (kept ++ [omitted | not (null dropped)])
         cost :: Int
         cost = T.length (encode [w]) + 3 -- the encoded newline that joins it
 
-{- | How much encoded text the warning header may hold. Well under the 4 kB a reverse
-proxy typically allows one response header, which is itself well under what an HTTP
-client will read.
+{- | How much encoded text the report header may hold. With 'linesHeaderBudget',
+3000 for both: well under the 4 kB a reverse proxy typically allows all the
+headers of an answer, which is itself well under what an HTTP client will read.
 -}
-warningHeaderBudget :: Int
-warningHeaderBudget = 3000
+reportHeaderBudget :: Int
+reportHeaderBudget = 2000
+
+{- | How much encoded text the header of lines may hold, the smaller share: it
+serves only clients older than the report, until it goes.
+-}
+linesHeaderBudget :: Int
+linesHeaderBudget = 1000
 
 -- | Fail with this status, the sentence as the body a client shows.
 failWith :: ServerError -> Text -> AppM a

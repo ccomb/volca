@@ -445,6 +445,13 @@ renamedProducts sdb = map changed (products renamed)
 -- | How many datasets a warning concerns, and the first ten of them, the latest first.
 data Tally = Tally !Int ![Text]
 
+-- | One kind of note the datasets as written can call for: its level, its sentence, and what each dataset gives it to name.
+data NoteKind = NoteKind
+    { nkLevel :: !NoteLevel
+    , nkSentence :: !Text
+    , nkNames :: Written1 -> Maybe Text
+    }
+
 tally :: Tally -> Maybe Text -> Tally
 tally t Nothing = t
 tally (Tally n named) (Just name)
@@ -460,36 +467,36 @@ them kept for a second pass holds the whole database several times over,
 before the first byte of the file is sent.
 -}
 blockWarnings :: WriterOptions -> SimpleDatabase -> [ExportNote]
-blockWarnings opts sdb = catMaybes (zipWith counted [(level, what) | (level, what, _) <- kinds] (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb))) ++ repeatedNames sdb
+blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb))) ++ repeatedNames sdb
   where
     readOne :: [Tally] -> Written1 -> [Tally]
-    readOne tallies w = forced (zipWith (\(_, _, says) t -> tally t (says w)) kinds tallies)
+    readOne tallies w = forced (zipWith (\kind t -> tally t (nkNames kind w)) kinds tallies)
 
     -- Every tally taken now, so none is left holding the dataset for later.
     forced :: [Tally] -> [Tally]
     forced tallies = foldr seq () tallies `seq` tallies
 
-    counted :: (NoteLevel, Text) -> Tally -> Maybe ExportNote
+    counted :: NoteKind -> Tally -> Maybe ExportNote
     counted _ (Tally 0 _) = Nothing
-    counted (level, what) (Tally n named) = Just (ExportNote level ("EcoSpold 1: " <> T.pack (show n) <> " " <> what) (reverse named) n)
+    counted kind (Tally n named) = Just (ExportNote (nkLevel kind) ("EcoSpold 1: " <> T.pack (show n) <> " " <> nkSentence kind) (reverse named) n)
 
     naming :: Bool -> Text -> Maybe Text
     naming concerned name = if concerned then Just name else Nothing
 
     -- Refused where a reader checking the schema rejects the file; Changed where the file says less, or otherwise.
-    kinds :: [(NoteLevel, Text, Written1 -> Maybe Text)]
+    kinds :: [NoteKind]
     kinds =
-        [ (Changed, "datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:", \w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); SingleProduct -> Nothing; Keyed _ _ -> Nothing)
-        , (Changed, "datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:", \w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); Keyed FromShares _ -> Nothing; Keyed (SharesOverPrices _) _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
-        , (Changed, "datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:", \w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); Keyed FromPrices _ -> Nothing; Keyed FromShares _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
-        , (Changed, "datasets declare shares adding up to other than 100 %, written scaled to 100 %:", \w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
-        , (Changed, "datasets have a share formula, which the format has no place for, and are written at the share's value:", \w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
-        , (Changed, "datasets state one flow on several lines, written as one line of their total, the comment of the first kept:", \w -> naming (length (w1Lines w) < length (exchanges (w1Activity w))) (nameOf w))
-        , (Refused, "datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> listed w (tooLong w))
-        , (Refused, "datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> listed w (overLong w))
-        , (Changed, "datasets carry a CAS number the schema refuses, which is left out:", \w -> listed w (refusedCAS w))
-        , (Changed, "datasets name a place spelt as the code the format writes for another, so it reads back as that other place:", \w -> listed w (nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w))))
-        , (Refused, "datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:", \w -> let numbers = map fst (w1Lines w) in naming (length (nubOrd numbers) < length numbers) (nameOf w))
+        [ NoteKind Changed "datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:" (\w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); SingleProduct -> Nothing; Keyed _ _ -> Nothing)
+        , NoteKind Changed "datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:" (\w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); Keyed FromShares _ -> Nothing; Keyed (SharesOverPrices _) _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
+        , NoteKind Changed "datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:" (\w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); Keyed FromPrices _ -> Nothing; Keyed FromShares _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
+        , NoteKind Changed "datasets declare shares adding up to other than 100 %, written scaled to 100 %:" (\w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
+        , NoteKind Changed "datasets have a share formula, which the format has no place for, and are written at the share's value:" (\w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
+        , NoteKind Changed "datasets state one flow on several lines, written as one line of their total, the comment of the first kept:" (\w -> naming (length (w1Lines w) < length (exchanges (w1Activity w))) (nameOf w))
+        , NoteKind Refused "datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (tooLong w))
+        , NoteKind Refused "datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (overLong w))
+        , NoteKind Changed "datasets carry a CAS number the schema refuses, which is left out:" (\w -> listed w (refusedCAS w))
+        , NoteKind Changed "datasets name a place spelt as the code the format writes for another, so it reads back as that other place:" (\w -> listed w (nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w))))
+        , NoteKind Refused "datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> let numbers = map fst (w1Lines w) in naming (length (nubOrd numbers) < length numbers) (nameOf w))
         ]
 
     -- A dataset named with what it holds that concerns this kind, if anything does.

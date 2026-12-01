@@ -517,13 +517,13 @@ instance ToSchema FunctionalUnit where
 -- FromJSON instances needed for API conversion
 -- (FromJSON (SearchResults a) above)
 
--- openapi3 cannot derive ToSchema for BSL.ByteString directly
-
 {- | The two headers an export answers with: the notes as lines of text, which
 clients of revision 133 and earlier read, and the same notes as a JSON report,
 each with its level.
 -}
 type ExportHeaders = '[Header "X-Volca-Export-Warnings" Text, Header "X-Volca-Export-Report" Text]
+
+-- openapi3 cannot derive ToSchema for BSL.ByteString directly
 
 newtype BinaryContent = BinaryContent BSL.ByteString
 

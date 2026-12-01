@@ -95,6 +95,7 @@ import System.FilePath (joinPath, splitDirectories, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import Types
@@ -150,25 +151,27 @@ ilcdProcessUUID sharedActUUIDs (actUUID, prodUUID)
             BS.unpack (TE.encodeUtf8 ("process:" <> processRefText (ProcessRef actUUID prodUUID)))
     | otherwise = actUUID
 
-{- | One warning per activity whose products 'ilcdProcessUUID' spreads over
-several process datasets. Every product is kept, but ILCD has no way to say
-the datasets came from one activity, so a re-import yields independent
+{- | The activities whose products 'ilcdProcessUUID' spreads over several
+process datasets, in one note. Every product is kept, but ILCD has no way to
+say the datasets came from one activity, so a re-import yields independent
 single-output activities – the grouping is the one thing the export loses,
 and the caller deserves to hear about it rather than discover it on re-import.
-Empty when every activity UUID is unique.
+One note for them all, so a database of thousands of such activities leaves
+room in the answer for the export's other notes. Empty when every activity
+UUID is unique.
 -}
-splitWarnings :: SimpleDatabase -> [Text]
+splitWarnings :: SimpleDatabase -> [ExportNote]
 splitWarnings db =
-    [ "multi-output activity \""
-        <> activityName act
-        <> "\" (UUID "
-        <> uuidText actUUID
-        <> "): its "
-        <> T.pack (show (length acts))
-        <> " products export as separate processes; their grouping is lost on re-import"
-    | (actUUID, acts@(act : _ : _)) <- M.toAscList byActivity
+    [ itemized Changed (T.pack (show (length split)) <> " activities of several products export as separate processes, which a re-import does not group back:") split
+    | not (null split)
     ]
   where
+    split :: [Text]
+    split =
+        [ "\"" <> activityName act <> "\" (UUID " <> uuidText actUUID <> "): " <> T.pack (show (length acts)) <> " products"
+        | (actUUID, acts@(act : _ : _)) <- M.toAscList byActivity
+        ]
+
     byActivity = M.fromListWith (++) [(actUUID, [act]) | ((actUUID, _), act) <- M.toAscList (sdbActivities db)]
 
 --------------------------------------------------------------------------------

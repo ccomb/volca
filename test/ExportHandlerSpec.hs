@@ -381,7 +381,17 @@ spec = do
             fmap (\r -> length (erNotes r) + erOmitted r) (decoded plenty) `shouldBe` Just 500
             fmap (all ((== 1) . enCount) . erNotes) (decoded plenty) `shouldBe` Just True
 
-        it "keeps a note too long to fit, without its items, rather than leaving out every note after it" $ do
+        it "keeps both headers together within 3000 characters, under the 4 kB a proxy allows the headers of an answer" $ do
+            let plenty = [itemized Changed (T.pack ("note " <> show n)) [T.replicate 40 "x"] | n <- [1 :: Int .. 500]]
+            T.length (encodeExportWarnings (map noteLines plenty)) + T.length (encodeExportReport plenty) `shouldSatisfy` (<= 3000)
+
+        it "gives every note its sentence before any note its items" $ do
+            let long = itemized Refused "14 datasets name a place too long:" [T.replicate 250 (T.pack (show n)) | n <- [1 :: Int .. 14]]
+                later = [changed (T.pack ("change " <> show n)) | n <- [1 :: Int .. 8]]
+            fmap (\r -> (length (erNotes r), erOmitted r)) (decoded (long : later)) `shouldBe` Just (9, 0)
+            fmap (any (not . null . enItems) . erNotes) (decoded (long : later)) `shouldBe` Just True
+
+        it "keeps a note too long to fit with the items that fit, rather than leaving out every note after it" $ do
             let long = itemized Refused "12 datasets hold a name longer than 255 characters:" [T.replicate 300 (T.pack (show n)) | n <- [1 :: Int .. 12]]
-            fmap (\r -> (map (\n -> (enLevel n, length (enItems n), enCount n)) (erNotes r), erOmitted r)) (decoded [long, changed "a change"])
-                `shouldBe` Just ([(Refused, 0, 12), (Changed, 0, 0)], 0)
+            fmap (\r -> (map (\n -> (enLevel n, length (enItems n) < 10, enCount n)) (erNotes r), erOmitted r)) (decoded [long, changed "a change"])
+                `shouldBe` Just ([(Refused, True, 12), (Changed, True, 0)], 0)

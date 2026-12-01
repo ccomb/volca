@@ -71,7 +71,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
-import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Numeric (readHex)
 
 import qualified Data.IntMap.Strict as IM
@@ -394,7 +394,7 @@ linked by openLCA to a producer of the package, and formulas are written as
 their values.
 -}
 warnings :: Context -> [Written] -> [ExportNote]
-warnings cx processes = map changed (splitWarnings (cxDb cx)) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
+warnings cx processes = splitWarnings (cxDb cx) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
   where
     acts = M.elems (sdbActivities (cxDb cx))
     counted (what, named) = case named of
