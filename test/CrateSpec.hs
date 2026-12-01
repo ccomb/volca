@@ -36,7 +36,7 @@ input licence =
         , ciDescription = Just "A loaf, baked in France"
         , ciPublished = fromGregorian 2026 10 4
         , ciLicence = licence
-        , ciRequires = [ecoinvent]
+        , ciRequires = [Declared ecoinvent]
         , ciFormat = EcoSpold2
         , ciChanges = Nothing
         , ciMadeFrom = ReadFrom sources
@@ -169,11 +169,11 @@ spec = do
 
     describe "requiredReleases" $ do
         it "reads the release of every dependency" $
-            requiredReleases "bread" (M.fromList [("ei", config "ei" (Just ecoinvent))]) ["ei"] `shouldBe` Right [ecoinvent]
+            requiredReleases (M.fromList [("ei", config "ei" (Just ecoinvent))]) ["ei"] `shouldBe` [Declared ecoinvent]
 
-        it "refuses a dependency with no release, naming each one" $
-            requiredReleases "bread" (M.fromList [("ei", config "ei" Nothing), ("agb", config "agb" Nothing)]) ["ei", "agb"]
-                `shouldBe` Left "Declare the release of ei, agb before packaging bread: the package names the published databases it links to, so a reader's engine can tell whether it holds them."
+        it "keeps a dependency with no release, as undeclared" $
+            requiredReleases (M.fromList [("a", config "a" (Just ecoinvent)), ("b", (config "b" Nothing){dcDisplayName = "B"})]) ["a", "b"]
+                `shouldBe` [Declared ecoinvent, Undeclared "B"]
 
     describe "packageExport" $ do
         it "holds the export unchanged beside its description" $ do
@@ -229,7 +229,7 @@ spec = do
 
         it "reads back as its export alone, requiring no more than it did" $ do
             bytes <- packaged
-            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [ecoinvent]))
+            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [Declared ecoinvent]))
 
     describe "a child's package" $ do
         let modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Nothing}}
@@ -284,7 +284,16 @@ spec = do
         let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionNotRequired, ownAcceptance = AcceptanceAsked (Counted ReadersNamed)}
         it "reads back the export, its licence and the releases it requires" $ do
             bytes <- packed "bread" (input own)
-            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [ecoinvent]))
+            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [Declared ecoinvent]))
+
+        it "reads back a release that is not declared" $ do
+            let undeclared = (input LicenceUnstated){ciRequires = [Declared ecoinvent, Undeclared "B"]}
+            bytes <- packed "bread" undeclared
+            fmap pkRequires <$> openPackage bytes `shouldBe` Right (Just [Declared ecoinvent, Undeclared "B"])
+            let release = entity "#release-1" (crateMetadata "bread" undeclared measuredPayload)
+            (release >>= field "name") `shouldBe` Just (String "B")
+            (release >>= field "version") `shouldBe` Nothing
+            (release >>= field "description" >>= text) `shouldSatisfy` maybe False ("not declared" `T.isInfixOf`)
 
         it "reads a standard licence back from its SPDX page" $ do
             bytes <- packed "bread" (input (LicenceStandard CCBY))
@@ -295,7 +304,7 @@ spec = do
             fmap pkPayload <$> openPackage tampered `shouldBe` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
 
         it "reads back a package written with its export under payload/" $
-            fmap (\p -> (pkPayload p, pkRequires p)) <$> openPackage legacyPackage `shouldBe` Right (Just (payload, [ecoinvent]))
+            fmap (\p -> (pkPayload p, pkRequires p)) <$> openPackage legacyPackage `shouldBe` Right (Just (payload, [Declared ecoinvent]))
 
         it "reads a zip without a description as no package" $
             fmap pkPayload <$> openPackage (zipFiles [("data.csv", "a,b")]) `shouldBe` Right Nothing

@@ -21,6 +21,7 @@ module Database.Crate (
     traceFile,
     Packaging (..),
     parsePackaging,
+    Required (..),
     requiredReleases,
     Payload (..),
     payloadOf,
@@ -44,7 +45,6 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Either (partitionEithers)
 import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.Map.Strict as M
@@ -78,24 +78,23 @@ parsePackaging = maybe (Right Plain) (named . T.toLower . T.strip)
     named "ro-crate" = Right RoCrate
     named other = Left ("unknown package: " <> other <> " (expected ro-crate)")
 
-{- | The releases of the databases a package links to. A dependency with no
-release declared refuses the package, every such one named: a package that
-cannot say what it was built on leaves its reader nothing to check.
+{- | The databases a package links to: each by its published release, or by
+its name when it declares none, so the package says what it was built on as
+far as the engine knows it.
 -}
-requiredReleases :: Text -> M.Map Text DatabaseConfig -> [Text] -> Either Text [Release]
-requiredReleases name configs deps = case partitionEithers (map releaseOf deps) of
-    ([], releases) -> Right releases
-    (undeclared, _) ->
-        Left
-            ( "Declare the release of "
-                <> T.intercalate ", " undeclared
-                <> " before packaging "
-                <> name
-                <> ": the package names the published databases it links to, so a reader's engine can tell whether it holds them."
-            )
+requiredReleases :: M.Map Text DatabaseConfig -> [Text] -> [Required]
+requiredReleases configs = map required
   where
-    releaseOf :: Text -> Either Text Release
-    releaseOf dep = maybe (Left dep) Right (dcRelease =<< M.lookup dep configs)
+    required :: Text -> Required
+    required dep = case M.lookup dep configs of
+        Just config -> maybe (Undeclared (dcDisplayName config)) Declared (dcRelease config)
+        Nothing -> Undeclared dep
+
+-- | A database a package links to: its published release, or, when none is declared, its name alone.
+data Required
+    = Declared !Release
+    | Undeclared !Text
+    deriving (Eq, Show)
 
 -- | What the description of a packaged database says.
 data CrateInput = CrateInput
@@ -103,7 +102,7 @@ data CrateInput = CrateInput
     , ciDescription :: !(Maybe Text)
     , ciPublished :: !Day
     , ciLicence :: !Licence
-    , ciRequires :: ![Release]
+    , ciRequires :: ![Required]
     -- ^ The releases of the databases its exchanges link to
     , ciFormat :: !DatabaseFormat
     , ciChanges :: !(Maybe Changes)
@@ -461,9 +460,19 @@ refs several = A.toJSON (map ref several)
 releaseId :: Int -> Text
 releaseId n = "#release-" <> T.pack (show n)
 
--- | One release a package requires, as the published dataset it names, and its system model.
-releaseEntities :: Int -> Release -> [Value]
-releaseEntities n release =
+{- | One database a package requires: the published dataset its release names,
+and its system model; or, with no release declared, a dataset that says so.
+-}
+releaseEntities :: Int -> Required -> [Value]
+releaseEntities n (Undeclared name) =
+    [ object
+        [ "@id" .= releaseId n
+        , "@type" .= ("Dataset" :: Text)
+        , "name" .= name
+        , "description" .= ("Its release is not declared: a reader's engine cannot check whether it holds this database." :: Text)
+        ]
+    ]
+releaseEntities n (Declared release) =
     object
         ( [ "@id" .= releaseId n
           , "@type" .= ("Dataset" :: Text)
@@ -535,7 +544,7 @@ data Package = Package
     { pkPayload :: !BL.ByteString
     -- ^ The export it carries, checked against its digest
     , pkLicence :: !Licence
-    , pkRequires :: ![Release]
+    , pkRequires :: ![Required]
     }
 
 {- | Read an upload as a package. 'Nothing' when it is not one: not a zip, or a
@@ -562,7 +571,7 @@ data Described = Described
     { dPath :: !FilePath
     , dDigest :: !Text
     , dLicence :: !LicenceKeys
-    , dRequires :: ![Release]
+    , dRequires :: ![Required]
     }
 
 -- | Read back what 'crateMetadata' writes, following the graph's references.
@@ -583,10 +592,14 @@ described = A.withObject "RO-Crate description" $ \o -> do
                 own <- entity target
                 props <- properties own
                 LicenceKeys Nothing <$> (Just <$> own .: "description") <*> propertyValue "refuses" props <*> propertyValue "attribution" props <*> propertyValue "accept" props <*> propertyValue "usage" props
-        releaseOf :: Text -> Parser Release
+        releaseOf :: Text -> Parser Required
         releaseOf target = do
             dataset <- entity target
-            Release <$> dataset .: "name" <*> dataset .: "version" <*> (propertyValue "system model" =<< properties dataset)
+            name <- dataset .: "name"
+            version <- dataset .:? "version"
+            case version of
+                Just v -> Declared . Release name v <$> (propertyValue "system model" =<< properties dataset)
+                Nothing -> pure (Undeclared name)
     root <- entity "./"
     -- The export is the root's main entity; a package written before it named one holds it as the one part under payload/.
     mainEntity <- traverse refOf =<< root .:? "mainEntity"

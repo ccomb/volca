@@ -48,6 +48,7 @@ module API.DatabaseHandlers (
     saveScenarioHandler,
     dropScenarioHandler,
     exportDatabaseHandler,
+    packageRequirements,
     flowListsHandler,
     softwareHandler,
     documentFileHandler,
@@ -229,7 +230,7 @@ import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -1075,8 +1076,7 @@ body is a zip holding that export beside its RO-Crate description. With
 asked in order, and the report on every flow ('renamingFile') goes with the export: in the
 package, or else in a zip holding the two. Failures surface as HTTP errors:
 400 for an unknown format or package, data the target format cannot represent,
-a package whose dependency declares no release (refused before the export is
-built) or a configured flow list whose file cannot be read, 403 for a target
+or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
@@ -1221,7 +1221,7 @@ crateInput manager ld fmt modification = do
     history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
     made <- madeFrom manager ld
     pure $ do
-        requires <- requiredReleases name configs (dbDependsOn (ldDatabase ld))
+        let requires = requiredReleases configs (dbDependsOn (ldDatabase ld))
         changes <- fmap (changesOf (databaseProvenance configs config)) <$> history
         madeFrom' <- made
         Right
@@ -1700,7 +1700,7 @@ uploadDatabaseHandler mName mDesc src = do
                     , udZipData = maybe zipBytes pkPayload package
                     }
             licence = maybe LicenceUnstated pkLicence package
-            requires = maybe [] (map (`Requirement` Nothing) . pkRequires) package
+            (requires, message) = packageRequirements (foldMap pkRequires package)
         -- Handle the upload (extract, detect format)
         uploadsDir <- liftIO UploadedDB.getDatabaseUploadsDir
         result <- liftIO $ handleUpload uploadsDir uploadData (\_ -> return ())
@@ -1761,11 +1761,26 @@ uploadDatabaseHandler mName mDesc src = do
                 return $
                     UploadResponse
                         True
-                        "Database uploaded successfully"
+                        message
                         (Just $ urSlug uploadResult)
                         (Just $ formatToText $ urFormat uploadResult)
                         []
                         Nothing
+
+{- | What an uploaded package requires that the engine can check, and the
+upload's message, which names once each database the package links to
+without declaring its release.
+-}
+packageRequirements :: [Required] -> ([Requirement], Text)
+packageRequirements required = ([Requirement release Nothing | Declared release <- required], message)
+  where
+    undeclared :: [Text]
+    undeclared = [name | Undeclared name <- required]
+
+    message :: Text
+    message
+        | null undeclared = "Database uploaded successfully"
+        | otherwise = "Database uploaded successfully. Its package links to " <> T.intercalate ", " undeclared <> ", whose release it does not declare: that link cannot be checked."
 
 -- | Convert DatabaseManager.DatabaseStatus to API.DatabaseStatusAPI
 convertDbStatus :: DatabaseStatus -> DatabaseStatusAPI

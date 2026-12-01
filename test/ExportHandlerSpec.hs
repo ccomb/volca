@@ -13,7 +13,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
+import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, packageRequirements, softwareHandler)
 import API.Types (DatabaseExportRequest (..), ExportHeaders, FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
@@ -30,6 +30,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.UUID as UUID
+import Database.Crate (Required (..))
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
@@ -41,7 +42,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (drained)
-import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..))
+import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..))
 import Zip (zipFiles)
 
 {- | Run the export handler against an empty database manager. The success type
@@ -192,6 +193,16 @@ reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEnt
 
 spec :: Spec
 spec = do
+    describe "packageRequirements" $ do
+        it "says once that a dependency of an uploaded package cannot be checked" $ do
+            let ecoinvent = Release "ecoinvent" "3.12" Nothing
+                (requires, message) = packageRequirements [Declared ecoinvent, Undeclared "B"]
+            requires `shouldBe` [Requirement ecoinvent Nothing]
+            message `shouldBe` "Database uploaded successfully. Its package links to B, whose release it does not declare: that link cannot be checked."
+
+        it "says nothing more of a package whose every release is declared" $
+            snd (packageRequirements [Declared (Release "ecoinvent" "3.12" Nothing)]) `shouldBe` "Database uploaded successfully"
+
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
             res <- runExport "no-such-db" "simapro"
