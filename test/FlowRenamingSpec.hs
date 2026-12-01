@@ -50,7 +50,11 @@ flow n name medium sub cas =
         }
 
 target :: [BiosphereFlow] -> FlowTarget
-target fs = FlowTarget{ftFlows = fs, ftUnits = M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]], ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+target = targetNamed "list"
+
+-- | A target list of the flows given, under the name the report gives it.
+targetNamed :: Text -> [BiosphereFlow] -> FlowTarget
+targetNamed name fs = FlowTarget{ftName = name, ftFlows = fs, ftUnits = M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]], ftLeftOut = [], ftSubcompartments = AtTheirPlace}
 
 unitNamed :: Text -> Unit
 unitNamed name = Unit (generateUnitUUID name) name name ""
@@ -95,23 +99,24 @@ spec = do
     describe "decideRename" decideSpec
     describe "renameElementaryFlows" renameSpec
     describe "a SimaPro substance list as target" simaProSpec
+    describe "several targets, in order" orderedSpec
     describe "renamingReportCSV" $ do
         it "writes the header the report promises" $
             takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
-                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,unit_factors,rules,place,kept_because,candidates"
+                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,target_list,unit_factors,rules,place,kept_because,passed_over,candidates"
         it "writes what each flow became, or why it kept its name" $ do
             let radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
                 radonT = inUnit "Bq" (flow 23 "Radon-222" Water (Just "surface water") Nothing)
                 zinc = flow 14 "Zinc" Air air Nothing
                 rows =
-                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt)
-                    , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) []))
-                    , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg"))
+                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt "list") [Passed "method" NoCandidate]
+                    , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) [])) []
+                    , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg")) []
                     ]
             drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
-                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,Bq=1;kBq=1000,name;synonym table,respelt,,"
-                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,several candidates,\"Zinc (air, urban air close to ground);Zinc II (air)\""
-                           , "Zinc,air,urban air close to ground,kg,,,,kg,,m3=,,,unknown unit conversion,"
+                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,list,Bq=1;kBq=1000,name;synonym table,respelt,,method: no candidate,"
+                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,,several candidates,,\"Zinc (air, urban air close to ground);Zinc II (air)\""
+                           , "Zinc,air,urban air close to ground,kg,,,,kg,,,m3=,,,unknown unit conversion,,"
                            ]
 
 decideSpec :: Spec
@@ -238,7 +243,7 @@ inUnit :: Text -> BiosphereFlow -> BiosphereFlow
 inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets))
+renameInto rows targets = renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets) :| [])
 
 densities :: EnergyDensityMap
 densities = either error id (buildEnergyDensityMapFromCSV (BL8.pack "flow_name,value,target_unit,native_unit\nWater,0.001,m3,kg\n"))
@@ -291,7 +296,7 @@ simaProSpelling =
 
 renameIntoSimaPro :: [SimaProSubstance] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
 renameIntoSimaPro substances =
-    renameElementaryFlows (renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList substances [])))
+    renameElementaryFlows (renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList substances [])) :| [])
 
 -- | Each flow a line points at, by name and subcompartment.
 placesOfLines :: SimpleDatabase -> [(Text, Maybe Text)]
@@ -327,6 +332,77 @@ simaProSpec = do
     it "says how many rows of a section it could not file under a medium" $
         ftLeftOut (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList [] [UnreadSection "Odd things" 3]))
             `shouldBe` ["3 rows of simapro are left out: their section \"Odd things\" files no substance under a medium."]
+
+-- | Rename after a method's flows first, then a list's.
+renameThrough :: [BiosphereFlow] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
+renameThrough method list =
+    renameElementaryFlows (renameContext tables (targetNamed "method" method) :| [renameContext tables (targetNamed "list" list)])
+  where
+    tables = RenamingTables unitTable densities compartments (synonyms [])
+
+-- | Each flow's decision, the list that renamed it, and the targets it passed over, by source name.
+routes :: [ReportRow] -> [(Text, Text, Maybe Text, [(Text, Text)])]
+routes rows =
+    [ (bfName (rrSource r), d, listOf (rrDecision r), [(psTarget p, d') | p <- rrPassed r, (_, d') <- decisions [r{rrDecision = Kept (psWhy p)}]])
+    | r <- rows
+    , (_, d) <- decisions [r]
+    ]
+  where
+    listOf = \case
+        Renamed{rnTargetList = l} -> Just l
+        Kept _ -> Nothing
+
+orderedSpec :: Spec
+orderedSpec = do
+    let lead = flow 61 "Lead" Air air Nothing
+        leadT = flow 71 "Lead" Air air Nothing
+    it "renames a flow the method does not hold into the list's, and says the method was passed over" $
+        routes (snd (renameThrough [] [leadT] (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Lead", "renamed Lead", Just "list", [("method", "no candidate")])]
+
+    it "keeps a flow two flows of the method qualify for, never asking the list" $
+        routes (snd (renameThrough [flow 81 "Lead" Air air Nothing, flow 82 "Lead" Air air Nothing] [leadT] (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Lead", "several", Nothing, [])]
+
+    it "renames through the list a flow the method states in a unit no flow is measured in" $
+        routes (snd (renameThrough [inUnit "kg CO2 eq" (flow 83 "Lead" Air air Nothing)] [leadT] (inventory [lead] [line lead "kg" 1])))
+            `shouldBe` [("Lead", "renamed Lead", Just "list", [("method", "target unit unknown")])]
+
+    it "renames through the list a flow whose line does not convert into the method's unit" $ do
+        let gas = flow 62 "Argon" Air air Nothing
+        routes (snd (renameThrough [flow 84 "Argon" Air air Nothing] [inUnit "m3" (flow 72 "Argon" Air air Nothing)] (inventory [gas] [line gas "m3" 1])))
+            `shouldBe` [("Argon", "renamed Argon", Just "list", [("method", "no conversion m3 to kg")])]
+
+    it "renames through the list a flow whose method target a kept flow's identifier holds" $ do
+        let kept = flow 85 "Noise" Water Nothing Nothing
+            (sdb, rows) = renameThrough [flow 85 "Lead" Air air Nothing] [leadT] (inventory [kept, lead] [line kept "kg" 1, line lead "kg" 1])
+        routes rows `shouldBe` [("Lead", "renamed Lead", Just "list", [("method", "id held, Lead")]), ("Noise", "no candidate", Nothing, [("method", "no candidate")])]
+        fmap bfName (M.lookup (bfId kept) (sdbBioFlows sdb)) `shouldBe` Just "Noise"
+
+    it "passes a flow at a place SimaPro has no word for on to the next list" $ do
+        let methane = flow 63 "Methane, fossil" Air (Just "indoor") Nothing
+            simapro = renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList [SimaProSubstance "Methane, fossil" "kg" Nothing Air] []))
+            list = renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (target [flow 73 "Methane, fossil" Air (Just "indoor") Nothing])
+        routes (snd (renameElementaryFlows (simapro :| [list]) (inventory [methane] [line methane "kg" 1])))
+            `shouldBe` [("Methane, fossil", "renamed Methane, fossil", Just "list", [("simapro", "no SimaPro subcompartment for indoor")])]
+
+    it "keeps a flow whose target holds the identifier an earlier target gave another flow" $ do
+        let plumbum = flow 66 "Plumbum" Air air Nothing
+            (sdb, rows) = renameThrough [leadT] [flow 71 "Plumbum" Air air Nothing] (inventory [lead, plumbum] [line lead "kg" 1, line plumbum "kg" 1])
+        routes rows `shouldBe` [("Lead", "renamed Lead", Just "method", []), ("Plumbum", "id held, Lead", Nothing, [("method", "no candidate")])]
+        fmap bfName (M.lookup (bfId leadT) (sdbBioFlows sdb)) `shouldBe` Just "Lead"
+
+    it "writes once a unit two targets give two identifiers" $ do
+        let otherBq = Unit (UUID.fromWords 9 0 0 1) "Bq" "Bq" ""
+            radon = inUnit "kBq" (flow 64 "Radon-222" Air air Nothing)
+            krypton = inUnit "kBq" (flow 65 "Krypton-85" Air air Nothing)
+            tables = RenamingTables unitTable densities compartments (synonyms [])
+            method = targetNamed "method" [inUnit "Bq" (flow 86 "Radon-222" Air air Nothing)]
+            list = (targetNamed "list" [(flow 74 "Krypton-85" Air air Nothing){bfUnitId = unitId otherBq}]){ftUnits = M.singleton (unitId otherBq) otherBq}
+            source = inventory [radon, krypton] [line radon "kBq" 1, line krypton "kBq" 1]
+            (sdb, rows) = renameElementaryFlows (renameContext tables method :| [renameContext tables list]) source{sdbUnits = M.filter ((/= "Bq") . unitName) (sdbUnits source)}
+        map (\(name, d, l, _) -> (name, d, l)) (routes rows) `shouldBe` [("Krypton-85", "renamed Krypton-85", Just "list"), ("Radon-222", "renamed Radon-222", Just "method")]
+        length [u | u <- M.elems (sdbUnits sdb), unitName u == "Bq"] `shouldBe` 1
 
 renameSpec :: Spec
 renameSpec = do

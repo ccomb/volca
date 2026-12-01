@@ -1794,7 +1794,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 132: the @software@ route listing the software the configuration
+(revision 133: @flowsLike@ naming several targets as an array, asked in
+order, and the @target_list@ and @passed_over@ columns of the report on every
+flow;
+revision 132: the @software@ route listing the software the configuration
 names, each with the formats it reads and the list of flows it links to;
 revision 131: @flowsLike@ on a database export, the list of flows, the
 database or the method collection whose names its elementary flows are written
@@ -2109,7 +2112,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 132
+currentWireVersion = 133
 
 getVersion :: AppM Value
 getVersion = do

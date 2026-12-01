@@ -122,7 +122,7 @@ spec = do
     describe "flowTargetFromDatabase" $
         it "takes the database's flows and units as they are" $ do
             db <- loadSampleDatabase "SAMPLE.min"
-            let target = flowTargetFromDatabase db
+            let target = flowTargetFromDatabase "sample" db
             length (ftFlows target) `shouldBe` M.size (dbBioFlows db)
             all (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` True
 

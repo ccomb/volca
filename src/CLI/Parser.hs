@@ -180,7 +180,7 @@ exportArgsParser =
         <*> textOpt "format" Nothing "FMT" "Target format: simapro|ecospold1|ecospold2|ilcd|brightway|openlca"
         <*> strOpt "out" Nothing "FILE" "Output file path"
         <*> optTextOpt "package" Nothing "PACKAGE" "ro-crate: package the export with its licence and the releases it links to"
-        <*> optional (option flowsLikeReader (long "flows-like" <> metavar "TARGET" <> help "Write the emissions and resources under the names of flow-list:NAME (a list the configuration names), database:NAME or method-collection:NAME. The output is then a zip holding the export and FLOW-RENAMING.csv, the report on every flow (or the ro-crate package holding both)"))
+        <*> many (option flowsLikeReader (long "flows-like" <> metavar "TARGET" <> help "Write the emissions and resources under the names of flow-list:NAME (a list the configuration names), database:NAME or method-collection:NAME. Given several times, the targets are asked in order: a flow takes the first that gives it exactly one candidate. The output is then a zip holding the export and FLOW-RENAMING.csv, the report on every flow (or the ro-crate package holding both)"))
 
 -- | A target written @kind:NAME@, as @--flows-like@ takes it.
 flowsLikeReader :: ReadM FlowsLike

@@ -38,6 +38,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
 
 import qualified BrightwayExcel.Writer as BE
+import Data.List.NonEmpty (NonEmpty)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingTables (..), ReportRow (..), renameElementaryFlows, renamingFile)
@@ -90,7 +91,7 @@ data ExportedAs = ExportedAs
     { eaName :: !Text
     , eaRelease :: !(Maybe Release)
     , eaLicence :: !Licence
-    , eaFlowsLike :: !(Maybe RenameContext)
+    , eaFlowsLike :: !(Maybe (NonEmpty RenameContext))
     }
 
 -- | A database written: the bytes, what the writers had to approximate, and the report on every flow when it was renamed.

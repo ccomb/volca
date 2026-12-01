@@ -67,8 +67,8 @@ spec = describe "Database.Export dispatcher" $ do
     it "states in the renaming report the place a SimaPro file writes" $ do
         db <- buildFixture (Compartment Air (Just "urban air close to ground"))
         let co2 = head (M.elems (dbBioFlows db))
-            target = FlowTarget{ftFlows = [co2{bfName = "Carbon dioxide, fossil"}], ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
-        case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (renameContext (tablesOf defaultUnitConfig) target))) db of
+            target = FlowTarget{ftName = "method", ftFlows = [co2{bfName = "Carbon dioxide, fossil"}], ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+        case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (tablesOf defaultUnitConfig) target)))) db of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported _ _ report) -> fmap (map (\r -> case rrDecision r of Renamed{rnTarget = t} -> bfCompartment t; Kept _ -> Nothing)) report `shouldBe` Just [Just (Compartment Air (Just "high. pop."))]
 
@@ -89,7 +89,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "writes each flow under its target's name, and says how many keep theirs" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         let co2 = head (M.elems (dbBioFlows db))
-            into targets = serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}))) db
+            into targets = serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftName = "list", ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace})))) db
         case into [co2{bfName = "Carbon dioxide, fossil"}] of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported bytes said report) -> do
@@ -105,7 +105,7 @@ spec = describe "Database.Export dispatcher" $ do
         let compartments = either error id (MT.buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
             list = flowTargetFromSimaPro shippedSimaProSpelling "simapro" (SubstanceList [SimaProSubstance "Carbon dioxide" "kg" Nothing Air] [])
             tables = RenamingTables defaultUnitConfig mempty compartments emptySynonymDB
-        case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (renameContext tables list))) db of
+        case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext tables list)))) db of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported bytes _ _) -> withSystemTempDirectory "simapro-round-trip" $ \dir -> do
                 BL.writeFile (dir </> "exported.csv") bytes

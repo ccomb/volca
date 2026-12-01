@@ -171,6 +171,7 @@ import API.Types (
     ExportRequest (..),
     FlowListInfo (..),
     FlowsLike (..),
+    FlowsLikeTargets (..),
     GapConsumerAPI (..),
     GapEntryAPI (..),
     GapReportAPI (..),
@@ -1064,8 +1065,8 @@ formats carry their bytes directly. Best-effort approximation warnings ride the
 @X-Volca-Export-Warnings@ header, percent-encoded because activity names are
 arbitrary Unicode and joined with newlines. With @package@ (@ro-crate@), the
 body is a zip holding that export beside its RO-Crate description. With
-@flowsLike@, its elementary flows are written under the names of the target,
-and the report on every flow ('renamingFile') goes with the export: in the
+@flowsLike@, its elementary flows are written under the names of the targets,
+asked in order, and the report on every flow ('renamingFile') goes with the export: in the
 package, or else in a zip holding the two. Failures surface as HTTP errors:
 400 for an unknown format or package, data the target format cannot represent,
 a package whose dependency declares no release (refused before the export is
@@ -1089,26 +1090,30 @@ exportDatabaseHandler dbName req = do
             | otherwise -> pure Nothing
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
-    target <- traverse (\like -> (,) like <$> flowTargetOf dbManager configs units like) (derFlowsLike req)
+    -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
+    targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
-    let renaming = renameContext tables . snd <$> target
+    let renaming = fmap (renameContext tables . snd) <$> targets
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     today <- liftIO (utctDay <$> getCurrentTime)
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
-    let renamed = RenamedFlows <$> fmap (likeSentence . fst) target <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
+    let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
             (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
             (Nothing, Nothing) -> bytes
-    pure (addHeader (encodeExportWarnings (foldMap (ftLeftOut . snd) target <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
+    pure (addHeader (encodeExportWarnings (foldMap (foldMap (ftLeftOut . snd)) targets <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
   where
     likeSentence :: FlowsLike -> Text
-    likeSentence = \case
-        LikeFlowList name -> "the flow list " <> name
-        LikeDatabase name -> "the database " <> name
-        LikeMethodCollection name -> "the method collection " <> name
+    likeSentence = ("the " <>) . likeLabel
+
+    likeLabel :: FlowsLike -> Text
+    likeLabel = \case
+        LikeFlowList name -> "flow list " <> name
+        LikeDatabase name -> "database " <> name
+        LikeMethodCollection name -> "method collection " <> name
 
     unread :: WriteRefusal -> [Text]
     unread refusal = ["the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
@@ -1151,7 +1156,7 @@ flowTargetOf manager configs units = \case
             Just path -> flowsAt name path
             Nothing -> do
                 loaded <- liftIO (getDatabase manager name)
-                maybe (failWith err404 ("Database not loaded: " <> name)) (pure . flowTargetFromDatabase . ldDatabase) loaded
+                maybe (failWith err404 ("Database not loaded: " <> name)) (pure . flowTargetFromDatabase name . ldDatabase) loaded
     LikeMethodCollection name -> do
         collection <- liftIO (getMethodCollection manager name)
         cmap <- liftIO (getMergedCompartmentMap manager)

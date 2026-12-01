@@ -43,7 +43,9 @@ import Types (BiosphereFlow (..), Compartment (..), Database (..), Medium, Unit 
 import UnitConversion (UnitConfig, isKnownUnit)
 
 data FlowTarget = FlowTarget
-    { ftFlows :: ![BiosphereFlow]
+    { ftName :: !Text
+    -- ^ How the export's report and warnings name the target.
+    , ftFlows :: ![BiosphereFlow]
     , ftUnits :: !UnitDB
     {- ^ Every unit a flow of 'ftFlows' is measured in. A method collection
     read from ILCD states some factors in the unit of its result, which is
@@ -79,7 +81,7 @@ said.
 -}
 flowTargetFromMaster :: Text -> [MasterFlow] -> FlowTarget
 flowTargetFromMaster name masters =
-    FlowTarget{ftFlows = flows, ftUnits = unitsOf (map mfUnit masters), ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
+    FlowTarget{ftName = name, ftFlows = flows, ftUnits = unitsOf (map mfUnit masters), ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
   where
     (leftOut, flows) = partitionEithers (map fromMaster masters)
     fromMaster mf = case (UUID.fromText (mfId mf), parseMedium (mfCompartment mf)) of
@@ -104,7 +106,7 @@ said.
 -}
 flowTargetFromPackage :: Text -> P.Package -> FlowTarget
 flowTargetFromPackage name pkg =
-    FlowTarget{ftFlows = flows, ftUnits = referenceUnits pkg, ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
+    FlowTarget{ftName = name, ftFlows = flows, ftUnits = referenceUnits pkg, ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
   where
     (leftOut, flows) = partitionEithers [fromFlow f | f <- M.elems (P.pkFlows pkg), P.flType f == P.ElementaryFlow]
     fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
@@ -125,8 +127,8 @@ leftOutSentences name leftOut =
         NoUnit -> "their reference property has no unit"
 
 -- | A loaded database's flows and units as they are.
-flowTargetFromDatabase :: Database -> FlowTarget
-flowTargetFromDatabase db = FlowTarget{ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+flowTargetFromDatabase :: Text -> Database -> FlowTarget
+flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
 
 {- | One flow per identifier a method collection characterises, named, placed
 and stated as the first of its factors writes it. Pattern and exclusion rows
@@ -137,7 +139,8 @@ still names no medium is left out, and said.
 flowTargetFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> FlowTarget
 flowTargetFromCollection cfg cmap name collection =
     FlowTarget
-        { ftFlows = flows
+        { ftName = name
+        , ftFlows = flows
         , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
         , ftLeftOut = leftOutSentences name leftOut
         , ftSubcompartments = AtTheirPlace
@@ -184,7 +187,8 @@ filing its rows under no medium is left out, and said.
 flowTargetFromSimaPro :: M.Map (Medium, MT.Subcompartment) Text -> Text -> SubstanceList -> FlowTarget
 flowTargetFromSimaPro spelling name list =
     FlowTarget
-        { ftFlows = map toFlow (slSubstances list)
+        { ftName = name
+        , ftFlows = map toFlow (slSubstances list)
         , ftUnits = unitsOf (map ssUnit (slSubstances list))
         , ftLeftOut =
             [ T.pack (show (usRows u)) <> " rows of " <> name <> " are left out: their section \"" <> usHeader u <> "\" files no substance under a medium."

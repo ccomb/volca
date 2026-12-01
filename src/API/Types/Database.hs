@@ -6,10 +6,14 @@
 module API.Types.Database where
 
 import API.JsonOptions (Stripped (..), parseClosed, stripLowerPrefix)
+import Control.Lens ((&), (?~))
 import Data.Aeson
 import Data.Char (toLower)
 import Data.JournalFile (Source)
-import Data.OpenApi (ToSchema (..), fromAesonOptions, genericDeclareNamedSchema)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
+import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchemaRef, fromAesonOptions, genericDeclareNamedSchema, oneOf)
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import GHC.Generics
 import Types (
@@ -577,7 +581,7 @@ it keeps 'ExportRequest'.
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
     , derPackage :: Maybe Text
-    , derFlowsLike :: Maybe FlowsLike
+    , derFlowsLike :: Maybe FlowsLikeTargets
     }
     deriving (Generic)
     deriving (ToSchema) via (Stripped DatabaseExportRequest)
@@ -615,6 +619,29 @@ instance FromJSON FlowsLike where
 
 instance ToSchema FlowsLike where
     declareNamedSchema = genericDeclareNamedSchema (fromAesonOptions flowsLikeOptions)
+
+{- | The targets an export names its flows after, asked in order: a flow takes
+the first that gives it exactly one candidate it can be written in. One object
+names one target, an array several. A request of one target is written as one
+object, which an engine of revision 131 or 132 still reads.
+-}
+newtype FlowsLikeTargets = FlowsLikeTargets {unFlowsLikeTargets :: NonEmpty FlowsLike}
+    deriving (Eq, Show)
+
+instance ToJSON FlowsLikeTargets where
+    toJSON (FlowsLikeTargets (one :| [])) = toJSON one
+    toJSON (FlowsLikeTargets many) = toJSON many
+
+instance FromJSON FlowsLikeTargets where
+    parseJSON v = case v of
+        Array _ -> parseJSON v >>= maybe (fail "flowsLike: an empty list names no target") (pure . FlowsLikeTargets) . NE.nonEmpty
+        _ -> FlowsLikeTargets . (:| []) <$> parseJSON v
+
+instance ToSchema FlowsLikeTargets where
+    declareNamedSchema _ = do
+        one <- declareSchemaRef (Proxy :: Proxy FlowsLike)
+        many <- declareSchemaRef (Proxy :: Proxy [FlowsLike])
+        pure (NamedSchema (Just "FlowsLikeTargets") (mempty & oneOf ?~ [one, many]))
 
 -- | A list of flows the configuration names, as @GET /flow-lists@ lists it.
 data FlowListInfo = FlowListInfo

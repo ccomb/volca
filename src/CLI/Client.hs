@@ -16,7 +16,7 @@ module CLI.Client (
     contributionPath,
 ) where
 
-import API.Types.Database (DatabaseExportRequest (..))
+import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
 import CLI.Render (renderResult)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
@@ -32,6 +32,7 @@ import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (intercalate)
+import qualified Data.List.NonEmpty as NE
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -495,7 +496,7 @@ rather than writing a partial/empty file.
 -}
 executeRemoteExport :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> DbExportArgs -> IO ()
 executeRemoteExport mgr rc fmt jp args = do
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON (DatabaseExportRequest (deaFormat args) (deaPackage args) (deaFlowsLike args)))
+    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON (DatabaseExportRequest (deaFormat args) (deaPackage args) (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))))
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
