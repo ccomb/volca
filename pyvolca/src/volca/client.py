@@ -2285,10 +2285,17 @@ class Client:
             raise VoLCAError(f"forget_usage failed (HTTP {resp.status_code}): {resp.text[:500]}")
 
     def export_to_file(
-        self, fmt: str, out_path: str, db_name: str | None = None, *, package: str | None = None
+        self,
+        fmt: str,
+        out_path: str,
+        db_name: str | None = None,
+        *,
+        metadata: bool = True,
+        package: str | None = None,
     ) -> None:
-        """Export a database (see :meth:`export_database`) and write it to a file."""
-        Path(out_path).write_bytes(self.export_database(fmt, db_name=db_name, package=package))
+        """Export a database (see :meth:`export_database`) and write it to a file:
+        a zip holding the file and its metadata, or with ``metadata=False`` the file alone."""
+        Path(out_path).write_bytes(self.export_database(fmt, db_name=db_name, metadata=metadata, package=package))
 
     def add_dependency(self, dep_name: str, db_name: str | None = None) -> dict:
         """Declare ``dep_name`` as a dependency of the target database.

@@ -1186,9 +1186,10 @@ What the format cannot carry faithfully arrives in the
 `warnings`, one `ExportNoteWarning` per note. Raises VoLCAError
 on an HTTP error, including a collection that is not loaded.
 
-##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, package: str | None = None) -> None`
+##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None) -> None`
 
-Export a database (see `export_database`) and write it to a file.
+Export a database (see `export_database`) and write it to a file:
+a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
 ##### `Client.finalize_database(db_name: str | None = None) -> dict`
 

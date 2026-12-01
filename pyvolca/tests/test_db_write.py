@@ -539,6 +539,12 @@ class TestExport:
         client.export_to_file("simapro", str(out))
         assert out.read_bytes() == raw
 
+    def test_to_file_writes_the_file_alone_when_asked(self, mocked_client, tmp_path):
+        client, session = mocked_client
+        _raw(session, b"x")
+        client.export_to_file("simapro", str(tmp_path / "export.csv"), metadata=False)
+        assert session.post.call_args[1]["json"] == {"format": "simapro", "metadata": False}
+
 
 # ---------------------------------------------------------------------------
 # default-db guard
