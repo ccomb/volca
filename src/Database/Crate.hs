@@ -22,6 +22,8 @@ module Database.Crate (
     Packaging (..),
     parsePackaging,
     exportName,
+    DownloadName (..),
+    Shape (..),
     Required (..),
     requiredReleases,
     Payload (..),
@@ -37,7 +39,7 @@ module Database.Crate (
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchiveOrFail)
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (ConduitT, MonadThrow, PrimMonad, iterMC, lift, sourceLazy, yield, yieldMany, (.|))
-import Control.Monad ((<=<))
+import Control.Monad (mfilter, (<=<))
 import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
 import qualified Data.Aeson as A
@@ -47,7 +49,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, isAscii, toLower)
+import Data.Char (isAscii)
 import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -67,7 +69,7 @@ import Config (DatabaseConfig (..), SoftwareConfig (..))
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
-import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, writableKeyword, writtenAs)
+import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
 import Zip (zipStreamed)
 
@@ -254,40 +256,43 @@ payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then
 
     (extension, mediaType) = fileKind format
 
-{- | The name a download takes: the database, the day it was exported, then
-what it is for. A package is a zip named after the software it was written
-for, the format added when it is not that software's first; for no software,
-after the format. The file alone keeps its own extension; beside its renaming
-report it is a zip named as the package would be. Plain ASCII only, so the
-name passes unchanged into a header and onto any disk.
+{- | What a download is named after: the database, the day, the format and
+the software it is for, and whether it is the export's own file or a zip.
 -}
-exportName :: Text -> Day -> WritableFormat -> Maybe SoftwareConfig -> Packaging -> Bool -> FilePath
-exportName slug day format software packaging renamed = T.unpack $ case (packaging, renamed) of
-    (Plain, False) -> stem <> T.pack (fst (fileKind (writtenAs format)))
-    _ -> stem <> foldMap (("." <>) . fileSafe . swName) software <> keyword <> ".zip"
+data DownloadName = DownloadName
+    { dnDatabase :: !Text
+    , dnDay :: !Day
+    , dnFormat :: !WritableFormat
+    , dnSoftware :: !(Maybe SoftwareConfig)
+    , dnShape :: !Shape
+    }
+
+-- | Whether a download is the export's own file, or a zip holding it beside the files that describe it.
+data Shape = FileAlone | Zipped
+    deriving (Eq, Show)
+
+{- | The name a download is saved under: @mydb.2026-12-01.csv@ for the file
+alone, @mydb.2026-12-01.brightway.zip@ for a zip for a software's first
+format, @mydb.2026-12-01.brightway.simapro.zip@ for another of its formats,
+@mydb.2026-12-01.ecospold2.zip@ for no software. Plain letters and digits
+only, so that the name crosses every file system and header unchanged.
+-}
+exportName :: DownloadName -> FilePath
+exportName dn = T.unpack $ case dnShape dn of
+    FileAlone -> stem <> T.pack (fst (fileKind (writtenAs (dnFormat dn))))
+    Zipped -> stem <> foldMap ("." <>) (fileSafe . swName =<< dnSoftware dn) <> keyword <> ".zip"
   where
     stem :: Text
-    stem = fileSafe slug <> "." <> T.pack (iso8601Show day)
+    stem = fromMaybe "database" (fileSafe (dnDatabase dn)) <> "." <> T.pack (iso8601Show (dnDay dn))
 
     keyword :: Text
-    keyword = case software of
-        Just sw | NE.head (swFormats sw) == format -> ""
-        _ -> "." <> writableKeyword format
+    keyword = case dnSoftware dn of
+        Just sw | NE.head (swFormats sw) == dnFormat dn -> ""
+        _ -> "." <> writableKeyword (dnFormat dn)
 
-    -- Letters and digits lowered; anything else, the dot that separates the parts too, a dash, and a run of them one.
-    fileSafe :: Text -> Text
-    fileSafe = T.pack . collapse . map safe . T.unpack
-
-    safe :: Char -> Char
-    safe c
-        | isAscii c && isAlphaNum c = toLower c
-        | c == '_' = c
-        | otherwise = '-'
-
-    collapse :: String -> String
-    collapse ('-' : rest@('-' : _)) = collapse rest
-    collapse (c : rest) = c : collapse rest
-    collapse [] = []
+    -- A name's plain letters and digits, lowered, every other run a dash; nothing when none is left.
+    fileSafe :: Text -> Maybe Text
+    fileSafe = mfilter (not . T.null) . Just . slugify . T.map (\c -> if isAscii c then c else ' ')
 
 -- | The extension and media type of the file a format writes.
 fileKind :: DatabaseFormat -> (FilePath, Text)

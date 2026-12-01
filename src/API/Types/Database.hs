@@ -572,20 +572,21 @@ newtype ExportRequest = ExportRequest
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ExportRequest)
 
-{- | Request for a database export: the format, @package@ (@ro-crate@) to
-receive it packaged with the description of its licence and of the releases it
-links to, and @flowsLike@ to receive its elementary flows under the names of a
-target, with the report on every flow. A method collection has no package, so
-it keeps 'ExportRequest'.
+{- | Request for a database export: the format, @metadata@ @false@ to receive
+the file alone rather than packaged with the description of its licence, of
+the releases it links to and of its notes, @software@ to name the download
+after the software it is for, and @flowsLike@ to receive its elementary flows
+under the names of a target, with the report on every flow. A method
+collection has no package, so it keeps 'ExportRequest'.
 -}
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
     , derPackage :: Maybe Text
-    -- ^ @ro-crate@, read until the next minor release: the package is now the default
+    -- ^ @ro-crate@, the default it now is: read until the minor release after the one that makes it the default
     , derMetadata :: Maybe Bool
     -- ^ @false@ for the export alone, without the files that describe it
     , derSoftware :: Maybe Text
-    -- ^ The software the export is for, one the engine lists, which names the download
+    -- ^ The software the export is for, one the engine lists, which names the download and the page; it renames no flow, which @flowsLike@ does
     , derFlowsLike :: Maybe FlowsLikeTargets
     }
     deriving (Generic)

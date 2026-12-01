@@ -172,7 +172,8 @@ relinkArgsParser =
 {- | Export parser: positional DB, @--format@ keyword, @--out@ file path,
 optional @--without-metadata@ and @--flows-like@. Mirrors
 @db export <db> --format <fmt> --out <file>@. @--package ro-crate@, now the
-default, still reads until the next minor release; one alternative with
+default, still reads until the minor release after the one that makes it the
+default; one alternative with
 @--without-metadata@, so the two are refused together.
 -}
 exportArgsParser :: Parser DbExportArgs
@@ -180,8 +181,8 @@ exportArgsParser =
     DbExportArgs
         <$> textArg "DB" "Name of the loaded database to export"
         <*> textOpt "format" Nothing "FMT" "Target format: simapro|ecospold1|ecospold2|ilcd|brightway|openlca"
-        <*> strOpt "out" Nothing "FILE" "Output file path"
-        <*> ( option packageReader (long "package" <> metavar "PACKAGE" <> help "ro-crate, now the default: the export with its metadata. Goes at the next minor release")
+        <*> strOpt "out" Nothing "FILE" "Output file path: a zip holding the export and its metadata, or the file alone with --without-metadata"
+        <*> ( option packageReader (long "package" <> metavar "PACKAGE" <> help "ro-crate, now the default: the export with its metadata. Leaves at the minor release after the one that makes it the default")
                 <|> flag' False (long "without-metadata" <> help "The file alone, without its licence, the releases it links to, its notes and the page that describes it")
                 <|> pure True
             )

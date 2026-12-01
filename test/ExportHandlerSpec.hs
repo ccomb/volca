@@ -31,7 +31,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
-import Database.Crate (Packaging (..), Required (..), exportName)
+import Database.Crate (DownloadName (..), Required (..), Shape (..), exportName)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
@@ -214,11 +214,15 @@ reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEnt
 spec :: Spec
 spec = do
     describe "packageRequirements" $ do
-        it "says once that a dependency of an uploaded package cannot be checked" $ do
+        it "requires no release of a package naming a dependency without one, so that it still links to it, and says so once" $ do
             let ecoinvent = Release "ecoinvent" "3.12" Nothing
                 (requires, message) = packageRequirements [Declared ecoinvent, Undeclared "B"]
-            requires `shouldBe` [Requirement ecoinvent Nothing]
-            message `shouldBe` "Database uploaded successfully. Its package links to B, whose release it does not declare: that link cannot be checked."
+            requires `shouldBe` []
+            message `shouldBe` "Database uploaded successfully. Its package links to B, whose release it does not declare: its links cannot be checked, and it links to every database loaded, as the file alone would."
+
+        it "requires the releases of a package whose every dependency declares one" $ do
+            let ecoinvent = Release "ecoinvent" "3.12" Nothing
+            fst (packageRequirements [Declared ecoinvent]) `shouldBe` [Requirement ecoinvent Nothing]
 
         it "says nothing more of a package whose every release is declared" $
             snd (packageRequirements [Declared (Release "ecoinvent" "3.12" Nothing)]) `shouldBe` "Database uploaded successfully"
@@ -247,10 +251,15 @@ spec = do
             day <- utctDay <$> getCurrentTime
             res <- exportAs (asking "simapro"){derSoftware = Just "Brightway"}
             either (const Nothing) disposition res
-                `shouldBe` Just (T.encodeUtf8 ("attachment; filename=\"" <> T.pack (exportName "sample" day WriteSimaPro (Just brightway) RoCrate False) <> "\""))
+                `shouldBe` Just (T.encodeUtf8 ("attachment; filename=\"" <> T.pack (exportName (DownloadName "sample" day WriteSimaPro (Just brightway) Zipped)) <> "\""))
 
         it "refuses a software the engine does not list" $
             (statusOf <$> exportAs (asking "ecospold2"){derSoftware = Just "Nowhere"}) `shouldReturn` Just 400
+
+        it "says so when the engine lists no software at all" $
+            withSimaProLists $ \dbm -> do
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ecospold2"){derSoftware = Just "SimaPro"}))
+                either (BL.toStrict . errBody) (const "") res `shouldBe` "The engine lists no software: an export cannot be for SimaPro."
 
         it "refuses a format the software does not take" $
             (statusOf <$> exportAs (asking "ilcd"){derSoftware = Just "Brightway"}) `shouldReturn` Just 400

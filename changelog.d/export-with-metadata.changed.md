@@ -7,3 +7,7 @@
   `"metadata": false` (API), `--without-metadata` (command line) or
   `metadata=False` (pyvolca). An engine at wire revision 134 or earlier does not
   read these packages.
+- A database whose dependency declares no release is now packaged rather than
+  refused: the description names that dependency without a version. An engine
+  reading such a package checks none of its links, links it to every database
+  loaded as it would the file alone, and says so once on upload.

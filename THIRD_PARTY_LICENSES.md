@@ -51,6 +51,7 @@ which `scripts/collect-haskell-licenses.py` writes from the build plan.
 | base64-bytestring | BSD-3-Clause | <https://hackage.haskell.org/package/base64-bytestring> |
 | bytestring | BSD-3-Clause | bundled with GHC |
 | cassava | BSD-3-Clause | <https://hackage.haskell.org/package/cassava> |
+| conduit | MIT | <https://hackage.haskell.org/package/conduit> |
 | containers | BSD-3-Clause | bundled with GHC |
 | crypton | BSD-3-Clause | <https://hackage.haskell.org/package/crypton> |
 | deepseq | BSD-3-Clause | bundled with GHC |
@@ -74,6 +75,7 @@ which `scripts/collect-haskell-licenses.py` writes from the build plan.
 | random | BSD-3-Clause | bundled with GHC |
 | scientific | BSD-3-Clause | <https://hackage.haskell.org/package/scientific> |
 | servant | BSD-3-Clause | <https://hackage.haskell.org/package/servant> |
+| servant-conduit | BSD-3-Clause | <https://hackage.haskell.org/package/servant-conduit> |
 | servant-openapi3 | BSD-3-Clause | <https://hackage.haskell.org/package/servant-openapi3> |
 | servant-server | BSD-3-Clause | <https://hackage.haskell.org/package/servant-server> |
 | stm | BSD-3-Clause | bundled with GHC |
@@ -92,6 +94,7 @@ which `scripts/collect-haskell-licenses.py` writes from the build plan.
 | warp | MIT | <https://hackage.haskell.org/package/warp> |
 | xeno | BSD-3-Clause | <https://hackage.haskell.org/package/xeno> |
 | zip-archive | BSD-3-Clause | <https://hackage.haskell.org/package/zip-archive> |
+| zip-stream | BSD-3-Clause | <https://hackage.haskell.org/package/zip-stream> |
 | zstd | BSD-3-Clause | <https://hackage.haskell.org/package/zstd> |
 
 ## Regenerating this list

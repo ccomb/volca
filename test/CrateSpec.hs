@@ -349,20 +349,22 @@ spec = do
             parsePackaging (Just "ro-crate") (Just False) `shouldSatisfy` either (\e -> all (`T.isInfixOf` e) ["\"package\"", "\"metadata\": false"]) (const False)
 
     describe "exportName" $ do
-        let day = fromGregorian 2026 12 1
-            brightway = SoftwareConfig "Brightway" Nothing (WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]) Nothing
+        let brightway = SoftwareConfig "Brightway" Nothing (WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]) Nothing
+            named database format software shape = exportName (DownloadName database (fromGregorian 2026 12 1) format software shape)
         it "names a package for a software's first format after the software" $
-            exportName "bafu" day WriteBrightway (Just brightway) RoCrate False `shouldBe` "bafu.2026-12-01.brightway.zip"
+            named "mydb" WriteBrightway (Just brightway) Zipped `shouldBe` "mydb.2026-12-01.brightway.zip"
         it "adds the format when it is not the software's first" $
-            exportName "bafu" day WriteSimaPro (Just brightway) RoCrate False `shouldBe` "bafu.2026-12-01.brightway.simapro.zip"
+            named "mydb" WriteSimaPro (Just brightway) Zipped `shouldBe` "mydb.2026-12-01.brightway.simapro.zip"
         it "keeps only plain letters, digits and dashes of a software's name" $
-            exportName "bafu" day WriteEcoSpold2 (Just (SoftwareConfig "open LCA/2\233" Nothing (WriteEcoSpold2 :| []) Nothing)) RoCrate False `shouldBe` "bafu.2026-12-01.open-lca-2-.zip"
+            named "mydb" WriteEcoSpold2 (Just (SoftwareConfig "open LCA/2\233" Nothing (WriteEcoSpold2 :| []) Nothing)) Zipped `shouldBe` "mydb.2026-12-01.open-lca-2.zip"
         it "names a package for no software after its format" $
-            exportName "bafu" day WriteEcoSpold2 Nothing RoCrate False `shouldBe` "bafu.2026-12-01.ecospold2.zip"
+            named "mydb" WriteEcoSpold2 Nothing Zipped `shouldBe` "mydb.2026-12-01.ecospold2.zip"
         it "names the file alone with its own extension" $
-            exportName "bafu" day WriteSimaPro Nothing Plain False `shouldBe` "bafu.2026-12-01.csv"
-        it "names the file alone and its renaming report as a zip" $
-            exportName "bafu" day WriteSimaPro Nothing Plain True `shouldBe` "bafu.2026-12-01.simapro.zip"
+            named "mydb" WriteSimaPro Nothing FileAlone `shouldBe` "mydb.2026-12-01.csv"
+        it "names a database with no plain letter or digit in its name after none" $
+            named "\25968\25454" WriteSimaPro Nothing FileAlone `shouldBe` "database.2026-12-01.csv"
+        it "leaves out a software with no plain letter or digit in its name" $
+            named "mydb" WriteEcoSpold2 (Just (SoftwareConfig "\233\233" Nothing (WriteEcoSpold2 :| []) Nothing)) Zipped `shouldBe` "mydb.2026-12-01.zip"
   where
     -- A package as the engine wrote it before its export moved to the root: under payload/, with no main entity.
     legacyPackage :: BL.ByteString

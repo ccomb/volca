@@ -404,8 +404,21 @@ class TestExport:
 
     def test_package_and_metadata_false_refused_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="metadata=False"):
+        with pytest.raises(VoLCAError, match="metadata=False"), pytest.warns(DeprecationWarning):
             client.export_database("ecospold2", package="ro-crate", metadata=False)
+        session.post.assert_not_called()
+
+    def test_package_by_name_warns_and_asks_the_default(self, mocked_client):
+        client, session = mocked_client
+        _raw(session, b"x")
+        with pytest.warns(DeprecationWarning, match="package="):
+            client.export_database("ecospold2", package="ro-crate")
+        assert session.post.call_args[1]["json"] == {"format": "ecospold2"}
+
+    def test_unknown_package_refused_before_request(self, mocked_client):
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="unknown package"), pytest.warns(DeprecationWarning):
+            client.export_database("ecospold2", package="tarball")
         session.post.assert_not_called()
 
     def test_omitted_notes_point_at_the_report_in_the_package(self, mocked_client):

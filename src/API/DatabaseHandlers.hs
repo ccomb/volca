@@ -232,7 +232,7 @@ import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -1069,18 +1069,20 @@ statusFor = \case
 writeErr :: ServerError -> Text -> AppM a
 writeErr status message = throwError status{errBody = BSL.fromStrict (T.encodeUtf8 message)}
 
-{- | Export a loaded database as a raw octet-stream body: the same shape the
-upload endpoint reads, and the only response cheap enough for a multi-hundred-MB
-archive (a base64 JSON envelope costs +33% and four full copies before the
-first byte leaves). EcoSpold 2 / ILCD multi-file trees are zipped; single-file
-formats carry their bytes directly. Best-effort approximation warnings ride the
-@X-Volca-Export-Warnings@ header, percent-encoded because activity names are
-arbitrary Unicode and joined with newlines. With @package@ (@ro-crate@), the
-body is a zip holding that export beside its RO-Crate description. With
-@flowsLike@, its elementary flows are written under the names of the targets,
-asked in order, and the report on every flow ('renamingFile') goes with the export: in the
-package, or else in a zip holding the two. Failures surface as HTTP errors:
-400 for an unknown format or package, data the target format cannot represent,
+{- | Export a loaded database as a raw octet-stream body, streamed as it is
+written: the same shape the upload endpoint reads, and the only response cheap
+enough for a multi-hundred-MB archive. By default the body is a zip holding the
+export beside its metadata: its RO-Crate description, every note in
+@EXPORT-REPORT.json@ and a page to read first. With @metadata@ @false@ it is the
+export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a modified
+database, whose changes report travels in the package. The notes also ride the
+@X-Volca-Export-Report@ header, ten items each. @software@, one the engine
+lists, names the download (@Content-Disposition@) and the page; it renames no
+flow. With @flowsLike@, its elementary flows are written under the names of the
+targets, asked in order, and the report on every flow ('renamingFile') goes with
+the export: in the package, or else in a zip holding the two. Failures surface
+as HTTP errors: 400 for an unknown format, package or software, a format the
+software does not read, data the target format cannot represent,
 or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
@@ -1114,12 +1116,12 @@ exportDatabaseHandler dbName req = do
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
-        body = case (crate, renamed) of
-            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} bytes
-            (Nothing, Just flows) -> zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))])
-            (Nothing, Nothing) -> sourceLazy bytes
+        (shape, body) = case (crate, renamed) of
+            (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} bytes)
+            (Nothing, Just flows) -> (Zipped, zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
+            (Nothing, Nothing) -> (FileAlone, sourceLazy bytes)
         notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
-        named = exportName dbName today written software packaging (isJust renamed)
+        named = exportName (DownloadName dbName today written software shape)
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
@@ -1127,6 +1129,7 @@ exportDatabaseHandler dbName req = do
 
     -- 400 for a software the engine does not list, or one that does not read the format asked.
     softwareFor :: [SoftwareConfig] -> WritableFormat -> Text -> Either Text SoftwareConfig
+    softwareFor [] _ name = Left ("The engine lists no software: an export cannot be for " <> name <> ".")
     softwareFor listed format name = case find ((== name) . swName) listed of
         Nothing -> Left ("The engine lists no software named " <> name <> ": it lists " <> T.intercalate ", " (map swName listed) <> ".")
         Just sw
@@ -1792,18 +1795,26 @@ uploadDatabaseHandler mName mDesc src = do
 
 {- | What an uploaded package requires that the engine can check, and the
 upload's message, which names once each database the package links to
-without declaring its release.
+without declaring its release. A database that requires some releases links
+only to those, so a package naming one dependency without its release
+requires none: it links to every database loaded, as the file alone would,
+rather than never to that dependency.
 -}
 packageRequirements :: [Required] -> ([Requirement], Text)
-packageRequirements required = ([Requirement release Nothing | Declared release <- required], message)
+packageRequirements required = (requires, message)
   where
+    requires :: [Requirement]
+    requires
+        | null undeclared = [Requirement release Nothing | Declared release <- required]
+        | otherwise = []
+
     undeclared :: [Text]
     undeclared = [name | Undeclared name <- required]
 
     message :: Text
     message
         | null undeclared = "Database uploaded successfully"
-        | otherwise = "Database uploaded successfully. Its package links to " <> T.intercalate ", " undeclared <> ", whose release it does not declare: that link cannot be checked."
+        | otherwise = "Database uploaded successfully. Its package links to " <> T.intercalate ", " undeclared <> ", whose release it does not declare: its links cannot be checked, and it links to every database loaded, as the file alone would."
 
 -- | Convert DatabaseManager.DatabaseStatus to API.DatabaseStatusAPI
 convertDbStatus :: DatabaseStatus -> DatabaseStatusAPI

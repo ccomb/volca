@@ -2064,7 +2064,8 @@ class Client:
         :attr:`DatabaseInfo.modified`) keeps its metadata, which carry
         ``CHANGES.md``, the report of every change and its reason: pyvolca
         asks for them anyway and warns that it did. ``package="ro-crate"``
-        asks for the default by name; it goes at the next minor release.
+        asks for the default by name, with a :class:`DeprecationWarning`; it
+        keeps working until pyvolca 1.0 removes it.
 
         An engine before wire revision 135 is asked for ``ro-crate`` by name,
         and its package keeps the file under ``payload/``; one before 49
@@ -2085,11 +2086,19 @@ class Client:
             )
         if fmt_norm == "openlca":
             self._require_wire(61, "export_database('openlca')", engine_hint="0.15.0")
-        if package is not None and not metadata:
-            raise VoLCAError(
-                "ask either package or metadata=False, not both: the first asks "
-                "for the export with its metadata, the second for the file alone"
+        if package is not None:
+            warnings.warn(
+                f'package="ro-crate" is now the default; package= keeps working until pyvolca {_compat.RENAMED_REMOVED_IN} removes it.',
+                DeprecationWarning,
+                stacklevel=2,
             )
+            if package.strip().lower() != "ro-crate":
+                raise VoLCAError(f"unknown package: {package!r} (expected ro-crate)")
+            if not metadata:
+                raise VoLCAError(
+                    "ask either package or metadata=False, not both: the first asks "
+                    "for the export with its metadata, the second for the file alone"
+                )
         body: dict = {"format": fmt_norm}
         target = self._db(db_name)
         if not metadata and any(db.name == target and db.modified for db in self.list_databases()):
@@ -2100,10 +2109,7 @@ class Client:
             metadata = True
         self._ensure_compatible()
         wire = self._server_wire or 0
-        if package is not None:
-            self._require_wire(49, "export_database(package=...)", engine_hint="0.15.0")
-            body["package"] = package
-        elif not metadata:
+        if not metadata:
             if wire >= 135:
                 body["metadata"] = False
         elif wire < 49:

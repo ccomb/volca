@@ -231,8 +231,8 @@ type LCAAPI =
                 :<|> "db" :> Capture "dbName" Text :> "activities" :> "exchanges" :> ReqBody '[JSON] ActivitiesEditRequest :> Post '[JSON] ActivitiesEditResponse
                 -- Give a missing product a supplier wherever the database asks for it
                 :<|> "db" :> Capture "dbName" Text :> "missing-suppliers" :> "supply" :> ReqBody '[JSON] SupplyMissingRequest :> Post '[JSON] ActivitiesEditResponse
-                -- Export a loaded database as raw bytes in the requested format;
-                -- approximation warnings travel percent-encoded in a response header
+                -- Export a loaded database, with its metadata unless asked without, streamed;
+                -- its notes travel percent-encoded in a response header too
                 :<|> "db" :> Capture "dbName" Text :> "export" :> ReqBody '[JSON] DatabaseExportRequest :> StreamPost NoFraming OctetStream (Headers DatabaseExportHeaders StreamedContent)
                 -- A file a database ships with a literature entry, by the path
                 -- the entry lists it under

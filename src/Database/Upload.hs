@@ -12,7 +12,6 @@ module Database.Upload (
     DatabaseFormat (..),
     WritableFormat (..),
     parseWritableFormat,
-    parseExportFormat,
     writableKeyword,
     writtenAs,
     ArchiveFormat (..),
@@ -145,9 +144,6 @@ parseWritableFormat raw = maybe (Left unknown) Right (lookup word [(writableKeyw
     word = T.toLower (T.strip raw)
     unknown :: Text
     unknown = "unknown export format: " <> word <> " (expected " <> T.intercalate "|" (map writableKeyword [minBound .. maxBound]) <> ")"
-
-parseExportFormat :: Text -> Either Text DatabaseFormat
-parseExportFormat = fmap writtenAs . parseWritableFormat
 
 {- | How a format writes a treatment, which is how its reader reads a line
 sent to one, and how an export into it has to write that line.

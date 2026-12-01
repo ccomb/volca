@@ -15,6 +15,7 @@ module CLI.Client (
     resolveImpactTarget,
     contributionPath,
     exportWarnings,
+    FullReport (..),
     ExportAsk (..),
     exportAsk,
 ) where
@@ -514,7 +515,7 @@ executeRemoteExport mgr rc fmt jp args = do
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (wire >= 135 && deaMetadata args) (responseHeaders r))
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (if wire >= 135 && deaMetadata args then InTheZip else NotSent) (responseHeaders r))
             BL.writeFile (deaOut args) (responseBody r)
             output fmt jp (Right (object ["database" .= deaDb args, "format" .= deaFormat args, "out" .= deaOut args]))
 
@@ -527,7 +528,7 @@ executeRemoteMethodExport mgr rc fmt jp args = do
     case resp of
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings False (responseHeaders r))
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings NotSent (responseHeaders r))
             BL.writeFile (meaOut args) (responseBody r)
             output fmt jp (Right (object ["collection" .= meaName args, "format" .= meaFormat args, "out" .= meaOut args]))
 
@@ -551,20 +552,29 @@ exportAsk wire args
     request :: Maybe Text -> Maybe Bool -> DatabaseExportRequest
     request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))
 
+-- | Where every note of an export is, when its headers could not hold them all.
+data FullReport
+    = -- | In @EXPORT-REPORT.json@, inside the zip the answer is
+      InTheZip
+    | -- | Nowhere the answer holds
+      NotSent
+
 {- | The lines an export's headers say, as the CLI reports them: the notes of
 the @X-Volca-Export-Report@ header, refusals first, and how many did not fit,
-pointing at @EXPORT-REPORT.json@ when the answer is a package holding it; from
+pointing at @EXPORT-REPORT.json@ when the answer is a zip holding it; from
 an engine sending no report, or one that does not read, the lines of the
 @X-Volca-Export-Warnings@ header. Neither header = no warnings.
 -}
-exportWarnings :: Bool -> ResponseHeaders -> [Text]
-exportWarnings packaged headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
+exportWarnings :: FullReport -> ResponseHeaders -> [Text]
+exportWarnings full headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
   where
     fromReport :: ExportReport -> [Text]
     fromReport report = concatMap (T.splitOn "\n" . noteLines) (erNotes report) <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" <> inPackage | erOmitted report > 0]
 
     inPackage :: Text
-    inPackage = if packaged then "; EXPORT-REPORT.json in the zip has them all" else ""
+    inPackage = case full of
+        InTheZip -> "; EXPORT-REPORT.json in the zip has them all"
+        NotSent -> ""
 
     fromLines :: [Text]
     fromLines =

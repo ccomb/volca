@@ -314,8 +314,11 @@ so that a page can ask which software will open the file rather than which
 format and which flow names. `name` and `formats` are required: `formats` lists
 the formats the software reads, by the keyword an export names them by, the
 first being the one proposed. `flow-list` names the `[[flow-lists]]` entry the
-software links its emissions and resources to; without it, an export for that software
-keeps the source's names. `description` is optional. The configuration is
+software links its emissions and resources to; a page offering that software
+asks the export for those names (`flowsLike`), and without it, keeps the
+source's names. An export request naming a `software` takes that name for the
+download and the page to read first, and is refused for a format the software
+does not read; it renames no flow by itself. `description` is optional. The configuration is
 refused at load for a keyword the engine does not write (the refusal lists
 those it writes), a keyword listed twice, an empty `formats`, a
 `flow-list` no `[[flow-lists]]` entry names, or two entries of one name.

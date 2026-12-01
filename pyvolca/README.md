@@ -1158,7 +1158,8 @@ release declared (see `set_release`) is named as such.
 `DatabaseInfo.modified`) keeps its metadata, which carry
 ``CHANGES.md``, the report of every change and its reason: pyvolca
 asks for them anyway and warns that it did. ``package="ro-crate"``
-asks for the default by name; it goes at the next minor release.
+asks for the default by name, with a `DeprecationWarning`; it
+keeps working until pyvolca 1.0 removes it.
 
 An engine before wire revision 135 is asked for ``ro-crate`` by name,
 and its package keeps the file under ``payload/``; one before 49
