@@ -13,7 +13,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, packageRequirements, softwareHandler)
+import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, encodeExportWarnings, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
 import API.Types (DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
@@ -32,7 +32,7 @@ import qualified Data.Text.Encoding as T
 import Data.Time (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import Database.Crate (DownloadName (..), Required (..), Shape (..), exportName)
-import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines, reportPointer, summary)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (WritableFormat (..))
@@ -409,6 +409,13 @@ spec = do
                 res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 either (const []) (map snd . getHeaders) res `shouldSatisfy` any (BC.isInfixOf "left%20out")
 
+        it "points at EXPORT-REPORT.json after the notes of a package, and not after those of the file alone" $
+            withRenamingManager $ \dbm -> do
+                let lastLine res = take 1 (reverse (either (const []) (maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) . lookup "X-Volca-Export-Warnings" . getHeaders) res))
+                packaged <- exportLike dbm "ecospold1" (Just True) (LikeFlowList "fixture")
+                alone <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
+                (lastLine packaged, lastLine alone == [reportPointer]) `shouldBe` ([reportPointer], False)
+
         it "says the same notes in the report as in the lines, each with its level" $
             withRenamingManager $ \dbm -> do
                 res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
@@ -419,20 +426,39 @@ spec = do
 
     describe "encodeExportWarnings" $ do
         it "carries a short list whole" $ do
-            let encoded = encodeExportWarnings ["first thing", "second thing"]
+            let encoded = encodeExportWarnings Nothing ["first thing", "second thing"]
             T.isInfixOf "first" encoded `shouldBe` True
             T.isInfixOf "second" encoded `shouldBe` True
             T.isInfixOf "further" encoded `shouldBe` False
 
         it "stays small enough to be a header when a writer has thousands to say" $ do
             let plenty = [T.pack ("approximated activity number " <> show n) | n <- [1 :: Int .. 20000]]
-            T.length (encodeExportWarnings plenty) `shouldSatisfy` (< 4096)
+            T.length (encodeExportWarnings Nothing plenty) `shouldSatisfy` (< 4096)
 
         it "says how many it left out rather than dropping them in silence" $ do
             let plenty = [T.pack ("warning " <> show n) | n <- [1 :: Int .. 20000]]
-                encoded = encodeExportWarnings plenty
+                encoded = encodeExportWarnings Nothing plenty
             T.isInfixOf "warning%201%0A" encoded `shouldBe` True
             T.isInfixOf "further%20warnings" encoded `shouldBe` True
+
+        it "ends on its closing line however many warnings come before, within its budget" $ do
+            let plenty = [T.pack ("warning " <> show n) | n <- [1 :: Int .. 20000]]
+                encoded = encodeExportWarnings (Just reportPointer) plenty
+            T.length encoded `shouldSatisfy` (<= 1000)
+            take 1 (reverse (T.splitOn "\n" (T.decodeUtf8 (urlDecode False (T.encodeUtf8 encoded))))) `shouldBe` [reportPointer]
+
+    describe "exportHeaders" $ do
+        let note = itemized Changed "3 inputs link to no supplier:" ["a", "b", "c"]
+            linesOf h = filter (not . T.null) (maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) (lookup "X-Volca-Export-Warnings" (getHeaders h)))
+            reportOf h = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" (getHeaders h)
+        it "in a package, says each note without its items, then where to read them" $ do
+            let headers = exportHeaders InTheReport [note] ()
+            linesOf headers `shouldBe` ["3 inputs link to no supplier.", reportPointer]
+            reportOf headers `shouldBe` Just (ExportReport [ExportNote Changed "3 inputs link to no supplier." [] 3] 0)
+        it "with the file alone, keeps the items and points nowhere" $
+            linesOf (exportHeaders FirstTen [note] ()) `shouldBe` ["3 inputs link to no supplier:", "  a", "  b", "  c"]
+        it "in a package with no note, says nothing" $
+            linesOf (exportHeaders InTheReport [] ()) `shouldBe` []
 
     describe "encodeExportReport" $ do
         let decoded = A.decodeStrict . urlDecode False . T.encodeUtf8 . encodeExportReport
@@ -449,7 +475,8 @@ spec = do
 
         it "keeps both headers together within 3000 characters, under the 4 kB a proxy allows the headers of an answer" $ do
             let plenty = [itemized Changed (T.pack ("note " <> show n)) [T.replicate 40 "x"] | n <- [1 :: Int .. 500]]
-            T.length (encodeExportWarnings (map noteLines plenty)) + T.length (encodeExportReport plenty) `shouldSatisfy` (<= 3000)
+            T.length (encodeExportWarnings Nothing (map noteLines plenty)) + T.length (encodeExportReport plenty) `shouldSatisfy` (<= 3000)
+            T.length (encodeExportWarnings (Just reportPointer) (map (enSentence . summary) plenty)) + T.length (encodeExportReport (map summary plenty)) `shouldSatisfy` (<= 3000)
 
         it "gives every note its sentence before any note its items" $ do
             let long = itemized Refused "14 datasets name a place too long:" [T.replicate 250 (T.pack (show n)) | n <- [1 :: Int .. 14]]

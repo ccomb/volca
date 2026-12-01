@@ -61,6 +61,8 @@ module API.DatabaseHandlers (
     refuseUnlessGranted,
     servedLicence,
     exportMethodHandler,
+    HeaderItems (..),
+    exportHeaders,
     encodeExportReport,
     encodeExportWarnings,
     uploadDatabaseHandler,
@@ -126,7 +128,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as T
 import Data.Word (Word64)
-import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines, reportPointer, summary)
 import Network.HTTP.Types.URI (urlEncode)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
@@ -226,7 +228,7 @@ import Data.Indexing (repeated)
 import Data.JournalFile (Author (..), Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, maybeToList)
 import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
@@ -1076,7 +1078,9 @@ export beside its metadata: its RO-Crate description, every note in
 @EXPORT-REPORT.json@ and a page to read first. With @metadata@ @false@ it is the
 export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a modified
 database, whose changes report travels in the package. The notes also ride the
-@X-Volca-Export-Report@ header, ten items each. @software@, one the engine
+@X-Volca-Export-Report@ header: from a package each note's sentence alone, then
+a line sending the reader to @EXPORT-REPORT.json@; from the file alone, the
+first ten items of each note too. @software@, one the engine
 lists, names the download (@Content-Disposition@) and the page; it renames no
 flow. With @flowsLike@, its elementary flows are written under the names of the
 targets, asked in order, and the report on every flow ('renamingFile') goes with
@@ -1122,7 +1126,7 @@ exportDatabaseHandler dbName req = do
             (Nothing, Nothing) -> (FileAlone, sourceLazy bytes)
         notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
-    pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders notes (StreamedContent body)))
+    pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
@@ -1388,15 +1392,28 @@ exportMethodHandler name req = do
     mColl <- liftIO (getMethodCollection dbManager name)
     coll <- maybe (failWith err404 ("Method collection not loaded: " <> name)) pure mColl
     (bytes, warnings) <- either (failWith err400) pure (serializeMethodCollection fmt name coll)
-    pure (exportHeaders warnings (BinaryContent bytes))
+    pure (exportHeaders FirstTen warnings (BinaryContent bytes))
+
+-- | Where the reader of an export's headers finds the items of its notes.
+data HeaderItems
+    = -- | In the headers, the first ten of each note: nothing else in the answer names them.
+      FirstTen
+    | -- | In the package's @EXPORT-REPORT.json@: the headers say each note's sentence, then where to read them.
+      InTheReport
 
 -- | Both headers of an export, from its notes.
-exportHeaders :: [ExportNote] -> a -> Headers ExportHeaders a
-exportHeaders notes = addHeader (encodeExportWarnings (map noteLines summed)) . addHeader (encodeExportReport summed)
+exportHeaders :: HeaderItems -> [ExportNote] -> a -> Headers ExportHeaders a
+exportHeaders items notes = addHeader (encodeExportWarnings closing (map noteLines summed)) . addHeader (encodeExportReport summed)
   where
-    -- A header sums up: each note with its first ten items at most; a package's EXPORT-REPORT.json carries them all.
     summed :: [ExportNote]
-    summed = [note{enItems = take 10 (enItems note)} | note <- notes]
+    summed = case items of
+        FirstTen -> [note{enItems = take 10 (enItems note)} | note <- notes]
+        InTheReport -> map summary notes
+
+    closing :: Maybe Text
+    closing = case items of
+        FirstTen -> Nothing
+        InTheReport -> reportPointer <$ listToMaybe notes
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within
@@ -1437,17 +1454,18 @@ approximated, which on a twenty-thousand-activity database runs to hundreds of k
 and a header that long is refused by every proxy and HTTP client on the way back: the
 archive itself is lost along with the warnings. So the header carries as many whole
 warnings as fit in 'linesHeaderBudget' and then says how many it left out, which is the
-one thing a caller cannot work out for itself.
+one thing a caller cannot work out for itself. A closing line, when given, ends
+the header whatever else fits.
 -}
-encodeExportWarnings :: [Text] -> Text
-encodeExportWarnings warnings = encode (kept ++ [omitted (length dropped) | not (null dropped)])
+encodeExportWarnings :: Maybe Text -> [Text] -> Text
+encodeExportWarnings closing warnings = encode (kept ++ [omitted (length dropped) | not (null dropped)] ++ maybeToList closing)
   where
     encode :: [Text] -> Text
     encode = T.decodeUtf8 . urlEncode False . T.encodeUtf8 . T.intercalate "\n"
 
-    -- Room kept for the line counting the rest, at its longest, so it never pushes the header past the budget.
+    -- Room kept for the line counting the rest, at its longest, and for the closing line, so neither pushes the header past the budget.
     kept :: [Text]
-    kept = fitting (linesHeaderBudget - T.length (encode [omitted (length warnings)]) - 3) warnings
+    kept = fitting (linesHeaderBudget - T.length (encode (omitted (length warnings) : maybeToList closing)) - 3) warnings
 
     dropped :: [Text]
     dropped = drop (length kept) warnings

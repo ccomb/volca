@@ -1797,8 +1797,9 @@ cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 135: a database export is its file with its metadata by default,
 the file at the zip's root and named as its main entity, beside
 @EXPORT-REPORT.json@ and @ro-crate-preview.html@; @"metadata": false@ for the
-file alone, @software@ naming the software it is for, and the name of the
-download in @Content-Disposition@;
+file alone, @software@ naming the software it is for, the name of the
+download in @Content-Disposition@, and the export headers of a package giving
+each note's sentence without its items, which @EXPORT-REPORT.json@ names;
 revision 134: the @X-Volca-Export-Report@ header of both exports, each note
 of the export with its level;
 revision 133: @flowsLike@ naming several targets as an array, asked in
