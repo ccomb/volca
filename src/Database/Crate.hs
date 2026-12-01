@@ -160,6 +160,10 @@ data Changes = Changes
 metadataFile :: FilePath
 metadataFile = "ro-crate-metadata.json"
 
+-- | The files a package may carry beside its export, which the export's own name must not take.
+reservedFiles :: [FilePath]
+reservedFiles = [metadataFile, changesFile, licenceFile, modelFile, traceFile, renamingFile]
+
 changesFile, licenceFile, modelFile, traceFile :: FilePath
 changesFile = "CHANGES.md"
 licenceFile = "LICENCE.txt"
@@ -213,12 +217,17 @@ data Payload = Payload
     , payloadMediaType :: !Text
     }
 
-{- | The export's place in the package, named after the database, with the
-extension and media type of what the format writes.
+{- | The export's place in the package: at its root, where a reader sees it at
+once, named after the database, with the extension and media type of what the
+format writes. A database named like a file the package carries beside it
+takes @-data@, so the two stay apart.
 -}
 payloadOf :: Text -> DatabaseFormat -> Payload
-payloadOf name format = Payload{payloadFile = "payload/" <> T.unpack name <> extension, payloadMediaType = mediaType}
+payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then T.unpack name <> "-data" <> extension else named, payloadMediaType = mediaType}
   where
+    named :: FilePath
+    named = T.unpack name <> extension
+
     extension :: FilePath
     mediaType :: Text
     (extension, mediaType) = case format of
@@ -275,6 +284,7 @@ crateMetadata name input payload =
             , "description" .= (maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input) <> foldMap renamedSentence (ciRenamedAfter input))
             , "datePublished" .= iso8601Show (ciPublished input)
             , "hasPart" .= refs (T.pack path : map (T.pack . fst) (companions input))
+            , "mainEntity" .= ref (T.pack path)
             ]
                 <> ["isBasedOn" .= refs (map releaseId [0 .. length (ciRequires input) - 1]) | not (null (ciRequires input))]
                 <> ["citation" .= ref originalId | Just _ <- [ciChanges input]]
@@ -560,11 +570,13 @@ described = A.withObject "RO-Crate description" $ \o -> do
             dataset <- entity target
             Release <$> dataset .: "name" <*> dataset .: "version" <*> (propertyValue "system model" =<< properties dataset)
     root <- entity "./"
-    -- The export is the one part under payload/; a modified database's report and licence sit beside it.
+    -- The export is the root's main entity; a package written before it named one holds it as the one part under payload/.
+    mainEntity <- traverse refOf =<< root .:? "mainEntity"
     parts <- filter (T.isPrefixOf "payload/") <$> (refsOf =<< root .: "hasPart")
-    path <- case parts of
-        [one] -> pure one
-        several -> fail ("expected one file under payload/ in hasPart, found " <> show (length several))
+    path <- case (mainEntity, parts) of
+        (Just named, _) -> pure named
+        (Nothing, [one]) -> pure one
+        (Nothing, several) -> fail ("expected one file under payload/ in hasPart, found " <> show (length several))
     file <- entity path
     Described (T.unpack path)
         <$> file .: "sha256"

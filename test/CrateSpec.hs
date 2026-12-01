@@ -4,7 +4,7 @@ module CrateSpec (spec) where
 
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Crypto.Hash (Digest, SHA256, hashlazy)
-import Data.Aeson (Value (..), decode, encode, toJSON)
+import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
@@ -128,7 +128,7 @@ spec = do
                 `shouldBe` Just (toJSON (KM.singleton "@id" (String "./")))
 
         it "names the export it carries, with its digest" $ do
-            let file = entity "payload/bread.zip" (crate LicenceUnstated)
+            let file = entity "bread.zip" (crate LicenceUnstated)
             (file >>= field "sha256") `shouldBe` Just (String (showDigest payload))
             (file >>= field "encodingFormat") `shouldBe` Just (String "application/zip")
 
@@ -166,14 +166,27 @@ spec = do
     describe "packageExport" $ do
         it "holds the export unchanged beside its description" $ do
             let archive = toArchive (packageExport "bread" (input LicenceUnstated) payload)
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "payload/bread.zip"]
-            fromEntry <$> findEntryByPath "payload/bread.zip" archive `shouldBe` Just payload
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
+            fromEntry <$> findEntryByPath "bread.zip" archive `shouldBe` Just payload
             (decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive) `shouldBe` Just (crate LicenceUnstated)
+
+        it "puts the export at the root of the zip, named after the database" $
+            filter ("payload/" `T.isPrefixOf`) (map T.pack (filesInArchive (toArchive (packageExport "bread" (input LicenceUnstated) payload)))) `shouldBe` []
+
+        it "names the export as the root's main entity" $
+            (entity "./" (crate LicenceUnstated) >>= field "mainEntity") `shouldBe` Just (toJSON (KM.singleton "@id" (String "bread.zip")))
+
+        it "keeps the export apart from a companion of the same name" $ do
+            let child = (input LicenceUnstated){ciFormat = SimaProCSV, ciChanges = Just Changes{chReport = "# Changes\n", chOriginal = "bakery", chOriginalRelease = Nothing}, ciMadeFrom = DividedFrom division}
+                packaged = packageExport "allocation" child payload
+            filesInArchive (toArchive packaged) `shouldContain` ["allocation-data.csv"]
+            filesInArchive (toArchive packaged) `shouldContain` ["allocation.csv"]
+            fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
 
         -- An engine that reads exactly one file in the package must keep reading an unchanged database's.
         it "adds no file beside an unchanged database's export, whatever its licence" $
             filesInArchive (toArchive (packageExport "bread" (input (LicenceStandard CCBY)) payload))
-                `shouldMatchList` ["ro-crate-metadata.json", "payload/bread.zip"]
+                `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
 
     describe "a modified database's package" $ do
         let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionRequired, ownAcceptance = AcceptanceAsked NotCounted}
@@ -183,7 +196,7 @@ spec = do
             metadata = crateMetadata "bread" modified payload
         it "carries the changes report and the licence in plain words beside the export" $ do
             let archive = toArchive packaged
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "payload/bread.zip", "CHANGES.md", "LICENCE.txt"]
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "LICENCE.txt"]
             fromEntry <$> findEntryByPath "CHANGES.md" archive `shouldBe` Just "# Changes to Bread\n"
             fromEntry <$> findEntryByPath "LICENCE.txt" archive `shouldBe` Just "Members only"
 
@@ -204,7 +217,7 @@ spec = do
             parentMetadata = crateMetadata "bread-parent" modified payload
         it "carries the model as its author wrote it, and the table of each piece" $ do
             let archive = toArchive packaged
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "payload/bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv"]
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv"]
             fromEntry <$> findEntryByPath "system-model.toml" archive `shouldBe` Just (BL.fromStrict (T.encodeUtf8 modelText))
             fromEntry <$> findEntryByPath "allocation.csv" archive
                 `shouldBe` Just
@@ -254,8 +267,11 @@ spec = do
             fmap pkLicence <$> openPackage (packaged (LicenceStandard CCBY)) `shouldBe` Right (Just (LicenceStandard CCBY))
 
         it "refuses an export changed after it was packaged" $ do
-            let tampered = zipFiles [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("payload/bread.zip", "another export")]
-            fmap pkPayload <$> openPackage tampered `shouldBe` Left "The package's payload/bread.zip does not match the digest its description gives: it was changed after it was packaged."
+            let tampered = zipFiles [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")]
+            fmap pkPayload <$> openPackage tampered `shouldBe` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
+
+        it "reads back a package written with its export under payload/" $
+            fmap (\p -> (pkPayload p, pkRequires p)) <$> openPackage legacyPackage `shouldBe` Right (Just (payload, [ecoinvent]))
 
         it "reads a zip without a description as no package" $
             fmap pkPayload <$> openPackage (zipFiles [("data.csv", "a,b")]) `shouldBe` Right Nothing
@@ -268,5 +284,26 @@ spec = do
         it "reads ro-crate" $ parsePackaging (Just "RO-Crate") `shouldBe` Right RoCrate
         it "refuses a package it does not know" $ parsePackaging (Just "bagit") `shouldBe` Left "unknown package: bagit (expected ro-crate)"
   where
+    -- A package as the engine wrote it before its export moved to the root: under payload/, with no main entity.
+    legacyPackage :: BL.ByteString
+    legacyPackage =
+        zipFiles
+            [
+                ( "ro-crate-metadata.json"
+                , BL.toStrict . encode $
+                    object
+                        [ "@context" .= ("https://w3id.org/ro/crate/1.2/context" :: Text)
+                        , "@graph"
+                            .= [ object ["@id" .= ("ro-crate-metadata.json" :: Text), "@type" .= ("CreativeWork" :: Text), "about" .= object ["@id" .= ("./" :: Text)]]
+                               , object ["@id" .= ("./" :: Text), "@type" .= ("Dataset" :: Text), "hasPart" .= object ["@id" .= ("payload/bread.zip" :: Text)], "isBasedOn" .= object ["@id" .= ("#release-0" :: Text)]]
+                               , object ["@id" .= ("payload/bread.zip" :: Text), "@type" .= ("File" :: Text), "sha256" .= showDigest payload]
+                               , object ["@id" .= ("#release-0" :: Text), "@type" .= ("Dataset" :: Text), "name" .= ("ecoinvent" :: Text), "version" .= ("3.12" :: Text), "additionalProperty" .= object ["@id" .= ("#release-0-system-model" :: Text)]]
+                               , object ["@id" .= ("#release-0-system-model" :: Text), "@type" .= ("PropertyValue" :: Text), "name" .= ("system model" :: Text), "value" .= ("Allocation, cut-off by classification" :: Text)]
+                               ]
+                        ]
+                )
+            , ("payload/bread.zip", BL.toStrict payload)
+            ]
+
     showDigest :: BL.ByteString -> Text
     showDigest bytes = T.pack (show (hashlazy bytes :: Digest SHA256))
