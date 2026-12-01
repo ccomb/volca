@@ -389,7 +389,7 @@ spec = do
             let long = itemized Refused "14 datasets name a place too long:" [T.replicate 250 (T.pack (show n)) | n <- [1 :: Int .. 14]]
                 later = [changed (T.pack ("change " <> show n)) | n <- [1 :: Int .. 8]]
             fmap (\r -> (length (erNotes r), erOmitted r)) (decoded (long : later)) `shouldBe` Just (9, 0)
-            fmap (any (not . null . enItems) . erNotes) (decoded (long : later)) `shouldBe` Just True
+            fmap (all (null . enItems) . erNotes) (decoded (long : later)) `shouldBe` Just False
 
         it "keeps a note too long to fit with the items that fit, rather than leaving out every note after it" $ do
             let long = itemized Refused "12 datasets hold a name longer than 255 characters:" [T.replicate 300 (T.pack (show n)) | n <- [1 :: Int .. 12]]
