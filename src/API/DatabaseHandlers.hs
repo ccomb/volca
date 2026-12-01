@@ -108,6 +108,8 @@ module API.DatabaseHandlers (
     UploadRejection (..),
 ) where
 
+import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
+import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
 import Control.Monad (filterM, forM_, mfilter, unless, void, when)
@@ -129,7 +131,7 @@ import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err40
 import qualified Servant.Types.SourceT as S
 import System.Directory (doesDirectoryExist, listDirectory)
 import qualified System.Directory
-import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openBinaryTempFile)
 
 -- Flow synonyms
@@ -196,6 +198,7 @@ import API.Types (
     ScenarioAPI (..),
     ScenarioSaveRequest (..),
     SoftwareInfo (..),
+    StreamedContent (..),
     SupplyMissingRequest (..),
     SynonymGroupsResponse (..),
     SystemModelAPI (..),
@@ -410,7 +413,7 @@ import Types (
  )
 import UnitConversion (UnitConfig)
 import Xlsx (Workbook, openWorkbook)
-import Zip (zipFiles)
+import Zip (zipStreamed)
 
 -- | List all databases
 getDatabases :: AppM DatabaseListResponse
@@ -1077,7 +1080,7 @@ built) or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
-exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders BinaryContent)
+exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders StreamedContent)
 exportDatabaseHandler dbName req = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
@@ -1105,9 +1108,9 @@ exportDatabaseHandler dbName req = do
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
-            (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
-            (Nothing, Nothing) -> bytes
-    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (BinaryContent body))
+            (Nothing, Just flows) -> zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))])
+            (Nothing, Nothing) -> sourceLazy bytes
+    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (StreamedContent body))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel

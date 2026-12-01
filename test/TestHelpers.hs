@@ -29,7 +29,12 @@ module TestHelpers (
     reference,
     techInput,
     wasteInput,
+    drained,
 ) where
+
+import API.Types (StreamedContent (..))
+import Conduit (runConduit, sinkLazy, (.|))
+import Servant (Headers, getResponse)
 
 import Builtin (builtinGeographies)
 import Config (DatabaseConfig (..), Dependencies (..))
@@ -354,3 +359,9 @@ install manager name db = do
                     , DM.ldConfig = dbConfigFor name
                     , DM.ldSupplierMapping = Nothing
                     }
+
+-- | An answer written while it is sent, read to its end as a client receives it.
+drained :: Headers hs StreamedContent -> IO (Headers hs BL.ByteString)
+drained answer = (<$ answer) <$> runConduit (source .| sinkLazy)
+  where
+    StreamedContent source = getResponse answer

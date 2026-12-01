@@ -2,7 +2,8 @@
 
 module CrateSpec (spec) where
 
-import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
+import Codec.Archive.Zip (Archive (..), Entry (..), filesInArchive, findEntryByPath, fromEntry, toArchive)
+import Conduit (runConduit, sinkLazy, (.|))
 import Crypto.Hash (Digest, SHA256, hashlazy)
 import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
@@ -77,7 +78,18 @@ payload :: BL.ByteString
 payload = "the export, byte for byte"
 
 crate :: Licence -> Value
-crate licence = crateMetadata "bread" (input licence) payload
+crate licence = crateMetadata "bread" (input licence) measuredPayload
+
+-- | The export's size and digest, as a package's description gives them.
+measuredPayload :: Measured
+measuredPayload = Measured{msSize = BL.length payload, msDigest = showDigest payload}
+
+showDigest :: BL.ByteString -> Text
+showDigest bytes = T.pack (show (hashlazy bytes :: Digest SHA256))
+
+-- | The package of this export, written out as it would be sent.
+packed :: Text -> CrateInput -> IO BL.ByteString
+packed name input' = runConduit (packageExport name input' payload .| sinkLazy)
 
 -- | The entity of the graph with this @\@id@, when there is exactly one.
 entity :: Text -> Value -> Maybe Value
@@ -165,37 +177,46 @@ spec = do
 
     describe "packageExport" $ do
         it "holds the export unchanged beside its description" $ do
-            let archive = toArchive (packageExport "bread" (input LicenceUnstated) payload)
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated)
             filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
             fromEntry <$> findEntryByPath "bread.zip" archive `shouldBe` Just payload
             (decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive) `shouldBe` Just (crate LicenceUnstated)
 
-        it "puts the export at the root of the zip, named after the database" $
-            filter ("payload/" `T.isPrefixOf`) (map T.pack (filesInArchive (toArchive (packageExport "bread" (input LicenceUnstated) payload)))) `shouldBe` []
+        it "puts the export at the root of the zip, named after the database" $ do
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated)
+            filter ("payload/" `T.isPrefixOf`) (map T.pack (filesInArchive archive)) `shouldBe` []
+
+        it "writes the description after the export, with the export's digest and size" $ do
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated)
+            map eRelativePath (zEntries archive) `shouldBe` ["bread.zip", "ro-crate-metadata.json"]
+            let file = entity "bread.zip" =<< decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
+            (file >>= field "sha256") `shouldBe` Just (String (showDigest payload))
+            (file >>= field "contentSize") `shouldBe` Just (String (T.pack (show (BL.length payload))))
 
         it "names the export as the root's main entity" $
             (entity "./" (crate LicenceUnstated) >>= field "mainEntity") `shouldBe` Just (toJSON (KM.singleton "@id" (String "bread.zip")))
 
         it "keeps the export apart from a companion of the same name" $ do
             let child = (input LicenceUnstated){ciFormat = SimaProCSV, ciChanges = Just Changes{chReport = "# Changes\n", chOriginal = "bakery", chOriginalRelease = Nothing}, ciMadeFrom = DividedFrom division}
-                packaged = packageExport "allocation" child payload
+            packaged <- packed "allocation" child
             filesInArchive (toArchive packaged) `shouldContain` ["allocation-data.csv"]
             filesInArchive (toArchive packaged) `shouldContain` ["allocation.csv"]
             fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
 
         -- An engine that reads exactly one file in the package must keep reading an unchanged database's.
-        it "adds no file beside an unchanged database's export, whatever its licence" $
-            filesInArchive (toArchive (packageExport "bread" (input (LicenceStandard CCBY)) payload))
+        it "adds no file beside an unchanged database's export, whatever its licence" $ do
+            archive <- toArchive <$> packed "bread" (input (LicenceStandard CCBY))
+            filesInArchive archive
                 `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
 
     describe "a modified database's package" $ do
         let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionRequired, ownAcceptance = AcceptanceAsked NotCounted}
             original = Release{releaseName = "Bakery data", releaseVersion = "2025", releaseSystemModel = Nothing}
             modified = (input own){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Just original}}
-            packaged = packageExport "bread" modified payload
-            metadata = crateMetadata "bread" modified payload
+            packaged = packed "bread" modified
+            metadata = crateMetadata "bread" modified measuredPayload
         it "carries the changes report and the licence in plain words beside the export" $ do
-            let archive = toArchive packaged
+            archive <- toArchive <$> packaged
             filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "LICENCE.txt"]
             fromEntry <$> findEntryByPath "CHANGES.md" archive `shouldBe` Just "# Changes to Bread\n"
             fromEntry <$> findEntryByPath "LICENCE.txt" archive `shouldBe` Just "Members only"
@@ -206,17 +227,18 @@ spec = do
             fmap (T.isInfixOf "not endorsed by the publisher of the original") (entity "./" metadata >>= field "description" >>= text)
                 `shouldBe` Just True
 
-        it "reads back as its export alone, requiring no more than it did" $
-            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage packaged `shouldBe` Right (Just (payload, own, [ecoinvent]))
+        it "reads back as its export alone, requiring no more than it did" $ do
+            bytes <- packaged
+            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [ecoinvent]))
 
     describe "a child's package" $ do
         let modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Nothing}}
             child = modified{ciMadeFrom = DividedFrom division}
-            packaged = packageExport "bread" child payload
-            metadata = crateMetadata "bread" child payload
-            parentMetadata = crateMetadata "bread-parent" modified payload
+            packaged = packed "bread" child
+            metadata = crateMetadata "bread" child measuredPayload
+            parentMetadata = crateMetadata "bread-parent" modified measuredPayload
         it "carries the model as its author wrote it, and the table of each piece" $ do
-            let archive = toArchive packaged
+            archive <- toArchive <$> packaged
             filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv"]
             fromEntry <$> findEntryByPath "system-model.toml" archive `shouldBe` Just (BL.fromStrict (T.encodeUtf8 modelText))
             fromEntry <$> findEntryByPath "allocation.csv" archive
@@ -240,12 +262,13 @@ spec = do
         it "refers only to entities its graph holds" $
             filter (\target -> isNothing (entity target metadata) && not (T.isPrefixOf "https://" target)) (references metadata) `shouldBe` []
 
-        it "reads back as its export alone" $
-            fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
+        it "reads back as its export alone" $ do
+            bytes <- packaged
+            fmap pkPayload <$> openPackage bytes `shouldBe` Right (Just payload)
 
     describe "a package whose flows were renamed after a target" $ do
         let renamed = (input LicenceUnstated){ciRenamedAfter = Just (RenamedFlows "the flow list reader-flows" "source_name,target_name\r\nMercury,Mercury\r\n")}
-            metadata = crateMetadata "bread" renamed payload
+            metadata = crateMetadata "bread" renamed measuredPayload
         it "names the target in its description" $
             (entity "./" metadata >>= field "description" >>= text) `shouldSatisfy` maybe False ("named after the flow list reader-flows" `T.isInfixOf`)
 
@@ -253,18 +276,19 @@ spec = do
             (entity "FLOW-RENAMING.csv" metadata >>= field "encodingFormat") `shouldBe` Just (String "text/csv")
             references metadata `shouldSatisfy` elem "FLOW-RENAMING.csv"
 
-        it "reads back as its export alone" $
-            fmap pkPayload <$> openPackage (packageExport "bread" renamed payload) `shouldBe` Right (Just payload)
+        it "reads back as its export alone" $ do
+            bytes <- packed "bread" renamed
+            fmap pkPayload <$> openPackage bytes `shouldBe` Right (Just payload)
 
     describe "openPackage" $ do
-        let packaged licence = packageExport "bread" (input licence) payload
-            opened = fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage (packaged own)
-            own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionNotRequired, ownAcceptance = AcceptanceAsked (Counted ReadersNamed)}
-        it "reads back the export, its licence and the releases it requires" $
-            opened `shouldBe` Right (Just (payload, own, [ecoinvent]))
+        let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionNotRequired, ownAcceptance = AcceptanceAsked (Counted ReadersNamed)}
+        it "reads back the export, its licence and the releases it requires" $ do
+            bytes <- packed "bread" (input own)
+            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [ecoinvent]))
 
-        it "reads a standard licence back from its SPDX page" $
-            fmap pkLicence <$> openPackage (packaged (LicenceStandard CCBY)) `shouldBe` Right (Just (LicenceStandard CCBY))
+        it "reads a standard licence back from its SPDX page" $ do
+            bytes <- packed "bread" (input (LicenceStandard CCBY))
+            fmap pkLicence <$> openPackage bytes `shouldBe` Right (Just (LicenceStandard CCBY))
 
         it "refuses an export changed after it was packaged" $ do
             let tampered = zipFiles [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")]
@@ -304,6 +328,3 @@ spec = do
                 )
             , ("payload/bread.zip", BL.toStrict payload)
             ]
-
-    showDigest :: BL.ByteString -> Text
-    showDigest bytes = T.pack (show (hashlazy bytes :: Digest SHA256))

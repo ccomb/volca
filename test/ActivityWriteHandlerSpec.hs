@@ -39,7 +39,6 @@ import API.Types (
     ActivityInput (..),
     ActivityWriteRequest (..),
     ActivityWriteResponse (..),
-    BinaryContent (..),
     BioExchangeAPI (..),
     DatabaseExportRequest (..),
     DatabaseHistoryEntry (..),
@@ -60,7 +59,7 @@ import Database (buildDatabaseWithMatrices)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, getDatabase, initDatabaseManager)
 import Database.Upload (DatabaseFormat (..))
 import SharedSolver (createSharedSolver)
-import TestHelpers (withDataDirAt)
+import TestHelpers (drained, withDataDirAt)
 import Types (
     Activity (..),
     BioDirection (..),
@@ -446,7 +445,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
         modification env = do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
-        export env package = runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" package Nothing)))
+        export env package = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" package Nothing)))
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do
@@ -576,7 +575,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             packaged <- export env (Just "ro-crate")
             case getResponse <$> packaged of
                 Left err -> expectationFailure ("expected a package: " <> showErr err)
-                Right (BinaryContent bytes) -> do
+                Right bytes -> do
                     let report = maybe "" (BSL.unpack . fromEntry) (findEntryByPath "CHANGES.md" (toArchive bytes))
                     report `shouldSatisfy` isInfixOf "not endorsed by the publisher of the original"
                     report `shouldSatisfy` isInfixOf "Reason: Measured on site"

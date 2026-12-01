@@ -24,6 +24,7 @@ module Database.Crate (
     requiredReleases,
     Payload (..),
     payloadOf,
+    Measured (..),
     crateMetadata,
     packageExport,
     Package (..),
@@ -31,8 +32,10 @@ module Database.Crate (
 ) where
 
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchiveOrFail)
+import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
+import Conduit (ConduitT, MonadThrow, PrimMonad, iterMC, lift, sourceLazy, yield, yieldMany, (.|))
 import Control.Monad ((<=<))
-import Crypto.Hash (Digest, SHA256, hashlazy)
+import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Aeson.Encode.Pretty (encodePretty)
@@ -42,9 +45,11 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (partitionEithers)
+import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, maybeToList)
+import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -59,7 +64,7 @@ import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), formatDisplayText)
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
-import Zip (zipFiles)
+import Zip (zipStreamed)
 
 -- | How an export is handed over: the bytes alone, or packaged with their description.
 data Packaging = Plain | RoCrate
@@ -241,24 +246,37 @@ payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then
         OpenLcaPackage -> (".zip", "application/zip")
         UnknownFormat -> ("", "application/octet-stream")
 
--- | The package: the export at its 'payloadPath', and the description of it.
-packageExport :: Text -> CrateInput -> BL.ByteString -> BL.ByteString
-packageExport name input payload =
-    zipFiles $
-        [ (metadataFile, BL.toStrict (encodePretty (crateMetadata name input payload)))
-        , (path, BL.toStrict payload)
-        ]
-            <> [(file, T.encodeUtf8 text) | (file, text) <- companions input]
+-- | What a package's description says of its export: its size in bytes and its SHA-256 digest.
+data Measured = Measured
+    { msSize :: !Int64
+    , msDigest :: !Text
+    }
+
+-- | The size and digest of what has passed of an export, so far.
+data Measuring = Measuring !(Context SHA256) !Int64
+
+{- | The package, written as it is sent: the export at its 'payloadOf' place,
+the files that go beside it, then the description of it. The export's size and
+digest are taken while it passes, so the export is never held whole in memory;
+the description, which gives them, comes last.
+-}
+packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> BL.ByteString -> ConduitT () BS.ByteString m ()
+packageExport name input payload = zipStreamed (ciPublished input) $ do
+    measuring <- lift (newMutVar (Measuring hashInit 0))
+    yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
+    yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input]
+    Measuring context size <- lift (readMutVar measuring)
+    yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input (Measured size (T.pack (show (hashFinalize context)))))))
   where
-    path :: FilePath
-    path = payloadFile (payloadOf name (ciFormat input))
+    step :: BS.ByteString -> Measuring -> Measuring
+    step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
 
 {- | The @ro-crate-metadata.json@ describing a packaged export. The graph is
 flat, as RO-Crate requires: every property value that is an object is an
 entity of its own, referenced by its @\@id@.
 -}
-crateMetadata :: Text -> CrateInput -> BL.ByteString -> Value
-crateMetadata name input payload =
+crateMetadata :: Text -> CrateInput -> Measured -> Value
+crateMetadata name input measured =
     object
         [ "@context" .= [A.String "https://w3id.org/ro/crate/1.2/context", object ["sha256" .= ("https://w3id.org/ro/terms#sha256" :: Text)]]
         , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap originalEntities (ciChanges input) <> madeFromEntities)
@@ -311,8 +329,8 @@ crateMetadata name input payload =
             , "name" .= (ciName input <> ", " <> formatDisplayText (ciFormat input))
             , "description" .= ("The " <> formatDisplayText (ciFormat input) <> " export of " <> ciName input <> "." :: Text)
             , "encodingFormat" .= mediaType
-            , "contentSize" .= show (BL.length payload)
-            , "sha256" .= digestOf payload
+            , "contentSize" .= show (msSize measured)
+            , "sha256" .= msDigest measured
             ]
 
     plainDescription :: Text

@@ -14,7 +14,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 module ExportHandlerSpec (spec) where
 
 import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
-import API.Types (BinaryContent (..), DatabaseExportRequest (..), ExportHeaders, FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
+import API.Types (DatabaseExportRequest (..), ExportHeaders, FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
@@ -40,6 +40,7 @@ import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (drained)
 import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..))
 import Zip (zipFiles)
 
@@ -47,10 +48,10 @@ import Zip (zipFiles)
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
 pattern never forces it.
 -}
-runExport :: Text -> Text -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
+runExport :: Text -> Text -> IO (Either ServerError (Headers ExportHeaders BL.ByteString))
 runExport dbName fmt = do
     dbm <- initDatabaseManager defaultConfig NoCache
-    runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing Nothing)))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing Nothing)))
 
 envOf :: DatabaseManager -> AppEnv
 envOf dbm =
@@ -173,23 +174,21 @@ withSimaProLists body =
         body dbm
 
 -- | Export the sample database under the target given.
-exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
+exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers ExportHeaders BL.ByteString))
 exportLike dbm fmt package target =
-    runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just (FlowsLikeTargets (target :| []))))))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just (FlowsLikeTargets (target :| []))))))
 
 -- | The status an export is refused with, 'Nothing' when it is sent.
 statusOf :: Either ServerError a -> Maybe Int
 statusOf = either (Just . errHTTPCode) (const Nothing)
 
 -- | The files of a zipped body, sorted.
-filesOf :: Either ServerError (Headers ExportHeaders BinaryContent) -> IO [FilePath]
-filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . unBinary . getResponse)
-  where
-    unBinary (BinaryContent bytes) = bytes
+filesOf :: Either ServerError (Headers ExportHeaders BL.ByteString) -> IO [FilePath]
+filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . getResponse)
 
 -- | The report on every flow, out of a zipped body.
-reportOf :: Headers ExportHeaders BinaryContent -> Text
-reportOf (getResponse -> BinaryContent bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
+reportOf :: Headers ExportHeaders BL.ByteString -> Text
+reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
 
 spec :: Spec
 spec = do

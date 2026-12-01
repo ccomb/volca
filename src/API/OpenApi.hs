@@ -1,5 +1,8 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE KindSignatures #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 {- | OpenAPI 3.0 schema instances and enrichment for the volca REST API.
@@ -23,10 +26,16 @@ import Data.Aeson (Value)
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.OpenApi
 import qualified Data.OpenApi.Lens as OA
+import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import Database.Manager (DatabaseSetupInfo)
+import GHC.TypeLits (KnownNat)
 import Network.HTTP.Types.Method (StdMethod (..))
+import Servant.API (Headers, Stream, Verb)
+import Servant.API.ContentTypes (Accept)
+import Servant.OpenApi (HasOpenApi (..))
+import Servant.OpenApi.Internal (AllToResponseHeader, OpenApiMethod)
 import qualified Version
 
 {- | Orphan schema instance forward declaration for the login request body.
@@ -74,6 +83,13 @@ instance ToSchema BinaryContent where
         pure $
             NamedSchema (Just "OctetStream") $
                 mempty & type_ ?~ OpenApiString & format ?~ "binary"
+
+instance ToSchema StreamedContent where
+    declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy BinaryContent)
+
+-- | A streamed answer with headers is, on the wire, the plain answer with those headers: documented as such, headers included.
+instance {-# OVERLAPPING #-} (Accept ct, AllToResponseHeader hs, KnownNat status, OpenApiMethod method, ToSchema a) => HasOpenApi (Stream (method :: StdMethod) status fr ct (Headers hs a)) where
+    toOpenApi _ = toOpenApi (Proxy :: Proxy (Verb method status '[ct] (Headers hs a)))
 
 {- | Stamp the spec's @info@ block so each generated @openapi.json@ self-identifies:
 @info.version@ = the engine version, @info.title@ = the engine name. servant-openapi3
