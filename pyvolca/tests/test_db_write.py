@@ -545,6 +545,18 @@ class TestExport:
         client.export_to_file("simapro", str(tmp_path / "export.csv"), metadata=False)
         assert session.post.call_args[1]["json"] == {"format": "simapro", "metadata": False}
 
+    def test_to_file_refuses_the_file_alone_of_a_modified_database(self, mocked_client, monkeypatch, tmp_path):
+        from types import SimpleNamespace
+
+        client, session = mocked_client
+        monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", modified=True)])
+        _raw(session, b"PK zip")
+        out = tmp_path / "export.csv"
+        with pytest.raises(VoLCAError, match="changes report"):
+            client.export_to_file("simapro", str(out), metadata=False)
+        assert not out.exists()
+        session.post.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # default-db guard

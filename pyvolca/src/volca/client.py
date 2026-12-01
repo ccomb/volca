@@ -2101,7 +2101,7 @@ class Client:
                 )
         body: dict = {"format": fmt_norm}
         target = self._db(db_name)
-        if not metadata and any(db.name == target and db.modified for db in self.list_databases()):
+        if not metadata and self._is_modified(target):
             warnings.warn(
                 f"{target} was modified: it is exported with its metadata, which carry its changes report",
                 stacklevel=2,
@@ -2294,8 +2294,20 @@ class Client:
         package: str | None = None,
     ) -> None:
         """Export a database (see :meth:`export_database`) and write it to a file:
-        a zip holding the file and its metadata, or with ``metadata=False`` the file alone."""
+        a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
+
+        A modified database exports only with its metadata, so ``metadata=False``
+        on one raises VoLCAError rather than write a zip under the file's name."""
+        target = self._db(db_name)
+        if not metadata and self._is_modified(target):
+            raise VoLCAError(
+                f"{target} was modified: it exports only with its metadata, which carry its "
+                f"changes report, so {out_path} would hold a zip, not the file alone"
+            )
         Path(out_path).write_bytes(self.export_database(fmt, db_name=db_name, metadata=metadata, package=package))
+
+    def _is_modified(self, db_name: str) -> bool:
+        return any(db.name == db_name and db.modified for db in self.list_databases())
 
     def add_dependency(self, dep_name: str, db_name: str | None = None) -> dict:
         """Declare ``dep_name`` as a dependency of the target database.

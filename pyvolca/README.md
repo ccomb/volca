@@ -1191,6 +1191,9 @@ on an HTTP error, including a collection that is not loaded.
 Export a database (see `export_database`) and write it to a file:
 a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
+A modified database exports only with its metadata, so ``metadata=False``
+on one raises VoLCAError rather than write a zip under the file's name.
+
 ##### `Client.finalize_database(db_name: str | None = None) -> dict`
 
 Build matrices for a staged database and load it (``ActivateResponse``).
