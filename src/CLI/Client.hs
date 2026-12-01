@@ -42,7 +42,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as TIO
-import Database.ExportNote (ExportReport (..), noteLines)
+import Database.ExportNote (ExportReport (..), noteLines, reportPointer)
 import Network.HTTP.Client (
     HttpException (..),
     HttpExceptionContent (..),
@@ -552,7 +552,7 @@ exportAsk wire args
     request :: Maybe Text -> Maybe Bool -> DatabaseExportRequest
     request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))
 
--- | Where every note of an export is, when its headers could not hold them all.
+-- | Where an export's notes are in full, with their items.
 data FullReport
     = -- | In @EXPORT-REPORT.json@, inside the zip the answer is
       InTheZip
@@ -561,7 +561,8 @@ data FullReport
 
 {- | The lines an export's headers say, as the CLI reports them: the notes of
 the @X-Volca-Export-Report@ header, refusals first, and how many did not fit,
-pointing at @EXPORT-REPORT.json@ when the answer is a zip holding it; from
+then a line pointing at @EXPORT-REPORT.json@ when the answer is a zip holding
+it, whose header names no item; from
 an engine sending no report, or one that does not read, the lines of the
 @X-Volca-Export-Warnings@ header. Neither header = no warnings.
 -}
@@ -569,12 +570,10 @@ exportWarnings :: FullReport -> ResponseHeaders -> [Text]
 exportWarnings full headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
   where
     fromReport :: ExportReport -> [Text]
-    fromReport report = concatMap (T.splitOn "\n" . noteLines) (erNotes report) <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" <> inPackage | erOmitted report > 0]
-
-    inPackage :: Text
-    inPackage = case full of
-        InTheZip -> "; EXPORT-REPORT.json in the zip has them all"
-        NotSent -> ""
+    fromReport report =
+        concatMap (T.splitOn "\n" . noteLines) (erNotes report)
+            <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" | erOmitted report > 0]
+            <> [reportPointer | not (null (erNotes report)) || erOmitted report > 0, InTheZip <- [full]]
 
     fromLines :: [Text]
     fromLines =
