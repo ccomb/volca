@@ -147,8 +147,9 @@ class ExportNoteWarning(UserWarning):
     whole file), ``"unlinked"`` (flows the reading software will not link,
     kept under their source names) or ``"changed"`` (the file says less or
     differently than the source); a level this client does not know reads as
-    ``"changed"``. ``items`` are the first ten things the note concerns,
-    ``count`` how many it concerns in all. The message is the sentence, then
+    ``"changed"``. ``items`` are the first ten things the note concerns, or
+    none from a package, whose ``EXPORT-REPORT.json`` names them; ``count`` is
+    how many it concerns in all. The message is the sentence, then
     each item on a line of its own.
     """
 
@@ -166,8 +167,9 @@ class ExportNoteWarning(UserWarning):
 
 def _warn_export_notes(headers: Any, packaged: bool = False) -> None:
     """Warn once per note of an export's ``X-Volca-Export-Report``, refusals
-    first, and once for the notes that did not fit, pointing at
-    ``EXPORT-REPORT.json`` when the answer is a package holding it; from an
+    first, once for the notes that did not fit, and, when the answer is a
+    package and a note names items or some did not fit, once more pointing at
+    ``EXPORT-REPORT.json`` inside it; from an
     engine sending no report, or one that does not read, once per line of
     ``X-Volca-Export-Warnings``."""
     try:
@@ -182,8 +184,13 @@ def _warn_export_notes(headers: Any, packaged: bool = False) -> None:
     for note in notes:
         warnings.warn(note, stacklevel=3)
     if omitted > 0:
-        where = "; EXPORT-REPORT.json in the zip has them all" if packaged else ""
-        warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer{where}", [], 0), stacklevel=3)
+        warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer", [], 0), stacklevel=3)
+    if packaged and (any(note.count > 0 for note in notes) or omitted > 0):
+        warnings.warn(ExportNoteWarning("changed", REPORT_POINTER, [], 0), stacklevel=3)
+
+
+REPORT_POINTER = "Read EXPORT-REPORT.json in the zip for every note, with its items."
+"""The line closing a package's notes (``reportPointer``): its headers name no item."""
 
 
 CHAIN_REFUSED_PREFIX = "Refused: the chain of "

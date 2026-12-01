@@ -14,10 +14,13 @@ module Database.ExportNote (
     changed,
     itemized,
     noteLines,
+    summary,
+    reportPointer,
 ) where
 
 import Data.Aeson (FromJSON (..), ToJSON (..), object, withObject, withText, (.:), (.=))
 import Data.Text (Text)
+import qualified Data.Text as T
 
 -- | The levels a client sorts the notes by. Published: the set only grows.
 data NoteLevel
@@ -46,7 +49,7 @@ data ExportNote = ExportNote
     { enLevel :: !NoteLevel
     , enSentence :: !Text
     , enItems :: ![Text]
-    -- ^ The items the note concerns: all of them, unless a header kept only the first.
+    -- ^ The items the note concerns: all of them, unless a header kept only the first, or none for a package's report to name.
     , enCount :: !Int
     -- ^ How many items it concerns in all; 0 for a note naming none.
     }
@@ -82,3 +85,13 @@ itemized level sentence named = ExportNote level sentence named (length named)
 -- | The note as a line of text: its sentence, then each item on a line of its own, indented by two spaces.
 noteLines :: ExportNote -> Text
 noteLines n = enSentence n <> foldMap ("\n  " <>) (enItems n)
+
+{- | The note without its items, as a package's headers say it: the sentence
+the items would have followed closes on a full stop, and the count stays.
+-}
+summary :: ExportNote -> ExportNote
+summary n = n{enSentence = maybe (enSentence n) (<> ".") (T.stripSuffix ":" (enSentence n)), enItems = []}
+
+-- | The line that sends the reader of a package's headers to the report inside it.
+reportPointer :: Text
+reportPointer = "Read EXPORT-REPORT.json in the zip for every note, with its items."

@@ -2430,8 +2430,9 @@ A note an export says about itself, as the engine's report sorts it.
 whole file), ``"unlinked"`` (flows the reading software will not link,
 kept under their source names) or ``"changed"`` (the file says less or
 differently than the source); a level this client does not know reads as
-``"changed"``. ``items`` are the first ten things the note concerns,
-``count`` how many it concerns in all. The message is the sentence, then
+``"changed"``. ``items`` are the first ten things the note concerns, or
+none from a package, whose ``EXPORT-REPORT.json`` names them; ``count`` is
+how many it concerns in all. The message is the sentence, then
 each item on a line of its own.
 
 **Constructor**: `ExportNoteWarning(level: str, sentence: str, items: list[str], count: int)`

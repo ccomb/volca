@@ -15,6 +15,12 @@ spec = do
         it "writes a note naming nothing as its sentence alone" $
             noteLines (changed "the scenarios are not in the export") `shouldBe` "the scenarios are not in the export"
 
+    describe "summary" $ do
+        it "drops the items, keeps the count, and closes the sentence the items would have followed" $
+            summary (itemized Changed "3 inputs link to no supplier:" ["a", "b", "c"]) `shouldBe` ExportNote Changed "3 inputs link to no supplier." [] 3
+        it "leaves a note naming nothing as it is" $
+            summary (changed "The scenarios are not in the export.") `shouldBe` changed "The scenarios are not in the export."
+
     describe "itemized" $
         it "keeps every item a note names" $
             fmap (\n -> (length (enItems n), enCount n)) [itemized Changed "s" (map (T.pack . show) [1 .. 25 :: Int])]

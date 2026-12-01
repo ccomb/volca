@@ -21,6 +21,7 @@ import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Either (fromLeft, isLeft)
 import qualified Data.Text as T
 import Database.Edit (SpareChoice (..))
+import Database.ExportNote (reportPointer)
 
 -- Parse argv and return either the parsed config (Right) or the failure summary (Left).
 runParse :: [String] -> Either String CLIConfig
@@ -410,15 +411,20 @@ spec = do
 
     describe "the warnings of a remote export" $ do
         let report = "%7B%22notes%22%3A%5B%7B%22level%22%3A%22refused%22%2C%22sentence%22%3A%22one%20name%20is%20too%20long%3A%22%2C%22items%22%3A%5B%22Ironing%22%5D%2C%22count%22%3A1%7D%5D%2C%22omitted%22%3A2%7D"
+            packaged = "%7B%22notes%22%3A%5B%7B%22level%22%3A%22refused%22%2C%22sentence%22%3A%22one%20name%20is%20too%20long.%22%2C%22items%22%3A%5B%5D%2C%22count%22%3A1%7D%5D%2C%22omitted%22%3A2%7D"
             oldHeader = "first%20thing%0Asecond%20thing"
         it "says nothing when the engine sent neither header" $
             exportWarnings NotSent [] `shouldBe` []
         it "reads the report first, and says how many notes did not fit" $
             exportWarnings NotSent [("X-Volca-Export-Report", report), ("X-Volca-Export-Warnings", oldHeader)]
                 `shouldBe` ["one name is too long:", "  Ironing", "2 more notes did not fit in the answer"]
-        it "points a package's reader at EXPORT-REPORT.json for the notes that did not fit" $
-            take 1 (reverse (exportWarnings InTheZip [("X-Volca-Export-Report", report)]))
-                `shouldBe` ["2 more notes did not fit in the answer; EXPORT-REPORT.json in the zip has them all"]
+        it "says a package's notes, then sends its reader to EXPORT-REPORT.json" $
+            exportWarnings InTheZip [("X-Volca-Export-Report", packaged)]
+                `shouldBe` ["one name is too long.", "2 more notes did not fit in the answer", reportPointer]
+        it "sends nobody to EXPORT-REPORT.json when no note of a package names an item" $
+            exportWarnings InTheZip [("X-Volca-Export-Report", "%7B%22notes%22%3A%5B%7B%22level%22%3A%22changed%22%2C%22sentence%22%3A%22no%20scenario.%22%2C%22items%22%3A%5B%5D%2C%22count%22%3A0%7D%5D%2C%22omitted%22%3A0%7D")] `shouldBe` ["no scenario."]
+        it "sends nobody to EXPORT-REPORT.json when a package has no note" $
+            exportWarnings InTheZip [("X-Volca-Export-Report", "%7B%22notes%22%3A%5B%5D%2C%22omitted%22%3A0%7D")] `shouldBe` []
         it "falls back on the lines of an engine sending no report" $
             exportWarnings NotSent [("X-Volca-Export-Warnings", oldHeader)] `shouldBe` ["first thing", "second thing"]
         it "falls back on the lines when the report does not read" $
