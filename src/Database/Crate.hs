@@ -27,6 +27,7 @@ module Database.Crate (
     payloadOf,
     Measured (..),
     crateMetadata,
+    cratePreview,
     packageExport,
     Package (..),
     openPackage,
@@ -60,6 +61,7 @@ import Data.Time.Format.ISO8601 (iso8601Show)
 import Numeric (showFFloat)
 
 import Config (DatabaseConfig (..))
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), formatDisplayText)
@@ -110,6 +112,10 @@ data CrateInput = CrateInput
     , ciMadeFrom :: !MadeFrom
     , ciRenamedAfter :: !(Maybe RenamedFlows)
     -- ^ The target its elementary flows were renamed after, for an export that renamed them
+    , ciNotes :: ![ExportNote]
+    -- ^ Every note the export made, each with every item it names
+    , ciSoftware :: !(Maybe Text)
+    -- ^ The software the export was written for, by its display name
     }
 
 -- | The target an export named its elementary flows after, and the report on every flow.
@@ -166,9 +172,11 @@ metadataFile = "ro-crate-metadata.json"
 
 -- | The files a package may carry beside its export, which the export's own name must not take.
 reservedFiles :: [FilePath]
-reservedFiles = [metadataFile, changesFile, licenceFile, modelFile, traceFile, renamingFile]
+reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile, renamingFile]
 
-changesFile, licenceFile, modelFile, traceFile :: FilePath
+previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile :: FilePath
+previewFile = "ro-crate-preview.html"
+reportFile = "EXPORT-REPORT.json"
 changesFile = "CHANGES.md"
 licenceFile = "LICENCE.txt"
 modelFile = "system-model.toml"
@@ -204,8 +212,10 @@ licenceText = \case
 
 -- | The files beside the export and its description, each with its content.
 companions :: CrateInput -> [(FilePath, Text)]
-companions input = changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
+companions input = (reportFile, report) : changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
   where
+    -- Every note, every item: the answer's headers keep only what fits in them.
+    report = T.decodeUtf8 (BL.toStrict (encodePretty (ExportReport (ciNotes input) 0)))
     changed = case ciChanges input of
         -- An unchanged database's package keeps the one file engines already read.
         Nothing -> []
@@ -245,6 +255,69 @@ payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then
         OpenLcaPackage -> (".zip", "application/zip")
         UnknownFormat -> ("", "application/octet-stream")
 
+{- | The page a person opens first in a package (@ro-crate-preview.html@):
+the file to import and for which software, the licence, the databases it
+links to, and every note of the export, most serious first. Static HTML, no
+script, everything the data says escaped.
+-}
+cratePreview :: Text -> CrateInput -> Text
+cratePreview name input =
+    T.unlines $
+        [ "<!doctype html>"
+        , "<html lang=\"en\">"
+        , "<head><meta charset=\"utf-8\"><title>" <> escaped (ciName input) <> "</title></head>"
+        , "<body>"
+        , "<h1>" <> escaped (ciName input) <> "</h1>"
+        , "<p>Import <code>" <> escaped (T.pack (payloadFile (payloadOf name (ciFormat input)))) <> "</code>: " <> escaped (formatDisplayText (ciFormat input)) <> ", written " <> maybe "for no software in particular" (("for " <>) . escaped) (ciSoftware input) <> ".</p>"
+        , "<h2>Licence</h2>"
+        , "<p>" <> licenceLine (ciLicence input) <> "</p>"
+        , "<h2>Databases it links to</h2>"
+        ]
+            <> list (map requiredLine (ciRequires input)) "It links to no other database."
+            <> concatMap level [minBound .. maxBound]
+            <> ["<h2>Beside it</h2>", "<ul>"]
+            <> ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
+            <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [ciRenamedAfter input]]
+            <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made to the original, and its reason.</li>" | Just _ <- [ciChanges input]]
+            <> ["</ul>", "</body>", "</html>"]
+  where
+    licenceLine :: Licence -> Text
+    licenceLine = \case
+        LicenceUnstated -> "No licence is stated."
+        LicenceStandard l -> escaped (spdxId l)
+        LicenceOwn own -> "Its own licence: " <> escaped (ownText own)
+
+    requiredLine :: Required -> Text
+    requiredLine = \case
+        Declared release -> escaped (releaseName release <> " " <> releaseVersion release <> foldMap (\model -> " (" <> model <> ")") (releaseSystemModel release))
+        Undeclared other -> escaped other <> ": its release is not declared"
+
+    level :: NoteLevel -> [Text]
+    level l = case [note | note <- ciNotes input, enLevel note == l] of
+        [] -> []
+        notes -> ("<h2>" <> heading l <> "</h2>") : list (map noteLine notes) ""
+
+    heading :: NoteLevel -> Text
+    heading = \case
+        Refused -> "A reader that checks the format may refuse the file"
+        Unlinked -> "Flows the software will not link"
+        Changed -> "What the file says less or differently than the source"
+
+    noteLine :: ExportNote -> Text
+    noteLine note = escaped (enSentence note) <> T.concat (list (map escaped (enItems note)) "")
+
+    list :: [Text] -> Text -> [Text]
+    list [] none = ["<p>" <> none <> "</p>" | not (T.null none)]
+    list items _ = ["<ul>"] <> map (\item -> "<li>" <> item <> "</li>") items <> ["</ul>"]
+
+    escaped :: Text -> Text
+    escaped = T.concatMap $ \case
+        '&' -> "&amp;"
+        '<' -> "&lt;"
+        '>' -> "&gt;"
+        '"' -> "&quot;"
+        c -> T.singleton c
+
 -- | What a package's description says of its export: its size in bytes and its SHA-256 digest.
 data Measured = Measured
     { msSize :: !Int64
@@ -263,7 +336,7 @@ packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> BL.ByteStr
 packageExport name input payload = zipStreamed (ciPublished input) $ do
     measuring <- lift (newMutVar (Measuring hashInit 0))
     yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
-    yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input]
+    yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input <> [(previewFile, cratePreview name input)]]
     Measuring context size <- lift (readMutVar measuring)
     yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input (Measured size (T.pack (show (hashFinalize context)))))))
   where
@@ -354,6 +427,8 @@ crateMetadata name input measured =
             , "contentSize" .= show (BS.length bytes)
             , "sha256" .= digestOf (BL.fromStrict bytes)
             ]
+                <> ["about" .= ref (T.pack path) | companionPath == reportFile]
+                <> ["description" .= ("Every note the export made, each with every item it names, by level." :: Text) | companionPath == reportFile]
                 <> ["description" .= traceDescription | companionPath == traceFile]
                 <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [ciRenamedAfter input]]
       where
@@ -361,6 +436,7 @@ crateMetadata name input measured =
 
     mediaTypeOf :: FilePath -> Text
     mediaTypeOf companionPath
+        | companionPath == reportFile = "application/json"
         | companionPath == changesFile = "text/markdown"
         | companionPath == modelFile = "application/toml"
         | companionPath == traceFile = "text/csv"

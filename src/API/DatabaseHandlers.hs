@@ -1107,10 +1107,11 @@ exportDatabaseHandler dbName req = do
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
-            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
+            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes} bytes
             (Nothing, Just flows) -> zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))])
             (Nothing, Nothing) -> sourceLazy bytes
-    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (StreamedContent body))
+        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+    pure (exportHeaders notes (StreamedContent body))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
@@ -1235,6 +1236,8 @@ crateInput manager ld fmt modification = do
                 , ciChanges = changes
                 , ciMadeFrom = madeFrom'
                 , ciRenamedAfter = Nothing
+                , ciNotes = []
+                , ciSoftware = Nothing
                 }
   where
     config :: DatabaseConfig
@@ -1370,7 +1373,11 @@ exportMethodHandler name req = do
 
 -- | Both headers of an export, from its notes.
 exportHeaders :: [ExportNote] -> a -> Headers ExportHeaders a
-exportHeaders notes = addHeader (encodeExportWarnings (map noteLines notes)) . addHeader (encodeExportReport notes)
+exportHeaders notes = addHeader (encodeExportWarnings (map noteLines summed)) . addHeader (encodeExportReport summed)
+  where
+    -- A header sums up: each note with its first ten items at most; a package's EXPORT-REPORT.json carries them all.
+    summed :: [ExportNote]
+    summed = [note{enItems = take 10 (enItems note)} | note <- notes]
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within

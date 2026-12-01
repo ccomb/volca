@@ -21,6 +21,7 @@ import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..))
 import Database.Crate
+import Database.ExportNote (ExportReport (..), NoteLevel (..), changed, itemized)
 import Database.SystemModel (Rule (..), Traced (..), parseSystemModel)
 import Database.Upload (DatabaseFormat (..))
 import Types (Acceptance (..), AllocationProperty (..), Attribution (..), Disclosure (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..), Reason (..), Release (..), StandardLicence (..), UsageCount (..))
@@ -41,6 +42,8 @@ input licence =
         , ciChanges = Nothing
         , ciMadeFrom = ReadFrom sources
         , ciRenamedAfter = Nothing
+        , ciNotes = []
+        , ciSoftware = Nothing
         }
 
 sources :: Identity
@@ -178,7 +181,7 @@ spec = do
     describe "packageExport" $ do
         it "holds the export unchanged beside its description" $ do
             archive <- toArchive <$> packed "bread" (input LicenceUnstated)
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "EXPORT-REPORT.json", "ro-crate-preview.html"]
             fromEntry <$> findEntryByPath "bread.zip" archive `shouldBe` Just payload
             (decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive) `shouldBe` Just (crate LicenceUnstated)
 
@@ -188,7 +191,7 @@ spec = do
 
         it "writes the description after the export, with the export's digest and size" $ do
             archive <- toArchive <$> packed "bread" (input LicenceUnstated)
-            map eRelativePath (zEntries archive) `shouldBe` ["bread.zip", "ro-crate-metadata.json"]
+            map eRelativePath (zEntries archive) `shouldBe` ["bread.zip", "EXPORT-REPORT.json", "ro-crate-preview.html", "ro-crate-metadata.json"]
             let file = entity "bread.zip" =<< decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
             (file >>= field "sha256") `shouldBe` Just (String (showDigest payload))
             (file >>= field "contentSize") `shouldBe` Just (String (T.pack (show (BL.length payload))))
@@ -204,10 +207,34 @@ spec = do
             fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
 
         -- An engine that reads exactly one file in the package must keep reading an unchanged database's.
-        it "adds no file beside an unchanged database's export, whatever its licence" $ do
+        it "adds only its report and its page beside an unchanged database's export, whatever its licence" $ do
             archive <- toArchive <$> packed "bread" (input (LicenceStandard CCBY))
             filesInArchive archive
-                `shouldMatchList` ["ro-crate-metadata.json", "bread.zip"]
+                `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "EXPORT-REPORT.json", "ro-crate-preview.html"]
+
+        it "carries every note, with every item, in EXPORT-REPORT.json" $ do
+            let notes = [itemized Unlinked (T.pack ("note " <> show n)) [T.replicate 255 (T.pack (show i)) | i <- [1 .. 20 :: Int]] | n <- [1 .. 30 :: Int]]
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated){ciNotes = notes}
+            (decode . fromEntry =<< findEntryByPath "EXPORT-REPORT.json" archive) `shouldBe` Just (ExportReport notes 0)
+
+        it "lists EXPORT-REPORT.json as a part about the export" $ do
+            let report = entity "EXPORT-REPORT.json" (crate LicenceUnstated)
+            (report >>= field "about") `shouldBe` Just (toJSON (KM.singleton "@id" (String "bread.zip")))
+            (report >>= field "encodingFormat") `shouldBe` Just (String "application/json")
+            references (crate LicenceUnstated) `shouldSatisfy` elem "EXPORT-REPORT.json"
+
+        it "writes ro-crate-preview.html beside the description, not among the parts" $ do
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated)
+            filesInArchive archive `shouldContain` ["ro-crate-preview.html"]
+            references (crate LicenceUnstated) `shouldSatisfy` notElem "ro-crate-preview.html"
+
+        it "names in the preview the file to import, the software, the licence and the releases" $ do
+            let page = cratePreview "bread" (input (LicenceStandard CCBY)){ciSoftware = Just "Brightway", ciRequires = [Declared ecoinvent, Undeclared "B"]}
+            mapM_ (\needle -> page `shouldSatisfy` T.isInfixOf needle) ["bread.zip", "Brightway", "CC-BY-4.0", "ecoinvent 3.12", "B", "not declared"]
+
+        it "escapes what the notes say" $ do
+            let page = cratePreview "bread" (input LicenceUnstated){ciNotes = [changed "a <b> & \"c\""]}
+            page `shouldSatisfy` T.isInfixOf "a &lt;b&gt; &amp; &quot;c&quot;"
 
     describe "a modified database's package" $ do
         let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionRequired, ownAcceptance = AcceptanceAsked NotCounted}
@@ -217,7 +244,7 @@ spec = do
             metadata = crateMetadata "bread" modified measuredPayload
         it "carries the changes report and the licence in plain words beside the export" $ do
             archive <- toArchive <$> packaged
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "LICENCE.txt"]
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "LICENCE.txt", "EXPORT-REPORT.json", "ro-crate-preview.html"]
             fromEntry <$> findEntryByPath "CHANGES.md" archive `shouldBe` Just "# Changes to Bread\n"
             fromEntry <$> findEntryByPath "LICENCE.txt" archive `shouldBe` Just "Members only"
 
@@ -239,7 +266,7 @@ spec = do
             parentMetadata = crateMetadata "bread-parent" modified measuredPayload
         it "carries the model as its author wrote it, and the table of each piece" $ do
             archive <- toArchive <$> packaged
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv"]
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv", "EXPORT-REPORT.json", "ro-crate-preview.html"]
             fromEntry <$> findEntryByPath "system-model.toml" archive `shouldBe` Just (BL.fromStrict (T.encodeUtf8 modelText))
             fromEntry <$> findEntryByPath "allocation.csv" archive
                 `shouldBe` Just

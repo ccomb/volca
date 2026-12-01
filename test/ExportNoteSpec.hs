@@ -3,6 +3,7 @@
 module ExportNoteSpec (spec) where
 
 import qualified Data.Aeson as A
+import qualified Data.Text as T
 import Database.ExportNote
 import Test.Hspec
 
@@ -15,9 +16,9 @@ spec = do
             noteLines (changed "the scenarios are not in the export") `shouldBe` "the scenarios are not in the export"
 
     describe "itemized" $
-        it "keeps the first ten items and counts them all" $
-            fmap (\n -> (enItems n, enCount n)) [itemized Changed "s" (map (\i -> if i < 10 then "x" else "y") [0 .. 11 :: Int])]
-                `shouldBe` [(replicate 10 "x", 12)]
+        it "keeps every item a note names" $
+            fmap (\n -> (length (enItems n), enCount n)) [itemized Changed "s" (map (T.pack . show) [1 .. 25 :: Int])]
+                `shouldBe` [(25, 25)]
 
     describe "the JSON a client reads" $
         it "names the level in lower case, beside the sentence, the items and the count" $

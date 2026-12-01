@@ -2,7 +2,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | What an export says about itself: each message a level, a sentence, the
-first items it concerns and how many it concerns in all. A client sorts by the
+items it concerns and how many it concerns in all. A client sorts by the
 level, rather than reading the sentence: whether a reader may refuse the file,
 whether the reading software will link every flow, or what the file says less
 or differently than the source.
@@ -46,7 +46,7 @@ data ExportNote = ExportNote
     { enLevel :: !NoteLevel
     , enSentence :: !Text
     , enItems :: ![Text]
-    -- ^ The first ten items the note concerns.
+    -- ^ The items the note concerns: all of them, unless a header kept only the first.
     , enCount :: !Int
     -- ^ How many items it concerns in all; 0 for a note naming none.
     }
@@ -75,9 +75,9 @@ instance FromJSON ExportReport where
 changed :: Text -> ExportNote
 changed sentence = ExportNote Changed sentence [] 0
 
--- | A note naming the first ten of the items it concerns, and counting them all.
+-- | A note naming every item it concerns, and counting them.
 itemized :: NoteLevel -> Text -> [Text] -> ExportNote
-itemized level sentence named = ExportNote level sentence (take 10 named) (length named)
+itemized level sentence named = ExportNote level sentence named (length named)
 
 -- | The note as a line of text: its sentence, then each item on a line of its own, indented by two spaces.
 noteLines :: ExportNote -> Text
