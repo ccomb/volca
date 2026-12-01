@@ -259,8 +259,8 @@ The setup page changes them: `add-dependency`, `remove-dependency` and a *mappin
 
 The engine keeps these dependencies in `dependencies.toml`, in the data directory, rewritten at every change. The entries of databases the running configuration does not name are kept as they are, for another configuration started from the same directory; a deleted database's entry goes with it. A choice made on the setup page wins over `depends`, and the start says so when the two differ; `depends` wins over what the engine found by linking alone. The start also says when an entry names a database it does not know, and leaves out one that would close a loop with the configuration's `depends`. A database's matrix cache is read as it is, never thrown away for the sake of linking: when its dependencies changed since it was written, or when it has inputs unresolved while a dependency is loaded, it is linked again within them, without reading its source files. A database divided from its parent by a system model links, at its first load, to its parent's dependencies, which are then kept as its own.
 
-A database uploaded as a **package** (the zip `export --package ro-crate`
-writes) arrives with what its description says: the licence it is published
+A database uploaded as a **package** (the zip an export writes unless asked
+`--without-metadata`) arrives with what its description says: the licence it is published
 under, and the releases of the databases it was built on, kept in its
 `meta.toml` as `[[requires]]` blocks. The upload is refused when the export it
 carries does not match the digest the description gives. Such a database links

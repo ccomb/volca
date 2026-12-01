@@ -5,6 +5,7 @@
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module API.Types.Common where
@@ -525,6 +526,9 @@ clients of revision 133 and earlier read, and the same notes as a JSON report,
 each with its level.
 -}
 type ExportHeaders = '[Header "X-Volca-Export-Warnings" Text, Header "X-Volca-Export-Report" Text]
+
+-- | A database export's headers: the name of the download, then the notes.
+type DatabaseExportHeaders = Header "Content-Disposition" Text ': ExportHeaders
 
 -- openapi3 cannot derive ToSchema for BSL.ByteString directly
 

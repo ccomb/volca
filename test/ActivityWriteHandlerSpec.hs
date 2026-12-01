@@ -445,7 +445,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
         modification env = do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
-        export env package = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" package Nothing)))
+        export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" Nothing metadata Nothing Nothing)))
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do
@@ -570,9 +570,10 @@ documentingSpec = describe "documenting the changes made to a database" $ do
     it "exports a modified database only with its changes report" $
         withWritableDb $ \env -> do
             void (edit env "authored" supplierPid (setCo2 3 (Just "Measured on site")))
-            plain <- export env Nothing
+            plain <- export env (Just False)
             either (Just . errHTTPCode) (const Nothing) plain `shouldBe` Just 400
-            packaged <- export env (Just "ro-crate")
+            either bodyOf (const "") plain `shouldSatisfy` isInfixOf "\"metadata\": false"
+            packaged <- export env Nothing
             case getResponse <$> packaged of
                 Left err -> expectationFailure ("expected a package: " <> showErr err)
                 Right bytes -> do
@@ -582,7 +583,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
 
     it "exports a database nobody changed as it always did" $
         withWritableDb $ \env -> do
-            plain <- export env Nothing
+            plain <- export env (Just False)
             either (Just . errHTTPCode) (const Nothing) plain `shouldBe` Nothing
 
 bodyOf :: ServerError -> String

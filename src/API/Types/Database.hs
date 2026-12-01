@@ -581,6 +581,11 @@ it keeps 'ExportRequest'.
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
     , derPackage :: Maybe Text
+    -- ^ @ro-crate@, read until the next minor release: the package is now the default
+    , derMetadata :: Maybe Bool
+    -- ^ @false@ for the export alone, without the files that describe it
+    , derSoftware :: Maybe Text
+    -- ^ The software the export is for, one the engine lists, which names the download
     , derFlowsLike :: Maybe FlowsLikeTargets
     }
     deriving (Generic)

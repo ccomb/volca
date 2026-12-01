@@ -498,7 +498,7 @@ rather than writing a partial/empty file.
 -}
 executeRemoteExport :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> DbExportArgs -> IO ()
 executeRemoteExport mgr rc fmt jp args = do
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON (DatabaseExportRequest (deaFormat args) (deaPackage args) (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))))
+    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON (DatabaseExportRequest (deaFormat args) (deaPackage args) Nothing Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))))
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.

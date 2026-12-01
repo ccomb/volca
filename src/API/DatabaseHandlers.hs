@@ -158,6 +158,7 @@ import API.Types (
     ComputedQualityReportAPI (..),
     CoverageReportAPI (..),
     CreateRequest (..),
+    DatabaseExportHeaders,
     DatabaseExportRequest (..),
     DatabaseHistoryEntry (..),
     DatabaseListResponse (..),
@@ -226,11 +227,12 @@ import Data.JournalFile (Author (..), Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust)
+import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -258,7 +260,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (Exported (..), ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (Exported (..), ExportedAs (..), parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro)
@@ -348,6 +350,7 @@ import Database.Upload (
     DatabaseFormat (..),
     UploadData (..),
     UploadResult (..),
+    WritableFormat,
     detectMethodFormat,
     detectedFormatLabel,
     findMethodDirectory,
@@ -355,8 +358,10 @@ import Database.Upload (
     handleUpload,
     isOlcaMethodPackage,
     listDirectoryRecursive,
+    parseWritableFormat,
     slugify,
     writableKeyword,
+    writtenAs,
  )
 import qualified Database.UploadedDatabase as UploadedDB
 import EcoSpold.Parser2 (parseElementaryExchanges)
@@ -1080,21 +1085,25 @@ or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
-exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders StreamedContent)
+exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers DatabaseExportHeaders StreamedContent)
 exportDatabaseHandler dbName req = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
-    fmt <- either (failWith err400) pure (parseExportFormat (derFormat req))
-    packaging <- either (failWith err400) pure (parsePackaging (derPackage req))
+    written <- either (failWith err400) pure (parseWritableFormat (derFormat req))
+    let fmt = writtenAs written
+    packaging <- either (failWith err400) pure (parsePackaging (derPackage req) (derMetadata req))
+    software <- either (failWith err400) pure (traverse (softwareFor (dmSoftware dbManager) written) (derSoftware req))
+    -- One day for the package's date, the export's own and the download's name.
+    today <- liftIO (utctDay <$> getCurrentTime)
     mLoaded <- liftIO (getDatabase dbManager dbName)
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure mLoaded
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     modification <- liftIO (databaseModification configs (ldConfig ld))
     crate <- case packaging of
         Plain
-            | isModified modification -> failWith err400 "This database was modified: export it with package ro-crate, which carries its changes report."
+            | isModified modification -> failWith err400 "This database was modified: export it with its metadata, which carry its changes report, rather than with \"metadata\": false."
             | otherwise -> pure Nothing
-        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
+        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
@@ -1103,18 +1112,26 @@ exportDatabaseHandler dbName req = do
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    today <- liftIO (utctDay <$> getCurrentTime)
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         body = case (crate, renamed) of
-            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes} bytes
+            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} bytes
             (Nothing, Just flows) -> zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))])
             (Nothing, Nothing) -> sourceLazy bytes
         notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
-    pure (exportHeaders notes (StreamedContent body))
+        named = exportName dbName today written software packaging (isJust renamed)
+    pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
+
+    -- 400 for a software the engine does not list, or one that does not read the format asked.
+    softwareFor :: [SoftwareConfig] -> WritableFormat -> Text -> Either Text SoftwareConfig
+    softwareFor listed format name = case find ((== name) . swName) listed of
+        Nothing -> Left ("The engine lists no software named " <> name <> ": it lists " <> T.intercalate ", " (map swName listed) <> ".")
+        Just sw
+            | format `elem` swFormats sw -> Right sw
+            | otherwise -> Left (name <> " does not read " <> writableKeyword format <> ": it reads " <> T.intercalate ", " (map writableKeyword (NE.toList (swFormats sw))) <> ".")
 
     likeLabel :: FlowsLike -> Text
     likeLabel = \case
@@ -1214,11 +1231,10 @@ softwareHandler = asks (map info . dmSoftware . aeDbManager)
 {- | What the package of a loaded database says of it: the licence it is served
 under, and the releases of the databases it links to.
 -}
-crateInput :: DatabaseManager -> LoadedDatabase -> DatabaseFormat -> Modification -> IO (Either Text CrateInput)
-crateInput manager ld fmt modification = do
+crateInput :: DatabaseManager -> LoadedDatabase -> DatabaseFormat -> Day -> Modification -> IO (Either Text CrateInput)
+crateInput manager ld fmt today modification = do
     configs <- readTVarIO (dmAvailableDbs manager)
     licence <- fromMaybe LicenceUnstated <$> databaseLicence manager name
-    today <- utctDay <$> getCurrentTime
     history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
     made <- madeFrom manager ld
     pure $ do

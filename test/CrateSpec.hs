@@ -19,11 +19,12 @@ import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import Test.Hspec
 
-import Config (DatabaseConfig (..), Dependencies (..))
+import Config (DatabaseConfig (..), Dependencies (..), SoftwareConfig (..))
+import Data.List.NonEmpty (NonEmpty (..))
 import Database.Crate
 import Database.ExportNote (ExportReport (..), NoteLevel (..), changed, itemized)
 import Database.SystemModel (Rule (..), Traced (..), parseSystemModel)
-import Database.Upload (DatabaseFormat (..))
+import Database.Upload (DatabaseFormat (..), WritableFormat (..))
 import Types (Acceptance (..), AllocationProperty (..), Attribution (..), Disclosure (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..), Reason (..), Release (..), StandardLicence (..), UsageCount (..))
 import Zip (zipFiles)
 
@@ -340,9 +341,28 @@ spec = do
             fmap pkPayload <$> openPackage "<?xml version=\"1.0\"?>" `shouldBe` Right Nothing
 
     describe "parsePackaging" $ do
-        it "reads an absent package as the export alone" $ parsePackaging Nothing `shouldBe` Right Plain
-        it "reads ro-crate" $ parsePackaging (Just "RO-Crate") `shouldBe` Right RoCrate
-        it "refuses a package it does not know" $ parsePackaging (Just "bagit") `shouldBe` Left "unknown package: bagit (expected ro-crate)"
+        it "packages an export when the request says nothing" $ parsePackaging Nothing Nothing `shouldBe` Right RoCrate
+        it "sends the export alone without its metadata" $ parsePackaging Nothing (Just False) `shouldBe` Right Plain
+        it "reads ro-crate" $ parsePackaging (Just "RO-Crate") Nothing `shouldBe` Right RoCrate
+        it "refuses a package it does not know" $ parsePackaging (Just "bagit") Nothing `shouldBe` Left "unknown package: bagit (expected ro-crate)"
+        it "refuses a package asked without its metadata" $
+            parsePackaging (Just "ro-crate") (Just False) `shouldSatisfy` either (\e -> all (`T.isInfixOf` e) ["\"package\"", "\"metadata\": false"]) (const False)
+
+    describe "exportName" $ do
+        let day = fromGregorian 2026 12 1
+            brightway = SoftwareConfig "Brightway" Nothing (WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]) Nothing
+        it "names a package for a software's first format after the software" $
+            exportName "bafu" day WriteBrightway (Just brightway) RoCrate False `shouldBe` "bafu.2026-12-01.brightway.zip"
+        it "adds the format when it is not the software's first" $
+            exportName "bafu" day WriteSimaPro (Just brightway) RoCrate False `shouldBe` "bafu.2026-12-01.brightway.simapro.zip"
+        it "keeps only plain letters, digits and dashes of a software's name" $
+            exportName "bafu" day WriteEcoSpold2 (Just (SoftwareConfig "open LCA/2\233" Nothing (WriteEcoSpold2 :| []) Nothing)) RoCrate False `shouldBe` "bafu.2026-12-01.open-lca-2-.zip"
+        it "names a package for no software after its format" $
+            exportName "bafu" day WriteEcoSpold2 Nothing RoCrate False `shouldBe` "bafu.2026-12-01.ecospold2.zip"
+        it "names the file alone with its own extension" $
+            exportName "bafu" day WriteSimaPro Nothing Plain False `shouldBe` "bafu.2026-12-01.csv"
+        it "names the file alone and its renaming report as a zip" $
+            exportName "bafu" day WriteSimaPro Nothing Plain True `shouldBe` "bafu.2026-12-01.simapro.zip"
   where
     -- A package as the engine wrote it before its export moved to the root: under payload/, with no main entity.
     legacyPackage :: BL.ByteString
