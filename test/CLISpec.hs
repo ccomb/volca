@@ -12,10 +12,12 @@ import System.Exit (ExitCode (..))
 import Test.Hspec
 
 import API.Types.Database (FlowsLike (..))
-import CLI.Client (ImpactTarget (..), MethodRow (..), contributionPath, exportWarnings, requireWire, resolveImpactTarget)
+import CLI.Client (ExportAsk (..), ImpactTarget (..), MethodRow (..), contributionPath, exportAsk, exportWarnings, requireWire, resolveImpactTarget)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
 import Data.Aeson (object, (.=))
+import qualified Data.Aeson as A
+import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.Either (fromLeft, isLeft)
 import qualified Data.Text as T
 import Database.Edit (SpareChoice (..))
@@ -410,11 +412,35 @@ spec = do
         let report = "%7B%22notes%22%3A%5B%7B%22level%22%3A%22refused%22%2C%22sentence%22%3A%22one%20name%20is%20too%20long%3A%22%2C%22items%22%3A%5B%22Ironing%22%5D%2C%22count%22%3A1%7D%5D%2C%22omitted%22%3A2%7D"
             oldHeader = "first%20thing%0Asecond%20thing"
         it "says nothing when the engine sent neither header" $
-            exportWarnings [] `shouldBe` []
+            exportWarnings False [] `shouldBe` []
         it "reads the report first, and says how many notes did not fit" $
-            exportWarnings [("X-Volca-Export-Report", report), ("X-Volca-Export-Warnings", oldHeader)]
+            exportWarnings False [("X-Volca-Export-Report", report), ("X-Volca-Export-Warnings", oldHeader)]
                 `shouldBe` ["one name is too long:", "  Ironing", "2 more notes did not fit in the answer"]
+        it "points a package's reader at EXPORT-REPORT.json for the notes that did not fit" $
+            take 1 (reverse (exportWarnings True [("X-Volca-Export-Report", report)]))
+                `shouldBe` ["2 more notes did not fit in the answer; EXPORT-REPORT.json in the zip has them all"]
         it "falls back on the lines of an engine sending no report" $
-            exportWarnings [("X-Volca-Export-Warnings", oldHeader)] `shouldBe` ["first thing", "second thing"]
+            exportWarnings False [("X-Volca-Export-Warnings", oldHeader)] `shouldBe` ["first thing", "second thing"]
         it "falls back on the lines when the report does not read" $
-            exportWarnings [("X-Volca-Export-Report", "%7Bnot%20json"), ("X-Volca-Export-Warnings", oldHeader)] `shouldBe` ["first thing", "second thing"]
+            exportWarnings False [("X-Volca-Export-Report", "%7Bnot%20json"), ("X-Volca-Export-Warnings", oldHeader)] `shouldBe` ["first thing", "second thing"]
+
+    describe "the request of a remote export" $ do
+        let exportArgs extra = case runParse (["database", "export", "x", "--format", "simapro", "--out", "x.zip"] <> extra) of
+                Right CLIConfig{command = Just (Database (DbExport args))} -> Right args
+                other -> Left (fromLeft "another command" other)
+            sent wire extra = case exportAsk wire <$> exportArgs extra of
+                Right (Ask req) -> Right (A.encode req)
+                Right (AskAlone req warning) -> Left (A.encode req, warning)
+                Left err -> Left (BL8.pack err, "")
+        it "reads --without-metadata" $
+            (deaMetadata <$> exportArgs ["--without-metadata"]) `shouldBe` Right False
+        it "refuses --package ro-crate and --without-metadata together" $
+            isLeft (exportArgs ["--package", "ro-crate", "--without-metadata"]) `shouldBe` True
+        it "asks an engine at 135 for the package by saying nothing" $
+            sent 135 [] `shouldBe` Right "{\"format\":\"simapro\"}"
+        it "asks an engine at 135 for the file alone with metadata false" $
+            sent 135 ["--without-metadata"] `shouldBe` Right "{\"format\":\"simapro\",\"metadata\":false}"
+        it "asks an older engine for the package by name" $
+            sent 120 [] `shouldBe` Right "{\"format\":\"simapro\",\"package\":\"ro-crate\"}"
+        it "asks an engine that cannot package for the file alone, and says so" $
+            sent 40 [] `shouldBe` Left ("{\"format\":\"simapro\"}", "this engine cannot package an export: the file comes alone")

@@ -347,7 +347,17 @@ def _bytes_response(body: bytes):
     return r
 
 
+def _at_wire(client, wire: int) -> None:
+    """Mark the mocked client as already checked against an engine at ``wire``."""
+    client._checked = True
+    client._server_wire = wire
+
+
 class TestExport:
+    @pytest.fixture(autouse=True)
+    def _engine_at_135(self, mocked_client):
+        _at_wire(mocked_client[0], 135)
+
     def test_returns_raw_bytes(self, mocked_client):
         client, session = mocked_client
         raw = b"PK\x03\x04 zipped db bytes"
@@ -366,17 +376,52 @@ class TestExport:
 
         client, session = mocked_client
         monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", modified=True)])
-        _version_ok(session, wire=79)
         _raw(session, b"x")
-        with pytest.warns(UserWarning, match="ro-crate"):
+        with pytest.warns(UserWarning, match="changes report"):
+            client.export_database("ecospold2", metadata=False)
+        assert session.post.call_args[1]["json"] == {"format": "ecospold2"}
+
+    def test_file_alone_asked_with_metadata_false(self, mocked_client):
+        client, session = mocked_client
+        _raw(session, b"x")
+        client.export_database("ecospold2", metadata=False)
+        assert session.post.call_args[1]["json"] == {"format": "ecospold2", "metadata": False}
+
+    def test_older_engine_asked_for_the_package_by_name(self, mocked_client):
+        client, session = mocked_client
+        _at_wire(client, 120)
+        _raw(session, b"x")
+        client.export_database("ecospold2")
+        assert session.post.call_args[1]["json"] == {"format": "ecospold2", "package": "ro-crate"}
+
+    def test_engine_that_cannot_package_sends_the_file_alone_and_says_so(self, mocked_client):
+        client, session = mocked_client
+        _at_wire(client, 40)
+        _raw(session, b"x")
+        with pytest.warns(UserWarning, match="cannot package an export"):
             client.export_database("ecospold2")
-        assert session.post.call_args[1]["json"]["package"] == "ro-crate"
+        assert session.post.call_args[1]["json"] == {"format": "ecospold2"}
+
+    def test_package_and_metadata_false_refused_before_request(self, mocked_client):
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="metadata=False"):
+            client.export_database("ecospold2", package="ro-crate", metadata=False)
+        session.post.assert_not_called()
+
+    def test_omitted_notes_point_at_the_report_in_the_package(self, mocked_client):
+        import json
+
+        from volca import ExportNoteWarning
+
+        client, session = mocked_client
+        _raw(session, b"x", report=urllib.parse.quote(json.dumps({"notes": [], "omitted": 3})))
+        with pytest.warns(ExportNoteWarning) as caught:
+            client.export_database("ecospold2")
+        assert [str(w.message) for w in caught] == ["3 more notes did not fit in the answer; EXPORT-REPORT.json in the zip has them all"]
 
     def test_document_file_reads_the_database_it_names(self, mocked_client):
         client, session = mocked_client
-        _version_ok(session, wire=40)
-        r = session.get.return_value
-        session.get.side_effect = [r, _bytes_response(b"pdf bytes")]
+        session.get.return_value = _bytes_response(b"pdf bytes")
         assert client.document_file("external_docs/report.pdf") == b"pdf bytes"
         assert session.get.call_args[0][0] == "http://test.local/api/v1/db/testdb/files/external_docs/report.pdf"
 
@@ -433,7 +478,7 @@ class TestExport:
             report=urllib.parse.quote(json.dumps(report)),
         )
         with pytest.warns(ExportNoteWarning) as caught:
-            client.export_database("ecospold1")
+            client.export_database("ecospold1", metadata=False)
         assert [(w.message.level, str(w.message)) for w in caught] == [
             ("refused", "1 name is too long:\n  Ironing"),
             ("changed", "a newer kind of note"),

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.15.0** speaks wire formats **113 to 134** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.15.0** speaks wire formats **113 to 135** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1137,28 +1137,32 @@ form you can compare or filter on, and ``result.steps_tried`` lists the
 rungs the cascade walked before the one that answered. ``collection``
 names the collection to read when several carry the method.
 
-##### `Client.export_database(fmt: str, db_name: str | None = None, *, package: str | None = None) -> bytes`
+##### `Client.export_database(fmt: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None) -> bytes`
 
-Export a loaded database, returning the serialized bytes.
+Export a loaded database, returning the bytes of a zip: the export
+with its metadata.
 
 ``fmt`` is one of ``simapro|ecospold1|ecospold2|ilcd|brightway|openlca``,
 validated client-side; an unknown value raises VoLCAError before any
-request. Single-file formats carry their bytes directly; EcoSpold 2,
-ILCD and openLCA multi-file trees come back zipped. ``openlca`` needs
-wire revision 61.
+request. ``openlca`` needs wire revision 61.
 
-``package="ro-crate"`` returns instead a zip holding that export under
-``payload/``, beside an RO-Crate ``ro-crate-metadata.json`` describing
-the licence the database is served under, the digest of the export and
-the release of every database it links to, so a reader's engine can
-tell whether it holds the same data. A dependency with no release
-declared (see `set_release`) refuses it with a 400 naming it.
-Needs wire revision 49.
+The zip holds the LCA file at its root (a single file, or a zip for
+EcoSpold 2, ILCD and openLCA trees), an RO-Crate
+``ro-crate-metadata.json`` naming it and describing the licence the
+database is served under, its digest and the release of every database
+it links to, ``EXPORT-REPORT.json`` with every note of the export, and
+``ro-crate-preview.html``, a page to read first. A dependency with no
+release declared (see `set_release`) is named as such.
 
-A modified database (see `DatabaseInfo.modified`) is exported
-only as a package, which carries ``CHANGES.md``, the report of every
-change and its reason, and ``LICENCE.txt``: with ``package`` unset,
-pyvolca asks for ``ro-crate`` itself and warns that it did.
+``metadata=False`` returns the file alone. A modified database (see
+`DatabaseInfo.modified`) keeps its metadata, which carry
+``CHANGES.md``, the report of every change and its reason: pyvolca
+asks for them anyway and warns that it did. ``package="ro-crate"``
+asks for the default by name; it goes at the next minor release.
+
+An engine before wire revision 135 is asked for ``ro-crate`` by name,
+and its package keeps the file under ``payload/``; one before 49
+cannot package an export, and the file comes alone with a warning.
 
 The engine streams the payload as raw bytes. What the export says about
 itself arrives in the ``X-Volca-Export-Report`` response header and is
