@@ -42,7 +42,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as TIO
-import Database.ExportNote (ExportReport (..), noteLines, reportPointer)
+import Database.ExportNote (ExportNote (..), ExportReport (..), noteLines, reportPointer)
 import Network.HTTP.Client (
     HttpException (..),
     HttpExceptionContent (..),
@@ -573,7 +573,9 @@ exportWarnings full headers = maybe fromLines fromReport (decodeStrict . urlDeco
     fromReport report =
         concatMap (T.splitOn "\n" . noteLines) (erNotes report)
             <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" | erOmitted report > 0]
-            <> [reportPointer | not (null (erNotes report)) || erOmitted report > 0, InTheZip <- [full]]
+            <> case full of
+                InTheZip -> [reportPointer | any ((> 0) . enCount) (erNotes report) || erOmitted report > 0]
+                NotSent -> []
 
     fromLines :: [Text]
     fromLines =

@@ -49,7 +49,7 @@ data ExportNote = ExportNote
     { enLevel :: !NoteLevel
     , enSentence :: !Text
     , enItems :: ![Text]
-    -- ^ The items the note concerns: all of them, unless a header kept only the first.
+    -- ^ The items the note concerns: all of them, unless a header kept only the first, or none for a package's report to name.
     , enCount :: !Int
     -- ^ How many items it concerns in all; 0 for a note naming none.
     }
@@ -94,4 +94,4 @@ summary n = n{enSentence = maybe (enSentence n) (<> ".") (T.stripSuffix ":" (enS
 
 -- | The line that sends the reader of a package's headers to the report inside it.
 reportPointer :: Text
-reportPointer = "Read EXPORT-REPORT.json in the zip for the items of these notes."
+reportPointer = "Read EXPORT-REPORT.json in the zip for every note, with its items."

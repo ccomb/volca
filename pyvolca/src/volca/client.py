@@ -168,7 +168,8 @@ class ExportNoteWarning(UserWarning):
 def _warn_export_notes(headers: Any, packaged: bool = False) -> None:
     """Warn once per note of an export's ``X-Volca-Export-Report``, refusals
     first, once for the notes that did not fit, and, when the answer is a
-    package, once more pointing at ``EXPORT-REPORT.json`` inside it; from an
+    package and a note names items or some did not fit, once more pointing at
+    ``EXPORT-REPORT.json`` inside it; from an
     engine sending no report, or one that does not read, once per line of
     ``X-Volca-Export-Warnings``."""
     try:
@@ -184,11 +185,11 @@ def _warn_export_notes(headers: Any, packaged: bool = False) -> None:
         warnings.warn(note, stacklevel=3)
     if omitted > 0:
         warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer", [], 0), stacklevel=3)
-    if packaged and (notes or omitted > 0):
+    if packaged and (any(note.count > 0 for note in notes) or omitted > 0):
         warnings.warn(ExportNoteWarning("changed", REPORT_POINTER, [], 0), stacklevel=3)
 
 
-REPORT_POINTER = "Read EXPORT-REPORT.json in the zip for the items of these notes."
+REPORT_POINTER = "Read EXPORT-REPORT.json in the zip for every note, with its items."
 """The line closing a package's notes (``reportPointer``): its headers name no item."""
 
 

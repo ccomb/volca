@@ -409,12 +409,10 @@ spec = do
                 res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 either (const []) (map snd . getHeaders) res `shouldSatisfy` any (BC.isInfixOf "left%20out")
 
-        it "points at EXPORT-REPORT.json after the notes of a package, and not after those of the file alone" $
+        it "points nowhere when no note of a package names an item" $
             withRenamingManager $ \dbm -> do
-                let lastLine res = take 1 (reverse (either (const []) (maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) . lookup "X-Volca-Export-Warnings" . getHeaders) res))
                 packaged <- exportLike dbm "ecospold1" (Just True) (LikeFlowList "fixture")
-                alone <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
-                (lastLine packaged, lastLine alone == [reportPointer]) `shouldBe` ([reportPointer], False)
+                either (const []) (map snd . getHeaders) packaged `shouldSatisfy` (not . any (BC.isInfixOf "EXPORT-REPORT.json"))
 
         it "says the same notes in the report as in the lines, each with its level" $
             withRenamingManager $ \dbm -> do
@@ -459,6 +457,8 @@ spec = do
             linesOf (exportHeaders FirstTen [note] ()) `shouldBe` ["3 inputs link to no supplier:", "  a", "  b", "  c"]
         it "in a package with no note, says nothing" $
             linesOf (exportHeaders InTheReport [] ()) `shouldBe` []
+        it "in a package whose notes name nothing, points nowhere" $
+            linesOf (exportHeaders InTheReport [changed "2 saved scenarios are not in the export."] ()) `shouldBe` ["2 saved scenarios are not in the export."]
 
     describe "encodeExportReport" $ do
         let decoded = A.decodeStrict . urlDecode False . T.encodeUtf8 . encodeExportReport

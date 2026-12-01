@@ -434,7 +434,7 @@ class TestExport:
         assert [str(w.message) for w in caught] == [
             "3 inputs link to no supplier.",
             "2 more notes did not fit in the answer",
-            "Read EXPORT-REPORT.json in the zip for the items of these notes.",
+            "Read EXPORT-REPORT.json in the zip for every note, with its items.",
         ]
 
     def test_package_without_notes_points_nowhere(self, mocked_client):
@@ -446,6 +446,18 @@ class TestExport:
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             client.export_database("ecospold2")
+
+    def test_package_notes_naming_nothing_point_nowhere(self, mocked_client):
+        import json
+
+        from volca import ExportNoteWarning
+
+        client, session = mocked_client
+        report = {"notes": [{"level": "changed", "sentence": "2 saved scenarios are not in the export.", "items": [], "count": 0}], "omitted": 0}
+        _raw(session, b"x", report=urllib.parse.quote(json.dumps(report)))
+        with pytest.warns(ExportNoteWarning) as caught:
+            client.export_database("ecospold2")
+        assert [str(w.message) for w in caught] == ["2 saved scenarios are not in the export."]
 
     def test_document_file_reads_the_database_it_names(self, mocked_client):
         client, session = mocked_client

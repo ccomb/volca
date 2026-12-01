@@ -421,6 +421,8 @@ spec = do
         it "says a package's notes, then sends its reader to EXPORT-REPORT.json" $
             exportWarnings InTheZip [("X-Volca-Export-Report", packaged)]
                 `shouldBe` ["one name is too long.", "2 more notes did not fit in the answer", reportPointer]
+        it "sends nobody to EXPORT-REPORT.json when no note of a package names an item" $
+            exportWarnings InTheZip [("X-Volca-Export-Report", "%7B%22notes%22%3A%5B%7B%22level%22%3A%22changed%22%2C%22sentence%22%3A%22no%20scenario.%22%2C%22items%22%3A%5B%5D%2C%22count%22%3A0%7D%5D%2C%22omitted%22%3A0%7D")] `shouldBe` ["no scenario."]
         it "sends nobody to EXPORT-REPORT.json when a package has no note" $
             exportWarnings InTheZip [("X-Volca-Export-Report", "%7B%22notes%22%3A%5B%5D%2C%22omitted%22%3A0%7D")] `shouldBe` []
         it "falls back on the lines of an engine sending no report" $

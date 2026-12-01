@@ -228,7 +228,7 @@ import Data.Indexing (repeated)
 import Data.JournalFile (Author (..), Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust, listToMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
@@ -1078,9 +1078,10 @@ export beside its metadata: its RO-Crate description, every note in
 @EXPORT-REPORT.json@ and a page to read first. With @metadata@ @false@ it is the
 export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a modified
 database, whose changes report travels in the package. The notes also ride the
-@X-Volca-Export-Report@ header: from a package each note's sentence alone, then
-a line sending the reader to @EXPORT-REPORT.json@; from the file alone, the
-first ten items of each note too. @software@, one the engine
+@X-Volca-Export-Report@ header: from a package each note's sentence and count,
+its items left to @EXPORT-REPORT.json@ (to which @X-Volca-Export-Warnings@
+ends on a line sending the reader, when a note names any); from the file alone,
+the first ten items of each note too. @software@, one the engine
 lists, names the download (@Content-Disposition@) and the page; it renames no
 flow. With @flowsLike@, its elementary flows are written under the names of the
 targets, asked in order, and the report on every flow ('renamingFile') goes with
@@ -1398,7 +1399,7 @@ exportMethodHandler name req = do
 data HeaderItems
     = -- | In the headers, the first ten of each note: nothing else in the answer names them.
       FirstTen
-    | -- | In the package's @EXPORT-REPORT.json@: the headers say each note's sentence, then where to read them.
+    | -- | In the package's @EXPORT-REPORT.json@: the headers say each note's sentence, then, when a note names any, where to read them.
       InTheReport
 
 -- | Both headers of an export, from its notes.
@@ -1413,7 +1414,7 @@ exportHeaders items notes = addHeader (encodeExportWarnings closing (map noteLin
     closing :: Maybe Text
     closing = case items of
         FirstTen -> Nothing
-        InTheReport -> reportPointer <$ listToMaybe notes
+        InTheReport -> if any ((> 0) . enCount) notes then Just reportPointer else Nothing
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within
