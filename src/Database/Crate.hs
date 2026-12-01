@@ -21,18 +21,26 @@ module Database.Crate (
     traceFile,
     Packaging (..),
     parsePackaging,
+    exportName,
+    DownloadName (..),
+    Shape (..),
+    Required (..),
     requiredReleases,
     Payload (..),
     payloadOf,
+    Measured (..),
     crateMetadata,
+    cratePreview,
     packageExport,
     Package (..),
     openPackage,
 ) where
 
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchiveOrFail)
-import Control.Monad ((<=<))
-import Crypto.Hash (Digest, SHA256, hashlazy)
+import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
+import Conduit (ConduitT, MonadThrow, PrimMonad, iterMC, lift, sourceLazy, yield, yieldMany, (.|))
+import Control.Monad (mfilter, (<=<))
+import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Aeson.Encode.Pretty (encodePretty)
@@ -41,10 +49,13 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Either (partitionEithers)
+import Data.Char (isAscii)
+import Data.Int (Int64)
 import Data.List (find)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, maybeToList)
+import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -54,43 +65,50 @@ import Data.Time.Clock (UTCTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import Numeric (showFFloat)
 
-import Config (DatabaseConfig (..))
+import Config (DatabaseConfig (..), SoftwareConfig (..))
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
-import Database.Upload (DatabaseFormat (..), formatDisplayText)
+import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
-import Zip (zipFiles)
+import Zip (zipStreamed)
 
 -- | How an export is handed over: the bytes alone, or packaged with their description.
 data Packaging = Plain | RoCrate
     deriving (Show, Eq)
 
--- | Read the @package@ an export request names; absent means the bytes alone.
-parsePackaging :: Maybe Text -> Either Text Packaging
-parsePackaging = maybe (Right Plain) (named . T.toLower . T.strip)
+{- | How an export request asks to be handed over: with its metadata unless it
+says @"metadata": false@. A @package@ still reads, as the default it now is;
+asked with @"metadata": false@ it contradicts it, and is refused.
+-}
+parsePackaging :: Maybe Text -> Maybe Bool -> Either Text Packaging
+parsePackaging package metadata = case (package, metadata) of
+    (Just _, Just False) -> Left "Ask either \"package\" or \"metadata\": false, not both: the first asks for the export with its metadata, the second for the file alone."
+    (Just named', _) -> named (T.toLower (T.strip named'))
+    (Nothing, Just False) -> Right Plain
+    (Nothing, _) -> Right RoCrate
   where
     named :: Text -> Either Text Packaging
     named "ro-crate" = Right RoCrate
     named other = Left ("unknown package: " <> other <> " (expected ro-crate)")
 
-{- | The releases of the databases a package links to. A dependency with no
-release declared refuses the package, every such one named: a package that
-cannot say what it was built on leaves its reader nothing to check.
+{- | The databases a package links to: each by its published release, or by
+its name when it declares none, so the package says what it was built on as
+far as the engine knows it.
 -}
-requiredReleases :: Text -> M.Map Text DatabaseConfig -> [Text] -> Either Text [Release]
-requiredReleases name configs deps = case partitionEithers (map releaseOf deps) of
-    ([], releases) -> Right releases
-    (undeclared, _) ->
-        Left
-            ( "Declare the release of "
-                <> T.intercalate ", " undeclared
-                <> " before packaging "
-                <> name
-                <> ": the package names the published databases it links to, so a reader's engine can tell whether it holds them."
-            )
+requiredReleases :: M.Map Text DatabaseConfig -> [Text] -> [Required]
+requiredReleases configs = map required
   where
-    releaseOf :: Text -> Either Text Release
-    releaseOf dep = maybe (Left dep) Right (dcRelease =<< M.lookup dep configs)
+    required :: Text -> Required
+    required dep = case M.lookup dep configs of
+        Just config -> maybe (Undeclared (dcDisplayName config)) Declared (dcRelease config)
+        Nothing -> Undeclared dep
+
+-- | A database a package links to: its published release, or, when none is declared, its name alone.
+data Required
+    = Declared !Release
+    | Undeclared !Text
+    deriving (Eq, Show)
 
 -- | What the description of a packaged database says.
 data CrateInput = CrateInput
@@ -98,7 +116,7 @@ data CrateInput = CrateInput
     , ciDescription :: !(Maybe Text)
     , ciPublished :: !Day
     , ciLicence :: !Licence
-    , ciRequires :: ![Release]
+    , ciRequires :: ![Required]
     -- ^ The releases of the databases its exchanges link to
     , ciFormat :: !DatabaseFormat
     , ciChanges :: !(Maybe Changes)
@@ -106,6 +124,10 @@ data CrateInput = CrateInput
     , ciMadeFrom :: !MadeFrom
     , ciRenamedAfter :: !(Maybe RenamedFlows)
     -- ^ The target its elementary flows were renamed after, for an export that renamed them
+    , ciNotes :: ![ExportNote]
+    -- ^ Every note the export made, each with every item it names
+    , ciSoftware :: !(Maybe Text)
+    -- ^ The software the export was written for, by its display name
     }
 
 -- | The target an export named its elementary flows after, and the report on every flow.
@@ -160,7 +182,13 @@ data Changes = Changes
 metadataFile :: FilePath
 metadataFile = "ro-crate-metadata.json"
 
-changesFile, licenceFile, modelFile, traceFile :: FilePath
+-- | The files a package may carry beside its export, which the export's own name must not take.
+reservedFiles :: [FilePath]
+reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile, renamingFile]
+
+previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile :: FilePath
+previewFile = "ro-crate-preview.html"
+reportFile = "EXPORT-REPORT.json"
 changesFile = "CHANGES.md"
 licenceFile = "LICENCE.txt"
 modelFile = "system-model.toml"
@@ -196,8 +224,10 @@ licenceText = \case
 
 -- | The files beside the export and its description, each with its content.
 companions :: CrateInput -> [(FilePath, Text)]
-companions input = changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
+companions input = (reportFile, report) : changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
   where
+    -- Every note, every item: the answer's headers keep only what fits in them.
+    report = T.decodeUtf8 (BL.toStrict (encodePretty (ExportReport (ciNotes input) 0)))
     changed = case ciChanges input of
         -- An unchanged database's package keeps the one file engines already read.
         Nothing -> []
@@ -213,43 +243,164 @@ data Payload = Payload
     , payloadMediaType :: !Text
     }
 
-{- | The export's place in the package, named after the database, with the
-extension and media type of what the format writes.
+{- | The export's place in the package: at its root, where a reader sees it at
+once, named after the database, with the extension and media type of what the
+format writes. A database named like a file the package carries beside it
+takes @-data@, so the two stay apart.
 -}
 payloadOf :: Text -> DatabaseFormat -> Payload
-payloadOf name format = Payload{payloadFile = "payload/" <> T.unpack name <> extension, payloadMediaType = mediaType}
+payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then T.unpack name <> "-data" <> extension else named, payloadMediaType = mediaType}
   where
-    extension :: FilePath
-    mediaType :: Text
-    (extension, mediaType) = case format of
-        EcoSpold2 -> (".zip", "application/zip")
-        ILCDProcess -> (".zip", "application/zip")
-        EcoSpold1 -> (".xml", "application/xml")
-        SimaProCSV -> (".csv", "text/csv")
-        BrightwayExcel -> (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-        OpenLcaImpactCategory -> (".json", "application/ld+json")
-        ColumnarCSV -> (".csv", "text/csv")
-        OpenLcaPackage -> (".zip", "application/zip")
-        UnknownFormat -> ("", "application/octet-stream")
+    named :: FilePath
+    named = T.unpack name <> extension
 
--- | The package: the export at its 'payloadPath', and the description of it.
-packageExport :: Text -> CrateInput -> BL.ByteString -> BL.ByteString
-packageExport name input payload =
-    zipFiles $
-        [ (metadataFile, BL.toStrict (encodePretty (crateMetadata name input payload)))
-        , (path, BL.toStrict payload)
-        ]
-            <> [(file, T.encodeUtf8 text) | (file, text) <- companions input]
+    (extension, mediaType) = fileKind format
+
+{- | What a download is named after: the database, the day, the format and
+the software it is for, and whether it is the export's own file or a zip.
+-}
+data DownloadName = DownloadName
+    { dnDatabase :: !Text
+    , dnDay :: !Day
+    , dnFormat :: !WritableFormat
+    , dnSoftware :: !(Maybe SoftwareConfig)
+    , dnShape :: !Shape
+    }
+
+-- | Whether a download is the export's own file, or a zip holding it beside the files that describe it.
+data Shape = FileAlone | Zipped
+    deriving (Eq, Show)
+
+{- | The name a download is saved under: @mydb.2026-12-01.csv@ for the file
+alone, @mydb.2026-12-01.brightway.zip@ for a zip for a software's first
+format, @mydb.2026-12-01.brightway.simapro.zip@ for another of its formats,
+@mydb.2026-12-01.ecospold2.zip@ for no software. Plain letters and digits
+only, so that the name crosses every file system and header unchanged.
+-}
+exportName :: DownloadName -> FilePath
+exportName dn = T.unpack $ case dnShape dn of
+    FileAlone -> stem <> T.pack (fst (fileKind (writtenAs (dnFormat dn))))
+    Zipped -> stem <> foldMap ("." <>) (fileSafe . swName =<< dnSoftware dn) <> keyword <> ".zip"
   where
-    path :: FilePath
-    path = payloadFile (payloadOf name (ciFormat input))
+    stem :: Text
+    stem = fromMaybe "database" (fileSafe (dnDatabase dn)) <> "." <> T.pack (iso8601Show (dnDay dn))
+
+    keyword :: Text
+    keyword = case dnSoftware dn of
+        Just sw | NE.head (swFormats sw) == dnFormat dn -> ""
+        _ -> "." <> writableKeyword (dnFormat dn)
+
+    -- A name's plain letters and digits, lowered, every other run a dash; nothing when none is left.
+    fileSafe :: Text -> Maybe Text
+    fileSafe = mfilter (not . T.null) . Just . slugify . T.map (\c -> if isAscii c then c else ' ')
+
+-- | The extension and media type of the file a format writes.
+fileKind :: DatabaseFormat -> (FilePath, Text)
+fileKind = \case
+    EcoSpold2 -> (".zip", "application/zip")
+    ILCDProcess -> (".zip", "application/zip")
+    EcoSpold1 -> (".xml", "application/xml")
+    SimaProCSV -> (".csv", "text/csv")
+    BrightwayExcel -> (".xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    OpenLcaImpactCategory -> (".json", "application/ld+json")
+    ColumnarCSV -> (".csv", "text/csv")
+    OpenLcaPackage -> (".zip", "application/zip")
+    UnknownFormat -> ("", "application/octet-stream")
+
+{- | The page a person opens first in a package (@ro-crate-preview.html@):
+the file to import and for which software, the licence, the databases it
+links to, and every note of the export, most serious first. Static HTML, no
+script, everything the data says escaped.
+-}
+cratePreview :: Text -> CrateInput -> Text
+cratePreview name input =
+    T.unlines $
+        [ "<!doctype html>"
+        , "<html lang=\"en\">"
+        , "<head><meta charset=\"utf-8\"><title>" <> escaped (ciName input) <> "</title></head>"
+        , "<body>"
+        , "<h1>" <> escaped (ciName input) <> "</h1>"
+        , "<p>Import <code>" <> escaped (T.pack (payloadFile (payloadOf name (ciFormat input)))) <> "</code>: " <> escaped (formatDisplayText (ciFormat input)) <> ", written " <> maybe "for no software in particular" (("for " <>) . escaped) (ciSoftware input) <> ".</p>"
+        , "<h2>Licence</h2>"
+        , "<p>" <> licenceLine (ciLicence input) <> "</p>"
+        , "<h2>Databases it links to</h2>"
+        ]
+            <> list (map requiredLine (ciRequires input)) "It links to no other database."
+            <> concatMap level [minBound .. maxBound]
+            <> ["<h2>Beside it</h2>", "<ul>"]
+            <> ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
+            <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [ciRenamedAfter input]]
+            <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made to the original, and its reason.</li>" | Just _ <- [ciChanges input]]
+            <> ["</ul>", "</body>", "</html>"]
+  where
+    licenceLine :: Licence -> Text
+    licenceLine = \case
+        LicenceUnstated -> "No licence is stated."
+        LicenceStandard l -> escaped (spdxId l)
+        LicenceOwn own -> "Its own licence: " <> escaped (ownText own)
+
+    requiredLine :: Required -> Text
+    requiredLine = \case
+        Declared release -> escaped (releaseName release <> " " <> releaseVersion release <> foldMap (\model -> " (" <> model <> ")") (releaseSystemModel release))
+        Undeclared other -> escaped other <> ": its release is not declared"
+
+    level :: NoteLevel -> [Text]
+    level l = case [note | note <- ciNotes input, enLevel note == l] of
+        [] -> []
+        notes -> ("<h2>" <> heading l <> "</h2>") : list (map noteLine notes) ""
+
+    heading :: NoteLevel -> Text
+    heading = \case
+        Refused -> "A reader that checks the format may refuse the file"
+        Unlinked -> "Flows the software will not link"
+        Changed -> "What the file says less or differently than the source"
+
+    noteLine :: ExportNote -> Text
+    noteLine note = escaped (enSentence note) <> T.concat (list (map escaped (enItems note)) "")
+
+    list :: [Text] -> Text -> [Text]
+    list [] none = ["<p>" <> none <> "</p>" | not (T.null none)]
+    list items _ = ["<ul>"] <> map (\item -> "<li>" <> item <> "</li>") items <> ["</ul>"]
+
+    escaped :: Text -> Text
+    escaped = T.concatMap $ \case
+        '&' -> "&amp;"
+        '<' -> "&lt;"
+        '>' -> "&gt;"
+        '"' -> "&quot;"
+        c -> T.singleton c
+
+-- | What a package's description says of its export: its size in bytes and its SHA-256 digest.
+data Measured = Measured
+    { msSize :: !Int64
+    , msDigest :: !Text
+    }
+
+-- | The size and digest of what has passed of an export, so far.
+data Measuring = Measuring !(Context SHA256) !Int64
+
+{- | The package, written as it is sent: the export at its 'payloadOf' place,
+the files that go beside it, then the description of it. The export's size and
+digest are taken while it passes, so the export is never held whole in memory;
+the description, which gives them, comes last.
+-}
+packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> BL.ByteString -> ConduitT () BS.ByteString m ()
+packageExport name input payload = zipStreamed (ciPublished input) $ do
+    measuring <- lift (newMutVar (Measuring hashInit 0))
+    yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
+    yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input <> [(previewFile, cratePreview name input)]]
+    Measuring context size <- lift (readMutVar measuring)
+    yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input (Measured size (T.pack (show (hashFinalize context)))))))
+  where
+    step :: BS.ByteString -> Measuring -> Measuring
+    step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
 
 {- | The @ro-crate-metadata.json@ describing a packaged export. The graph is
 flat, as RO-Crate requires: every property value that is an object is an
 entity of its own, referenced by its @\@id@.
 -}
-crateMetadata :: Text -> CrateInput -> BL.ByteString -> Value
-crateMetadata name input payload =
+crateMetadata :: Text -> CrateInput -> Measured -> Value
+crateMetadata name input measured =
     object
         [ "@context" .= [A.String "https://w3id.org/ro/crate/1.2/context", object ["sha256" .= ("https://w3id.org/ro/terms#sha256" :: Text)]]
         , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap originalEntities (ciChanges input) <> madeFromEntities)
@@ -275,6 +426,7 @@ crateMetadata name input payload =
             , "description" .= (maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input) <> foldMap renamedSentence (ciRenamedAfter input))
             , "datePublished" .= iso8601Show (ciPublished input)
             , "hasPart" .= refs (T.pack path : map (T.pack . fst) (companions input))
+            , "mainEntity" .= ref (T.pack path)
             ]
                 <> ["isBasedOn" .= refs (map releaseId [0 .. length (ciRequires input) - 1]) | not (null (ciRequires input))]
                 <> ["citation" .= ref originalId | Just _ <- [ciChanges input]]
@@ -301,8 +453,8 @@ crateMetadata name input payload =
             , "name" .= (ciName input <> ", " <> formatDisplayText (ciFormat input))
             , "description" .= ("The " <> formatDisplayText (ciFormat input) <> " export of " <> ciName input <> "." :: Text)
             , "encodingFormat" .= mediaType
-            , "contentSize" .= show (BL.length payload)
-            , "sha256" .= digestOf payload
+            , "contentSize" .= show (msSize measured)
+            , "sha256" .= msDigest measured
             ]
 
     plainDescription :: Text
@@ -327,6 +479,8 @@ crateMetadata name input payload =
             , "contentSize" .= show (BS.length bytes)
             , "sha256" .= digestOf (BL.fromStrict bytes)
             ]
+                <> ["about" .= ref (T.pack path) | companionPath == reportFile]
+                <> ["description" .= ("Every note the export made, each with every item it names, by level." :: Text) | companionPath == reportFile]
                 <> ["description" .= traceDescription | companionPath == traceFile]
                 <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [ciRenamedAfter input]]
       where
@@ -334,6 +488,7 @@ crateMetadata name input payload =
 
     mediaTypeOf :: FilePath -> Text
     mediaTypeOf companionPath
+        | companionPath == reportFile = "application/json"
         | companionPath == changesFile = "text/markdown"
         | companionPath == modelFile = "application/toml"
         | companionPath == traceFile = "text/csv"
@@ -433,9 +588,19 @@ refs several = A.toJSON (map ref several)
 releaseId :: Int -> Text
 releaseId n = "#release-" <> T.pack (show n)
 
--- | One release a package requires, as the published dataset it names, and its system model.
-releaseEntities :: Int -> Release -> [Value]
-releaseEntities n release =
+{- | One database a package requires: the published dataset its release names,
+and its system model; or, with no release declared, a dataset that says so.
+-}
+releaseEntities :: Int -> Required -> [Value]
+releaseEntities n (Undeclared name) =
+    [ object
+        [ "@id" .= releaseId n
+        , "@type" .= ("Dataset" :: Text)
+        , "name" .= name
+        , "description" .= ("Its release is not declared: a reader's engine cannot check whether it holds this database." :: Text)
+        ]
+    ]
+releaseEntities n (Declared release) =
     object
         ( [ "@id" .= releaseId n
           , "@type" .= ("Dataset" :: Text)
@@ -507,7 +672,7 @@ data Package = Package
     { pkPayload :: !BL.ByteString
     -- ^ The export it carries, checked against its digest
     , pkLicence :: !Licence
-    , pkRequires :: ![Release]
+    , pkRequires :: ![Required]
     }
 
 {- | Read an upload as a package. 'Nothing' when it is not one: not a zip, or a
@@ -534,7 +699,7 @@ data Described = Described
     { dPath :: !FilePath
     , dDigest :: !Text
     , dLicence :: !LicenceKeys
-    , dRequires :: ![Release]
+    , dRequires :: ![Required]
     }
 
 -- | Read back what 'crateMetadata' writes, following the graph's references.
@@ -555,16 +720,22 @@ described = A.withObject "RO-Crate description" $ \o -> do
                 own <- entity target
                 props <- properties own
                 LicenceKeys Nothing <$> (Just <$> own .: "description") <*> propertyValue "refuses" props <*> propertyValue "attribution" props <*> propertyValue "accept" props <*> propertyValue "usage" props
-        releaseOf :: Text -> Parser Release
+        releaseOf :: Text -> Parser Required
         releaseOf target = do
             dataset <- entity target
-            Release <$> dataset .: "name" <*> dataset .: "version" <*> (propertyValue "system model" =<< properties dataset)
+            name <- dataset .: "name"
+            version <- dataset .:? "version"
+            case version of
+                Just v -> Declared . Release name v <$> (propertyValue "system model" =<< properties dataset)
+                Nothing -> pure (Undeclared name)
     root <- entity "./"
-    -- The export is the one part under payload/; a modified database's report and licence sit beside it.
+    -- The export is the root's main entity; a package written before it named one holds it as the one part under payload/.
+    mainEntity <- traverse refOf =<< root .:? "mainEntity"
     parts <- filter (T.isPrefixOf "payload/") <$> (refsOf =<< root .: "hasPart")
-    path <- case parts of
-        [one] -> pure one
-        several -> fail ("expected one file under payload/ in hasPart, found " <> show (length several))
+    path <- case (mainEntity, parts) of
+        (Just named, _) -> pure named
+        (Nothing, [one]) -> pure one
+        (Nothing, several) -> fail ("expected one file under payload/ in hasPart, found " <> show (length several))
     file <- entity path
     Described (T.unpack path)
         <$> file .: "sha256"

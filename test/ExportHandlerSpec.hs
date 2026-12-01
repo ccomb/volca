@@ -13,8 +13,8 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
-import API.Types (BinaryContent (..), DatabaseExportRequest (..), ExportHeaders, FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
+import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, packageRequirements, softwareHandler)
+import API.Types (DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
@@ -29,7 +29,9 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
+import Data.Time (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
+import Database.Crate (DownloadName (..), Required (..), Shape (..), exportName)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
@@ -40,17 +42,18 @@ import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..))
+import TestHelpers (drained)
+import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..))
 import Zip (zipFiles)
 
 {- | Run the export handler against an empty database manager. The success type
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
 pattern never forces it.
 -}
-runExport :: Text -> Text -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
+runExport :: Text -> Text -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
 runExport dbName fmt = do
     dbm <- initDatabaseManager defaultConfig NoCache
-    runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing Nothing)))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (asking fmt)))
 
 envOf :: DatabaseManager -> AppEnv
 envOf dbm =
@@ -173,26 +176,57 @@ withSimaProLists body =
         body dbm
 
 -- | Export the sample database under the target given.
-exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
-exportLike dbm fmt package target =
-    runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just (FlowsLikeTargets (target :| []))))))
+exportLike :: DatabaseManager -> Text -> Maybe Bool -> FlowsLike -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
+exportLike dbm fmt metadata target =
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))))))
+
+-- | Export the sample database as asked, from a manager listing one software, @Brightway@.
+exportAs :: DatabaseExportRequest -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
+exportAs req = do
+    dbm <- initDatabaseManager defaultConfig{cfgSoftware = [brightway, SoftwareConfig "Open \"LCA\"/2" Nothing (WriteEcoSpold2 :| []) Nothing]} NoCache
+    addDatabase dbm (sampleNamed "sample" LicenceUnstated)
+    loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" req))
+
+brightway :: SoftwareConfig
+brightway = SoftwareConfig "Brightway" Nothing (WriteEcoSpold2 :| [WriteSimaPro]) Nothing
+
+-- | A request for this format, naming nothing else.
+asking :: Text -> DatabaseExportRequest
+asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing
+
+-- | The name the answer gives the download.
+disposition :: Headers DatabaseExportHeaders BL.ByteString -> Maybe BC.ByteString
+disposition = lookup "Content-Disposition" . getHeaders
 
 -- | The status an export is refused with, 'Nothing' when it is sent.
 statusOf :: Either ServerError a -> Maybe Int
 statusOf = either (Just . errHTTPCode) (const Nothing)
 
 -- | The files of a zipped body, sorted.
-filesOf :: Either ServerError (Headers ExportHeaders BinaryContent) -> IO [FilePath]
-filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . unBinary . getResponse)
-  where
-    unBinary (BinaryContent bytes) = bytes
+filesOf :: Either ServerError (Headers DatabaseExportHeaders BL.ByteString) -> IO [FilePath]
+filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . getResponse)
 
 -- | The report on every flow, out of a zipped body.
-reportOf :: Headers ExportHeaders BinaryContent -> Text
-reportOf (getResponse -> BinaryContent bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
+reportOf :: Headers DatabaseExportHeaders BL.ByteString -> Text
+reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
 
 spec :: Spec
 spec = do
+    describe "packageRequirements" $ do
+        it "requires no release of a package naming a dependency without one, so that it still links to it, and says so once" $ do
+            let ecoinvent = Release "ecoinvent" "3.12" Nothing
+                (requires, message) = packageRequirements [Declared ecoinvent, Undeclared "B"]
+            requires `shouldBe` []
+            message `shouldBe` "Database uploaded successfully. Its package links to B, whose release it does not declare: its links cannot be checked, and it links to every database loaded, as the file alone would."
+
+        it "requires the releases of a package whose every dependency declares one" $ do
+            let ecoinvent = Release "ecoinvent" "3.12" Nothing
+            fst (packageRequirements [Declared ecoinvent]) `shouldBe` [Requirement ecoinvent Nothing]
+
+        it "says nothing more of a package whose every release is declared" $
+            snd (packageRequirements [Declared (Release "ecoinvent" "3.12" Nothing)]) `shouldBe` "Database uploaded successfully"
+
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
             res <- runExport "no-such-db" "simapro"
@@ -205,6 +239,38 @@ spec = do
             case res of
                 Left e -> errHTTPCode e `shouldBe` 400
                 Right _ -> expectationFailure "expected a 400, got a successful export"
+
+    describe "exporting with its metadata" $ do
+        it "packages the export when the request says nothing" $
+            (filesOf =<< exportAs (asking "ecospold2")) >>= (`shouldContain` ["ro-crate-metadata.json"])
+
+        it "returns the file alone when asked without its metadata" $
+            exportAs (asking "ecospold1"){derMetadata = Just False} >>= either (fail . show . errHTTPCode) ((`shouldBe` "<?xml") . BL.take 5 . getResponse)
+
+        it "names the download after the database, the day and the software" $ do
+            day <- utctDay <$> getCurrentTime
+            res <- exportAs (asking "simapro"){derSoftware = Just "Brightway"}
+            either (const Nothing) disposition res
+                `shouldBe` Just (T.encodeUtf8 ("attachment; filename=\"" <> T.pack (exportName (DownloadName "sample" day WriteSimaPro (Just brightway) Zipped)) <> "\""))
+
+        it "refuses a software the engine does not list" $
+            (statusOf <$> exportAs (asking "ecospold2"){derSoftware = Just "Nowhere"}) `shouldReturn` Just 400
+
+        it "says so when the engine lists no software at all" $
+            withSimaProLists $ \dbm -> do
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ecospold2"){derSoftware = Just "SimaPro"}))
+                either (BL.toStrict . errBody) (const "") res `shouldBe` "The engine lists no software: an export cannot be for SimaPro."
+
+        it "refuses a format the software does not take" $
+            (statusOf <$> exportAs (asking "ilcd"){derSoftware = Just "Brightway"}) `shouldReturn` Just 400
+
+        it "keeps a name with quotes and slashes out of the header's way" $ do
+            day <- utctDay <$> getCurrentTime
+            res <- exportAs (asking "ecospold2"){derSoftware = Just "Open \"LCA\"/2"}
+            either (const Nothing) disposition res `shouldBe` Just (T.encodeUtf8 ("attachment; filename=\"sample." <> T.pack (show day) <> ".open-lca-2.zip\""))
+
+        it "refuses package and metadata false together" $
+            (statusOf <$> exportAs (asking "ecospold2"){derPackage = Just "ro-crate", derMetadata = Just False}) `shouldReturn` Just 400
 
     describe "DatabaseExportRequest" $ do
         it "refuses a misspelt package rather than export without it" $
@@ -235,7 +301,7 @@ spec = do
 
         -- An engine of an earlier revision reads the request closed: a key it does not know, even null, refuses the export.
         it "leaves out of the request a target it was not given" $
-            A.encode (DatabaseExportRequest "simapro" Nothing Nothing) `shouldBe` "{\"format\":\"simapro\"}"
+            A.encode (asking "simapro") `shouldBe` "{\"format\":\"simapro\"}"
 
         it "refuses a target naming two kinds at once" $
             isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\",\"database\":\"b\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True
@@ -243,57 +309,57 @@ spec = do
     describe "exporting under the names of a target" $ do
         it "sends, without a package, the export and the report on every flow in one zip" $
             withRenamingManager $ \dbm ->
-                (filesOf =<< exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
+                (filesOf =<< exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
 
         it "writes the carbon dioxide of the database under the identifier the list gives it" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
                 let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
                 (length carbon, all ("5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11" `T.isInfixOf`) carbon) `shouldBe` (1, True)
 
         it "names in the report the kind of target that renamed each flow" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
                 filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report) `shouldSatisfy` all (",flow list fixture," `T.isInfixOf`)
 
         it "names its flows after an openLCA package of reference flows" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "package")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "package")
                 report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
                 let carbon = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
                 (length carbon, all ("7e1f2c3d-4b5a-4c6d-8e9f-0a1b2c3d4e5f" `T.isInfixOf`) carbon) `shouldBe` (1, True)
 
         it "reads a package of reference flows again once its file is replaced, and writes nothing beside it" $
             withRenamingManagerIn $ \dir dbm -> do
-                _ <- exportLike dbm "ecospold1" Nothing (LikeFlowList "package")
+                _ <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "package")
                 BL.writeFile (dir </> "reference-flows.zip") (packageWithCarbon "0d4f6e2a-1b3c-4d5e-8f70-a1b2c3d4e5f6")
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "package")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "package")
                 report <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . reportOf) res
                 beside <- listDirectory dir
                 ("0d4f6e2a-1b3c-4d5e-8f70-a1b2c3d4e5f6" `T.isInfixOf` report, sort beside) `shouldBe` (True, ["ElementaryExchanges.xml", "reference-flows.zip"])
 
         it "puts the report in the package with ro-crate" $
             withRenamingManager $ \dbm -> do
-                files <- filesOf =<< exportLike dbm "ecospold1" (Just "ro-crate") (LikeFlowList "fixture")
+                files <- filesOf =<< exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
                 files `shouldSatisfy` elem "FLOW-RENAMING.csv"
 
         it "names its flows after a loaded database" $
             withRenamingManager $ \dbm ->
-                (filesOf =<< exportLike dbm "ecospold1" Nothing (LikeDatabase "sample")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
+                (filesOf =<< exportLike dbm "ecospold1" (Just False) (LikeDatabase "sample")) `shouldReturn` ["FLOW-RENAMING.csv", "sample.xml"]
 
         it "answers 404 for a flow list the configuration does not name" $
             withRenamingManager $ \dbm ->
-                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeFlowList "nowhere")) `shouldReturn` Just 404
+                (statusOf <$> exportLike dbm "ecospold1" (Just False) (LikeFlowList "nowhere")) `shouldReturn` Just 404
 
         it "answers 404 for a method collection that is not loaded" $
             withRenamingManager $ \dbm ->
-                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeMethodCollection "nowhere")) `shouldReturn` Just 404
+                (statusOf <$> exportLike dbm "ecospold1" (Just False) (LikeMethodCollection "nowhere")) `shouldReturn` Just 404
 
         it "refuses a database whose licence keeps the flows of its inventory to itself" $
             withRenamingManager $ \dbm ->
-                (statusOf <$> exportLike dbm "ecospold1" Nothing (LikeDatabase "kept")) `shouldReturn` Just 403
+                (statusOf <$> exportLike dbm "ecospold1" (Just False) (LikeDatabase "kept")) `shouldReturn` Just 403
 
         it "lists the configured flow lists by name and description" $
             withRenamingManager $ \dbm ->
@@ -322,30 +388,30 @@ spec = do
 
         it "answers 400 naming the file of a flow list that cannot be read" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "moved")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "moved")
                 (statusOf res, either (BC.isInfixOf "moved.xml" . BL.toStrict . errBody) (const False) res) `shouldBe` (Just 400, True)
 
         it "names its flows after SimaPro's substance list, under the identifier SimaPro's file read back gives them" $
             withSimaProLists $ \dbm -> do
                 let carbonId = UUID.toText (simaProFlowId "Carbon dioxide, fossil" Air Nothing)
                     carbonIn report = filter ("Carbon dioxide, fossil" `T.isInfixOf`) (T.lines report)
-                fromCsv <- exportLike dbm "ecospold1" Nothing (LikeFlowList "simapro")
-                fromZip <- exportLike dbm "ecospold1" Nothing (LikeFlowList "simapro-zip")
+                fromCsv <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "simapro")
+                fromZip <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "simapro-zip")
                 [map (carbonId `T.isInfixOf`) (either (const []) (carbonIn . reportOf) r) | r <- [fromCsv, fromZip]] `shouldBe` [[True], [True]]
 
         it "answers 400 for a CSV flow list SimaPro did not write" $
             withSimaProLists $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "foreign")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "foreign")
                 (statusOf res, either (BC.isInfixOf "The flows of foreign cannot be read from" . BL.toStrict . errBody) (const False) res) `shouldBe` (Just 400, True)
 
         it "says, among the export's warnings, which flows of the list were left out" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 either (const []) (map snd . getHeaders) res `shouldSatisfy` any (BC.isInfixOf "left%20out")
 
         it "says the same notes in the report as in the lines, each with its level" $
             withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
                 let headers = either (const []) getHeaders res
                     decoded = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers
                     lines' = maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) (lookup "X-Volca-Export-Warnings" headers)

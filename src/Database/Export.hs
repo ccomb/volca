@@ -22,7 +22,6 @@ module Database.Export (
     parseMethodExportFormat,
     serializeMethodCollection,
     exportMethodCollection,
-    parseExportFormat,
 ) where
 
 import Control.Exception (SomeException, try)
@@ -44,7 +43,7 @@ import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingTables (..), ReportRow (..), renameElementaryFlows, renamingFile)
 import Database.Loader (lineInLinkUnit)
-import Database.Upload (DatabaseFormat (..), parseExportFormat, referenceConventionOf)
+import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
 import qualified ILCD.Writer as ILCD

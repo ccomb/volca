@@ -48,6 +48,7 @@ module API.DatabaseHandlers (
     saveScenarioHandler,
     dropScenarioHandler,
     exportDatabaseHandler,
+    packageRequirements,
     flowListsHandler,
     softwareHandler,
     documentFileHandler,
@@ -108,6 +109,8 @@ module API.DatabaseHandlers (
     UploadRejection (..),
 ) where
 
+import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
+import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
 import Control.Monad (filterM, forM_, mfilter, unless, void, when)
@@ -129,7 +132,7 @@ import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err40
 import qualified Servant.Types.SourceT as S
 import System.Directory (doesDirectoryExist, listDirectory)
 import qualified System.Directory
-import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openBinaryTempFile)
 
 -- Flow synonyms
@@ -155,6 +158,7 @@ import API.Types (
     ComputedQualityReportAPI (..),
     CoverageReportAPI (..),
     CreateRequest (..),
+    DatabaseExportHeaders,
     DatabaseExportRequest (..),
     DatabaseHistoryEntry (..),
     DatabaseListResponse (..),
@@ -196,6 +200,7 @@ import API.Types (
     ScenarioAPI (..),
     ScenarioSaveRequest (..),
     SoftwareInfo (..),
+    StreamedContent (..),
     SupplyMissingRequest (..),
     SynonymGroupsResponse (..),
     SystemModelAPI (..),
@@ -222,11 +227,12 @@ import Data.JournalFile (Author (..), Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust)
+import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -254,7 +260,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (Exported (..), ExportedAs (..), parseExportFormat, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (Exported (..), ExportedAs (..), parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro)
@@ -344,6 +350,7 @@ import Database.Upload (
     DatabaseFormat (..),
     UploadData (..),
     UploadResult (..),
+    WritableFormat,
     detectMethodFormat,
     detectedFormatLabel,
     findMethodDirectory,
@@ -351,8 +358,10 @@ import Database.Upload (
     handleUpload,
     isOlcaMethodPackage,
     listDirectoryRecursive,
+    parseWritableFormat,
     slugify,
     writableKeyword,
+    writtenAs,
  )
 import qualified Database.UploadedDatabase as UploadedDB
 import EcoSpold.Parser2 (parseElementaryExchanges)
@@ -410,7 +419,7 @@ import Types (
  )
 import UnitConversion (UnitConfig)
 import Xlsx (Workbook, openWorkbook)
-import Zip (zipFiles)
+import Zip (zipStreamed)
 
 -- | List all databases
 getDatabases :: AppM DatabaseListResponse
@@ -1060,38 +1069,43 @@ statusFor = \case
 writeErr :: ServerError -> Text -> AppM a
 writeErr status message = throwError status{errBody = BSL.fromStrict (T.encodeUtf8 message)}
 
-{- | Export a loaded database as a raw octet-stream body: the same shape the
-upload endpoint reads, and the only response cheap enough for a multi-hundred-MB
-archive (a base64 JSON envelope costs +33% and four full copies before the
-first byte leaves). EcoSpold 2 / ILCD multi-file trees are zipped; single-file
-formats carry their bytes directly. Best-effort approximation warnings ride the
-@X-Volca-Export-Warnings@ header, percent-encoded because activity names are
-arbitrary Unicode and joined with newlines. With @package@ (@ro-crate@), the
-body is a zip holding that export beside its RO-Crate description. With
-@flowsLike@, its elementary flows are written under the names of the targets,
-asked in order, and the report on every flow ('renamingFile') goes with the export: in the
-package, or else in a zip holding the two. Failures surface as HTTP errors:
-400 for an unknown format or package, data the target format cannot represent,
-a package whose dependency declares no release (refused before the export is
-built) or a configured flow list whose file cannot be read, 403 for a target
+{- | Export a loaded database as a raw octet-stream body, streamed as it is
+written: the same shape the upload endpoint reads, and the only response cheap
+enough for a multi-hundred-MB archive. By default the body is a zip holding the
+export beside its metadata: its RO-Crate description, every note in
+@EXPORT-REPORT.json@ and a page to read first. With @metadata@ @false@ it is the
+export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a modified
+database, whose changes report travels in the package. The notes also ride the
+@X-Volca-Export-Report@ header, ten items each. @software@, one the engine
+lists, names the download (@Content-Disposition@) and the page; it renames no
+flow. With @flowsLike@, its elementary flows are written under the names of the
+targets, asked in order, and the report on every flow ('renamingFile') goes with
+the export: in the package, or else in a zip holding the two. Failures surface
+as HTTP errors: 400 for an unknown format, package or software, a format the
+software does not read, data the target format cannot represent,
+or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
-exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders BinaryContent)
+exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers DatabaseExportHeaders StreamedContent)
 exportDatabaseHandler dbName req = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
-    fmt <- either (failWith err400) pure (parseExportFormat (derFormat req))
-    packaging <- either (failWith err400) pure (parsePackaging (derPackage req))
+    written <- either (failWith err400) pure (parseWritableFormat (derFormat req))
+    let fmt = writtenAs written
+    packaging <- either (failWith err400) pure (parsePackaging (derPackage req) (derMetadata req))
+    software <- either (failWith err400) pure (traverse (softwareFor (dmSoftware dbManager) written) (derSoftware req))
+    -- One day for the package's date, the export's own and the download's name.
+    today <- liftIO (utctDay <$> getCurrentTime)
     mLoaded <- liftIO (getDatabase dbManager dbName)
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure mLoaded
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     modification <- liftIO (databaseModification configs (ldConfig ld))
     crate <- case packaging of
         Plain
-            | isModified modification -> failWith err400 "This database was modified: export it with package ro-crate, which carries its changes report."
+            | isModified modification -> failWith err400 "This database was modified: export it with its metadata, which carry its changes report, rather than with \"metadata\": false."
             | otherwise -> pure Nothing
-        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt modification) >>= either (failWith err400) pure)
+        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
@@ -1100,17 +1114,27 @@ exportDatabaseHandler dbName req = do
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    today <- liftIO (utctDay <$> getCurrentTime)
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
-        body = case (crate, renamed) of
-            (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
-            (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
-            (Nothing, Nothing) -> bytes
-    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (BinaryContent body))
+        (shape, body) = case (crate, renamed) of
+            (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} bytes)
+            (Nothing, Just flows) -> (Zipped, zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
+            (Nothing, Nothing) -> (FileAlone, sourceLazy bytes)
+        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+        named = exportName (DownloadName dbName today written software shape)
+    pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
+
+    -- 400 for a software the engine does not list, or one that does not read the format asked.
+    softwareFor :: [SoftwareConfig] -> WritableFormat -> Text -> Either Text SoftwareConfig
+    softwareFor [] _ name = Left ("The engine lists no software: an export cannot be for " <> name <> ".")
+    softwareFor listed format name = case find ((== name) . swName) listed of
+        Nothing -> Left ("The engine lists no software named " <> name <> ": it lists " <> T.intercalate ", " (map swName listed) <> ".")
+        Just sw
+            | format `elem` swFormats sw -> Right sw
+            | otherwise -> Left (name <> " does not read " <> writableKeyword format <> ": it reads " <> T.intercalate ", " (map writableKeyword (NE.toList (swFormats sw))) <> ".")
 
     likeLabel :: FlowsLike -> Text
     likeLabel = \case
@@ -1210,15 +1234,14 @@ softwareHandler = asks (map info . dmSoftware . aeDbManager)
 {- | What the package of a loaded database says of it: the licence it is served
 under, and the releases of the databases it links to.
 -}
-crateInput :: DatabaseManager -> LoadedDatabase -> DatabaseFormat -> Modification -> IO (Either Text CrateInput)
-crateInput manager ld fmt modification = do
+crateInput :: DatabaseManager -> LoadedDatabase -> DatabaseFormat -> Day -> Modification -> IO (Either Text CrateInput)
+crateInput manager ld fmt today modification = do
     configs <- readTVarIO (dmAvailableDbs manager)
     licence <- fromMaybe LicenceUnstated <$> databaseLicence manager name
-    today <- utctDay <$> getCurrentTime
     history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
     made <- madeFrom manager ld
     pure $ do
-        requires <- requiredReleases name configs (dbDependsOn (ldDatabase ld))
+        let requires = requiredReleases configs (dbDependsOn (ldDatabase ld))
         changes <- fmap (changesOf (databaseProvenance configs config)) <$> history
         madeFrom' <- made
         Right
@@ -1232,6 +1255,8 @@ crateInput manager ld fmt modification = do
                 , ciChanges = changes
                 , ciMadeFrom = madeFrom'
                 , ciRenamedAfter = Nothing
+                , ciNotes = []
+                , ciSoftware = Nothing
                 }
   where
     config :: DatabaseConfig
@@ -1367,7 +1392,11 @@ exportMethodHandler name req = do
 
 -- | Both headers of an export, from its notes.
 exportHeaders :: [ExportNote] -> a -> Headers ExportHeaders a
-exportHeaders notes = addHeader (encodeExportWarnings (map noteLines notes)) . addHeader (encodeExportReport notes)
+exportHeaders notes = addHeader (encodeExportWarnings (map noteLines summed)) . addHeader (encodeExportReport summed)
+  where
+    -- A header sums up: each note with its first ten items at most; a package's EXPORT-REPORT.json carries them all.
+    summed :: [ExportNote]
+    summed = [note{enItems = take 10 (enItems note)} | note <- notes]
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within
@@ -1697,7 +1726,7 @@ uploadDatabaseHandler mName mDesc src = do
                     , udZipData = maybe zipBytes pkPayload package
                     }
             licence = maybe LicenceUnstated pkLicence package
-            requires = maybe [] (map (`Requirement` Nothing) . pkRequires) package
+            (requires, message) = packageRequirements (foldMap pkRequires package)
         -- Handle the upload (extract, detect format)
         uploadsDir <- liftIO UploadedDB.getDatabaseUploadsDir
         result <- liftIO $ handleUpload uploadsDir uploadData (\_ -> return ())
@@ -1758,11 +1787,34 @@ uploadDatabaseHandler mName mDesc src = do
                 return $
                     UploadResponse
                         True
-                        "Database uploaded successfully"
+                        message
                         (Just $ urSlug uploadResult)
                         (Just $ formatToText $ urFormat uploadResult)
                         []
                         Nothing
+
+{- | What an uploaded package requires that the engine can check, and the
+upload's message, which names once each database the package links to
+without declaring its release. A database that requires some releases links
+only to those, so a package naming one dependency without its release
+requires none: it links to every database loaded, as the file alone would,
+rather than never to that dependency.
+-}
+packageRequirements :: [Required] -> ([Requirement], Text)
+packageRequirements required = (requires, message)
+  where
+    requires :: [Requirement]
+    requires
+        | null undeclared = [Requirement release Nothing | Declared release <- required]
+        | otherwise = []
+
+    undeclared :: [Text]
+    undeclared = [name | Undeclared name <- required]
+
+    message :: Text
+    message
+        | null undeclared = "Database uploaded successfully"
+        | otherwise = "Database uploaded successfully. Its package links to " <> T.intercalate ", " undeclared <> ", whose release it does not declare: its links cannot be checked, and it links to every database loaded, as the file alone would."
 
 -- | Convert DatabaseManager.DatabaseStatus to API.DatabaseStatusAPI
 convertDbStatus :: DatabaseStatus -> DatabaseStatusAPI

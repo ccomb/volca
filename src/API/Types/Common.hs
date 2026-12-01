@@ -5,11 +5,13 @@
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeOperators #-}
 {-# OPTIONS_GHC -Wno-orphans #-}
 
 module API.Types.Common where
 
 import API.JsonOptions (Stripped (..))
+import Conduit (ConduitT)
 import Control.DeepSeq (NFData)
 import Control.Lens ((&), (.~), (?~))
 import Data.Aeson
@@ -28,6 +30,8 @@ import qualified Data.Text as T
 import GHC.Generics
 import Servant.API (Header)
 import Servant.API.ContentTypes (MimeRender (..), MimeUnrender (..), OctetStream)
+import Servant.API.Stream (ToSourceIO (..))
+import Servant.Conduit ()
 import Types (
     AllocationProperty,
     BiosphereFlow (..),
@@ -523,12 +527,23 @@ each with its level.
 -}
 type ExportHeaders = '[Header "X-Volca-Export-Warnings" Text, Header "X-Volca-Export-Report" Text]
 
+-- | A database export's headers: the name of the download, then the notes.
+type DatabaseExportHeaders = Header "Content-Disposition" Text ': ExportHeaders
+
 -- openapi3 cannot derive ToSchema for BSL.ByteString directly
 
 newtype BinaryContent = BinaryContent BSL.ByteString
 
 instance MimeRender OctetStream BinaryContent where
     mimeRender _ (BinaryContent bs) = bs
+
+{- | A binary answer written while it is sent, so the memory it takes does not
+grow with its size: a database export can weigh hundreds of megabytes.
+-}
+newtype StreamedContent = StreamedContent (ConduitT () BS.ByteString IO ())
+
+instance ToSourceIO BS.ByteString StreamedContent where
+    toSourceIO (StreamedContent source) = toSourceIO source
 
 {- | One raw chunk of a streamed octet-stream upload request body.
 

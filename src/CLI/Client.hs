@@ -15,6 +15,9 @@ module CLI.Client (
     resolveImpactTarget,
     contributionPath,
     exportWarnings,
+    FullReport (..),
+    ExportAsk (..),
+    exportAsk,
 ) where
 
 import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
@@ -469,7 +472,7 @@ not know and would read the request as another: a delete meant to spare would
 cut.
 -}
 requireWire :: Int -> String -> Value -> Either String ()
-requireWire minimum' subcommand answer = case parseMaybe (withObject "version" (.: "wireVersion")) answer of
+requireWire minimum' subcommand answer = case wireOf answer of
     Just wire
         | wire >= minimum' -> Right ()
         | otherwise -> Left (refusal ("wire " ++ show (wire :: Int)))
@@ -477,6 +480,10 @@ requireWire minimum' subcommand answer = case parseMaybe (withObject "version" (
   where
     refusal spoken =
         subcommand ++ " needs an engine speaking wire " ++ show minimum' ++ " or later; this one speaks " ++ spoken ++ ". Upgrade the engine."
+
+-- | The wire revision an engine's version route answers, if it says one.
+wireOf :: Value -> Maybe Int
+wireOf = parseMaybe (withObject "version" (.: "wireVersion"))
 
 {- | Body for POST /api/v1/db/{db}/relink with an inline alias mapping.
 Keys mirror 'API.Types.RelinkRequest' after the @Stripped@ prefix transform
@@ -498,13 +505,17 @@ rather than writing a partial/empty file.
 -}
 executeRemoteExport :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> DbExportArgs -> IO ()
 executeRemoteExport mgr rc fmt jp args = do
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON (DatabaseExportRequest (deaFormat args) (deaPackage args) (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))))
+    wire <- apiGet mgr rc "/api/v1/version" >>= either (\err -> reportError err >> exitFailure) (pure . fromMaybe 0 . wireOf)
+    request <- case exportAsk wire args of
+        Ask request -> pure request
+        AskAlone request warning -> reportProgress Warning (T.unpack warning) >> pure request
+    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON request)
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (responseHeaders r))
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (if wire >= 135 && deaMetadata args then InTheZip else NotSent) (responseHeaders r))
             BL.writeFile (deaOut args) (responseBody r)
             output fmt jp (Right (object ["database" .= deaDb args, "format" .= deaFormat args, "out" .= deaOut args]))
 
@@ -517,20 +528,53 @@ executeRemoteMethodExport mgr rc fmt jp args = do
     case resp of
         Left err -> reportError err >> exitFailure
         Right r -> do
-            mapM_ (reportProgress Warning . T.unpack) (exportWarnings (responseHeaders r))
+            mapM_ (reportProgress Warning . T.unpack) (exportWarnings NotSent (responseHeaders r))
             BL.writeFile (meaOut args) (responseBody r)
             output fmt jp (Right (object ["collection" .= meaName args, "format" .= meaFormat args, "out" .= meaOut args]))
 
+{- | How to ask an engine for an export, from the wire revision it speaks.
+From 135 the package is the default and the file alone takes
+@"metadata": false@; from 49 the package is asked by name; before 49 an engine
+cannot package an export, and the file comes alone with a warning. The file
+alone from an engine before 135 is its default: the request names nothing.
+-}
+data ExportAsk
+    = Ask DatabaseExportRequest
+    | AskAlone DatabaseExportRequest Text
+
+exportAsk :: Int -> DbExportArgs -> ExportAsk
+exportAsk wire args
+    | not (deaMetadata args) = Ask (request Nothing (if wire >= 135 then Just False else Nothing))
+    | wire >= 135 = Ask (request Nothing Nothing)
+    | wire >= 49 = Ask (request (Just "ro-crate") Nothing)
+    | otherwise = AskAlone (request Nothing Nothing) "this engine cannot package an export: the file comes alone"
+  where
+    request :: Maybe Text -> Maybe Bool -> DatabaseExportRequest
+    request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args))
+
+-- | Where every note of an export is, when its headers could not hold them all.
+data FullReport
+    = -- | In @EXPORT-REPORT.json@, inside the zip the answer is
+      InTheZip
+    | -- | Nowhere the answer holds
+      NotSent
+
 {- | The lines an export's headers say, as the CLI reports them: the notes of
-the @X-Volca-Export-Report@ header, refusals first, and how many did not fit;
-from an engine sending no report, or one that does not read, the lines of the
+the @X-Volca-Export-Report@ header, refusals first, and how many did not fit,
+pointing at @EXPORT-REPORT.json@ when the answer is a zip holding it; from
+an engine sending no report, or one that does not read, the lines of the
 @X-Volca-Export-Warnings@ header. Neither header = no warnings.
 -}
-exportWarnings :: ResponseHeaders -> [Text]
-exportWarnings headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
+exportWarnings :: FullReport -> ResponseHeaders -> [Text]
+exportWarnings full headers = maybe fromLines fromReport (decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers)
   where
     fromReport :: ExportReport -> [Text]
-    fromReport report = concatMap (T.splitOn "\n" . noteLines) (erNotes report) <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" | erOmitted report > 0]
+    fromReport report = concatMap (T.splitOn "\n" . noteLines) (erNotes report) <> [T.pack (show (erOmitted report)) <> " more notes did not fit in the answer" <> inPackage | erOmitted report > 0]
+
+    inPackage :: Text
+    inPackage = case full of
+        InTheZip -> "; EXPORT-REPORT.json in the zip has them all"
+        NotSent -> ""
 
     fromLines :: [Text]
     fromLines =

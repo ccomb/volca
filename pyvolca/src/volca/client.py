@@ -164,10 +164,11 @@ class ExportNoteWarning(UserWarning):
         return (type(self), (self.level, self.sentence, self.items, self.count))
 
 
-def _warn_export_notes(headers: Any) -> None:
+def _warn_export_notes(headers: Any, packaged: bool = False) -> None:
     """Warn once per note of an export's ``X-Volca-Export-Report``, refusals
-    first, and once for the notes that did not fit; from an engine sending no
-    report, or one that does not read, once per line of
+    first, and once for the notes that did not fit, pointing at
+    ``EXPORT-REPORT.json`` when the answer is a package holding it; from an
+    engine sending no report, or one that does not read, once per line of
     ``X-Volca-Export-Warnings``."""
     try:
         report = json.loads(urllib.parse.unquote(headers.get("X-Volca-Export-Report", "")))
@@ -181,7 +182,8 @@ def _warn_export_notes(headers: Any) -> None:
     for note in notes:
         warnings.warn(note, stacklevel=3)
     if omitted > 0:
-        warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer", [], 0), stacklevel=3)
+        where = "; EXPORT-REPORT.json in the zip has them all" if packaged else ""
+        warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer{where}", [], 0), stacklevel=3)
 
 
 CHAIN_REFUSED_PREFIX = "Refused: the chain of "
@@ -2036,28 +2038,38 @@ class Client:
         return self.relink(dep_db, csv_text, db_name=db_name)
 
     def export_database(
-        self, fmt: str, db_name: str | None = None, *, package: str | None = None
+        self,
+        fmt: str,
+        db_name: str | None = None,
+        *,
+        metadata: bool = True,
+        package: str | None = None,
     ) -> bytes:
-        """Export a loaded database, returning the serialized bytes.
+        """Export a loaded database, returning the bytes of a zip: the export
+        with its metadata.
 
         ``fmt`` is one of ``simapro|ecospold1|ecospold2|ilcd|brightway|openlca``,
         validated client-side; an unknown value raises VoLCAError before any
-        request. Single-file formats carry their bytes directly; EcoSpold 2,
-        ILCD and openLCA multi-file trees come back zipped. ``openlca`` needs
-        wire revision 61.
+        request. ``openlca`` needs wire revision 61.
 
-        ``package="ro-crate"`` returns instead a zip holding that export under
-        ``payload/``, beside an RO-Crate ``ro-crate-metadata.json`` describing
-        the licence the database is served under, the digest of the export and
-        the release of every database it links to, so a reader's engine can
-        tell whether it holds the same data. A dependency with no release
-        declared (see :meth:`set_release`) refuses it with a 400 naming it.
-        Needs wire revision 49.
+        The zip holds the LCA file at its root (a single file, or a zip for
+        EcoSpold 2, ILCD and openLCA trees), an RO-Crate
+        ``ro-crate-metadata.json`` naming it and describing the licence the
+        database is served under, its digest and the release of every database
+        it links to, ``EXPORT-REPORT.json`` with every note of the export, and
+        ``ro-crate-preview.html``, a page to read first. A dependency with no
+        release declared (see :meth:`set_release`) is named as such.
 
-        A modified database (see :attr:`DatabaseInfo.modified`) is exported
-        only as a package, which carries ``CHANGES.md``, the report of every
-        change and its reason, and ``LICENCE.txt``: with ``package`` unset,
-        pyvolca asks for ``ro-crate`` itself and warns that it did.
+        ``metadata=False`` returns the file alone. A modified database (see
+        :attr:`DatabaseInfo.modified`) keeps its metadata, which carry
+        ``CHANGES.md``, the report of every change and its reason: pyvolca
+        asks for them anyway and warns that it did. ``package="ro-crate"``
+        asks for the default by name, with a :class:`DeprecationWarning`; it
+        keeps working until pyvolca 1.0 removes it.
+
+        An engine before wire revision 135 is asked for ``ro-crate`` by name,
+        and its package keeps the file under ``payload/``; one before 49
+        cannot package an export, and the file comes alone with a warning.
 
         The engine streams the payload as raw bytes. What the export says about
         itself arrives in the ``X-Volca-Export-Report`` response header and is
@@ -2074,17 +2086,36 @@ class Client:
             )
         if fmt_norm == "openlca":
             self._require_wire(61, "export_database('openlca')", engine_hint="0.15.0")
-        body: dict = {"format": fmt_norm}
-        target = self._db(db_name)
-        if package is None and any(db.name == target and db.modified for db in self.list_databases()):
+        if package is not None:
             warnings.warn(
-                f"{target} was modified: it is exported as an ro-crate package, which carries its changes report",
+                f'package="ro-crate" is now the default; package= keeps working until pyvolca {_compat.RENAMED_REMOVED_IN} removes it.',
+                DeprecationWarning,
                 stacklevel=2,
             )
-            package = "ro-crate"
-        if package is not None:
-            self._require_wire(49, "export_database(package=...)", engine_hint="0.15.0")
-            body["package"] = package
+            if package.strip().lower() != "ro-crate":
+                raise VoLCAError(f"unknown package: {package!r} (expected ro-crate)")
+            if not metadata:
+                raise VoLCAError(
+                    "ask either package or metadata=False, not both: the first asks "
+                    "for the export with its metadata, the second for the file alone"
+                )
+        body: dict = {"format": fmt_norm}
+        target = self._db(db_name)
+        if not metadata and any(db.name == target and db.modified for db in self.list_databases()):
+            warnings.warn(
+                f"{target} was modified: it is exported with its metadata, which carry its changes report",
+                stacklevel=2,
+            )
+            metadata = True
+        self._ensure_compatible()
+        wire = self._server_wire or 0
+        if not metadata:
+            if wire >= 135:
+                body["metadata"] = False
+        elif wire < 49:
+            warnings.warn("this engine cannot package an export: the file comes alone", stacklevel=2)
+        elif wire < 135:
+            body["package"] = "ro-crate"
         resp = self._session.post(
             f"{self.base_url}/api/v1/db/{target}/export",
             json=body,
@@ -2095,7 +2126,7 @@ class Client:
                 f"export_database failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}"
             )
-        _warn_export_notes(resp.headers)
+        _warn_export_notes(resp.headers, packaged=wire >= 135 and metadata)
         return resp.content
 
     def document_file(self, path: str, db_name: str | None = None) -> bytes:

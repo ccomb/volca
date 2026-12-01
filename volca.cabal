@@ -200,6 +200,9 @@ library
                      , containers
                      , xeno
                      , zip-archive
+                     , zip-stream
+                     , conduit
+                     , servant-conduit
                      , filepath
                      , directory
                      , mtl
@@ -521,6 +524,7 @@ test-suite lca-tests
                      , volca
                      , hspec
                      , text
+                     , conduit
                      , containers
                      , vector
                      , primitive

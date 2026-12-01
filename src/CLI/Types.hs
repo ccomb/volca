@@ -119,8 +119,8 @@ data DbExportArgs = DbExportArgs
     -- ^ Target format keyword (@--format@): simapro|ecospold1|ecospold2|ilcd|brightway|openlca
     , deaOut :: FilePath
     -- ^ Output file path (@--out@)
-    , deaPackage :: Maybe Text
-    -- ^ @--package ro-crate@: the export packaged with its description
+    , deaMetadata :: Bool
+    -- ^ False with @--without-metadata@: the file alone, without the files that describe it
     , deaFlowsLike :: [FlowsLike]
     -- ^ @--flows-like@, repeatable: the targets whose names its elementary flows are written under, asked in order
     }
