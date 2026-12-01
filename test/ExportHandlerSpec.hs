@@ -13,8 +13,8 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
-import API.Types (BinaryContent (..), DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
+import API.DatabaseHandlers (encodeExportReport, encodeExportWarnings, exportDatabaseHandler, flowListsHandler, softwareHandler)
+import API.Types (BinaryContent (..), DatabaseExportRequest (..), ExportHeaders, FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
@@ -30,10 +30,12 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.UUID as UUID
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (WritableFormat (..))
-import Servant (Header, Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
+import Network.HTTP.Types.URI (urlDecode)
+import Servant (Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
 import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -45,7 +47,7 @@ import Zip (zipFiles)
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
 pattern never forces it.
 -}
-runExport :: Text -> Text -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
+runExport :: Text -> Text -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
 runExport dbName fmt = do
     dbm <- initDatabaseManager defaultConfig NoCache
     runHandler (runApp (envOf dbm) (exportDatabaseHandler dbName (DatabaseExportRequest fmt Nothing Nothing)))
@@ -171,7 +173,7 @@ withSimaProLists body =
         body dbm
 
 -- | Export the sample database under the target given.
-exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent))
+exportLike :: DatabaseManager -> Text -> Maybe Text -> FlowsLike -> IO (Either ServerError (Headers ExportHeaders BinaryContent))
 exportLike dbm fmt package target =
     runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt package (Just (FlowsLikeTargets (target :| []))))))
 
@@ -180,13 +182,13 @@ statusOf :: Either ServerError a -> Maybe Int
 statusOf = either (Just . errHTTPCode) (const Nothing)
 
 -- | The files of a zipped body, sorted.
-filesOf :: Either ServerError (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent) -> IO [FilePath]
+filesOf :: Either ServerError (Headers ExportHeaders BinaryContent) -> IO [FilePath]
 filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . unBinary . getResponse)
   where
     unBinary (BinaryContent bytes) = bytes
 
 -- | The report on every flow, out of a zipped body.
-reportOf :: Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent -> Text
+reportOf :: Headers ExportHeaders BinaryContent -> Text
 reportOf (getResponse -> BinaryContent bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
 
 spec :: Spec
@@ -341,6 +343,14 @@ spec = do
                 res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
                 either (const []) (map snd . getHeaders) res `shouldSatisfy` any (BC.isInfixOf "left%20out")
 
+        it "says the same notes in the report as in the lines, each with its level" $
+            withRenamingManager $ \dbm -> do
+                res <- exportLike dbm "ecospold1" Nothing (LikeFlowList "fixture")
+                let headers = either (const []) getHeaders res
+                    decoded = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers
+                    lines' = maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) (lookup "X-Volca-Export-Warnings" headers)
+                fmap (sort . concatMap (T.splitOn "\n" . noteLines) . erNotes) decoded `shouldBe` Just (sort lines')
+
     describe "encodeExportWarnings" $ do
         it "carries a short list whole" $ do
             let encoded = encodeExportWarnings ["first thing", "second thing"]
@@ -357,3 +367,31 @@ spec = do
                 encoded = encodeExportWarnings plenty
             T.isInfixOf "warning%201%0A" encoded `shouldBe` True
             T.isInfixOf "further%20warnings" encoded `shouldBe` True
+
+    describe "encodeExportReport" $ do
+        let decoded = A.decodeStrict . urlDecode False . T.encodeUtf8 . encodeExportReport
+        it "puts the notes a reader may refuse the file over first" $
+            fmap (map enLevel . erNotes) (decoded [changed "a change", itemized Refused "a refusal" ["x"], itemized Unlinked "kept names" []])
+                `shouldBe` Just [Refused, Unlinked, Changed]
+
+        it "keeps whole notes within the budget, and counts those it leaves out" $ do
+            let plenty = [itemized Changed (T.pack ("note " <> show n)) [T.replicate 40 "x"] | n <- [1 :: Int .. 500]]
+                encoded = encodeExportReport plenty
+            T.length encoded `shouldSatisfy` (<= 3000)
+            fmap (\r -> length (erNotes r) + erOmitted r) (decoded plenty) `shouldBe` Just 500
+            fmap (all ((== 1) . enCount) . erNotes) (decoded plenty) `shouldBe` Just True
+
+        it "keeps both headers together within 3000 characters, under the 4 kB a proxy allows the headers of an answer" $ do
+            let plenty = [itemized Changed (T.pack ("note " <> show n)) [T.replicate 40 "x"] | n <- [1 :: Int .. 500]]
+            T.length (encodeExportWarnings (map noteLines plenty)) + T.length (encodeExportReport plenty) `shouldSatisfy` (<= 3000)
+
+        it "gives every note its sentence before any note its items" $ do
+            let long = itemized Refused "14 datasets name a place too long:" [T.replicate 250 (T.pack (show n)) | n <- [1 :: Int .. 14]]
+                later = [changed (T.pack ("change " <> show n)) | n <- [1 :: Int .. 8]]
+            fmap (\r -> (length (erNotes r), erOmitted r)) (decoded (long : later)) `shouldBe` Just (9, 0)
+            fmap (all (null . enItems) . erNotes) (decoded (long : later)) `shouldBe` Just False
+
+        it "keeps a note too long to fit with the items that fit, rather than leaving out every note after it" $ do
+            let long = itemized Refused "12 datasets hold a name longer than 255 characters:" [T.replicate 300 (T.pack (show n)) | n <- [1 :: Int .. 12]]
+            fmap (\r -> (map (\n -> (enLevel n, length (enItems n) < 10, enCount n)) (erNotes r), erOmitted r)) (decoded [long, changed "a change"])
+                `shouldBe` Just ([(Refused, True, 12), (Changed, True, 0)], 0)

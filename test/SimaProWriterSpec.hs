@@ -39,6 +39,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
+import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import Method.Types (buildCompartmentMapFromCSV)
@@ -415,14 +416,11 @@ spec = describe "SimaPro.Writer round-trip" $ do
 
         it "keeps SimaPro's own word, and says nothing of it" $ do
             writtenAt "high. pop." >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
-            notesAt "high. pop." `shouldSatisfy` not . any ("subcompartment" `T.isInfixOf`)
+            notesAt "high. pop." `shouldBe` []
 
         it "keeps the database's word for a place SimaPro has none for, and says so" $ do
             writtenAt "beside the chimney" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;beside the chimney;")
-            notesAt "beside the chimney" `shouldSatisfy` any (\n -> "subcompartment" `T.isInfixOf` n && "air, beside the chimney" `T.isInfixOf` n)
-
-        it "counts the places it names" $
-            notesAt "beside the chimney" `shouldSatisfy` any ("(1):" `T.isInfixOf`)
+            map (\n -> (enLevel n, enItems n, enCount n)) (notesAt "beside the chimney") `shouldBe` [(Unlinked, ["air, beside the chimney"], 1)]
 
         it "says nothing of a place no line of the file writes" $ do
             let db = emissionDb (Just (Compartment Air (Just "urban air close to ground")))
@@ -770,7 +768,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
             casBack flows = do
                 (_, _, bio, _, _) <- parseBytes =<< serBytes (casDb flows)
                 pure (sort [(bfName f, bfCAS f) | f <- M.elems bio])
-            warned flows = either (const []) snd (serializeSimaProCSVWithWarnings defaultWriterConfig (casDb flows))
+            warned flows = either (const []) (map noteLines . snd) (serializeSimaProCSVWithWarnings defaultWriterConfig (casDb flows))
 
         it "comes back with each substance a re-import reads" $
             casBack [("Acetamiprid", air, Just "135410-20-7"), ("Water, well", ground, Just "007732-18-5")]

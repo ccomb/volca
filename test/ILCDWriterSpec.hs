@@ -38,6 +38,7 @@ import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
+import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
     WriteOptions,
@@ -412,12 +413,12 @@ spec = describe "ILCD.Writer round-trip" $ do
             db <- loadFixture
             splitWarnings db `shouldBe` []
 
-        it "names each split activity and its product count" $
+        it "says it in one note, naming each split activity and its product count" $
             case splitWarnings multiOutputDb of
-                [w] -> do
-                    w `shouldSatisfy` T.isInfixOf (UUID.toText moActU)
-                    w `shouldSatisfy` T.isInfixOf "2 products"
-                ws -> expectationFailure ("expected exactly one warning, got " ++ show ws)
+                [ExportNote Changed _ [item] 1] -> do
+                    item `shouldSatisfy` T.isInfixOf (UUID.toText moActU)
+                    item `shouldSatisfy` T.isInfixOf "2 products"
+                notes -> expectationFailure ("expected one note naming one activity, got " ++ show notes)
 
     describe "multi-output export" $ do
         it "writes one process file per product, not one per activity UUID" $ do

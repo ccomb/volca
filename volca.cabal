@@ -184,6 +184,7 @@ library
                      , Database.FlowRenaming
                      , Database.FlowTarget
                      , Database.ExportFormulas
+                     , Database.ExportNote
                      , Database.ExportSupplier
                      , Search.Normalize
                      , Search.BM25
@@ -502,6 +503,7 @@ test-suite lca-tests
                      , LicenceSpec
                      , TermsSpec
                      , ExportSpec
+                     , ExportNoteSpec
                      , ExportHandlerSpec
                      , CrateSpec
                      , DigestSpec

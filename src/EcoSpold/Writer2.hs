@@ -66,6 +66,7 @@ import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), databaseCopies, exportFormulas, frozenWarnings, processExport)
+import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import EcoSpold.Common (deducedPriceProperty, showFFloatTrim)
 import qualified Expr
 import Types
@@ -100,7 +101,7 @@ writeEcoSpold2 :: VolatileMeta -> SimpleDatabase -> Either Text [(FilePath, Text
 writeEcoSpold2 meta = fmap fst . writeEcoSpold2WithWarnings meta
 
 -- | The documents, and what the export says of the formulas and parameters it could not write.
-writeEcoSpold2WithWarnings :: VolatileMeta -> SimpleDatabase -> Either Text ([(FilePath, Text)], [Text])
+writeEcoSpold2WithWarnings :: VolatileMeta -> SimpleDatabase -> Either Text ([(FilePath, Text)], [ExportNote])
 writeEcoSpold2WithWarnings meta sdb = do
     checkEcoSpold2Exportable carrying
     pure
@@ -108,8 +109,8 @@ writeEcoSpold2WithWarnings meta sdb = do
           | (key@(actUUID, prodUUID), act) <- M.toAscList (sdbActivities carrying)
           ]
         , frozenWarnings exported
-            <> [T.pack (show (S.size unread)) <> " parameters of the database are read by no process, and not written" | not (S.null unread)]
-            <> [T.pack (show (length spreadless)) <> " parameters are written without their spread, a number of it having no finite value:" <> foldMap ("\n  " <>) (take 10 spreadless) | not (null spreadless)]
+            <> [changed (T.pack (show (S.size unread)) <> " parameters of the database are read by no process, and not written") | not (S.null unread)]
+            <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, a number of it having no finite value:") spreadless | not (null spreadless)]
         )
   where
     copies :: M.Map (UUID.UUID, UUID.UUID) (M.Map Text Parameter)

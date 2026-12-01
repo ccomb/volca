@@ -96,6 +96,7 @@ import qualified Data.IntMap.Strict as IM
 import Data.List (find, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Numeric (showEFloat)
 
 import Data.Maybe (fromMaybe, isJust)
@@ -1050,7 +1051,7 @@ serializeSimaProCSV :: WriterConfig -> SimpleDatabase -> Either Text BS.ByteStri
 serializeSimaProCSV cfg db = fst <$> serializeSimaProCSVWithWarnings cfg db
 
 -- | The bytes 'serializeSimaProCSV' writes, and what they say differently from the database.
-serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [Text])
+serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [ExportNote])
 serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
     checkSimaProExportable db
     let maker = makerOf (wcDependencies cfg) db
@@ -1070,7 +1071,7 @@ decides the section, which the table may read otherwise. A word already
 SimaPro's stays. A place SimaPro has no word for keeps the database's, and is
 said when a line writes it.
 -}
-inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [Text])
+inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [ExportNote])
 inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null unspelt)])
   where
     respelt :: M.Map UUID (BiosphereFlow, Maybe Text)
@@ -1094,8 +1095,8 @@ inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null
     unspelt :: [Text]
     unspelt = S.toList (S.fromList [place | (flowId, (_, Just place)) <- M.toList respelt, S.member flowId written])
 
-    said :: Text
-    said = "Places with no SimaPro subcompartment keep the database's word, which SimaPro will not link (" <> T.pack (show (length unspelt)) <> "):" <> foldMap ("\n  " <>) (take 10 unspelt)
+    said :: ExportNote
+    said = itemized Unlinked (T.pack (show (length unspelt)) <> " places have no SimaPro subcompartment and keep the database's word, which SimaPro will not link:") unspelt
 
 {- | Guard an export against a supplier in a dependency stating no location: a
 row names such a supplier by its location and its activity, and a designation
@@ -1131,10 +1132,10 @@ simaProFormulas db = exportFormulas Expr.SimaPro unscaling db
         _ -> Times 1
 
 -- | What a SimaPro export writes differently from the database: the formulas it writes as their values, the parameters' units.
-simaProWarnings :: SimpleDatabase -> Exported -> [Text]
+simaProWarnings :: SimpleDatabase -> Exported -> [ExportNote]
 simaProWarnings db exported =
     formulaWarnings exported
-        <> [ T.pack (show (length offCentre)) <> " parameters spread around another value than their own, which SimaPro reads centred on the value:" <> foldMap ("\n  " <>) (take 10 offCentre)
+        <> [ itemized Changed (T.pack (show (length offCentre)) <> " parameters spread around another value than their own, which SimaPro reads centred on the value:") offCentre
            | not (null offCentre)
            ]
   where
@@ -1204,7 +1205,7 @@ systemNamesOf = S.fromList . map documentName . dbdocSystems . sdbDocumentation
 -- | The substance registry a file ends with, and what it could not say.
 data SubstanceRegistry = SubstanceRegistry
     { srLines :: ![Text]
-    , srWarnings :: ![Text]
+    , srWarnings :: ![ExportNote]
     }
 
 {- | The substance registry: the trailing blocks binding each substance's name
@@ -1218,10 +1219,10 @@ substanceRegistry SimpleDatabase{..} =
     SubstanceRegistry
         { srLines = concat [header : sort rows ++ ["", "End", ""] | header <- mediumBlocks, let rows = [r | (h, r) <- registryRows, h == header], not (null rows)]
         , srWarnings =
-            [ T.pack (show (length clashes)) <> " substances state two CAS numbers under one name, which SimaPro binds to one, so none is written:" <> foldMap ("\n  " <>) (take 10 clashes)
+            [ itemized Changed (T.pack (show (length clashes)) <> " substances state two CAS numbers under one name, which SimaPro binds to one, so none is written:") clashes
             | not (null clashes)
             ]
-                <> [ T.pack (show (length partial)) <> " substances state a CAS number on some of their flows only, and a re-import gives it to all of them:" <> foldMap ("\n  " <>) (take 10 partial)
+                <> [ itemized Changed (T.pack (show (length partial)) <> " substances state a CAS number on some of their flows only, and a re-import gives it to all of them:") partial
                    | not (null partial)
                    ]
         }

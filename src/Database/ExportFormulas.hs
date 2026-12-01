@@ -49,6 +49,7 @@ import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 
 import qualified Expr
 import Parametric (databaseParametersIn, namesReached)
@@ -340,25 +341,25 @@ hasFormulas a = any isCalculated (activityParameters a) || any (isJust . exchang
         InputParameter{} -> False
 
 -- | What a format writing no parameter says: the processes whose formulas it writes as values, and the database's parameters it leaves out.
-valuesOnly :: SimpleDatabase -> [Text]
+valuesOnly :: SimpleDatabase -> [ExportNote]
 valuesOnly db =
-    [ T.pack (show (length named)) <> " processes have formulas, written as the values they computed:" <> foldMap ("\n  " <>) (take 10 named)
+    [ itemized Changed (T.pack (show (length named)) <> " processes have formulas, written as the values they computed:") named
     | let named = [activityName a | a <- M.elems (sdbActivities db), hasFormulas a]
     , not (null named)
     ]
-        <> [T.pack (show (M.size (sdbParameters db))) <> " parameters of the database are not written" | not (M.null (sdbParameters db))]
+        <> [changed (T.pack (show (M.size (sdbParameters db))) <> " parameters of the database are not written") | not (M.null (sdbParameters db))]
 
 -- | What the export says of the formulas it could not write, and of the parameters' units it has no place for.
-formulaWarnings :: Exported -> [Text]
-formulaWarnings ex = frozenWarnings ex <> [tshow (exUnits ex) <> " parameters state a unit, which the format has no place for" | exUnits ex > 0]
+formulaWarnings :: Exported -> [ExportNote]
+formulaWarnings ex = frozenWarnings ex <> [changed (tshow (exUnits ex) <> " parameters state a unit, which the format has no place for") | exUnits ex > 0]
   where
     tshow :: Int -> Text
     tshow = T.pack . show
 
 -- | What the export says of the formulas it could not write.
-frozenWarnings :: Exported -> [Text]
+frozenWarnings :: Exported -> [ExportNote]
 frozenWarnings ex =
-    [ T.intercalate "\n  " ((tshow (length frozen) <> " formulas are written as the values they compute, the format reading them otherwise or not at all:") : take 10 frozen <> ["and " <> tshow (length frozen - 10) <> " more" | length frozen > 10])
+    [ itemized Changed (tshow (length frozen) <> " formulas are written as the values they compute, the format reading them otherwise or not at all:") frozen
     | let frozen = exFrozen ex
     , not (null frozen)
     ]

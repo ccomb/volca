@@ -14,6 +14,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (fromGregorian)
+import Database.ExportNote (noteLines)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -34,7 +35,7 @@ import Database.Quality (QualityCheck (..), QualityReport (..), qualityReport)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
 import EcoSpold.Common (ParsedDataset (..))
 import EcoSpold.Parser1 (parseAllWithXeno, parseWithXeno)
-import EcoSpold.Writer1 (Written1 (..), blockWarnings, canonicalWriterOptions, writeSimpleDatabase, writtenDatasets)
+import EcoSpold.Writer1 (WriterOptions, Written1 (..), blockWarnings, canonicalWriterOptions, writeSimpleDatabase, writtenDatasets)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -422,13 +423,13 @@ spec = do
             BC.unpack xml `shouldSatisfy` ("allocationMethod=\"1\"" `isIn`)
             back <- loadAs ReadWhole xml
             join (lookup "cheese" (sharesOf back)) `shouldBeNear` (100 * 5 / 5.9)
-            blockWarnings (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "not by the shares they declare")
+            blockLines (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "not by the shares they declare")
 
         it "scales shares adding up to other than 100, and says so" $ do
             db <- loadAs ReadWhole (withBuyers [key 10 "60" everyLine, key 11 "30" everyLine])
             back <- loadAs ReadWhole =<< writtenFile db
             join (lookup "cheese" (sharesOf back)) `shouldBeNear` (100 * 60 / 90)
-            blockWarnings (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "adding up to other than 100 %")
+            blockLines (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "adding up to other than 100 %")
 
         it "writes again to the byte keys whose fractions add up to 100 only to the last digit" $ do
             let withCream = numberedBlock 7 "cheese, whey and cream production" (cheeseAndWhey <> [line 12 "cream" "kg" "1" (output "2")])
@@ -455,7 +456,7 @@ spec = do
             db <- loadAs ReadWhole (cheeseBlock cheeseAndWhey [key 10 "0" everyLine, key 11 "0" everyLine])
             xml <- writtenFile db
             BC.unpack xml `shouldSatisfy` (not . ("<allocation" `isIn`))
-            blockWarnings (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "every product declares 0 %")
+            blockLines (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "every product declares 0 %")
 
         it "writes no key for a block divided line by line, and refuses an input buying its coproduct" $ do
             db <- loadAs ReadWhole (withBuyers lineByLine)
@@ -534,4 +535,8 @@ spec = do
             xml <- writtenFile db
             length (filter ("name=\"milk\"" `isIn`) (lines (BC.unpack xml))) `shouldBe` 1
             BC.unpack xml `shouldSatisfy` ("meanValue=\"10.0\"" `isIn`)
-            blockWarnings (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "one line of their total")
+            blockLines (canonicalWriterOptions (fromGregorian 2026 1 1)) db `shouldSatisfy` any (T.isInfixOf "one line of their total")
+
+-- | The warnings of an export as the lines a client of the old header reads.
+blockLines :: WriterOptions -> SimpleDatabase -> [Text]
+blockLines options = map noteLines . blockWarnings options

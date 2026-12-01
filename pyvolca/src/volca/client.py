@@ -140,6 +140,50 @@ class VoLCAError(Exception):
         super().__init__(message)
 
 
+class ExportNoteWarning(UserWarning):
+    """A note an export says about itself, as the engine's report sorts it.
+
+    ``level`` is ``"refused"`` (a reader that checks the format may refuse the
+    whole file), ``"unlinked"`` (flows the reading software will not link,
+    kept under their source names) or ``"changed"`` (the file says less or
+    differently than the source); a level this client does not know reads as
+    ``"changed"``. ``items`` are the first ten things the note concerns,
+    ``count`` how many it concerns in all. The message is the sentence, then
+    each item on a line of its own.
+    """
+
+    def __init__(self, level: str, sentence: str, items: list[str], count: int):
+        self.level = level if level in ("refused", "unlinked") else "changed"
+        self.sentence = sentence
+        self.items = items
+        self.count = count
+        super().__init__("".join([sentence, *("\n  " + item for item in items)]))
+
+    def __reduce__(self):
+        # Rebuilt from its four parts: the message alone does not give them back.
+        return (type(self), (self.level, self.sentence, self.items, self.count))
+
+
+def _warn_export_notes(headers: Any) -> None:
+    """Warn once per note of an export's ``X-Volca-Export-Report``, refusals
+    first, and once for the notes that did not fit; from an engine sending no
+    report, or one that does not read, once per line of
+    ``X-Volca-Export-Warnings``."""
+    try:
+        report = json.loads(urllib.parse.unquote(headers.get("X-Volca-Export-Report", "")))
+        notes = [ExportNoteWarning(n["level"], n["sentence"], list(n["items"]), int(n["count"])) for n in report["notes"]]
+        omitted = int(report["omitted"])
+    except (ValueError, KeyError, TypeError):
+        for line in urllib.parse.unquote(headers.get("X-Volca-Export-Warnings", "")).split("\n"):
+            if line:
+                warnings.warn(line, stacklevel=3)
+        return
+    for note in notes:
+        warnings.warn(note, stacklevel=3)
+    if omitted > 0:
+        warnings.warn(ExportNoteWarning("changed", f"{omitted} more notes did not fit in the answer", [], 0), stacklevel=3)
+
+
 CHAIN_REFUSED_PREFIX = "Refused: the chain of "
 """How the engine's refusal of a chain begins (``chainRefusedPrefix``)."""
 
@@ -2015,10 +2059,11 @@ class Client:
         change and its reason, and ``LICENCE.txt``: with ``package`` unset,
         pyvolca asks for ``ro-crate`` itself and warns that it did.
 
-        The engine streams the payload as raw bytes. Best-effort approximation
-        warnings arrive in the ``X-Volca-Export-Warnings`` response header
-        (percent-encoded, newline-joined) and are surfaced through
-        :mod:`warnings`. Raises VoLCAError on an HTTP error, a 403 when the
+        The engine streams the payload as raw bytes. What the export says about
+        itself arrives in the ``X-Volca-Export-Report`` response header and is
+        surfaced through :mod:`warnings`, one :class:`ExportNoteWarning` per
+        note with its level (an engine before wire revision 134 sends only
+        ``X-Volca-Export-Warnings``, surfaced line by line). Raises VoLCAError on an HTTP error, a 403 when the
         database's ``licence`` refuses downloads.
         """
         fmt_norm = fmt.strip().lower()
@@ -2050,10 +2095,7 @@ class Client:
                 f"export_database failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}"
             )
-        header = resp.headers.get("X-Volca-Export-Warnings", "")
-        for line in urllib.parse.unquote(header).split("\n"):
-            if line:
-                warnings.warn(line, stacklevel=2)
+        _warn_export_notes(resp.headers)
         return resp.content
 
     def document_file(self, path: str, db_name: str | None = None) -> bytes:
@@ -4193,9 +4235,9 @@ class Client:
         spreadsheet view), ``openlca`` (a zip of openLCA JSON-LD impact
         categories), or ``ilcd`` (a zip of an ILCD LCIA-method package,
         one method dataset per impact category plus its flow datasets).
-        Projection warnings (anything the format cannot
-        carry faithfully) arrive in the ``X-Volca-Export-Warnings`` response
-        header and are surfaced through :mod:`warnings`. Raises VoLCAError
+        What the format cannot carry faithfully arrives in the
+        ``X-Volca-Export-Report`` response header and is surfaced through
+        :mod:`warnings`, one :class:`ExportNoteWarning` per note. Raises VoLCAError
         on an HTTP error, including a collection that is not loaded.
         """
         fmt_norm = fmt.strip().lower()
@@ -4214,10 +4256,7 @@ class Client:
                 f"export_method_collection failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}"
             )
-        header = resp.headers.get("X-Volca-Export-Warnings", "")
-        for line in urllib.parse.unquote(header).split("\n"):
-            if line:
-                warnings.warn(line, stacklevel=2)
+        _warn_export_notes(resp.headers)
         return resp.content
 
     # -- Reference data (flow synonyms, compartment mappings, units) --

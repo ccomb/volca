@@ -60,6 +60,7 @@ module API.DatabaseHandlers (
     refuseUnlessGranted,
     servedLicence,
     exportMethodHandler,
+    encodeExportReport,
     encodeExportWarnings,
     uploadDatabaseHandler,
     uploadMethodHandler,
@@ -115,13 +116,14 @@ import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.Csv as Csv
-import Data.List (find, isPrefixOf, unsnoc)
+import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as T
 import Data.Word (Word64)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines)
 import Network.HTTP.Types.URI (urlEncode)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
@@ -168,6 +170,7 @@ import API.Types (
     ExplainedFlowAPI (..),
     ExplainedMatchAPI (..),
     ExplainedStepAPI (..),
+    ExportHeaders,
     ExportRequest (..),
     FlowListInfo (..),
     FlowsLike (..),
@@ -1074,7 +1077,7 @@ built) or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
 -}
-exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent)
+exportDatabaseHandler :: Text -> DatabaseExportRequest -> AppM (Headers ExportHeaders BinaryContent)
 exportDatabaseHandler dbName req = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
@@ -1104,7 +1107,7 @@ exportDatabaseHandler dbName req = do
             (Just input, _) -> packageExport dbName input{ciRenamedAfter = renamed} bytes
             (Nothing, Just flows) -> zipFiles [(takeFileName (payloadFile (payloadOf dbName fmt)), BSL.toStrict bytes), (renamingFile, T.encodeUtf8 (rfReport flows))]
             (Nothing, Nothing) -> bytes
-    pure (addHeader (encodeExportWarnings (foldMap (foldMap (ftLeftOut . snd)) targets <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios)) (BinaryContent body))
+    pure (exportHeaders (map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios) (BinaryContent body))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
@@ -1115,13 +1118,13 @@ exportDatabaseHandler dbName req = do
         LikeDatabase name -> "database " <> name
         LikeMethodCollection name -> "method collection " <> name
 
-    unread :: WriteRefusal -> [Text]
-    unread refusal = ["the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
+    unread :: WriteRefusal -> [ExportNote]
+    unread refusal = [changed $ "the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
 
     -- An openLCA package keeps the scenarios on its product systems, and says itself which it could not; no other format keeps one.
-    scenariosLeftOut :: DatabaseFormat -> [Text] -> [ScenarioAPI] -> [Text]
+    scenariosLeftOut :: DatabaseFormat -> [Text] -> [ScenarioAPI] -> [ExportNote]
     scenariosLeftOut fmt problems scenarios = case fmt of
-        OpenLcaPackage -> [T.pack (show (length problems)) <> " saved scenarios have a problem and are not in the export:" <> foldMap ("\n  " <>) problems | not (null problems)]
+        OpenLcaPackage -> [itemized Changed (T.pack (show (length problems)) <> " saved scenarios have a problem and are not in the export:") problems | not (null problems)]
         SimaProCSV -> notKept
         EcoSpold1 -> notKept
         EcoSpold2 -> notKept
@@ -1131,9 +1134,9 @@ exportDatabaseHandler dbName req = do
         ColumnarCSV -> notKept
         UnknownFormat -> notKept
       where
-        notKept :: [Text]
+        notKept :: [ExportNote]
         notKept =
-            [ T.pack (show n) <> " " <> kind <> " are not in the export"
+            [ changed (T.pack (show n) <> " " <> kind <> " are not in the export")
             | (kind, n) <- [("scenarios shipped with the database", length (filter saShipped scenarios)), ("saved scenarios", length (filter (not . saShipped) scenarios))]
             , n > 0
             ]
@@ -1353,14 +1356,49 @@ export: raw octet-stream body, projection warnings percent-encoded in the
 @X-Volca-Export-Warnings@ header, 400 for a format without a method writer,
 404 for a collection that is not loaded.
 -}
-exportMethodHandler :: Text -> ExportRequest -> AppM (Headers '[Header "X-Volca-Export-Warnings" Text] BinaryContent)
+exportMethodHandler :: Text -> ExportRequest -> AppM (Headers ExportHeaders BinaryContent)
 exportMethodHandler name req = do
     dbManager <- asks aeDbManager
     fmt <- either (failWith err400) pure (parseMethodExportFormat (exrFormat req))
     mColl <- liftIO (getMethodCollection dbManager name)
     coll <- maybe (failWith err404 ("Method collection not loaded: " <> name)) pure mColl
     (bytes, warnings) <- either (failWith err400) pure (serializeMethodCollection fmt name coll)
-    pure (addHeader (encodeExportWarnings warnings) (BinaryContent bytes))
+    pure (exportHeaders warnings (BinaryContent bytes))
+
+-- | Both headers of an export, from its notes.
+exportHeaders :: [ExportNote] -> a -> Headers ExportHeaders a
+exportHeaders notes = addHeader (encodeExportWarnings (map noteLines notes)) . addHeader (encodeExportReport notes)
+
+{- | The notes of an export as the JSON report a client sorts by level:
+@{"notes": [...], "omitted": k}@, percent-encoded, within
+'reportHeaderBudget'. The notes a reader may refuse the file over come first,
+then the flows left unlinked, then the rest. Every note gets its level,
+sentence and count before any note gets its items: a note that does not fit
+even so is counted in @omitted@, and the notes after it still go in. The items
+then go back, note by note in the same order, as many of each as still fit.
+-}
+encodeExportReport :: [ExportNote] -> Text
+encodeExportReport notes = encode (ExportReport (withItems [] kept) (length notes - length kept))
+  where
+    kept :: [ExportNote]
+    kept = foldl' (\taken note -> if fits (map bare (taken <> [note])) then taken <> [note] else taken) [] (sortOn enLevel notes)
+
+    withItems :: [ExportNote] -> [ExportNote] -> [ExportNote]
+    withItems done [] = done
+    withItems done (note : rest) = withItems (done <> [fromMaybe (bare note) (find (\shown -> fits (done <> [shown] <> map bare rest)) (longestFirst note))]) rest
+
+    longestFirst :: ExportNote -> [ExportNote]
+    longestFirst note = [note{enItems = take k (enItems note)} | k <- [length (enItems note), length (enItems note) - 1 .. 1]]
+
+    bare :: ExportNote -> ExportNote
+    bare note = note{enItems = []}
+
+    -- Measured with the most notes the report could leave out, so the count written never pushes it past the budget.
+    fits :: [ExportNote] -> Bool
+    fits shown = T.length (encode (ExportReport shown (length notes))) <= reportHeaderBudget
+
+    encode :: ExportReport -> Text
+    encode = T.decodeUtf8 . urlEncode False . BSL.toStrict . A.encode
 
 {- | Join export warnings for the response header, percent-encoded because
 flow and activity names are arbitrary Unicode.
@@ -1369,27 +1407,25 @@ A header is not a log. An ILCD export of a full database names every activity it
 approximated, which on a twenty-thousand-activity database runs to hundreds of kilobytes,
 and a header that long is refused by every proxy and HTTP client on the way back: the
 archive itself is lost along with the warnings. So the header carries as many whole
-warnings as fit in 'warningHeaderBudget' and then says how many it left out, which is the
+warnings as fit in 'linesHeaderBudget' and then says how many it left out, which is the
 one thing a caller cannot work out for itself.
 -}
 encodeExportWarnings :: [Text] -> Text
-encodeExportWarnings warnings = encode (kept ++ [omitted | not (null dropped)])
+encodeExportWarnings warnings = encode (kept ++ [omitted (length dropped) | not (null dropped)])
   where
     encode :: [Text] -> Text
     encode = T.decodeUtf8 . urlEncode False . T.encodeUtf8 . T.intercalate "\n"
 
+    -- Room kept for the line counting the rest, at its longest, so it never pushes the header past the budget.
     kept :: [Text]
-    kept = fitting warningHeaderBudget warnings
+    kept = fitting (linesHeaderBudget - T.length (encode [omitted (length warnings)]) - 3) warnings
 
     dropped :: [Text]
     dropped = drop (length kept) warnings
 
-    omitted :: Text
-    omitted = "and " <> T.pack (show n) <> plural <> ", too many to carry in a header"
+    omitted :: Int -> Text
+    omitted n = "and " <> T.pack (show n) <> plural <> ", too many to carry in a header"
       where
-        n :: Int
-        n = length dropped
-
         plural :: Text
         plural = if n == 1 then " further warning" else " further warnings"
 
@@ -1404,12 +1440,18 @@ encodeExportWarnings warnings = encode (kept ++ [omitted | not (null dropped)])
         cost :: Int
         cost = T.length (encode [w]) + 3 -- the encoded newline that joins it
 
-{- | How much encoded text the warning header may hold. Well under the 4 kB a reverse
-proxy typically allows one response header, which is itself well under what an HTTP
-client will read.
+{- | How much encoded text the report header may hold. With 'linesHeaderBudget',
+3000 for both: well under the 4 kB a reverse proxy typically allows all the
+headers of an answer, which is itself well under what an HTTP client will read.
 -}
-warningHeaderBudget :: Int
-warningHeaderBudget = 3000
+reportHeaderBudget :: Int
+reportHeaderBudget = 2000
+
+{- | How much encoded text the header of lines may hold, the smaller share: it
+serves only clients older than the report, until it goes.
+-}
+linesHeaderBudget :: Int
+linesHeaderBudget = 1000
 
 -- | Fail with this status, the sentence as the body a client shows.
 failWith :: ServerError -> Text -> AppM a

@@ -37,6 +37,7 @@ import System.Process (proc, readCreateProcessWithExitCode)
 import Test.Hspec
 
 import qualified Database as DB
+import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import EcoSpold.Common (ParsedDataset (..))
 import EcoSpold.Parser1 (parseAllWithXeno)
@@ -654,8 +655,8 @@ spec = do
         it "says it leaves out a number the schema refuses, but not a 0" $ do
             sdb <- fixtureDb
             let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
-            blockWarnings (canonicalWriterOptions exportDay) (stated "64-17-5; 67-56-1") `shouldSatisfy` any (T.isInfixOf "64-17-5; 67-56-1")
-            blockWarnings (canonicalWriterOptions exportDay) (stated "0") `shouldSatisfy` not . any (T.isInfixOf "CAS")
+            blockLines (canonicalWriterOptions exportDay) (stated "64-17-5; 67-56-1") `shouldSatisfy` any (T.isInfixOf "64-17-5; 67-56-1")
+            blockLines (canonicalWriterOptions exportDay) (stated "0") `shouldSatisfy` not . any (T.isInfixOf "CAS")
 
     -- The input would carry its dataset's number, which its reference already carries.
     -- Brightway links a line to the dataset of the same name, category, unit and place.
@@ -709,26 +710,33 @@ spec = do
 
         it "is named when a database spells a place as another's code" $ do
             sdb <- placed "RER-CH" <$> fixtureDb
-            blockWarnings (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "reads back as that other place")
+            blockLines (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "reads back as that other place")
 
         it "is written whole when it has no code, and named" $ do
             sdb <- placed "Somewhere far away" <$> fixtureDb
             xml <- writeOk (canonicalWriterOptions exportDay) sdb
             T.isInfixOf "<geography location=\"Somewhere far away\"/>" xml `shouldBe` True
-            blockWarnings (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "Somewhere far away")
+            blockLines (canonicalWriterOptions exportDay) sdb `shouldSatisfy` any (T.isInfixOf "Somewhere far away")
 
     describe "a value longer than the schema allows" $ do
+        it "is a note a reader that checks the schema refuses the file over, naming the dataset and the unit" $ do
+            let db = linkedDb supplierLink
+                ((_, product), act) = M.findMin (sdbActivities db)
+                ironing = act{activityName = "Ironing, average, 1 min", activityUnit = "per minute spent ironing"}
+            [(enLevel n, enItems n, enCount n) | n <- blockWarnings (canonicalWriterOptions exportDay) db{sdbActivities = M.fromList [((UUID.fromWords 0 0 0 9, product), ironing)]}, "255 characters" `T.isInfixOf` enSentence n]
+                `shouldBe` [(Refused, ["Ironing, average, 1 min: per minute spent ironing"], 1)]
+
         it "is named" $ do
             let long = T.replicate 256 "n"
                 renamed = (linkedDb supplierLink){sdbActivities = M.map (\a -> a{activityName = long}) (sdbActivities (linkedDb supplierLink))}
-            blockWarnings (canonicalWriterOptions exportDay) renamed `shouldSatisfy` any (T.isInfixOf "255 characters")
+            blockLines (canonicalWriterOptions exportDay) renamed `shouldSatisfy` any (T.isInfixOf "255 characters")
 
         it "counts every dataset it concerns and names the first ten, in the order they are written" $ do
             let db = linkedDb supplierLink
                 ((_, product), act) = M.findMin (sdbActivities db)
                 long i = T.replicate 256 "n" <> T.pack (show (i :: Int))
                 copies = M.fromList [((UUID.fromWords 0 0 0 (fromIntegral i), product), act{activityName = long i}) | i <- [10 .. 21]]
-            case filter (T.isInfixOf "255 characters") (blockWarnings (canonicalWriterOptions exportDay) db{sdbActivities = sdbActivities db <> copies}) of
+            case filter (T.isInfixOf "255 characters") (blockLines (canonicalWriterOptions exportDay) db{sdbActivities = sdbActivities db <> copies}) of
                 [warning] -> do
                     T.isPrefixOf "EcoSpold 1: 12 " warning `shouldBe` True
                     map (T.takeWhile (/= ':') . T.strip) (drop 1 (T.lines warning)) `shouldBe` map long [10 .. 19]
@@ -738,7 +746,7 @@ spec = do
         it "is named, the schema refusing it" $ do
             sdb <- fixtureDb
             let twice a = a{activityLines = packExchanges (exchanges a ++ [ex{bioLocation = LocationCode "CH"} | ex@BiosphereExchange{} <- exchanges a])}
-            blockWarnings (canonicalWriterOptions exportDay) sdb{sdbActivities = M.map twice (sdbActivities sdb)}
+            blockLines (canonicalWriterOptions exportDay) sdb{sdbActivities = M.map twice (sdbActivities sdb)}
                 `shouldSatisfy` any (T.isInfixOf "which the schema refuses")
 
     describe "escapeXmlAttr" $ do
@@ -839,14 +847,14 @@ spec = do
             length (T.breakOnAll "name=\"aaa tap water\"" xml) `shouldBe` 5
 
         it "says how many products it renamed" $
-            renamedProducts (tapWaterDb (read "55555555-0000-4000-8000-000000000002"))
+            map noteLines (renamedProducts (tapWaterDb (read "55555555-0000-4000-8000-000000000002")))
                 `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"tap water\" as \"aaa tap water\" first."]
 
         it "names the datasets of one activity after their coproduct and the activity" $ do
             xml <- writeOk (canonicalWriterOptions exportDay) coproductDb
             forM_ ["name=\"aaa product a, from aaa supplier\"", "name=\"aaa product b, from aaa supplier\""] $ \name ->
                 (name, T.isInfixOf name xml) `shouldBe` (name, True)
-            renamedProducts coproductDb
+            map noteLines (renamedProducts coproductDb)
                 `shouldBe` ["EcoSpold 1 gives a dataset one name: 2 products are written under their dataset's name, \"aaa product a\" as \"aaa product a, from aaa supplier\" first."]
 
         it "does not repeat the name of an activity its product shares" $ do
@@ -869,7 +877,7 @@ spec = do
         it "warns of a dataset written under the name and place of another" $ do
             let renamed a = if activityName a == "ccc engine" then a{activityName = "biogas, from aaa digestion"} else a
                 clash = twinsDb{sdbActivities = M.map renamed (sdbActivities twinsDb)}
-                warned = filter (T.isInfixOf "share their name and place") . blockWarnings (canonicalWriterOptions exportDay)
+                warned = filter (T.isInfixOf "share their name and place") . blockLines (canonicalWriterOptions exportDay)
             warned twinsDb `shouldBe` []
             warned clash `shouldBe` ["EcoSpold 1: 2 datasets share their name and place with another, so a reader, which tells datasets apart by them, reads them back as one:\n  biogas, from aaa digestion @ GLO (aaa digestion)\n  biogas, from aaa digestion @ GLO (biogas, from aaa digestion)"]
 
@@ -1171,3 +1179,7 @@ spec = do
                 Right sdb' ->
                     map activityDescription (M.elems (sdbActivities sdb'))
                         `shouldBe` [["first paragraph\nsecond paragraph"]]
+
+-- | The warnings of an export as the lines a client of the old header reads.
+blockLines :: WriterOptions -> SimpleDatabase -> [Text]
+blockLines options = map noteLines . blockWarnings options
