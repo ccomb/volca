@@ -353,6 +353,14 @@ spec = do
             filesInArchive (toArchive bytes) `shouldContain` ["bakery-bread-2025.zip"]
             fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
+        it "reads back the package of a database named like a device Windows reserves" $ do
+            bytes <- packed "aux" (input own)
+            fmap (fmap oLicence) <$> opened bytes `shouldReturn` Right (Just own)
+
+        it "refuses an upload whose end record declares a directory past the end of the file" $ do
+            let forged = "PK\x05\x06" <> BL.replicate 8 0 <> "\xFF\xFF\xFF\xFF" <> BL.replicate 6 0
+            (either (T.isInfixOf "past the end") (const False) <$> opened forged) `shouldReturn` True
+
         it "reads back a package whose export was written as it was read, in ZIP64" $ do
             bytes <- runConduit (packageExport "bread" (input own) Zip.Unmeasured payload .| sinkLazy)
             BL.toStrict bytes `shouldSatisfy` BS.isInfixOf "PK\x06\x06"
@@ -396,6 +404,8 @@ spec = do
             payloadFile (payloadOf "\25968\25454" SimaProCSV) `shouldBe` "database.csv"
         it "keeps it apart from a file the package carries, whatever the case" $
             payloadFile (payloadOf "Allocation" SimaProCSV) `shouldBe` "allocation-data.csv"
+        it "keeps it apart from a device Windows reserves, whose name zip readers refuse" $
+            map (\name -> payloadFile (payloadOf name SimaProCSV)) ["aux", "CON", "com1"] `shouldBe` ["aux-data.csv", "con-data.csv", "com1-data.csv"]
 
     describe "parsePackaging" $ do
         it "packages an export when the request says nothing" $ parsePackaging Nothing Nothing `shouldBe` Right RoCrate

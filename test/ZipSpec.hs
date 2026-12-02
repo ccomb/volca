@@ -24,16 +24,20 @@ import Conduit (lengthIfC, runConduit, sinkLazy, sourceLazy, yield, (.|))
 import Control.Exception (evaluate)
 import Control.Monad (void)
 import qualified Data.ByteString as BS
+import Data.ByteString.Builder (toLazyByteString, word16LE, word32LE, word64LE)
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft)
 import Data.Int (Int64)
 import Data.List (sort)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
+import Data.Word (Word32)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (getAllocationCounter)
 import Test.Hspec
 
-import Zip (Extent (..), entryNameFits, needsZip64, zipFiles, zipStreamed)
+import Zip (Extent (..), directoryFits, entryNameFits, needsZip64, zipFiles, zipStreamed)
 
 -- | Small entries, the shape an ILCD package has (many tiny XML files).
 filesOf :: Int -> [(FilePath, BS.ByteString)]
@@ -126,3 +130,30 @@ spec = do
             bytes <- streamed Unmeasured
             isZip64 bytes `shouldBe` True
             entriesRead bytes `shouldReturn` 1
+
+    describe "Zip.directoryFits" $ do
+        let checked bytes = withSystemTempDirectory "zip" $ \dir -> BL.writeFile (dir </> "upload") bytes >> directoryFits (dir </> "upload")
+        it "refuses a ZIP64 record declaring a directory of a terabyte in a file of 98 bytes" $
+            (isLeft <$> checked forgedZip64) `shouldReturn` True
+        it "refuses a classic record declaring a directory past the end of the file" $
+            (isLeft <$> checked (classicEnd 0xFFFF 0)) `shouldReturn` True
+        it "takes the archives the engine writes, classic and ZIP64" $ do
+            classic <- either (fail . T.unpack) pure (zipFiles (filesOf 3))
+            zip64 <- runConduit (zipStreamed (fromGregorian 2_026 12 2) Unmeasured (yield ("bread.xml", ZipDataByteString "bread")) .| sinkLazy)
+            mapM checked [classic, zip64] `shouldReturn` [Right (), Right ()]
+        it "takes a file that is no zip, which opening it then says" $
+            checked "name,amount\nflour,1\n" `shouldReturn` Right ()
+
+{- | The end records of a ZIP64 archive and nothing else: a directory of 2^40
+bytes declared at offset 0, the locator, and the classic record that defers to
+them.
+-}
+forgedZip64 :: BL.ByteString
+forgedZip64 =
+    toLazyByteString (word32LE 0x0606_4b50 <> word64LE 44 <> word16LE 45 <> word16LE 45 <> word32LE 0 <> word32LE 0 <> word64LE 0 <> word64LE 0 <> word64LE (2 ^ (40 :: Int)) <> word64LE 0)
+        <> toLazyByteString (word32LE 0x0706_4b50 <> word32LE 0 <> word64LE 0 <> word32LE 1)
+        <> classicEnd 0xFFFF_FFFF 0xFFFF_FFFF
+
+-- | A classic end record with no entry, declaring a directory of this size at this offset.
+classicEnd :: Word32 -> Word32 -> BL.ByteString
+classicEnd directory offset = toLazyByteString (word32LE 0x0605_4b50 <> word16LE 0 <> word16LE 0 <> word16LE 0 <> word16LE 0 <> word32LE directory <> word32LE offset <> word16LE 0)

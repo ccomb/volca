@@ -82,6 +82,7 @@ import Method.ParserCSV (isLabelRow)
 import qualified OlcaSchema.Package as OlcaPackage
 import qualified Progress
 import Types (ReferenceConvention (..))
+import Zip (directoryFits)
 
 -- | Detected database format
 data DatabaseFormat
@@ -298,19 +299,22 @@ data ArchiveFormat
 
 -- | Detect archive format from magic bytes
 detectArchiveFormat :: BL.ByteString -> ArchiveFormat
-detectArchiveFormat content = formatOf (isXlsx content) (BL.toStrict (BL.take 2048 content))
+detectArchiveFormat content = formatOf (if isXlsx content then HoldsWorkbook else HoldsNoWorkbook) (BL.toStrict (BL.take 2048 content))
 
 -- | 'detectArchiveFormat' of a file, read no further than its format needs.
 detectFileFormat :: FilePath -> IO ArchiveFormat
 detectFileFormat path = do
     header2k <- withBinaryFile path ReadMode (`BS.hGet` 2048)
-    holdsWorkbook <- if BS.pack [0x50, 0x4B] `BS.isPrefixOf` header2k then fileHoldsWorkbook else pure False
-    pure (formatOf holdsWorkbook header2k)
+    workbook <- if BS.pack [0x50, 0x4B] `BS.isPrefixOf` header2k then fileHoldsWorkbook else pure HoldsNoWorkbook
+    pure (formatOf workbook header2k)
   where
-    fileHoldsWorkbook :: IO Bool
+    fileHoldsWorkbook :: IO Workbook
     fileHoldsWorkbook = case ZipFile.mkEntrySelector "xl/workbook.xml" of
-        Nothing -> pure False
-        Just workbook -> either (\(_ :: ZipFile.ZipException) -> False) id <$> try (ZipFile.withArchive path (ZipFile.doesEntryExist workbook))
+        Nothing -> pure HoldsNoWorkbook
+        Just workbook -> directoryFits path >>= either (const (pure HoldsNoWorkbook)) (const (either (\(_ :: ZipFile.ZipException) -> HoldsNoWorkbook) holds <$> try (ZipFile.withArchive path (ZipFile.doesEntryExist workbook))))
+
+    holds :: Bool -> Workbook
+    holds found = if found then HoldsWorkbook else HoldsNoWorkbook
 
 {- | An .xlsx is a zip (same PK magic as a database archive), so it can only be
 told apart by its contents: openpyxl/bw2io always writes xl/workbook.xml.
@@ -322,13 +326,18 @@ isXlsx content = case toArchiveOrFail content of
     Left _ -> False
     Right archive -> isJust (findEntryByPath "xl/workbook.xml" archive)
 
+-- | Whether a zip holds a workbook, which makes it an .xlsx.
+data Workbook = HoldsWorkbook | HoldsNoWorkbook
+
 {- | The format an upload's first 2 KB give, an .xlsx told from another zip by
 whether it holds a workbook, which is asked of a zip only.
 -}
-formatOf :: Bool -> BS.ByteString -> ArchiveFormat
-formatOf holdsWorkbook header2k
+formatOf :: Workbook -> BS.ByteString -> ArchiveFormat
+formatOf workbook header2k
     | BS.null header2k = ArchiveUnknown
-    | matchesMagic [0x50, 0x4B] = if holdsWorkbook then ArchiveXlsx else ArchiveZip
+    | matchesMagic [0x50, 0x4B] = case workbook of
+        HoldsWorkbook -> ArchiveXlsx
+        HoldsNoWorkbook -> ArchiveZip
     | matchesMagic [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] = Archive7z
     | matchesMagic [0x1F, 0x8B] = ArchiveGzip
     | matchesMagic [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] = ArchiveXz
@@ -466,6 +475,7 @@ extractOne content targetDir = case placeOf format of
     Nothing -> pure (Left unsupportedFormat)
     Just name -> BL.writeFile (targetDir </> name) content >> unpackPlaced format targetDir
   where
+    format :: ArchiveFormat
     format = detectArchiveFormat content
 
 {- | Extract an upload already written in the target directory, archives it
@@ -529,7 +539,7 @@ The Haskell libarchive package doesn't properly support 7z extraction
 -}
 extract7z :: FilePath -> IO (Either Text ())
 extract7z targetDir = do
-    -- The archive was written to a temp file by 'extractOne'
+    -- The archive sits at its 'placeOf' name, written there by 'extractOne' or moved there by 'extractPlaced'
     let tempArchive = targetDir </> ".temp.7z"
 
     -- Get list of 7z commands to try (platform-specific)

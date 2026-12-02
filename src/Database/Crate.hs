@@ -73,8 +73,9 @@ import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
+import qualified System.FilePath.Windows as Windows
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
-import Zip (Extent, zipStreamed)
+import Zip (Extent, directoryFits, zipStreamed)
 
 -- | How an export is handed over: the bytes alone, or packaged with their description.
 data Packaging = Plain | RoCrate
@@ -250,10 +251,12 @@ data Payload = Payload
 once, named after the database in plain letters and digits, which every
 reader takes, with the extension and media type of what the format writes. A
 database named like a file the package carries beside it takes @-data@, so the
-two stay apart, whatever case the file system tells apart.
+two stay apart, whatever case the file system tells apart; so does one named
+like a device Windows reserves (@aux@, @con@, @com1@...), a name zip readers
+refuse as a file's.
 -}
 payloadOf :: Text -> DatabaseFormat -> Payload
-payloadOf name format = Payload{payloadFile = if map toLower named `elem` map (map toLower) reservedFiles then stem <> "-data" <> extension else named, payloadMediaType = mediaType}
+payloadOf name format = Payload{payloadFile = if map toLower named `elem` map (map toLower) reservedFiles || not (Windows.isValid named) then stem <> "-data" <> extension else named, payloadMediaType = mediaType}
   where
     stem :: FilePath
     stem = T.unpack (fromMaybe "database" (fileSafe name))
@@ -693,13 +696,14 @@ would be served under terms it may not carry, or be other data than its
 description says.
 -}
 openPackage :: FilePath -> IO (Either Text (Maybe Package))
-openPackage archive = either unreadable id <$> try (withArchive archive opened)
+openPackage archive = directoryFits archive >>= either (pure . Left) (const (either unreadable id <$> try (withArchive archive opened)))
   where
     -- A file that is no zip is no package; a zip that cannot be read is said.
     unreadable :: ZipException -> Either Text (Maybe Package)
     unreadable = \case
         ParsingFailed _ _ -> Right Nothing
-        e -> Left ("The package cannot be read: " <> T.pack (show e))
+        e@(EntryDoesNotExist _ _) -> Left ("The package cannot be read: " <> T.pack (show e))
+        e@(UnsupportedCompressionMethod _) -> Left ("The package cannot be read: " <> T.pack (show e))
 
     opened :: ZipArchive (Either Text (Maybe Package))
     opened = do

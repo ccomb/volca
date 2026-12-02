@@ -8,7 +8,11 @@
 - Uploading a package no longer holds its export in memory: the export is
   written where it is read from, its digest checked as it passes.
 - A package names its export after the database in plain letters and
-  digits, so a database whose name holds a colon or a slash makes a package
-  that reads back.
+  digits, so a database whose name holds a colon or a slash, or is the name
+  of a device Windows reserves such as `aux`, makes a package that reads
+  back.
+- An upload whose zip end record places its directory past the end of the
+  file is refused before it is opened, rather than read into memory at the
+  size it claims.
 - A Brightway workbook needing more rows than the 1 048 576 a sheet holds is
   refused with a message rather than written cut.

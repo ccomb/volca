@@ -53,9 +53,9 @@ depends on ambient state (timestamps, tool version, machine).
 
 == Encoding
 
-An @.xlsx@ is a zip of XML parts. We mirror the parser's toolchain exactly
-(@zip-archive@ + hand-built SpreadsheetML, the same shape openpyxl/bw2io emit),
-rather than pulling in a new dependency: one worksheet @xl/worksheets/sheet1.xml@
+An @.xlsx@ is a zip of XML parts, packed by "Zip" like every archive the engine
+writes, of hand-built SpreadsheetML in the shape openpyxl/bw2io emit: one
+worksheet @xl/worksheets/sheet1.xml@
 of inline-string / numeric cells, wired through @xl/workbook.xml@ and its rels,
 and announced by the OPC package manifest (@[Content_Types].xml@ and
 @_rels/.rels@) that every reader but our own parser opens the archive through.
