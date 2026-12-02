@@ -301,7 +301,12 @@ ships its flows in (`MasterData/ElementaryExchanges.xml`), or an openLCA JSON-LD
 package of emissions and resources (a zip, or the folder it extracts to), each flow
 placed by its category and stated in the reference unit of its reference
 property, or the substance list SimaPro exports (a CSV whose first line is
-`{SimaPro …}`, or a zip holding one); a relative path is read from the directory of this file. `GET /api/v1/flow-lists` lists the
+`{SimaPro …}`, or a zip holding one); a relative path is read from the directory of this file.
+An openLCA package that also holds impact categories (`lcia_categories/`) lends
+their factors to tell apart two of its flows a source flow matches alike
+([flow matching](flow-matching.md)): keep there only the categories of the
+method the reading tool will score with, since another method may score two
+such flows differently, and each category is read at every export. `GET /api/v1/flow-lists` lists the
 entries by name and description, never by path. A file that cannot be read
 refuses the export that names it, with the path. The engine reads the file
 when an export names it, a zip into a folder of its own each time, so a file

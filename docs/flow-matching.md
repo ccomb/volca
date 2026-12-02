@@ -62,6 +62,20 @@ renaming report says which target renamed each flow (`target_list`, such as
 « flow list SimaPro »), and which targets it passed over and why
 (`passed_over`). A unit two targets name alike is written once.
 
+Within one target, two candidates at the source's place are told apart by the
+source's name first (the one bearing it, if only one does), then by the
+spelling of the place. A target that holds the factors of a method (a method
+collection, or an openLCA package holding impact categories) then tells the
+rest apart by them, looking only at those bearing the source's name if any do:
+the one the method characterises, if only one is; else, when all those it
+characterises carry the same factors (same method, same place, same unit, same
+value), the source's own identifier if it is one of them, else the one spelt exactly
+as the source, else the smallest identifier. The
+choice then changes no score the target's method gives, and the renaming
+report says so (`characterised` or `same factors` in `rules`) and names the
+others in `candidates`. Factors that differ, or none at all, leave the flow its
+name.
+
 A SimaPro export writes every elementary flow's place through the same table,
 whatever renamed the flow or none: a flow a method collection renamed, or one
 an EcoSpold database places in `high population density`, is written in

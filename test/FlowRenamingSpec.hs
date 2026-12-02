@@ -54,7 +54,7 @@ target = targetNamed "list"
 
 -- | A target list of the flows given, under the name the report gives it.
 targetNamed :: Text -> [BiosphereFlow] -> FlowTarget
-targetNamed name fs = FlowTarget{ftName = name, ftFlows = fs, ftUnits = M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]], ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+targetNamed name fs = FlowTarget{ftName = name, ftFlows = fs, ftUnits = M.fromList [(unitId u, u) | u <- map unitNamed ["kg", "Bq", "m3"]], ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
 
 unitNamed :: Text -> Unit
 unitNamed name = Unit (generateUnitUUID name) name name ""
@@ -80,7 +80,7 @@ data Seen = SeenMatched Text (NonEmpty Rule) Place | SeenSeveral [Text] | SeenNo
 
 seen :: Match -> Seen
 seen = \case
-    Matched t rules place -> SeenMatched (bfName t) rules place
+    Matched t rules place _ -> SeenMatched (bfName t) rules place
     Unmatched (Several a b more) -> SeenSeveral (map bfName (a : b : more))
     Unmatched NoCandidate -> SeenNone
     Unmatched TargetUnitUnknown -> SeenUnknownUnit
@@ -97,6 +97,7 @@ co2 = Just "124-38-9"
 spec :: Spec
 spec = do
     describe "decideRename" decideSpec
+    describe "decideRename, with a target holding a method's factors" factorSpec
     describe "renameElementaryFlows" renameSpec
     describe "a SimaPro substance list as target" simaProSpec
     describe "several targets, in order" orderedSpec
@@ -109,7 +110,7 @@ spec = do
                 radonT = inUnit "Bq" (flow 23 "Radon-222" Water (Just "surface water") Nothing)
                 zinc = flow 14 "Zinc" Air air Nothing
                 rows =
-                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt "list") [Passed "method" NoCandidate]
+                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt Alone "list") [Passed "method" NoCandidate]
                     , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) [])) []
                     , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg")) []
                     ]
@@ -117,6 +118,17 @@ spec = do
                 `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,list,Bq=1;kBq=1000,name;synonym table,respelt,,method: no candidate,"
                            , "Zinc,air,urban air close to ground,kg,,,,,,,,,,several candidates,,\"Zinc (air, urban air close to ground);Zinc II (air)\""
                            , "Zinc,air,urban air close to ground,kg,,,,kg,,,m3=,,,unknown unit conversion,,"
+                           ]
+        it "says a target was told from the others by its factors, and names the others" $ do
+            let tin = flow 15 "Tin" Air air Nothing
+                twin = flow 2 "Tin" Air air (Just "007440-31-5")
+                rows =
+                    [ ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (SameFactors (twin :| [])) "list") []
+                    , ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace Characterised "list") []
+                    ]
+            drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
+                `shouldBe` [ "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;same factors,same,,,\"Tin (air, urban air close to ground)\""
+                           , "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;characterised,same,,,"
                            ]
 
 decideSpec :: Spec
@@ -481,3 +493,58 @@ renameSpec = do
             Right xml -> do
                 length (T.breakOnAll "name=\"Mercury\"" xml) `shouldBe` 1
                 T.unpack xml `shouldSatisfy` isInfixOf "meanValue=\"3.0\""
+
+-- | A target list whose method gives each numbered flow the factors listed, per place.
+decideFactors :: [(Int, [(Maybe Text, Double)])] -> [BiosphereFlow] -> BiosphereFlow -> Match
+decideFactors rows targets =
+    decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms [])) (target targets){ftFactors = table})
+  where
+    table = M.fromList [(UUID.fromWords 0 0 0 (fromIntegral n), M.fromList [((method, place, "kg"), v) | (place, v) <- fs, v /= 0]) | (n, fs) <- rows]
+    method = UUID.fromWords 9 9 9 9
+
+-- | How the target was told from the others, and the others it was told from.
+settledOf :: Match -> (Text, [Text])
+settledOf = \case
+    Matched{mSettled = Alone} -> ("alone", [])
+    Matched{mSettled = Characterised} -> ("characterised", [])
+    Matched{mSettled = SameFactors others} -> ("same factors", map bfName (toList' others))
+    Unmatched _ -> ("kept", [])
+  where
+    toList' (x :| xs) = x : xs
+
+factorSpec :: Spec
+factorSpec = do
+    let tin = flow 9 "Tin" Air air Nothing
+        efTin = flow 1 "Tin" Air air (Just "007440-31-5")
+        eiTin = flow 2 "Tin" Air air (Just "7440-31-5")
+        both = [efTin, eiTin]
+    it "takes the smallest identifier when the targets carry the same factors, and names the other" $ do
+        let m = decideFactors [(1, [(Nothing, 295.36844038)]), (2, [(Nothing, 295.3684404)])] both tin
+        fmap bfId (matchTarget m) `shouldBe` Just (bfId efTin)
+        settledOf m `shouldBe` ("same factors", ["Tin"])
+    it "keeps the source's own identifier when it is one of them" $
+        fmap bfId (matchTarget (decideFactors [(1, [(Nothing, 1)]), (2, [(Nothing, 1)])] both tin{bfId = bfId eiTin})) `shouldBe` Just (bfId eiTin)
+    it "prefers the one spelt exactly as the source" $
+        fmap bfName (matchTarget (decideFactors [(1, [(Nothing, 1)]), (2, [(Nothing, 1)])] [flow 1 "Tin, ion" Air air Nothing, flow 2 "Tin ion" Air air Nothing] (flow 9 "Tin ion" Air air Nothing)))
+            `shouldBe` Just "Tin ion"
+    it "keeps the name when the factors differ" $
+        seen (decideFactors [(1, [(Nothing, 1)]), (2, [(Nothing, 2)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
+    it "takes the only one the method characterises" $ do
+        let m = decideFactors [(2, [(Nothing, 1)])] both tin
+        fmap bfId (matchTarget m) `shouldBe` Just (bfId eiTin)
+        settledOf m `shouldBe` ("characterised", [])
+    it "keeps the name when the method characterises none of them" $
+        seen (decideFactors [(5, [(Nothing, 1)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
+    it "counts a factor written as zero as no factor" $
+        settledOf (decideFactors [(1, [(Nothing, 1), (Just "FR", 0)]), (2, [(Nothing, 1)])] both tin) `shouldBe` ("same factors", ["Tin"])
+    it "does not take a factor for France alone as the factor for everywhere" $
+        seen (decideFactors [(1, [(Just "FR", 1)]), (2, [(Nothing, 1)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
+    it "does not pass over a target bearing the source's name for a characterised one of another name" $
+        seen (decideFactors [(4, [(Nothing, 1)])] [flow 3 "Lead" Air air (Just "7439-92-1"), flow 4 "Lead, ion" Air air (Just "7439-92-1"), flow 5 "Lead" Air air (Just "007439-92-1")] (flow 9 "Lead" Air air (Just "7439-92-1")))
+            `shouldBe` SeenSeveral ["Lead", "Lead", "Lead, ion"]
+    it "changes nothing for a target holding no factors" $
+        seen (decide [] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
+  where
+    matchTarget = \case
+        Matched{mTarget = t} -> Just t
+        Unmatched _ -> Nothing

@@ -265,7 +265,7 @@ import Database.Edit (
 import Database.Export (Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
-import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro)
+import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, readPackageFactors)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -1207,7 +1207,10 @@ flowTargetOf manager configs units = \case
             package <- isOlcaPackage resolved
             folder <- doesDirectoryExist resolved
             if
-                | package -> fmap (flowTargetFromPackage name) <$> readPackage resolved
+                | package -> do
+                    factors <- readPackageFactors resolved
+                    pkg <- readPackage resolved
+                    pure (flowTargetFromPackage name <$> factors <*> pkg)
                 | folder -> do
                     csvs <- filter ((== ".csv") . map toLower . takeExtension) <$> listDirectory resolved
                     case csvs of

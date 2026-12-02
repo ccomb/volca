@@ -8,7 +8,12 @@ exactly one target: the same identifier, the same name, the same CAS number for
 the same substance, or one row of the built-in synonym table joining the two
 names. When several targets at the source's own place qualify, the one bearing
 the source's name is taken, if only one does; then the one spelling the place
-as the source does, if only one does. The target must sit at the source's place, spelt through the @same@ rows
+as the source does, if only one does. A target whose list holds the factors
+of a method then tells the rest apart by them, among those bearing the source's
+name if any do: the one its methods characterise, if only one is; else, when
+all of those it characterises carry the same factors, so that the choice
+changes no score, the source's own identifier, else its own spelling, else the
+smallest identifier. The target must sit at the source's place, spelt through the @same@ rows
 of the compartment table; when the target list has no flow at all at that
 place, at the place a @within@ row says contains it. A SimaPro substance list,
 which files a substance under its medium alone, is matched in the medium, and
@@ -26,6 +31,7 @@ module Database.FlowRenaming (
     Place (..),
     Kept (..),
     Match (..),
+    Settled (..),
     Decision (..),
     Passed (..),
     ReportRow (..),
@@ -51,7 +57,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 
 import Data.Indexing (groupInOrder)
-import Database.FlowTarget (FlowTarget (..), Subcompartments (..), simaProFlowId)
+import Database.FlowTarget (FactorRow, FlowTarget (..), Subcompartments (..), simaProFlowId)
 import EcoSpold.Common (showFFloatTrim)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
@@ -110,8 +116,18 @@ data Kept
 
 -- | The identity and place of a source flow's one target, or why there is none.
 data Match
-    = Matched {mTarget :: BiosphereFlow, mRules :: NonEmpty Rule, mPlace :: Place}
+    = Matched {mTarget :: BiosphereFlow, mRules :: NonEmpty Rule, mPlace :: Place, mSettled :: Settled}
     | Unmatched Kept
+    deriving (Show)
+
+-- | How the one target was told from the others that qualified, if any did.
+data Settled
+    = -- | No other target qualified, or one bore the source's name or place alone.
+      Alone
+    | -- | The only one the target's methods characterise.
+      Characterised
+    | -- | Taken among the others it holds, which carry the same factors.
+      SameFactors (NonEmpty BiosphereFlow)
     deriving (Show)
 
 -- | A target list indexed for the decision.
@@ -128,6 +144,7 @@ data RenameContext = RenameContext
     , rcPairs :: !(M.Map Text [(Text, BridgeDirection)])
     , rcPlaces :: !(S.Set (Maybe Medium, Subcompartment))
     , rcSubcompartments :: !Subcompartments
+    , rcFactors :: !(M.Map UUID FactorRow)
     }
 
 -- | The engine's tables a renaming reads, whatever the target.
@@ -157,6 +174,7 @@ renameContext (RenamingTables cfg densities cmap syn) target =
         , rcPairs = M.fromListWith (<>) (concat [[(seA e, [(seB e, seDir e)]), (seB e, [(seA e, seDir e)])] | e <- synEdges syn])
         , rcPlaces = S.fromList (map (flowMediumSub cmap) flows)
         , rcSubcompartments = ftSubcompartments target
+        , rcFactors = ftFactors target
         }
   where
     flows = ftFlows target
@@ -178,10 +196,10 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     -- SimaPro spells it: never a place SimaPro has no word for.
     inTheirMedium :: M.Map (Medium, Subcompartment) Text -> Match
     inTheirMedium spelling = case settle (const SamePlace) (ownNameWins [c | c@(f, _) <- candidates, fst (flowMediumSub cmap f) == fst place]) of
-        Matched t rules _ -> case simaProPlace spelling cmap source of
+        Matched t rules _ settled -> case simaProPlace spelling cmap source of
             Just spelt@(Compartment medium sub) ->
                 let placed = t{bfId = simaProFlowId (bfName t) medium sub, bfCompartment = Just spelt}
-                 in Matched placed rules (placeOf source placed)
+                 in Matched placed rules (placeOf source placed) settled
             Nothing -> Unmatched (NoSimaProSpelling (snd place))
         unmatched -> unmatched
     cmap :: CompartmentMap
@@ -243,8 +261,35 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     settle :: (BiosphereFlow -> Place) -> [(BiosphereFlow, NonEmpty Rule)] -> Match
     settle placed found = case sortOn (bfName . fst) found of
         [] -> Unmatched NoCandidate
-        [(f, rules)] -> Matched f rules (placed f)
-        (a, _) : (b, _) : more -> Unmatched (Several a b (map fst more))
+        [(f, rules)] -> Matched f rules (placed f) Alone
+        (a, _) : (b, _) : more -> case byFactors found of
+            Just (f, rules, settled) -> Matched f rules (placed f) settled
+            Nothing -> Unmatched (Several a b (map fst more))
+    -- Several targets qualify. A name the source bears still outweighs the
+    -- rest, so only those bearing it are looked at, if any do. Among them, the
+    -- one the target's methods characterise, if only one is; when several are
+    -- and their factors agree, any of them gives every score the same, and
+    -- the source's own identifier is taken, else its own spelling, else the
+    -- smallest identifier.
+    byFactors :: [(BiosphereFlow, NonEmpty Rule)] -> Maybe (BiosphereFlow, NonEmpty Rule, Settled)
+    byFactors found
+        | M.null (rcFactors ctx) = Nothing
+        | otherwise = case sortOn pickOrder characterised of
+            [] -> Nothing
+            [(f, rules, _)] -> Just (f, rules, Characterised)
+            (f, rules, row) : (other, _, otherRow) : more
+                | all (sameFactors row) (otherRow : [r | (_, _, r) <- more]) -> Just (f, rules, SameFactors (other :| [o | (o, _, _) <- more]))
+                | otherwise -> Nothing
+      where
+        named = case filter (elem SameName . snd) found of
+            [] -> found
+            bearers -> bearers
+        characterised = [(f, rules, row) | (f, rules) <- named, Just row <- [M.lookup (bfId f) (rcFactors ctx)]]
+        pickOrder (f, rules, _) = (SameId `notElem` rules, bfName f /= bfName source, bfId f)
+    sameFactors :: FactorRow -> FactorRow -> Bool
+    sameFactors a b = M.keysSet a == M.keysSet b && and (M.intersectionWith close a b)
+    close :: Double -> Double -> Bool
+    close x y = abs (x - y) <= 1.0e-6 * max (abs x) (abs y)
     placeOf :: BiosphereFlow -> BiosphereFlow -> Place
     placeOf a b = if rawPlace a == rawPlace b then SamePlace else Respelt
     rawPlace :: BiosphereFlow -> (Maybe Medium, Maybe Text)
@@ -260,6 +305,7 @@ data Decision
         -- ^ Each unit a line of the source flow is written in, and its factor into the target's unit.
         , rnRules :: NonEmpty Rule
         , rnPlace :: Place
+        , rnSettled :: Settled
         , rnTargetList :: Text
         -- ^ The target the flow was renamed after.
         }
@@ -387,14 +433,14 @@ renameElementaryFlows contexts sdb =
     decide :: RenameContext -> BiosphereFlow -> S.Set UUID -> Either Kept (Decision, Move)
     decide ctx f us = case decideRename ctx f of
         Unmatched why -> Left why
-        Matched t rules place -> do
+        Matched t rules place how -> do
             stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
             factors <- traverse (\uid -> (,) uid <$> factorInto ctx [f, t] (unitName stated) uid) (S.toAscList us)
             -- The database's own unit of that name, else the first target's, so no unit is written twice.
             let written = M.findWithDefault stated (unitName stated) unitsByName
                 target' = t{bfUnitId = unitId written}
             pure
-                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place (rcName ctx)
+                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place how (rcName ctx)
                 , Move target' written (M.fromDistinctAscList factors)
                 )
 
@@ -491,7 +537,7 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         ]
     row (ReportRow source sourceUnit decision passed) =
         [bfName source, medium source, sub source, sourceUnit] <> case decision of
-            Renamed t unit factors rules place list ->
+            Renamed t unit factors rules place settled list ->
                 [ bfName t
                 , medium t
                 , sub t
@@ -499,11 +545,13 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
                 , UUID.toText (bfId t)
                 , list
                 , T.intercalate ";" [u <> "=" <> number k | (u, k) <- M.toList factors]
-                , T.intercalate ";" (map ruleText (NE.toList rules))
+                , T.intercalate ";" (map ruleText (NE.toList rules) <> settledText settled)
                 , placeText place
                 , ""
                 , passedOver
-                , ""
+                , case settled of
+                    SameFactors others -> named (NE.toList others)
+                    _ -> ""
                 ]
             -- A line unit that does not convert is written with no factor.
             Kept (UnknownConversion from to) -> ["", "", "", to, "", "", from <> "=", "", "", keptText (UnknownConversion from to), passedOver, ""]
@@ -519,6 +567,10 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         SameName -> "name"
         SameCAS -> "cas"
         SynonymPair -> "synonym table"
+    settledText = \case
+        Alone -> []
+        Characterised -> ["characterised"]
+        SameFactors _ -> ["same factors"]
     placeText = \case
         SamePlace -> "same"
         Respelt -> "respelt"
