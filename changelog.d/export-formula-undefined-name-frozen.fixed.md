@@ -1,0 +1,1 @@
+- An export no longer writes a formula reading a name the process does not define. Such formulas came from datasets that list their other products at zero, which the engine leaves out with their names: written as they were, they read back at zero. They are now written as the values they compute, and the export lists them, as it does for every formula a format cannot carry.

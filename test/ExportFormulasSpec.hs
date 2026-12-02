@@ -257,6 +257,15 @@ simaProSpec = describe "SimaPro export of parameters and formulas" $ do
         rowsUnder out "Materials/fuels" `shouldContain` ["Flour;kg;1.25;Undefined;0;0;0;"]
         warningsOf chained >>= (`shouldSatisfy` any ("Bread · Flour: p2 * 3" `T.isInfixOf`))
 
+    -- An allocated dataset's other products, listed at zero, go with their
+    -- names, which the formulas of the product kept may still read.
+    it "writes as its value a formula reading a name nothing defines" $ do
+        source <- loadBytes bakeryCSV
+        let orphaned = source{sdbActivities = M.map (onFlour "flour_per_loaf + amount_bran * 0") (sdbActivities source)}
+        out <- written' orphaned
+        rowsUnder out "Materials/fuels" `shouldContain` ["Flour;kg;1.25;Undefined;0;0;0;"]
+        warningsOf orphaned >>= (`shouldSatisfy` any ("Bread · Flour: flour_per_loaf + amount_bran * 0" `T.isInfixOf`))
+
     it "writes a line another formula reads by its name as a parameter of that name" $ do
         source <- loadBytes bakeryCSV
         let named' = source{sdbActivities = M.map nameFlour (sdbActivities source)}
