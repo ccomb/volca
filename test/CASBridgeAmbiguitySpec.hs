@@ -24,7 +24,7 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalResourceFlows)
+import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
 import SubstanceRegistry (CASNumber (..))
 import SynonymDB (emptySynonymDB)
@@ -122,7 +122,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
     describe "a located method against a name-suffixed database" $ do
         -- JRC-style rows (per-country values, consumer-located) meeting
         -- SimaPro-style flows (region in the name): location cannot dispatch
-        -- anything there, so 'projectRegionalResourceFlows' materializes the
+        -- anything there, so 'projectRegionalFlows' materializes the
         -- located rows into region-less copies – and those copies vote.
         -- Without their votes the lone region-less row would be unanimous,
         -- and turbine water would take the world-average factor on exactly
@@ -138,7 +138,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
                 ]
             tables =
                 buildMethodTables mempty defaultUnitConfig M.empty $
-                    projectRegionalResourceFlows emptySynonymDB bioFlows mappings
+                    projectRegionalFlows emptySynonymDB bioFlows mappings
 
         it "the projected copies veto both CAS bridges" $ do
             [cas | (cas, _, _) <- M.keys (mtCasCF tables), cas == CASNumber "7732-18-5"] `shouldBe` []

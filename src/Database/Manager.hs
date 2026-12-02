@@ -282,7 +282,7 @@ import Method.Mapping (
     methodVocabulary,
     mtRegionalActivityWeights,
     mtRegionalizedCF,
-    projectRegionalResourceFlows,
+    projectRegionalFlows,
     reweigh,
     spreadLocatedRows,
     withSynonymNames,
@@ -1125,7 +1125,7 @@ effectiveMethodMappings manager dbName collection db method = do
     pure $
         dropExcludedMappings (filter isExclusionCF (methodFactors method)) $
             expandProxyEdges proxyTargets (dmSubstanceEdges manager) $
-                projectRegionalResourceFlows synDB (clByUUID closure) $
+                projectRegionalFlows synDB (clByUUID closure) $
                     expandSynonymMappings synDB (clByName closure) $
                         spreadLocatedRows (clByName closure) mappings
 

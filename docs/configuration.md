@@ -157,7 +157,8 @@ default = true                 # offered first, and scored with by an assistant 
 # global-methods = ["Water use", ...] de-regionalizes the named methods:
 # their region-tagged CFs are dropped so the method's global (unlocated)
 # CF is the single answer – for matching references that flattened
-# spatial factors. A name matching no method logs a warning.
+# spatial factors. A flow that names its region ("Ammonia, FR") still
+# takes that region's CF. A name matching no method logs a warning.
 #
 # Optional patches adjust matched characterization factors at load time.
 # Selector fields combine with AND; at least one is required. Exactly one
