@@ -99,15 +99,17 @@ import qualified Data.Map.Strict as M
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Numeric (showEFloat)
 
-import Data.Maybe (fromMaybe, isJust)
+import Data.Foldable (fold)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (Day, defaultTimeLocale, formatTime)
 import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
+import Database.CrossLinking (normalizeText)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, inDependency, keyGroups, madeAt, makerOf, namedProducts, noDependencies, productName, unnamedWarnings)
 import qualified Expr
 import Method.Types (CompartmentMap)
 import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
@@ -189,7 +191,7 @@ them):
 Both are rejected here rather than emitted as a row the parser misreads.
 -}
 checkSimaProExportable :: SimpleDatabase -> Either Text ()
-checkSimaProExportable = checkWritable . fst . unitsInNames
+checkSimaProExportable db = unitsInNames db >>= checkWritable . fst
 
 -- | 'checkSimaProExportable' on the database as written, its products named with their unit where they need it.
 checkWritable :: SimpleDatabase -> Either Text ()
@@ -326,13 +328,14 @@ checkWritable db =
                         <> ", so a re-import would link every input of it to one of them."
     sharedOffenders =
         [ (name, why)
-        | (flow, makers) <- boughtShared simaProReader db
-        , let name = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
+        | (flows, makers) <- boughtShared simaProReader db
+        , let names = mapMaybe (productName db) (NE.toList flows)
+        , name <- take 1 names
         , why <-
             take 1 $
-                ["its name already states a location" | isJust (extractLocation name)]
+                ["its name already states a location" | any (isJust . extractLocation) names]
                     ++ ["\"" <> activityName a <> "\" states no location" | a <- NE.toList makers, T.null (T.strip (madeAt a))]
-                    ++ ["two of them are named \"" <> activityName a <> "\" at " <> madeAt a | a <- map NE.head (clashing (\a -> (activityName a, madeAt a)) makers)]
+                    ++ ["two of them are named \"" <> activityName a <> "\" at " <> madeAt a | a <- map NE.head (clashing (\a -> (normalizeText (activityName a), madeAt a)) makers)]
         ]
     -- Each activity must have exactly one reference product. The writer emits
     -- one Process block per activity with one Products row per reference; zero
@@ -1061,9 +1064,10 @@ serializeSimaProCSV cfg db = fst <$> serializeSimaProCSVWithWarnings cfg db
 -- | The bytes 'serializeSimaProCSV' writes, and what they say differently from the database.
 serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [ExportNote])
 serializeSimaProCSVWithWarnings cfg source = do
-    let (db@SimpleDatabase{..}, renamed) = unitsInNames source
+    (db@SimpleDatabase{..}, renamed) <- unitsInNames source
     checkWritable db
-    let maker = makerOf simaProReader (wcDependencies cfg) db
+    let suppliers = Suppliers simaProReader (wcDependencies cfg) db
+        maker = makerOf suppliers
     checkLocatedSuppliers maker db
     let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts simaProReader db) maker
         exported = simaProFormulas db
@@ -1071,30 +1075,59 @@ serializeSimaProCSVWithWarnings cfg source = do
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> unnamedWarnings simaProReader (wcDependencies cfg) db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> unnamedWarnings suppliers <> srWarnings registry)
 
--- | SimaPro's reader takes products of one name for one product, case aside.
-simaProReader :: Reader
-simaProReader = ReadsNames (T.toCaseFold . productNamed)
-
-{- | The database with the products it makes under one name in several units
-named with their unit. SimaPro's reader takes products of one name for one
-product, and refuses one written in units no conversion relates; where a
-dataset is named after its product, as EcoSpold 1 names them, the makers'
-names cannot tell them apart either ("irrigating" per hectare and per cubic
-metre, both in CH). Each takes its unit into its name: "irrigating, per ha".
-Comes back with the names it gave.
+{- | How SimaPro's reader links a row to the product it names: by the name as
+the loader folds it (case, dashes, spaces), then by place. Two products whose
+names fold alike are one to it, and only their makers tell them apart.
 -}
-unitsInNames :: SimpleDatabase -> (SimpleDatabase, [Text])
-unitsInNames db = (db{sdbTechFlows = M.map rename (sdbTechFlows db)}, [tfName (rename f) | f <- M.elems (sdbTechFlows db), split f])
+simaProReader :: Reader
+simaProReader = ReadsNames normalizeText
+
+{- | How SimaPro's reader makes a product's identifier: from the name less a
+place given after a slash, case aside. Products of one identifier are one
+product, which the reader refuses in two units no conversion relates.
+-}
+productIdentity :: Reader
+productIdentity = ReadsNames (T.toCaseFold . productNamed)
+
+{- | The database with the products it makes under one identifier in several
+units named with their unit. Where a dataset is named after its product, as
+EcoSpold 1 names them, the makers' names cannot tell them apart either
+("irrigating" per hectare and per cubic metre, both in CH). Each takes its unit
+into its name: "irrigating, per ha". Comes back with the names it gave, or
+refuses a product whose unit the database does not hold.
+-}
+unitsInNames :: SimpleDatabase -> Either Text (SimpleDatabase, [Text])
+unitsInNames db = do
+    renames <- M.fromList <$> traverse withUnit [flow | (flows, _) <- keyGroups productIdentity db, inSeveralUnits flows, flow <- NE.toList flows]
+    let renamed :: UUID -> Text -> Text
+        renamed flow name = M.findWithDefault name flow renames
+    pure
+        ( db
+            { sdbTechFlows = M.mapWithKey (\flow f -> f{tfName = renamed flow (tfName f)}) (sdbTechFlows db)
+            , sdbWasteFlows = M.mapWithKey (\flow f -> f{wfName = renamed flow (wfName f)}) (sdbWasteFlows db)
+            }
+        , M.elems renames
+        )
   where
-    key = T.toCaseFold . productNamed
-    made = S.fromList [p | (_, p) <- M.keys (sdbActivities db)]
-    unitsByName = M.fromListWith S.union [(key (tfName f), S.singleton (tfUnitId f)) | p <- S.toList made, Just f <- [M.lookup p (sdbTechFlows db)]]
-    split f = S.member (tfId f) made && maybe False ((> 1) . S.size) (M.lookup (key (tfName f)) unitsByName)
-    rename f
-        | split f = f{tfName = tfName f <> ", per " <> maybe "?" unitName (M.lookup (tfUnitId f) (sdbUnits db))}
-        | otherwise = f
+    unitOf :: UUID -> Maybe UUID
+    unitOf flow = maybe (wfUnitId <$> M.lookup flow (sdbWasteFlows db)) (Just . tfUnitId) (M.lookup flow (sdbTechFlows db))
+
+    inSeveralUnits :: NE.NonEmpty UUID -> Bool
+    inSeveralUnits flows = S.size (S.fromList (mapMaybe unitOf (NE.toList flows))) > 1
+
+    withUnit :: UUID -> Either Text (UUID, Text)
+    withUnit flow = maybe (Left (unitless flow)) Right $ do
+        name <- productName db flow
+        unit <- unitOf flow >>= (`M.lookup` sdbUnits db)
+        pure (flow, name <> ", per " <> unitName unit)
+
+    unitless :: UUID -> Text
+    unitless flow =
+        "SimaPro export cannot tell apart the products named \""
+            <> fold (productName db flow)
+            <> "\" in several units: one of them is in a unit the database does not hold, so it cannot be named with its unit, and SimaPro reads one name as one product."
 
 unitWarnings :: [Text] -> [ExportNote]
 unitWarnings renamed =

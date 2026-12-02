@@ -96,7 +96,7 @@ import System.FilePath (joinPath, splitDirectories, (</>))
 import Amount (readAmount)
 import Control.Applicative ((<|>))
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), boughtShared, clashing, makerOf, noDependencies)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import Types
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
@@ -191,7 +191,7 @@ ilcdFiles :: WriteOptions -> SimpleDatabase -> [(FilePath, BS.ByteString)]
 ilcdFiles opts db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
   where
     shared = sharedActivityUUIDs db
-    maker = makerOf FollowsFlows (woDependencies opts) db
+    maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
 
     processes =
         [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
@@ -447,7 +447,7 @@ checkILCDSuppliers opts db =
         , (i, ex@TechnosphereExchange{}) <- zip [0 ..] (exchanges act)
         , Just why <- [unwritable ex (maker pair (i, ex))]
         ]
-    maker = makerOf FollowsFlows (woDependencies opts) db
+    maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
     packageMakers = M.fromList [(exchangeFlowId r, a) | a <- M.elems (sdbActivities db), r <- nonPlainExchanges a, exchangeIsReference r]
     unwritable ex = \case
@@ -462,8 +462,8 @@ checkILCDSuppliers opts db =
         OneOfMakers _ -> Nothing
         NoLink -> Nothing
     indistinct =
-        [ (flowName flow, why)
-        | (flow, makers) <- boughtShared FollowsFlows db
+        [ (flowName (NE.head flows), why)
+        | (flows, makers) <- boughtShared FollowsFlows db
         , why <-
             take 1 $
                 ["\"" <> activityName a <> "\" states no location" | a <- NE.toList makers, T.null (T.strip (activityLocation a))]

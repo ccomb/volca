@@ -713,6 +713,13 @@ spec = describe "SimaPro.Writer round-trip" $ do
                       ]
                         `shouldBe` [Just "irrigating, per m3"]
 
+        it "leaves to their names products a place after a slash already tells apart" $
+            checkSimaProExportable slashPlacedDb `shouldBe` Right ()
+
+        it "refuses a product of a name made in two units when one of them is not in the database" $
+            either T.unpack (const "") (checkSimaProExportable irrigatingDb{sdbUnits = M.delete (testUUID 0x03) (sdbUnits irrigatingDb)})
+                `shouldContain` "a unit the database does not hold"
+
     describe "checkSimaProExportable (round-trip guards)" $ do
         it "refuses an activity whose product rows carry no share: each row would claim the whole" $
             case checkSimaProExportable (guardDb Nothing Nothing [refProd, refProd2{techRole = Coproduct}]) of
@@ -1017,6 +1024,28 @@ sameNameDb =
     breadU = testUUID 0xd0
     germanU = testUUID 0xd1
     italianU = testUUID 0xd2
+    kgU = testUUID 0x01
+
+{- | Barley made in France and in Germany, each named with its place after a
+slash, and a consumer buying the German one.
+-}
+slashPlacedDb :: SimpleDatabase
+slashPlacedDb =
+    databaseOf
+        [ ((consumerU, breadU), activityOf "consumer" "FR" "kg" [lineOf breadU 1 kgU ReferenceProduct Nothing, lineOf germanU 2 kgU Input (Just germanyU)])
+        , ((franceU, frenchU), activityOf "barley farming" "FR" "kg" [lineOf frenchU 1 kgU ReferenceProduct Nothing])
+        , ((germanyU, germanU), activityOf "barley farming" "DE" "kg" [lineOf germanU 1 kgU ReferenceProduct Nothing])
+        ]
+        [TechnosphereFlow breadU "bread" kgU M.empty Nothing Nothing, TechnosphereFlow frenchU "Barley/FR" kgU M.empty Nothing Nothing, TechnosphereFlow germanU "Barley/DE" kgU M.empty Nothing Nothing]
+        [Unit kgU "kg" "kg" ""]
+  where
+    consumerU, franceU, germanyU, breadU, frenchU, germanU, kgU :: UUID
+    consumerU = testUUID 0x46
+    franceU = testUUID 0x47
+    germanyU = testUUID 0x48
+    breadU = testUUID 0xd6
+    frenchU = testUUID 0xd7
+    germanU = testUUID 0xd8
     kgU = testUUID 0x01
 
 {- | Two datasets named after the product they make, "irrigating", both in

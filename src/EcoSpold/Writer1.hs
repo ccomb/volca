@@ -147,7 +147,7 @@ import qualified Data.UUID as UUID
 import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
 import Database.CrossLinking (normalizeText)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), madeAt, makerOf, noDependencies)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
 import EcoSpold.Common (placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
 import Types
@@ -271,7 +271,7 @@ dependencyLines deps sdb =
     , InDependency e <- [maker row (position, ex)]
     ]
   where
-    maker = makerOf FollowsFlows deps sdb
+    maker = makerOf (Suppliers FollowsFlows deps sdb)
 
 -- | The activity name each supplier in a database it depends on is written under, by supplier row.
 supplierNames :: Dependencies -> SimpleDatabase -> [((UUID, UUID), Text)]
@@ -323,7 +323,7 @@ supplier is, for a reader holding that database beside the file.
 placedAtMakers :: Dependencies -> SimpleDatabase -> ActivityMap
 placedAtMakers deps sdb = M.mapWithKey place (sdbActivities sdb)
   where
-    maker = makerOf FollowsFlows deps sdb
+    maker = makerOf (Suppliers FollowsFlows deps sdb)
     place key act = act{activityLines = packExchanges (zipWith (placed key) [0 ..] (exchanges act))}
     placed key i ex@TechnosphereExchange{} = case maker key (i, ex) of
         SoleMaker m -> ex{techLocation = readExchangeLocation (madeAt m)}
