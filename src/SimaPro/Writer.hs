@@ -1091,7 +1091,14 @@ inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null
     readBack :: Medium -> Medium
     readBack = \case
         InventoryIndicator -> Waste
-        medium -> medium
+        Air -> Air
+        Water -> Water
+        Soil -> Soil
+        NaturalResource -> NaturalResource
+        Economic -> Economic
+        Waste -> Waste
+        Social -> Social
+        Immaterial -> Immaterial
 
     simaProWords :: S.Set (Medium, Text)
     simaProWords = S.fromList [(medium, spelt) | ((medium, _), spelt) <- M.toList shippedSimaProSpelling]
