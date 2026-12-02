@@ -139,9 +139,9 @@ dependenciesOf indexed db = do
 
 -- | Who supplies one input, as far as the export can tell.
 data Maker
-    = -- | the one activity of the file making the product: rows name the product alone
+    = -- | the one activity of the file making the product
       SoleMaker !Activity
-    | -- | one of the activities of the file making a product it buys: rows name the maker
+    | -- | one of the activities of the file making a product it buys
       OneOfMakers !Activity
     | -- | an activity of a database it depends on
       InDependency !Elsewhere
