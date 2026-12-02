@@ -289,6 +289,12 @@ spec = do
             let act = activity [productRow cheeseId 1.0 ReferenceProduct Nothing M.empty, productRow wheyId 0.0 Coproduct Nothing M.empty]
             length (concatMap exchanges (allocate declaredOn act)) `shouldBe` 1
 
+        it "keeps the name of a zero coproduct it drops, as a parameter at zero, for the formulas reading it" $ do
+            let whey = withFormula (Just ExchangeFormula{efName = Just "whey_out", efText = "0"}) (productRow wheyId 0.0 Coproduct Nothing M.empty)
+                act = activity [productRow cheeseId 1.0 ReferenceProduct Nothing M.empty, whey]
+            [parameterDefinition <$> M.lookup "whey_out" (activityParameters p) | p <- NE.toList (allocate declaredOn act)]
+                `shouldBe` [Just (InputParameter 0 Nothing)]
+
         it "keeps a zero-amount product row that declares a share: it is a process of its own" $ do
             let act = activity [productRow cheeseId 1.0 ReferenceProduct (Just 100) M.empty, productRow wheyId 0.0 Coproduct (Just 0) M.empty]
             length (allocate declaredOn act) `shouldBe` 2

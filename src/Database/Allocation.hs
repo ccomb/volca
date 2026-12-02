@@ -63,6 +63,7 @@ import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import Data.Maybe (fromMaybe, isJust, isNothing)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Types
@@ -167,10 +168,27 @@ allocateWith Allocating{alKey = key, alUnitConfig = unitCfg, alUnitDB = unitDB} 
     normalised =
         act
             { activityLines = packExchanges (map snd placed)
+            , activityParameters = M.union (activityParameters act) droppedNames
             , activityClassification = case products of
                 [(_, only)] -> M.union (exchangeClassification only) (activityClassification act)
                 _ -> activityClassification act
             }
+
+    {- A product row 'normalise' leaves out takes its name with it, and the
+    dataset's other formulas may still read that name as the row's amount. The
+    name stays, as a parameter at the zero the row stated, so the formulas
+    reading it compute what they did, here and in any format they are written to. -}
+    droppedNames :: M.Map Text Parameter
+    droppedNames =
+        M.fromList
+            [ (name, Parameter{parameterDefinition = InputParameter (exchangeAmount ex) Nothing, parameterUnit = Just (getUnitNameForExchange unitDB ex), parameterDescription = ""})
+            | (at, ex) <- zip [0 ..] (exchanges act)
+            , S.notMember at keptAt
+            , Just ExchangeFormula{efName = Just name} <- [exchangeFormula ex]
+            ]
+
+    keptAt :: S.Set Int
+    keptAt = S.fromList (map fst placed)
 
     products, shared :: [(Int, Exchange)]
     (products, shared) = partition (exchangeIsProductOutput . snd) placed
