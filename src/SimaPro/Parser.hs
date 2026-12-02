@@ -41,6 +41,7 @@ module SimaPro.Parser (
     techFlowInUnit,
     bioFlowInUnit,
     extractLocation,
+    productNamed,
     Located (..),
     NameReading (..),
 
@@ -1300,6 +1301,13 @@ dropAmbiguousNativeIds activities =
         Just (NativeProcessId nativeId) | nativeId `S.member` ambiguous -> act{activityNativeId = Nothing}
         _ -> act
 
+{- | The product a row's name names: the name less a place it gives after a
+slash. The product's identifier is made from it ('generateFlowUUID'), case
+aside, so two rows naming one product this way are one product.
+-}
+productNamed :: Text -> Text
+productNamed name = maybe name locatedName (extractLocation name)
+
 {- | Generate deterministic flow UUID from name and compartment.
 
 The unit is deliberately absent. It is a property of the row, not of the flow:
@@ -1782,7 +1790,7 @@ the input that consumes it elsewhere.
 productToExchange :: UnitConversion.UnitConfig -> M.Map Text Double -> TechRole -> ProductRow -> (Exchange, TechnosphereFlow, Unit)
 productToExchange unitCfg env role ProductRow{..} =
     let reading = extractLocation prName
-        cleanName = maybe prName locatedName reading
+        cleanName = productNamed prName
         prodRowLoc = foldMap locatedLocation reading
         rawAmount = resolveAmount env prAmountRaw prAmount
         (effUnitName, amount) = canonicalRow unitCfg prUnit rawAmount
@@ -1896,7 +1904,7 @@ matrix builders skip a zero entry on their own.
 techRowToExchange :: UnitConversion.UnitConfig -> M.Map Text Double -> TechExchangeRow -> (Exchange, TechnosphereFlow, Unit)
 techRowToExchange unitCfg env TechExchangeRow{..} =
     let reading = extractLocation terName
-        cleanName = maybe terName locatedName reading
+        cleanName = productNamed terName
         location = foldMap locatedLocation reading
         (effUnitName, resolvedAmount) = canonicalRow unitCfg terUnit (resolveAmount env terAmountRaw terAmount)
         flowUUID = generateFlowUUID cleanName ""

@@ -53,9 +53,9 @@ depends on ambient state (timestamps, tool version, machine).
 
 == Encoding
 
-An @.xlsx@ is a zip of XML parts. We mirror the parser's toolchain exactly
-(@zip-archive@ + hand-built SpreadsheetML, the same shape openpyxl/bw2io emit),
-rather than pulling in a new dependency: one worksheet @xl/worksheets/sheet1.xml@
+An @.xlsx@ is a zip of XML parts, packed by "Zip" like every archive the engine
+writes, of hand-built SpreadsheetML in the shape openpyxl/bw2io emit: one
+worksheet @xl/worksheets/sheet1.xml@
 of inline-string / numeric cells, wired through @xl/workbook.xml@ and its rels,
 and announced by the OPC package manifest (@[Content_Types].xml@ and
 @_rels/.rels@) that every reader but our own parser opens the archive through.
@@ -74,6 +74,7 @@ module BrightwayExcel.Writer (
     renderWorkbook,
     renderWorkbookWithWarnings,
     checkBrightwayExportable,
+    checkSheetFits,
     wasteManifest,
 
     -- * Exposed for testing
@@ -99,7 +100,7 @@ import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import Amount (readAmount)
 import Data.Indexing (collisions)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, frozenWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
 import Database.Loader (normalizeText)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
@@ -162,16 +163,19 @@ renderWorkbook cfg = fmap fst . renderWorkbookWithWarnings cfg
 renderWorkbookWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BL.ByteString, [ExportNote])
 renderWorkbookWithWarnings cfg db = do
     checkBrightwayExportable (wcUnits cfg) (wcDependencies cfg) db
-    pure
-        ( zipFiles
+    checkSheetFits rows
+    workbook <-
+        zipFiles
             [ ("[Content_Types].xml", enc contentTypesXml)
             , ("_rels/.rels", enc packageRelsXml)
             , ("xl/workbook.xml", enc workbookXml)
             , ("xl/_rels/workbook.xml.rels", enc relsXml)
-            , ("xl/worksheets/sheet1.xml", enc (sheetXml (rowsWith exported cfg db)))
+            , ("xl/worksheets/sheet1.xml", enc (sheetXml rows))
             ]
+    pure
+        ( workbook
         , wasteManifest (wcDependencies cfg) db
-            <> unnamedWarnings (wcDependencies cfg) db
+            <> unnamedWarnings (Suppliers FollowsFlows (wcDependencies cfg) db)
             <> frozenWarnings exported
             <> [itemized Changed (tshow (length spreadless) <> " parameters are written without their spread, a lognormal whose mean is not the amount or a number with no finite value:") spreadless | not (null spreadless)]
             <> [ itemized Changed (tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:") unrecomputed
@@ -180,6 +184,9 @@ renderWorkbookWithWarnings cfg db = do
         )
   where
     enc = TE.encodeUtf8
+
+    rows :: [[Cell]]
+    rows = rowsWith exported cfg db
 
     exported :: Exported
     exported = exportedOf (wcUnits cfg) db
@@ -254,7 +261,7 @@ activitiesWithWaste deps db fate =
     , any (\iex@(_, ex) -> isWasteExchange ex && fateOf (maker key iex) ex == fate) (zip [0 ..] (exchanges act))
     ]
   where
-    maker = makerOf deps db
+    maker = makerOf (Suppliers FollowsFlows deps db)
     fateOf m ex
         | inDependency m = TreatedInDependency
         | linkedWaste ex = TreatedInFile
@@ -285,6 +292,16 @@ wasteManifest deps db = case wasteActs of
             <> " lost on re-import: "
             <> T.intercalate ", " (take 10 wasteActs)
             <> (if length wasteActs > 10 then ", … and " <> tshow (length wasteActs - 10) <> " more" else "")
+
+{- | A sheet holds at most 1 048 576 rows, Excel's limit, which Brightway's
+reader inherits: a longer one would open cut, or not at all.
+-}
+checkSheetFits :: [[Cell]] -> Either Text ()
+checkSheetFits rows
+    | length (take (excelRows + 1) rows) <= excelRows = Right ()
+    | otherwise = Left ("Brightway Excel export cannot write this database: it takes more rows than the " <> tshow excelRows <> " a sheet holds.")
+  where
+    excelRows = 1048576 :: Int
 
 checkBrightwayExportable :: UnitConfig -> Dependencies -> SimpleDatabase -> Either Text ()
 checkBrightwayExportable units deps db =
@@ -343,8 +360,8 @@ checkBrightwayExportable units deps db =
     -- A row buying a product two activities of the file make names its maker
     -- by name and location, which two makers may not both write alike.
     sharedOffenders =
-        [ (maybe "?" tfName (M.lookup flow (sdbTechFlows db)), NE.head same)
-        | (flow, makers) <- boughtShared db
+        [ (maybe "?" tfName (M.lookup (NE.head flows) (sdbTechFlows db)), NE.head same)
+        | (flows, makers) <- boughtShared FollowsFlows db
         , same <- take 1 (clashing (\a -> (activityName a, activityLocation a)) makers)
         ]
     sharedMsg (product', a) =
@@ -479,7 +496,7 @@ rowsWith exported cfg db =
         ++ (if M.null (exDatabase exported) then [] else [CText "Database parameters"] : parameterTable (exDatabase exported) ++ [[]])
         ++ concatMap (\(key, a) -> activityRows cfg db (maker key) (processExport exported key) a ++ [[]]) sortedActivities
   where
-    maker = makerOf (wcDependencies cfg) db
+    maker = makerOf (Suppliers FollowsFlows (wcDependencies cfg) db)
     sortedActivities :: [((UUID, UUID), Activity)]
     sortedActivities =
         sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList (sdbActivities db))

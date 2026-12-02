@@ -18,6 +18,7 @@ module ILCD.Parser (
 ) where
 
 import Amount (readAmount)
+import Builtin (BuiltinTable (..), builtinContent)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
@@ -409,9 +410,11 @@ packagePath uri
 {- | One line per medium the flow files name that this engine cannot place.
 
 An ILCD category tree is open: 'Method.FlowResolver.parseCompartment' lowercases
-whatever level 1 holds when it recognises none of its four phrasings. Such a flow
-loads without a compartment, which costs it every characterization factor, so the
-word that did it is named rather than dropped.
+whatever level 1 holds when it recognises none of its four phrasings, and
+'placed' places it only where the compartment table the binary carries does, as
+land use. A flow placed neither way loads without a compartment, which costs it
+every characterization factor, so the word that did it is named rather than
+dropped.
 -}
 unplaceableMedia :: M.Map UUID ILCDFlowInfo -> [Text]
 unplaceableMedia flowInfoMap =
@@ -423,9 +426,28 @@ unplaceableMedia flowInfoMap =
     refused =
         [ got
         | info <- M.elems flowInfoMap
-        , Just (MT.Compartment m _ _) <- [ilcdCompartment info]
-        , Left got <- [parseMedium m]
+        , Just stated <- [ilcdCompartment info]
+        , Left got <- [placed stated]
         ]
+
+{- | Where a flow sits, from the medium and subcompartment its categories give.
+The method-side reader carries the medium as text, which names a medium as a
+database does ("Emissions to air" read as air) except for categories of their
+own, as land use, which the compartment table the engine ships places: under
+natural resource, in land. A medium read as one keeps its subcompartment, so
+no flow moves that already had a place.
+-}
+placed :: MT.Compartment -> Either Text Compartment
+placed stated = direct stated <> direct (MT.normalizeCompartment shippedCompartments stated)
+  where
+    direct :: MT.Compartment -> Either Text Compartment
+    direct (MT.Compartment m sc _) = (\medium -> Compartment medium (if T.null sc then Nothing else Just sc)) <$> parseMedium m
+
+{- | The compartment table the binary carries. Reading places a flow by it, never
+by a table a configuration names, so a database reads the same on every engine.
+-}
+shippedCompartments :: MT.CompartmentMap
+shippedCompartments = fromRight mempty (MT.buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
 
 buildFlowAndUnitDB ::
     M.Map UUID ILCDFlowInfo ->
@@ -482,13 +504,9 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             , wfSubstanceId = Nothing
             }
 
-    -- The method-side reader still carries the medium as text; a medium it
-    -- read that names no known medium leaves the flow without a compartment
-    -- rather than with one nothing can bucket.
-    toCompartment Nothing = Nothing
-    toCompartment (Just (MT.Compartment m sc _)) = case parseMedium m of
-        Right medium -> Just (Compartment medium (if T.null sc then Nothing else Just sc))
-        Left _ -> Nothing
+    -- A flow whose categories 'placed' cannot place is left without a
+    -- compartment rather than with one nothing can bucket.
+    toCompartment = (either (const Nothing) Just . placed =<<)
 
     resolveUnit info =
         Data.Maybe.fromMaybe UUID.nil $

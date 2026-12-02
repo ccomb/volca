@@ -45,7 +45,7 @@ import Data.Foldable (toList)
 import Database.Author (ExchangeEdit (..))
 import Database.Child (childOf)
 import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), SpareChoice (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges)
-import Database.ExportSupplier (noDependencies, unnamedWarnings)
+import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
 import Database.Loader (GapReport (..), countUnlinkedExchanges, gapReportForLoaded)
@@ -197,7 +197,7 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 -- Left: the milk and the cream, which nothing here makes.
                 countUnlinkedExchanges (toSimpleDatabase parent) `shouldBe` 2
                 grUnresolvedEdges (gapReportForLoaded parentName parent) `shouldBe` 2
-                unnamedWarnings noDependencies (toSimpleDatabase parent) `shouldBe` []
+                unnamedWarnings (Suppliers FollowsFlows noDependencies (toSimpleDatabase parent)) `shouldBe` []
 
         it "keeps the coproduct links when another process of the parent is deleted" $
             withParent $ \manager -> do

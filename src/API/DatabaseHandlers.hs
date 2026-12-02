@@ -234,7 +234,7 @@ import Data.Time.Clock (getCurrentTime, utctDay)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -262,7 +262,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (Exported (..), ExportedAs (..), parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro)
@@ -350,6 +350,7 @@ import Database.Scenarios (ScenarioName (..), dropScenario, listScenarios, saveS
 import Database.SystemModel (ModelOnParent (..), NamedSubstitution (..))
 import Database.Upload (
     DatabaseFormat (..),
+    UploadContent (..),
     UploadData (..),
     UploadResult (..),
     WritableFormat,
@@ -1122,9 +1123,9 @@ exportDatabaseHandler dbName req = do
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
-            (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} bytes)
-            (Nothing, Just flows) -> (Zipped, zipStreamed today (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy bytes)), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
-            (Nothing, Nothing) -> (FileAlone, sourceLazy bytes)
+            (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
+            (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
+            (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
         notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
@@ -1645,7 +1646,7 @@ isPolicyUploadPath path =
                ]
 
 {- | Stream an octet-stream upload body to a temp file, enforcing the hosting
-size policy as the bytes arrive, then hand @(name, description, file bytes)@ to
+size policy as the bytes arrive, then hand @(name, description, file)@ to
 the continuation. Shared by the database and method upload handlers so both
 gate on one rule and never buffer the whole payload in memory. The name is
 required (it travels as the @?name=@ query parameter).
@@ -1654,17 +1655,17 @@ withStreamedUpload ::
     Maybe Text ->
     Maybe Text ->
     SourceIO UploadChunk ->
-    (Text -> Maybe Text -> BSL.ByteString -> AppM UploadResponse) ->
+    (Text -> Maybe Text -> FilePath -> AppM UploadResponse) ->
     AppM UploadResponse
 withStreamedUpload mName mDesc src k = do
     guardMutation
     name <- maybe (failWith err400 "Missing upload name. Pass it as the ?name= query parameter.") pure (mfilter (not . T.null) (T.strip <$> mName))
     mCap <- asks aeHostingConfig >>= either (failWith err403) pure . uploadSizeCap
     tmpPath <- liftIO (streamToTempFile mCap src) >>= either (uncurry failWith . rejectionAnswer) pure
-    -- The read is lazy, so an uncapped (local/desktop) upload is never
-    -- buffered whole; 'finally' guarantees the temp file is deleted even
-    -- if the extract/detect continuation throws.
-    (liftIO (BSL.readFile tmpPath) >>= k name (nonBlankText =<< mDesc))
+    -- The continuation reads the file lazily, so an uncapped (local/desktop)
+    -- upload is never buffered whole; 'finally' guarantees the temp file is
+    -- deleted even if the extract/detect continuation throws.
+    k name (nonBlankText =<< mDesc) tmpPath
         `finally` liftIO (removeQuietly tmpPath)
 
 -- | Why a streamed upload body was not kept.
@@ -1730,19 +1731,20 @@ uploadDatabaseHandler mName mDesc src = do
         (uploaded, _) <- quotaCounts dbManager0
         pure (uploadRefusal uploaded hostingConfig)
     mapM_ (failWith err403) refusal
-    withStreamedUpload mName mDesc src $ \name mDescription zipBytes ->
-        either (failWith err400) (uploadUnpacked name mDescription zipBytes) (openPackage zipBytes)
+    withStreamedUpload mName mDesc src $ \name mDescription upload ->
+        liftIO (openPackage upload) >>= either (failWith err400) (uploadUnpacked name mDescription upload)
   where
     -- A package brings its export, the licence it was published under and
     -- the releases it was built on; anything else is the export itself.
-    uploadUnpacked :: Text -> Maybe Text -> BSL.ByteString -> Maybe Package -> AppM UploadResponse
-    uploadUnpacked name mDescription zipBytes package = do
+    uploadUnpacked :: Text -> Maybe Text -> FilePath -> Maybe Package -> AppM UploadResponse
+    uploadUnpacked name mDescription upload package = do
         dbManager <- asks aeDbManager
+        content <- liftIO (maybe (UploadedBytes <$> BSL.readFile upload) (pure . WrittenBy . savePayload upload) package)
         let uploadData =
                 UploadData
                     { udName = name
                     , udDescription = mDescription
-                    , udZipData = maybe zipBytes pkPayload package
+                    , udContent = content
                     }
             licence = maybe LicenceUnstated pkLicence package
             (requires, message) = packageRequirements (foldMap pkRequires package)
@@ -2009,13 +2011,14 @@ Same flow as database upload but creates MethodConfig entry
 -}
 uploadMethodHandler :: Maybe Text -> Maybe Text -> Maybe Text -> SourceIO UploadChunk -> AppM UploadResponse
 uploadMethodHandler mName mDesc flowsFrom src =
-    withStreamedUpload mName mDesc src $ \name mDescription zipBytes -> do
+    withStreamedUpload mName mDesc src $ \name mDescription upload -> do
         dbManager <- asks aeDbManager
+        zipBytes <- liftIO (BSL.readFile upload)
         let uploadData =
                 UploadData
                     { udName = name
                     , udDescription = mDescription
-                    , udZipData = zipBytes
+                    , udContent = UploadedBytes zipBytes
                     }
         uploadsDir <- liftIO UploadedDB.getMethodUploadsDir
         result <- liftIO $ handleUpload uploadsDir uploadData (\_ -> return ())
@@ -2078,7 +2081,7 @@ installMethodCollectionHandler name = do
             bytes <- liftIO (BSL.readFile tmpPath)
             uploadsDir <- liftIO UploadedDB.getMethodUploadsDir
             let description = Just (ceDescription entry)
-            uploaded <- liftIO $ handleUpload uploadsDir (UploadData name description bytes) (\_ -> pure ())
+            uploaded <- liftIO $ handleUpload uploadsDir (UploadData name description (UploadedBytes bytes)) (\_ -> pure ())
             uploadResult <- either (failWith err400) pure uploaded
             void (uploadMethodFiles dbManager (uploadsDir </> T.unpack (urSlug uploadResult)) name description uploadResult)
             ioEither400 (loadMethodCollection dbManager name)
@@ -2357,8 +2360,9 @@ deleteRefData kind name = do
 
 uploadRefData :: RefDataKind -> Maybe Text -> Maybe Text -> SourceIO UploadChunk -> AppM UploadResponse
 uploadRefData kind mName mDesc src =
-    withStreamedUpload mName mDesc src $ \name mDescription csvBytes -> do
+    withStreamedUpload mName mDesc src $ \name mDescription upload -> do
         dbManager <- asks aeDbManager
+        csvBytes <- liftIO (BSL.readFile upload)
         let (_, _, _, addFn, _, uploadsDirOf) = rdOps kind
         uploadsDir <- liftIO uploadsDirOf
         added <- liftIO addedNow

@@ -4,6 +4,4 @@
   links it there. The export refuses an input whose supplier states no place,
   makes another product under the same activity name and place, carries the
   name of a dataset of the file, or makes its product in a unit the input
-  does not convert to. It warns when a supplier's activity is named apart from
-  its product, since VoLCA links such an input by its product and does not
-  find it there.
+  does not convert to.

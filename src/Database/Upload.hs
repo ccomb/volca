@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE TypeApplications #-}
@@ -19,6 +20,7 @@ module Database.Upload (
 
     -- * Upload handling
     handleUpload,
+    UploadContent (..),
     extractArchiveFile,
     firstExtraction,
     InstallAdvice (..),
@@ -48,7 +50,6 @@ module Database.Upload (
     slugify,
 ) where
 
-import Codec.Archive.Zip (findEntryByPath, toArchiveOrFail)
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, displayException, try)
 import Control.Monad (filterM, forM)
@@ -69,16 +70,19 @@ import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileE
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (makeRelative, takeDirectory, takeExtension, takeFileName, (</>))
-import System.IO (IOMode (ReadMode), withFile)
+import System.IO (IOMode (ReadMode), withBinaryFile, withFile)
 import System.IO.Error (isDoesNotExistError)
 import System.Info (os)
 import System.Process (CmdSpec (..), CreateProcess (cmdspec), proc, readCreateProcessWithExitCode)
+import qualified "zip" Codec.Archive.Zip as ZipFile
+import "zip-archive" Codec.Archive.Zip (findEntryByPath, toArchiveOrFail)
 
 import qualified Method.Parser.OlcaSchema as OlcaSchema
 import Method.ParserCSV (isLabelRow)
 import qualified OlcaSchema.Package as OlcaPackage
 import qualified Progress
 import Types (ReferenceConvention (..))
+import Zip (directoryFits)
 
 -- | Detected database format
 data DatabaseFormat
@@ -198,9 +202,18 @@ data ProgressEvent = ProgressEvent
 data UploadData = UploadData
     { udName :: !Text -- User-provided name
     , udDescription :: !(Maybe Text) -- Optional description
-    , udZipData :: !BL.ByteString -- ZIP file content
+    , udContent :: !UploadContent
     }
-    deriving (Show, Generic)
+    deriving (Generic)
+
+-- | What an upload brings into its target directory.
+data UploadContent
+    = -- | The bytes uploaded, written there as their format asks.
+      UploadedBytes BL.ByteString
+    | {- | A writer of the bytes, given the file to write them to there: the
+      export a package carries, which is never held whole in memory.
+      -}
+      WrittenBy (FilePath -> IO (Either Text ()))
 
 -- | Result of successful upload
 data UploadResult = UploadResult
@@ -234,7 +247,11 @@ handleUpload uploadsDir UploadData{..} reportProgress = do
 
                     reportProgress $ ProgressEvent "extracting" 10 "Extracting archive..."
 
-                    result <- try $ extractUpload udZipData targetDir
+                    result <- try $ case udContent of
+                        UploadedBytes bytes -> extractUpload bytes targetDir
+                        WrittenBy write -> do
+                            let written = targetDir </> ".upload"
+                            write written >>= either (pure . Left) (const (extractPlaced written targetDir))
                     case result of
                         Left (e :: SomeException) -> do
                             _ <- try @SomeException $ removeDirectoryRecursive targetDir
@@ -282,9 +299,45 @@ data ArchiveFormat
 
 -- | Detect archive format from magic bytes
 detectArchiveFormat :: BL.ByteString -> ArchiveFormat
-detectArchiveFormat content
-    | BL.null content = ArchiveUnknown
-    | matchesMagic [0x50, 0x4B] = if isXlsx then ArchiveXlsx else ArchiveZip
+detectArchiveFormat content = formatOf (if isXlsx content then HoldsWorkbook else HoldsNoWorkbook) (BL.toStrict (BL.take 2048 content))
+
+-- | 'detectArchiveFormat' of a file, read no further than its format needs.
+detectFileFormat :: FilePath -> IO ArchiveFormat
+detectFileFormat path = do
+    header2k <- withBinaryFile path ReadMode (`BS.hGet` 2048)
+    workbook <- if BS.pack [0x50, 0x4B] `BS.isPrefixOf` header2k then fileHoldsWorkbook else pure HoldsNoWorkbook
+    pure (formatOf workbook header2k)
+  where
+    fileHoldsWorkbook :: IO Workbook
+    fileHoldsWorkbook = case ZipFile.mkEntrySelector "xl/workbook.xml" of
+        Nothing -> pure HoldsNoWorkbook
+        Just workbook -> directoryFits path >>= either (const (pure HoldsNoWorkbook)) (const (either (\(_ :: ZipFile.ZipException) -> HoldsNoWorkbook) holds <$> try (ZipFile.withArchive path (ZipFile.doesEntryExist workbook))))
+
+    holds :: Bool -> Workbook
+    holds found = if found then HoldsWorkbook else HoldsNoWorkbook
+
+{- | An .xlsx is a zip (same PK magic as a database archive), so it can only be
+told apart by its contents: openpyxl/bw2io always writes xl/workbook.xml.
+Routing it here keeps the package intact instead of letting extractZip
+explode it into XML parts that detectDatabaseFormat can't recognise.
+-}
+isXlsx :: BL.ByteString -> Bool
+isXlsx content = case toArchiveOrFail content of
+    Left _ -> False
+    Right archive -> isJust (findEntryByPath "xl/workbook.xml" archive)
+
+-- | Whether a zip holds a workbook, which makes it an .xlsx.
+data Workbook = HoldsWorkbook | HoldsNoWorkbook
+
+{- | The format an upload's first 2 KB give, an .xlsx told from another zip by
+whether it holds a workbook, which is asked of a zip only.
+-}
+formatOf :: Workbook -> BS.ByteString -> ArchiveFormat
+formatOf workbook header2k
+    | BS.null header2k = ArchiveUnknown
+    | matchesMagic [0x50, 0x4B] = case workbook of
+        HoldsWorkbook -> ArchiveXlsx
+        HoldsNoWorkbook -> ArchiveZip
     | matchesMagic [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C] = Archive7z
     | matchesMagic [0x1F, 0x8B] = ArchiveGzip
     | matchesMagic [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00] = ArchiveXz
@@ -293,15 +346,7 @@ detectArchiveFormat content
     | isPlainText = ArchivePlainCSV
     | otherwise = ArchiveUnknown
   where
-    bytes = BL.unpack (BL.take 10 content)
-    matchesMagic magic = take (length magic) bytes == magic
-    -- An .xlsx is a zip (same PK magic as a database archive), so it can only be
-    -- told apart by its contents: openpyxl/bw2io always writes xl/workbook.xml.
-    -- Routing it here keeps the package intact instead of letting extractZip
-    -- explode it into XML parts that detectDatabaseFormat can't recognise.
-    isXlsx = case toArchiveOrFail content of
-        Left _ -> False
-        Right archive -> isJust (findEntryByPath "xl/workbook.xml" archive)
+    matchesMagic magic = BS.pack magic `BS.isPrefixOf` header2k
     -- Check for XML declaration "<?xml" (0x3C 0x3F 0x78 0x6D 0x6C)
     -- or "<ecoSpold" (0x3C 0x65 0x63 0x6F)
     -- or UTF-8 BOM (0xEF 0xBB 0xBF) followed by "<?xml"
@@ -318,7 +363,6 @@ detectArchiveFormat content
     -- (e.g. a Process whose description references ImpactCategory). Strict
     -- validation happens later in OlcaSchema.parseOlcaImpactCategoryBytes;
     -- this only routes the bytes to the right on-disk extension.
-    header2k = BL.toStrict (BL.take 2048 content)
     firstNonSpace = BS.uncons (BS.dropWhile (\b -> b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D) header2k)
     isOlcaImpactCategory = case firstNonSpace of
         Just (0x7B, _) ->
@@ -329,9 +373,9 @@ detectArchiveFormat content
     -- opening brace a JSON document starts with, sits inside that range and
     -- needs no disjunct of its own: the sniff above routes JSON-LD before
     -- this one is asked.
-    isPlainText = case bytes of
-        b : _ -> b >= 0x20 && b < 0x7F
-        [] -> False
+    isPlainText = case BS.uncons header2k of
+        Just (b, _) -> b >= 0x20 && b < 0x7F
+        Nothing -> False
 
 {- | Extract an archive file on disk to a target directory.
 Reuses extractUpload (reads file, detects format, extracts).
@@ -427,48 +471,76 @@ maxNestedArchives = 256
 
 -- | Extract one upload to the target directory, leaving the archives it holds packed.
 extractOne :: BL.ByteString -> FilePath -> IO (Either Text ())
-extractOne content targetDir = do
-    let format = detectArchiveFormat content
-    case format of
-        ArchivePlainXML -> do
-            -- Plain XML: write directly (e.g., EcoSpold1 multi-dataset file)
-            BL.writeFile (targetDir </> "data.xml") content
-            return $ Right ()
-        ArchivePlainSpold -> do
-            -- One EcoSpold 2 dataset: the .spold extension is what the loader
-            -- and the format detection read it by, and the dataset names itself.
-            BL.writeFile (targetDir </> "data.spold") content
-            return $ Right ()
-        ArchivePlainJSON -> do
-            -- openLCA JSON-LD: keep the .json extension so the loader dispatches
-            -- through OlcaSchema instead of treating the blob as CSV.
-            BL.writeFile (targetDir </> "data.json") content
-            return $ Right ()
-        ArchivePlainCSV -> do
-            -- Plain CSV: write directly
-            BL.writeFile (targetDir </> "data.csv") content
-            return $ Right ()
-        ArchiveXlsx -> do
-            -- Brightway Excel: keep the .xlsx (an OOXML zip) intact so the loader
-            -- dispatches on the extension; extracting it would scatter the XML
-            -- parts and detectDatabaseFormat would fall through to UnknownFormat.
-            BL.writeFile (targetDir </> "data.xlsx") content
-            return $ Right ()
-        ArchiveUnknown ->
-            return $ Left "Unsupported file format. Please upload a ZIP, 7z, tar.gz, tar.xz archive, XML, SPOLD, CSV, or openLCA JSON-LD file."
-        Archive7z -> extract7z content targetDir
-        ArchiveZip -> extractZip content targetDir
-        ArchiveGzip -> extractArchive ArchiveGzip content targetDir
-        ArchiveXz -> extractArchive ArchiveXz content targetDir
+extractOne content targetDir = case placeOf format of
+    Nothing -> pure (Left unsupportedFormat)
+    Just name -> BL.writeFile (targetDir </> name) content >> unpackPlaced format targetDir
+  where
+    format :: ArchiveFormat
+    format = detectArchiveFormat content
+
+{- | Extract an upload already written in the target directory, archives it
+holds included. It moves to the name 'extractUpload' would have written it
+under rather than being written a second time.
+-}
+extractPlaced :: FilePath -> FilePath -> IO (Either Text ())
+extractPlaced file targetDir = do
+    format <- detectFileFormat file
+    case placeOf format of
+        Nothing -> pure (Left unsupportedFormat)
+        Just name -> do
+            renameFile file (targetDir </> name)
+            unpackPlaced format targetDir >>= either (pure . Left) (const (unpackNested targetDir))
+
+unsupportedFormat :: Text
+unsupportedFormat = "Unsupported file format. Please upload a ZIP, 7z, tar.gz, tar.xz archive, XML, SPOLD, CSV, or openLCA JSON-LD file."
+
+{- | Where an upload of this format sits in the target directory: under the
+name the loader reads it by, or, for an archive, under a dot-name its
+extraction removes.
+-}
+placeOf :: ArchiveFormat -> Maybe FilePath
+placeOf = \case
+    -- Plain XML: write directly (e.g., EcoSpold1 multi-dataset file)
+    ArchivePlainXML -> Just "data.xml"
+    -- One EcoSpold 2 dataset: the .spold extension is what the loader
+    -- and the format detection read it by, and the dataset names itself.
+    ArchivePlainSpold -> Just "data.spold"
+    -- openLCA JSON-LD: keep the .json extension so the loader dispatches
+    -- through OlcaSchema instead of treating the blob as CSV.
+    ArchivePlainJSON -> Just "data.json"
+    -- Plain CSV: write directly
+    ArchivePlainCSV -> Just "data.csv"
+    -- Brightway Excel: keep the .xlsx (an OOXML zip) intact so the loader
+    -- dispatches on the extension; extracting it would scatter the XML
+    -- parts and detectDatabaseFormat would fall through to UnknownFormat.
+    ArchiveXlsx -> Just "data.xlsx"
+    Archive7z -> Just ".temp.7z"
+    ArchiveZip -> Just ".temp.zip"
+    ArchiveGzip -> Just ".temp.tar.gz"
+    ArchiveXz -> Just ".temp.tar.xz"
+    ArchiveUnknown -> Nothing
+
+-- | Unpack an upload sitting at its 'placeOf' name, when it is an archive.
+unpackPlaced :: ArchiveFormat -> FilePath -> IO (Either Text ())
+unpackPlaced format targetDir = case format of
+    Archive7z -> extract7z targetDir
+    ArchiveZip -> extractZip targetDir
+    ArchiveGzip -> extractArchive ArchiveGzip targetDir
+    ArchiveXz -> extractArchive ArchiveXz targetDir
+    ArchivePlainXML -> pure (Right ())
+    ArchivePlainSpold -> pure (Right ())
+    ArchivePlainJSON -> pure (Right ())
+    ArchivePlainCSV -> pure (Right ())
+    ArchiveXlsx -> pure (Right ())
+    ArchiveUnknown -> pure (Left unsupportedFormat)
 
 {- | Extract 7z archive using external 7z command
 The Haskell libarchive package doesn't properly support 7z extraction
 -}
-extract7z :: BL.ByteString -> FilePath -> IO (Either Text ())
-extract7z archiveData targetDir = do
-    -- Write archive to a temp file
+extract7z :: FilePath -> IO (Either Text ())
+extract7z targetDir = do
+    -- The archive sits at its 'placeOf' name, written there by 'extractOne' or moved there by 'extractPlaced'
     let tempArchive = targetDir </> ".temp.7z"
-    BL.writeFile tempArchive archiveData
 
     -- Get list of 7z commands to try (platform-specific)
     -- Checks for bundled binary first, then system paths
@@ -533,10 +605,8 @@ extract7z archiveData targetDir = do
 {- | Extract ZIP archive using external commands
 The Haskell libarchive package produces null-byte files for ZIP extraction
 -}
-extractZip :: BL.ByteString -> FilePath -> IO (Either Text ())
-extractZip archiveData targetDir = do
-    BL.writeFile tempArchive archiveData
-
+extractZip :: FilePath -> IO (Either Text ())
+extractZip targetDir = do
     commands <- getUnzipCommands
     result <- firstExtraction "ZIP" installUnzip commands
 
@@ -608,8 +678,8 @@ firstExtraction kind (InstallAdvice advice) = go Nothing
         ShellCommand line -> T.pack line
 
 -- | Extract tar.gz/tar.xz archives using system tar command
-extractArchive :: ArchiveFormat -> BL.ByteString -> FilePath -> IO (Either Text ())
-extractArchive format archiveData targetDir = do
+extractArchive :: ArchiveFormat -> FilePath -> IO (Either Text ())
+extractArchive format targetDir = do
     let ext = case format of
             ArchiveGzip -> ".tar.gz"
             ArchiveXz -> ".tar.xz"
@@ -622,7 +692,6 @@ extractArchive format archiveData targetDir = do
             ArchivePlainCSV -> ".tar"
             ArchiveUnknown -> ".tar"
     let tempArchive = targetDir </> ".temp" <> ext
-    BL.writeFile tempArchive archiveData
     result <- firstExtraction formatName (InstallAdvice "Please install tar.") [proc "tar" ["-xf", tempArchive, "-C", targetDir]]
     _ <- try @SomeException $ removeFile tempArchive
     case result of
