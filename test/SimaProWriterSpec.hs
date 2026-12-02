@@ -698,6 +698,40 @@ spec = describe "SimaPro.Writer round-trip" $ do
                       ]
                         `shouldBe` [Just "incineration of spent solvent"]
 
+    -- SimaPro tells a product by its name, case aside: two products the source
+    -- tells apart by their identifier are one to it when their names agree.
+    describe "products SimaPro would take for one" $ do
+        it "names which maker of a name a row buys from, and reads back bought there" $
+            case serializeSimaProCSV defaultWriterConfig sameNameDb of
+                Left err -> expectationFailure (T.unpack err)
+                Right out -> do
+                    rowsUnder out "Materials/fuels" `shouldBe` ["Thing {IT}| thing production |;kg;2;Undefined;0;0;0;"]
+                    db <- loadBytes out
+                    suppliersOf "consumer" db `shouldBe` [Just ("thing production", "IT")]
+
+        it "names with its unit each product of a name made in two units, and reads both back" $
+            case serializeSimaProCSVWithWarnings defaultWriterConfig irrigatingDb of
+                Left err -> expectationFailure (T.unpack err)
+                Right (out, notes) -> do
+                    concatMap enItems notes
+                        `shouldContain` ["irrigating, per ha", "irrigating, per m3"]
+                    db <- loadBytes out
+                    sort [tfName f | ((_, p), _) <- M.toList (sdbActivities db), Just f <- [M.lookup p (sdbTechFlows db)], "irrigating" `T.isPrefixOf` tfName f]
+                        `shouldBe` ["irrigating, per ha", "irrigating, per m3"]
+                    [ tfName <$> M.lookup (techFlowId ex) (sdbTechFlows db)
+                      | act <- M.elems (sdbActivities db)
+                      , activityName act == "watering"
+                      , ex@TechnosphereExchange{techRole = Input} <- exchanges act
+                      ]
+                        `shouldBe` [Just "irrigating, per m3"]
+
+        it "leaves to their names products a place after a slash already tells apart" $
+            checkSimaProExportable slashPlacedDb `shouldBe` Right ()
+
+        it "refuses a product of a name made in two units when one of them is not in the database" $
+            either T.unpack (const "") (checkSimaProExportable irrigatingDb{sdbUnits = M.delete (testUUID 0x03) (sdbUnits irrigatingDb)})
+                `shouldContain` "a unit the database does not hold"
+
     describe "checkSimaProExportable (round-trip guards)" $ do
         it "refuses an activity whose product rows carry no share: each row would claim the whole" $
             case checkSimaProExportable (guardDb Nothing Nothing [refProd, refProd2{techRole = Coproduct}]) of
@@ -946,6 +980,111 @@ wasteDb mTreatment =
             Nothing
             Nothing
             noDates
+
+-- | The activity and place each input of the activities so named is bought from.
+suppliersOf :: Text -> SimpleDatabase -> [Maybe (Text, Text)]
+suppliersOf name db =
+    [ M.lookup supplier makers
+    | act <- M.elems (sdbActivities db)
+    , activityName act == name
+    , ex@TechnosphereExchange{techRole = Input} <- exchanges act
+    , Just supplier <- [techActivityLinkId ex]
+    ]
+  where
+    makers = M.fromList [(a, (activityName act, activityLocation act)) | ((a, _), act) <- M.toList (sdbActivities db)]
+
+-- | An activity at a place, of this reference unit, with these exchanges.
+activityOf :: Text -> Text -> Text -> [Exchange] -> Activity
+activityOf name location unit lines' = Activity name [] [] M.empty M.empty location LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates
+
+-- | A product row, or an input bought from this supplier.
+lineOf :: UUID -> Double -> UUID -> TechRole -> Maybe UUID -> Exchange
+lineOf flow amount unit role supplier = TechnosphereExchange flow amount unit role supplier ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+
+-- | A database of these activities, making and buying these products in these units.
+databaseOf :: [((UUID, UUID), Activity)] -> [TechnosphereFlow] -> [Unit] -> SimpleDatabase
+databaseOf activities flows units =
+    SimpleDatabase
+        { sdbActivities = M.fromList activities
+        , sdbTechFlows = M.fromList [(tfId f, f) | f <- flows]
+        , sdbBioFlows = M.empty
+        , sdbWasteFlows = M.empty
+        , sdbUnits = M.fromList [(unitId u, u) | u <- units]
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+
+{- | Two activities making a product each, named alike but for case, in Germany
+and in Italy, and a consumer buying the Italian one.
+-}
+sameNameDb :: SimpleDatabase
+sameNameDb =
+    databaseOf
+        [ ((consumerU, breadU), activityOf "consumer" "FR" "kg" [lineOf breadU 1 kgU ReferenceProduct Nothing, lineOf italianU 2 kgU Input (Just italyU)])
+        , ((germanyU, germanU), activityOf "thing production" "DE" "kg" [lineOf germanU 1 kgU ReferenceProduct Nothing])
+        , ((italyU, italianU), activityOf "thing production" "IT" "kg" [lineOf italianU 1 kgU ReferenceProduct Nothing])
+        ]
+        [TechnosphereFlow breadU "bread" kgU M.empty Nothing Nothing, TechnosphereFlow germanU "thing" kgU M.empty Nothing Nothing, TechnosphereFlow italianU "Thing" kgU M.empty Nothing Nothing]
+        [Unit kgU "kg" "kg" ""]
+  where
+    consumerU, germanyU, italyU, breadU, germanU, italianU, kgU :: UUID
+    consumerU = testUUID 0x40
+    germanyU = testUUID 0x41
+    italyU = testUUID 0x42
+    breadU = testUUID 0xd0
+    germanU = testUUID 0xd1
+    italianU = testUUID 0xd2
+    kgU = testUUID 0x01
+
+{- | Barley made in France and in Germany, each named with its place after a
+slash, and a consumer buying the German one.
+-}
+slashPlacedDb :: SimpleDatabase
+slashPlacedDb =
+    databaseOf
+        [ ((consumerU, breadU), activityOf "consumer" "FR" "kg" [lineOf breadU 1 kgU ReferenceProduct Nothing, lineOf germanU 2 kgU Input (Just germanyU)])
+        , ((franceU, frenchU), activityOf "barley farming" "FR" "kg" [lineOf frenchU 1 kgU ReferenceProduct Nothing])
+        , ((germanyU, germanU), activityOf "barley farming" "DE" "kg" [lineOf germanU 1 kgU ReferenceProduct Nothing])
+        ]
+        [TechnosphereFlow breadU "bread" kgU M.empty Nothing Nothing, TechnosphereFlow frenchU "Barley/FR" kgU M.empty Nothing Nothing, TechnosphereFlow germanU "Barley/DE" kgU M.empty Nothing Nothing]
+        [Unit kgU "kg" "kg" ""]
+  where
+    consumerU, franceU, germanyU, breadU, frenchU, germanU, kgU :: UUID
+    consumerU = testUUID 0x46
+    franceU = testUUID 0x47
+    germanyU = testUUID 0x48
+    breadU = testUUID 0xd6
+    frenchU = testUUID 0xd7
+    germanU = testUUID 0xd8
+    kgU = testUUID 0x01
+
+{- | Two datasets named after the product they make, "irrigating", both in
+Switzerland, one per hectare and one per cubic metre, as EcoSpold 1 names
+them, and a third watering with the second.
+-}
+irrigatingDb :: SimpleDatabase
+irrigatingDb =
+    databaseOf
+        [ ((wateringU, gardenU), numbered "3" (activityOf "watering" "CH" "kg" [lineOf gardenU 1 kgU ReferenceProduct Nothing, lineOf perCubicU 2 m3U Input (Just byVolumeU)]))
+        , ((byAreaU, perHectareU), numbered "1" (activityOf "irrigating" "CH" "ha" [lineOf perHectareU 1 haU ReferenceProduct Nothing]))
+        , ((byVolumeU, perCubicU), numbered "2" (activityOf "irrigating" "CH" "m3" [lineOf perCubicU 1 m3U ReferenceProduct Nothing]))
+        ]
+        [TechnosphereFlow gardenU "garden" kgU M.empty Nothing Nothing, TechnosphereFlow perHectareU "irrigating" haU M.empty Nothing Nothing, TechnosphereFlow perCubicU "irrigating" m3U M.empty Nothing Nothing]
+        [Unit kgU "kg" "kg" "", Unit haU "ha" "ha" "", Unit m3U "m3" "m3" ""]
+  where
+    numbered n act = act{activityNativeId = Just (NativeProcessId n)}
+    wateringU, byAreaU, byVolumeU, gardenU, perHectareU, perCubicU, kgU, haU, m3U :: UUID
+    wateringU = testUUID 0x43
+    byAreaU = testUUID 0x44
+    byVolumeU = testUUID 0x45
+    gardenU = testUUID 0xd3
+    perHectareU = testUUID 0xd4
+    perCubicU = testUUID 0xd5
+    kgU = testUUID 0x01
+    haU = testUUID 0x02
+    m3U = testUUID 0x03
 
 {- | 'wasteDb' sending its waste to the first of two activities of the file
 treating it at one place, each taking it as its reference product, as EcoSpold 2
