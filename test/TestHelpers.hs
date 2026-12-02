@@ -36,7 +36,6 @@ import API.Types (StreamedContent (..))
 import Conduit (runConduit, sinkLazy, (.|))
 import Servant (Headers, getResponse)
 
-import Builtin (builtinGeographies)
 import Config (DatabaseConfig (..), Dependencies (..))
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (bracket)
@@ -53,8 +52,9 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
 import Database.Loader (loadDatabase)
-import Database.Manager (hierarchyFromGeographies, parseGeographies)
+import Database.Manager (hierarchyFromGeographies)
 import qualified Database.Manager as DM
+import Geographies (shippedTable)
 import qualified SharedSolver as SS
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
@@ -220,8 +220,7 @@ one cannot pass unnoticed.
 shippedGeographies :: Geographies
 shippedGeographies =
     readGeographies $
-        either (const mempty) hierarchyFromGeographies $
-            parseGeographies "the built-in geographies" (BL.toStrict builtinGeographies)
+        either (const mempty) hierarchyFromGeographies shippedTable
 
 -- | An own licence that refuses downloads, the case the engine holds back.
 membersOnly :: Licence
