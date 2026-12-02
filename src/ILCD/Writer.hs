@@ -96,7 +96,7 @@ import System.FilePath (joinPath, splitDirectories, (</>))
 import Amount (readAmount)
 import Control.Applicative ((<|>))
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, makerOf, noDependencies)
+import Database.ExportSupplier (Asking (..), Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import Types
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
@@ -463,7 +463,7 @@ checkILCDSuppliers opts db =
         NoLink -> Nothing
     indistinct =
         [ (flowName flow, why)
-        | (flow, makers) <- boughtShared db
+        | (flow, makers) <- boughtShared Buying db
         , why <-
             take 1 $
                 ["\"" <> activityName a <> "\" states no location" | a <- NE.toList makers, T.null (T.strip (activityLocation a))]

@@ -663,6 +663,25 @@ spec = describe "SimaPro.Writer round-trip" $ do
                         `shouldBe` ["spent solvent;;kg;0.3;Undefined;;;;;;"]
                     firstRowUnder out "Waste to treatment" `shouldBe` []
 
+        -- Two treatments of one waste at one place, as a market for a waste
+        -- and its landfills are: by the waste's name alone, a re-import sends
+        -- it to whichever comes first.
+        it "names which of two treatments of the file it goes to, and reads back sent there" $
+            case serializeSimaProCSV defaultWriterConfig twoTreatmentsDb of
+                Left err -> expectationFailure (T.unpack err)
+                Right out -> do
+                    firstRowUnder out "Waste to treatment"
+                        `shouldBe` ["spent solvent {CH}| incineration of spent solvent |;kg;0.3;Undefined;0;0;0;"]
+                    db <- loadBytes out
+                    let names = M.fromList [(a, activityName act) | ((a, _), act) <- M.toList (sdbActivities db)]
+                    [ M.lookup supplier names
+                      | act <- M.elems (sdbActivities db)
+                      , activityName act == "solvent user"
+                      , ex@TechnosphereExchange{techRole = Input} <- exchanges act
+                      , Just supplier <- [techActivityLinkId ex]
+                      ]
+                        `shouldBe` [Just "incineration of spent solvent"]
+
     describe "checkSimaProExportable (round-trip guards)" $ do
         it "refuses an activity whose product rows carry no share: each row would claim the whole" $
             case checkSimaProExportable (guardDb Nothing Nothing [refProd, refProd2{techRole = Coproduct}]) of
@@ -906,6 +925,40 @@ wasteDb mTreatment =
                 , WasteExchange wasteU 0.3 unitU False mTreatment ClaimByProduct "" Nothing Nothing Nothing
                 ]
             )
+            M.empty
+            Nothing
+            Nothing
+            Nothing
+            noDates
+
+{- | 'wasteDb' sending its waste to the first of two activities of the file
+treating it at one place, each taking it as its reference product, as EcoSpold 2
+writes a treatment.
+-}
+twoTreatmentsDb :: SimpleDatabase
+twoTreatmentsDb =
+    base
+        { sdbActivities = M.fromList ([(k, a{activityLocation = "CH"}) | (k, a) <- M.toList (sdbActivities base)] ++ [((incU, wasteU), treatment "incineration of spent solvent"), ((landU, wasteU), treatment "landfill of spent solvent")])
+        , sdbTechFlows = M.insert wasteU (TechnosphereFlow wasteU "spent solvent" unitU M.empty Nothing Nothing) (sdbTechFlows base)
+        }
+  where
+    base = wasteDb (Just incU)
+    incU, landU, wasteU, unitU :: UUID
+    incU = testUUID 0xbb
+    landU = testUUID 0xbc
+    wasteU = testUUID 0xc1
+    unitU = testUUID 0x01
+    treatment name =
+        Activity
+            name
+            []
+            []
+            M.empty
+            M.empty
+            "CH"
+            LocationDeclared
+            "kg"
+            (packExchanges [TechnosphereExchange wasteU (-1.0) unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])
             M.empty
             Nothing
             Nothing

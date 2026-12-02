@@ -107,7 +107,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Time (Day, defaultTimeLocale, formatTime)
 import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
+import Database.ExportSupplier (Asking (..), Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
 import qualified Expr
 import Method.Types (CompartmentMap)
 import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix)
@@ -322,7 +322,7 @@ checkSimaProExportable db =
                         <> ", so a re-import would link every input of it to one of them."
     sharedOffenders =
         [ (name, why)
-        | (flow, makers) <- boughtShared db
+        | (flow, makers) <- boughtShared BuyingAndSending db
         , let name = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
         , why <-
             take 1 $
@@ -750,9 +750,10 @@ bioLine _ TechnosphereExchange{} = Nothing
 bioLine _ WasteExchange{} = Nothing
 
 {- | Build a 'Line' for a waste exchange. One sent to a treatment of a
-dependency names that treatment by its location and activity, as an input
-names its supplier: by its product alone it reads back sent to whichever
-treatment of that waste comes first.
+dependency, or to one of several treatments of the file, names that treatment
+by its location and activity, as an input names its supplier: by its product
+alone it reads back sent to whichever treatment of that waste comes first,
+a market for that waste being one of them.
 -}
 wasteLine :: Catalogs -> Maker -> Exchange -> Maybe Line
 wasteLine cats maker WasteExchange{..} =
@@ -763,7 +764,10 @@ wasteLine cats maker WasteExchange{..} =
                 Line
                     { lName = case maker of
                         InDependency e -> designation (wfName flow) (Just (BoughtFrom (elLocation e) (Just (elActivity e))))
-                        _ -> wfName flow
+                        OneOfMakers treatment -> designation (wfName flow) (Just (madeBy treatment))
+                        SoleMaker _ -> wfName flow
+                        Dangling _ -> wfName flow
+                        NoLink -> wfName flow
                     , lCompartment = ""
                     , lUnit = unitNameOf (catUnits cats) waUnitId
                     , lAmount = waAmount
@@ -1056,7 +1060,7 @@ serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
     checkSimaProExportable db
     let maker = makerOf (wcDependencies cfg) db
     checkLocatedSuppliers maker db
-    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts db) maker
+    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts BuyingAndSending db) maker
         exported = simaProFormulas db
         acts = sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList sdbActivities)
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
