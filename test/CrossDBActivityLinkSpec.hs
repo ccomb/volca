@@ -281,6 +281,21 @@ spec = do
                         Right act -> (map cdlSupplierActUUID (cdlLinks stats), cdlSupplierAmbiguities stats) `shouldBe` ([act], [])
                         Left tied -> map saCandidates (cdlSupplierAmbiguities stats) `shouldBe` [tied]
 
+        it "links an EcoSpold 1 input to the product its supplier makes under its own name, not to a coproduct" $ do
+            let es1Flow = read "e5000000-0000-0000-0000-000000000002"
+                grainAndStraw =
+                    indexBg $
+                        mkDB
+                            -- One activity, split per product as a load leaves it.
+                            [ ((supAct, supProd), mkActivity "wheat grain" "GLO" [refEx supProd])
+                            , ((supAct, supProd2), mkActivity "wheat grain" "GLO" [refEx supProd2])
+                            ]
+                            [mkFlow supProd "wheat grain", mkFlow supProd2 "wheat straw"]
+                es1Input = (inputEx es1Flow Nothing){techSupplierClaim = ClaimByDatasetNumber 99}
+                consumer = mkDB [((cAct, cProd), mkActivity "consumer" "GLO" [refEx cProd, es1Input])] [mkFlow cProd "consumer-product", mkFlow es1Flow "wheat grain"]
+                stats = runLinks consumer [grainAndStraw]
+            (map cdlSupplierProdUUID (cdlLinks stats), cdlSupplierAmbiguities stats) `shouldBe` ([supProd], [])
+
     describe "collectStagedDanglingProductNames (duplicate product flow)" $ do
         it "still names a residual gap when only one of two same-product inputs is covered" $ do
             -- One activity consumes "widget" twice, from two suppliers (same
