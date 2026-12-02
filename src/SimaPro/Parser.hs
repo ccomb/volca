@@ -41,6 +41,7 @@ module SimaPro.Parser (
     techFlowInUnit,
     bioFlowInUnit,
     extractLocation,
+    productNamed,
     Located (..),
     NameReading (..),
 
@@ -68,7 +69,7 @@ import Control.Monad (foldM, forM_, mfilter)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlpha, isAlphaNum, isDigit, isUpper, toLower)
+import Data.Char (isAlpha, isAlphaNum, isDigit, toLower)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Csv as Csv
 import Data.Functor ((<&>))
@@ -88,6 +89,7 @@ import qualified Data.Vector as V
 import qualified Expr
 import GHC.Conc (getNumCapabilities)
 import GHC.Generics (Generic)
+import Geographies (shippedPlaces)
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
 import SubstanceRegistry (CASNumber (..), NormName (..), casBindings, normalizeCAS)
 import SynonymDB (normalizeName)
@@ -1299,6 +1301,13 @@ dropAmbiguousNativeIds activities =
         Just (NativeProcessId nativeId) | nativeId `S.member` ambiguous -> act{activityNativeId = Nothing}
         _ -> act
 
+{- | The product a row's name names: the name less a place it gives after a
+slash. The product's identifier is made from it ('generateFlowUUID'), case
+aside, so two rows naming one product this way are one product.
+-}
+productNamed :: Text -> Text
+productNamed name = maybe name locatedName (extractLocation name)
+
 {- | Generate deterministic flow UUID from name and compartment.
 
 The unit is deliberately absent. It is a property of the row, not of the flow:
@@ -1438,9 +1447,11 @@ extractLocation name =
             [loc] -> mfilter isGeoCode (Just loc)
             [loc, flag] | T.length flag == 1 -> mfilter isGeoCode (Just loc)
             _ -> Nothing
-    -- A place code is one word of letters, digits and dashes: « Lycra), » in
-    -- « Elastane (Spandex/Lycra), 120 dtex » is part of the name.
-    isGeoCode t = T.length t >= 2 && maybe False (isUpper . fst) (T.uncons t) && T.all (\c -> isAlphaNum c || c == '-') t
+    -- A place code is one the geographies table knows: « B-S » in « cement,
+    -- CEM II/B-S » is a cement type, though it has the shape of a code as
+    -- « UN-SEASIA » does. The table is the shipped one, so that reading and
+    -- writing a file agree on what names a place whatever a configuration loads.
+    isGeoCode t = S.member t shippedPlaces
 
 -- | Resolve a parameterized amount: try expression evaluation, fall back to numeric parse
 resolveAmount :: M.Map Text Double -> Text -> Double -> Double
@@ -1779,7 +1790,7 @@ the input that consumes it elsewhere.
 productToExchange :: UnitConversion.UnitConfig -> M.Map Text Double -> TechRole -> ProductRow -> (Exchange, TechnosphereFlow, Unit)
 productToExchange unitCfg env role ProductRow{..} =
     let reading = extractLocation prName
-        cleanName = maybe prName locatedName reading
+        cleanName = productNamed prName
         prodRowLoc = foldMap locatedLocation reading
         rawAmount = resolveAmount env prAmountRaw prAmount
         (effUnitName, amount) = canonicalRow unitCfg prUnit rawAmount
@@ -1893,7 +1904,7 @@ matrix builders skip a zero entry on their own.
 techRowToExchange :: UnitConversion.UnitConfig -> M.Map Text Double -> TechExchangeRow -> (Exchange, TechnosphereFlow, Unit)
 techRowToExchange unitCfg env TechExchangeRow{..} =
     let reading = extractLocation terName
-        cleanName = maybe terName locatedName reading
+        cleanName = productNamed terName
         location = foldMap locatedLocation reading
         (effUnitName, resolvedAmount) = canonicalRow unitCfg terUnit (resolveAmount env terAmountRaw terAmount)
         flowUUID = generateFlowUUID cleanName ""

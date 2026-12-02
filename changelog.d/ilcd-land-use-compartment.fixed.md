@@ -1,0 +1,1 @@
+- An ILCD database places its land use flows under natural resource, in land, as the other formats do. Filed under categories of their own, which name no medium, they had no place: they came back re-filed from a SimaPro export, and an openLCA export warned about them.

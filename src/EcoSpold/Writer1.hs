@@ -116,7 +116,6 @@ module EcoSpold.Writer1 (
 
     -- * What the format makes the export say
     renamedProducts,
-    unlinkableByProduct,
     blockWarnings,
 
     -- * A dataset as the file writes it (exported for testing)
@@ -147,7 +146,7 @@ import qualified Data.UUID as UUID
 import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
 import Database.CrossLinking (normalizeText)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), madeAt, makerOf, noDependencies)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
 import EcoSpold.Common (placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
 import Types
@@ -271,48 +270,19 @@ dependencyLines deps sdb =
     , InDependency e <- [maker row (position, ex)]
     ]
   where
-    maker = makerOf deps sdb
+    maker = makerOf (Suppliers FollowsFlows deps sdb)
 
 -- | The activity name each supplier in a database it depends on is written under, by supplier row.
 supplierNames :: Dependencies -> SimpleDatabase -> [((UUID, UUID), Text)]
 supplierNames deps sdb = [(supplier, elActivity (blSupplier l)) | l <- dependencyLines deps sdb, Just supplier <- [suppliedBy (blExchange l)]]
-
-{- | The lines bought from a database it depends on whose supplier's activity
-is named apart from its product: they are written under the activity's name,
-which a reader holding that database links them by, and which this engine,
-linking an input by its product, does not find.
--}
-unlinkableByProduct :: Dependencies -> SimpleDatabase -> [ExportNote]
-unlinkableByProduct deps sdb = case apart of
-    [] -> []
-    (activity, productName) : _ ->
-        [ changed $
-            "EcoSpold 1 writes an input bought from a database it depends on under its supplier's activity name: "
-                <> T.pack (show (length apart))
-                <> " such inputs name a supplier whose product is named otherwise, which a reader linking by product, as VoLCA does, does not find, \""
-                <> activity
-                <> "\" making \""
-                <> productName
-                <> "\" first."
-        ]
-  where
-    apart =
-        [ (elActivity (blSupplier l), tfName flow)
-        | l <- dependencyLines deps sdb
-        , TechnosphereExchange{techFlowId = fid} <- [blExchange l]
-        , Just flow <- [M.lookup fid (sdbTechFlows sdb)]
-        , normalizeText (tfName flow) /= normalizeText (elActivity (blSupplier l))
-        ]
 
 {- | Each input linked to a dataset of the file, placed where that dataset
 makes its product.
 
 A reader holding the whole file links the input by its @number@. One holding a
 dataset alone, beside the database it was taken from, links it by name and
-location, the name being its maker's dataset name ('datasetNames'), which that
-database gives a product only where activity and product share a name, as one
-read from this format does. An input that states no location takes any maker
-of that name:
+location, the name being its maker's dataset name ('datasetNames'), that is its
+activity's. An input that states no location takes any maker of that name:
 the Italian tap water comes back as the Dutch one. Each country's tap water is
 its own product in a file read from this format, so this holds whether the file
 makes the product once or several times. An input that states a place other
@@ -323,7 +293,7 @@ supplier is, for a reader holding that database beside the file.
 placedAtMakers :: Dependencies -> SimpleDatabase -> ActivityMap
 placedAtMakers deps sdb = M.mapWithKey place (sdbActivities sdb)
   where
-    maker = makerOf deps sdb
+    maker = makerOf (Suppliers FollowsFlows deps sdb)
     place key act = act{activityLines = packExchanges (zipWith (placed key) [0 ..] (exchanges act))}
     placed key i ex@TechnosphereExchange{} = case maker key (i, ex) of
         SoleMaker m -> ex{techLocation = readExchangeLocation (madeAt m)}

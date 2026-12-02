@@ -99,18 +99,20 @@ import qualified Data.Map.Strict as M
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Numeric (showEFloat)
 
-import Data.Maybe (fromMaybe, isJust)
+import Data.Foldable (fold)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (Day, defaultTimeLocale, formatTime)
 import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
+import Database.CrossLinking (normalizeText)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, inDependency, keyGroups, madeAt, makerOf, namedProducts, noDependencies, productName, unnamedWarnings)
 import qualified Expr
 import Method.Types (CompartmentMap)
-import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix)
+import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
 import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (normalizeName)
@@ -189,7 +191,11 @@ them):
 Both are rejected here rather than emitted as a row the parser misreads.
 -}
 checkSimaProExportable :: SimpleDatabase -> Either Text ()
-checkSimaProExportable db =
+checkSimaProExportable db = unitsInNames db >>= checkWritable . fst
+
+-- | 'checkSimaProExportable' on the database as written, its products named with their unit where they need it.
+checkWritable :: SimpleDatabase -> Either Text ()
+checkWritable db =
     case lefts
         [ checkReferences
         , checkMedia
@@ -322,13 +328,14 @@ checkSimaProExportable db =
                         <> ", so a re-import would link every input of it to one of them."
     sharedOffenders =
         [ (name, why)
-        | (flow, makers) <- boughtShared db
-        , let name = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
+        | (flows, makers) <- boughtShared simaProReader db
+        , let names = mapMaybe (productName db) (NE.toList flows)
+        , name <- take 1 names
         , why <-
             take 1 $
-                ["its name already states a location" | isJust (extractLocation name)]
+                ["its name already states a location" | any (isJust . extractLocation) names]
                     ++ ["\"" <> activityName a <> "\" states no location" | a <- NE.toList makers, T.null (T.strip (madeAt a))]
-                    ++ ["two of them are named \"" <> activityName a <> "\" at " <> madeAt a | a <- map NE.head (clashing (\a -> (activityName a, madeAt a)) makers)]
+                    ++ ["two of them are named \"" <> activityName a <> "\" at " <> madeAt a | a <- map NE.head (clashing (\a -> (normalizeText (activityName a), madeAt a)) makers)]
         ]
     -- Each activity must have exactly one reference product. The writer emits
     -- one Process block per activity with one Products row per reference; zero
@@ -750,9 +757,10 @@ bioLine _ TechnosphereExchange{} = Nothing
 bioLine _ WasteExchange{} = Nothing
 
 {- | Build a 'Line' for a waste exchange. One sent to a treatment of a
-dependency names that treatment by its location and activity, as an input
-names its supplier: by its product alone it reads back sent to whichever
-treatment of that waste comes first.
+dependency, or to one of several treatments of the file, names that treatment
+by its location and activity, as an input names its supplier: by its product
+alone it reads back sent to whichever treatment of that waste comes first,
+a market for that waste being one of them.
 -}
 wasteLine :: Catalogs -> Maker -> Exchange -> Maybe Line
 wasteLine cats maker WasteExchange{..} =
@@ -763,7 +771,10 @@ wasteLine cats maker WasteExchange{..} =
                 Line
                     { lName = case maker of
                         InDependency e -> designation (wfName flow) (Just (BoughtFrom (elLocation e) (Just (elActivity e))))
-                        _ -> wfName flow
+                        OneOfMakers treatment -> designation (wfName flow) (Just (madeBy treatment))
+                        SoleMaker _ -> wfName flow
+                        Dangling _ -> wfName flow
+                        NoLink -> wfName flow
                     , lCompartment = ""
                     , lUnit = unitNameOf (catUnits cats) waUnitId
                     , lAmount = waAmount
@@ -1052,24 +1063,86 @@ serializeSimaProCSV cfg db = fst <$> serializeSimaProCSVWithWarnings cfg db
 
 -- | The bytes 'serializeSimaProCSV' writes, and what they say differently from the database.
 serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [ExportNote])
-serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
-    checkSimaProExportable db
-    let maker = makerOf (wcDependencies cfg) db
+serializeSimaProCSVWithWarnings cfg source = do
+    (db@SimpleDatabase{..}, renamed) <- unitsInNames source
+    checkWritable db
+    let suppliers = Suppliers simaProReader (wcDependencies cfg) db
+        maker = makerOf suppliers
     checkLocatedSuppliers maker db
-    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts db) maker
+    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts simaProReader db) maker
         exported = simaProFormulas db
         acts = sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList sdbActivities)
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), simaProWarnings db exported <> unnamedWarnings (wcDependencies cfg) db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> unnamedWarnings suppliers <> srWarnings registry)
+
+{- | How SimaPro's reader links a row to the product it names: by the name as
+the loader folds it (case, dashes, spaces), then by place. Two products whose
+names fold alike are one to it, and only their makers tell them apart.
+-}
+simaProReader :: Reader
+simaProReader = ReadsNames normalizeText
+
+{- | How SimaPro's reader makes a product's identifier: from the name less a
+place given after a slash, case aside. Products of one identifier are one
+product, which the reader refuses in two units no conversion relates.
+-}
+productIdentity :: Reader
+productIdentity = ReadsNames (T.toCaseFold . productNamed)
+
+{- | The database with the products it makes under one identifier in several
+units named with their unit. Where a dataset is named after its product, as
+EcoSpold 1 names them, the makers' names cannot tell them apart either
+("irrigating" per hectare and per cubic metre, both in CH). Each takes its unit
+into its name: "irrigating, per ha". Comes back with the names it gave, or
+refuses a product whose unit the database does not hold.
+-}
+unitsInNames :: SimpleDatabase -> Either Text (SimpleDatabase, [Text])
+unitsInNames db = do
+    renames <- M.fromList <$> traverse withUnit [flow | (flows, _) <- keyGroups productIdentity db, inSeveralUnits flows, flow <- NE.toList flows]
+    let renamed :: UUID -> Text -> Text
+        renamed flow name = M.findWithDefault name flow renames
+    pure
+        ( db
+            { sdbTechFlows = M.mapWithKey (\flow f -> f{tfName = renamed flow (tfName f)}) (sdbTechFlows db)
+            , sdbWasteFlows = M.mapWithKey (\flow f -> f{wfName = renamed flow (wfName f)}) (sdbWasteFlows db)
+            }
+        , M.elems renames
+        )
+  where
+    unitOf :: UUID -> Maybe UUID
+    unitOf flow = maybe (wfUnitId <$> M.lookup flow (sdbWasteFlows db)) (Just . tfUnitId) (M.lookup flow (sdbTechFlows db))
+
+    inSeveralUnits :: NE.NonEmpty UUID -> Bool
+    inSeveralUnits flows = S.size (S.fromList (mapMaybe unitOf (NE.toList flows))) > 1
+
+    withUnit :: UUID -> Either Text (UUID, Text)
+    withUnit flow = maybe (Left (unitless flow)) Right $ do
+        name <- productName db flow
+        unit <- unitOf flow >>= (`M.lookup` sdbUnits db)
+        pure (flow, name <> ", per " <> unitName unit)
+
+    unitless :: UUID -> Text
+    unitless flow =
+        "SimaPro export cannot tell apart the products named \""
+            <> fold (productName db flow)
+            <> "\" in several units: one of them is in a unit the database does not hold, so it cannot be named with its unit, and SimaPro reads one name as one product."
+
+unitWarnings :: [Text] -> [ExportNote]
+unitWarnings renamed =
+    [ itemized Changed (T.pack (show (length renamed)) <> " products share their name with another made in another unit, and are named with their unit, as SimaPro reads one name as one product:") renamed
+    | not (null renamed)
+    ]
 
 {- | Each elementary flow placed in SimaPro's words, read through the
 compartment table: SimaPro links a flow by its name and the word for its place,
 and reads no other spelling of that place. Only the word changes: the medium
-decides the section, which the table may read otherwise. A word already
-SimaPro's stays. A place SimaPro has no word for keeps the database's, and is
-said when a line writes it.
+decides the section, which the table may read otherwise, unless it is the
+medium the section reads back: Final waste flows holds the inventory
+indicators too, and reads every row as waste, where the table puts an
+indicator of waste. A word already SimaPro's stays. A place SimaPro has no
+word for keeps the database's, and is said when a line writes it.
 -}
 inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [ExportNote])
 inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null unspelt)])
@@ -1080,11 +1153,23 @@ inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null
     respell :: BiosphereFlow -> (BiosphereFlow, Maybe Text)
     respell flow = case bfCompartment flow of
         Just (Compartment medium sub)
-            | Just place <- simaProPlace shippedSimaProSpelling cmap flow, compartmentName place == medium -> (flow{bfCompartment = Just place}, Nothing)
+            | Just place <- simaProPlace shippedSimaProSpelling cmap flow, compartmentName place == readBack medium -> (flow{bfCompartment = Just place}, Nothing)
             -- A medium SimaPro gives no words for is written as it always was.
             | S.member (medium, fromMaybe "" sub) simaProWords || S.notMember medium (S.map fst simaProWords) -> (flow, Nothing)
             | otherwise -> (flow, Just (mediumText medium <> ", " <> fromMaybe "" sub))
         Nothing -> (flow, Nothing)
+
+    readBack :: Medium -> Medium
+    readBack = \case
+        InventoryIndicator -> Waste
+        Air -> Air
+        Water -> Water
+        Soil -> Soil
+        NaturalResource -> NaturalResource
+        Economic -> Economic
+        Waste -> Waste
+        Social -> Social
+        Immaterial -> Immaterial
 
     simaProWords :: S.Set (Medium, Text)
     simaProWords = S.fromList [(medium, spelt) | ((medium, _), spelt) <- M.toList shippedSimaProSpelling]

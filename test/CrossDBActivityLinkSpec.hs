@@ -14,6 +14,7 @@ background activities it does not ship. These tests pin the resolution cascade
 -}
 module CrossDBActivityLinkSpec (spec) where
 
+import Control.Monad (forM_)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.UUID as UUID
@@ -259,6 +260,41 @@ spec = do
             map (\l -> (cdlSupplierActUUID l, cdlSourceDatabase l)) (cdlLinks stats)
                 `shouldBe` [(newAct, "bg")]
             cdlSupplierAmbiguities stats `shouldBe` []
+
+        -- An EcoSpold 1 input names a dataset, which is an activity: a file
+        -- buying from a database read from another format names the activity,
+        -- one buying from a database read from EcoSpold 1 names an activity
+        -- carrying its product's name, and a designation names both.
+        forM_
+            [ ("the supplier's activity", "widget production, on site", Right newAct)
+            , ("a product no activity is named after", "widget", Left 2)
+            , ("a designation", "widget {GLO}| widget production, on site |", Right newAct)
+            ]
+            $ \(what, written, expected) ->
+                it ("links an EcoSpold 1 input that names " <> what) $ do
+                    let es1Flow = read "e5000000-0000-0000-0000-000000000001"
+                        es1Input = (inputEx es1Flow Nothing){techSupplierClaim = ClaimByDatasetNumber 99}
+                        consumer = mkDB [((cAct, cProd), mkActivity "consumer" "GLO" [refEx cProd, es1Input])] [mkFlow cProd "consumer-product", mkFlow es1Flow written]
+                        stats = runLinks consumer [twoProducers]
+                    -- The product's two makers tie, which the link reports.
+                    case expected of
+                        Right act -> (map cdlSupplierActUUID (cdlLinks stats), cdlSupplierAmbiguities stats) `shouldBe` ([act], [])
+                        Left tied -> map saCandidates (cdlSupplierAmbiguities stats) `shouldBe` [tied]
+
+        it "links an EcoSpold 1 input to the product its supplier makes under its own name, not to a coproduct" $ do
+            let es1Flow = read "e5000000-0000-0000-0000-000000000002"
+                grainAndStraw =
+                    indexBg $
+                        mkDB
+                            -- One activity, split per product as a load leaves it.
+                            [ ((supAct, supProd), mkActivity "wheat grain" "GLO" [refEx supProd])
+                            , ((supAct, supProd2), mkActivity "wheat grain" "GLO" [refEx supProd2])
+                            ]
+                            [mkFlow supProd "wheat grain", mkFlow supProd2 "wheat straw"]
+                es1Input = (inputEx es1Flow Nothing){techSupplierClaim = ClaimByDatasetNumber 99}
+                consumer = mkDB [((cAct, cProd), mkActivity "consumer" "GLO" [refEx cProd, es1Input])] [mkFlow cProd "consumer-product", mkFlow es1Flow "wheat grain"]
+                stats = runLinks consumer [grainAndStraw]
+            (map cdlSupplierProdUUID (cdlLinks stats), cdlSupplierAmbiguities stats) `shouldBe` ([supProd], [])
 
     describe "collectStagedDanglingProductNames (duplicate product flow)" $ do
         it "still names a residual gap when only one of two same-product inputs is covered" $ do

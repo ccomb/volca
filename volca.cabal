@@ -192,6 +192,7 @@ library
                      , Search.Fuzzy
                      , Version
                      , Builtin
+                     , Geographies
                      , Builtin.Literals
   build-depends:       base >=4.14 && <5
                      , optparse-applicative
@@ -201,6 +202,7 @@ library
                      , xeno
                      , zip-archive
                      , zip-stream
+                     , zip
                      , conduit
                      , servant-conduit
                      , filepath
@@ -530,6 +532,7 @@ test-suite lca-tests
                      , primitive
                      , bytestring
                      , zip-archive
+                     , zip-stream
                      , crypton
                      , temporary
                      , aeson
