@@ -655,6 +655,10 @@ spec = describe "SimaPro.Writer round-trip" $ do
                         `shouldBe` ["spent solvent;kg;0.3;Undefined;0;0;0;"]
                     firstRowUnder out "Final waste flows" `shouldBe` []
 
+        it "says a waste is sent to a treatment the file does not hold, which a re-import looks for by the waste alone" $
+            either (const []) (map noteLines . snd) (serializeSimaProCSVWithWarnings defaultWriterConfig (wasteDb (Just (testUUID 0xbb))))
+                `shouldSatisfy` any ("1 wastes are sent to a treatment the file does not hold" `T.isInfixOf`)
+
         it "writes one that names none under Final waste flows" $
             case serializeSimaProCSV defaultWriterConfig (wasteDb Nothing) of
                 Left err -> expectationFailure (T.unpack err)
