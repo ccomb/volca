@@ -1860,6 +1860,10 @@ spec = do
             extractLocation "Spinning to filament, Polyester, Melt Spinning (FDY/DTY)" `shouldBe` Nothing
             extractLocation "Fabric, Polyester/Cotton blend" `shouldBe` Nothing
 
+        it "takes for a place only a code the geographies table knows" $ do
+            extractLocation "cement, CEM II/B-S" `shouldBe` Nothing
+            extractLocation "Rice, at farm/UN-SEASIA U" `shouldBe` Just (Located "Rice, at farm" "UN-SEASIA" SlashSuffix)
+
         it "says nothing when the name states nothing, rather than a blank" $
             extractLocation "Diesel, burned in machinery" `shouldBe` Nothing
 
