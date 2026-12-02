@@ -694,6 +694,10 @@ History of manual bumps:
      draw on, and keeps links into those alone. Nothing changes type, so a
      cache written just before would keep a database depending on every
      other one loaded beside it for its inputs of zero.
+- 92: a SimaPro name ending in a slash and a word takes that word for a
+     place only when the geographies table knows it. Nothing changes type,
+     so a cache written just before would keep "B-S" of "cement, CEM II/B-S"
+     for a place.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -701,7 +705,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 91
+     in hi `xor` lo `xor` 92
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

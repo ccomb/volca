@@ -206,11 +206,10 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import qualified Data.Csv as Csv
 import Data.Either (fromRight, isLeft, lefts, partitionEithers, rights)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
-import Data.Indexing (groupInOrder, uniqueIndex)
+import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
 import Data.List (find, intercalate, isPrefixOf, nub, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty)
@@ -248,6 +247,7 @@ import Database.Cutoffs (GapIndex, gapIndexMoved, linkCheckIn, refusesSomewhere,
 import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
+import Geographies (parseGeographies)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, loadChemSynonyms, shippedChemSynonyms)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -6397,40 +6397,6 @@ parseGeographiesCSV path = do
             reportProgress Warning $ "Geographies file not found: " <> path <> " (running with no hierarchy)"
             return (Right M.empty)
         else parseGeographies (T.pack path) <$> BS.readFile path
-
-{- | The hierarchy a geographies table describes. The label names the source in
-messages: a path, or the built-in table. Decodes the bytes as UTF-8 itself:
-the table carries non-ASCII display names, and a locale-driven read would
-give mojibake or a crash on a non-UTF-8 system.
--}
-parseGeographies :: Text -> BS.ByteString -> Either Text (Map Text (Text, [Text]))
-parseGeographies label bytes = do
-    content <- first (\decodeErr -> label <> ": not valid UTF-8 (" <> T.pack (show decodeErr) <> ")") (TE.decodeUtf8' bytes)
-    rows <- first (\err -> label <> ": " <> T.pack err) (Csv.decode Csv.NoHeader (BL.fromStrict (TE.encodeUtf8 (T.unlines (filter meaningful (T.lines content))))))
-    -- A duplicated code would silently shadow the earlier row in the map;
-    -- refuse the table instead.
-    first duplicateCodes (uniqueIndex (map entry (V.toList rows)))
-  where
-    duplicateCodes :: NonEmpty Text -> Text
-    duplicateCodes codes = label <> ": duplicate codes: " <> T.intercalate ", " (NE.toList codes)
-
-    meaningful :: Text -> Bool
-    meaningful line =
-        let stripped = T.strip line
-         in not (T.null stripped)
-                && not ("#" `T.isPrefixOf` stripped)
-                && not ("code," `T.isPrefixOf` stripped)
-    entry :: (Text, Text, Text) -> (Text, (Text, [Text]))
-    entry (codeRaw, displayRaw, parentsRaw) =
-        let code = T.strip codeRaw
-            display = T.strip displayRaw
-            parents = T.strip parentsRaw
-         in ( code
-            ,
-                ( if T.null display then code else display
-                , if T.null parents then [] else T.splitOn "|" parents
-                )
-            )
 
 -- | Load CSV file content from path.
 loadRefDataCSV :: FilePath -> IO (Either Text BL.ByteString)
