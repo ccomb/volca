@@ -100,7 +100,7 @@ import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import Amount (readAmount)
 import Data.Indexing (collisions)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, frozenWarnings, processExport)
-import Database.ExportSupplier (Asking (..), Dependencies, Elsewhere (..), Maker (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
 import Database.Loader (normalizeText)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
@@ -175,7 +175,7 @@ renderWorkbookWithWarnings cfg db = do
     pure
         ( workbook
         , wasteManifest (wcDependencies cfg) db
-            <> unnamedWarnings (wcDependencies cfg) db
+            <> unnamedWarnings (Suppliers FollowsFlows (wcDependencies cfg) db)
             <> frozenWarnings exported
             <> [itemized Changed (tshow (length spreadless) <> " parameters are written without their spread, a lognormal whose mean is not the amount or a number with no finite value:") spreadless | not (null spreadless)]
             <> [ itemized Changed (tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:") unrecomputed
@@ -261,7 +261,7 @@ activitiesWithWaste deps db fate =
     , any (\iex@(_, ex) -> isWasteExchange ex && fateOf (maker key iex) ex == fate) (zip [0 ..] (exchanges act))
     ]
   where
-    maker = makerOf deps db
+    maker = makerOf (Suppliers FollowsFlows deps db)
     fateOf m ex
         | inDependency m = TreatedInDependency
         | linkedWaste ex = TreatedInFile
@@ -360,8 +360,8 @@ checkBrightwayExportable units deps db =
     -- A row buying a product two activities of the file make names its maker
     -- by name and location, which two makers may not both write alike.
     sharedOffenders =
-        [ (maybe "?" tfName (M.lookup flow (sdbTechFlows db)), NE.head same)
-        | (flow, makers) <- boughtShared Buying db
+        [ (maybe "?" tfName (M.lookup (NE.head flows) (sdbTechFlows db)), NE.head same)
+        | (flows, makers) <- boughtShared FollowsFlows db
         , same <- take 1 (clashing (\a -> (activityName a, activityLocation a)) makers)
         ]
     sharedMsg (product', a) =
@@ -496,7 +496,7 @@ rowsWith exported cfg db =
         ++ (if M.null (exDatabase exported) then [] else [CText "Database parameters"] : parameterTable (exDatabase exported) ++ [[]])
         ++ concatMap (\(key, a) -> activityRows cfg db (maker key) (processExport exported key) a ++ [[]]) sortedActivities
   where
-    maker = makerOf (wcDependencies cfg) db
+    maker = makerOf (Suppliers FollowsFlows (wcDependencies cfg) db)
     sortedActivities :: [((UUID, UUID), Activity)]
     sortedActivities =
         sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList (sdbActivities db))
