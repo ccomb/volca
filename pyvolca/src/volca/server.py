@@ -143,7 +143,9 @@ class Server:
           0. ``VOLCA_BINARY`` when ``self.binary`` is left at ``"volca"``,
              refused without ``VOLCA_DATA_DIR`` (the released data would not
              match a local build).
-          1. ``self.binary`` if it is an existing file.
+          1. ``self.binary`` if it is an existing file. A path, one naming a
+             directory, names that file and no other: when it is missing the
+             lookup stops there rather than start an engine of another build.
           2. The shared install root (``platformdirs.user_data_dir``),
              populated by :func:`volca.download`, ``install.sh``, or
              ``install.ps1`` interchangeably.
@@ -161,6 +163,8 @@ class Server:
             return os.environ["VOLCA_BINARY"]
         if Path(self.binary).is_file():
             return self.binary
+        if Path(self.binary).name != self.binary:
+            raise FileNotFoundError(f"No volca binary at '{self.binary}'.")
         installed = _download.installed_binary()
         if installed is not None:
             return str(installed)

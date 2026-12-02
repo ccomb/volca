@@ -52,6 +52,17 @@ def test_find_binary_accepts_explicit_file(tmp_path: Path):
     assert srv._find_binary() == str(binary)
 
 
+def test_find_binary_refuses_a_missing_path(tmp_path: Path):
+    """A path that names no file is refused, never answered by the installed engine."""
+    installed = tmp_path / "install" / "volca"
+    installed.parent.mkdir()
+    installed.write_bytes(b"")
+    with mock.patch.object(_download, "installed_binary", return_value=installed):
+        srv = Server(config="absent.toml", binary=str(tmp_path / "gone" / "volca"))
+        with pytest.raises(FileNotFoundError, match="gone"):
+            srv._find_binary()
+
+
 def test_find_binary_raises_when_nothing_found(tmp_path: Path, monkeypatch):
     """No file, no install, no PATH, no dev tree → clear FileNotFoundError."""
     monkeypatch.chdir(tmp_path)
