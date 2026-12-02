@@ -100,7 +100,7 @@ import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import Amount (readAmount)
 import Data.Indexing (collisions)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, frozenWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
+import Database.ExportSupplier (Asking (..), Dependencies, Elsewhere (..), Maker (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
 import Database.Loader (normalizeText)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
@@ -361,7 +361,7 @@ checkBrightwayExportable units deps db =
     -- by name and location, which two makers may not both write alike.
     sharedOffenders =
         [ (maybe "?" tfName (M.lookup flow (sdbTechFlows db)), NE.head same)
-        | (flow, makers) <- boughtShared db
+        | (flow, makers) <- boughtShared Buying db
         , same <- take 1 (clashing (\a -> (activityName a, activityLocation a)) makers)
         ]
     sharedMsg (product', a) =
