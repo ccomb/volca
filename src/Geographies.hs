@@ -3,6 +3,7 @@
 -- | The geographies table: each place code, its display name and the wider places its data falls back to.
 module Geographies (
     parseGeographies,
+    shippedTable,
     shippedPlaces,
 ) where
 
@@ -11,7 +12,6 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Csv as Csv
-import Data.Either (fromRight)
 import Data.Indexing (uniqueIndex)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -57,6 +57,12 @@ parseGeographies label bytes = do
                 )
             )
 
--- | The place codes of the table the binary carries.
+{- | The table the binary carries. It cannot fail to parse unless the build did
+(BuiltinSpec compares it with its file); the engine says so when it starts.
+-}
+shippedTable :: Either Text (Map Text (Text, [Text]))
+shippedTable = parseGeographies "the built-in geographies" (BL.toStrict builtinGeographies)
+
+-- | The place codes of the table the binary carries: none when it does not parse, which the engine reports as it starts.
 shippedPlaces :: S.Set Text
-shippedPlaces = M.keysSet (fromRight M.empty (parseGeographies "the built-in geographies" (BL.toStrict builtinGeographies)))
+shippedPlaces = either (const S.empty) M.keysSet shippedTable

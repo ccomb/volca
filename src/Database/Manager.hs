@@ -235,7 +235,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
 
-import Builtin (BuiltinMethod, BuiltinTable (BuiltinFlowSynonyms), builtinContent, builtinGeographies, builtinMethodContent, builtinMethodName, builtinMethods, builtinName)
+import Builtin (BuiltinMethod, BuiltinTable (BuiltinFlowSynonyms), builtinContent, builtinMethodContent, builtinMethodName, builtinMethods, builtinName)
 import Config
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -247,7 +247,7 @@ import Database.Cutoffs (GapIndex, gapIndexMoved, linkCheckIn, refusesSomewhere,
 import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
-import Geographies (parseGeographies)
+import Geographies (parseGeographies, shippedTable)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, loadChemSynonyms, shippedChemSynonyms)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -1708,10 +1708,9 @@ regionalized score without anyone asking, so a failure leaves no hierarchy.
 -}
 loadGeographies :: Maybe FilePath -> IO (Map Text (Text, [Text]))
 loadGeographies Nothing =
-    -- No file named: the hierarchy the binary carries. It cannot fail to parse
-    -- unless the build did (BuiltinSpec compares it with its file), so a
-    -- failure here is reported as the defect it is.
-    case parseGeographies "the built-in geographies" (BL.toStrict builtinGeographies) of
+    -- No file named: the hierarchy the binary carries, whose failure to parse
+    -- is reported as the defect of the build it is.
+    case shippedTable of
         Right geos -> do
             reportProgress Info $ "Loaded " <> show (M.size geos) <> " built-in geographies"
             pure geos
@@ -1721,7 +1720,10 @@ loadGeographies Nothing =
                     <> T.unpack err
                     <> ": this binary was built wrong, running with no hierarchy"
             pure M.empty
-loadGeographies (Just path) =
+loadGeographies (Just path) = do
+    -- A configured file replaces the hierarchy, not the table reading places a
+    -- name after a slash, which the binary carries whatever is configured.
+    either (\err -> reportError ("Could not read " <> T.unpack err <> ": this binary was built wrong, and reads no place after a slash")) (const (pure ())) shippedTable
     parseGeographiesCSV path >>= \case
         Right geos -> do
             reportProgress Info $ "Loaded " <> show (M.size geos) <> " geographies from " <> path
