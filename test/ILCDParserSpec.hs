@@ -183,7 +183,8 @@ withSampleAnd :: [(FilePath, BS.ByteString)] -> (FilePath -> IO a) -> IO a
 withSampleAnd extra k = withSystemTempDirectory "ilcd-twin" $ \dir -> do
     forM_ ["processes", "flows", "flowproperties", "unitgroups"] $ \sub -> do
         createDirectoryIfMissing True (dir </> sub)
-        names <- listDirectory ("test-data/SAMPLE.ilcd" </> sub)
+        -- Not the flow cache a load left there, which would stand in for a file a test edits.
+        names <- filter (not . isPrefixOf ".") <$> listDirectory ("test-data/SAMPLE.ilcd" </> sub)
         forM_ names $ \n -> copyFile ("test-data/SAMPLE.ilcd" </> sub </> n) (dir </> sub </> n)
     forM_ extra $ \(name, bytes) -> BS.writeFile (dir </> "processes" </> name) bytes
     k dir
@@ -206,12 +207,7 @@ spec = do
 
         -- An ILCD database may file land use under categories of its own, which name no medium.
         it "places a land use flow under natural resource, in land" $
-            withSystemTempDirectory "ilcd-land" $ \dir -> do
-                forM_ ["processes", "flows", "flowproperties", "unitgroups"] $ \sub -> do
-                    createDirectoryIfMissing True (dir </> sub)
-                    -- Not the flow cache a load left there, which would stand in for the edited file.
-                    names <- filter (not . isPrefixOf ".") <$> listDirectory ("test-data/SAMPLE.ilcd" </> sub)
-                    forM_ names $ \n -> copyFile ("test-data/SAMPLE.ilcd" </> sub </> n) (dir </> sub </> n)
+            withSampleAnd [] $ \dir -> do
                 let flowFile = dir </> "flows" </> "aaaaaaaa-0000-0000-0000-000000000003.xml"
                     relabel = T.replace "Emissions to air" "Land occupation" . T.replace ">Emissions<" ">Land use<"
                 BS.writeFile flowFile . TE.encodeUtf8 . relabel . TE.decodeUtf8 =<< BS.readFile flowFile
