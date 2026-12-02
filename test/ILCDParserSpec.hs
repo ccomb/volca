@@ -4,11 +4,12 @@ module ILCDParserSpec (spec) where
 
 import Control.Monad (forM_)
 import qualified Data.ByteString as BS
-import Data.List (find, sortOn)
+import Data.List (find, isPrefixOf, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
@@ -182,7 +183,8 @@ withSampleAnd :: [(FilePath, BS.ByteString)] -> (FilePath -> IO a) -> IO a
 withSampleAnd extra k = withSystemTempDirectory "ilcd-twin" $ \dir -> do
     forM_ ["processes", "flows", "flowproperties", "unitgroups"] $ \sub -> do
         createDirectoryIfMissing True (dir </> sub)
-        names <- listDirectory ("test-data/SAMPLE.ilcd" </> sub)
+        -- Not the flow cache a load left there, which would stand in for a file a test edits.
+        names <- filter (not . isPrefixOf ".") <$> listDirectory ("test-data/SAMPLE.ilcd" </> sub)
         forM_ names $ \n -> copyFile ("test-data/SAMPLE.ilcd" </> sub </> n) (dir </> sub </> n)
     forM_ extra $ \(name, bytes) -> BS.writeFile (dir </> "processes" </> name) bytes
     k dir
@@ -202,6 +204,15 @@ spec = do
             case result of
                 Left err -> expectationFailure $ "Expected Right but got: " ++ show err
                 Right _ -> return ()
+
+        -- An ILCD database may file land use under categories of its own, which name no medium.
+        it "places a land use flow under natural resource, in land" $
+            withSampleAnd [] $ \dir -> do
+                let flowFile = dir </> "flows" </> "aaaaaaaa-0000-0000-0000-000000000003.xml"
+                    relabel = T.replace "Emissions to air" "Land occupation" . T.replace ">Emissions<" ">Land use<"
+                BS.writeFile flowFile . TE.encodeUtf8 . relabel . TE.decodeUtf8 =<< BS.readFile flowFile
+                Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                map bfCompartment (M.elems (sdbBioFlows db)) `shouldContain` [Just (Compartment NaturalResource (Just "land"))]
 
         it "parses exactly two activities" $ do
             Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared "test-data/SAMPLE.ilcd"
