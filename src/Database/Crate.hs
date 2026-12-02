@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 {-# LANGUAGE RecordWildCards #-}
 
 {- | A database exported as a package: the export itself, unchanged, beside an
@@ -32,13 +33,14 @@ module Database.Crate (
     crateMetadata,
     cratePreview,
     packageExport,
+    savePayload,
     Package (..),
     openPackage,
 ) where
 
-import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchiveOrFail)
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
-import Conduit (ConduitT, MonadThrow, PrimMonad, iterMC, lift, sourceLazy, yield, yieldMany, (.|))
+import Conduit (ConduitT, MonadThrow, PrimMonad, ZipSink (..), foldlC, iterMC, lift, sinkFile, sourceLazy, yield, yieldMany, (.|))
+import Control.Exception (try)
 import Control.Monad (mfilter, (<=<))
 import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
@@ -49,7 +51,7 @@ import Data.Aeson.Types (Parser, parseEither)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAscii)
+import Data.Char (isAscii, toLower)
 import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -64,6 +66,7 @@ import Data.Time.Calendar (Day)
 import Data.Time.Clock (UTCTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import Numeric (showFFloat)
+import "zip" Codec.Archive.Zip (EntryDescription, EntrySelector, ZipArchive, ZipException (..), getEntries, getEntry, getEntryName, mkEntrySelector, sourceEntry, withArchive)
 
 import Config (DatabaseConfig (..), SoftwareConfig (..))
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
@@ -71,7 +74,7 @@ import Database.FlowRenaming (renamingFile)
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
-import Zip (zipStreamed)
+import Zip (Extent, zipStreamed)
 
 -- | How an export is handed over: the bytes alone, or packaged with their description.
 data Packaging = Plain | RoCrate
@@ -244,15 +247,19 @@ data Payload = Payload
     }
 
 {- | The export's place in the package: at its root, where a reader sees it at
-once, named after the database, with the extension and media type of what the
-format writes. A database named like a file the package carries beside it
-takes @-data@, so the two stay apart.
+once, named after the database in plain letters and digits, which every
+reader takes, with the extension and media type of what the format writes. A
+database named like a file the package carries beside it takes @-data@, so the
+two stay apart, whatever case the file system tells apart.
 -}
 payloadOf :: Text -> DatabaseFormat -> Payload
-payloadOf name format = Payload{payloadFile = if named `elem` reservedFiles then T.unpack name <> "-data" <> extension else named, payloadMediaType = mediaType}
+payloadOf name format = Payload{payloadFile = if map toLower named `elem` map (map toLower) reservedFiles then stem <> "-data" <> extension else named, payloadMediaType = mediaType}
   where
+    stem :: FilePath
+    stem = T.unpack (fromMaybe "database" (fileSafe name))
+
     named :: FilePath
-    named = T.unpack name <> extension
+    named = stem <> extension
 
     (extension, mediaType) = fileKind format
 
@@ -290,9 +297,9 @@ exportName dn = T.unpack $ case dnShape dn of
         Just sw | NE.head (swFormats sw) == dnFormat dn -> ""
         _ -> "." <> writableKeyword (dnFormat dn)
 
-    -- A name's plain letters and digits, lowered, every other run a dash; nothing when none is left.
-    fileSafe :: Text -> Maybe Text
-    fileSafe = mfilter (not . T.null) . Just . slugify . T.map (\c -> if isAscii c then c else ' ')
+-- | A name's plain letters and digits, lowered, every other run a dash; nothing when none is left.
+fileSafe :: Text -> Maybe Text
+fileSafe = mfilter (not . T.null) . Just . slugify . T.map (\c -> if isAscii c then c else ' ')
 
 -- | The extension and media type of the file a format writes.
 fileKind :: DatabaseFormat -> (FilePath, Text)
@@ -382,10 +389,11 @@ data Measuring = Measuring !(Context SHA256) !Int64
 {- | The package, written as it is sent: the export at its 'payloadOf' place,
 the files that go beside it, then the description of it. The export's size and
 digest are taken while it passes, so the export is never held whole in memory;
-the description, which gives them, comes last.
+the description, which gives them, comes last. The extent says what is known of
+the export's size before it passes, which decides its zip header.
 -}
-packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> BL.ByteString -> ConduitT () BS.ByteString m ()
-packageExport name input payload = zipStreamed (ciPublished input) $ do
+packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> Extent -> BL.ByteString -> ConduitT () BS.ByteString m ()
+packageExport name input extent payload = zipStreamed (ciPublished input) extent $ do
     measuring <- lift (newMutVar (Measuring hashInit 0))
     yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
     yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input <> [(previewFile, cratePreview name input)]]
@@ -669,30 +677,54 @@ digestOf payload = T.pack (show (hashlazy payload :: Digest SHA256))
 
 -- | What a package says, read back where it is uploaded.
 data Package = Package
-    { pkPayload :: !BL.ByteString
-    -- ^ The export it carries, checked against its digest
+    { pkPayload :: !EntrySelector
+    -- ^ The entry holding the export it carries
+    , pkDigest :: !Text
+    -- ^ The export's SHA-256 digest, as its description gives it, in lower case
     , pkLicence :: !Licence
     , pkRequires :: ![Required]
     }
 
 {- | Read an upload as a package. 'Nothing' when it is not one: not a zip, or a
 zip with no description at its root, which is any export uploaded as it is. A
-package whose description cannot be read, or whose export does not match its
-digest, is refused: loaded anyway, it would be served under terms it may not
-carry, or be other data than its description says.
+package whose description cannot be read is refused, and so is one whose
+export does not match its digest, which 'savePayload' checks: loaded anyway, it
+would be served under terms it may not carry, or be other data than its
+description says.
 -}
-openPackage :: BL.ByteString -> Either Text (Maybe Package)
-openPackage bytes = either (const (Right Nothing)) opened (toArchiveOrFail bytes)
+openPackage :: FilePath -> IO (Either Text (Maybe Package))
+openPackage archive = either unreadable id <$> try (withArchive archive opened)
   where
-    opened archive = traverse (readPackage archive . fromEntry) (findEntryByPath metadataFile archive)
+    -- A file that is no zip is no package; a zip that cannot be read is said.
+    unreadable :: ZipException -> Either Text (Maybe Package)
+    unreadable = \case
+        ParsingFailed _ _ -> Right Nothing
+        e -> Left ("The package cannot be read: " <> T.pack (show e))
 
-    readPackage archive metadata = do
-        Described{..} <- first (("The package description cannot be read: " <>) . T.pack) (parseEither described =<< A.eitherDecode metadata)
-        payload <- maybe (Left ("The package holds no " <> T.pack dPath <> ", which its description names.")) (Right . fromEntry) (findEntryByPath dPath archive)
+    opened :: ZipArchive (Either Text (Maybe Package))
+    opened = do
+        entries <- getEntries
+        case mfilter (`M.member` entries) (mkEntrySelector metadataFile) of
+            Nothing -> pure (Right Nothing)
+            Just metadata -> fmap Just . readPackage entries <$> getEntry metadata
+
+    readPackage :: M.Map EntrySelector EntryDescription -> BS.ByteString -> Either Text Package
+    readPackage entries metadata = do
+        Described{..} <- first (("The package description cannot be read: " <>) . T.pack) (parseEither described =<< A.eitherDecodeStrict metadata)
+        payload <- maybe (Left ("The package holds no " <> T.pack dPath <> ", which its description names.")) Right (mfilter (`M.member` entries) (mkEntrySelector dPath))
         licence <- first ("The package licence cannot be read: " <>) (licenceFromKeys dLicence)
-        if T.toLower dDigest == digestOf payload
-            then Right Package{pkPayload = payload, pkLicence = licence, pkRequires = dRequires}
-            else Left ("The package's " <> T.pack dPath <> " does not match the digest its description gives: it was changed after it was packaged.")
+        Right Package{pkPayload = payload, pkDigest = T.toLower dDigest, pkLicence = licence, pkRequires = dRequires}
+
+{- | Write the export a package carries to a file, its digest checked as it
+passes, so the export is read once and never held whole in memory.
+-}
+savePayload :: FilePath -> Package -> FilePath -> IO (Either Text ())
+savePayload archive Package{pkPayload = payload, pkDigest = expected} file = do
+    context <- withArchive archive (sourceEntry payload (getZipSink (ZipSink (sinkFile file) *> ZipSink (foldlC hashUpdate (hashInit :: Context SHA256)))))
+    pure $
+        if T.pack (show (hashFinalize context)) == expected
+            then Right ()
+            else Left ("The package's " <> getEntryName payload <> " does not match the digest its description gives: it was changed after it was packaged.")
 
 -- | The description of a package, as far as loading it needs.
 data Described = Described

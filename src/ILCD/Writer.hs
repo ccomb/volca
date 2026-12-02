@@ -361,7 +361,7 @@ database the format cannot represent faithfully, so an unguarded caller cannot
 silently emit a corrupt archive.
 -}
 writeILCDArchive :: WriteOptions -> SimpleDatabase -> Either Text BL.ByteString
-writeILCDArchive opts source = zipFiles . ilcdFiles opts <$> exportable opts source
+writeILCDArchive opts source = zipFiles . ilcdFiles opts =<< exportable opts source
 
 -- | The database as 'ilcdFiles' writes it, once every guard has passed.
 exportable :: WriteOptions -> SimpleDatabase -> Either Text SimpleDatabase

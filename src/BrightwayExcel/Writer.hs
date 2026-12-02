@@ -74,6 +74,7 @@ module BrightwayExcel.Writer (
     renderWorkbook,
     renderWorkbookWithWarnings,
     checkBrightwayExportable,
+    checkSheetFits,
     wasteManifest,
 
     -- * Exposed for testing
@@ -162,14 +163,17 @@ renderWorkbook cfg = fmap fst . renderWorkbookWithWarnings cfg
 renderWorkbookWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BL.ByteString, [ExportNote])
 renderWorkbookWithWarnings cfg db = do
     checkBrightwayExportable (wcUnits cfg) (wcDependencies cfg) db
-    pure
-        ( zipFiles
+    checkSheetFits rows
+    workbook <-
+        zipFiles
             [ ("[Content_Types].xml", enc contentTypesXml)
             , ("_rels/.rels", enc packageRelsXml)
             , ("xl/workbook.xml", enc workbookXml)
             , ("xl/_rels/workbook.xml.rels", enc relsXml)
-            , ("xl/worksheets/sheet1.xml", enc (sheetXml (rowsWith exported cfg db)))
+            , ("xl/worksheets/sheet1.xml", enc (sheetXml rows))
             ]
+    pure
+        ( workbook
         , wasteManifest (wcDependencies cfg) db
             <> unnamedWarnings (wcDependencies cfg) db
             <> frozenWarnings exported
@@ -180,6 +184,9 @@ renderWorkbookWithWarnings cfg db = do
         )
   where
     enc = TE.encodeUtf8
+
+    rows :: [[Cell]]
+    rows = rowsWith exported cfg db
 
     exported :: Exported
     exported = exportedOf (wcUnits cfg) db
@@ -285,6 +292,16 @@ wasteManifest deps db = case wasteActs of
             <> " lost on re-import: "
             <> T.intercalate ", " (take 10 wasteActs)
             <> (if length wasteActs > 10 then ", … and " <> tshow (length wasteActs - 10) <> " more" else "")
+
+{- | A sheet holds at most 1 048 576 rows, Excel's limit, which Brightway's
+reader inherits: a longer one would open cut, or not at all.
+-}
+checkSheetFits :: [[Cell]] -> Either Text ()
+checkSheetFits rows
+    | length (take (excelRows + 1) rows) <= excelRows = Right ()
+    | otherwise = Left ("Brightway Excel export cannot write this database: it takes more rows than the " <> tshow excelRows <> " a sheet holds.")
+  where
+    excelRows = 1048576 :: Int
 
 checkBrightwayExportable :: UnitConfig -> Dependencies -> SimpleDatabase -> Either Text ()
 checkBrightwayExportable units deps db =

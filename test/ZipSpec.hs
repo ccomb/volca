@@ -1,32 +1,39 @@
 {-# LANGUAGE NumericUnderscores #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | Contract for "Zip": pack every entry, and do it in linear time.
+{- | Contract for "Zip": pack every entry, in linear time, in the classic format
+whenever it suffices and in ZIP64 past its limits.
 
-The size guard is the point of the module. @zip-archive@'s 'addEntryToArchive'
-rescans the whole entry list on each insert, so the fold it invites costs
-O(n²) – on a real ILCD package (53 508 files) that turned an export into a
-ten-minute timeout. The guard counts what packing allocates rather than how
-long it takes: doubling the entries doubles the allocation of the linear
-packing and quadruples that of the fold, which rebuilds the entry list on each
-insert, on any machine and under any load. A quadratic that compares without
-allocating, such as a uniqueness check scanning the entries already packed,
-would slip past it.
+The size guard dates from an O(n²) packing: on a real ILCD package (53 508
+files) it turned an export into a ten-minute timeout. The guard counts what
+packing allocates rather than how long it takes: doubling the entries doubles
+the allocation of a linear packing and quadruples that of a quadratic one, on
+any machine and under any load.
 
-The companion test is that the fast path did not get fast by dropping entries.
+The format tests read the archive's end records: a ZIP64 archive carries the
+ZIP64 end of central directory record, signed @PK\\6\\6@, which a classic one
+never holds. zip-archive reads the classic format only, so an archive it reads
+whole is classic indeed.
 -}
 module ZipSpec (spec) where
 
-import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
+import Codec.Archive.Zip (Entry (..), filesInArchive, findEntryByPath, fromEntry, toArchive, zEntries)
+import Codec.Archive.Zip.Conduit.UnZip (unZipStream)
+import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
+import Conduit (lengthIfC, runConduit, sinkLazy, sourceLazy, yield, (.|))
 import Control.Exception (evaluate)
+import Control.Monad (void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Either (isLeft)
 import Data.Int (Int64)
 import Data.List (sort)
+import qualified Data.Text as T
+import Data.Time.Calendar (fromGregorian)
 import System.Mem (getAllocationCounter)
 import Test.Hspec
 
-import Zip (zipFiles)
+import Zip (Extent (..), entryNameFits, needsZip64, zipFiles, zipStreamed)
 
 -- | Small entries, the shape an ILCD package has (many tiny XML files).
 filesOf :: Int -> [(FilePath, BS.ByteString)]
@@ -38,27 +45,84 @@ filesOf n =
 manyFiles :: [(FilePath, BS.ByteString)]
 manyFiles = filesOf 30_000
 
+-- | The zip of these entries, whose names all fit.
+zipped :: [(FilePath, BS.ByteString)] -> BL.ByteString
+zipped = either (error . T.unpack) id . zipFiles
+
+-- | Whether the archive carries the ZIP64 end of central directory record.
+isZip64 :: BL.ByteString -> Bool
+isZip64 = BS.isInfixOf "PK\x06\x06" . BL.toStrict
+
+-- | The entries a streaming reader finds, which reads ZIP64 too.
+entriesRead :: BL.ByteString -> IO Int
+entriesRead bytes = runConduit (sourceLazy bytes .| void unZipStream .| lengthIfC isLeft)
+
 -- | Bytes this thread allocates packing @n@ entries.
 allocatedPacking :: Int -> IO Int64
 allocatedPacking n = do
     before <- getAllocationCounter
-    _ <- evaluate (BL.length (zipFiles (filesOf n)))
+    _ <- evaluate (BL.length (zipped (filesOf n)))
     after <- getAllocationCounter
     pure (before - after)
 
 spec :: Spec
-spec = describe "Zip.zipFiles" $ do
-    it "packs twice the entries for about twice the allocation, not four times" $ do
-        once <- allocatedPacking 10_000
-        twice <- allocatedPacking 20_000
-        fromIntegral twice / fromIntegral once `shouldSatisfy` (< (3 :: Double))
+spec = do
+    describe "Zip.zipFiles" $ do
+        it "packs twice the entries for about twice the allocation, not four times" $ do
+            once <- allocatedPacking 10_000
+            twice <- allocatedPacking 20_000
+            fromIntegral twice / fromIntegral once `shouldSatisfy` (< (3 :: Double))
 
-    it "keeps every entry it was given" $ do
-        let archive = toArchive (zipFiles manyFiles)
-        sort (filesInArchive archive) `shouldBe` sort (map fst manyFiles)
+        it "keeps every entry it was given" $ do
+            let archive = toArchive (zipped manyFiles)
+            sort (filesInArchive archive) `shouldBe` sort (map fst manyFiles)
 
-    it "round-trips the entry bytes" $ do
-        let archive = toArchive (zipFiles [("a/one.xml", "hello"), ("b/two.xml", "world")])
-            contents p = fromEntry <$> findEntryByPath p archive
-        contents "a/one.xml" `shouldBe` Just "hello"
-        contents "b/two.xml" `shouldBe` Just "world"
+        it "round-trips the entry bytes" $ do
+            let archive = toArchive (zipped [("a/one.xml", "hello"), ("b/two.xml", "world")])
+                contents p = fromEntry <$> findEntryByPath p archive
+            contents "a/one.xml" `shouldBe` Just "hello"
+            contents "b/two.xml" `shouldBe` Just "world"
+
+        it "dates every entry 1 January 1980, so the bytes are the same from run to run" $ do
+            map eLastModified (zEntries (toArchive (zipped [("a.xml", "a"), ("b.xml", "b")]))) `shouldBe` [315_532_800, 315_532_800]
+            zipped [("a.xml", "a")] `shouldBe` zipped [("a.xml", "a")]
+
+        it "writes 65 535 entries in the classic format" $ do
+            let bytes = zipped (filesOf 65_535)
+            isZip64 bytes `shouldBe` False
+            length (filesInArchive (toArchive bytes)) `shouldBe` 65_535
+
+        it "writes 65 536 entries in ZIP64, every one of them read back" $ do
+            let bytes = zipped (filesOf 65_536)
+            isZip64 bytes `shouldBe` True
+            entriesRead bytes `shouldReturn` 65_536
+
+        it "refuses a name of more than 65 535 bytes, counted in UTF-8" $ do
+            zipFiles [(replicate 65_536 'a', "")] `shouldSatisfy` isLeft
+            zipFiles [(concat (replicate 32_768 "\233"), "")] `shouldSatisfy` isLeft
+            void (zipFiles [(replicate 65_535 'a', "")]) `shouldBe` Right ()
+
+    describe "Zip.entryNameFits" $
+        it "takes 65 535 bytes of name and no more" $ do
+            entryNameFits (replicate 65_535 'a') `shouldBe` Right (replicate 65_535 'a')
+            entryNameFits (replicate 65_536 'a') `shouldSatisfy` isLeft
+
+    describe "Zip.needsZip64" $ do
+        -- Deflate writes at most 4 294 967 295 bytes, the most 32 bits count, for 4 293 656 835.
+        it "keeps the classic format for an entry deflate keeps within 32 bits" $
+            needsZip64 (Measured 4_293_656_835) `shouldBe` False
+        it "takes ZIP64 for an entry deflate may write past 32 bits" $
+            needsZip64 (Measured 4_293_656_836) `shouldBe` True
+        it "takes ZIP64 for an entry of unknown size" $
+            needsZip64 Unmeasured `shouldBe` True
+
+    describe "Zip.zipStreamed" $ do
+        let streamed extent = runConduit (zipStreamed (fromGregorian 2_026 12 2) extent (yield ("bread.xml", ZipDataByteString "bread")) .| sinkLazy)
+        it "writes a small export, whose size it knows, in the classic format" $ do
+            bytes <- streamed (Measured 5)
+            isZip64 bytes `shouldBe` False
+            fmap fromEntry (findEntryByPath "bread.xml" (toArchive bytes)) `shouldBe` Just "bread"
+        it "writes an export of unknown size in ZIP64" $ do
+            bytes <- streamed Unmeasured
+            isZip64 bytes `shouldBe` True
+            entriesRead bytes `shouldReturn` 1

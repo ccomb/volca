@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ViewPatterns #-}
 
@@ -16,8 +17,12 @@ module ExportHandlerSpec (spec) where
 import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, encodeExportWarnings, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
 import API.Types (DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
-import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
+import Codec.Archive.Zip.Conduit.Types (ZipEntry (..))
+import Codec.Archive.Zip.Conduit.UnZip (unZipStream)
+import Conduit (foldlC, runConduit, sourceLazy, (.|))
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), FlowListConfig (..), SoftwareConfig (..), defaultConfig)
+import Control.Monad (void)
+import Control.Monad.ST (runST)
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
@@ -45,6 +50,10 @@ import Test.Hspec
 import TestHelpers (drained)
 import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..))
 import Zip (zipFiles)
+
+-- | The zip of these entries, whose names all fit.
+zipped :: [(FilePath, BC.ByteString)] -> BL.ByteString
+zipped = either (error . T.unpack) id . zipFiles
 
 {- | Run the export handler against an empty database manager. The success type
 has no Eq/Show, but the tests only inspect the 'Left', and the @Right _@
@@ -102,7 +111,7 @@ fixturePackage = packageWithCarbon "7e1f2c3d-4b5a-4c6d-8e9f-0a1b2c3d4e5f"
 -- | The same package, its carbon dioxide under the identifier given.
 packageWithCarbon :: String -> BL.ByteString
 packageWithCarbon carbon =
-    zipFiles
+    zipped
         [ ("openlca.json", "{\"schemaVersion\":5}")
         , ("unit_groups/" <> massGroup <> ".json", "{\"@type\":\"UnitGroup\",\"@id\":\"" <> BC.pack massGroup <> "\",\"name\":\"Units of mass\",\"units\":[{\"@type\":\"Unit\",\"@id\":\"" <> BC.pack kg <> "\",\"name\":\"kg\",\"conversionFactor\":1.0,\"isRefUnit\":true}]}")
         , ("flow_properties/" <> mass <> ".json", "{\"@type\":\"FlowProperty\",\"@id\":\"" <> BC.pack mass <> "\",\"name\":\"Mass\",\"unitGroup\":{\"@id\":\"" <> BC.pack massGroup <> "\"}}")
@@ -168,7 +177,7 @@ withSimaProLists :: (DatabaseManager -> IO a) -> IO a
 withSimaProLists body =
     withSystemTempDirectory "simapro-list" $ \dir -> do
         BL.writeFile (dir </> "substances.csv") simaProList
-        BL.writeFile (dir </> "substances.zip") (zipFiles [("substances.csv", BL.toStrict simaProList)])
+        BL.writeFile (dir </> "substances.zip") (zipped [("substances.csv", BL.toStrict simaProList)])
         BL.writeFile (dir </> "foreign.csv") "name,unit\r\nCarbon dioxide, fossil,kg\r\n"
         dbm <- initDatabaseManager defaultConfig{cfgFlowLists = [FlowListConfig "simapro" (dir </> "substances.csv") Nothing, FlowListConfig "simapro-zip" (dir </> "substances.zip") Nothing, FlowListConfig "foreign" (dir </> "foreign.csv") Nothing]} NoCache
         addDatabase dbm (sampleNamed "sample" LicenceUnstated)
@@ -205,11 +214,23 @@ statusOf = either (Just . errHTTPCode) (const Nothing)
 
 -- | The files of a zipped body, sorted.
 filesOf :: Either ServerError (Headers DatabaseExportHeaders BL.ByteString) -> IO [FilePath]
-filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . filesInArchive . toArchive . getResponse)
+filesOf = either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . sort . map fst . unzipped . getResponse)
 
 -- | The report on every flow, out of a zipped body.
 reportOf :: Headers DatabaseExportHeaders BL.ByteString -> Text
-reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict . fromEntry) (findEntryByPath "FLOW-RENAMING.csv" (toArchive bytes))
+reportOf (getResponse -> bytes) = maybe "" (T.decodeUtf8 . BL.toStrict) (lookup "FLOW-RENAMING.csv" (unzipped bytes))
+
+{- | The entries of a zipped body and their bytes, read as they come, which
+reads ZIP64 too: an export written as it is read is one.
+-}
+unzipped :: BL.ByteString -> [(FilePath, BL.ByteString)]
+unzipped bytes = reverse [(name, BL.fromChunks (reverse chunks)) | (name, chunks) <- runST (runConduit (sourceLazy bytes .| void unZipStream .| foldlC step []))]
+  where
+    step entries = \case
+        Left entry -> (either T.unpack BC.unpack (zipEntryName entry), []) : entries
+        Right chunk -> case entries of
+            (name, chunks) : rest -> (name, chunk : chunks) : rest
+            [] -> error "a chunk before any entry"
 
 spec :: Spec
 spec = do
