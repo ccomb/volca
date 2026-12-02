@@ -107,10 +107,10 @@ import qualified Data.Text.Encoding as TE
 import Data.Time (Day, defaultTimeLocale, formatTime)
 import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
-import Database.ExportSupplier (Asking (..), Dependencies, Elsewhere (..), Maker (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), boughtShared, clashing, inDependency, madeAt, makerOf, namedProducts, noDependencies, unnamedWarnings)
 import qualified Expr
 import Method.Types (CompartmentMap)
-import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix)
+import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
 import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (normalizeName)
@@ -189,7 +189,11 @@ them):
 Both are rejected here rather than emitted as a row the parser misreads.
 -}
 checkSimaProExportable :: SimpleDatabase -> Either Text ()
-checkSimaProExportable db =
+checkSimaProExportable = checkWritable . fst . unitsInNames
+
+-- | 'checkSimaProExportable' on the database as written, its products named with their unit where they need it.
+checkWritable :: SimpleDatabase -> Either Text ()
+checkWritable db =
     case lefts
         [ checkReferences
         , checkMedia
@@ -322,7 +326,7 @@ checkSimaProExportable db =
                         <> ", so a re-import would link every input of it to one of them."
     sharedOffenders =
         [ (name, why)
-        | (flow, makers) <- boughtShared BuyingAndSending db
+        | (flow, makers) <- boughtShared simaProReader db
         , let name = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
         , why <-
             take 1 $
@@ -1056,17 +1060,47 @@ serializeSimaProCSV cfg db = fst <$> serializeSimaProCSVWithWarnings cfg db
 
 -- | The bytes 'serializeSimaProCSV' writes, and what they say differently from the database.
 serializeSimaProCSVWithWarnings :: WriterConfig -> SimpleDatabase -> Either Text (BS.ByteString, [ExportNote])
-serializeSimaProCSVWithWarnings cfg db@SimpleDatabase{..} = do
-    checkSimaProExportable db
-    let maker = makerOf (wcDependencies cfg) db
+serializeSimaProCSVWithWarnings cfg source = do
+    let (db@SimpleDatabase{..}, renamed) = unitsInNames source
+    checkWritable db
+    let maker = makerOf simaProReader (wcDependencies cfg) db
     checkLocatedSuppliers maker db
-    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts BuyingAndSending db) maker
+    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts simaProReader db) maker
         exported = simaProFormulas db
         acts = sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList sdbActivities)
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), simaProWarnings db exported <> unnamedWarnings (wcDependencies cfg) db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> unnamedWarnings simaProReader (wcDependencies cfg) db <> srWarnings registry)
+
+-- | SimaPro's reader takes products of one name for one product, case aside.
+simaProReader :: Reader
+simaProReader = ReadsNames (T.toCaseFold . productNamed)
+
+{- | The database with the products it makes under one name in several units
+named with their unit. SimaPro's reader takes products of one name for one
+product, and refuses one written in units no conversion relates; where a
+dataset is named after its product, as EcoSpold 1 names them, the makers'
+names cannot tell them apart either ("irrigating" per hectare and per cubic
+metre, both in CH). Each takes its unit into its name: "irrigating, per ha".
+Comes back with the names it gave.
+-}
+unitsInNames :: SimpleDatabase -> (SimpleDatabase, [Text])
+unitsInNames db = (db{sdbTechFlows = M.map rename (sdbTechFlows db)}, [tfName (rename f) | f <- M.elems (sdbTechFlows db), split f])
+  where
+    key = T.toCaseFold . productNamed
+    made = S.fromList [p | (_, p) <- M.keys (sdbActivities db)]
+    unitsByName = M.fromListWith S.union [(key (tfName f), S.singleton (tfUnitId f)) | p <- S.toList made, Just f <- [M.lookup p (sdbTechFlows db)]]
+    split f = S.member (tfId f) made && maybe False ((> 1) . S.size) (M.lookup (key (tfName f)) unitsByName)
+    rename f
+        | split f = f{tfName = tfName f <> ", per " <> maybe "?" unitName (M.lookup (tfUnitId f) (sdbUnits db))}
+        | otherwise = f
+
+unitWarnings :: [Text] -> [ExportNote]
+unitWarnings renamed =
+    [ itemized Changed (T.pack (show (length renamed)) <> " products share their name with another made in another unit, and are named with their unit, as SimaPro reads one name as one product:") renamed
+    | not (null renamed)
+    ]
 
 {- | Each elementary flow placed in SimaPro's words, read through the
 compartment table: SimaPro links a flow by its name and the word for its place,

@@ -24,7 +24,7 @@ module Database.ExportSupplier (
     buys,
     inDependency,
     madeAt,
-    Asking (..),
+    Reader (..),
     namedProducts,
     boughtShared,
     clashing,
@@ -39,6 +39,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 
+import Data.Indexing (groupInOrder)
 import Database.Allocation (producerKeyOf)
 import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, normalizeText)
 import Types
@@ -152,8 +153,8 @@ and a waste names the treatment it is sent to, in the file or in a dependency,
 whichever way the source wrote it. Applied to a database once, it works out
 the products several activities make once.
 -}
-makerOf :: Dependencies -> SimpleDatabase -> (UUID, UUID) -> (Int, Exchange) -> Maker
-makerOf (Dependencies deps) db = \(act, prod) (position, ex) -> case ex of
+makerOf :: Reader -> Dependencies -> SimpleDatabase -> (UUID, UUID) -> (Int, Exchange) -> Maker
+makerOf reader (Dependencies deps) db = \(act, prod) (position, ex) -> case ex of
     TechnosphereExchange{techRole = role, techActivityLinkId = link, techFlowId = flow}
         | buys role
         , Just supplier <- link
@@ -170,7 +171,7 @@ makerOf (Dependencies deps) db = \(act, prod) (position, ex) -> case ex of
     WasteExchange{} -> NoLink
   where
     -- The line asks for the product itself, so "asked" adds nothing to "made by several".
-    shared = sharedProducts db
+    shared = sharedProducts reader db
     inFile flow maker = if S.member flow shared then OneOfMakers maker else SoleMaker maker
 
 -- | Whether a dependency supplies the exchange.
@@ -204,20 +205,36 @@ madeAt act =
     fromMaybe (activityLocation act) $
         listToMaybe [code | ex <- nonPlainExchanges act, exchangeIsReference ex, Just code <- [statedCode (exchangeStatedLocation ex)]]
 
-{- | Which rows name the maker they mean. Every format naming suppliers names
-the maker of a product a row buys or avoids. SimaPro names the treatment a
-waste is sent to the same way, as one more row of its own; a format that does
-not place waste rows ('Buying') must not refuse a database over two treatments
-it never names.
+{- | How a format's reader finds the product a row names. ILCD and Brightway
+follow the row's flow, and place no waste row: they must not refuse a database
+over two treatments they never name. SimaPro takes the name, under the key its
+reader gives it, for the product, so two products of one name are one to it;
+and it names the treatment a waste is sent to on a row of its own, which asks
+for a maker as a bought product does.
 -}
-data Asking = Buying | BuyingAndSending
+data Reader = FollowsFlows | ReadsNames (Text -> Text)
 
-{- | The products two or more activities of the file make and some row asks
-for: the rows naming them have to say which maker they mean. A product no row
-asks for keeps its plain name.
+-- | What the format's reader tells a product by.
+productKey :: Reader -> SimpleDatabase -> UUID -> Either UUID Text
+productKey reader db flow = case reader of
+    FollowsFlows -> Left flow
+    ReadsNames key -> maybe (Left flow) (Right . key) (productName db flow)
+  where
+    -- A treatment takes the waste it treats as its reference.
+    productName :: SimpleDatabase -> UUID -> Maybe Text
+    productName d f = maybe (wfName <$> M.lookup f (sdbWasteFlows d)) (Just . tfName) (M.lookup f (sdbTechFlows d))
+
+-- | The products the file makes under each key its reader tells them by, with the activities making them.
+keyGroups :: Reader -> SimpleDatabase -> [([UUID], S.Set UUID)]
+keyGroups reader db = M.elems (M.fromListWith (<>) [(productKey reader db flow, ([flow], makers)) | (flow, makers) <- M.toList (makersByProduct db)])
+
+{- | The products two or more activities of the file make, as the format's
+reader tells them, and some row asks for: the rows naming them have to say
+which maker they mean. A product no row asks for keeps its plain name, unless
+the reader would take it for another product of the file.
 -}
-namedProducts :: Asking -> SimpleDatabase -> S.Set UUID
-namedProducts asking db = S.intersection (sharedProducts db) asked
+namedProducts :: Reader -> SimpleDatabase -> S.Set UUID
+namedProducts reader db = S.intersection (sharedProducts reader db) (S.union asked confused)
   where
     asked =
         S.fromList $
@@ -226,17 +243,18 @@ namedProducts asking db = S.intersection (sharedProducts db) asked
             , ex@TechnosphereExchange{} <- nonPlainExchanges activity
             , buys (techRole ex)
             ]
-                <> case asking of
-                    Buying -> []
-                    BuyingAndSending ->
+                <> case reader of
+                    FollowsFlows -> []
+                    ReadsNames _ ->
                         [ waFlowId ex
                         | activity <- M.elems (sdbActivities db)
                         , ex@WasteExchange{waActivityLinkId = Just _} <- nonPlainExchanges activity
                         ]
+    confused = S.fromList [flow | (flows@(_ : _ : _), _) <- keyGroups reader db, flow <- flows]
 
--- | The products two or more activities of the file make.
-sharedProducts :: SimpleDatabase -> S.Set UUID
-sharedProducts db = M.keysSet (M.filter ((> 1) . S.size) (makersByProduct db))
+-- | The products made under a key the format's reader tells them by that two or more activities of the file make products under.
+sharedProducts :: Reader -> SimpleDatabase -> S.Set UUID
+sharedProducts reader db = S.fromList [flow | (flows, makers) <- keyGroups reader db, S.size makers > 1, flow <- flows]
 
 makersByProduct :: SimpleDatabase -> M.Map UUID (S.Set UUID)
 makersByProduct db =
@@ -252,12 +270,16 @@ makersByProduct db =
 tells makers apart by what it can write of them has to find something
 different to write for each.
 -}
-boughtShared :: Asking -> SimpleDatabase -> [(UUID, NE.NonEmpty Activity)]
-boughtShared asking db =
+boughtShared :: Reader -> SimpleDatabase -> [(UUID, NE.NonEmpty Activity)]
+boughtShared reader db =
     [ (flow, makers)
-    | flow <- S.toList (namedProducts asking db)
-    , Just makers <- [NE.nonEmpty [a | ((_, p), a) <- M.toList (sdbActivities db), p == flow]]
+    | (flows@(flow : _), _) <- keyGroups reader db
+    , any (`S.member` named) flows
+    , Just makers <- [NE.nonEmpty (concatMap (\f -> foldMap NE.toList (M.lookup f makersOf)) flows)]
     ]
+  where
+    named = namedProducts reader db
+    makersOf = groupInOrder [(p, a) | ((_, p), a) <- M.toList (sdbActivities db)]
 
 -- | The makers that write the same thing under a key, in groups of two or more.
 clashing :: (Ord k) => (Activity -> k) -> NE.NonEmpty Activity -> [NE.NonEmpty Activity]
@@ -267,8 +289,8 @@ clashing key makers = filter ((> 1) . NE.length) (NE.groupAllWith key (NE.toList
 those linked to a supplier nothing loaded holds, and those of a shared product
 linked to no maker, which no longer meet a product row named by its maker.
 -}
-unnamedWarnings :: Dependencies -> SimpleDatabase -> [ExportNote]
-unnamedWarnings deps db =
+unnamedWarnings :: Reader -> Dependencies -> SimpleDatabase -> [ExportNote]
+unnamedWarnings reader deps db =
     [ itemized Changed (T.pack (show (length dangling)) <> " inputs link to a supplier neither the database nor its dependencies hold, so a re-import looks for one by the product alone:") dangling
     | not (null dangling)
     ]
@@ -281,7 +303,7 @@ unnamedWarnings deps db =
         | (key, act) <- M.toList (sdbActivities db)
         , (i, ex@TechnosphereExchange{techRole = Input}) <- zip [0 ..] (exchanges act)
         ]
-    maker = makerOf deps db
+    maker = makerOf reader deps db
     dangling = [line | (line, Dangling _, _) <- inputs]
     unlinked = [line | (line, NoLink, flow) <- inputs, S.member flow shared]
-    shared = sharedProducts db
+    shared = sharedProducts reader db
