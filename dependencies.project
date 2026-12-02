@@ -16,3 +16,8 @@ constraints: insert-ordered-containers < 0.3
 -- so a macOS Intel build that resolves afresh fails. Hold the 1.x series until
 -- an upstream release assembles there.
 constraints: crypton < 2
+
+-- zip reads the packages a ZIP64 export makes. Its BZip2 and Zstandard methods
+-- would link the system's C libraries, and no archive the engine reads needs them.
+package zip
+  flags: +disable-bzip2 +disable-zstd

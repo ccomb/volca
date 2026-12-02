@@ -29,6 +29,7 @@ import BrightwayExcel.Writer (
     Cell (..),
     WriterConfig (..),
     checkBrightwayExportable,
+    checkSheetFits,
     defaultWriterConfig,
     formatAmount,
     renderCategories,
@@ -59,6 +60,11 @@ import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
 spec :: Spec
 spec = describe "BrightwayExcel.Writer" $ do
+    describe "checkSheetFits" $
+        it "takes the 1 048 576 rows a sheet holds and refuses one more" $ do
+            checkSheetFits (replicate 1048576 []) `shouldBe` Right ()
+            checkSheetFits (replicate 1048577 []) `shouldSatisfy` isLeft
+
     describe "formatAmount" $ do
         it "prints integers without a decimal point" $
             formatAmount 1 `shouldBe` "1"

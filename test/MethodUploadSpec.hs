@@ -124,7 +124,7 @@ spec = do
 
     -- A publisher may ship one archive per dataset inside a single one.
     describe "an archive holding archives" $ do
-        let zipped = BL.toStrict . zipFiles
+        let zipped = BL.toStrict . either (error . T.unpack) id . zipFiles
             -- What the extraction leaves, relative to the directory it fills,
             -- written with / whatever the platform separates paths with.
             unpacked bytes =
@@ -166,7 +166,7 @@ spec = do
                         UploadData
                             { udName = "Test JSON-LD method"
                             , udDescription = Nothing
-                            , udZipData = miniImpactCategoryJson
+                            , udContent = UploadedBytes miniImpactCategoryJson
                             }
                 result <- handleUpload tmp payload (\_ -> pure ())
                 case result of
@@ -233,7 +233,7 @@ spec = do
                         UploadData
                             { udName = "Test JSON-LD method"
                             , udDescription = Nothing
-                            , udZipData = miniImpactCategoryJson
+                            , udContent = UploadedBytes miniImpactCategoryJson
                             }
                 Right res <- handleUpload tmp payload (\_ -> pure ())
                 let mc =

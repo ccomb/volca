@@ -93,6 +93,7 @@ which `scripts/collect-haskell-licenses.py` writes from the build plan.
 | wai-extra | MIT | <https://hackage.haskell.org/package/wai-extra> |
 | warp | MIT | <https://hackage.haskell.org/package/warp> |
 | xeno | BSD-3-Clause | <https://hackage.haskell.org/package/xeno> |
+| zip | BSD-3-Clause | <https://hackage.haskell.org/package/zip> |
 | zip-archive | BSD-3-Clause | <https://hackage.haskell.org/package/zip-archive> |
 | zip-stream | BSD-3-Clause | <https://hackage.haskell.org/package/zip-stream> |
 | zstd | BSD-3-Clause | <https://hackage.haskell.org/package/zstd> |
