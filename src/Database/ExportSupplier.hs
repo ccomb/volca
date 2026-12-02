@@ -149,9 +149,10 @@ data Maker
 
 {- | The supplier of the exchange at this place of this consumer. An avoided
 product names what it stands in for the same way an input names what it buys,
-and a waste names the treatment it is sent to, in the file or in a dependency,
-whichever way the source wrote it. Applied to a database once, it works out
-the products several activities make once.
+and a waste names the treatment it is sent to: one of the file, whichever way
+the source wrote the waste, or one of a dependency, when the source wrote it
+as an output. Applied to a database once, it works out the products several
+activities make once.
 -}
 makerOf :: Reader -> Dependencies -> SimpleDatabase -> (UUID, UUID) -> (Int, Exchange) -> Maker
 makerOf reader (Dependencies deps) db = \(act, prod) (position, ex) -> case ex of
@@ -171,7 +172,10 @@ makerOf reader (Dependencies deps) db = \(act, prod) (position, ex) -> case ex o
     WasteExchange{} -> NoLink
   where
     -- The line asks for the product itself, so "asked" adds nothing to "made by several".
+    shared :: S.Set UUID
     shared = sharedProducts reader db
+
+    inFile :: UUID -> Activity -> Maker
     inFile flow maker = if S.member flow shared then OneOfMakers maker else SoleMaker maker
 
 -- | Whether a dependency supplies the exchange.
@@ -285,9 +289,10 @@ boughtShared reader db =
 clashing :: (Ord k) => (Activity -> k) -> NE.NonEmpty Activity -> [NE.NonEmpty Activity]
 clashing key makers = filter ((> 1) . NE.length) (NE.groupAllWith key (NE.toList makers))
 
-{- | What a format naming suppliers says of the inputs it could name none for:
-those linked to a supplier nothing loaded holds, and those of a shared product
-linked to no maker, which no longer meet a product row named by its maker.
+{- | What a format naming suppliers says of the rows it could name none for:
+inputs linked to a supplier nothing loaded holds, inputs of a shared product
+linked to no maker, which no longer meet a product row named by its maker, and
+wastes sent to a treatment it cannot name.
 -}
 unnamedWarnings :: Reader -> Dependencies -> SimpleDatabase -> [ExportNote]
 unnamedWarnings reader deps db =
@@ -296,6 +301,9 @@ unnamedWarnings reader deps db =
     ]
         <> [ itemized Changed (T.pack (show (length unlinked)) <> " inputs consume a product several processes make and link to none of them, so a re-import links them to none:") unlinked
            | not (null unlinked)
+           ]
+        <> [ itemized Changed (T.pack (show (length unsent)) <> " wastes are sent to a treatment the file does not hold and the export cannot name, so a re-import looks for one by the waste alone:") unsent
+           | not (null unsent)
            ]
   where
     inputs =
@@ -306,4 +314,11 @@ unnamedWarnings reader deps db =
     maker = makerOf reader deps db
     dangling = [line | (line, Dangling _, _) <- inputs]
     unlinked = [line | (line, NoLink, flow) <- inputs, S.member flow shared]
+    -- A waste naming a treatment the file and its dependencies answer for is written with it.
+    unsent =
+        [ activityName act <> " · " <> maybe "?" wfName (M.lookup (waFlowId ex) (sdbWasteFlows db))
+        | (key, act) <- M.toList (sdbActivities db)
+        , (i, ex@WasteExchange{waActivityLinkId = Just _}) <- zip [0 ..] (exchanges act)
+        , NoLink <- [maker key (i, ex)]
+        ]
     shared = sharedProducts reader db
