@@ -27,7 +27,7 @@ import UnitConversion (defaultUnitConfig)
 import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
 import SubstanceRegistry (CASNumber (..))
-import SynonymDB (emptySynonymDB)
+import SynonymDB (buildFromPairs, emptySynonymDB)
 import Types (
     BiosphereFlow (..),
     Medium (..),
@@ -150,3 +150,28 @@ spec = describe "CAS bridge ambiguity guard" $ do
 
         it "a suffixed flow keeps its own region's projected value" $
             fmap cfValue (lookupCFForFlow M.empty tables (bfId chFlow) (Just chFlow)) `shouldBe` Just 1.44
+
+    describe "a located air line reached by its CAS alone" $ do
+        -- The method writes ammonia under a name no synonym knows, so the line
+        -- reaches the database's "Ammonia" by CAS only. The copy projected for
+        -- "Ammonia, FR" carries France's value; that variance is one of place,
+        -- which the activity's location already dispatches for a flow that
+        -- names none, so it must not close the bridge "Ammonia" is read through.
+        let nh3 = Just "7664-41-7"
+            airCF i v loc = (mkCF i "NH3" "" nh3 v){mcfDirection = Output, mcfCompartment = Just (Compartment "air" "" ""), mcfConsumerLocation = loc}
+            airFlow i name = (mkFlow i name nh3){bfCompartment = Just (VT.Compartment Air Nothing)}
+            plainFlow = airFlow 20 "Ammonia"
+            frFlow = airFlow 21 "Ammonia, FR"
+            bioFlows = M.fromList [(bfId f, f) | f <- [plainFlow, frFlow]]
+            mappings = [(airCF i v loc, Just (Resolution plainFlow ByCAS)) | (i, v, loc) <- [(1, 3.02, Nothing), (2, 0.857, Just "FR")]]
+            -- The registry knows "Ammonia", so the copy reaches "Ammonia, FR"
+            -- through the group of the flow the line resolved to.
+            synDB = buildFromPairs [("Ammonia", "Ammonia, anhydrous")]
+            tables = buildMethodTables mempty defaultUnitConfig M.empty (projectRegionalFlows synDB bioFlows mappings)
+            scoreOf f = fmap cfValue (lookupCFForFlow M.empty tables (bfId f) (Just f))
+
+        it "keeps the unsuffixed flow on the bridged factor" $
+            scoreOf plainFlow `shouldBe` Just 3.02
+
+        it "gives the suffixed flow its country's factor" $
+            scoreOf frFlow `shouldBe` Just 0.857

@@ -209,7 +209,7 @@ spec = describe "projectRegionalFlows" $ do
         projected (projectRegionalFlows outSynDB airFlows [(cfNH3, Just (Resolution bareAmmonia BySynonym))])
             `shouldContain` [("Ammonia, FR", Nothing, 0.857)]
 
-    it "leaves a release flow alone under a method located only on withdrawals" $ do
+    it "still gives a release flow the world average under a method located only on withdrawals" $ do
         let releaseRoW =
                 (mkResourceFlow 25 "Water, RoW")
                     { bfCompartment = Just (VT.Compartment Water Nothing)

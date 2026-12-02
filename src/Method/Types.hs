@@ -162,7 +162,8 @@ data MethodCollection = MethodCollection
     , mcScoringSets :: ![ScoringSet]
     , mcUnregionalized :: ![Text]
     {- ^ The categories scored without regionalization: their located factors
-    are dropped, so each flow falls back to the category's unlocated one. Set
+    are dropped, so each flow falls back to the category's unlocated one,
+    except a flow that names its region, which keeps that region's. Set
     from the configuration's @global-methods@ for a collection it declares,
     and by its journal for one that keeps a journal.
     -}

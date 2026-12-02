@@ -1820,9 +1820,12 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
     -- attached. So located rows abstain only as such – against a database
     -- that writes its regions into flow names,
     -- 'projectRegionalFlows' has already materialized them into
-    -- region-less copies upstream, and those copies do vote: no location
-    -- can dispatch the variance on that pairing, so both CAS bridges must
-    -- refuse instead. Values compare without
+    -- region-less copies upstream, and in water and resources those copies
+    -- do vote: no location can dispatch the variance on that pairing, so
+    -- both CAS bridges must refuse instead. An emission's copy does not: an
+    -- unsuffixed air flow is already read at its activity's place, so its
+    -- copy proves no distinction by name, and its vote would take the
+    -- bridged factor away from every flow that names no region. Values compare without
     -- their unit: the read path unit-converts the bridged CF anyway, and
     -- pattern-expanded rows carry each flow's own unit, which is flow
     -- diversity, not authored discrimination.
@@ -1836,13 +1839,21 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
         M.fromListWith
             S.union
             [ ((casNo, medium, Subcompartment subClass), S.singleton (mcfValue cf))
-            | (cf, _) <- mappings
+            | (cf, mflow) <- mappings
             , Just cas <- [mcfCAS cf]
             , Just casNo <- [SR.casKey cas]
             , Nothing <- [mcfConsumerLocation cf]
             , Just (medium, Subcompartment normSub) <- [cfMediumSub cmap cf]
+            , not (isEmissionCopy medium cf mflow)
             , let subClass = normSub
             ]
+    -- A copy 'projectRegionalFlows' made for an emission: the line names no
+    -- region, the flow it serves does.
+    isEmissionCopy medium cf (Just (Resolution flow BySynonym)) =
+        medium `notElem` [Just NaturalResource, Just Water]
+            && isNothing (snd (extractLocationSuffix (mcfFlowName cf)))
+            && isJust (snd (extractLocationSuffix (bfName flow)))
+    isEmissionCopy _ _ _ = False
 
     -- Two rows colliding on one CAS key agree on their value unless
     -- 'casDiscriminated' has already dropped the key; what is left to choose

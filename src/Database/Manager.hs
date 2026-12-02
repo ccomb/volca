@@ -1207,6 +1207,8 @@ buildMethodTablesFor manager dbName collection db method = do
     -- regionalization: drop its located CFs so the broadcast (global) path, the
     -- method's own unlocated default CF, is the single answer, matching a
     -- reference distribution that flattened the spatial factors to a global value.
+    -- A flow that names its region keeps that region's CF: 'projectRegionalFlows'
+    -- has already written it as an unlocated line, which this does not drop.
     -- This assumes the method carries such an unlocated default for the flows in
     -- question; a method whose CFs are all region-tagged would be left with none.
     -- The loader warns when such a name matches no method.
