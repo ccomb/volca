@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -78,9 +79,11 @@ class Server:
             port: Override the configured port. ``"auto"`` asks the engine to
                 bind an OS-assigned free port atomically. ``0`` reads the
                 config (or uses 8080), preserving the original API.
-            binary: Name or path of the volca binary. Looked up on PATH if
-                not absolute. Left at ``"volca"``, ``VOLCA_BINARY`` names a
-                local build, which then needs ``VOLCA_DATA_DIR``, the data
+            binary: Name or path of the volca binary. A bare name is looked
+                up in the shared install, then on PATH; a path with a directory
+                part names that file, and a missing one makes :meth:`start`
+                fail rather than run another engine. Left at ``"volca"``,
+                ``VOLCA_BINARY`` names a local build, which then needs ``VOLCA_DATA_DIR``, the data
                 directory of the same build.
             databases: Databases to declare, name to path, in place of a
                 ``config``. They start unloaded: load each with
@@ -143,7 +146,10 @@ class Server:
           0. ``VOLCA_BINARY`` when ``self.binary`` is left at ``"volca"``,
              refused without ``VOLCA_DATA_DIR`` (the released data would not
              match a local build).
-          1. ``self.binary`` if it is an existing file.
+          1. ``self.binary`` if it is an existing file. A value with a
+             directory part (``dist/volca``) names that file and no other,
+             with ``.exe`` added on Windows: when it is missing the lookup
+             stops there rather than start an engine of another build.
           2. The shared install root (``platformdirs.user_data_dir``),
              populated by :func:`volca.download`, ``install.sh``, or
              ``install.ps1`` interchangeably.
@@ -161,6 +167,11 @@ class Server:
             return os.environ["VOLCA_BINARY"]
         if Path(self.binary).is_file():
             return self.binary
+        if Path(self.binary).name != self.binary:
+            # Windows runs "dist\\volca" as "dist\\volca.exe", so the path names that file too.
+            if sys.platform == "win32" and Path(self.binary + ".exe").is_file():
+                return self.binary + ".exe"
+            raise FileNotFoundError(f"No volca binary at '{self.binary}'.")
         installed = _download.installed_binary()
         if installed is not None:
             return str(installed)

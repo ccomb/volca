@@ -1,13 +1,16 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module CrateSpec (spec) where
 
 import Codec.Archive.Zip (Archive (..), Entry (..), filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Conduit (runConduit, sinkLazy, (.|))
+import Control.Monad (void)
 import Crypto.Hash (Digest, SHA256, hashlazy)
 import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
@@ -17,6 +20,9 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
+import System.Directory (doesDirectoryExist)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..), SoftwareConfig (..))
@@ -24,9 +30,9 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Database.Crate
 import Database.ExportNote (ExportReport (..), NoteLevel (..), changed, itemized)
 import Database.SystemModel (Rule (..), Traced (..), parseSystemModel)
-import Database.Upload (DatabaseFormat (..), WritableFormat (..))
+import Database.Upload (DatabaseFormat (..), UploadContent (..), UploadData (..), WritableFormat (..), handleUpload)
 import Types (Acceptance (..), AllocationProperty (..), Attribution (..), Disclosure (..), FileReading (..), GeographyPolicy (..), Licence (..), OwnLicence (..), Permission (..), Reading (..), Reason (..), Release (..), StandardLicence (..), UsageCount (..))
-import Zip (zipFiles)
+import qualified Zip
 
 ecoinvent :: Release
 ecoinvent = Release{releaseName = "ecoinvent", releaseVersion = "3.12", releaseSystemModel = Just "Allocation, cut-off by classification"}
@@ -93,7 +99,26 @@ showDigest bytes = T.pack (show (hashlazy bytes :: Digest SHA256))
 
 -- | The package of this export, written out as it would be sent.
 packed :: Text -> CrateInput -> IO BL.ByteString
-packed name input' = runConduit (packageExport name input' payload .| sinkLazy)
+packed name input' = runConduit (packageExport name input' (Zip.Measured (BL.length payload)) payload .| sinkLazy)
+
+-- | A zip of these entries, for a fixture whose names all fit.
+zipped :: [(FilePath, BS.ByteString)] -> BL.ByteString
+zipped = either (error . T.unpack) id . Zip.zipFiles
+
+-- | A package as an upload opens it: its export saved beside it, then read back.
+data Opened = Opened {oPayload :: BL.ByteString, oLicence :: Licence, oRequires :: [Required]}
+    deriving (Eq, Show)
+
+opened :: BL.ByteString -> IO (Either Text (Maybe Opened))
+opened bytes = withSystemTempDirectory "package" $ \dir -> do
+    let archive = dir </> "upload"
+        saved = dir </> "export"
+    BL.writeFile archive bytes
+    openPackage archive >>= \case
+        Right (Just package) ->
+            savePayload archive package saved
+                >>= traverse (\() -> (\export -> Just (Opened (BL.fromStrict export) (pkLicence package) (pkRequires package))) <$> BS.readFile saved)
+        unopened -> pure (Nothing <$ unopened)
 
 -- | The entity of the graph with this @\@id@, when there is exactly one.
 entity :: Text -> Value -> Maybe Value
@@ -205,7 +230,7 @@ spec = do
             packaged <- packed "allocation" child
             filesInArchive (toArchive packaged) `shouldContain` ["allocation-data.csv"]
             filesInArchive (toArchive packaged) `shouldContain` ["allocation.csv"]
-            fmap pkPayload <$> openPackage packaged `shouldBe` Right (Just payload)
+            fmap (fmap oPayload) <$> opened packaged `shouldReturn` Right (Just payload)
 
         -- An engine that reads exactly one file in the package must keep reading an unchanged database's.
         it "adds only its report and its page beside an unchanged database's export, whatever its licence" $ do
@@ -257,7 +282,7 @@ spec = do
 
         it "reads back as its export alone, requiring no more than it did" $ do
             bytes <- packaged
-            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [Declared ecoinvent]))
+            fmap (fmap (\p -> (oPayload p, oLicence p, oRequires p))) <$> opened bytes `shouldReturn` Right (Just (payload, own, [Declared ecoinvent]))
 
     describe "a child's package" $ do
         let modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Nothing}}
@@ -292,7 +317,7 @@ spec = do
 
         it "reads back as its export alone" $ do
             bytes <- packaged
-            fmap pkPayload <$> openPackage bytes `shouldBe` Right (Just payload)
+            fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
     describe "a package whose flows were renamed after a target" $ do
         let renamed = (input LicenceUnstated){ciRenamedAfter = Just (RenamedFlows "the flow list reader-flows" "source_name,target_name\r\nMercury,Mercury\r\n")}
@@ -306,39 +331,81 @@ spec = do
 
         it "reads back as its export alone" $ do
             bytes <- packed "bread" renamed
-            fmap pkPayload <$> openPackage bytes `shouldBe` Right (Just payload)
+            fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
     describe "openPackage" $ do
         let own = LicenceOwn OwnLicence{ownText = "Members only", ownRefused = S.fromList [Resell], ownAttribution = AttributionNotRequired, ownAcceptance = AcceptanceAsked (Counted ReadersNamed)}
         it "reads back the export, its licence and the releases it requires" $ do
             bytes <- packed "bread" (input own)
-            fmap (\p -> (pkPayload p, pkLicence p, pkRequires p)) <$> openPackage bytes `shouldBe` Right (Just (payload, own, [Declared ecoinvent]))
+            fmap (fmap (\p -> (oPayload p, oLicence p, oRequires p))) <$> opened bytes `shouldReturn` Right (Just (payload, own, [Declared ecoinvent]))
 
         it "reads back a release that is not declared" $ do
             let undeclared = (input LicenceUnstated){ciRequires = [Declared ecoinvent, Undeclared "B"]}
             bytes <- packed "bread" undeclared
-            fmap pkRequires <$> openPackage bytes `shouldBe` Right (Just [Declared ecoinvent, Undeclared "B"])
+            fmap (fmap oRequires) <$> opened bytes `shouldReturn` Right (Just [Declared ecoinvent, Undeclared "B"])
             let release = entity "#release-1" (crateMetadata "bread" undeclared measuredPayload)
             (release >>= field "name") `shouldBe` Just (String "B")
             (release >>= field "version") `shouldBe` Nothing
             (release >>= field "description" >>= text) `shouldSatisfy` maybe False ("not declared" `T.isInfixOf`)
 
+        it "reads back the package of a database whose name no zip reader takes as a file name" $ do
+            bytes <- packed "Bakery: bread/2025" (input own)
+            filesInArchive (toArchive bytes) `shouldContain` ["bakery-bread-2025.zip"]
+            fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
+
+        it "reads back the package of a database named like a device Windows reserves" $ do
+            bytes <- packed "aux" (input own)
+            fmap (fmap oLicence) <$> opened bytes `shouldReturn` Right (Just own)
+
+        it "refuses an upload whose end record declares a directory past the end of the file" $ do
+            let forged = "PK\x05\x06" <> BL.replicate 8 0 <> "\xFF\xFF\xFF\xFF" <> BL.replicate 6 0
+            (either (T.isInfixOf "past the end") (const False) <$> opened forged) `shouldReturn` True
+
+        it "reads back a package whose export was written as it was read, in ZIP64" $ do
+            bytes <- runConduit (packageExport "bread" (input own) Zip.Unmeasured payload .| sinkLazy)
+            BL.toStrict bytes `shouldSatisfy` BS.isInfixOf "PK\x06\x06"
+            fmap (fmap (\p -> (oPayload p, oLicence p))) <$> opened bytes `shouldReturn` Right (Just (payload, own))
+
+        it "reads back a package of more than 65 535 entries, whose count only ZIP64 holds" $ do
+            let filler = [("filler/" <> show i <> ".txt", "") | i <- [1 .. 65535 :: Int]]
+                bytes = zipped (("ro-crate-metadata.json", BL.toStrict (encode (crate own))) : ("bread.zip", BL.toStrict payload) : filler)
+            fmap (fmap (\p -> (oPayload p, oLicence p))) <$> opened bytes `shouldReturn` Right (Just (payload, own))
+
         it "reads a standard licence back from its SPDX page" $ do
             bytes <- packed "bread" (input (LicenceStandard CCBY))
-            fmap pkLicence <$> openPackage bytes `shouldBe` Right (Just (LicenceStandard CCBY))
+            fmap (fmap oLicence) <$> opened bytes `shouldReturn` Right (Just (LicenceStandard CCBY))
 
         it "refuses an export changed after it was packaged" $ do
-            let tampered = zipFiles [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")]
-            fmap pkPayload <$> openPackage tampered `shouldBe` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
+            let tampered = zipped [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")]
+            fmap (fmap oPayload) <$> opened tampered `shouldReturn` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
+
+        it "leaves nothing behind when an upload carries an export changed after it was packaged" $
+            withSystemTempDirectory "uploads" $ \dir -> do
+                let archive = dir </> "upload"
+                BL.writeFile archive (zipped [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")])
+                Right (Just package) <- openPackage archive
+                uploaded <- handleUpload (dir </> "databases") (UploadData "Bread" Nothing (WrittenBy (savePayload archive package))) (const (pure ()))
+                void uploaded `shouldBe` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
+                doesDirectoryExist (dir </> "databases" </> "bread") `shouldReturn` False
 
         it "reads back a package written with its export under payload/" $
-            fmap (\p -> (pkPayload p, pkRequires p)) <$> openPackage legacyPackage `shouldBe` Right (Just (payload, [Declared ecoinvent]))
+            fmap (fmap (\p -> (oPayload p, oRequires p))) <$> opened legacyPackage `shouldReturn` Right (Just (payload, [Declared ecoinvent]))
 
         it "reads a zip without a description as no package" $
-            fmap pkPayload <$> openPackage (zipFiles [("data.csv", "a,b")]) `shouldBe` Right Nothing
+            fmap (fmap oPayload) <$> opened (zipped [("data.csv", "a,b")]) `shouldReturn` Right Nothing
 
         it "reads bytes that are no zip as no package" $
-            fmap pkPayload <$> openPackage "<?xml version=\"1.0\"?>" `shouldBe` Right Nothing
+            fmap (fmap oPayload) <$> opened "<?xml version=\"1.0\"?>" `shouldReturn` Right Nothing
+
+    describe "payloadOf" $ do
+        it "names the export after the database in plain letters and digits" $
+            payloadFile (payloadOf "Bakery: bread/2025" SimaProCSV) `shouldBe` "bakery-bread-2025.csv"
+        it "names it database when no plain letter or digit is left" $
+            payloadFile (payloadOf "\25968\25454" SimaProCSV) `shouldBe` "database.csv"
+        it "keeps it apart from a file the package carries, whatever the case" $
+            payloadFile (payloadOf "Allocation" SimaProCSV) `shouldBe` "allocation-data.csv"
+        it "keeps it apart from a device Windows reserves, whose name zip readers refuse" $
+            map (\name -> payloadFile (payloadOf name SimaProCSV)) ["aux", "CON", "com1"] `shouldBe` ["aux-data.csv", "con-data.csv", "com1-data.csv"]
 
     describe "parsePackaging" $ do
         it "packages an export when the request says nothing" $ parsePackaging Nothing Nothing `shouldBe` Right RoCrate
@@ -369,7 +436,7 @@ spec = do
     -- A package as the engine wrote it before its export moved to the root: under payload/, with no main entity.
     legacyPackage :: BL.ByteString
     legacyPackage =
-        zipFiles
+        zipped
             [
                 ( "ro-crate-metadata.json"
                 , BL.toStrict . encode $

@@ -1138,9 +1138,11 @@ unitWarnings renamed =
 {- | Each elementary flow placed in SimaPro's words, read through the
 compartment table: SimaPro links a flow by its name and the word for its place,
 and reads no other spelling of that place. Only the word changes: the medium
-decides the section, which the table may read otherwise. A word already
-SimaPro's stays. A place SimaPro has no word for keeps the database's, and is
-said when a line writes it.
+decides the section, which the table may read otherwise, unless it is the
+medium the section reads back: Final waste flows holds the inventory
+indicators too, and reads every row as waste, where the table puts an
+indicator of waste. A word already SimaPro's stays. A place SimaPro has no
+word for keeps the database's, and is said when a line writes it.
 -}
 inSimaProWords :: CompartmentMap -> SimpleDatabase -> (SimpleDatabase, [ExportNote])
 inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null unspelt)])
@@ -1151,11 +1153,23 @@ inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null
     respell :: BiosphereFlow -> (BiosphereFlow, Maybe Text)
     respell flow = case bfCompartment flow of
         Just (Compartment medium sub)
-            | Just place <- simaProPlace shippedSimaProSpelling cmap flow, compartmentName place == medium -> (flow{bfCompartment = Just place}, Nothing)
+            | Just place <- simaProPlace shippedSimaProSpelling cmap flow, compartmentName place == readBack medium -> (flow{bfCompartment = Just place}, Nothing)
             -- A medium SimaPro gives no words for is written as it always was.
             | S.member (medium, fromMaybe "" sub) simaProWords || S.notMember medium (S.map fst simaProWords) -> (flow, Nothing)
             | otherwise -> (flow, Just (mediumText medium <> ", " <> fromMaybe "" sub))
         Nothing -> (flow, Nothing)
+
+    readBack :: Medium -> Medium
+    readBack = \case
+        InventoryIndicator -> Waste
+        Air -> Air
+        Water -> Water
+        Soil -> Soil
+        NaturalResource -> NaturalResource
+        Economic -> Economic
+        Waste -> Waste
+        Social -> Social
+        Immaterial -> Immaterial
 
     simaProWords :: S.Set (Medium, Text)
     simaProWords = S.fromList [(medium, spelt) | ((medium, _), spelt) <- M.toList shippedSimaProSpelling]

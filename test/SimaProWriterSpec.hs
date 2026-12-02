@@ -427,6 +427,18 @@ spec = describe "SimaPro.Writer round-trip" $ do
                 unused = BiosphereFlow (testUUID 0xc1) "Unused emission" (testUUID 0x01) M.empty Nothing Nothing (Just (Compartment Air (Just "beside the chimney")))
             snd (inSimaProWords compartments db{sdbBioFlows = M.insert (bfId unused) unused (sdbBioFlows db)}) `shouldBe` []
 
+        -- Final waste flows holds the inventory indicators too, and reads every
+        -- row back as waste, where the table puts an indicator of waste: with
+        -- "waste" beside it, it came back as waste in waste, a place the table
+        -- knows nothing of.
+        it "writes an indicator of waste where the table puts it, and reads it back there" $ do
+            let (db, said) = inSimaProWords compartments (emissionDb (Just (Compartment InventoryIndicator (Just "waste"))))
+            out <- serBytes db
+            firstRowUnder out "Final waste flows" `shouldBe` ["Some emission;;kg;0.5;Undefined;;;;;;"]
+            said `shouldBe` []
+            back <- loadBytes out
+            map bfCompartment (M.elems (sdbBioFlows back)) `shouldBe` [Just (Compartment Waste Nothing)]
+
         it "keeps a word that is already SimaPro's, even through a table that does not know it" $ do
             let (db, said) = inSimaProWords mempty (emissionDb (Just (Compartment Air (Just "high. pop."))))
             serBytes db >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
