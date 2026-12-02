@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -61,6 +62,14 @@ def test_find_binary_refuses_a_missing_path(tmp_path: Path):
         srv = Server(config="absent.toml", binary=str(tmp_path / "gone" / "volca"))
         with pytest.raises(FileNotFoundError, match="gone"):
             srv._find_binary()
+
+
+def test_find_binary_adds_exe_to_a_path_on_windows(tmp_path: Path, monkeypatch):
+    """On Windows, ``dist/volca`` names ``dist/volca.exe``, as the shell runs it."""
+    (tmp_path / "volca.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "platform", "win32")
+    srv = Server(config="absent.toml", binary=str(tmp_path / "volca"))
+    assert srv._find_binary() == str(tmp_path / "volca") + ".exe"
 
 
 def test_find_binary_raises_when_nothing_found(tmp_path: Path, monkeypatch):
