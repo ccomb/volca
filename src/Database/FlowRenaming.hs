@@ -10,10 +10,10 @@ names. When several targets at the source's own place qualify, the one bearing
 the source's name is taken, if only one does; then the one spelling the place
 as the source does, if only one does. A target whose list holds the factors
 of a method then tells the rest apart by them, among those bearing the source's
-name if any do: the one its methods characterise, if only one is; else, when
-all of those it characterises carry the same factors, so that the choice
-changes no score, the source's own identifier, else its own spelling, else the
-smallest identifier. The target must sit at the source's place, spelt through the @same@ rows
+name, else those a synonym pair reached, never by a CAS number alone: the one
+its methods characterise, if only one is; else, when all those it characterises
+carry the same factors, so that the choice changes no score, the source's own
+identifier, else its own spelling, else the smallest identifier. The target must sit at the source's place, spelt through the @same@ rows
 of the compartment table; when the target list has no flow at all at that
 place, at the place a @within@ row says contains it. A SimaPro substance list,
 which files a substance under its medium alone, is matched in the medium, and
@@ -124,9 +124,9 @@ data Match
 data Settled
     = -- | No other target qualified, or one bore the source's name or place alone.
       Alone
-    | -- | The only one the target's methods characterise.
-      Characterised
-    | -- | Taken among the others it holds, which carry the same factors.
+    | -- | The only one the target's methods characterise, with the others that qualified.
+      Characterised (NonEmpty BiosphereFlow)
+    | -- | One of several carrying the same factors, with the others that qualified.
       SameFactors (NonEmpty BiosphereFlow)
     deriving (Show)
 
@@ -262,30 +262,35 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     settle placed found = case sortOn (bfName . fst) found of
         [] -> Unmatched NoCandidate
         [(f, rules)] -> Matched f rules (placed f) Alone
-        (a, _) : (b, _) : more -> case byFactors found of
-            Just (f, rules, settled) -> Matched f rules (placed f) settled
-            Nothing -> Unmatched (Several a b (map fst more))
-    -- Several targets qualify. A name the source bears still outweighs the
-    -- rest, so only those bearing it are looked at, if any do. Among them, the
-    -- one the target's methods characterise, if only one is; when several are
-    -- and their factors agree, any of them gives every score the same, and
-    -- the source's own identifier is taken, else its own spelling, else the
-    -- smallest identifier.
-    byFactors :: [(BiosphereFlow, NonEmpty Rule)] -> Maybe (BiosphereFlow, NonEmpty Rule, Settled)
-    byFactors found
+        (a, _) : (b, _) : more -> fromMaybe (Unmatched (Several a b (map fst more))) (byFactors placed found)
+    -- Several targets qualify. Only those the source's name reached are looked
+    -- at, else those a synonym pair reached: a name outweighs the rest, and a
+    -- CAS number alone may join a family (fossil and biogenic carbon dioxide)
+    -- whose factors tell the members apart, not which one the source is.
+    -- Among them, the one the target's methods characterise, if only one is;
+    -- when several are and their factors agree, any of them gives every score
+    -- the same, and the source's own identifier is taken, else its own
+    -- spelling, else the smallest identifier.
+    byFactors :: (BiosphereFlow -> Place) -> [(BiosphereFlow, NonEmpty Rule)] -> Maybe Match
+    byFactors placed found
         | M.null (rcFactors ctx) = Nothing
         | otherwise = case sortOn pickOrder characterised of
             [] -> Nothing
-            [(f, rules, _)] -> Just (f, rules, Characterised)
-            (f, rules, row) : (other, _, otherRow) : more
-                | all (sameFactors row) (otherRow : [r | (_, _, r) <- more]) -> Just (f, rules, SameFactors (other :| [o | (o, _, _) <- more]))
+            [(f, rules, _)] -> taken f rules Characterised
+            (f, rules, row) : rest
+                | all (\(_, _, other) -> sameFactors row other) rest -> taken f rules SameFactors
                 | otherwise -> Nothing
       where
-        named = case filter (elem SameName . snd) found of
-            [] -> found
+        proven :: [(BiosphereFlow, NonEmpty Rule)]
+        proven = case filter (elem SameName . snd) found of
+            [] -> filter (elem SynonymPair . snd) found
             bearers -> bearers
-        characterised = [(f, rules, row) | (f, rules) <- named, Just row <- [M.lookup (bfId f) (rcFactors ctx)]]
+        characterised :: [(BiosphereFlow, NonEmpty Rule, FactorRow)]
+        characterised = [(f, rules, row) | (f, rules) <- proven, Just row <- [M.lookup (bfId f) (rcFactors ctx)]]
+        pickOrder :: (BiosphereFlow, NonEmpty Rule, FactorRow) -> (Bool, Bool, UUID)
         pickOrder (f, rules, _) = (SameId `notElem` rules, bfName f /= bfName source, bfId f)
+        taken :: BiosphereFlow -> NonEmpty Rule -> (NonEmpty BiosphereFlow -> Settled) -> Maybe Match
+        taken f rules how = Matched f rules (placed f) . how <$> NE.nonEmpty [o | (o, _) <- sortOn (bfName . fst) found, bfId o /= bfId f]
     sameFactors :: FactorRow -> FactorRow -> Bool
     sameFactors a b = M.keysSet a == M.keysSet b && and (M.intersectionWith close a b)
     close :: Double -> Double -> Bool
@@ -390,7 +395,8 @@ renamingFile = "FLOW-RENAMING.csv"
 {- | Every elementary flow some line uses, renamed into its one target or kept,
 with one report row per flow in source name order. The targets are asked in
 order: the flow takes the first that gives it exactly one candidate it can be
-written in; two candidates in one target keep it, whatever the next would say.
+written in, or tells one from the others by its factors; two candidates in one
+target it cannot tell apart keep it, whatever the next would say.
 
 A renamed flow's lines point at the target and are written in its unit, each
 converted by its own unit's factor: a flow's lines may be stated in several
@@ -550,8 +556,9 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
                 , ""
                 , passedOver
                 , case settled of
+                    Alone -> ""
+                    Characterised others -> named (NE.toList others)
                     SameFactors others -> named (NE.toList others)
-                    _ -> ""
                 ]
             -- A line unit that does not convert is written with no factor.
             Kept (UnknownConversion from to) -> ["", "", "", to, "", "", from <> "=", "", "", keptText (UnknownConversion from to), passedOver, ""]
@@ -569,7 +576,7 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         SynonymPair -> "synonym table"
     settledText = \case
         Alone -> []
-        Characterised -> ["characterised"]
+        Characterised _ -> ["characterised"]
         SameFactors _ -> ["same factors"]
     placeText = \case
         SamePlace -> "same"

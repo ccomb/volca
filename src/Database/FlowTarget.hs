@@ -11,7 +11,7 @@ number.
 module Database.FlowTarget (
     FlowTarget (..),
     Subcompartments (..),
-    FactorKey,
+    FactorKey (..),
     FactorRow,
     factorRows,
     readPackageFactors,
@@ -29,7 +29,7 @@ import Data.Either (partitionEithers)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -76,9 +76,17 @@ data FlowTarget = FlowTarget
 factor that applies everywhere), and the unit of the flow it is stated per. A
 factor for France alone is not the factor for everywhere, whatever its value.
 -}
-type FactorKey = (UUID, Maybe Text, Text)
+data FactorKey = FactorKey
+    { fkMethod :: !UUID
+    , fkPlace :: !(Maybe Text)
+    , fkUnit :: !Text
+    }
+    deriving (Eq, Ord, Show)
 
--- | A flow's non-zero factors: a factor written as zero counts in no score, as one not written.
+{- | A flow's factors. A zero written for everywhere counts in no score, as one
+not written, and is left out; a zero written for a place is kept, since there
+it stands in for the factor for everywhere.
+-}
 type FactorRow = M.Map FactorKey Double
 
 -- | Each flow's factors in some methods, patterns and exclusions aside, which characterise families of flows, not a flow.
@@ -86,10 +94,10 @@ factorRows :: [Method] -> M.Map UUID FactorRow
 factorRows methods =
     M.fromListWith
         M.union
-        [ (mcfFlowRef cf, M.singleton (methodId m, mcfConsumerLocation cf, mcfUnit cf) (mcfValue cf))
+        [ (mcfFlowRef cf, M.singleton (FactorKey (methodId m) (mcfConsumerLocation cf) (mcfUnit cf)) (mcfValue cf))
         | m <- methods
         , cf <- methodFactors m
-        , mcfValue cf /= 0
+        , mcfValue cf /= 0 || isJust (mcfConsumerLocation cf)
         , not (isExclusionCF cf || isPatternCF cf)
         ]
 
@@ -105,6 +113,7 @@ readPackageFactors dir = do
     files <- if present then sort . filter ((== ".json") . takeExtension) <$> listDirectory folder else pure []
     foldM (add folder) (Right M.empty) files
   where
+    add :: FilePath -> Either Text (M.Map UUID FactorRow) -> FilePath -> IO (Either Text (M.Map UUID FactorRow))
     add _ failed@(Left _) _ = pure failed
     add folder (Right table) file = do
         bytes <- BS.readFile (folder </> file)

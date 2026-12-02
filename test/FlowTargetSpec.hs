@@ -5,6 +5,7 @@ master data file, a loaded database or a loaded method collection.
 -}
 module FlowTargetSpec (spec) where
 
+import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as BL8
@@ -132,7 +133,7 @@ spec = do
         it "keeps a factor per place it applies to" $ do
             bytes <- BS.readFile "test-data/olca-schema-mini/impact-category-mini.json"
             Right table <- withCategory bytes
-            fmap (sort . map (\((_, place, _), v) -> (place, v)) . M.toList) (M.lookup occupation table)
+            fmap (sort . map (first fkPlace) . M.toList) (M.lookup occupation table)
                 `shouldSatisfy` maybe False (elem (Just "FR", 22.15))
         it "says which category file it cannot read" $
             withCategory "{" >>= (`shouldSatisfy` either ("c.json" `T.isInfixOf`) (const False))

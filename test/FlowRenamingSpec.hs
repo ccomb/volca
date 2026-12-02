@@ -11,6 +11,7 @@ import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -23,7 +24,7 @@ import Test.Hspec
 import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
 import qualified BrightwayExcel.Writer as BE
 import Database.FlowRenaming
-import Database.FlowTarget (FlowTarget (..), Subcompartments (..), flowTargetFromSimaPro)
+import Database.FlowTarget (FactorKey (..), FlowTarget (..), Subcompartments (..), flowTargetFromSimaPro)
 import EcoSpold.Parser1 (generateUnitUUID)
 import qualified EcoSpold.Writer1 as ES1
 import Method.Types (CompartmentMap (..), EnergyDensityMap, Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV, buildEnergyDensityMapFromCSV)
@@ -124,11 +125,11 @@ spec = do
                 twin = flow 2 "Tin" Air air (Just "007440-31-5")
                 rows =
                     [ ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (SameFactors (twin :| [])) "list") []
-                    , ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace Characterised "list") []
+                    , ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (Characterised (twin :| [])) "list") []
                     ]
             drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
                 `shouldBe` [ "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;same factors,same,,,\"Tin (air, urban air close to ground)\""
-                           , "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;characterised,same,,,"
+                           , "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;characterised,same,,,\"Tin (air, urban air close to ground)\""
                            ]
 
 decideSpec :: Spec
@@ -499,14 +500,14 @@ decideFactors :: [(Int, [(Maybe Text, Double)])] -> [BiosphereFlow] -> Biosphere
 decideFactors rows targets =
     decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms [])) (target targets){ftFactors = table})
   where
-    table = M.fromList [(UUID.fromWords 0 0 0 (fromIntegral n), M.fromList [((method, place, "kg"), v) | (place, v) <- fs, v /= 0]) | (n, fs) <- rows]
+    table = M.filter (not . M.null) $ M.fromList [(UUID.fromWords 0 0 0 (fromIntegral n), M.fromList [(FactorKey method place "kg", v) | (place, v) <- fs, v /= 0 || isJust place]) | (n, fs) <- rows]
     method = UUID.fromWords 9 9 9 9
 
 -- | How the target was told from the others, and the others it was told from.
 settledOf :: Match -> (Text, [Text])
 settledOf = \case
     Matched{mSettled = Alone} -> ("alone", [])
-    Matched{mSettled = Characterised} -> ("characterised", [])
+    Matched{mSettled = Characterised others} -> ("characterised", map bfName (toList' others))
     Matched{mSettled = SameFactors others} -> ("same factors", map bfName (toList' others))
     Unmatched _ -> ("kept", [])
   where
@@ -532,11 +533,19 @@ factorSpec = do
     it "takes the only one the method characterises" $ do
         let m = decideFactors [(2, [(Nothing, 1)])] both tin
         fmap bfId (matchTarget m) `shouldBe` Just (bfId eiTin)
-        settledOf m `shouldBe` ("characterised", [])
+        settledOf m `shouldBe` ("characterised", ["Tin"])
     it "keeps the name when the method characterises none of them" $
         seen (decideFactors [(5, [(Nothing, 1)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
-    it "counts a factor written as zero as no factor" $
-        settledOf (decideFactors [(1, [(Nothing, 1), (Just "FR", 0)]), (2, [(Nothing, 1)])] both tin) `shouldBe` ("same factors", ["Tin"])
+    it "counts a factor written as zero for everywhere as no factor" $
+        settledOf (decideFactors [(1, [(Nothing, 0)]), (2, [(Nothing, 1)])] both tin) `shouldBe` ("characterised", ["Tin"])
+    it "counts a factor written as zero for a place, which replaces the factor for everywhere there" $
+        seen (decideFactors [(1, [(Nothing, 1), (Just "FR", 0)]), (2, [(Nothing, 1)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
+    it "never chooses among candidates a CAS number alone reached" $
+        seen (decideFactors [(3, [(Nothing, 1)])] [flow 3 "Carbon dioxide, fossil" Air air co2, flow 4 "Carbon dioxide, biogenic" Air air co2] (flow 9 "CO2 of some kind" Air air co2))
+            `shouldBe` SeenSeveral ["Carbon dioxide, biogenic", "Carbon dioxide, fossil"]
+    it "chooses among candidates a pair of the synonym table reached" $
+        fmap bfName (matchTarget (decideRename (renameContext (RenamingTables defaultUnitConfig mempty compartments (synonyms ["Lead,Lead II", "Lead,Lead IV"])) (target [flow 3 "Lead II" Air air Nothing, flow 4 "Lead IV" Air air Nothing]){ftFactors = M.fromList [(UUID.fromWords 0 0 0 3, M.fromList [(FactorKey (UUID.fromWords 9 9 9 9) Nothing "kg", 1)])]}) (flow 9 "Lead" Air air Nothing)))
+            `shouldBe` Just "Lead II"
     it "does not take a factor for France alone as the factor for everywhere" $
         seen (decideFactors [(1, [(Just "FR", 1)]), (2, [(Nothing, 1)])] both tin) `shouldBe` SeenSeveral ["Tin", "Tin"]
     it "does not pass over a target bearing the source's name for a characterised one of another name" $
