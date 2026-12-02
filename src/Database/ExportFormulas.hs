@@ -168,17 +168,8 @@ exportFormulas dialect scaledBy db =
         unwritten = unwritable dialect databaseUnwritten (activityParameters viewed)
         spelt :: M.Map Text Text
         spelt = M.union (spellings (activityParameters viewed)) databaseSpellings
-        -- What the process can read: its own names, its lines named as parameters
-        -- among them, and the database's. A formula reading anything else reads
-        -- a line the database left out, as the other products of an allocated
-        -- dataset listed at zero ('Database.Allocation.normalise'), and a reader
-        -- would compute it at zero.
-        defined :: S.Set Text
-        defined = S.map T.toLower (M.keysSet (activityParameters viewed) <> M.keysSet (sdbParameters db))
         written :: Text -> Maybe Text
-        written text
-            | any ((`S.notMember` defined) . T.toLower) (Expr.collectIdentifiers Expr.Volca text) = Nothing
-            | otherwise = writtenWith dialect unwritten (Expr.respelt spelt text)
+        written = writtenWith dialect unwritten . Expr.respelt spelt
         (parameters, parametersFrozen) = parametersIn written unwritten (activityName act) (activityParameters act)
         taken = S.map T.toLower (M.keysSet (activityParameters source))
         named = case lineNames dialect of
