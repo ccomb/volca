@@ -139,9 +139,9 @@ dependenciesOf indexed db = do
 
 -- | Who supplies one input, as far as the export can tell.
 data Maker
-    = -- | the one activity of the file making the product: rows name the product alone
+    = -- | the one activity of the file making the product
       SoleMaker !Activity
-    | -- | one of the activities of the file making a product it buys: rows name the maker
+    | -- | one of the activities of the file making a product it buys
       OneOfMakers !Activity
     | -- | an activity of a database it depends on
       InDependency !Elsewhere
@@ -310,16 +310,18 @@ clashing :: (Ord k) => (Activity -> k) -> NE.NonEmpty Activity -> [NE.NonEmpty A
 clashing key makers = filter ((> 1) . NE.length) (NE.groupAllWith key (NE.toList makers))
 
 {- | What a format naming suppliers says of the rows it could name none for:
-inputs linked to a supplier nothing loaded holds, inputs of a shared product
-linked to no maker, which no longer meet a product row named by its maker, and
-wastes sent to a treatment it cannot name.
+inputs linked to a supplier nothing loaded holds, inputs linked to no maker of
+a product whose rows are named by their maker, which no longer meet one, and
+wastes sent to a treatment it cannot name. A format reading names names every
+product the file makes by its maker; one following flows, only those several
+activities make.
 -}
 unnamedWarnings :: Suppliers -> [ExportNote]
 unnamedWarnings suppliers@Suppliers{suReader = reader, suDatabase = db} =
     [ itemized Changed (T.pack (show (length dangling)) <> " inputs link to a supplier neither the database nor its dependencies hold, so a re-import looks for one by the product alone:") dangling
     | not (null dangling)
     ]
-        <> [ itemized Changed (T.pack (show (length unlinked)) <> " inputs consume a product several processes make and link to none of them, so a re-import links them to none:") unlinked
+        <> [ itemized Changed (T.pack (show (length unlinked)) <> " inputs consume a product the file makes and link to none of its makers, so a re-import links them to none:") unlinked
            | not (null unlinked)
            ]
         <> [ itemized Changed (T.pack (show (length unsent)) <> " wastes are sent to a treatment the file does not hold and the export cannot name, so a re-import looks for one by the waste alone:") unsent
@@ -336,12 +338,14 @@ unnamedWarnings suppliers@Suppliers{suReader = reader, suDatabase = db} =
     maker :: (UUID, UUID) -> (Int, Exchange) -> Maker
     maker = makerOf suppliers
 
-    shared :: S.Set UUID
-    shared = sharedProducts reader db
+    namedByMaker :: S.Set UUID
+    namedByMaker = case reader of
+        FollowsFlows -> sharedProducts reader db
+        ReadsNames _ -> M.keysSet (makersByProduct db)
 
     dangling, unlinked, unsent :: [Text]
     dangling = [line | (line, Dangling _, _) <- inputs]
-    unlinked = [line | (line, NoLink, flow) <- inputs, S.member flow shared]
+    unlinked = [line | (line, NoLink, flow) <- inputs, S.member flow namedByMaker]
     -- A waste naming a treatment the file and its dependencies answer for is written with it.
     unsent =
         [ activityName act <> " · " <> maybe "?" wfName (M.lookup (waFlowId ex) (sdbWasteFlows db))

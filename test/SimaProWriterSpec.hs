@@ -40,11 +40,13 @@ import qualified Data.Vector as V
 import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
+import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import Method.Types (buildCompartmentMapFromCSV)
 import SimaPro.Parser (SimaProFile (..), parseSimaProCSV)
 import SimaPro.Writer (
+    WriterConfig (..),
     checkSimaProExportable,
     defaultWriterConfig,
     escapeField,
@@ -478,13 +480,14 @@ spec = describe "SimaPro.Writer round-trip" $ do
         f1 <- serBytes (toSimple d')
         f1 `shouldBe` f0
 
-    it "(b) semantic round-trip: parse(write(D)) is structurally equal to D" $ do
-        original <- parseBytes fixtureCSV
-        f0 <- serBytes (toSimple original)
-        reparsed <- parseBytes f0
+    it "(b) semantic round-trip: load(write(D)) is D, its products named after their makers" $ do
+        loaded <- loadBytes fixtureCSV
+        reloaded <- loadBytes =<< serBytes loaded
         -- The shape now carries esComment/esPedigree, so the structural equality
         -- below also pins per-exchange comment and pedigree across the round-trip.
-        shapeSet reparsed `shouldBe` shapeSet original
+        -- The input names its supplier as the supplier's product row does.
+        shapeSet (tupleOf reloaded) `shouldBe` shapeSet (renamedProducts fixtureDesignations (tupleOf loaded))
+        original <- parseBytes fixtureCSV
         -- Guard against a vacuous pass (both sides dropping the metadata): the
         -- fixture deliberately carries a pedigree quintuple and free-text
         -- comments, so the original parse must actually surface them.
@@ -575,7 +578,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
         original <- parseBytes wasteCSV
         f0 <- serBytes (toSimple original)
         reparsed <- parseBytes f0
-        shapeSet reparsed `shouldBe` shapeSet original
+        shapeSet reparsed `shouldBe` shapeSet (renamedProducts (M.singleton "Treated waste" "Treated waste {FR}| Landfill process | U") original)
         -- Guard against a vacuous pass: the original must actually carry the
         -- section's flow, so the structural equality above is pinning
         -- something. A final waste flow is elementary, filed under its own
@@ -629,17 +632,63 @@ spec = describe "SimaPro.Writer round-trip" $ do
 
     -- A product name alone says nothing about which of the activities making
     -- that product a row bought from, and this format has no column for it: the
-    -- designation is where it goes. A row whose maker travels in the same file
-    -- needs none, the two rows naming each other by the product as they always
-    -- have, so only what the file does not make is designated.
-    it "designates what it buys from outside the file, and only that" $
+    -- designation is where it goes, as SimaPro's exports of ecoinvent put it.
+    -- A row buying from the file names its maker as the maker's product row
+    -- does, so the two stay one string and link.
+    it "designates every product it buys, from the file or from outside it" $
         case serializeSimaProCSV defaultWriterConfig designationDb of
             Left err -> expectationFailure (T.unpack err)
-            Right out ->
+            Right out -> do
                 rowsUnder out "Materials/fuels"
-                    `shouldMatchList` [ "electricity, medium voltage;kg;2;Undefined;0;0;0;"
+                    `shouldMatchList` [ "electricity, medium voltage {IN}| market for electricity, medium voltage | U;kg;2;Undefined;0;0;0;"
                                       , "urea {RER};kg;3;Undefined;0;0;0;"
                                       ]
+                everyRow out
+                    `shouldContain` ["electricity, medium voltage {IN}| market for electricity, medium voltage | U;kg;1;100;not defined;;"]
+
+    it "names every product after its maker, links its rows back, and writes the same file again" $ do
+        f0 <- serBytes =<< loadBytes fixtureCSV
+        once <- loadBytes f0
+        suppliersOf "Butter production" once `shouldBe` [Just ("Cow milk supply", "FR")]
+        f1 <- serBytes once
+        f1 `shouldBe` f0
+
+    it "leaves a product by its name alone when its maker states no location" $
+        case serializeSimaProCSV defaultWriterConfig (onMarket (\a -> a{activityLocation = ""}) designationDb) of
+            Left err -> expectationFailure (T.unpack err)
+            Right out -> do
+                everyRow out `shouldContain` ["electricity, medium voltage;kg;1;100;not defined;;"]
+                rowsUnder out "Materials/fuels" `shouldContain` ["electricity, medium voltage;kg;2;Undefined;0;0;0;"]
+
+    it "ends the designation of a system process with S" $
+        case serializeSimaProCSV defaultWriterConfig (onMarket (\a -> a{activityNativeType = Just (SimaProProcessType "System")}) designationDb) of
+            Left err -> expectationFailure (T.unpack err)
+            Right out ->
+                rowsUnder out "Materials/fuels" `shouldContain` ["electricity, medium voltage {IN}| market for electricity, medium voltage | S;kg;2;Undefined;0;0;0;"]
+
+    -- Braces the parser cannot read a place from would hide the designation's
+    -- place, and each export would append another.
+    it "leaves a product by its name alone when its name holds braces of its own" $
+        case serializeSimaProCSV defaultWriterConfig (electricityNamed "electricity {x}" designationDb) of
+            Left err -> expectationFailure (T.unpack err)
+            Right out -> rowsUnder out "Materials/fuels" `shouldContain` ["electricity {x};kg;2;Undefined;0;0;0;"]
+
+    -- Linked to no maker, the row stays so: named as the maker's row, it would
+    -- link on re-import where the database did not.
+    it "leaves an input of a product the file makes linked to none when it was, and says so" $
+        case serializeSimaProCSVWithWarnings defaultWriterConfig (unlinkedElectricity designationDb) of
+            Left err -> expectationFailure (T.unpack err)
+            Right (out, notes) -> do
+                rowsUnder out "Materials/fuels" `shouldContain` ["electricity, medium voltage;kg;2;Undefined;0;0;0;"]
+                map noteLines notes `shouldSatisfy` any ("1 inputs consume a product the file makes and link to none of its makers" `T.isInfixOf`)
+                db <- loadBytes out
+                suppliersOf "consumer" db `shouldBe` []
+
+    it "refuses a supplier of a dependency the file's own product row would name" $
+        serializeSimaProCSV
+            defaultWriterConfig{wcDependencies = Dependencies (M.singleton (testUUID 0x30, testUUID 0xa2, 1) (Elsewhere "background" "market for electricity, medium voltage" "IN" PositiveReference [] "" []))}
+            (unlinkedElectricity designationDb)
+            `shouldSatisfy` either ("the file makes" `T.isInfixOf`) (const False)
 
     it "leaves a file it wrote linking to itself" $
         case serializeSimaProCSV defaultWriterConfig designationDb of
@@ -687,7 +736,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
                 Left err -> expectationFailure (T.unpack err)
                 Right out -> do
                     firstRowUnder out "Waste to treatment"
-                        `shouldBe` ["spent solvent {CH}| incineration of spent solvent |;kg;0.3;Undefined;0;0;0;"]
+                        `shouldBe` ["spent solvent {CH}| incineration of spent solvent | U;kg;0.3;Undefined;0;0;0;"]
                     db <- loadBytes out
                     let names = M.fromList [(a, activityName act) | ((a, _), act) <- M.toList (sdbActivities db)]
                     [ M.lookup supplier names
@@ -705,7 +754,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
             case serializeSimaProCSV defaultWriterConfig sameNameDb of
                 Left err -> expectationFailure (T.unpack err)
                 Right out -> do
-                    rowsUnder out "Materials/fuels" `shouldBe` ["Thing {IT}| thing production |;kg;2;Undefined;0;0;0;"]
+                    rowsUnder out "Materials/fuels" `shouldBe` ["Thing {IT}| thing production | U;kg;2;Undefined;0;0;0;"]
                     db <- loadBytes out
                     suppliersOf "consumer" db `shouldBe` [Just ("thing production", "IT")]
 
@@ -717,13 +766,13 @@ spec = describe "SimaPro.Writer round-trip" $ do
                         `shouldContain` ["irrigating, per ha", "irrigating, per m3"]
                     db <- loadBytes out
                     sort [tfName f | ((_, p), _) <- M.toList (sdbActivities db), Just f <- [M.lookup p (sdbTechFlows db)], "irrigating" `T.isPrefixOf` tfName f]
-                        `shouldBe` ["irrigating, per ha", "irrigating, per m3"]
+                        `shouldBe` ["irrigating, per ha {CH}| irrigating | U", "irrigating, per m3 {CH}| irrigating | U"]
                     [ tfName <$> M.lookup (techFlowId ex) (sdbTechFlows db)
                       | act <- M.elems (sdbActivities db)
                       , activityName act == "watering"
                       , ex@TechnosphereExchange{techRole = Input} <- exchanges act
                       ]
-                        `shouldBe` [Just "irrigating, per m3"]
+                        `shouldBe` [Just "irrigating, per m3 {CH}| irrigating | U"]
 
         it "leaves to their names products a place after a slash already tells apart" $
             checkSimaProExportable slashPlacedDb `shouldBe` Right ()
@@ -1134,6 +1183,39 @@ rowsUnder out header =
 -- | The first of those rows, for a section a fixture gives one row.
 firstRowUnder :: BS.ByteString -> Text -> [Text]
 firstRowUnder out = take 1 . rowsUnder out
+
+-- | Every line of a written file, its blocks' sections together.
+everyRow :: BS.ByteString -> [Text]
+everyRow out = map (T.dropWhileEnd (== '\r')) (T.lines (TE.decodeUtf8 out))
+
+-- | A database as the parser hands it over, for the shapes to compare.
+tupleOf :: SimpleDatabase -> ([Activity], TechFlowDB, BioFlowDB, WasteFlowDB, UnitDB)
+tupleOf db = (M.elems (sdbActivities db), sdbTechFlows db, sdbBioFlows db, sdbWasteFlows db, sdbUnits db)
+
+-- | The products of a parse renamed as given.
+renamedProducts :: M.Map Text Text -> ([Activity], TechFlowDB, BioFlowDB, WasteFlowDB, UnitDB) -> ([Activity], TechFlowDB, BioFlowDB, WasteFlowDB, UnitDB)
+renamedProducts names (acts, tech, bio, waste, units) = (acts, M.map (\f -> f{tfName = M.findWithDefault (tfName f) (tfName f) names}) tech, bio, waste, units)
+
+-- | The products of 'fixtureCSV', as an export names them after their makers.
+fixtureDesignations :: M.Map Text Text
+fixtureDesignations = M.fromList [("Butter", "Butter {FR}| Butter production | U"), ("Cow milk", "Cow milk {FR}| Cow milk supply | U")]
+
+-- | 'designationDb' with its electricity market changed.
+onMarket :: (Activity -> Activity) -> SimpleDatabase -> SimpleDatabase
+onMarket change db = db{sdbActivities = M.map (\a -> if activityName a == "market for electricity, medium voltage" then change a else a) (sdbActivities db)}
+
+-- | 'designationDb' with its electricity named otherwise.
+electricityNamed :: Text -> SimpleDatabase -> SimpleDatabase
+electricityNamed name db = db{sdbTechFlows = M.map (\f -> if tfName f == "electricity, medium voltage" then f{tfName = name} else f) (sdbTechFlows db)}
+
+-- | 'designationDb' with the consumer's electricity linked to no maker.
+unlinkedElectricity :: SimpleDatabase -> SimpleDatabase
+unlinkedElectricity db = db{sdbActivities = M.map unlink (sdbActivities db)}
+  where
+    unlink a = a{activityLines = packExchanges (map unlinked (exchanges a))}
+    unlinked ex = case ex of
+        TechnosphereExchange{techRole = Input} -> ex{techActivityLinkId = Nothing}
+        _ -> ex
 
 {- | A consumer buying two products it does not make: one from an activity the
 file carries, one from an activity it does not, the second row stating only the

@@ -1,6 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | SimaPro CSV Writer for volca – the inverse of "SimaPro.Parser".
 
@@ -35,8 +36,12 @@ possible. CSV escaping reuses the same rule as 'Matrix.Export.escapeCsvField'.
 == Known lossy round-trips
 
 The writer is a faithful inverse for /SimaPro-origin/ databases: a
-@parse → write → parse@ cycle preserves activities, flows, units, and the LCIA
-inventory exactly (pinned by "SimaProWriterSpec"). It writes the amounts, the
+@parse → write → parse@ cycle preserves activities, units, and the LCIA
+inventory exactly (pinned by "SimaProWriterSpec"). Every product is written
+under its maker's designation, @Wheat grain {FR}| wheat production | U@, as
+SimaPro's exports of ecoinvent name them; one whose name stated no place comes
+back under that designation, and with it a new identifier. A second cycle
+changes nothing. It writes the amounts, the
 parameters and formulas SimaPro reads back unchanged, and only the metadata
 SimaPro itself carries, so a few things present in databases imported from
 /other/ formats are dropped – always score-preserving (the numbers that drive
@@ -109,10 +114,10 @@ import Data.Time (Day, defaultTimeLocale, formatTime)
 import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
 import Database.CrossLinking (normalizeText)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
-import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, inDependency, keyGroups, madeAt, makerOf, namedProducts, noDependencies, productName, unnamedWarnings)
+import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, inDependency, keyGroups, madeAt, makerOf, noDependencies, productName, unnamedWarnings)
 import qualified Expr
 import Method.Types (CompartmentMap)
-import SimaPro.Parser (extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
+import SimaPro.Parser (Located (..), extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
 import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
 import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (normalizeName)
@@ -312,10 +317,11 @@ checkWritable db =
                         <> val
                         <> "\" collides with a SimaPro metadata key, so the parser would"
                         <> " mistake it for a new field and drop it on import."
-    -- A product two activities of the file make is named, on its product rows
-    -- and on every row buying it, by its maker's location and name. A maker
-    -- with no location, two makers of one name at one place, or a product name
-    -- already stating a location leave a re-import nothing to tell them by.
+    -- Every product is named, on its product rows and on every row buying it,
+    -- by its maker's location and name. For a product two activities of the
+    -- file make, a maker with no location, two makers of one name at one
+    -- place, or a product name already stating a location leave a re-import
+    -- nothing to tell them by.
     checkShared =
         case sharedOffenders of
             [] -> Right ()
@@ -500,8 +506,8 @@ unitNameOf :: UnitDB -> UUID -> Text
 unitNameOf units uid = maybe "" unitName (M.lookup uid units)
 
 {- | What an activity is serialized against: the flow and unit catalogs, plus
-the products the file itself makes, which decide whether a row has to designate
-what it buys. Gathered into one record so the per-section helpers take a single
+the products the file itself makes, which a row linked to no maker does not
+designate. Gathered into one record so the per-section helpers take a single
 argument instead of threading four maps positionally (which invites silent
 arg-swaps between maps of the same shape).
 -}
@@ -514,32 +520,43 @@ data Catalogs = Catalogs
     -- ^ Products the file makes, which its own rows name each other by.
     , catSystems :: !(S.Set Text)
     -- ^ The system descriptions the file writes, which a process may name.
-    , catShared :: !(S.Set UUID)
-    -- ^ Products two or more activities of the file make, which rows name by their maker.
     , catMaker :: (UUID, UUID) -> (Int, Exchange) -> Maker
     -- ^ Who supplies the exchange at a place of a consumer.
     }
 
 {- | Where a row's product comes from: the geography, and the activity making it
 where one is known. A designation states no activity without a geography, the
-convention having nowhere to put one.
+convention having nowhere to put one. Built by 'boughtAt' alone, which refuses
+a blank geography or activity: braces or bars around nothing are read back as
+part of the product's name.
 -}
 data BoughtFrom = BoughtFrom
     { bfGeography :: !Text
-    , bfActivity :: !(Maybe Text)
+    , bfMaker :: !(Maybe (Text, Aggregation))
     }
+
+-- | Whether the activity making a product is a unit process or an aggregated system, the letter ending its designation.
+data Aggregation = UnitProcess | SystemProcess
+
+-- | Where a row's product comes from, if the place is stated; the activity is kept where it is named.
+boughtAt :: Text -> Maybe (Text, Aggregation) -> Maybe BoughtFrom
+boughtAt geography maker = do
+    place <- nonEmpty geography
+    pure (BoughtFrom place (maker >>= \(activity, kind) -> (,kind) <$> nonEmpty activity))
 
 {- | How a row designates its product.
 
-SimaPro gives a row one string for it, and the convention a SimaPro export of
-an EcoSpold 2 database follows packs the product, the geography in braces and
-the activity between bars into that string. Written as the product alone, a row
-buying from outside the file says nothing about which of the activities making
-that product it bought from, and a reader is left ranking candidates where the
-source had the answer.
+SimaPro gives a row one string for it, and SimaPro's exports of ecoinvent pack
+the product, the geography in braces, the activity between bars and a letter
+saying unit process or system into that string:
+@Wheat grain {FR}| wheat production | U@. Every row naming a product the file
+makes or a dependency supplies is written so, on the maker's product row and on
+every row buying from it alike, so the two stay one string and link.
 
 A name its own parser already reads a location out of designates its supply
-itself, and is left exactly as its source wrote it.
+itself, and is left exactly as its source wrote it. So is one whose designation
+the parser would not read the same geography back from, such as a name holding
+braces of its own: each export would otherwise append another.
 -}
 designation :: Text -> Maybe BoughtFrom -> Text
 designation product' boughtFrom
@@ -547,15 +564,47 @@ designation product' boughtFrom
     | otherwise = maybe product' designated boughtFrom
   where
     designated :: BoughtFrom -> Text
-    designated from =
-        product' <> " {" <> bfGeography from <> "}" <> maybe "" named (bfActivity from)
+    designated from
+        | (locatedLocation <$> extractLocation written) == Just (bfGeography from) = written
+        | otherwise = product'
+      where
+        written = product' <> " {" <> bfGeography from <> "}" <> foldMap named (bfMaker from)
 
-    named :: Text -> Text
-    named activity = "| " <> activity <> " |"
+    named :: (Text, Aggregation) -> Text
+    named (activity, kind) = "| " <> activity <> " | " <> letter kind
 
--- | How a row names a product made in the file, on the maker and on every row buying from it.
-madeBy :: Activity -> BoughtFrom
-madeBy act = BoughtFrom (madeAt act) (Just (activityName act))
+    letter :: Aggregation -> Text
+    letter = \case
+        UnitProcess -> "U"
+        SystemProcess -> "S"
+
+{- | How every row names a product made in the file: the maker's product row,
+and every row buying it or sending it a waste.
+-}
+madeBy :: Activity -> Maybe BoughtFrom
+madeBy act = boughtAt (madeAt act) (Just (activityName act, aggregationOf act))
+
+{- | What the @Type@ line written for an activity tells SimaPro: @System@ is an
+aggregated process, anything else is read as a unit process.
+-}
+aggregationOf :: Activity -> Aggregation
+aggregationOf act
+    | T.toCaseFold (T.strip (typeLabelOf (activityNativeType act))) == "system" = SystemProcess
+    | otherwise = UnitProcess
+
+{- | How a row names the supplier its maker says it buys from, or the treatment
+it sends a waste to. A row linked to no maker keeps what the source stated of
+its supply, if anything: written as a maker's, it would link on re-import where
+the database did not.
+-}
+suppliedBy :: Maybe BoughtFrom -> Maker -> Maybe BoughtFrom
+suppliedBy stated = \case
+    SoleMaker maker -> madeBy maker
+    OneOfMakers maker -> madeBy maker
+    -- shortcut: a dependency's supplier carries no activity type here, so it is written a unit process; carry it in 'Elsewhere' when one is a system.
+    InDependency e -> boughtAt (elLocation e) (Just (elActivity e, UnitProcess))
+    Dangling _ -> stated
+    NoLink -> stated
 
 -- | A field a source left blank states nothing, and is not written as if it did.
 nonEmpty :: Text -> Maybe Text
@@ -704,24 +753,17 @@ techInputLine cats maker TechnosphereExchange{..} = case techRole of
     Coproduct -> Nothing
     AvoidedProduct -> Nothing
   where
-    {- Where the row bought, for a row that has to say it. A supplier in a
-    dependency is named by its location and its activity ('checkLocatedSuppliers'
-    has made sure it has a location), and so is the maker of a product several
-    activities of the file make, which its own product row names alike. Another
-    maker in the file names its product alone, as its product row does:
-    designating one side alone would part them. -}
+    {- Where the row bought: its maker, in the file or in a dependency, as
+    'suppliedBy' names it. A row linked to none keeps the place it states, and
+    the supplier it claims, unless the file makes the product: its maker's row
+    is named after the maker, and a row stating the same would link to it on
+    re-import where the database did not. -}
     boughtFrom :: Maybe BoughtFrom
-    boughtFrom = case maker of
-        InDependency e -> Just (BoughtFrom (elLocation e) (Just (elActivity e)))
-        OneOfMakers supplier -> Just (madeBy supplier)
-        SoleMaker _ -> stated
-        Dangling _ -> stated
-        NoLink -> stated
+    boughtFrom = suppliedBy stated maker
     stated
         | S.member techFlowId (catProducedHere cats) = Nothing
-        | otherwise = do
-            geography <- statedCode techLocation >>= nonEmpty
-            pure (BoughtFrom geography (claimedName techSupplierClaim))
+        -- shortcut: a claimed supplier carries no activity type, so it is written a unit process.
+        | otherwise = boughtAt (fromMaybe "" (statedCode techLocation)) ((,UnitProcess) <$> claimedName techSupplierClaim)
 
     inputLine :: Maybe Line
     inputLine = do
@@ -756,11 +798,11 @@ bioLine cats BiosphereExchange{..} =
 bioLine _ TechnosphereExchange{} = Nothing
 bioLine _ WasteExchange{} = Nothing
 
-{- | Build a 'Line' for a waste exchange. One sent to a treatment of a
-dependency, or to one of several treatments of the file, names that treatment
-by its location and activity, as an input names its supplier: by its product
-alone it reads back sent to whichever treatment of that waste comes first,
-a market for that waste being one of them.
+{- | Build a 'Line' for a waste exchange. One sent to a treatment names that
+treatment by its location and activity, as an input names its supplier: by its
+product alone it reads back sent to whichever treatment of that waste comes
+first, a market for that waste being one of them. The name is the product's as
+the treatment's own row writes it, the product catalogue first.
 -}
 wasteLine :: Catalogs -> Maker -> Exchange -> Maybe Line
 wasteLine cats maker WasteExchange{..} =
@@ -769,12 +811,7 @@ wasteLine cats maker WasteExchange{..} =
         Just flow ->
             Just
                 Line
-                    { lName = case maker of
-                        InDependency e -> designation (wfName flow) (Just (BoughtFrom (elLocation e) (Just (elActivity e))))
-                        OneOfMakers treatment -> designation (wfName flow) (Just (madeBy treatment))
-                        SoleMaker _ -> wfName flow
-                        Dangling _ -> wfName flow
-                        NoLink -> wfName flow
+                    { lName = designation (maybe (wfName flow) tfName (M.lookup waFlowId (catTech cats))) (suppliedBy Nothing maker)
                     , lCompartment = ""
                     , lUnit = unitNameOf (catUnits cats) waUnitId
                     , lAmount = waAmount
@@ -962,17 +999,10 @@ serializeActivity cats consumer ProcessExport{peParameters = parameters, peLines
         numbered = zip [0 ..] unscaledExchanges
         rowsOf keep = filter (keep . snd . snd) numbered
         techLines = [l{lFormula = formula} | (i, (formula, ex)) <- numbered, Just l <- [techInputLine cats (catMaker cats consumer (i, ex)) ex]]
-        -- A product another activity of the file makes too is named by who makes it here.
-        referenceName _ flow
-            | S.member (tfId flow) (catShared cats) = designation (tfName flow) (Just (madeBy act))
-            | otherwise = tfName flow
-        -- And a substitution standing in for it, by the maker it stands in for.
-        avoidedName iex flow = case catMaker cats consumer iex of
-            OneOfMakers maker -> designation (tfName flow) (Just (madeBy maker))
-            SoleMaker _ -> tfName flow
-            InDependency _ -> tfName flow
-            Dangling _ -> tfName flow
-            NoLink -> tfName flow
+        -- A product the file makes is named by who makes it here, on every product row.
+        madeName _ flow = designation (tfName flow) (madeBy act)
+        -- And a substitution standing in for one, by the maker it stands in for.
+        avoidedName iex flow = designation (tfName flow) (suppliedBy Nothing (catMaker cats consumer iex))
         bioByName name = [l | (sec, l) <- bioPaired, sec == name]
         bioPaired =
             [ (sec, l{lFormula = formula})
@@ -1001,8 +1031,8 @@ serializeActivity cats consumer ProcessExport{peParameters = parameters, peLines
               -- coproducts of a block the gate left unsplit follow, each with its
               -- declared share. Avoided products go under their own header.
               "Products"
-                : productLines referenceName cats category (rowsOf exchangeIsReference)
-                ++ productLines (const tfName) cats category (rowsOf isCoproduct)
+                : productLines madeName cats category (rowsOf exchangeIsReference)
+                ++ productLines madeName cats category (rowsOf isCoproduct)
             , [""]
             , withBlank (avoidedHeader (productLines avoidedName cats category (rowsOf isAvoidedProduct)))
             , -- Inputs.
@@ -1068,10 +1098,11 @@ serializeSimaProCSVWithWarnings cfg source = do
     checkWritable db
     let suppliers = Suppliers simaProReader (wcDependencies cfg) db
         maker = makerOf suppliers
-    checkLocatedSuppliers maker db
-    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) (namedProducts simaProReader db) maker
+    checkNamedSuppliers maker db
+    let cats = Catalogs sdbTechFlows sdbBioFlows sdbWasteFlows sdbUnits (productsOf sdbActivities) (systemNamesOf db) maker
         exported = simaProFormulas db
-        acts = sortOn (\(_, a) -> (activityName a, activityLocation a)) (M.toList sdbActivities)
+        -- Two processes of one name at one place, the products of a split block, follow their product's name, which reads back in the same order.
+        acts = sortOn (\(_, a) -> (activityName a, activityLocation a, [tfName f | ex <- nonPlainExchanges a, exchangeIsReference ex, Just f <- [M.lookup (exchangeFlowId ex) sdbTechFlows]])) (M.toList sdbActivities)
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
@@ -1183,29 +1214,48 @@ inSimaProWords cmap db = (db{sdbBioFlows = M.map fst respelt}, [said | not (null
     said :: ExportNote
     said = itemized Unlinked (T.pack (show (length unspelt)) <> " places have no SimaPro subcompartment and keep the database's word, which SimaPro will not link:") unspelt
 
-{- | Guard an export against a supplier in a dependency stating no location: a
-row names such a supplier by its location and its activity, and a designation
-with no location is read back as part of the product's name.
+{- | Guard an export against a supplier in a dependency it cannot name apart.
+A row names such a supplier by its location and its activity: with no location,
+the designation is read back as part of the product's name; and one the file's
+own product rows write too is read back bought from the file, as SimaPro links
+a row to the product of that name.
 -}
-checkLocatedSuppliers :: ((UUID, UUID) -> (Int, Exchange) -> Maker) -> SimpleDatabase -> Either Text ()
-checkLocatedSuppliers maker db =
-    case [ (activityName act, e)
+checkNamedSuppliers :: ((UUID, UUID) -> (Int, Exchange) -> Maker) -> SimpleDatabase -> Either Text ()
+checkNamedSuppliers maker db =
+    case [ refusal consumer e why
          | (key, act) <- M.toList (sdbActivities db)
-         , iex <- zip [0 ..] (exchanges act)
+         , let consumer = activityName act
+         , iex@(_, ex) <- zip [0 ..] (exchanges act)
          , InDependency e <- [maker key iex]
-         , T.null (T.strip (elLocation e))
+         , let named = designation (fold (productName db (exchangeFlowId ex))) (suppliedBy Nothing (InDependency e))
+         , why <-
+            take 1 $
+                ["it states no location, and SimaPro names a supplier by its location and activity" | T.null (T.strip (elLocation e))]
+                    ++ ["the file makes \"" <> named <> "\" too, and SimaPro links a line to the product of its name, so a re-import would buy it from the file" | S.member (normalizeText named) productRows]
          ] of
         [] -> Right ()
-        ((consumer, e) : _) ->
-            Left $
-                "SimaPro export cannot name the supplier \""
-                    <> elActivity e
-                    <> "\" in "
-                    <> elDatabase e
-                    <> " of a line of \""
-                    <> consumer
-                    <> "\": it states no location, and SimaPro names a supplier by its location and activity. "
-                    <> "EcoSpold 2 and openLCA point at the supplier itself."
+        (why : _) -> Left why
+  where
+    refusal :: Text -> Elsewhere -> Text -> Text
+    refusal consumer e why =
+        "SimaPro export cannot name the supplier \""
+            <> elActivity e
+            <> "\" in "
+            <> elDatabase e
+            <> " of a line of \""
+            <> consumer
+            <> "\": "
+            <> why
+            <> ". EcoSpold 2 and openLCA point at the supplier itself."
+
+    productRows :: S.Set Text
+    productRows =
+        S.fromList
+            [ normalizeText (designation (fold (productName db (exchangeFlowId ex))) (madeBy act))
+            | act <- M.elems (sdbActivities db)
+            , ex <- nonPlainExchanges act
+            , exchangeIsReference ex
+            ]
 
 -- | The parameters and formulas a SimaPro export writes, each line's formula brought back from its share as its amount is.
 simaProFormulas :: SimpleDatabase -> Exported
