@@ -18,6 +18,7 @@ module ILCD.Parser (
 ) where
 
 import Amount (readAmount)
+import Builtin (BuiltinTable (..), builtinContent)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
@@ -423,9 +424,28 @@ unplaceableMedia flowInfoMap =
     refused =
         [ got
         | info <- M.elems flowInfoMap
-        , Just (MT.Compartment m _ _) <- [ilcdCompartment info]
-        , Left got <- [parseMedium m]
+        , Just stated <- [ilcdCompartment info]
+        , Left got <- [placed stated]
         ]
+
+{- | Where a flow sits, from the medium and subcompartment its categories give.
+The method-side reader carries the medium as text, which names a medium as a
+database does ("Emissions to air" read as air) except for categories of their
+own, as land use, which the compartment table the engine ships places: under
+natural resource, in land. A medium read as one keeps its subcompartment, so
+no flow moves that already had a place.
+-}
+placed :: MT.Compartment -> Either Text Compartment
+placed stated@(MT.Compartment m sc _) = case parseMedium m of
+    Right medium -> Right (Compartment medium (nonEmpty sc))
+    Left got -> case MT.normalizeCompartment shippedCompartments stated of
+        MT.Compartment m' sc' _ -> either (const (Left got)) (\medium -> Right (Compartment medium (nonEmpty sc'))) (parseMedium m')
+  where
+    nonEmpty t = if T.null t then Nothing else Just t
+
+-- | The compartment table the binary carries, which a configuration may extend for methods but not for reading.
+shippedCompartments :: MT.CompartmentMap
+shippedCompartments = fromRight mempty (MT.buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
 
 buildFlowAndUnitDB ::
     M.Map UUID ILCDFlowInfo ->
@@ -482,13 +502,9 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             , wfSubstanceId = Nothing
             }
 
-    -- The method-side reader still carries the medium as text; a medium it
-    -- read that names no known medium leaves the flow without a compartment
-    -- rather than with one nothing can bucket.
-    toCompartment Nothing = Nothing
-    toCompartment (Just (MT.Compartment m sc _)) = case parseMedium m of
-        Right medium -> Just (Compartment medium (if T.null sc then Nothing else Just sc))
-        Left _ -> Nothing
+    -- A medium it read that names no known medium leaves the flow without a
+    -- compartment rather than with one nothing can bucket.
+    toCompartment = (either (const Nothing) Just . placed =<<)
 
     resolveUnit info =
         Data.Maybe.fromMaybe UUID.nil $
