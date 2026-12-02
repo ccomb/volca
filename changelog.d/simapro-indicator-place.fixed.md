@@ -1,0 +1,1 @@
+- A SimaPro export now writes an inventory indicator of waste with no subcompartment under Final waste flows. It wrote "waste" beside it, and a re-import read it as waste in waste, a place the compartment table knows nothing of, where the table reads an indicator of waste as waste itself: such flows changed place in every inventory read back.

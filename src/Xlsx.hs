@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PackageImports #-}
 
 {- | Reading the worksheets of an @.xlsx@ workbook, whatever the workbook holds.
 
@@ -26,7 +27,6 @@ module Xlsx (
 ) where
 
 import Amount (readAmount)
-import Codec.Archive.Zip (Archive, findEntryByPath, fromEntry, toArchiveOrFail)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -44,6 +44,7 @@ import EcoSpold.Common (numericRefChar)
 import Xeno.DOM (Content (..), Node)
 import qualified Xeno.DOM as X
 import qualified Xeno.SAX as SAX
+import "zip-archive" Codec.Archive.Zip (Archive, findEntryByPath, fromEntry, toArchiveOrFail)
 
 -- | A spreadsheet cell value, already typed at read time.
 data CellValue

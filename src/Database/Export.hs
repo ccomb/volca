@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
 
@@ -17,6 +18,9 @@ module Database.Export (
     serializeDatabase,
     ExportedAs (..),
     Exported (..),
+    ExportBytes (..),
+    bytesOf,
+    extentOf,
     namedAfterLinks,
     MethodExportFormat (..),
     parseMethodExportFormat,
@@ -78,7 +82,7 @@ import Types (
     toSimpleDatabase,
  )
 import UnitConversion (UnitConfig)
-import Zip (zipFiles)
+import Zip (Extent (..), zipFiles)
 
 {- | How a database is written: what it says of itself that a format writes
 (its name, which Brightway's rows use to tell the file's own products from
@@ -94,9 +98,30 @@ data ExportedAs = ExportedAs
     , eaFlowsLike :: !(Maybe (NonEmpty RenameContext))
     }
 
+{- | The bytes of a database written, and how they come: built whole in memory,
+so their size is known for the asking, or written as they are read, so they
+are never held whole and their size is known only at the end.
+-}
+data ExportBytes
+    = Whole BL.ByteString
+    | Streamed BL.ByteString
+    deriving (Show)
+
+-- | The bytes, however they come.
+bytesOf :: ExportBytes -> BL.ByteString
+bytesOf = \case
+    Whole bytes -> bytes
+    Streamed bytes -> bytes
+
+-- | What is known of their size without reading them: measuring streamed bytes would hold them whole.
+extentOf :: ExportBytes -> Extent
+extentOf = \case
+    Whole bytes -> Measured (BL.length bytes)
+    Streamed _ -> Unmeasured
+
 -- | A database written: the bytes, what the writers had to approximate, and the report on every flow when it was renamed.
 data Exported = Exported
-    { exBytes :: !BL.ByteString
+    { exBytes :: !ExportBytes
     , exWarnings :: ![ExportNote]
     , exRenaming :: !(Maybe [ReportRow])
     }
@@ -138,21 +163,21 @@ serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [Scen
 serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
     -- Each writer runs its own check*Exportable and returns 'Left' on a database
     -- the format cannot represent faithfully, so the guard is unskippable.
-    SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first BL.fromStrict <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
+    SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first (Whole . BL.fromStrict) <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
     -- One lazy chunk per dataset, never one value holding the file: see
     -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
     EcoSpold1 ->
         dependencies >>= \deps ->
             let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
-             in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.unlinkableByProduct deps sdb ++ ES1.blockWarnings opts sdb) (BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
-    EcoSpold2 -> first zipText <$> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb
-    ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (ILCD.splitWarnings sdb) (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)
-    BrightwayExcel -> dependencies >>= \deps -> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
+             in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
+    EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
+    ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (ILCD.splitWarnings sdb) (Whole <$> ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)
+    BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
     OpenLcaImpactCategory ->
         Left "openLCA JSON-LD export is not supported"
     ColumnarCSV ->
         Left "a columnar CSV holds a method collection, not a database"
-    OpenLcaPackage -> first zipFiles <$> OLCA.serializeOlcaPackage units saved sdb
+    OpenLcaPackage -> OLCA.serializeOlcaPackage units saved sdb >>= \(files, said) -> (,said) . Whole <$> zipFiles files
     UnknownFormat ->
         Left "cannot export to an unknown format"
   where
@@ -306,9 +331,9 @@ serializeMethodCollection fmt name mc =
         MethodColumnarCSV ->
             first BL.fromStrict <$> MWC.serializeColumnarMethodCSV mc
         MethodOpenLcaJsonLd ->
-            first zipFiles <$> MWO.serializeOlcaMethodEntries (withoutExclusions mc)
+            MWO.serializeOlcaMethodEntries (withoutExclusions mc) >>= \(files, said) -> (,said) <$> zipFiles files
         MethodIlcdXml ->
-            first zipFiles <$> MWI.serializeIlcdMethodEntries (withoutExclusions mc)
+            MWI.serializeIlcdMethodEntries (withoutExclusions mc) >>= \(files, said) -> (,said) <$> zipFiles files
 
 {- | Drop the exclusion rows before writing a format that has no notion of one.
 A @"!Occupation, sea*"@ row would otherwise land as a flow characterized at the
@@ -335,5 +360,5 @@ writeExport path serialized = case serialized of
     renderErr e = "export failed: " <> T.pack (show e)
 
 -- | Pack @(path, text)@ entries into a deterministic zip.
-zipText :: [(FilePath, Text)] -> BL.ByteString
+zipText :: [(FilePath, Text)] -> Either Text BL.ByteString
 zipText = zipFiles . map (fmap TE.encodeUtf8)

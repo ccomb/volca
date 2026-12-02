@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ViewPatterns #-}
 
 {- | Tests for the export dispatcher ('Database.Export.serializeDatabase').
 
@@ -27,7 +28,7 @@ import Test.Hspec
 
 import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
 import qualified Database as DB
-import Database.Export (Exported (..), ExportedAs (..), MethodExportFormat (..), namedAfterLinks, serializeDatabase, serializeMethodCollection)
+import Database.Export (Exported (..), ExportedAs (..), MethodExportFormat (..), bytesOf, namedAfterLinks, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
 import Database.FlowRenaming (Decision (..), RenamingTables (..), ReportRow (..), renameContext)
 import Database.FlowTarget (FlowTarget (..), Subcompartments (..), flowTargetFromSimaPro, simaProFlowId)
@@ -49,7 +50,7 @@ spec = describe "Database.Export dispatcher" $ do
         forM_ [SimaProCSV, EcoSpold1, EcoSpold2, ILCDProcess, BrightwayExcel, OpenLcaPackage] $ \fmt ->
             case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated Nothing) db of
                 Left err -> expectationFailure (show fmt <> ": " <> T.unpack err)
-                Right (Exported bytes _warnings _) -> BL.null bytes `shouldBe` False
+                Right (Exported (bytesOf -> bytes) _warnings _) -> BL.null bytes `shouldBe` False
 
     -- Suppliers that could not be worked out stop only the formats naming them.
     it "exports the formats pointing at a supplier when the suppliers could not be named" $ do
@@ -63,7 +64,7 @@ spec = describe "Database.Export dispatcher" $ do
         let ours = either error id (MT.buildCompartmentMapFromCSV (BLC.pack "a,b,c,d,e,f,kind\nair,beside the chimney,,air,urban air close to ground,\n"))
         case serializeDatabase (tablesOf defaultUnitConfig){rtCompartments = ours} exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated Nothing) db of
             Left err -> expectationFailure (T.unpack err)
-            Right (Exported bytes _ _) -> BLC.unpack bytes `shouldSatisfy` isInfixOf ";high. pop.;"
+            Right (Exported (bytesOf -> bytes) _ _) -> BLC.unpack bytes `shouldSatisfy` isInfixOf ";high. pop.;"
 
     it "states in the renaming report the place a SimaPro file writes" $ do
         db <- buildFixture (Compartment Air (Just "urban air close to ground"))
@@ -77,7 +78,7 @@ spec = describe "Database.Export dispatcher" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         case serializeDatabase (tablesOf defaultUnitConfig) exportDay BrightwayExcel M.empty (Right noDependencies) (ExportedAs "Kitchen inventory" Nothing LicenceUnstated Nothing) db of
             Left err -> expectationFailure (T.unpack err)
-            Right (Exported bytes _ _) -> do
+            Right (Exported (bytesOf -> bytes) _ _) -> do
                 let sheets = BL.concat [fromEntry e | e <- zEntries (toArchive bytes)]
                 BLC.unpack sheets `shouldSatisfy` isInfixOf ">Kitchen inventory<"
                 BLC.unpack sheets `shouldNotSatisfy` isInfixOf "exported-database"
@@ -93,7 +94,7 @@ spec = describe "Database.Export dispatcher" $ do
             into targets = serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftName = "list", ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace})))) db
         case into [co2{bfName = "Carbon dioxide, fossil"}] of
             Left err -> expectationFailure (T.unpack err)
-            Right (Exported bytes said report) -> do
+            Right (Exported (bytesOf -> bytes) said report) -> do
                 BLC.unpack bytes `shouldSatisfy` isInfixOf "Carbon dioxide, fossil"
                 fmap length report `shouldBe` Just 1
                 map noteLines said `shouldSatisfy` (not . any (T.isInfixOf "keep their source names"))
@@ -108,7 +109,7 @@ spec = describe "Database.Export dispatcher" $ do
             tables = RenamingTables defaultUnitConfig mempty compartments emptySynonymDB
         case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext tables list)))) db of
             Left err -> expectationFailure (T.unpack err)
-            Right (Exported bytes _ _) -> withSystemTempDirectory "simapro-round-trip" $ \dir -> do
+            Right (Exported (bytesOf -> bytes) _ _) -> withSystemTempDirectory "simapro-round-trip" $ \dir -> do
                 BL.writeFile (dir </> "exported.csv") bytes
                 read' <- parseSimaProCSV defaultUnitConfig (dir </> "exported.csv")
                 [(bfId f, bfCompartment f) | f <- M.elems (either (const M.empty) spfBioFlows read')]
@@ -220,7 +221,7 @@ spec = describe "Database.Export dispatcher" $ do
                 case serializeDatabase (tablesOf energyUnits) exportDay fmt M.empty deps (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                     Left err -> expectationFailure (show fmt <> ": " <> T.unpack err)
                     Right _ -> pure ()
-            let simapro = fmap (\(Exported bytes _ _) -> BLC.unpack bytes) (serializeDatabase (tablesOf energyUnits) exportDay SimaProCSV M.empty deps (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked)
+            let simapro = fmap (\(Exported (bytesOf -> bytes) _ _) -> BLC.unpack bytes) (serializeDatabase (tablesOf energyUnits) exportDay SimaProCSV M.empty deps (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked)
             fromRight "" simapro `shouldSatisfy` isInfixOf "Electricity, medium voltage, at grid {RER}| Electricity, medium voltage, at grid |"
             fromRight "" simapro `shouldSatisfy` (not . isInfixOf "market group for electricity")
 
@@ -233,7 +234,7 @@ spec = describe "Database.Export dispatcher" $ do
             linked <- linkedSpinning
             case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, gridInKwh), (2, gridInKwh)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                 Left err -> expectationFailure (T.unpack err)
-                Right (Exported bytes said _) -> do
+                Right (Exported (bytesOf -> bytes) said _) -> do
                     let bought = filter (isInfixOf "name=\"Electricity, medium voltage, at grid\"") (lines (BLC.unpack bytes))
                     length bought `shouldBe` 1
                     bought `shouldSatisfy` all (\l -> all (`isInfixOf` l) ["location=\"RER\"", "unit=\"kWh\"", "meanValue=\"10.26\""] && not ("number=\"1\"" `isInfixOf` l))
@@ -245,7 +246,7 @@ spec = describe "Database.Export dispatcher" $ do
                 hydro = gridInKwh{elActivity = "Electricity, medium voltage, from hydro"}
             case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, gridInKwh), (2, hydro)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
                 Left err -> expectationFailure (T.unpack err)
-                Right (Exported bytes _ _) -> do
+                Right (Exported (bytesOf -> bytes) _ _) -> do
                     let bought name = filter (isInfixOf ("name=\"" <> name <> "\"")) (lines (BLC.unpack bytes))
                     (bought "Electricity, medium voltage, at grid", bought "Electricity, medium voltage, from hydro") `shouldSatisfy` \(grid', hydro') ->
                         map (isInfixOf "meanValue=\"9.26\"") grid' == [True] && map (isInfixOf "meanValue=\"1.0\"") hydro' == [True]
@@ -256,16 +257,6 @@ spec = describe "Database.Export dispatcher" $ do
             linked <- linkedSpinning
             let twinned = gridInKwh{elTwins = ["Electricity, medium voltage, production mix"]}
             serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, twinned), (2, twinned)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked `shouldSatisfy` isRight
-
-        it "warns for EcoSpold 1 that a supplier named apart from its product is not found by product" $ do
-            linked <- linkedSpinning
-            let market = gridInKwh{elActivity = "market for electricity, medium voltage"}
-            case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, market), (2, market)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
-                Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` any (T.isInfixOf "2 such inputs name a supplier whose product is named otherwise, which a reader linking by product, as VoLCA does, does not find, \"market for electricity, medium voltage\" making \"Electricity, medium voltage, at grid\" first.")
-            case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, gridInKwh), (2, gridInKwh)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
-                Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` (not . any (T.isInfixOf "named otherwise"))
 
         forM_
             [ ("states no location", gridInKwh{elLocation = ""}, "states no location")

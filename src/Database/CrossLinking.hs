@@ -87,6 +87,7 @@ module Database.CrossLinking (
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (mfilter)
 import Data.Bifunctor (first)
 import Data.Char (isUpper)
 import Data.Foldable (find)
@@ -194,8 +195,9 @@ different activity that happens to sit closer.
 data NamedActivity
     = -- | Beside the product the demand asks for (a 'Types.ClaimByName').
       NamedWithProduct !Text
-    | {- | With no product (a 'Types.ClaimByNameAlone'): every product the
-      activity makes is a candidate. The demand's name for its flow is the same
+    | {- | With no product (a 'Types.ClaimByNameAlone'): the product the
+      activity makes under its own name, when it makes one, else every product
+      it makes is a candidate. The demand's name for its flow is the same
       name, read as a product when no activity carries it, as a workbook
       written by hand may mean it.
       -}
@@ -844,9 +846,14 @@ plainlyNamed q = do
     pure
         q
             { sqProductName = stated
-            , sqSupplierActivity = sqSupplierActivity q <|> fmap NamedWithProduct activity
+            , sqSupplierActivity = named <|> fmap NamedWithProduct activity
             , sqLocation = if T.null (sqLocation q) then geography else sqLocation q
             }
+  where
+    -- The whole name taken for an activity's (an EcoSpold 1 line, a workbook's
+    -- name column) is the designation this reads apart, not an activity of its own.
+    named :: Maybe NamedActivity
+    named = mfilter (/= NamedAlone (sqProductName q)) (sqSupplierActivity q)
 
 -- | The three statements a designation packs into one name.
 data Designation = Designation
@@ -903,7 +910,7 @@ matchInIndexedDBs LinkingContext{..} query@SupplierQuery{sqProductName = product
             --   3. Synonym-group match if exact yielded nothing, the named
             --      activity preferred among what the group returns.
             resolveCandidates Nothing $ case supplierActivity of
-                Just (NamedAlone activity) -> firstNonEmpty (byActivity activity : byProduct)
+                Just (NamedAlone activity) -> firstNonEmpty (byActivityAndProduct activity : byActivity activity : byProduct)
                 Just (NamedWithProduct activity) -> firstNonEmpty (byActivityAndProduct activity : byProduct)
                 Nothing -> firstNonEmpty byProduct
   where

@@ -694,7 +694,10 @@ History of manual bumps:
      draw on, and keeps links into those alone. Nothing changes type, so a
      cache written just before would keep a database depending on every
      other one loaded beside it for its inputs of zero.
-- 92: an ILCD flow filed under land use is placed under natural resource,
+- 92: an EcoSpold 1 input bought from another database is linked by the
+     name of the activity it names before its product's. Nothing changes
+     type, so a cache written just before would keep the input unlinked.
+- 93: an ILCD flow filed under land use is placed under natural resource,
      in land, where it had no place. Nothing changes type, so a cache written
      just before would keep the flow without one.
 
@@ -704,7 +707,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 92
+     in hi `xor` lo `xor` 93
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -1649,8 +1652,8 @@ identity, which the dangling scan names; anything else is an unsupplied
 product, which the blocker report names.
 
 A dataset number is not one of those: it numbers a dataset inside its own file
-and means nothing in another database, so a row carrying one is judged on its
-product like any other.
+and means nothing in another database, so a row carrying one is judged on the
+name it carries like any other.
 -}
 claimsAnActivityUUID :: SupplierClaim -> Bool
 claimsAnActivityUUID = \case
@@ -3163,7 +3166,9 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
                 ClaimByNameAlone activity -> Just (NamedAlone activity)
                 ClaimById _ -> Nothing
                 ClaimByProduct -> Nothing
-                ClaimByDatasetNumber _ -> Nothing
+                -- An EcoSpold 1 line names a dataset, that is an activity, which
+                -- carries its product's name only in a database read from that format.
+                ClaimByDatasetNumber _ -> Just (NamedAlone (tfName flow))
             , sqLocation = loc
             , sqUnit = flowUnitName
             , sqClaimedProcess = case claim of

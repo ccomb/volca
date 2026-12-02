@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import subprocess
+import sys
 from pathlib import Path
 from unittest import mock
 
@@ -50,6 +51,25 @@ def test_find_binary_accepts_explicit_file(tmp_path: Path):
     binary.write_bytes(b"")
     srv = Server(config="absent.toml", binary=str(binary))
     assert srv._find_binary() == str(binary)
+
+
+def test_find_binary_refuses_a_missing_path(tmp_path: Path):
+    """A path that names no file is refused, never answered by the installed engine."""
+    installed = tmp_path / "install" / "volca"
+    installed.parent.mkdir()
+    installed.write_bytes(b"")
+    with mock.patch.object(_download, "installed_binary", return_value=installed):
+        srv = Server(config="absent.toml", binary=str(tmp_path / "gone" / "volca"))
+        with pytest.raises(FileNotFoundError, match="gone"):
+            srv._find_binary()
+
+
+def test_find_binary_adds_exe_to_a_path_on_windows(tmp_path: Path, monkeypatch):
+    """On Windows, ``dist/volca`` names ``dist/volca.exe``, as the shell runs it."""
+    (tmp_path / "volca.exe").write_bytes(b"")
+    monkeypatch.setattr(sys, "platform", "win32")
+    srv = Server(config="absent.toml", binary=str(tmp_path / "volca"))
+    assert srv._find_binary() == str(tmp_path / "volca") + ".exe"
 
 
 def test_find_binary_raises_when_nothing_found(tmp_path: Path, monkeypatch):
