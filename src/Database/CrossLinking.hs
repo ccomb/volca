@@ -844,9 +844,15 @@ plainlyNamed q = do
     pure
         q
             { sqProductName = stated
-            , sqSupplierActivity = sqSupplierActivity q <|> fmap NamedWithProduct activity
+            , sqSupplierActivity = named <|> fmap NamedWithProduct activity
             , sqLocation = if T.null (sqLocation q) then geography else sqLocation q
             }
+  where
+    -- The whole name taken for an activity's (an EcoSpold 1 line, a workbook's
+    -- name column) is the designation this reads apart, not an activity of its own.
+    named = case sqSupplierActivity q of
+        Just (NamedAlone whole) | whole == sqProductName q -> Nothing
+        other -> other
 
 -- | The three statements a designation packs into one name.
 data Designation = Designation

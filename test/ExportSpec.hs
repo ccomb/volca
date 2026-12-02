@@ -257,16 +257,6 @@ spec = describe "Database.Export dispatcher" $ do
             let twinned = gridInKwh{elTwins = ["Electricity, medium voltage, production mix"]}
             serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, twinned), (2, twinned)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked `shouldSatisfy` isRight
 
-        it "warns for EcoSpold 1 that a supplier named apart from its product is not found by product" $ do
-            linked <- linkedSpinning
-            let market = gridInKwh{elActivity = "market for electricity, medium voltage"}
-            case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, market), (2, market)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
-                Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` any (T.isInfixOf "2 such inputs name a supplier whose product is named otherwise, which a reader linking by product, as VoLCA does, does not find, \"market for electricity, medium voltage\" making \"Electricity, medium voltage, at grid\" first.")
-            case serializeDatabase (tablesOf energyUnits) exportDay EcoSpold1 M.empty (Right (suppliers [(1, gridInKwh), (2, gridInKwh)])) (ExportedAs "exported" Nothing LicenceUnstated Nothing) linked of
-                Left err -> expectationFailure (T.unpack err)
-                Right (Exported _ warnings _) -> map noteLines warnings `shouldSatisfy` (not . any (T.isInfixOf "named otherwise"))
-
         forM_
             [ ("states no location", gridInKwh{elLocation = ""}, "states no location")
             , ("makes another product under the same name and place", gridInKwh{elNamesakes = ["Heat, at grid"]}, "also makes \"Heat, at grid\"")
