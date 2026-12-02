@@ -119,6 +119,7 @@ host = "127.0.0.1"
 #   description               Short description
 #   global-methods            Names of methods here whose factors apply
 #                             everywhere, so the regionalized cascade is skipped
+#                             (a flow that names its region keeps that region's)
 #   scoring                   [[methods.scoring]] blocks: single scores built
 #                             from these categories
 #   patches                   [[methods.patches]] blocks: corrections to

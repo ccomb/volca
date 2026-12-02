@@ -455,6 +455,8 @@ data MethodConfig = MethodConfig
     {- ^ Method names within this collection to score WITHOUT regionalization: a
     listed method's location-specific CFs are dropped, so each flow falls back to
     the method's own unlocated (global-default) CF instead of its per-region one.
+    A flow that names its region (@"Ammonia, FR"@) keeps that region's CF: the
+    name, not the activity's location, says where it is emitted.
     Use when the reference distribution a collection is compared against is itself
     unregionalized (e.g. a SimaPro EF distribution that flattened the spatial
     Land-use / AWARE factors to one global value); the per-country detail is lost.

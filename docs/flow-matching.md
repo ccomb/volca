@@ -103,6 +103,19 @@ why. A name an exclusion line writes counts as written, and so does one a
 synonym of the written name gives. A line located at a region rather than
 named with it does not.
 
+A method can also locate its lines rather than name them: the EF 3.1 package
+of the JRC writes `ammonia` at 3.02 mol H+ eq/kg without a place and at 0.857
+in France. An `Ammonia` emitted by a French activity takes 0.857 from the
+activity's place. A flow that names its country, `Ammonia, FR`, takes that
+country's line whichever activity emits it, in every medium: the name says
+where the emission happens. A region the method does not locate falls back
+to its country (`CN-SC` reads `CN`), and otherwise to the steps above, where a
+name the collection writes itself is still declined. For water and
+resources only, the line without a place answers last, so that both sides of
+a water balance are counted. The same holds in a collection listed in
+`global-methods`: the name keeps its country even when the activity's place
+no longer counts.
+
 A flow that states no subcompartment is an `unspecified` emission. The engine
 borrows no factor across subcompartments beyond these places: a method that
 means a sea or long-term emission to count for nothing writes that line.

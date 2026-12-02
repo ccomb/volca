@@ -8,14 +8,15 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
 
-import Method.Mapping (MatchStrategy (..), Resolution (..), projectRegionalResourceFlows)
+import Method.Mapping (MatchStrategy (..), MethodTables (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
-import SynonymDB (BridgeDirection (..), SynEdge (..), buildFromEdges, buildFromPairs)
+import SynonymDB (BridgeDirection (..), SynEdge (..), buildFromEdges, buildFromPairs, emptySynonymDB)
 import Types (
     BiosphereFlow (..),
     Medium (..),
  )
 import qualified Types as VT
+import UnitConversion (defaultUnitConfig)
 
 mkUUID :: Integer -> UUID
 mkUUID n = UUID.fromWords64 (fromIntegral n) 0
@@ -54,13 +55,13 @@ projected :: [(MethodCF, Maybe Resolution)] -> [(Text, Maybe Text, Double)]
 projected xs = [(bfName f, mcfConsumerLocation cf, mcfValue cf) | (cf, Just (Resolution f BySynonym)) <- xs]
 
 spec :: Spec
-spec = describe "projectRegionalResourceFlows" $ do
+spec = describe "projectRegionalFlows" $ do
     let synDB = buildFromPairs [("river water", "Water, river")]
         baseFlow = mkResourceFlow 10 "Water, river"
         cfFR = mkLocatedCF "river water" 6.98 (Just "FR")
         baseMappings = [(cfFR, Just (Resolution baseFlow BySynonym))]
         runWith flows =
-            projected (projectRegionalResourceFlows synDB (M.fromList [(bfId f, f) | f <- flows]) baseMappings)
+            projected (projectRegionalFlows synDB (M.fromList [(bfId f, f) | f <- flows]) baseMappings)
         frProjection = ("Water, river, FR", Nothing, 6.98)
 
     it "projects a region-tagged resource flow onto its region's located CF, globally" $
@@ -75,14 +76,14 @@ spec = describe "projectRegionalResourceFlows" $ do
         let cfCN = mkLocatedCF "river water" 42.4 (Just "CN")
             cnSC = mkResourceFlow 15 "Water, river, CN-SC"
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, cnSC]]
-        projected (projectRegionalResourceFlows synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfCN, Just (Resolution baseFlow BySynonym))])
+        projected (projectRegionalFlows synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfCN, Just (Resolution baseFlow BySynonym))])
             `shouldContain` [("Water, river, CN-SC", Nothing, 42.4)]
 
     it "falls an untabulated region back to the method's location-less CF through the synonym bridge" $ do
         let cfGeneric = mkLocatedCF "river water" 42.95 Nothing
             rowFlow = mkResourceFlow 16 "Water, river, RoW"
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, rowFlow]]
-        projected (projectRegionalResourceFlows synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
+        projected (projectRegionalFlows synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
             `shouldContain` [("Water, river, RoW", Nothing, 42.95)]
 
     it "prefers the exact located region over the parent and generic fallbacks" $ do
@@ -92,7 +93,7 @@ spec = describe "projectRegionalResourceFlows" $ do
             cnSC = mkResourceFlow 17 "Water, river, CN-SC"
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, cnSC]]
             ms = [(cf, Just (Resolution baseFlow BySynonym)) | cf <- [cfSC, cfCN, cfGeneric]]
-        projected (projectRegionalResourceFlows synDB flows ms)
+        projected (projectRegionalFlows synDB flows ms)
             `shouldContain` [("Water, river, CN-SC", Nothing, 39.9)]
 
     it "does not route the generic fallback through an input-only bridge for a release flow" $ do
@@ -103,7 +104,7 @@ spec = describe "projectRegionalResourceFlows" $ do
                     { bfCompartment = Just (VT.Compartment Water Nothing)
                     }
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, rowRelease]]
-        projected (projectRegionalResourceFlows inSynDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
+        projected (projectRegionalFlows inSynDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
             `shouldNotContain` [("Water, river, RoW", Nothing, 42.95)]
 
     it "does not let a located CF in another medium open the water fallback" $ do
@@ -114,7 +115,7 @@ spec = describe "projectRegionalResourceFlows" $ do
             cfGeneric = mkLocatedCF "river water" 42.95 Nothing
             rowFlow = mkResourceFlow 24 "Water, river, RoW"
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, rowFlow]]
-        projected (projectRegionalResourceFlows synDB flows [(airCF, Nothing), (cfGeneric, Just (Resolution baseFlow BySynonym))])
+        projected (projectRegionalFlows synDB flows [(airCF, Nothing), (cfGeneric, Just (Resolution baseFlow BySynonym))])
             `shouldNotContain` [("Water, river, RoW", Nothing, 42.95)]
 
     it "projects a resource flow that names a subcompartment as well as its medium" $ do
@@ -129,7 +130,7 @@ spec = describe "projectRegionalResourceFlows" $ do
             cfHi = mkLocatedCF "river water" 9.99 (Just "FR")
             frFlow = mkResourceFlow 14 "Water, river, FR"
             flows = M.fromList [(bfId f, f) | f <- [baseFlow, frFlow]]
-            run ms = projected (projectRegionalResourceFlows synDB flows ms)
+            run ms = projected (projectRegionalFlows synDB flows ms)
             mLo = [(cfLo, Just (Resolution baseFlow BySynonym)), (cfHi, Just (Resolution baseFlow BySynonym))]
             mHi = [(cfHi, Just (Resolution baseFlow BySynonym)), (cfLo, Just (Resolution baseFlow BySynonym))]
         run mLo `shouldContain` [("Water, river, FR", Nothing, 9.99)]
@@ -140,19 +141,19 @@ spec = describe "projectRegionalResourceFlows" $ do
         let cfGlobal = mkLocatedCF "river water" 6.98 Nothing
             frFlow = mkResourceFlow 11 "Water, river, FR"
         projected
-            (projectRegionalResourceFlows synDB (M.fromList [(bfId frFlow, frFlow)]) [(cfGlobal, Just (Resolution baseFlow BySynonym))])
+            (projectRegionalFlows synDB (M.fromList [(bfId frFlow, frFlow)]) [(cfGlobal, Just (Resolution baseFlow BySynonym))])
             `shouldNotContain` [frProjection]
 
     it "projects a resource withdrawal through an INPUT-only bridge (resource medium picks the input view)" $ do
         let inSynDB = buildFromEdges [SynEdge "river water" "Water, river" BridgeInput]
             frFlow = mkResourceFlow 11 "Water, river, FR"
-        projected (projectRegionalResourceFlows inSynDB (M.fromList [(bfId frFlow, frFlow)]) baseMappings)
+        projected (projectRegionalFlows inSynDB (M.fromList [(bfId frFlow, frFlow)]) baseMappings)
             `shouldContain` [frProjection]
 
     it "does not project a resource withdrawal through an OUTPUT-only bridge (view selection is real)" $ do
         let outSynDB = buildFromEdges [SynEdge "river water" "Water, river" BridgeOutput]
             frFlow = mkResourceFlow 11 "Water, river, FR"
-        projected (projectRegionalResourceFlows outSynDB (M.fromList [(bfId frFlow, frFlow)]) baseMappings)
+        projected (projectRegionalFlows outSynDB (M.fromList [(bfId frFlow, frFlow)]) baseMappings)
             `shouldNotContain` [frProjection]
 
     it "projects a release CF onto a region-tagged water emission flow by its own name" $ do
@@ -169,30 +170,110 @@ spec = describe "projectRegionalResourceFlows" $ do
                     { bfCompartment = Just (VT.Compartment Water Nothing)
                     }
         projected
-            ( projectRegionalResourceFlows
+            ( projectRegionalFlows
                 synDB
                 (M.fromList [(bfId waterFR, waterFR), (bfId bareWater, bareWater)])
                 [(releaseCF, Just (Resolution bareWater ByName))]
             )
             `shouldContain` [("Water, FR", Nothing, -42.0)]
 
-    it "does not project an air emission flow, so air-regionalized methods stay global" $ do
-        let airCF =
-                (mkLocatedCF "Sulfur dioxide" 1.5 (Just "FR"))
-                    { mcfCompartment = Just (Compartment "air" "" "")
+    it "projects a region-tagged air emission onto its region's located CF" $
+        projected (projectRegionalFlows synDB airFlows (ammoniaLines [Nothing, Just "FR", Just "CN"] airUnspec))
+            `shouldContain` [("Ammonia, FR", Nothing, 0.857)]
+
+    it "falls a sub-national air emission back to its parent country's located CF" $
+        projected (projectRegionalFlows synDB airFlows (ammoniaLines [Nothing, Just "FR", Just "CN"] airUnspec))
+            `shouldContain` [("Ammonia, CN-SC", Nothing, 1.7)]
+
+    it "leaves an air emission of an untabulated region to the score-time fallback, without the world average" $
+        [p | p@("Ammonia, RER", _, _) <- projected (projectRegionalFlows synDB airFlows (ammoniaLines [Nothing, Just "FR"] airUnspec))]
+            `shouldBe` []
+
+    it "projects nothing onto an air emission when the method locates no air CF" $ do
+        let waterLocated = [(cfFR, Just (Resolution baseFlow BySynonym))]
+        [p | p@("Ammonia, FR", _, _) <- projected (projectRegionalFlows synDB airFlows (waterLocated ++ ammoniaLines [Nothing] airUnspec))]
+            `shouldBe` []
+
+    it "projects each air subcompartment's line at its own place" $ do
+        let indoor = Compartment "air" "indoor" ""
+            ms = [(ammoniaCF v (Just "FR") comp, Just (Resolution bareAmmonia ByName)) | (v, comp) <- [(0.857, airUnspec), (0, indoor)]]
+        [ (mcfValue cf, mcfCompartment cf)
+          | (cf, Just (Resolution f BySynonym)) <- projectRegionalFlows synDB airFlows ms
+          , bfName f == "Ammonia, FR"
+          ]
+            `shouldMatchList` [(0.857, Just airUnspec), (0, Just indoor)]
+
+    it "projects an air emission through an OUTPUT-only bridge (an emission picks the output view)" $ do
+        let outSynDB = buildFromEdges [SynEdge "ammonia (NH3)" "Ammonia" BridgeOutput]
+            cfNH3 = (ammoniaCF 0.857 (Just "FR") airUnspec){mcfFlowName = "ammonia (NH3)"}
+        projected (projectRegionalFlows outSynDB airFlows [(cfNH3, Just (Resolution bareAmmonia BySynonym))])
+            `shouldContain` [("Ammonia, FR", Nothing, 0.857)]
+
+    it "still gives a release flow the world average under a method located only on withdrawals" $ do
+        let releaseRoW =
+                (mkResourceFlow 25 "Water, RoW")
+                    { bfCompartment = Just (VT.Compartment Water Nothing)
                     }
-            so2FR =
-                (mkResourceFlow 22 "Sulfur dioxide, FR")
-                    { bfCompartment = Just (VT.Compartment Air Nothing)
-                    }
-            bareSo2 =
-                (mkResourceFlow 23 "Sulfur dioxide")
-                    { bfCompartment = Just (VT.Compartment Air Nothing)
-                    }
-        projected
-            ( projectRegionalResourceFlows
-                synDB
-                (M.fromList [(bfId so2FR, so2FR), (bfId bareSo2, bareSo2)])
-                [(airCF, Just (Resolution bareSo2 ByName))]
-            )
-            `shouldNotContain` [("Sulfur dioxide, FR", Nothing, 1.5)]
+            releaseCF = (mkLocatedCF "Water" (-40.0) Nothing){mcfCompartment = Just (Compartment "water" "" "")}
+            flows = M.fromList [(bfId f, f) | f <- [baseFlow, releaseRoW]]
+        [p | p@("Water, RoW", _, _) <- projected (projectRegionalFlows synDB flows ((releaseCF, Nothing) : baseMappings))]
+            `shouldBe` [("Water, RoW", Nothing, -40.0)]
+
+    it "projects each water subcompartment's line of one region at its own place" $ do
+        let inWater = Compartment "natural resource" "in water" ""
+            cfFRSub = (mkLocatedCF "river water" 7.5 (Just "FR")){mcfCompartment = Just inWater}
+            frFlow = mkResourceFlow 26 "Water, river, FR"
+            flows = M.fromList [(bfId f, f) | f <- [baseFlow, frFlow]]
+            ms = [(cf, Just (Resolution baseFlow BySynonym)) | cf <- [cfFR, cfFRSub]]
+        [ (mcfValue cf, mcfCompartment cf)
+          | (cf, Just (Resolution f BySynonym)) <- projectRegionalFlows synDB flows ms
+          , bfName f == "Water, river, FR"
+          ]
+            `shouldMatchList` [(6.98, mcfCompartment cfFR), (7.5, Just inWater)]
+
+    describe "read through the method tables" $ do
+        -- A flow at "low. pop." reads the line of its own subcompartment, so
+        -- the method writes ammonia at two places: the region-less 3.02 and
+        -- the FR 0.857 at each, and an indoor 0 that must not leak.
+        let lowPop = Compartment "air" "low. pop." ""
+            atPlaces =
+                [ (ammoniaCF v loc comp, Just (Resolution bareAmmonia ByName))
+                | comp <- [airUnspec, lowPop]
+                , (loc, v) <- [(Nothing, 3.02), (Just "FR", 0.857)]
+                ]
+                    ++ [(ammoniaCF 0 (Just "FR") (Compartment "air" "indoor" ""), Just (Resolution bareAmmonia ByName))]
+            atLowPop i name = (mkAirFlow i name){bfCompartment = Just (VT.Compartment Air (Just "low. pop."))}
+            frLow = atLowPop 40 "Ammonia, FR"
+            flows = M.insert (bfId frLow) frLow airFlows
+            tables = buildMethodTables mempty defaultUnitConfig M.empty (projectRegionalFlows emptySynonymDB flows atPlaces)
+            scoreOf t f = cfValue <$> lookupCFForFlow M.empty t (bfId f) (Just f)
+
+        it "gives a flow named with its country that country's factor, at its own subcompartment" $
+            scoreOf tables frLow `shouldBe` Just 0.857
+
+        it "keeps the country's factor when the regional table is dropped (global-methods)" $
+            scoreOf tables{mtRegionalizedCF = M.empty} frLow `shouldBe` Just 0.857
+
+        it "leaves the unsuffixed flow on the region-less factor" $
+            scoreOf tables bareAmmonia `shouldBe` Just 3.02
+  where
+    airUnspec = Compartment "air" "" ""
+    mkAirFlow i name = (mkResourceFlow i name){bfCompartment = Just (VT.Compartment Air Nothing)}
+    bareAmmonia = mkAirFlow 30 "Ammonia"
+    airFlows =
+        M.fromList
+            [ (bfId f, f)
+            | f <- [bareAmmonia, mkAirFlow 31 "Ammonia, FR", mkAirFlow 32 "Ammonia, CN-SC", mkAirFlow 33 "Ammonia, RER"]
+            ]
+    ammoniaCF v loc comp =
+        (mkLocatedCF "Ammonia" v loc)
+            { mcfDirection = Output
+            , mcfCompartment = Just comp
+            }
+    -- The method's ammonia lines at the given regions: 3.02 without one,
+    -- 0.857 in FR, 1.7 in CN.
+    ammoniaLines locs comp =
+        [ (ammoniaCF v loc comp, Just (Resolution bareAmmonia ByName))
+        | (loc, v) <- [(Nothing, 3.02), (Just "FR", 0.857), (Just "CN", 1.7)]
+        , loc `elem` locs
+        ]

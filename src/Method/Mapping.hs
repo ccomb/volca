@@ -103,7 +103,7 @@ module Method.Mapping (
     expandSynonymMappings,
     spreadLocatedRows,
     directionExcludedCFs,
-    projectRegionalResourceFlows,
+    projectRegionalFlows,
     ProxyTargets (..),
     expandProxyEdges,
 
@@ -1352,79 +1352,84 @@ directionExcludedCFs place synDB flowsByName mappings =
     matchIn db cf =
         findFlowBySynonymComp (SynonymSearch db flowsByName place) (mcfFlowName cf) (mcfCompartment cf)
 
-{- | Project a region-tagged resource (withdrawal) flow onto its region's located
-CF, in the GLOBAL name tables. An ILCD method whose CFs carry a consumer location
+{- | Project a flow that names its region onto that region's located CF, in
+the GLOBAL name tables. An ILCD method whose CFs carry a consumer location
 keeps them out of the broadcast tables – they reach 'mtRegionalizedCF', keyed by
-the ACTIVITY location. But a resource flow that encodes its region in the NAME
-(@"Water, river, FR"@) never reaches that table: the region survives
-'normalizeName', so the synonym match to the unregioned base fails, and the
+the ACTIVITY location. But a flow that encodes its region in the NAME
+(@"Water, river, FR"@, @"Ammonia, FR"@) never reaches that table: the region
+survives 'normalizeName', so the match to the unregioned base fails, and the
 regional path keys by activity location, not the flow's own origin region.
 
-For each such flow, if a located CF of the same substance (synonym group) and
-medium carries that exact region, emit a GLOBAL mapping (location nulled) so the
-flow resolves to its region's factor in 'mtExactCF' – exactly as a
-name-regionalized @"Water, river, FR"@ CF (the SimaPro convention) does today.
+For each such flow, if located CFs of the same substance (by name or synonym
+group) and medium carry that region, emit them as GLOBAL mappings (location
+nulled), so the flow resolves to its region's factor in 'mtExactCF' – exactly
+as a name-regionalized @"Ammonia, FR"@ CF (the SimaPro convention) does. The
+name says where the emission happens, so it outranks the location of the
+activity that emits it, in every medium: an unsuffixed @"Ammonia"@ already takes
+the factor of its activity's country, and a suffixed one taking the world
+average instead would make the factor depend on how the flow is spelled.
+A method with no located CF – all-unlocated, like the name-regionalized SimaPro
+one – is left alone.
 
-Restricted to the water dimensions – the resource (withdrawal/input) and water
-(release/output) media; air and soil stay global so a method compared against an
-unregionalized reference is left untouched there. A method with no located CF
-in those media – all-unlocated (e.g. the name-regionalized SimaPro one) or
-located only on air/soil – is left alone.
+The flow's region resolves through a fallback chain, picked once per
+substance: its exact located CFs, then the parent country's (@"CN-SC"@ →
+@"CN"@), then – for water and resources only – the method's own location-less
+(world-average) factor. A sibling region's factor is never borrowed. The lines
+of the chosen step are then emitted at each of their compartments: an air
+substance carries one factor per subcompartment (indoor, urban, high stacks),
+and the flow must read the one of its own place.
 
-The flow's region resolves through a fallback chain: its exact located CF,
-then the parent country's (@"CN-SC"@ → @"CN"@), then the method's own
-location-less (world-average) factor. A sibling region's factor is never
-borrowed. The generic step matters for sign correctness: ILCD AWARE tabulates
+The world-average step matters for sign correctness: ILCD AWARE tabulates
 locations by ISO-2 country only, while inventory names also carry sub-national
 codes and aggregates (@"RoW"@, @"GLO"@, @"WEU"@). Without it, the release side
 of such a water balance is fully counted – the bare @"Water"@ release CF is
 reachable by name at score time – while the withdrawal side of the same volume
 scores zero (its base name only resolves through a synonym bridge, which the
 score-time region fallback does not traverse), flipping the sign of net water
-use.
+use. Outside water, an untabulated region is left to the score-time region
+fallback, which declines to borrow a name the collection writes itself.
 -}
-projectRegionalResourceFlows ::
+projectRegionalFlows ::
     SynonymDB ->
     M.Map UUID BiosphereFlow ->
     [(MethodCF, Maybe Resolution)] ->
     [(MethodCF, Maybe Resolution)]
-projectRegionalResourceFlows synDB bioFlows mappings =
+projectRegionalFlows synDB bioFlows mappings =
     mappings ++ projected
   where
     flowMedium :: BiosphereFlow -> MediumKey
     flowMedium = fmap VT.compartmentName . VT.bfCompartment
-    -- A projection key (group/name, medium, region) drops the subcompartment, so
-    -- two located CFs of the same substance can land on one key. 'M.fromList' would
-    -- then keep whichever came last in 'mappings' – order-dependent and silent.
-    -- Keep the larger (more conservative, never-undercounting) factor instead, the
-    -- same value preference 'buildMethodTables' applies through 'preferBetter'.
+    -- The synonym view a flow bridges through: a withdrawal (resource-medium)
+    -- flow uses the input view, a release or an emission the output view, so
+    -- an input-only bridge (@"river water"@ → @"Water, river"@) never lets a
+    -- release flow inherit a withdrawal CF. On untyped data both views
+    -- coincide, so this preserves today's grouping.
+    dirView med = viewFor (if med == Just NaturalResource then Input else Output) synDB
+    -- All the lines of one substance at one region, one per compartment. Two
+    -- lines at one compartment keep the larger (more conservative,
+    -- never-undercounting) factor whatever their order in 'mappings', the same
+    -- value preference 'buildMethodTables' applies through 'preferBetter'.
+    linesAt :: (Ord k) => [(k, MethodCF)] -> M.Map k (M.Map (Maybe Compartment) MethodCF)
+    linesAt keyed =
+        M.fromListWith (M.unionWith preferHigherCF) [(k, M.singleton (mcfCompartment cf) cf) | (k, cf) <- keyed]
     preferHigherCF a b = if mcfValue a >= mcfValue b then a else b
-    -- The synonym view a resource/water flow bridges through: a withdrawal
-    -- (resource-medium) flow uses the input view, a release (water-medium) flow
-    -- the output view, so an input-only bridge (@"river water"@ → @"Water,
-    -- river"@) never lets a release flow inherit a withdrawal CF. On untyped data
-    -- both views coincide, so this preserves today's grouping.
-    dirView med = viewFor (if med == Just Water then Output else Input) synDB
     -- CFs reached two ways: by the matched flow's synonym GROUP – a CF whose
     -- name is bridged to the flow (withdrawal @"river water"@ → @"Water,
     -- river"@) – and by the CF's own NAME – a CF whose name equals the flow's
     -- region-stripped base (the bare @"Water"@ release CF → @"Water, FR"@).
     -- Keyed by 'Maybe' region: 'Just' entries are the located factors,
-    -- 'Nothing' the method's own location-less (world-average) ones – the
-    -- last step of the fallback chain.
-    byGroup :: M.Map (Int, MediumKey, Maybe Text) MethodCF
+    -- 'Nothing' the method's own location-less (world-average) ones.
+    byGroup :: M.Map (Int, MediumKey, Maybe Text) (M.Map (Maybe Compartment) MethodCF)
     byGroup =
-        M.fromListWith
-            preferHigherCF
+        linesAt
             [ ((grp, med, mcfConsumerLocation cf), cf)
             | (cf, Just (Resolution flow _)) <- mappings
             , let med = flowMedium flow
             , Just grp <- [lookupSynonymGroup (dirView med) (bfName flow)]
             ]
-    byName :: M.Map (Text, MediumKey, Maybe Text) MethodCF
+    byName :: M.Map (Text, MediumKey, Maybe Text) (M.Map (Maybe Compartment) MethodCF)
     byName =
-        M.fromListWith
-            preferHigherCF
+        linesAt
             [ ((normalizeName (mcfFlowName cf), cfMedium cf, mcfConsumerLocation cf), cf)
             | (cf, _) <- mappings
             ]
@@ -1432,33 +1437,32 @@ projectRegionalResourceFlows synDB bioFlows mappings =
     parentRegion loc = case T.breakOn "-" loc of
         (parent, rest) | not (T.null rest), not (T.null parent) -> Just parent
         _ -> Nothing
-    -- Scope to the water dimensions only: the resource (withdrawal/input) and
-    -- water (release/output) media. Excludes air/soil – acidification and PM
-    -- carry located CFs too, but they must stay GLOBAL to match an unregionalized
-    -- reference, so projecting their region-tagged flows would wrongly regionalize
-    -- them.
     isWaterMedium med = med == Just NaturalResource || med == Just Water
-    -- The walk runs only for a method with located CFs in the water media: a
-    -- location on an air/soil CF alone must not open the water fallback, and a
-    -- method whose CFs are all unlocated (the name-regionalized SimaPro
-    -- convention) is left alone. The predicate short-circuits without building
-    -- the maps, so most methods skip the flow walk for free.
+    -- The world-average step opens only for a method with located CFs in the
+    -- water media: a location on an air CF alone must not hand a water flow
+    -- the world average.
     hasLocatedWaterCF =
         any (\(cf, _) -> isJust (mcfConsumerLocation cf) && isWaterMedium (cfMedium cf)) mappings
+    -- Short-circuits without building the maps, so a method whose CFs are all
+    -- unlocated skips the flow walk for free.
+    hasLocatedCF = any (isJust . mcfConsumerLocation . fst) mappings
     projected
-        | not hasLocatedWaterCF = []
+        | not hasLocatedCF = []
         | otherwise =
             [ (cf{mcfConsumerLocation = Nothing}, Just (Resolution flow BySynonym))
             | flow <- M.elems bioFlows
-            , let med = flowMedium flow
-            , isWaterMedium med
             , (base, Just loc) <- [extractLocationSuffix (bfName flow)]
-            , let bname = normalizeName base
+            , let med = flowMedium flow
+                  bname = normalizeName base
                   grp = lookupSynonymGroup (dirView med) base
                   atLoc l =
                     M.lookup (bname, med, l) byName
                         <|> (grp >>= \g -> M.lookup (g, med, l) byGroup)
-            , Just cf <- [atLoc (Just loc) <|> (parentRegion loc >>= atLoc . Just) <|> atLoc Nothing]
+                  worldAverage
+                    | isWaterMedium med && hasLocatedWaterCF = atLoc Nothing
+                    | otherwise = Nothing
+            , Just regionLines <- [atLoc (Just loc) <|> (parentRegion loc >>= atLoc . Just) <|> worldAverage]
+            , cf <- M.elems regionLines
             ]
 
 -- No compartment filter here on purpose: 'buildMethodTables' keys
@@ -1815,10 +1819,13 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
     -- a value votes exactly when the method can serve it with no location
     -- attached. So located rows abstain only as such – against a database
     -- that writes its regions into flow names,
-    -- 'projectRegionalResourceFlows' has already materialized them into
-    -- region-less copies upstream, and those copies do vote: no location
-    -- can dispatch the variance on that pairing, so both CAS bridges must
-    -- refuse instead. Values compare without
+    -- 'projectRegionalFlows' has already materialized them into
+    -- region-less copies upstream, and in water and resources those copies
+    -- do vote: no location can dispatch the variance on that pairing, so
+    -- both CAS bridges must refuse instead. An emission's copy does not: an
+    -- unsuffixed air flow is already read at its activity's place, so its
+    -- copy proves no distinction by name, and its vote would take the
+    -- bridged factor away from every flow that names no region. Values compare without
     -- their unit: the read path unit-converts the bridged CF anyway, and
     -- pattern-expanded rows carry each flow's own unit, which is flow
     -- diversity, not authored discrimination.
@@ -1832,13 +1839,21 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
         M.fromListWith
             S.union
             [ ((casNo, medium, Subcompartment subClass), S.singleton (mcfValue cf))
-            | (cf, _) <- mappings
+            | (cf, mflow) <- mappings
             , Just cas <- [mcfCAS cf]
             , Just casNo <- [SR.casKey cas]
             , Nothing <- [mcfConsumerLocation cf]
             , Just (medium, Subcompartment normSub) <- [cfMediumSub cmap cf]
+            , not (isEmissionCopy medium cf mflow)
             , let subClass = normSub
             ]
+    -- A copy 'projectRegionalFlows' made for an emission: the line names no
+    -- region, the flow it serves does.
+    isEmissionCopy medium cf (Just (Resolution flow BySynonym)) =
+        medium `notElem` [Just NaturalResource, Just Water]
+            && isNothing (snd (extractLocationSuffix (mcfFlowName cf)))
+            && isJust (snd (extractLocationSuffix (bfName flow)))
+    isEmissionCopy _ _ _ = False
 
     -- Two rows colliding on one CAS key agree on their value unless
     -- 'casDiscriminated' has already dropped the key; what is left to choose

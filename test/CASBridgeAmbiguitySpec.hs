@@ -24,10 +24,10 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalResourceFlows)
+import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
 import SubstanceRegistry (CASNumber (..))
-import SynonymDB (emptySynonymDB)
+import SynonymDB (buildFromPairs, emptySynonymDB)
 import Types (
     BiosphereFlow (..),
     Medium (..),
@@ -122,7 +122,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
     describe "a located method against a name-suffixed database" $ do
         -- JRC-style rows (per-country values, consumer-located) meeting
         -- SimaPro-style flows (region in the name): location cannot dispatch
-        -- anything there, so 'projectRegionalResourceFlows' materializes the
+        -- anything there, so 'projectRegionalFlows' materializes the
         -- located rows into region-less copies – and those copies vote.
         -- Without their votes the lone region-less row would be unanimous,
         -- and turbine water would take the world-average factor on exactly
@@ -138,7 +138,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
                 ]
             tables =
                 buildMethodTables mempty defaultUnitConfig M.empty $
-                    projectRegionalResourceFlows emptySynonymDB bioFlows mappings
+                    projectRegionalFlows emptySynonymDB bioFlows mappings
 
         it "the projected copies veto both CAS bridges" $ do
             [cas | (cas, _, _) <- M.keys (mtCasCF tables), cas == CASNumber "7732-18-5"] `shouldBe` []
@@ -150,3 +150,28 @@ spec = describe "CAS bridge ambiguity guard" $ do
 
         it "a suffixed flow keeps its own region's projected value" $
             fmap cfValue (lookupCFForFlow M.empty tables (bfId chFlow) (Just chFlow)) `shouldBe` Just 1.44
+
+    describe "a located air line reached by its CAS alone" $ do
+        -- The method writes ammonia under a name no synonym knows, so the line
+        -- reaches the database's "Ammonia" by CAS only. The copy projected for
+        -- "Ammonia, FR" carries France's value; that variance is one of place,
+        -- which the activity's location already dispatches for a flow that
+        -- names none, so it must not close the bridge "Ammonia" is read through.
+        let nh3 = Just "7664-41-7"
+            airCF i v loc = (mkCF i "NH3" "" nh3 v){mcfDirection = Output, mcfCompartment = Just (Compartment "air" "" ""), mcfConsumerLocation = loc}
+            airFlow i name = (mkFlow i name nh3){bfCompartment = Just (VT.Compartment Air Nothing)}
+            plainFlow = airFlow 20 "Ammonia"
+            frFlow = airFlow 21 "Ammonia, FR"
+            bioFlows = M.fromList [(bfId f, f) | f <- [plainFlow, frFlow]]
+            mappings = [(airCF i v loc, Just (Resolution plainFlow ByCAS)) | (i, v, loc) <- [(1, 3.02, Nothing), (2, 0.857, Just "FR")]]
+            -- The registry knows "Ammonia", so the copy reaches "Ammonia, FR"
+            -- through the group of the flow the line resolved to.
+            synDB = buildFromPairs [("Ammonia", "Ammonia, anhydrous")]
+            tables = buildMethodTables mempty defaultUnitConfig M.empty (projectRegionalFlows synDB bioFlows mappings)
+            scoreOf f = fmap cfValue (lookupCFForFlow M.empty tables (bfId f) (Just f))
+
+        it "keeps the unsuffixed flow on the bridged factor" $
+            scoreOf plainFlow `shouldBe` Just 3.02
+
+        it "gives the suffixed flow its country's factor" $
+            scoreOf frFlow `shouldBe` Just 0.857
