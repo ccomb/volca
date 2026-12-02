@@ -214,19 +214,27 @@ simaProSpec = describe "SimaPro export of parameters and formulas" $ do
         twice <- written' =<< loadBytes once
         twice `shouldBe` once
 
+    -- "Flour" sorts before "Flour bran", and "Flour bran {FR}…" before "Flour {FR}…".
+    it "writes the same file from what it reads back when one product's name begins another's" $ do
+        source <- loadBytes bakeryCSV
+        let renamed = source{sdbTechFlows = M.map (\f -> if tfName f == "Bran" then f{tfName = "Flour bran"} else f) (sdbTechFlows source)}
+        once <- written' renamed
+        twice <- written' =<< loadBytes once
+        twice `shouldBe` once
+
     it "writes a shared line without its share" $ do
         out <- written' =<< loadBytes bakeryCSV
-        rowsUnder out "Materials/fuels" `shouldContain` ["Grain;kg;2 * yield_rate;Undefined;0;0;0;"]
+        rowsUnder out "Materials/fuels" `shouldContain` ["Grain {FR}| Grain | U;kg;2 * yield_rate;Undefined;0;0;0;"]
 
     it "writes a share's formula in the allocation cell" $ do
         out <- written' =<< loadBytes bakeryCSV
-        rowsUnder out "Products" `shouldContain` ["Flour;kg;1;flour_share;not defined;material;"]
+        rowsUnder out "Products" `shouldContain` ["Flour {FR}| Mill | U;kg;1;flour_share;not defined;material;"]
 
     it "writes a share's formula SimaPro cannot read as its percentage, and says so" $ do
         source <- loadBytes bakeryCSV
         let reserved = source{sdbParameters = M.insert "or" (Parameter (InputParameter 1 Nothing) Nothing "") (sdbParameters source), sdbActivities = M.map orShare (sdbActivities source)}
         out <- written' reserved
-        rowsUnder out "Products" `shouldContain` ["Flour;kg;1;60;not defined;material;"]
+        rowsUnder out "Products" `shouldContain` ["Flour {FR}| Mill | U;kg;1;60;not defined;material;"]
         warningsOf reserved >>= (`shouldSatisfy` any ("Mill · share of Flour: flour_share * or" `T.isInfixOf`))
 
     it "says which parameters spread around another value than their own" $ do
@@ -246,7 +254,7 @@ simaProSpec = describe "SimaPro export of parameters and formulas" $ do
         source <- loadBytes bakeryCSV
         let rounded = source{sdbActivities = M.map roundFlour (sdbActivities source)}
         out <- written' rounded
-        rowsUnder out "Materials/fuels" `shouldContain` ["Flour;kg;1.25;Undefined;0;0;0;"]
+        rowsUnder out "Materials/fuels" `shouldContain` ["Flour {FR}| Mill | U;kg;1.25;Undefined;0;0;0;"]
         warningsOf rounded >>= (`shouldSatisfy` any ("Bread · Flour: round(flour_per_loaf)" `T.isInfixOf`))
 
     it "writes as its value a formula reading a parameter left out through another" $ do
@@ -254,7 +262,7 @@ simaProSpec = describe "SimaPro export of parameters and formulas" $ do
         let calculated f = Parameter (CalculatedParameter f Nothing) Nothing ""
             chained = source{sdbParameters = M.union (M.fromList [("p1", calculated "round(zz)"), ("p2", calculated "p1 * 2")]) (sdbParameters source), sdbActivities = M.map (onFlour "p2 * 3") (sdbActivities source)}
         out <- written' chained
-        rowsUnder out "Materials/fuels" `shouldContain` ["Flour;kg;1.25;Undefined;0;0;0;"]
+        rowsUnder out "Materials/fuels" `shouldContain` ["Flour {FR}| Mill | U;kg;1.25;Undefined;0;0;0;"]
         warningsOf chained >>= (`shouldSatisfy` any ("Bread · Flour: p2 * 3" `T.isInfixOf`))
 
     it "writes a line another formula reads by its name as a parameter of that name" $ do
@@ -262,7 +270,7 @@ simaProSpec = describe "SimaPro export of parameters and formulas" $ do
         let named' = source{sdbActivities = M.map nameFlour (sdbActivities source)}
         out <- written' named'
         rowsUnder out "Calculated parameters" `shouldContain` ["flour_kg;flour_per_loaf;"]
-        rowsUnder out "Materials/fuels" `shouldContain` ["Flour;kg;flour_kg;Undefined;0;0;0;"]
+        rowsUnder out "Materials/fuels" `shouldContain` ["Flour {FR}| Mill | U;kg;flour_kg;Undefined;0;0;0;"]
         rowsUnder out "Emissions to air" `shouldContain` ["Carbon dioxide, fossil;high. pop.;kg;0.5 * flour_kg;Undefined;;;;;;"]
   where
     orShare act = act{activityLines = packExchanges (map orIt (exchanges act))}
@@ -410,8 +418,9 @@ amountsOf db moved = M.fromList [((activityName a, referenceName (simpleOf db) a
 simpleOf :: Database -> SimpleDatabase
 simpleOf db = SimpleDatabase M.empty (dbTechFlows db) M.empty M.empty M.empty noDocumentation M.empty [] SignedReferences
 
+-- | An activity's reference products, by name: the product alone, as SimaPro writes it under its maker's designation.
 referenceName :: SimpleDatabase -> Activity -> Text
-referenceName db a = T.intercalate "," [maybe "?" tfName (M.lookup (exchangeFlowId ex) (sdbTechFlows db)) | ex <- exchanges a, exchangeIsReference ex]
+referenceName db a = T.intercalate "," [maybe "?" (T.strip . fst . T.breakOn " {" . tfName) (M.lookup (exchangeFlowId ex) (sdbTechFlows db)) | ex <- exchanges a, exchangeIsReference ex]
 
 written' :: SimpleDatabase -> IO BS.ByteString
 written' = either (fail . T.unpack) pure . serializeSimaProCSV defaultWriterConfig

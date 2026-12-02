@@ -40,7 +40,7 @@ spec = do
         it "names a supplier of a dependency by its activity and location" $ do
             out <- simaPro dependencies (fixture "IN")
             rowsUnder out "Materials/fuels"
-                `shouldSatisfy` any ("power {TR}| power market |;" `T.isPrefixOf`)
+                `shouldSatisfy` any ("power {TR}| power market | U;" `T.isPrefixOf`)
 
         it "refuses two makers of one product with one name at one place" $
             SP.serializeSimaProCSV SP.defaultWriterConfig (renamed "farm B" "farm A" (fixture "IN")) `shouldSatisfy` isLeft
@@ -57,10 +57,10 @@ spec = do
                 (fixture "IN")
                 `shouldSatisfy` isLeft
 
-        -- No row asks which farm, so nothing has to say it.
-        it "leaves a product several activities make by its name when nothing buys it" $ do
+        -- A maker stating no place has nothing to be named by but its product.
+        it "names each product row by its maker, and by the product alone for a maker stating no location" $ do
             out <- simaPro noDependencies (farmsOnly (fixture ""))
-            rowsUnder out "Products" `shouldSatisfy` all ("seed;" `T.isPrefixOf`)
+            map (T.takeWhile (/= ';')) (rowsUnder out "Products") `shouldMatchList` ["seed {IN}| farm A | U", "seed"]
 
         it "brings a substitution back to the farm it stands in for" $ do
             db <- loadSimaPro =<< simaPro noDependencies (avoiding (fixture "IN"))
@@ -134,7 +134,7 @@ spec = do
                 `shouldBe` [(Elsewhere "background" "power market" "TR" PositiveReference [] "kg" [], "power")]
             out <- simaPro (Dependencies found) exported
             rowsUnder out "Materials/fuels"
-                `shouldSatisfy` any ("power {TR}| power market |;" `T.isPrefixOf`)
+                `shouldSatisfy` any ("power {TR}| power market | U;" `T.isPrefixOf`)
 
 -- ---------------------------------------------------------------------------
 -- Writing and reading back

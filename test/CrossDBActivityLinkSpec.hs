@@ -269,6 +269,7 @@ spec = do
             [ ("the supplier's activity", "widget production, on site", Right newAct)
             , ("a product no activity is named after", "widget", Left 2)
             , ("a designation", "widget {GLO}| widget production, on site |", Right newAct)
+            , ("a designation ending in its letter", "widget {GLO}| widget production, on site | U", Right newAct)
             ]
             $ \(what, written, expected) ->
                 it ("links an EcoSpold 1 input that names " <> what) $ do
