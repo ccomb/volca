@@ -148,7 +148,9 @@ context units db = cx
         WasteKind f -> OutFlow (wfId f) (wfName f) (wfCAS f) unit (technosphere (wfId f))
         BioKind f -> OutFlow (bfId f) (bfName f) (bfCAS f) unit (OutElementary (bfCompartment f))
 
-    technosphere fid = if S.member fid (wasteFlowIds db) then OutWaste else OutProduct
+    technosphere fid = if S.member fid wastes then OutWaste else OutProduct
+    -- Named once: inside 'technosphere' it was rebuilt from every line for each flow.
+    wastes = wasteFlowIds db
 
 {- | The flows openLCA must read as waste: the waste table's, those a waste
 line names, and those a treatment takes as its reference. Without the last,

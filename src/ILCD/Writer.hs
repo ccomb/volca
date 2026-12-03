@@ -515,7 +515,10 @@ exportedFlows db = filter (exchanged . flowKindId . fst) everyFlow
             ++ [(WasteKind f, wfUnitId f) | f <- M.elems (sdbWasteFlows db)]
 
     exchanged :: UUID -> Bool
-    exchanged = (`S.member` exchangedFlowIds db)
+    exchanged fid = S.member fid exchangedIds
+
+    -- Named once: the section kept it under the lambda, rebuilt from every line for each flow.
+    exchangedIds = exchangedFlowIds db
 
 -- | Every flow id the database's processes exchange, on all three axes.
 exchangedFlowIds :: SimpleDatabase -> S.Set UUID
