@@ -1,0 +1,4 @@
+- An ILCD treatment whose reference is a waste flow keeps that flow as its reference. Read as a waste before, it left the treatment with no reference, so an end-of-life dataset gave no inventory and its EcoSpold 1 export lost datasets.
+- The waste an ILCD LCI result gives out is read as an elementary flow of medium Waste, as a SimaPro final waste flow is, rather than dropped from the inventory. The ILCD export writes such a flow back as a waste flow of an LCI result, where it used to refuse the whole database.
+- An ILCD waste input is bought only from a process giving that waste out as its reference, never from another process taking it in.
+- The openLCA export writes a waste flow a process gives out as its reference, and no line sends as a waste, as that process's product, where it used to refuse the database. A flow elementary on one line and a product or waste on another is refused under that reason, rather than as a flow the database does not describe.

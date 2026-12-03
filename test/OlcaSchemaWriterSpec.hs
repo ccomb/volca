@@ -307,6 +307,10 @@ spec = describe "an openLCA package written from a database" $ do
             T.unlines warnings `shouldSatisfy` T.isInfixOf "Recycling: Base · a"
             T.unlines (snd (systemDocs (M.singleton "Hot" [ScenarioValue Nothing "leak_method" 5]) (withSystems [] db))) `shouldSatisfy` T.isInfixOf "1 saved scenarios are not in the export"
 
+    it "writes a waste flow a process gives out as its reference, and no line sends as a waste, as that process's product" $
+        [ty | (path, Object doc) <- written (oneProcess []){sdbWasteFlows = M.singleton made (WasteFlow made "product" kg M.empty Nothing Nothing)}, take 6 path == "flows/", Just (String ty) <- [KM.lookup "flowType" doc]]
+            `shouldBe` ["PRODUCT_FLOW"]
+
     describe "refuses what it would carry wrong" $ do
         it "a line in a unit that does not convert to its flow's" $ do
             let m = UUID.fromWords 9 0 0 9
@@ -322,6 +326,10 @@ spec = describe "an openLCA package written from a database" $ do
                 "maker · slag"
         it "an amount that is not finite" $
             refused (oneProcess [bio co2 (1 / 0) Emission]) "not finite"
+        it "a flow elementary on one line and a product on another, since openLCA gives a flow one type" $
+            refused
+                (oneProcess [bio made 1 Emission]){sdbBioFlows = M.singleton made (BiosphereFlow made "product" kg M.empty Nothing Nothing (Just (Compartment Waste Nothing)))}
+                "openLCA gives a flow one type"
         it "a block making one product twice, which openLCA's allocation factors cannot tell apart" $
             refused (dairy [productRow made 1 ReferenceProduct 51 (DeducedFromShare 51), productRow made 3 Coproduct 49 (DeducedFromShare (49 / 3))]) "make the same product twice"
 

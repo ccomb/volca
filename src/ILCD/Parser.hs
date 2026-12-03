@@ -14,6 +14,7 @@ module ILCD.Parser (
     ILCDDirection (..),
     buildSupplierIndex,
     ILCDProducer (..),
+    ReferenceSide (..),
     fixActivityExchanges,
 ) where
 
@@ -147,7 +148,9 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     literature <- ExceptT $ parseSources (dir </> "sources")
 
     -- Step 6: Fix supplier links (name-based, like SimaPro)
-    let simpleDb = SimpleDatabase activityMap techFlowDB bioFlowDB wasteFlowDB unitDB noDocumentation{dbdocLiterature = literature} M.empty [] (referenceConventionOf ILCDProcess)
+    let techFlows = withWasteReferences wasteFlowDB activityMap techFlowDB
+        bioFlows = withFinalWastes wasteFlowDB activityMap bioFlowDB
+        simpleDb = SimpleDatabase activityMap techFlows bioFlows wasteFlowDB unitDB noDocumentation{dbdocLiterature = literature} M.empty [] (referenceConventionOf ILCDProcess)
     fixedDb <- liftIO $ fixILCDActivityLinks simpleDb
     liftIO $
         reportProgress Info $
@@ -513,8 +516,8 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             ilcdFlowPropertyRef info >>= (`M.lookup` fpMap) >>= \ugId ->
                 ugId <$ M.lookup ugId ugMap -- use unitGroup UUID as unit key
 
-{- | ILCD flow classification: drives both flowDB partitioning and exchange
-shape in buildActivity. Keep this enum in sync between the two sites.
+{- | ILCD flow classification: drives the partition of the flow tables, and the
+shape of an exchange in buildActivity once its role is known.
 -}
 data FlowClass = TechClass | BioClass | WasteClass
     deriving (Eq)
@@ -532,6 +535,37 @@ classifyFlowType raw =
         "elementary flow" -> BioClass
         "waste flow" -> WasteClass
         _ -> TechClass
+
+{- | Whether an ILCD @typeOfDataSet@ says LCI result: an inventory aggregated to
+the boundary of its system, rather than a unit process.
+-}
+isLciResult :: Text -> Bool
+isLciResult raw = T.unwords (T.words (T.toLower raw)) == "lci result"
+
+{- | The product table, with each waste flow a treatment declares as its
+reference: that is its product, as in EcoSpold 2. The flow stays in the waste
+table, where a waste sent to treatment from another database finds it. Each
+kind is looked up in its own table, so one flow in two of them is two readings,
+not a clash.
+-}
+withWasteReferences :: WasteFlowDB -> ActivityMap -> TechFlowDB -> TechFlowDB
+withWasteReferences wastes activities techs = M.union techs (asProduct <$> M.restrictKeys wastes references)
+  where
+    references :: S.Set UUID
+    references = S.fromList [exchangeFlowId ex | act <- M.elems activities, ex <- nonPlainExchanges act, exchangeIsReference ex]
+
+    asProduct :: WasteFlow -> TechnosphereFlow
+    asProduct w = TechnosphereFlow{tfId = wfId w, tfName = wfName w, tfUnitId = wfUnitId w, tfSynonyms = wfSynonyms w, tfCAS = wfCAS w, tfSubstanceId = wfSubstanceId w}
+
+-- | The biosphere table, with each waste flow an LCI result gives out, read as an elementary flow of medium Waste.
+withFinalWastes :: WasteFlowDB -> ActivityMap -> BioFlowDB -> BioFlowDB
+withFinalWastes wastes activities bios = M.union bios (asElementary <$> M.restrictKeys wastes given)
+  where
+    given :: S.Set UUID
+    given = S.fromList [flow | act <- M.elems activities, (flow, _) <- biosphereAmounts act]
+
+    asElementary :: WasteFlow -> BiosphereFlow
+    asElementary w = BiosphereFlow{bfId = wfId w, bfName = wfName w, bfUnitId = wfUnitId w, bfSynonyms = wfSynonyms w, bfCAS = wfCAS w, bfSubstanceId = wfSubstanceId w, bfCompartment = Just (Compartment Waste Nothing)}
 
 --------------------------------------------------------------------------------
 -- Process XML Parsing
@@ -967,82 +1001,92 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
     shareOf :: ILCDExchangeRaw -> Maybe ProductShare
     shareOf raw = (\pct -> ShareDeclared (DeclaredShare pct Nothing Nothing)) <$> ierShare raw
 
-    -- Look up the reference exchange's flow unit. Reference exchange is typically
-    -- a technosphere product, but for waste-treatment processes it may be a
-    -- biosphere input – try both maps before falling back to "kg".
-    refUnit = case findRefExchange p of
-        Nothing -> "kg"
-        Just re ->
-            let fid = ierFlowRef re
-                uId =
-                    Data.Maybe.fromMaybe UUID.nil $
-                        (tfUnitId <$> M.lookup fid techFlowDB)
-                            <|> (bfUnitId <$> M.lookup fid bioFlowDB)
-             in maybe "kg" unitName (M.lookup uId unitDB)
+    -- The unit of the reference flow, whichever table holds it: a product, a
+    -- waste a treatment takes or gives out, or an elementary flow.
+    refUnit = maybe "kg" unitName (findRefExchange p >>= \re -> M.lookup (unitOf (ierFlowRef re)) unitDB)
+
+    unitOf :: UUID -> UUID
+    unitOf flow =
+        Data.Maybe.fromMaybe UUID.nil $
+            (tfUnitId <$> M.lookup flow techFlowDB)
+                <|> (bfUnitId <$> M.lookup flow bioFlowDB)
+                <|> (wfUnitId <$> M.lookup flow wasteFlowDB)
+
+    -- An LCI result is an inventory aggregated to its system's boundary: the
+    -- waste it still gives out is what leaves that system untreated, the
+    -- elementary flow of medium Waste a SimaPro final waste flow is (#402).
+    -- A unit process's waste goes on to a treatment, so it stays a waste
+    -- output. An ILCD file never says which treatment of its own package takes
+    -- it, so only a treatment in another database may answer it.
+    aggregated :: Bool
+    aggregated = isLciResult (iprProcessType p)
 
     mkExchange refIdx raw =
         let flowUUID = ierFlowRef raw
             isInput = ierDirection raw == Just DirectionInput
             isRef = ierInternalId raw == refIdx
             flowClass = maybe TechClass (classifyFlowType . ilcdFlowType) (M.lookup flowUUID flowInfoMap)
-            fUnitId =
-                Data.Maybe.fromMaybe UUID.nil $
-                    (tfUnitId <$> M.lookup flowUUID techFlowDB)
-                        <|> (bfUnitId <$> M.lookup flowUUID bioFlowDB)
-                        <|> (wfUnitId <$> M.lookup flowUUID wasteFlowDB)
+            fUnitId = unitOf flowUUID
             techRoleFor
                 | isRef && isInput = ReferenceInput
                 | isRef = ReferenceProduct
                 | isInput = Input
                 | otherwise = Coproduct
+            technosphere =
+                TechnosphereExchange
+                    { techFlowId = flowUUID
+                    , techAmount = ierAmount raw
+                    , techUnitId = fUnitId
+                    , techRole = techRoleFor
+                    , techActivityLinkId = Nothing
+                    , techSupplierClaim = ClaimByProduct
+                    , techLocation = readExchangeLocation (ierLocation raw)
+                    , techComment = ierComment raw
+                    , techPedigree = Nothing
+                    , techFormula = Nothing
+                    , techShare = declaredShareOf techRoleFor raw
+                    , techClassification = M.empty
+                    , techProperties = noProperties
+                    }
+            elementary direction =
+                BiosphereExchange
+                    { bioFlowId = flowUUID
+                    , bioAmount = ierAmount raw
+                    , bioUnitId = fUnitId
+                    , bioDirection = direction
+                    , bioLocation = readExchangeLocation (ierLocation raw)
+                    , bioComment = ierComment raw
+                    , bioPedigree = Nothing
+                    , bioFormula = Nothing
+                    }
          in case flowClass of
-                BioClass ->
-                    BiosphereExchange
-                        { bioFlowId = flowUUID
-                        , bioAmount = ierAmount raw
-                        , bioUnitId = fUnitId
-                        , bioDirection = if isInput then Resource else Emission
-                        , bioLocation = readExchangeLocation (ierLocation raw)
-                        , bioComment = ierComment raw
-                        , bioPedigree = Nothing
-                        , bioFormula = Nothing
-                        }
-                WasteClass ->
-                    WasteExchange
-                        { waFlowId = flowUUID
-                        , waAmount = ierAmount raw
-                        , waUnitId = fUnitId
-                        , waIsInput = isInput
-                        , waActivityLinkId = Nothing
-                        , waSupplierClaim = ClaimByProduct
-                        , waLocation = readExchangeLocation (ierLocation raw)
-                        , waComment = ierComment raw
-                        , waPedigree = Nothing
-                        , waFormula = Nothing
-                        }
-                TechClass ->
-                    TechnosphereExchange
-                        { techFlowId = flowUUID
-                        , techAmount = ierAmount raw
-                        , techUnitId = fUnitId
-                        , techRole = techRoleFor
-                        , techActivityLinkId = Nothing
-                        , techSupplierClaim = ClaimByProduct
-                        , techLocation = readExchangeLocation (ierLocation raw)
-                        , techComment = ierComment raw
-                        , techPedigree = Nothing
-                        , techFormula = Nothing
-                        , techShare = declaredShareOf techRoleFor raw
-                        , techClassification = M.empty
-                        , techProperties = noProperties
-                        }
+                BioClass -> elementary (if isInput then Resource else Emission)
+                -- The role comes before the type, as in EcoSpold 2: a treatment
+                -- whose reference is a waste flow keeps it as its reference.
+                WasteClass
+                    | not isRef, not isInput, aggregated -> elementary Emission
+                    | isRef -> technosphere
+                    | otherwise ->
+                        WasteExchange
+                            { waFlowId = flowUUID
+                            , waAmount = ierAmount raw
+                            , waUnitId = fUnitId
+                            , waIsInput = isInput
+                            , waActivityLinkId = Nothing
+                            , waSupplierClaim = ClaimByProduct
+                            , waLocation = readExchangeLocation (ierLocation raw)
+                            , waComment = ierComment raw
+                            , waPedigree = Nothing
+                            , waFormula = Nothing
+                            }
+                TechClass -> technosphere
 
 --------------------------------------------------------------------------------
 -- Fix activity links (supplier resolution by name)
 --------------------------------------------------------------------------------
 
-{- | One process declaring a product flow as its reference output, and where it
-declares it.
+{- | One process declaring a flow as its reference, where it declares it, and
+whether it takes that flow in rather than giving it out.
 
 The location is carried because an ILCD exchange states one of its own, and
 that is the only thing in the file that says which producer an input meant.
@@ -1051,7 +1095,15 @@ data ILCDProducer = ILCDProducer
     { ipActivity :: !UUID
     , ipProduct :: !UUID
     , ipLocation :: !Text
+    , ipReference :: !ReferenceSide
+    {- ^ A treatment whose reference is the waste it takes in: another process
+    taking in that waste is a second taker, not a buyer of it.
+    -}
     }
+    deriving (Eq, Show)
+
+-- | Whether a process gives out its reference flow or takes it in.
+data ReferenceSide = GivesOut | TakesIn
     deriving (Eq, Show)
 
 {- | Flow UUID → every process declaring that flow as its reference output,
@@ -1098,14 +1150,14 @@ buildSupplierIndex activities =
     M.map (NE.map snd . NE.sortWith fst) $
         M.fromListWith
             (<>)
-            [ (exchangeFlowId ex, (supplierOrder act actUUID prodUUID, producing act actUUID prodUUID) NE.:| [])
+            [ (exchangeFlowId ex, (supplierOrder act actUUID prodUUID, producing act actUUID prodUUID ex) NE.:| [])
             | ((actUUID, prodUUID), act) <- M.toList activities
             , ex <- nonPlainExchanges act
             , exchangeIsReference ex
             ]
   where
-    producing :: Activity -> UUID -> UUID -> ILCDProducer
-    producing act actUUID prodUUID = ILCDProducer actUUID prodUUID (activityLocation act)
+    producing :: Activity -> UUID -> UUID -> Exchange -> ILCDProducer
+    producing act actUUID prodUUID ex = ILCDProducer actUUID prodUUID (activityLocation act) (if exchangeIsInput ex then TakesIn else GivesOut)
 
     supplierOrder :: Activity -> UUID -> UUID -> (Bool, Text, Text, UUID, UUID)
     supplierOrder act actUUID prodUUID =
@@ -1129,10 +1181,11 @@ fixActivityExchanges idx act =
             Nothing -> ex
     fixEx ex@TechnosphereExchange{} = ex
     fixEx ex@BiosphereExchange{} = ex
-    -- A waste input awaiting treatment-activity resolution follows the same
-    -- name-lookup logic as a technosphere Input.
+    -- A waste input is bought from a process giving that waste out as its
+    -- reference, by the same lookup as a technosphere input. A treatment
+    -- taking it in is another taker of it, never its supplier.
     fixEx ex@WasteExchange{waFlowId = fid, waIsInput = True, waLocation = loc} =
-        case supplierFor loc fid of
+        case supplierAmong ((== GivesOut) . ipReference) loc fid of
             Just p ->
                 ex
                     { waFlowId = ipProduct p
@@ -1146,8 +1199,11 @@ fixActivityExchanges idx act =
     ranking. Where the file says nothing, or names a location no producer of
     that flow sits at, the ranking answers instead. -}
     supplierFor :: ExchangeLocation -> UUID -> Maybe ILCDProducer
-    supplierFor loc fid = do
-        producers <- M.lookup fid idx
+    supplierFor = supplierAmong (const True)
+
+    supplierAmong :: (ILCDProducer -> Bool) -> ExchangeLocation -> UUID -> Maybe ILCDProducer
+    supplierAmong eligible loc fid = do
+        producers <- NE.nonEmpty . NE.filter eligible =<< M.lookup fid idx
         pure (Data.Maybe.fromMaybe (NE.head producers) (Data.Maybe.listToMaybe (atLocation (locationCode loc) producers)))
 
     atLocation :: Text -> NE.NonEmpty ILCDProducer -> [ILCDProducer]

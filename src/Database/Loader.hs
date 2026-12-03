@@ -707,6 +707,10 @@ History of manual bumps:
 - 95: a product row listed at zero, which allocation leaves out, leaves its
      name behind as a parameter at zero. Nothing changes type, so a cache
      written just before would hold formulas reading a name nothing defines.
+- 96: an ILCD treatment whose reference is a waste flow keeps it as its
+     reference, and the waste an LCI result gives out is an elementary flow
+     of medium Waste. Nothing changes type, so a cache written just before
+     would keep the treatments without a reference and drop the waste.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -714,7 +718,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 95
+     in hi `xor` lo `xor` 96
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
