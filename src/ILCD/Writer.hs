@@ -217,7 +217,7 @@ ilcdFiles opts db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
 
     flows =
         [ ("flows/" <> uuidStr (flowKindId fk) <> ".xml", render (flowXML fk unitRef))
-        | (fk, unitRef) <- exportedFlows db
+        | (fk, unitRef) <- oneFilePerFlow (exportedFlows db)
         ]
 
     flowProps =
@@ -506,17 +506,13 @@ that vocabulary describes flows the package has no process for, and lets a
 compartment none of them mentions refuse the export.
 -}
 exportedFlows :: SimpleDatabase -> [(FlowKind, UUID)]
-exportedFlows db = M.elems (M.fromListWith (\_ first -> first) [(flowKindId (fst f), f) | f <- everyFlow, exchanged (flowKindId (fst f))])
+exportedFlows db = filter (exchanged . flowKindId . fst) everyFlow
   where
-    -- One file per flow. A flow in two tables (a treatment's reference is its
-    -- product and a waste for others, a final waste is elementary and a waste)
-    -- is written as a waste flow, which the parser reads back as both.
     everyFlow :: [(FlowKind, UUID)]
     everyFlow =
-        [(WasteKind f, wfUnitId f) | f <- M.elems (sdbWasteFlows db)]
-            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db), finalWaste (BioKind f)]
-            ++ [(TechKind f, tfUnitId f) | f <- M.elems (sdbTechFlows db)]
-            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db), not (finalWaste (BioKind f))]
+        [(TechKind f, tfUnitId f) | f <- M.elems (sdbTechFlows db)]
+            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db)]
+            ++ [(WasteKind f, wfUnitId f) | f <- M.elems (sdbWasteFlows db)]
 
     exchanged :: UUID -> Bool
     exchanged = (`S.member` exchangedFlowIds db)
@@ -728,6 +724,21 @@ flowXML fk unitRef =
            , "  </flowProperties>"
            , "</flowDataSet>"
            ]
+
+{- | One flow dataset per identifier. A flow in two tables (a treatment's
+reference is its product and a waste for the processes giving it out, a final
+waste is elementary and a waste) is written as a waste flow, which the parser
+reads back as both.
+-}
+oneFilePerFlow :: [(FlowKind, UUID)] -> [(FlowKind, UUID)]
+oneFilePerFlow flows = M.elems (M.fromListWith (\_ first -> first) [(flowKindId (fst f), f) | f <- sortOn (rank . fst) flows])
+  where
+    rank :: FlowKind -> Int
+    rank = \case
+        WasteKind _ -> 0
+        fk@(BioKind _) | finalWaste fk -> 1
+        TechKind _ -> 2
+        BioKind _ -> 3
 
 {- | An elementary flow of medium Waste, which ILCD writes as a waste flow: the
 parser reads one an LCI result gives out back as this elementary flow.
