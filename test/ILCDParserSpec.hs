@@ -189,6 +189,94 @@ withSampleAnd extra k = withSystemTempDirectory "ilcd-twin" $ \dir -> do
     forM_ extra $ \(name, bytes) -> BS.writeFile (dir </> "processes" </> name) bytes
     k dir
 
+-- | A flow file of the sample's unit group, of the given ILCD type.
+flowFile :: Text -> Text -> Text -> (FilePath, BS.ByteString)
+flowFile uuid name kind =
+    ( T.unpack uuid <> ".xml"
+    , TE.encodeUtf8 $
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        \<flowDataSet xmlns=\"http://lca.jrc.it/ILCD/Flow\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">\n\
+        \  <flowInformation><dataSetInformation><common:UUID>"
+            <> uuid
+            <> "</common:UUID><name><baseName xml:lang=\"en\">"
+            <> name
+            <> "</baseName></name></dataSetInformation>\n\
+               \  <quantitativeReference><referenceToReferenceFlowProperty>0</referenceToReferenceFlowProperty></quantitativeReference></flowInformation>\n\
+               \  <modellingAndValidation><LCIMethod><typeOfDataSet>"
+            <> kind
+            <> "</typeOfDataSet></LCIMethod></modellingAndValidation>\n\
+               \  <flowProperties><flowProperty dataSetInternalID=\"0\">\n\
+               \    <referenceToFlowPropertyDataSet refObjectId=\"aaaaaaaa-0000-0000-0000-000000000002\" type=\"flow property data set\"/>\n\
+               \    <meanValue>1</meanValue></flowProperty></flowProperties>\n\
+               \</flowDataSet>\n"
+    )
+
+{- | A process file: its UUID, name and dataset type, then its exchanges as
+(flow, direction, amount), the first being its reference.
+-}
+processFile :: Text -> Text -> Text -> [(Text, Text, Double)] -> (FilePath, BS.ByteString)
+processFile uuid name kind lines' =
+    ( T.unpack uuid <> ".xml"
+    , TE.encodeUtf8 $
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+        \<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">\n\
+        \  <processInformation><dataSetInformation><common:UUID>"
+            <> uuid
+            <> "</common:UUID><name><baseName xml:lang=\"en\">"
+            <> name
+            <> "</baseName></name></dataSetInformation>\n\
+               \    <geography location=\"GLO\"/>\n\
+               \    <quantitativeReference><referenceToReferenceFlow>0</referenceToReferenceFlow></quantitativeReference>\n\
+               \  </processInformation>\n"
+            <> (if T.null kind then "" else "  <modellingAndValidation><LCIMethodAndAllocation><typeOfDataSet>" <> kind <> "</typeOfDataSet></LCIMethodAndAllocation></modellingAndValidation>\n")
+            <> "  <exchanges>\n"
+            <> T.concat
+                [ "    <exchange dataSetInternalID=\""
+                    <> T.pack (show i)
+                    <> "\"><referenceToFlowDataSet refObjectId=\""
+                    <> flow
+                    <> "\" type=\"flow data set\"/><exchangeDirection>"
+                    <> direction
+                    <> "</exchangeDirection><resultingAmount>"
+                    <> T.pack (show amount)
+                    <> "</resultingAmount></exchange>\n"
+                | (i, (flow, direction, amount)) <- zip [0 :: Int ..] lines'
+                ]
+            <> "  </exchanges>\n</processDataSet>\n"
+    )
+
+-- | The sample package with these flow and process files beside its own.
+withPackage :: [(FilePath, BS.ByteString)] -> [(FilePath, BS.ByteString)] -> (FilePath -> IO a) -> IO a
+withPackage flows processes k = withSampleAnd processes $ \dir -> do
+    forM_ flows $ \(name, bytes) -> BS.writeFile (dir </> "flows" </> name) bytes
+    k dir
+
+-- The waste package: a treatment giving out its waste as its reference, one
+-- taking it in, an LCI result and a unit process giving out a waste nothing
+-- here treats, and a process taking in each treated waste.
+wasteOut, wasteIn, untreated, coal :: Text
+wasteOut = "dddddddd-0000-0000-0000-000000000001"
+wasteIn = "dddddddd-0000-0000-0000-000000000002"
+untreated = "dddddddd-0000-0000-0000-000000000003"
+coal = "aaaaaaaa-0000-0000-0000-000000000004"
+
+wastePackage :: (FilePath -> IO a) -> IO a
+wastePackage =
+    withPackage
+        [flowFile wasteOut "Incineration of plastic" "Waste flow", flowFile wasteIn "Landfill of ash" "Waste flow", flowFile untreated "High radioactive waste" "Waste flow"]
+        [ processFile "eeeeeeee-0000-0000-0000-000000000001" "Incinerating" "LCI result" [(wasteOut, "Output", 1)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000002" "Landfilling" "" [(wasteIn, "Input", 1)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000003" "Generating, aggregated" "LCI result" [(coal, "Output", 1), (untreated, "Output", 0.5)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000004" "Generating, unit" "Unit process, single operation" [(coal, "Output", 1), (untreated, "Output", 0.3)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000005" "Using both" "" [(coal, "Output", 1), (wasteOut, "Input", 2), (wasteIn, "Input", 3)]
+        ]
+
+-- | The activity of that name.
+activityNamed :: Text -> SimpleDatabase -> Activity
+activityNamed name db = case find ((== name) . activityName) (M.elems (sdbActivities db)) of
+    Just act -> act
+    Nothing -> error ("no activity " <> T.unpack name)
+
 -- | The activity names of a loaded database, sorted.
 namesOf :: SimpleDatabase -> [Text]
 namesOf db = sortOn id [activityName a | a <- M.elems (sdbActivities db)]
@@ -213,6 +301,38 @@ spec = do
                 BS.writeFile flowFile . TE.encodeUtf8 . relabel . TE.decodeUtf8 =<< BS.readFile flowFile
                 Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                 map bfCompartment (M.elems (sdbBioFlows db)) `shouldContain` [Just (Compartment NaturalResource (Just "land"))]
+
+        describe "waste flows" $ do
+            it "keeps a waste flow a treatment gives out as its reference, in its unit, as a product" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let act = activityNamed "Incinerating" db
+                        flow = read (T.unpack wasteOut)
+                    [exchangeFlowId ex | ex <- exchanges act, exchangeIsReference ex] `shouldBe` [flow]
+                    activityUnit act `shouldBe` "kg"
+                    (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, True)
+
+            it "reads the waste an LCI result gives out as an elementary flow of medium Waste" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let flow = read (T.unpack untreated)
+                    [(bioDirection ex, bioAmount ex) | ex@BiosphereExchange{} <- exchanges (activityNamed "Generating, aggregated" db), bioFlowId ex == flow]
+                        `shouldBe` [(Emission, 0.5)]
+                    bfCompartment <$> M.lookup flow (sdbBioFlows db) `shouldBe` Just (Just (Compartment Waste Nothing))
+
+            it "leaves the waste a unit process gives out a waste output, for a treatment to answer" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let flow = read (T.unpack untreated)
+                    [waAmount ex | ex@WasteExchange{waIsInput = False} <- exchanges (activityNamed "Generating, unit" db), waFlowId ex == flow]
+                        `shouldBe` [0.3]
+
+            it "buys a waste taken in from the treatment giving it out, never from another taker" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let incinerating = read "eeeeeeee-0000-0000-0000-000000000001"
+                    [(waFlowId ex, waActivityLinkId ex) | ex@WasteExchange{waIsInput = True} <- exchanges (activityNamed "Using both" db)]
+                        `shouldBe` [(read (T.unpack wasteOut), Just incinerating), (read (T.unpack wasteIn), Nothing)]
 
         it "parses exactly two activities" $ do
             Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared "test-data/SAMPLE.ilcd"
@@ -394,7 +514,7 @@ spec = do
     -- -------------------------------------------------------------------
     describe "fixActivityExchanges" $ do
         it "resolves input exchange flow UUID to supplier (actUUID, prodUUID)" $ do
-            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" NE.:| [])]
+            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" False NE.:| [])]
                 act = activityWithInputExchange flowUUID1
                 fixed = fixActivityExchanges idx act
             case exchanges fixed of
@@ -413,7 +533,7 @@ spec = do
                 _ -> expectationFailure "expected one TechnosphereExchange"
 
         it "does not touch output (reference) exchanges" $ do
-            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" NE.:| [])]
+            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" False NE.:| [])]
                 act = activityWithRefExchange flowUUID1
                 fixed = fixActivityExchanges idx act
             case exchanges fixed of

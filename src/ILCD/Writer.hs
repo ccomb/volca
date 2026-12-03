@@ -243,9 +243,11 @@ distinct one, so each product becomes its own process dataset.
   @"Emissions to <medium>"@ for any non-resource medium but noise, but the
   parser's @extractMedium@ only inverts the air\/water\/soil\/natural-resource
   phrasings, and noise's own @"Immaterial emission"@.
-  A flow of any other medium ('Waste', 'InventoryIndicator', 'Economic',
-  'Social')
+  A flow of any other medium ('InventoryIndicator', 'Economic', 'Social')
   re-imports under a different compartment, silently shifting LCIA scores.
+  'Waste' is the exception: it is written as a waste flow, which the parser
+  reads back as this elementary flow when an LCI result gives it out, and
+  only then.
 
 * /Empty classification levels./ 'classificationBlock' joins levels with @"/"@
   and the parser splits on it, dropping empty parts. A value with an empty level
@@ -264,7 +266,7 @@ amounts all re-parse pass unchanged.
 -}
 checkILCDExportable :: SimpleDatabase -> Either Text ()
 checkILCDExportable db =
-    case lefts [checkMedia, checkClassifications, checkAmounts] of
+    case lefts [checkMedia, checkFinalWaste, checkClassifications, checkAmounts] of
         [] -> Right ()
         violations -> Left (T.intercalate "\n\n" violations)
   where
@@ -285,7 +287,28 @@ checkILCDExportable db =
                         <> "only air, water, soil, natural resource and immaterial emission round-trip."
     notInvertible f = case bfCompartment f of
         Nothing -> False
+        Just (Compartment Waste _) -> False
         Just c -> compartmentName c `notElem` canonicalMedia
+
+    -- A final waste flow is written as a waste flow an LCI result gives out,
+    -- which is what the parser reads back as one. Anywhere else it would come
+    -- back a waste sent to treatment, or without its subcompartment.
+    checkFinalWaste =
+        case [ (activityName act, bfName f, why)
+             | (_, act) <- M.toList (sdbActivities db)
+             , BiosphereExchange{bioFlowId = fid, bioDirection = direction} <- exchanges act
+             , Just f <- [M.lookup fid (sdbBioFlows db)]
+             , Just (Compartment Waste sub) <- [bfCompartment f]
+             , why <- take 1 (finalWasteRefusals act direction sub)
+             ] of
+            [] -> Right ()
+            ((consumer, flow, why) : _) ->
+                Left ("ILCD export cannot write the final waste \"" <> flow <> "\" of \"" <> consumer <> "\": " <> why)
+
+    finalWasteRefusals act direction sub =
+        ["ILCD carries it only as a waste an LCI result gives out, and this activity is not one." | nativeTypeLabel (activityNativeType act) /= Just "LCI result"]
+            ++ ["it is taken in, and ILCD reads a waste taken in as one sent to treatment." | direction == Resource]
+            ++ ["its subcompartment \"" <> s <> "\" has no place on an ILCD waste flow." | Just s <- [sub]]
 
     nameOf actUUID =
         case [activityName act | ((a, _), act) <- M.toList (sdbActivities db), a == actUUID] of
@@ -483,13 +506,17 @@ that vocabulary describes flows the package has no process for, and lets a
 compartment none of them mentions refuse the export.
 -}
 exportedFlows :: SimpleDatabase -> [(FlowKind, UUID)]
-exportedFlows db = filter (exchanged . flowKindId . fst) everyFlow
+exportedFlows db = M.elems (M.fromListWith (\_ first -> first) [(flowKindId (fst f), f) | f <- everyFlow, exchanged (flowKindId (fst f))])
   where
+    -- One file per flow. A flow in two tables (a treatment's reference is its
+    -- product and a waste for others, a final waste is elementary and a waste)
+    -- is written as a waste flow, which the parser reads back as both.
     everyFlow :: [(FlowKind, UUID)]
     everyFlow =
-        [(TechKind f, tfUnitId f) | f <- M.elems (sdbTechFlows db)]
-            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db)]
-            ++ [(WasteKind f, wfUnitId f) | f <- M.elems (sdbWasteFlows db)]
+        [(WasteKind f, wfUnitId f) | f <- M.elems (sdbWasteFlows db)]
+            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db), finalWaste (BioKind f)]
+            ++ [(TechKind f, tfUnitId f) | f <- M.elems (sdbTechFlows db)]
+            ++ [(BioKind f, bfUnitId f) | f <- M.elems (sdbBioFlows db), not (finalWaste (BioKind f))]
 
     exchanged :: UUID -> Bool
     exchanged = (`S.member` exchangedFlowIds db)
@@ -681,7 +708,7 @@ flowXML fk unitRef =
     , attrElem "baseName" [("xml:lang", "en")] (flowKindName fk)
     , "      </name>"
     ]
-        ++ compartmentBlock (flowKindCompartment fk)
+        ++ compartmentBlock (if finalWaste fk then Nothing else flowKindCompartment fk)
         ++ casBlock (flowKindCAS fk)
         ++ [ "    </dataSetInformation>"
            , "    <quantitativeReference>"
@@ -702,9 +729,17 @@ flowXML fk unitRef =
            , "</flowDataSet>"
            ]
 
+{- | An elementary flow of medium Waste, which ILCD writes as a waste flow: the
+parser reads one an LCI result gives out back as this elementary flow.
+-}
+finalWaste :: FlowKind -> Bool
+finalWaste (BioKind f) = fmap compartmentName (bfCompartment f) == Just Waste
+finalWaste _ = False
+
 -- | @typeOfDataSet@ string mirroring 'ILCD.Parser.classifyFlowType'.
 flowTypeText :: FlowKind -> Text
 flowTypeText (TechKind _) = "Product flow"
+flowTypeText fk@(BioKind _) | finalWaste fk = "Waste flow"
 flowTypeText (BioKind _) = "Elementary flow"
 flowTypeText (WasteKind _) = "Waste flow"
 

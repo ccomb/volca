@@ -533,6 +533,23 @@ spec = describe "ILCD.Writer round-trip" $ do
         it "rejects a medium the ILCD classification cannot name" $
             checkILCDExportable (bioMediumDb Waste) `shouldSatisfy` isLeft
 
+        it "writes the final waste an LCI result gives out, which comes back as it went" $ do
+            let db = asLciResult (bioMediumDb Waste)
+            checkILCDExportable db `shouldBe` Right ()
+            db' <- roundTrip db
+            map bfCompartment (M.elems (sdbBioFlows db')) `shouldBe` [Just (Compartment Waste Nothing)]
+            [bioDirection ex | act <- M.elems (sdbActivities db'), ex@BiosphereExchange{} <- exchanges act] `shouldBe` [Emission]
+
+        it "refuses a final waste taken in, or filed under a subcompartment" $ do
+            let taken = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)})) [BiosphereExchange fEmitU 1.0 fUnitU Resource "" Nothing Nothing Nothing, refProductEx])
+                filed = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste (Just "landfill"))})) [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing, refProductEx])
+            checkILCDExportable taken `shouldSatisfy` isLeft
+            checkILCDExportable filed `shouldSatisfy` isLeft
+
+        it "writes one flow file for a flow that is a product and a waste" $ do
+            let db = (bioMediumDb Air){sdbWasteFlows = M.singleton fProdU (WasteFlow fProdU "waste product" fUnitU M.empty Nothing Nothing)}
+            length [() | (path, _) <- ilcdFiles defaultWriteOptions db, path == "flows/" <> show fProdU <> ".xml"] `shouldBe` 1
+
         it "accepts a canonical biosphere medium" $
             checkILCDExportable (bioMediumDb Air) `shouldBe` Right ()
 
@@ -747,10 +764,14 @@ richDb =
         , refProductEx
         ]
 
+-- | The database with each of its activities typed an ILCD LCI result.
+asLciResult :: SimpleDatabase -> SimpleDatabase
+asLciResult db = db{sdbActivities = M.map (\a -> a{activityNativeType = Just (ILCDProcessType "LCI result")}) (sdbActivities db)}
+
 {- | One activity with a single biosphere emission under the given medium.
-A medium the ILCD classification has no place for ('Waste', 'Economic',
-'InventoryIndicator') is what 'checkILCDExportable' must reject; the four the
-classification names pass.
+A medium the ILCD classification has no place for ('Economic',
+'InventoryIndicator', and 'Waste' outside an LCI result) is what
+'checkILCDExportable' must reject; the four the classification names pass.
 -}
 bioMediumDb :: Medium -> SimpleDatabase
 bioMediumDb medium =
