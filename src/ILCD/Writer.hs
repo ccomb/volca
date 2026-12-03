@@ -293,6 +293,7 @@ checkILCDExportable db =
     -- A final waste flow is written as a waste flow an LCI result gives out,
     -- which is what the parser reads back as one. Anywhere else it would come
     -- back a waste sent to treatment, or without its subcompartment.
+    checkFinalWaste :: Either Text ()
     checkFinalWaste =
         case [ (activityName act, bfName f, why)
              | (_, act) <- M.toList (sdbActivities db)
@@ -305,6 +306,7 @@ checkILCDExportable db =
             ((consumer, flow, why) : _) ->
                 Left ("ILCD export cannot write the final waste \"" <> flow <> "\" of \"" <> consumer <> "\": " <> why)
 
+    finalWasteRefusals :: Activity -> BioDirection -> Maybe Text -> [Text]
     finalWasteRefusals act direction sub =
         ["ILCD carries it only as a waste an LCI result gives out, and this activity is not one." | nativeTypeLabel (activityNativeType act) /= Just "LCI result"]
             ++ ["it is taken in, and ILCD reads a waste taken in as one sent to treatment." | direction == Resource]
@@ -747,8 +749,10 @@ oneFilePerFlow flows = M.elems (M.fromListWith (\_ first -> first) [(flowKindId 
 parser reads one an LCI result gives out back as this elementary flow.
 -}
 finalWaste :: FlowKind -> Bool
-finalWaste (BioKind f) = fmap compartmentName (bfCompartment f) == Just Waste
-finalWaste _ = False
+finalWaste = \case
+    BioKind f -> fmap compartmentName (bfCompartment f) == Just Waste
+    TechKind _ -> False
+    WasteKind _ -> False
 
 -- | @typeOfDataSet@ string mirroring 'ILCD.Parser.classifyFlowType'.
 flowTypeText :: FlowKind -> Text

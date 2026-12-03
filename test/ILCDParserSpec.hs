@@ -13,7 +13,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
-import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), buildSupplierIndex, fixActivityExchanges, parseILCDDirectory, parseProcessXML)
+import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, parseILCDDirectory, parseProcessXML)
 import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -314,11 +314,11 @@ spec = do
                     activityUnit act `shouldBe` "kg"
                     (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, True)
 
-            it "files a waste flow no line sends or takes as a waste under its other reading alone" $
+            it "keeps a treatment's waste reference in the waste table, where a waste sent from another database finds it" $
                 wastePackage $ \dir -> do
                     Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     let flow = read (T.unpack service)
-                    (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, False)
+                    (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, True)
 
             it "reads the waste an LCI result gives out as an elementary flow of medium Waste" $
                 wastePackage $ \dir -> do
@@ -522,7 +522,7 @@ spec = do
     -- -------------------------------------------------------------------
     describe "fixActivityExchanges" $ do
         it "resolves input exchange flow UUID to supplier (actUUID, prodUUID)" $ do
-            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" False NE.:| [])]
+            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" GivesOut NE.:| [])]
                 act = activityWithInputExchange flowUUID1
                 fixed = fixActivityExchanges idx act
             case exchanges fixed of
@@ -541,7 +541,7 @@ spec = do
                 _ -> expectationFailure "expected one TechnosphereExchange"
 
         it "does not touch output (reference) exchanges" $ do
-            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" False NE.:| [])]
+            let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" GivesOut NE.:| [])]
                 act = activityWithRefExchange flowUUID1
                 fixed = fixActivityExchanges idx act
             case exchanges fixed of
