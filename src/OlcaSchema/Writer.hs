@@ -155,11 +155,13 @@ context units db = cx
 {- | The flows openLCA must read as waste: the waste table's, those a waste
 line names, and those a treatment takes as its reference. Without the last,
 an input product marked as reference is no product to openLCA, and the
-treatment reads back with none.
+treatment reads back with none. A flow of the waste table a process gives out
+as its reference, and no line sends or takes as a waste, is that process's
+product: openLCA cannot make a waste a process gives out.
 -}
 wasteFlowIds :: SimpleDatabase -> S.Set UUID
 wasteFlowIds db =
-    M.keysSet (sdbWasteFlows db)
+    (M.keysSet (sdbWasteFlows db) `S.difference` givenOut)
         <> S.fromList
             [ exchangeFlowId ex
             | act <- M.elems (sdbActivities db)
@@ -167,6 +169,10 @@ wasteFlowIds db =
             , treats ex
             ]
   where
+    givenOut :: S.Set UUID
+    givenOut = S.fromList [techFlowId ex | act <- M.elems (sdbActivities db), ex@TechnosphereExchange{techRole = ReferenceProduct} <- exchanges act, techAmount ex > 0]
+
+    treats :: Exchange -> Bool
     treats ex = case ex of
         WasteExchange{} -> True
         TechnosphereExchange{techRole = ReferenceInput} -> True
@@ -216,6 +222,7 @@ data Weighing
 -- | Why a line cannot be written, each naming it.
 data Refusal
     = NoFlow !Text
+    | OtherKind !Text
     | OtherUnit !Text
     | SlashInSub !Text
     | TreatmentAbsent !Text
@@ -236,6 +243,7 @@ describeRefusals refusals =
   where
     groups =
         [ ("name a flow the database does not describe:", [n | NoFlow n <- refusals])
+        , ("name a flow the package writes as another kind, elementary on one line and a product or waste on another, and openLCA gives a flow one type:", [n | OtherKind n <- refusals])
         , ("are in a unit that does not convert to their flow's, and a package's unit group here holds one unit:", [n | OtherUnit n <- refusals])
         , ("elementary flows have a sub-compartment containing '/', which openLCA reads as a deeper category:", [n | SlashInSub n <- refusals])
         , ("waste inputs go to a treatment the database does not have, so their sign cannot be decided:", [n | TreatmentAbsent n <- refusals])
@@ -311,8 +319,8 @@ lineOf cx act ex = do
             pure $ case directionOf comp of
                 Emission -> (line (amount < 0) (sideOf (amount >= 0))){lnProvider = Nothing}
                 Resource -> (line (amount >= 0) (sideOf (amount >= 0))){lnProvider = Nothing}
-        (BiosphereExchange{}, _) -> Left (NoFlow named)
-        (_, OutElementary _) -> Left (NoFlow named)
+        (BiosphereExchange{}, _) -> Left (OtherKind named)
+        (_, OutElementary _) -> Left (OtherKind named)
         (TechnosphereExchange{techRole = role}, OutProduct) -> pure $ case role of
             ReferenceProduct -> (line False 1){lnReference = True, lnProvider = Nothing}
             Coproduct -> (line False 1){lnProvider = Nothing}
