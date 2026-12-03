@@ -254,21 +254,23 @@ withPackage flows processes k = withSampleAnd processes $ \dir -> do
 -- The waste package: a treatment giving out its waste as its reference, one
 -- taking it in, an LCI result and a unit process giving out a waste nothing
 -- here treats, and a process taking in each treated waste.
-wasteOut, wasteIn, untreated, coal :: Text
+wasteOut, wasteIn, untreated, service, coal :: Text
 wasteOut = "dddddddd-0000-0000-0000-000000000001"
 wasteIn = "dddddddd-0000-0000-0000-000000000002"
 untreated = "dddddddd-0000-0000-0000-000000000003"
+service = "dddddddd-0000-0000-0000-000000000004"
 coal = "aaaaaaaa-0000-0000-0000-000000000004"
 
 wastePackage :: (FilePath -> IO a) -> IO a
 wastePackage =
     withPackage
-        [flowFile wasteOut "Incineration of plastic" "Waste flow", flowFile wasteIn "Landfill of ash" "Waste flow", flowFile untreated "High radioactive waste" "Waste flow"]
+        [flowFile wasteOut "Incineration of plastic" "Waste flow", flowFile wasteIn "Landfill of ash" "Waste flow", flowFile untreated "High radioactive waste" "Waste flow", flowFile service "Recycling of glass" "Waste flow"]
         [ processFile "eeeeeeee-0000-0000-0000-000000000001" "Incinerating" "LCI result" [(wasteOut, "Output", 1)]
         , processFile "eeeeeeee-0000-0000-0000-000000000002" "Landfilling" "" [(wasteIn, "Input", 1)]
         , processFile "eeeeeeee-0000-0000-0000-000000000003" "Generating, aggregated" "LCI result" [(coal, "Output", 1), (untreated, "Output", 0.5)]
         , processFile "eeeeeeee-0000-0000-0000-000000000004" "Generating, unit" "Unit process, single operation" [(coal, "Output", 1), (untreated, "Output", 0.3)]
         , processFile "eeeeeeee-0000-0000-0000-000000000005" "Using both" "" [(coal, "Output", 1), (wasteOut, "Input", 2), (wasteIn, "Input", 3)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000006" "Recycling" "LCI result" [(service, "Output", 1)]
         ]
 
 -- | The activity of that name.
@@ -311,6 +313,12 @@ spec = do
                     [exchangeFlowId ex | ex <- exchanges act, exchangeIsReference ex] `shouldBe` [flow]
                     activityUnit act `shouldBe` "kg"
                     (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, True)
+
+            it "files a waste flow no line sends or takes as a waste under its other reading alone" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let flow = read (T.unpack service)
+                    (M.member flow (sdbTechFlows db), M.member flow (sdbWasteFlows db)) `shouldBe` (True, False)
 
             it "reads the waste an LCI result gives out as an elementary flow of medium Waste" $
                 wastePackage $ \dir -> do

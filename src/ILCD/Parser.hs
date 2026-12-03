@@ -149,8 +149,8 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     literature <- ExceptT $ parseSources (dir </> "sources")
 
     -- Step 6: Fix supplier links (name-based, like SimaPro)
-    let (techFlows, bioFlows) = completeFlowTables wasteFlowDB activityMap (techFlowDB, bioFlowDB)
-        simpleDb = SimpleDatabase activityMap techFlows bioFlows wasteFlowDB unitDB noDocumentation{dbdocLiterature = literature} M.empty [] (referenceConventionOf ILCDProcess)
+    let (techFlows, bioFlows, wasteFlows) = completeFlowTables activityMap (techFlowDB, bioFlowDB, wasteFlowDB)
+        simpleDb = SimpleDatabase activityMap techFlows bioFlows wasteFlows unitDB noDocumentation{dbdocLiterature = literature} M.empty [] (referenceConventionOf ILCDProcess)
     fixedDb <- liftIO $ fixILCDActivityLinks simpleDb
     liftIO $
         reportProgress Info $
@@ -542,26 +542,31 @@ the boundary of its system, rather than a unit process.
 isLciResult :: Text -> Bool
 isLciResult raw = T.unwords (T.words (T.toLower raw)) == "lci result"
 
-{- | The product and biosphere tables, completed with the waste flows the
-activities read as another kind.
+{- | The flow tables, each waste flow filed under every kind the activities
+read it as.
 
 A waste flow a treatment declares as its reference is its product, as in
-EcoSpold 2, and also stays a waste for the processes giving it out. One an LCI
-result gives out is an elementary flow of medium Waste. Each kind is looked up
-in its own table, so one flow in two of them is two readings, not a clash.
+EcoSpold 2. One an LCI result gives out is an elementary flow of medium Waste.
+It stays in the waste table only while a line of the package still sends or
+takes it as a waste: openLCA, for one, cannot make a waste a treatment gives
+out as its reference, and a writer reads the waste table as that. Each kind is
+looked up in its own table, so one flow in two of them is two readings, not a
+clash.
 -}
-completeFlowTables :: WasteFlowDB -> ActivityMap -> (TechFlowDB, BioFlowDB) -> (TechFlowDB, BioFlowDB)
-completeFlowTables wastes activities (techs, bios) =
+completeFlowTables :: ActivityMap -> (TechFlowDB, BioFlowDB, WasteFlowDB) -> (TechFlowDB, BioFlowDB, WasteFlowDB)
+completeFlowTables activities (techs, bios, wastes) =
     ( M.union techs (asProduct <$> among references)
     , M.union bios (asElementary <$> among elementary)
+    , M.withoutKeys wastes (S.fromList (references <> elementary) `S.difference` S.fromList sentOrTaken)
     )
   where
     among :: [UUID] -> WasteFlowDB
     among = M.restrictKeys wastes . S.fromList
 
-    references, elementary :: [UUID]
+    references, elementary, sentOrTaken :: [UUID]
     references = [exchangeFlowId ex | act <- M.elems activities, ex <- nonPlainExchanges act, exchangeIsReference ex]
     elementary = [flow | act <- M.elems activities, (flow, _) <- biosphereAmounts act, M.member flow wastes]
+    sentOrTaken = [exchangeFlowId ex | act <- M.elems activities, ex <- nonPlainExchanges act, isWasteExchange ex]
 
     asProduct :: WasteFlow -> TechnosphereFlow
     asProduct w = TechnosphereFlow{tfId = wfId w, tfName = wfName w, tfUnitId = wfUnitId w, tfSynonyms = wfSynonyms w, tfCAS = wfCAS w, tfSubstanceId = wfSubstanceId w}
