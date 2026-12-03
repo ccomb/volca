@@ -5,6 +5,7 @@ master data file, a loaded database or a loaded method collection.
 -}
 module FlowTargetSpec (spec) where
 
+import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as BL8
@@ -22,6 +23,8 @@ import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
 import Method.Types
 import OlcaPackageFixture (writePackage)
 import OlcaSchema.Package (readPackage)
+import System.Directory (createDirectory)
+import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import TestHelpers (loadSampleDatabase)
 import Types (BiosphereFlow (..), Database (..), Medium (..))
@@ -104,7 +107,7 @@ spec = do
     describe "flowTargetFromPackage" $ do
         let fromFixture = withSystemTempDirectory "olca-list" $ \dir -> do
                 writePackage dir
-                either (fail . T.unpack) (pure . flowTargetFromPackage "olca") =<< readPackage dir
+                either (fail . T.unpack) (pure . flowTargetFromPackage "olca" M.empty) =<< readPackage dir
         it "takes the elementary flows of an openLCA package, each under its medium" $ do
             target <- fromFixture
             sort [(bfName f, VT.bfCompartment f) | f <- ftFlows target]
@@ -118,6 +121,22 @@ spec = do
         it "leaves out an elementary flow whose category names no medium, and says so" $ do
             leftOut <- ftLeftOut <$> fromFixture
             leftOut `shouldSatisfy` any ("pollination" `T.isInfixOf`)
+
+    describe "readPackageFactors" $ do
+        let occupation = uuid "0305b169-255d-4041-8f5d-6e095bcb6358"
+            withCategory bytes = withSystemTempDirectory "olca-categories" $ \dir -> do
+                createDirectory (dir </> "lcia_categories")
+                BS.writeFile (dir </> "lcia_categories" </> "c.json") bytes
+                readPackageFactors dir
+        it "holds no factor for a package without impact categories" $
+            withSystemTempDirectory "olca-categories" (fmap (fmap M.size) . readPackageFactors) `shouldReturn` Right 0
+        it "keeps a factor per place it applies to" $ do
+            bytes <- BS.readFile "test-data/olca-schema-mini/impact-category-mini.json"
+            Right table <- withCategory bytes
+            fmap (sort . map (first fkPlace) . M.toList) (M.lookup occupation table)
+                `shouldSatisfy` maybe False (elem (Just "FR", 22.15))
+        it "says which category file it cannot read" $
+            withCategory "{" >>= (`shouldSatisfy` either ("c.json" `T.isInfixOf`) (const False))
 
     describe "flowTargetFromDatabase" $
         it "takes the database's flows and units as they are" $ do
@@ -153,6 +172,10 @@ spec = do
         it "holds the unit of every flow" $ do
             let target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
             map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True]
+        it "holds the factors of each flow, patterns and exclusions aside" $ do
+            let exclusion = (factor idB "!Methane" "kg"){mcfFlowRef = uuid idB}
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [(factor idA "Carbon dioxide" "kg"){mcfValue = 2}, exclusion]])
+            M.map M.elems (ftFactors target) `shouldBe` M.fromList [(uuid idA, [2])]
         it "keeps a long-term qualifier in the subcompartment" $ do
             let longTerm = (factor idA "Zinc" "kg"){mcfCompartment = Just (Compartment "water" "groundwater" "long-term")}
                 target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])

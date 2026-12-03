@@ -11,6 +11,10 @@ number.
 module Database.FlowTarget (
     FlowTarget (..),
     Subcompartments (..),
+    FactorKey (..),
+    FactorRow,
+    factorRows,
+    readPackageFactors,
     flowTargetFromMaster,
     flowTargetFromPackage,
     flowTargetFromDatabase,
@@ -19,10 +23,13 @@ module Database.FlowTarget (
     simaProFlowId,
 ) where
 
+import Control.Monad (foldM)
+import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
+import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -33,12 +40,15 @@ import Data.Indexing (groupInOrder)
 import EcoSpold.Parser1 (generateUnitUUID)
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Mapping (isExclusionCF, isPatternCF)
+import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
 import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..))
 import qualified Method.Types as MT
 import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
 import SimaPro.Parser (generateFlowUUID, normalizeSimaProCompartment)
 import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..))
+import System.Directory (doesDirectoryExist, listDirectory)
+import System.FilePath (takeExtension, (</>))
 import Types (BiosphereFlow (..), Compartment (..), Database (..), Medium, Unit (..), UnitDB, mediumText, parseMedium)
 import UnitConversion (UnitConfig, isKnownUnit)
 
@@ -55,7 +65,61 @@ data FlowTarget = FlowTarget
     , ftLeftOut :: ![Text]
     -- ^ One sentence per reason flows of the source were left out.
     , ftSubcompartments :: !Subcompartments
+    , ftFactors :: !(M.Map UUID FactorRow)
+    {- ^ The factors the target's methods give each of its flows; empty for a
+    target that holds no method. Two flows that qualify alike are told apart by
+    them, when the choice changes no score the target's methods give.
+    -}
     }
+
+{- | Which factor of a flow: its method, the place it applies to (none for the
+factor that applies everywhere), and the unit of the flow it is stated per. A
+factor for France alone is not the factor for everywhere, whatever its value.
+-}
+data FactorKey = FactorKey
+    { fkMethod :: !UUID
+    , fkPlace :: !(Maybe Text)
+    , fkUnit :: !Text
+    }
+    deriving (Eq, Ord, Show)
+
+{- | A flow's factors. A zero written for everywhere counts in no score, as one
+not written, and is left out; a zero written for a place is kept, since there
+it stands in for the factor for everywhere.
+-}
+type FactorRow = M.Map FactorKey Double
+
+-- | Each flow's factors in some methods, patterns and exclusions aside, which characterise families of flows, not a flow.
+factorRows :: [Method] -> M.Map UUID FactorRow
+factorRows methods =
+    M.fromListWith
+        M.union
+        [ (mcfFlowRef cf, M.singleton (FactorKey (methodId m) (mcfConsumerLocation cf) (mcfUnit cf)) (mcfValue cf))
+        | m <- methods
+        , cf <- methodFactors m
+        , mcfValue cf /= 0 || isJust (mcfConsumerLocation cf)
+        , not (isExclusionCF cf || isPatternCF cf)
+        ]
+
+{- | The factors of the impact categories an extracted openLCA package holds,
+none if it holds none. Each file is folded into the table as soon as it is
+read, so the categories are never all held at once. A file that cannot be read
+is said, by name.
+-}
+readPackageFactors :: FilePath -> IO (Either Text (M.Map UUID FactorRow))
+readPackageFactors dir = do
+    let folder = dir </> "lcia_categories"
+    present <- doesDirectoryExist folder
+    files <- if present then sort . filter ((== ".json") . takeExtension) <$> listDirectory folder else pure []
+    foldM (add folder) (Right M.empty) files
+  where
+    add :: FilePath -> Either Text (M.Map UUID FactorRow) -> FilePath -> IO (Either Text (M.Map UUID FactorRow))
+    add _ failed@(Left _) _ = pure failed
+    add folder (Right table) file = do
+        bytes <- BS.readFile (folder </> file)
+        pure $ case parseOlcaImpactCategoryBytes bytes of
+            Left e -> Left ("the impact category " <> T.pack file <> " cannot be read: " <> T.pack e)
+            Right category -> let table' = M.unionWith M.union table (factorRows [category]) in table' `seq` Right table'
 
 -- | Where a flow of the target sits, against the place of a source flow it can be.
 data Subcompartments
@@ -81,7 +145,7 @@ said.
 -}
 flowTargetFromMaster :: Text -> [MasterFlow] -> FlowTarget
 flowTargetFromMaster name masters =
-    FlowTarget{ftName = name, ftFlows = flows, ftUnits = unitsOf (map mfUnit masters), ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
+    FlowTarget{ftName = name, ftFlows = flows, ftUnits = unitsOf (map mfUnit masters), ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
   where
     (leftOut, flows) = partitionEithers (map fromMaster masters)
     fromMaster mf = case (UUID.fromText (mfId mf), parseMedium (mfCompartment mf)) of
@@ -102,11 +166,11 @@ flowTargetFromMaster name masters =
 {- | The elementary flows of an openLCA package, as openLCA's own reference
 flows are written: each placed by its category and stated in the reference unit
 of its reference property. A flow with neither place nor unit is left out, and
-said.
+said. The factors are those of the impact categories the package holds, if any.
 -}
-flowTargetFromPackage :: Text -> P.Package -> FlowTarget
-flowTargetFromPackage name pkg =
-    FlowTarget{ftName = name, ftFlows = flows, ftUnits = referenceUnits pkg, ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace}
+flowTargetFromPackage :: Text -> M.Map UUID FactorRow -> P.Package -> FlowTarget
+flowTargetFromPackage name factors pkg =
+    FlowTarget{ftName = name, ftFlows = flows, ftUnits = referenceUnits pkg, ftLeftOut = leftOutSentences name leftOut, ftSubcompartments = AtTheirPlace, ftFactors = factors}
   where
     (leftOut, flows) = partitionEithers [fromFlow f | f <- M.elems (P.pkFlows pkg), P.flType f == P.ElementaryFlow]
     fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
@@ -128,7 +192,7 @@ leftOutSentences name leftOut =
 
 -- | A loaded database's flows and units as they are.
 flowTargetFromDatabase :: Text -> Database -> FlowTarget
-flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
 
 {- | One flow per identifier a method collection characterises, named, placed
 and stated as the first of its factors writes it. Pattern and exclusion rows
@@ -144,6 +208,7 @@ flowTargetFromCollection cfg cmap name collection =
         , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
         , ftLeftOut = leftOutSentences name leftOut
         , ftSubcompartments = AtTheirPlace
+        , ftFactors = factorRows (mcMethods collection)
         }
   where
     (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
@@ -195,6 +260,7 @@ flowTargetFromSimaPro spelling name list =
             | u <- slUnread list
             ]
         , ftSubcompartments = AnyOfTheirMedium spelling
+        , ftFactors = M.empty
         }
   where
     toFlow :: SimaProSubstance -> BiosphereFlow

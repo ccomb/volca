@@ -56,11 +56,31 @@ takes the first target that gives it exactly one candidate it can be written
 in. A target with no candidate passes it on to the next, as does one whose
 candidate is in a unit the line does not convert into, one SimaPro has no word
 for the flow's place in, or one whose identifier a flow that keeps its name
-holds, or an earlier target gave another flow. Two candidates in one target stop the search: the flow keeps its name,
+holds, or an earlier target gave another flow. Two candidates in one target it
+cannot tell apart (below) stop the search: the flow keeps its name,
 since a later target cannot settle which of the two the earlier one meant. The
 renaming report says which target renamed each flow (`target_list`, such as
 « flow list SimaPro »), and which targets it passed over and why
 (`passed_over`). A unit two targets name alike is written once.
+
+Within one target, two candidates at the source's place are told apart by the
+source's name first (the one bearing it, if only one does), then by the
+spelling of the place. A target that holds the factors of a method (a method
+collection, or an openLCA package holding impact categories) then tells the
+rest apart by them. It looks only at those bearing the source's name, else at
+those a pair of the synonym table reached; never at candidates a CAS number
+alone reached, since one CAS number can join a family (fossil and biogenic
+carbon dioxide) whose factors tell the members apart, not which one the source
+is. Among them, it takes the one the method characterises, if only one is: the
+other copies of the substance the method misses. When several are and they
+carry the same factors (same method, same place, same unit, same value), it
+takes the source's own identifier if it is one of them, else the one spelt
+exactly as the source, else the smallest identifier: that choice changes no
+score the method gives. A factor written as zero for everywhere counts as none;
+one written as zero for a place counts, since it replaces the factor for
+everywhere there. The renaming report says how the flow was chosen
+(`characterised` or `same factors` in `rules`) and names the other candidates
+in `candidates`. Factors that differ, or none at all, leave the flow its name.
 
 A SimaPro export writes every elementary flow's place through the same table,
 whatever renamed the flow or none: a flow a method collection renamed, or one

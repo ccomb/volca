@@ -69,7 +69,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "states in the renaming report the place a SimaPro file writes" $ do
         db <- buildFixture (Compartment Air (Just "urban air close to ground"))
         let co2 = head (M.elems (dbBioFlows db))
-            target = FlowTarget{ftName = "method", ftFlows = [co2{bfName = "Carbon dioxide, fossil"}], ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace}
+            target = FlowTarget{ftName = "method", ftFlows = [co2{bfName = "Carbon dioxide, fossil"}], ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
         case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (tablesOf defaultUnitConfig) target)))) db of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported _ _ report) -> fmap (map (\r -> case rrDecision r of Renamed{rnTarget = t} -> bfCompartment t; Kept _ -> Nothing)) report `shouldBe` Just [Just (Compartment Air (Just "high. pop."))]
@@ -91,7 +91,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "writes each flow under its target's name, and says how many keep theirs" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         let co2 = head (M.elems (dbBioFlows db))
-            into targets = serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftName = "list", ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace})))) db
+            into targets = serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Just (pure (renameContext (RenamingTables defaultUnitConfig mempty mempty emptySynonymDB) FlowTarget{ftName = "list", ftFlows = targets, ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty})))) db
         case into [co2{bfName = "Carbon dioxide, fossil"}] of
             Left err -> expectationFailure (T.unpack err)
             Right (Exported (bytesOf -> bytes) said report) -> do
