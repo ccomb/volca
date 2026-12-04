@@ -2983,11 +2983,12 @@ findActivityCrossDBLinks ::
     Activity ->
     CrossDBLinkingStats
 findActivityCrossDBLinks scan (consumerActUUID, consumerProdUUID) act =
-    (mconcat [findExchangeCrossDBLink scan consumerActUUID consumerProdUUID position line | AtPosition position line <- kept])
+    (mconcat [findExchangeCrossDBLink scan consumerActUUID consumerProdUUID (atPosition line) (atLine line) | line <- kept])
         { cdlTotalInputs = length (filter (isSupplierDemand . atLine) kept)
         }
   where
     -- A plain line is an elementary flow, which no supplier answers: only the others are read.
+    kept :: [AtPosition Exchange]
     kept = nonPlainExchangesAt act
 
 {- | Find cross-database link for a single exchange.
