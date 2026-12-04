@@ -18,7 +18,7 @@ import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
 import Test.QuickCheck (Arbitrary (..), Gen, choose, elements, frequency, listOf)
 
-import PackedLines (Packable (..), PackedLines, keptLines, pack, unpack, unpackWith)
+import PackedLines (AtPosition (..), Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
 import Types
 
 -- | Lines as a process mixes them: mostly plain, a few that say more.
@@ -51,6 +51,10 @@ spec = describe "the packed lines of an activity" $ do
 
     prop "keep as they are exactly the lines that are not plain" $ \(Lines xs) ->
         keptLines (pack xs) == filter (isNothing . toPlain) xs
+
+    prop "keep with each line that is not plain its position among all the lines" $ \(Lines xs) ->
+        [xs !! atPosition line | line <- keptLinesAt (pack xs)] == map atLine (keptLinesAt (pack xs))
+            && map atLine (keptLinesAt (pack xs)) == keptLines (pack xs)
 
     prop "give the flow of each line, in order, without building the line" $ \(Lines xs) ->
         unpackWith exchangeFlowId (\flow _ _ -> flow) (pack xs) == map exchangeFlowId xs

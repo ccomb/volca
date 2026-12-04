@@ -15,8 +15,10 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database.Allocation (noExchangeShares)
+import Database.CrossLinking (LinkingContext (..), defaultLinkingThreshold, emptyAliasMap, locationHierarchy)
 import Database.Loader
 import EcoSpold.Common (ParsedDataset (..))
+import SynonymDB (emptySynonymDB)
 import TestHelpers (loadSampleDatabase)
 import Types
 import UnitConversion (defaultUnitConfig)
@@ -1195,6 +1197,11 @@ spec = do
             let sdb = Types.toSimpleDatabase db
             countTotalTechInputs sdb `shouldSatisfy` (> 0)
 
+        it "is what the search for suppliers in other databases counts" $ do
+            db <- loadSampleDatabase "SAMPLE.min3"
+            let sdb = Types.toSimpleDatabase db
+            cdlTotalInputs (findAllCrossDBLinks emptyLinkingContext sdb) `shouldBe` countTotalTechInputs sdb
+
     describe "countUnlinkedExchanges" $ do
         it "returns 0 for fully linked SAMPLE.min3" $ do
             db <- loadSampleDatabase "SAMPLE.min3"
@@ -1392,3 +1399,16 @@ twoProductsCarryingDryMass =
         , "  </activityDataset>"
         , "</ecoSpold>"
         ]
+
+-- | Linking against no other database.
+emptyLinkingContext :: LinkingContext
+emptyLinkingContext =
+    LinkingContext
+        { lcIndexedDatabases = []
+        , lcSynonymDB = emptySynonymDB
+        , lcUnitConfig = defaultUnitConfig
+        , lcThreshold = defaultLinkingThreshold
+        , lcLocationHierarchy = locationHierarchy
+        , lcGeographyPolicy = GeoGlobal
+        , lcSupplierAliases = emptyAliasMap
+        }
