@@ -58,6 +58,7 @@ module SimaPro.Parser (
     parsePedigreePrefix,
     isMetadataKey,
     decodeBS,
+    stripBytes,
 ) where
 
 import Amount (readAmount)
@@ -86,6 +87,7 @@ import Data.Time (Day, TimeOfDay, defaultTimeLocale, diffUTCTime, fromGregorian,
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
+import Data.Word (Word8)
 import qualified Expr
 import GHC.Conc (getNumCapabilities)
 import GHC.Generics (Generic)
@@ -470,8 +472,8 @@ parseHeaderLine line
     | BS8.isPrefixOf "{" line && BS8.isSuffixOf "}" line =
         let content = BS.dropEnd 1 (BS.drop 1 line)
          in case BS8.breakSubstring ": " content of
-                (key, rest) | not (BS.null rest) -> Just (BS8.strip key, BS8.strip (BS.drop 2 rest))
-                _ -> Just (BS8.strip content, "")
+                (key, rest) | not (BS.null rest) -> Just (stripBytes key, stripBytes (BS.drop 2 rest))
+                _ -> Just (stripBytes content, "")
     | otherwise = Nothing
 
 -- | Update config from header line (takes ByteString, stores Text)
@@ -504,7 +506,7 @@ updateConfigFromHeader cfg key value = case BS8.map toLower key of
 
 -- | Detect section type from line (ByteString)
 detectSection :: BS.ByteString -> Maybe SectionType
-detectSection line = case BS8.strip line of
+detectSection line = case stripBytes line of
     "Products" -> Just (InBlock SecProducts)
     "Waste treatment" -> Just (InBlock SecWasteTreatment)
     "Avoided products" -> Just (InBlock SecAvoidedProducts)
@@ -540,7 +542,7 @@ block is discarded as before).
 -}
 classifyHeader :: Bool -> BS.ByteString -> Maybe SectionType
 classifyHeader inProcess line
-    | not inProcess, BS8.strip line `elem` registryHeaders = Just (FileLevel SecSubstanceRegistry)
+    | not inProcess, stripBytes line `elem` registryHeaders = Just (FileLevel SecSubstanceRegistry)
     | otherwise = detectSection line
   where
     registryHeaders =
@@ -589,6 +591,17 @@ decodeBS :: BS.ByteString -> Text
 decodeBS = TE.decodeUtf8With TEE.lenientDecode
 {-# INLINE decodeBS #-}
 
+{- | A cell without the spaces, tabs and line ends around it, ASCII ones only.
+The file is UTF-8 by the time it is read ('ensureUtf8'), and 'stripBytes' takes
+the second byte of a no-break space (C2 A0) for a space: a name ending in one
+lost that byte and came back ending in an invalid character, another name.
+-}
+stripBytes :: BS.ByteString -> BS.ByteString
+stripBytes = BS.dropWhileEnd asciiSpace . BS.dropWhile asciiSpace
+  where
+    asciiSpace :: Word8 -> Bool
+    asciiSpace w = w == 32 || (w >= 9 && w <= 13)
+
 {- | Read a plain decimal cell, with the file's decimal separator. 0 when the
 cell holds anything else.
 
@@ -635,8 +648,8 @@ parseParamRow :: SimaProConfig -> ParamKind -> BS.ByteString -> Maybe ParamRow
 parseParamRow cfg kind line =
     case splitCSV (spDelimiter cfg) line of
         (name : value : rest) ->
-            let n = decodeBS (BS8.strip name)
-                cell = Expr.normalizeExpr (spDecimal cfg) . decodeBS . BS8.strip
+            let n = decodeBS (stripBytes name)
+                cell = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
                 comment = case kind of
                     InputParam -> drop 5 rest
                     CalculatedParam -> rest
@@ -695,35 +708,35 @@ property metadata) ends up being parsed as the category.
 parseProductRow :: SimaProConfig -> ProductSection -> BS.ByteString -> Maybe ProductRow
 parseProductRow cfg section line =
     let fields = splitCSV (spDelimiter cfg) line
-        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . BS8.strip
+        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
      in case fields of
             -- 7+ fields with allocation (number or formula): name;unit;amount;alloc;waste;cat;comment
             (name : unit : amount : alloc : waste : cat : rest)
                 | hasAllocation alloc ->
                     Just
                         ProductRow
-                            { prName = decodeBS (BS8.strip name)
-                            , prUnit = decodeBS (BS8.strip unit)
-                            , prAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                            { prName = decodeBS (stripBytes name)
+                            , prUnit = decodeBS (stripBytes unit)
+                            , prAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                             , prAmountRaw = norm amount
-                            , prAllocation = parseAmount (spDecimal cfg) (BS8.strip alloc)
+                            , prAllocation = parseAmount (spDecimal cfg) (stripBytes alloc)
                             , prAllocRaw = norm alloc
-                            , prWasteType = decodeBS (BS8.strip waste)
-                            , prCategory = decodeBS (BS8.strip cat)
+                            , prWasteType = decodeBS (stripBytes waste)
+                            , prCategory = decodeBS (stripBytes cat)
                             , prComment = joinComment rest
                             }
             -- 6+ fields without allocation: name;unit;amount;waste;cat;comment
             (name : unit : amount : waste : cat : rest) ->
                 Just
                     ProductRow
-                        { prName = decodeBS (BS8.strip name)
-                        , prUnit = decodeBS (BS8.strip unit)
-                        , prAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                        { prName = decodeBS (stripBytes name)
+                        , prUnit = decodeBS (stripBytes unit)
+                        , prAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , prAmountRaw = norm amount
                         , prAllocation = 100
                         , prAllocRaw = "100"
-                        , prWasteType = decodeBS (BS8.strip waste)
-                        , prCategory = decodeBS (BS8.strip cat)
+                        , prWasteType = decodeBS (stripBytes waste)
+                        , prCategory = decodeBS (stripBytes cat)
                         , prComment = joinComment rest
                         }
             _ -> Nothing
@@ -731,7 +744,7 @@ parseProductRow cfg section line =
     hasAllocation :: BS.ByteString -> Bool
     hasAllocation = case section of
         ProductsSection -> isAllocationField cfg
-        WasteTreatmentSection -> isNumericFormula . Expr.normalizeExpr (spDecimal cfg) . decodeBS . BS8.strip
+        WasteTreatmentSection -> isNumericFormula . Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
 
 -- | The section a reference product row is read in, which decides how its columns are laid out.
 data ProductSection = ProductsSection | WasteTreatmentSection
@@ -749,7 +762,7 @@ isAllocationField :: SimaProConfig -> BS.ByteString -> Bool
 isAllocationField cfg bs = not prose && Expr.isExpression Expr.SimaPro (Expr.normalizeExpr (spDecimal cfg) field)
   where
     field :: Text
-    field = decodeBS (BS8.strip bs)
+    field = decodeBS (stripBytes bs)
 
     prose :: Bool
     prose = any ((`elem` ["and", "or"]) . T.toLower) (T.split (\c -> not (isAlphaNum c || c == '_')) outside)
@@ -776,24 +789,24 @@ joinComment = decodeBS . BS8.intercalate ";" . dropWhile BS.null . dropWhileEnd 
 parseTechRow :: SimaProConfig -> BS.ByteString -> Maybe TechExchangeRow
 parseTechRow cfg line =
     let fields = splitCSV (spDelimiter cfg) line
-        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . BS8.strip
+        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
      in case fields of
             (name : unit : amount : unc : _ : _ : _ : rest) ->
                 Just
                     TechExchangeRow
-                        { terName = decodeBS (BS8.strip name)
-                        , terUnit = decodeBS (BS8.strip unit)
-                        , terAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                        { terName = decodeBS (stripBytes name)
+                        , terUnit = decodeBS (stripBytes unit)
+                        , terAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , terAmountRaw = norm amount
-                        , terUncertainty = decodeBS (BS8.strip unc)
+                        , terUncertainty = decodeBS (stripBytes unc)
                         , terComment = joinComment rest
                         }
             (name : unit : amount : rest) ->
                 Just
                     TechExchangeRow
-                        { terName = decodeBS (BS8.strip name)
-                        , terUnit = decodeBS (BS8.strip unit)
-                        , terAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                        { terName = decodeBS (stripBytes name)
+                        , terUnit = decodeBS (stripBytes unit)
+                        , terAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , terAmountRaw = norm amount
                         , terUncertainty = ""
                         , terComment = joinComment rest
@@ -804,26 +817,26 @@ parseTechRow cfg line =
 parseBioRow :: SimaProConfig -> BS.ByteString -> Maybe BioExchangeRow
 parseBioRow cfg line =
     let fields = splitCSV (spDelimiter cfg) line
-        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . BS8.strip
+        norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
      in case fields of
             (name : compartment : unit : amount : unc : _ : _ : _ : rest) ->
                 Just
                     BioExchangeRow
-                        { berName = decodeBS (BS8.strip name)
-                        , berCompartment = decodeBS (BS8.strip compartment)
-                        , berUnit = decodeBS (BS8.strip unit)
-                        , berAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                        { berName = decodeBS (stripBytes name)
+                        , berCompartment = decodeBS (stripBytes compartment)
+                        , berUnit = decodeBS (stripBytes unit)
+                        , berAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , berAmountRaw = norm amount
-                        , berUncertainty = decodeBS (BS8.strip unc)
+                        , berUncertainty = decodeBS (stripBytes unc)
                         , berComment = joinComment rest
                         }
             (name : compartment : unit : amount : rest) ->
                 Just
                     BioExchangeRow
-                        { berName = decodeBS (BS8.strip name)
-                        , berCompartment = decodeBS (BS8.strip compartment)
-                        , berUnit = decodeBS (BS8.strip unit)
-                        , berAmount = parseAmount (spDecimal cfg) (BS8.strip amount)
+                        { berName = decodeBS (stripBytes name)
+                        , berCompartment = decodeBS (stripBytes compartment)
+                        , berUnit = decodeBS (stripBytes unit)
+                        , berAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , berAmountRaw = norm amount
                         , berUncertainty = ""
                         , berComment = joinComment rest
@@ -840,8 +853,8 @@ parseSubstanceRow :: SimaProConfig -> BS.ByteString -> Maybe (Text, Text)
 parseSubstanceRow cfg line =
     case splitCSV (spDelimiter cfg) line of
         (name : _unit : cas : _) ->
-            let n = decodeBS (BS8.strip name)
-                c = decodeBS (BS8.strip cas)
+            let n = decodeBS (stripBytes name)
+                c = decodeBS (stripBytes cas)
              in if T.null n || T.null c then Nothing else Just (n, c)
         _ -> Nothing
 
@@ -854,7 +867,7 @@ processLine :: ParseAcc -> BS.ByteString -> ParseAcc
 processLine acc@ParseAcc{..} line
     | InLibraryBlock kind pending <- paState = libraryLine kind pending line acc
     -- Empty line handling
-    | BS.null (BS8.strip line) = case paState of
+    | BS.null (stripBytes line) = case paState of
         InProcessMeta _ -> acc{paState = BetweenBlocks}
         InSection _ -> acc{paState = BetweenBlocks}
         _ -> acc
@@ -863,7 +876,7 @@ processLine acc@ParseAcc{..} line
     , paState == InHeader =
         acc{paConfig = updateConfigFromHeader paConfig key value}
     -- Process block start
-    | BS8.strip line == "Process" =
+    | stripBytes line == "Process" =
         acc
             { paState = BetweenBlocks
             , paInProcess = True
@@ -873,34 +886,34 @@ processLine acc@ParseAcc{..} line
     -- left out its Process line. Without this, the block's System description
     -- would open a trailing documentation block and swallow the process whole.
     | not paInProcess
-    , BS8.strip line == "Process name" =
+    , stripBytes line == "Process name" =
         acc
             { paState = InProcessMeta "Process name"
             , paInProcess = True
             , paCurrentBlock = emptyProcessBlock{pbOpening = ProcessNameOnly}
             }
     -- End of block
-    | BS8.strip line == "End" = closeBlock acc
+    | stripBytes line == "End" = closeBlock acc
     -- Outside a process, a System description or a Literature reference opens
     -- one of the trailing blocks the processes name; inside one, a System
     -- description is the field that names it.
     | not paInProcess
-    , Just kind <- libraryKind (BS8.strip line) =
+    , Just kind <- libraryKind (stripBytes line) =
         acc{paState = InLibraryBlock kind Nothing, paLibraryFields = []}
     -- Section detection (trailer registry blocks resolve against paInProcess)
     | Just sec <- classifyHeader paInProcess line =
         acc{paState = InSection sec}
     -- In a section, parse row (file-level sections to ParseAcc, block sections to the block)
     | InSection sec <- paState
-    , not (BS.null (BS8.strip line)) =
+    , not (BS.null (stripBytes line)) =
         case sec of
             FileLevel f -> addFileRow paConfig f line acc
             InBlock b -> editBlock (addRowToBlock paConfig b line) acc
             SecIgnored -> acc
     -- Metadata key-value pairs
-    | paState == BetweenBlocks || isMetadataKey (BS8.strip line) =
-        if isMetadataKey (BS8.strip line)
-            then acc{paState = InProcessMeta (BS8.strip line)}
+    | paState == BetweenBlocks || isMetadataKey (stripBytes line) =
+        if isMetadataKey (stripBytes line)
+            then acc{paState = InProcessMeta (stripBytes line)}
             else case paState of
                 InProcessMeta key -> (editBlock (setMetadata paConfig key line) acc){paState = afterValue key}
                 _ -> acc
@@ -932,7 +945,7 @@ libraryKind = \case
 that holds its value (blank when the field is), or the @End@ that closes it.
 -}
 libraryLine :: LibraryKind -> Maybe BS.ByteString -> BS.ByteString -> ParseAcc -> ParseAcc
-libraryLine kind pending line acc = case (pending, BS8.strip line) of
+libraryLine kind pending line acc = case (pending, stripBytes line) of
     -- A field with no value line under it still ends at the block's End,
     -- rather than taking End for its value and running into the next block.
     (_, "End") -> (closed kind){paState = BetweenBlocks, paLibraryFields = []}
@@ -1114,11 +1127,11 @@ addRowToBlock cfg sec line block = case sec of
 -- | Set metadata field in block (ByteString key, decode value to Text)
 setMetadata :: SimaProConfig -> BS.ByteString -> BS.ByteString -> ProcessBlock -> ProcessBlock
 setMetadata cfg key value block = case key of
-    "Category type" -> block{pbCategoryType = decodeBS (BS8.strip value)}
-    "Process identifier" -> block{pbIdentifier = decodeBS (BS8.strip value)}
-    "Type" -> block{pbType = decodeBS (BS8.strip value)}
-    "Process name" -> block{pbName = decodeBS (BS8.strip value)}
-    "Geography" -> block{pbLocation = decodeBS (BS8.strip value)}
+    "Category type" -> block{pbCategoryType = decodeBS (stripBytes value)}
+    "Process identifier" -> block{pbIdentifier = decodeBS (stripBytes value)}
+    "Type" -> block{pbType = decodeBS (stripBytes value)}
+    "Process name" -> block{pbName = decodeBS (stripBytes value)}
+    "Geography" -> block{pbLocation = decodeBS (stripBytes value)}
     "Comment" -> block{pbComment = cellText value}
     "Date" -> block{pbDate = readStatedDate cfg (decodeBS value)}
     "PlatformId" -> block
@@ -2069,8 +2082,8 @@ Stops at the first non-header, non-empty line.
 extractConfig :: [BS.ByteString] -> SimaProConfig
 extractConfig ls = (foldl' step defaultConfig headers){spTool = banner}
   where
-    headers = filter (not . BS.null) . map BS8.strip $ takeWhile isHeaderOrEmpty ls
-    isHeaderOrEmpty l = let s = BS8.strip l in BS.null s || BS8.isPrefixOf "{" s
+    headers = filter (not . BS.null) . map stripBytes $ takeWhile isHeaderOrEmpty ls
+    isHeaderOrEmpty l = let s = stripBytes l in BS.null s || BS8.isPrefixOf "{" s
     step cfg line = case parseHeaderLine line of
         Just (key, value) -> updateConfigFromHeader cfg key value
         Nothing -> cfg
@@ -2185,7 +2198,7 @@ workerRanges n bs
         scan i = case BS8.elemIndex '\n' (BS.drop i s) of
             Nothing -> Nothing
             Just j
-                | BS8.strip (BS.take j (BS.drop i s)) == "End" -> Just (i + j + 1)
+                | stripBytes (BS.take j (BS.drop i s)) == "End" -> Just (i + j + 1)
                 | otherwise -> scan (i + j + 1)
 
 -- | An accumulator ready to fold over a range, reading its blocks the way the sink says.

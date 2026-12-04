@@ -33,7 +33,7 @@ import qualified Data.Text as T
 import Builtin (builtinSimaProSubcompartments)
 import Method.Mapping (flowMediumSub)
 import Method.Types (CompartmentMap, Subcompartment (..))
-import SimaPro.Parser (SimaProConfig (..), decodeBS, ensureUtf8, extractConfig, splitCSV)
+import SimaPro.Parser (SimaProConfig (..), decodeBS, ensureUtf8, extractConfig, splitCSV, stripBytes)
 import Types (BiosphereFlow, Compartment (..), Medium (..), mediumText, parseMedium)
 
 data SimaProSubstance = SimaProSubstance
@@ -76,7 +76,7 @@ parseSimaProSubstances raw = case spTool cfg of
     cfg :: SimaProConfig
     cfg = extractConfig ls
     isHeaderOrBlank :: BS.ByteString -> Bool
-    isHeaderOrBlank l = BS.null (BS8.strip l) || "{" `BS.isPrefixOf` BS8.strip l
+    isHeaderOrBlank l = BS.null (stripBytes l) || "{" `BS.isPrefixOf` stripBytes l
     -- The units and quantities a SimaPro file declares are no substances, and nothing of the list is lost by passing over them.
     readSection :: Section -> Either Text ([SimaProSubstance], [UnreadSection])
     readSection (Section header rows)
@@ -94,11 +94,11 @@ parseSimaProSubstances raw = case spTool cfg of
 rows.
 -}
 sections :: [BS.ByteString] -> [Section]
-sections ls = case dropWhile (BS.null . BS8.strip) ls of
+sections ls = case dropWhile (BS.null . stripBytes) ls of
     [] -> []
     header : rest ->
-        let (body, after) = break ((== "End") . BS8.strip) rest
-         in Section (T.strip (decodeBS header)) (filter (not . BS.null . BS8.strip) body) : sections (drop 1 after)
+        let (body, after) = break ((== "End") . stripBytes) rest
+         in Section (T.strip (decodeBS header)) (filter (not . BS.null . stripBytes) body) : sections (drop 1 after)
 
 -- | The medium each section of a substance list files its substances under.
 mediumOf :: Text -> Maybe Medium
@@ -120,7 +120,7 @@ table makes it canonical; an empty word means SimaPro writes no
 subcompartment. A place with no row has no word in SimaPro.
 -}
 parseSimaProSpelling :: BL.ByteString -> Either Text (M.Map (Medium, Subcompartment) Text)
-parseSimaProSpelling raw = traverse row (drop 1 (filter (not . BS.null . BS8.strip) (map (BS8.dropWhileEnd (== '\r')) (BS8.lines (BL.toStrict raw))))) >>= first twice . uniqueIndex
+parseSimaProSpelling raw = traverse row (drop 1 (filter (not . BS.null . stripBytes) (map (BS8.dropWhileEnd (== '\r')) (BS8.lines (BL.toStrict raw))))) >>= first twice . uniqueIndex
   where
     twice :: NonEmpty (Medium, Subcompartment) -> Text
     twice places = "SimaPro's subcompartments give two words for " <> T.intercalate "; " [mediumText m <> ", " <> s | (m, Subcompartment s) <- NE.toList places]

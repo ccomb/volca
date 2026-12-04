@@ -37,6 +37,7 @@ import SimaPro.Parser (
     parseAmount,
     simaproNamespace,
     splitCSV,
+    stripBytes,
  )
 
 -- ============================================================================
@@ -294,7 +295,7 @@ parseCFRow :: SimaProConfig -> BS.ByteString -> Maybe MethodCF
 parseCFRow cfg line =
     case splitCSV (spDelimiter cfg) line of
         (comp : sub : name : cas : cfVal : cfUnit : _) ->
-            let !rawName = decodeBS (BS8.strip name)
+            let !rawName = decodeBS (stripBytes name)
                 -- Keep the full suffixed name so the CF's 'mcfFlowRef' UUID
                 -- matches the suffixed biosphere flow UUID parsed by
                 -- 'SimaPro.Parser.bioRowToExchange'. SimaPro CSV CFs are
@@ -307,7 +308,7 @@ parseCFRow cfg line =
                 -- region living in its name, not the activity's location –
                 -- fell back to the region-less default (AWARE water 42.95 for
                 -- every region instead of e.g. CH's 1.34, a ~54x over-count).
-                !cfUnitT = decodeBS (BS8.strip cfUnit)
+                !cfUnitT = decodeBS (stripBytes cfUnit)
                 -- UUID hashed via the shared 'generateFlowUUID' +
                 -- 'normalizeSimaProCompartment' so the CF side and
                 -- 'SimaPro.Parser.bioRowToExchange' produce the same UUID for
@@ -324,9 +325,9 @@ parseCFRow cfg line =
                         { mcfFlowRef = flowRef
                         , mcfFlowName = rawName
                         , mcfDirection = direction comp
-                        , mcfValue = parseAmount (spDecimal cfg) (BS8.strip cfVal)
+                        , mcfValue = parseAmount (spDecimal cfg) (stripBytes cfVal)
                         , mcfCompartment = mkCompartment comp sub
-                        , mcfCAS = nonEmptyCAS (decodeBS (BS8.strip cas))
+                        , mcfCAS = nonEmptyCAS (decodeBS (stripBytes cas))
                         , mcfUnit = cfUnitT
                         , mcfConsumerLocation = Nothing
                         }
@@ -340,15 +341,15 @@ parseNameValue :: SimaProConfig -> BS.ByteString -> Maybe (Text, Double)
 parseNameValue cfg line =
     case splitCSV (spDelimiter cfg) line of
         (name : val : _) ->
-            Just (decodeBS (BS8.strip name), parseAmount (spDecimal cfg) (BS8.strip val))
+            Just (decodeBS (stripBytes name), parseAmount (spDecimal cfg) (stripBytes val))
         _ -> Nothing
 
 -- | Parse a @Name;Unit@ header line. Total: a missing unit yields "".
 parseNameUnit :: SimaProConfig -> BS.ByteString -> (Text, Text)
 parseNameUnit cfg line =
     case splitCSV (spDelimiter cfg) line of
-        (name : unit : _) -> (decodeBS (BS8.strip name), decodeBS (BS8.strip unit))
-        [name] -> (decodeBS (BS8.strip name), "")
+        (name : unit : _) -> (decodeBS (stripBytes name), decodeBS (stripBytes unit))
+        [name] -> (decodeBS (stripBytes name), "")
         [] -> ("", "")
 
 -- ============================================================================
@@ -385,18 +386,18 @@ exporters pad every line to the widest row (@Impact category;;;;;@), which
 would otherwise hide every marker and every blank line.
 -}
 trimLine :: SimaProConfig -> BS.ByteString -> BS.ByteString
-trimLine cfg = BS8.strip . BS8.dropWhileEnd (== spDelimiter cfg) . BS8.strip
+trimLine cfg = stripBytes . BS8.dropWhileEnd (== spDelimiter cfg) . stripBytes
 
 direction :: BS.ByteString -> FlowDirection
 direction comp
     | lc == "raw" || lc == "resources" || "raw" `BS8.isPrefixOf` lc = Input
     | otherwise = Output
   where
-    lc = BS8.map toLower (BS8.strip comp)
+    lc = BS8.map toLower (stripBytes comp)
 
 mkCompartment :: BS.ByteString -> BS.ByteString -> Maybe Compartment
 mkCompartment comp sub =
-    let medium = case BS8.map toLower (BS8.strip comp) of
+    let medium = case BS8.map toLower (stripBytes comp) of
             "air" -> "air"
             "water" -> "water"
             "soil" -> "soil"
@@ -404,7 +405,7 @@ mkCompartment comp sub =
             "resources" -> "natural resource"
             c -> decodeBS c
         subcomp =
-            let s = decodeBS (BS8.strip sub)
+            let s = decodeBS (stripBytes sub)
              in if s == "(unspecified)" then "" else s
      in -- An empty compartment column must yield no compartment at all: a
         -- 'Compartment "" sub ""' would wrongly constrain flow matching and

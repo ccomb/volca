@@ -711,6 +711,9 @@ History of manual bumps:
      reference, and the waste an LCI result gives out is an elementary flow
      of medium Waste. Nothing changes type, so a cache written just before
      would keep the treatments without a reference and drop the waste.
+- 97: a SimaPro cell ending in a no-break space keeps it, where the reader
+     cut its second byte and left an invalid character. Nothing changes type,
+     so a cache written just before would keep the name with that character.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -718,7 +721,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 96
+     in hi `xor` lo `xor` 97
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
