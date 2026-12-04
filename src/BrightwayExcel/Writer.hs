@@ -181,6 +181,9 @@ renderWorkbookWithWarnings cfg db = do
             <> [ itemized Changed (tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:") unrecomputed
                | not (null unrecomputed)
                ]
+            <> [ itemized Changed (tshow (length against) <> " lines take in an emission or give out a resource, written on the side its compartment says with the same inventory:") against
+               | not (null against)
+               ]
         )
   where
     enc = TE.encodeUtf8
@@ -190,6 +193,16 @@ renderWorkbookWithWarnings cfg db = do
 
     exported :: Exported
     exported = exportedOf (wcUnits cfg) db
+
+    against :: [Text]
+    against =
+        S.toList . S.fromList $
+            [ activityName act <> " · " <> bfName flow
+            | act <- M.elems (sdbActivities db)
+            , ex@BiosphereExchange{bioDirection = dir} <- exchanges act
+            , Just flow <- [M.lookup (exchangeFlowId ex) (sdbBioFlows db)]
+            , dir /= directionOf (bfCompartment flow)
+            ]
 
     spreadless :: [Text]
     spreadless =
@@ -228,11 +241,11 @@ rejected here: the row would read back as a purchase of the waste, inverting
 it. An /orphan/ waste exchange (no treatment at all) never enters the matrix,
 so 'exchangeRow' best-efforts it as technosphere and 'wasteManifest' reports it.
 
-A biosphere exchange's 'BioDirection' is likewise never written: the parser
-re-derives it from the @categories@ compartment, reading 'Resource' only for
-'NaturalResource'. A 'Resource' flow of any other medium would round-trip as an
-'Emission' – a sign flip, since the two directions act as input vs output. Such
-a flow is rejected here too.
+A biosphere exchange's 'BioDirection' is never written: the parser re-derives
+it from the @categories@ compartment ('directionOf'). A line stating the other
+direction, such as a flow of air an activity takes in, is written with its
+amount and reads back on its compartment's side: the inventory adds amounts
+whatever their direction, so it is the same, and the export says so.
 
 An amount that does not re-parse to itself is rejected. The written decimal must
 re-parse through 'Amount.readAmount' (the importer's correctly-rounded reader);
@@ -244,9 +257,9 @@ share a name and a location, or a location where one is named like its product
 ('productsSpeltAlike'): a row names its maker by those alone, so the reader
 could not link each row to the maker of its unit.
 
-Databases whose exchanges all resolve, send no waste to a treatment of the file, keep every resource
-direction recoverable, give no two makers of products spelt alike in different
-units one name and location, and whose amounts all re-parse pass unchanged.
+Databases whose exchanges all resolve, send no waste to a treatment of the file,
+give no two makers of products spelt alike in different units one name and
+location, and whose amounts all re-parse pass unchanged.
 -}
 
 -- | Where a waste exchange is treated, which decides how a workbook can write it.
@@ -310,7 +323,6 @@ checkBrightwayExportable units deps db =
         , unitMsg <$> listToMaybe unitOffenders
         , wasteMsg <$> listToMaybe wasteOffenders
         , refInputMsg <$> listToMaybe refInputOffenders
-        , directionMsg <$> listToMaybe directionOffenders
         , roundTripMsg <$> listToMaybe roundTripOffenders
         , parameterMsg <$> listToMaybe parameterOffenders
         , otherUnitMsg <$> listToMaybe otherUnitOffenders
@@ -331,7 +343,6 @@ checkBrightwayExportable units deps db =
         cannot consumer
             <> "a reference input (treatment process) has no Brightway encoding;"
             <> " it would round-trip to a duplicated, role-flipped exchange."
-    directionMsg consumer = cannot consumer <> "a resource biosphere flow's compartment would re-parse as an emission."
     parameterMsg (place, name, v) =
         "Brightway Excel export cannot represent " <> place <> ": parameter " <> name <> " is " <> tshow v <> ", which has no decimal form that re-parses to it."
     roundTripMsg (consumer, amt) =
@@ -394,7 +405,6 @@ checkBrightwayExportable units deps db =
     unitOffenders = activitiesWith (\ex -> M.notMember (exchangeUnitId ex) (sdbUnits db))
     wasteOffenders = activitiesWithWaste deps db TreatedInFile
     refInputOffenders = activitiesWith isReferenceInput
-    directionOffenders = activitiesWith (resourceDirectionLost db)
     roundTripOffenders =
         [ (activityName act, amt)
         | act <- M.elems (sdbActivities db)
@@ -447,22 +457,6 @@ productsSpeltAlike units db =
         mapMaybe
             (`M.lookup` sdbTechFlows db)
             (S.toList (S.fromList [exchangeFlowId ex | act <- M.elems (sdbActivities db), ex@TechnosphereExchange{} <- nonPlainExchanges act]))
-
-{- | A 'Resource' biosphere exchange whose compartment would not re-parse as a
-resource: the writer never records the direction, so the parser reconstructs it
-from the @categories@ compartment, which names a resource only when the medium
-is 'NaturalResource'. Under any other medium 'Resource' silently flips to
-'Emission'. A flow absent from the map is left to 'flowResolvable' to report.
--}
-resourceDirectionLost :: SimpleDatabase -> Exchange -> Bool
-resourceDirectionLost db = \case
-    ex@BiosphereExchange{bioDirection = Resource} ->
-        case M.lookup (exchangeFlowId ex) (sdbBioFlows db) of
-            Just flow -> (compartmentName <$> bfCompartment flow) /= Just NaturalResource
-            Nothing -> False
-    BiosphereExchange{bioDirection = Emission} -> False
-    TechnosphereExchange{} -> False
-    WasteExchange{} -> False
 
 {- | Whether an exchange's flow is present in the map 'exchangeRow' reads it
 from – the same per-role lookup as 'flowNameOf', so this predicts exactly the

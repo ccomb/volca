@@ -34,6 +34,7 @@ import BrightwayExcel.Writer (
     formatAmount,
     renderCategories,
     renderWorkbook,
+    renderWorkbookWithWarnings,
     sheetRows,
     wasteManifest,
  )
@@ -48,6 +49,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Database (buildDatabaseWithMatrices)
+import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (noDependencies)
 import Database.Loader (getReferenceProductUUID, loadDatabase)
 import Matrix (computeInventoryMatrix)
@@ -140,6 +142,26 @@ spec = describe "BrightwayExcel.Writer" $ do
                         case (before, after) of
                             (Right (Just b), Right (Just a)) ->
                                 abs (a - b) < 1.0e-9 `shouldBe` True
+                            other -> expectationFailure ("CO2 inventory missing: " <> show other)
+
+        -- Some datasets take in a flow of air. The workbook writes no
+        -- direction, so the line comes back emitted, with the same amount: the
+        -- inventory is the same, and the export says the line changed side.
+        it "writes a flow of air taken in, says so, and keeps the inventory" $ do
+            let takenIn = fixtureDb{sdbActivities = M.map (\a -> a{activityLines = packExchanges (map takeIn (exchanges a))}) (sdbActivities fixtureDb)}
+                takeIn ex@BiosphereExchange{} = ex{bioDirection = Resource}
+                takeIn ex = ex
+            case renderWorkbookWithWarnings cfg takenIn of
+                Left err -> expectationFailure (T.unpack err)
+                Right (_, notes) -> map enItems (filter (T.isInfixOf "take in an emission or give out a resource" . enSentence) notes) `shouldBe` [[activityName elec <> " · " <> bfName co2]]
+            withWritten takenIn $
+                parseBrightwayExcel defaultUnitConfig >=> \case
+                    Left err -> expectationFailure (T.unpack err)
+                    Right parsed -> do
+                        before <- co2Inventory takenIn
+                        after <- co2Inventory (rebuild parsed)
+                        case (before, after) of
+                            (Right (Just b), Right (Just a)) -> abs (a - b) < 1.0e-9 `shouldBe` True
                             other -> expectationFailure ("CO2 inventory missing: " <> show other)
 
         it "(d) reconstructs XML-special and non-ASCII names verbatim" $
