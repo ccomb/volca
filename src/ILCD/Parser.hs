@@ -31,6 +31,7 @@ import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (fromRight, partitionEithers)
+import Data.Indexing (groupInOrder, repeated)
 import Data.List (find, uncons)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -52,7 +53,9 @@ import qualified Xeno.SAX as X
 
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
+import qualified Expr
 import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.Parameters (Spread (..), uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
@@ -69,7 +72,24 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprProcessType :: !Text -- ILCD <typeOfDataSet> value (e.g. "Unit process, single operation"); "" when absent
     , iprLastRevised :: !(Either Text (Maybe Day)) -- dataEntryBy/timeStamp, the last time the dataset was saved; Left when it is not a date
     , iprDocumentation :: ![DocSection] -- the source datasets it cites, one section per role
+    , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
     }
+
+-- | One @<variableParameter>@, as its fields state it.
+data ILCDParameterRaw = ILCDParameterRaw
+    { iparName :: !Text
+    , iparFormula :: !(Maybe Text)
+    , iparMean :: !(Maybe Double)
+    , iparMinimum :: !(Maybe Double)
+    , iparMaximum :: !(Maybe Double)
+    , iparDistribution :: !Text
+    , iparDeviation :: !(Maybe Text)
+    , iparComment :: !Text
+    }
+
+-- | A parameter whose fields are yet to come.
+noParameter :: ILCDParameterRaw
+noParameter = ILCDParameterRaw "" Nothing Nothing Nothing Nothing "" Nothing ""
 
 {- | Update a comment slot with a newly-seen `<common:generalComment>`.
 Prefer English; otherwise keep the first non-empty translation.
@@ -110,6 +130,8 @@ data ILCDExchangeRaw = ILCDExchangeRaw
     , ierLocation :: !Text
     , ierComment :: !(Maybe Text) -- per-exchange <common:generalComment>
     , ierShare :: !(Maybe Double) -- <allocation allocatedFraction>, in percent, when the exchange allocates to itself
+    , ierVariable :: !(Maybe Text) -- <referenceToVariable>, the parameter the amount is
+    , ierMean :: !(Maybe Double) -- <meanAmount>, what that parameter is multiplied by
     }
 
 {- | Parse an ILCD directory into a SimpleDatabase.
@@ -625,6 +647,12 @@ data ProcState = ProcState
     -- ^ The section the open citation of a source dataset belongs to.
     , psCitedName :: !(Maybe (Text, Text))
     -- ^ (xml:lang, short description) of the open citation, English winning.
+    , psExVariable :: !(Maybe Text)
+    , psExMean :: !(Maybe Double)
+    , psParameter :: !(Maybe ILCDParameterRaw)
+    -- ^ The open @<variableParameter>@.
+    , psParameters :: ![ILCDParameterRaw]
+    -- ^ Every parameter closed so far, latest first.
     , psCited :: ![DocSection]
     {- ^ Every named citation closed so far, latest first, one source name under
     its section. One that states no short description is left out: it names
@@ -668,6 +696,10 @@ parseProcessXML bytes =
             , psTimeStamp = ""
             , psCitation = Nothing
             , psCitedName = Nothing
+            , psExVariable = Nothing
+            , psExMean = Nothing
+            , psParameter = Nothing
+            , psParameters = []
             , psCited = []
             }
         )
@@ -689,7 +721,11 @@ parseProcessXML bytes =
                 , psExAllocations = []
                 , psAllocRef = Nothing
                 , psAllocFraction = Nothing
+                , psExVariable = Nothing
+                , psExMean = Nothing
                 }
+        | isElement tag "variableParameter" && not (psInExchange s) =
+            s{psParameter = Just noParameter, psTextAccum = []}
         | isElement tag "generalComment" || isElement tag "shortDescription" =
             s{psPendingCommentLang = "", psTextAccum = []}
         | not (psInExchange s)
@@ -702,6 +738,9 @@ parseProcessXML bytes =
         | otherwise = s{psTextAccum = []}
 
     attr s name value
+        | isElement name "name"
+        , Just param <- psParameter s =
+            s{psParameter = Just param{iparName = bsToText value}}
         | isElement name "dataSetInternalID" && psInExchange s =
             case TR.decimal (bsToText value) of
                 Right (n, _) -> s{psExInternalId = n}
@@ -732,6 +771,7 @@ parseProcessXML bytes =
          in if BS.null trimmed then s else s{psTextAccum = trimmed : psTextAccum s}
 
     closeTag s tag
+        | Just param <- psParameter s = parameterField s param tag
         | isElement tag "shortDescription" && Data.Maybe.isJust (psCitation s) =
             s
                 { psCitedName = pickILCDComment (psCitedName s) (psPendingCommentLang s) (accum s)
@@ -768,8 +808,11 @@ parseProcessXML bytes =
             s{psExDirection = readDirection (accum s), psTextAccum = []}
         | isElement tag "resultingAmount" && psInExchange s =
             s{psExAmount = parseDouble (accum s), psTextAccum = []}
-        | isElement tag "meanAmount" && psInExchange s && psExAmount s == 0 =
-            s{psExAmount = parseDouble (accum s), psTextAccum = []}
+        | isElement tag "meanAmount" && psInExchange s =
+            let mean = readAmount (accum s)
+             in s{psExAmount = if psExAmount s == 0 then Data.Maybe.fromMaybe 0 mean else psExAmount s, psExMean = mean, psTextAccum = []}
+        | isElement tag "referenceToVariable" && psInExchange s =
+            s{psExVariable = if T.null (accum s) then Nothing else Just (accum s), psTextAccum = []}
         | isElement tag "location" && psInExchange s =
             let (loc, pool) = pooled (accum s) (psLocationPool s)
              in s{psExLocation = loc, psLocationPool = pool, psTextAccum = []}
@@ -813,6 +856,8 @@ parseProcessXML bytes =
                         , ierLocation = psExLocation s
                         , ierComment = snd <$> psExComment s
                         , ierShare = soleSelfAllocation (psExInternalId s) (psExAllocations s)
+                        , ierVariable = psExVariable s
+                        , ierMean = psExMean s
                         }
              in s{psInExchange = False, psExchanges = ex : psExchanges s, psTextAccum = []}
         | otherwise = s{psTextAccum = []}
@@ -836,6 +881,20 @@ parseProcessXML bytes =
         [(ref, fraction)] | ref == ownId -> Just fraction
         _ -> Nothing
 
+    -- One field of the open parameter, or the parameter itself closing.
+    parameterField s param tag
+        | isElement tag "variableParameter" = s{psParameter = Nothing, psParameters = param : psParameters s, psTextAccum = []}
+        | isElement tag "formula" = field param{iparFormula = if T.null (accum s) then Nothing else Just (accum s)}
+        | isElement tag "meanValue" = field param{iparMean = readAmount (accum s)}
+        | isElement tag "minimumValue" = field param{iparMinimum = readAmount (accum s)}
+        | isElement tag "maximumValue" = field param{iparMaximum = readAmount (accum s)}
+        | isElement tag "uncertaintyDistributionType" = field param{iparDistribution = accum s}
+        | isElement tag "relativeStandardDeviation95In" = field param{iparDeviation = Just (accum s)}
+        | isElement tag "comment" && T.null (iparComment param) = field param{iparComment = accum s}
+        | otherwise = s{psTextAccum = []}
+      where
+        field param' = s{psParameter = Just param', psTextAccum = []}
+
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (psTextAccum s)
 
@@ -857,6 +916,7 @@ parseProcessXML bytes =
                         , iprProcessType = psProcessType s
                         , iprLastRevised = readIsoDate (psTimeStamp s)
                         , iprDocumentation = citationSections (reverse (psCited s))
+                        , iprParameters = reverse (psParameters s)
                         }
 
 {- | The sections a process's citations of source datasets fill, by the element
@@ -916,6 +976,8 @@ parseProcessFilesParallel built files = do
         let parsed = parseProcessXML bytes
         forM_ (parsed >>= either Just (const Nothing) . iprLastRevised) $ \reason ->
             reportProgress Warning (path ++ ": timeStamp: " ++ T.unpack reason)
+        forM_ (maybe [] repeatedParameters parsed) $ \name ->
+            reportProgress Warning (path ++ ": parameter " ++ T.unpack name ++ " is defined more than once, and none of its definitions is kept")
         -- The claim is evaluated too: left to be built later, it would hold the
         -- raw form for its UUID.
         traverse (\raw -> evaluate . Claimed path (iprUUID raw) =<< evaluate (force (built raw))) parsed
@@ -950,6 +1012,30 @@ keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB p =
             (maybe (iprUUID p) ierFlowRef (findRefExchange p))
             (Data.Maybe.listToMaybe [exchangeFlowId ex | ex <- nonPlainExchanges activity, exchangeIsReference ex])
 
+{- | A parameter as the engine keeps it: its formula in VoLCA's language,
+valued at its mean, or its mean and the spread its fields state. A formula
+VoLCA cannot read leaves its mean, and a parameter with neither is not kept.
+-}
+ilcdParameter :: ILCDParameterRaw -> Maybe (Text, Parameter)
+ilcdParameter raw
+    | T.null (iparName raw) = Nothing
+    | otherwise = (\definition -> (iparName raw, Parameter{parameterDefinition = definition, parameterUnit = Nothing, parameterDescription = iparComment raw})) <$> definition'
+  where
+    definition' :: Maybe ParameterDefinition
+    definition' = case either (const Nothing) Just . Expr.translate Expr.Ilcd =<< iparFormula raw of
+        Just text -> Just (CalculatedParameter text (iparMean raw))
+        Nothing -> (\mean -> InputParameter mean (uncertaintyOf mean (Spread (iparDistribution raw) (iparMinimum raw) (iparMaximum raw) (iparDeviation raw)))) <$> iparMean raw
+
+-- | The names a process gives more than one parameter.
+repeatedParameters :: ILCDProcessRaw -> [Text]
+repeatedParameters = repeated . filter (not . T.null) . map iparName . iprParameters
+
+-- | The value a parameter states, computed or given.
+parameterValue :: Parameter -> Maybe Double
+parameterValue p = case parameterDefinition p of
+    InputParameter v _ -> Just v
+    CalculatedParameter _ v -> v
+
 findRefExchange :: ILCDProcessRaw -> Maybe ILCDExchangeRaw
 findRefExchange p =
     case filter (\e -> ierInternalId e == iprRefFlowIdx p) (iprExchanges p) of
@@ -967,8 +1053,8 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
         , activityLocation = iprLocation p
         , activityLocationSource = declaredLocationSource (iprLocation p)
         , activityUnit = refUnit
-        , activityLines = packExchanges (map (mkExchange (iprRefFlowIdx p)) (iprExchanges p))
-        , activityParameters = M.empty
+        , activityLines = packExchanges (map (\raw -> withFormula (lineFormula raw) (mkExchange (iprRefFlowIdx p) raw)) (iprExchanges p))
+        , activityParameters = parameters
         , activityNativeType =
             if T.null (iprProcessType p)
                 then Nothing
@@ -978,6 +1064,25 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
         , activityDates = noDates{datesLastRevised = fromRight Nothing (iprLastRevised p)}
         }
   where
+    -- A name two parameters share says neither value: both are left out, and the load says so ('repeatedParameters').
+    parameters :: M.Map Text Parameter
+    parameters = M.mapMaybe sole (groupInOrder (Data.Maybe.mapMaybe ilcdParameter (iprParameters p)))
+
+    values :: M.Map Text Double
+    values = M.mapMaybe parameterValue parameters
+
+    {- A line whose amount is a parameter of its process reads it, times its
+    mean amount when that is not 1, when that gives the amount the file states.
+    -}
+    lineFormula :: ILCDExchangeRaw -> Maybe ExchangeFormula
+    lineFormula raw = do
+        name <- ierVariable raw
+        _ <- find ((== T.toLower name) . T.toLower) (M.keys parameters)
+        let mean = Data.Maybe.fromMaybe 1 (ierMean raw)
+            text = if mean == 1 then name else Expr.times mean name
+        value <- either (const Nothing) Just (Expr.evaluate Expr.Volca values text)
+        if Expr.agrees value (ierAmount raw) then Just (ExchangeFormula Nothing text) else Nothing
+
     -- \| The share the source declared for one product output, read from its
     --    own @<allocation allocatedFraction>@.
     --

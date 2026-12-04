@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | Parameters and formulas written to SimaPro, openLCA, EcoSpold 2 and a
+{- | Parameters and formulas written to SimaPro, openLCA, EcoSpold 2, ILCD and a
 Brightway workbook and read back: the file the writer gives is the database again, at its defaults
 and at other values.
 -}
@@ -13,26 +13,33 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (isLeft)
 import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.IO as TIO
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (noteLines)
 import Database.Loader (defaultLoadOptions, loadDatabase, loadSimaProCSV)
 import EcoSpold.Writer2 (noVolatileMeta, writeEcoSpold2WithWarnings)
+import qualified Expr
+import ILCD.Parameters (ilcdNames)
+import ILCD.Parser (parseILCDDirectory)
+import qualified ILCD.Writer as ILCD
 import OlcaPackageFixture (throughPackage)
 import OlcaSchema.Writer (serializeOlcaPackage)
 import Parametric (Setting (..), describeParameterRefusal, instantiate)
 import SimaPro.Writer (defaultWriterConfig, serializeSimaProCSV, serializeSimaProCSVWithWarnings)
+import System.Directory (listDirectory)
 import System.FilePath ((</>))
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
 import Test.Hspec
-import Test.QuickCheck (Property, choose, counterexample, forAll, ioProperty, withNumTests)
+import Test.QuickCheck (Property, choose, counterexample, elements, forAll, ioProperty, listOf, withNumTests)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -41,6 +48,7 @@ spec = do
     simaProSpec
     olcaSpec
     ecoSpold2Spec
+    ilcdSpec
     brightwaySpec
 
 brightwaySpec :: Spec
@@ -167,6 +175,112 @@ ecoSpold2Spec = describe "EcoSpold 2 export of parameters and formulas" $ do
     -- A database-wide value, set on every dataset carrying a copy of it, once per block: a value set on one product of a block is set on all.
     eachProcess :: Database -> Double -> [Setting]
     eachProcess db v = M.elems (M.fromListWith (\_ first' -> first') [(fst key, Setting (Just pid) "yield_rate" v) | (pid, key, a) <- zip3 [0 ..] (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db)), M.member "yield_rate" (activityParameters a)])
+
+ilcdSpec :: Spec
+ilcdSpec = describe "ILCD export of parameters and formulas" $ do
+    it "gives the same amounts at other values, each process holding the database's parameters it reads" $
+        sameAmountsAtWith throughIlcd eachProcess (inIlcdTerms <$> loadBytes bakeryCSV)
+
+    it "gives a process the database formula it reads with a name it redefines" $
+        sameAmountsAtWith throughIlcd eachProcess (ownWasteRate . inIlcdTerms <$> loadBytes bakeryCSV)
+
+    it "gives a process the database formula that reads one of its lines by the line's name" $
+        sameAmountsAtWith throughIlcd eachProcess (lossReadsLine . inIlcdTerms <$> loadBytes bakeryCSV)
+
+    it "writes a line whose amount is one of its process's parameters as reading it, and any other formula as a parameter of its own" $ do
+        back <- throughIlcd . inIlcdTerms =<< loadBytes bakeryCSV
+        [ (efText f, M.lookup (efText f) (activityParameters a) <&&> parameterDefinition)
+          | a <- M.elems (sdbActivities back)
+          , activityName a == "Bread"
+          , Just f <- map exchangeFormula (exchanges a)
+          ]
+            `shouldMatchList` [("flour_per_loaf", Just (CalculatedParameter "1 / yield_rate" (Just 1.25))), ("line2", Just (CalculatedParameter "0.5 * water + loss" (Just 0.575)))]
+
+    it "writes the same files from what it reads back" $ do
+        source <- inIlcdTerms <$> loadBytes bakeryCSV
+        once <- archived source
+        twice <- archived =<< throughIlcd source
+        twice `shouldBe` once
+
+    it "gives a name ILCD cannot hold one it can, in every formula reading it, and says so" $ do
+        source <- inIlcdTerms <$> loadBytes bakeryCSV
+        let renamed = onBread (\a -> a{activityParameters = M.insert "water_ratio_of_the_dough" (Parameter (InputParameter 0.7 Nothing) Nothing "") (activityParameters a), activityLines = packExchanges (map (onCarbon "0.5 * water + loss + 0 * water_ratio_of_the_dough") (exchanges a))}) source
+        notes <- either (fail . T.unpack) (pure . map noteLines . snd) (ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions renamed)
+        notes `shouldSatisfy` any ("Bread · water_ratio_of_the_dough → water_ratio_of_" `T.isInfixOf`)
+        back <- throughIlcd renamed
+        [M.lookup "line2" (activityParameters a) <&&> parameterDefinition | a <- M.elems (sdbActivities back), activityName a == "Bread"]
+            `shouldBe` [Just (CalculatedParameter "0.5 * water + loss + 0 * water_ratio_of_" (Just 0.575))]
+
+    it "gives every name ILCD cannot hold one it can, no two alike whatever their case" $
+        forAll (nubOrdOn T.toLower <$> listOf (T.pack <$> listOf (elements "aZ_9 -é"))) $ \names ->
+            let renaming = ilcdNames names
+                final = map (\name -> M.findWithDefault name name renaming) names
+             in all Expr.ilcdName final
+                    && length (nubOrdOn T.toLower final) == length final
+                    && all (`M.notMember` renaming) (filter Expr.ilcdName names)
+
+    it "reads a line whose amount is its parameter times a mean amount other than 1" $ do
+        source <- inIlcdTerms <$> loadBytes bakeryCSV
+        back <- withSystemTempDirectory "ilcd-mean" $ \dir -> do
+            either (fail . T.unpack) pure =<< ILCD.writeILCDDatabase ILCD.defaultWriteOptions dir source
+            paths <- listDirectory (dir </> "processes")
+            forM_ paths $ \path -> do
+                doc <- TIO.readFile (dir </> "processes" </> path)
+                TIO.writeFile (dir </> "processes" </> path) (T.replace "<meanAmount>1.0</meanAmount>\n      <resultingAmount>1.25</resultingAmount>" "<meanAmount>2.0</meanAmount>\n      <resultingAmount>2.5</resultingAmount>" doc)
+            either (fail . T.unpack) pure =<< parseILCDDirectory defaultUnitConfig ReadDeclared dir
+        [(efText f, exchangeAmount ex) | a <- M.elems (sdbActivities back), activityName a == "Bread", ex <- exchanges a, Just f <- [exchangeFormula ex], efText f /= "line2"]
+            `shouldBe` [("flour_per_loaf * 2", 2.5)]
+
+    it "writes a formula ILCD has no function for as its value, and says so" $ do
+        source <- loadBytes bakeryCSV
+        notes <- either (fail . T.unpack) (pure . map noteLines . snd) (ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions source)
+        notes `shouldSatisfy` any ("Bread · water: max(water_ratio; 0.5) * flour_per_loaf" `T.isInfixOf`)
+
+    it "writes the spreads ILCD's fields state so they read back the same, and says which it leaves out" $ do
+        source <- loadBytes bakeryCSV
+        let spreads =
+                M.fromList
+                    [ ("n", Parameter (InputParameter 2 (Just (Normal 2 0.3))) Nothing "")
+                    , ("t", Parameter (InputParameter 2 (Just (Triangular 1 2.5 4))) Nothing "")
+                    , ("u", Parameter (InputParameter 1 (Just (Uniform 0.5 1.5))) Nothing "")
+                    , ("g", Parameter (InputParameter 1.6 (Just (Lognormal 1.6 1.1))) Nothing "an area")
+                    ]
+            spread = onBread (\a -> a{activityParameters = M.union spreads (activityParameters a)}) source
+        back <- throughIlcd spread
+        M.unions [M.restrictKeys (activityParameters a) (M.keysSet spreads) | a <- M.elems (sdbActivities back), activityName a == "Bread"]
+            `shouldBe` M.insert "n" (Parameter (InputParameter 2 Nothing) Nothing "") spreads
+        notes <- either (fail . T.unpack) (pure . map noteLines . snd) (ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions spread)
+        notes `shouldSatisfy` any ("1 parameters are written without their spread" `T.isInfixOf`)
+  where
+    eachProcess :: Database -> Double -> [Setting]
+    eachProcess db v = [Setting (Just pid) "yield_rate" v | (pid, a) <- zip [0 ..] (V.toList (dbActivities db)), M.member "yield_rate" (activityParameters a)]
+
+    onCarbon :: Text -> Exchange -> Exchange
+    onCarbon formula ex = case exchangeFormula ex of
+        Just ExchangeFormula{efText = "0.5 * water + loss"} -> withFormula (Just (ExchangeFormula Nothing formula)) ex
+        _ -> ex
+
+    (<&&>) :: Maybe a -> (a -> b) -> Maybe b
+    (<&&>) = flip fmap
+
+-- | The bakery with its one formula ILCD has no function for written with one it has.
+inIlcdTerms :: SimpleDatabase -> SimpleDatabase
+inIlcdTerms = onBread (\a -> a{activityParameters = M.adjust (\p -> p{parameterDefinition = written (parameterDefinition p)}) "water" (activityParameters a)})
+  where
+    written :: ParameterDefinition -> ParameterDefinition
+    written = \case
+        CalculatedParameter _ value -> CalculatedParameter "if(water_ratio > 0.5; water_ratio; 0.5) * flour_per_loaf" value
+        given -> given
+
+-- | The database written as an ILCD package, and read back.
+throughIlcd :: SimpleDatabase -> IO SimpleDatabase
+throughIlcd sdb = withSystemTempDirectory "ilcd-formulas" $ \dir -> do
+    either (fail . T.unpack) pure =<< ILCD.writeILCDDatabase ILCD.defaultWriteOptions dir sdb
+    either (fail . T.unpack) pure =<< parseILCDDirectory defaultUnitConfig ReadDeclared dir
+
+-- | The package the database is written as.
+archived :: SimpleDatabase -> IO BL.ByteString
+archived = either (fail . T.unpack) pure . ILCD.writeILCDArchive ILCD.defaultWriteOptions
 
 -- | The bread given a parameter with each kind of spread, read back with the same spreads, their numbers within 1e-12.
 spreadsReadBack :: (SimpleDatabase -> IO SimpleDatabase) -> Expectation

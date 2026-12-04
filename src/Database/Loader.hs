@@ -715,6 +715,9 @@ History of manual bumps:
      no-break space, an "à") keeps it, where the reader cut that byte and
      left an invalid character. Nothing changes type,
      so a cache written just before would keep the name with that character.
+- 98: an ILCD process keeps its parameters, and a line whose amount is one
+     of them reads it. Nothing changes type, so a cache written just before
+     would hold the process without them.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -722,7 +725,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 97
+     in hi `xor` lo `xor` 98
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -275,6 +275,13 @@ spec = describe "Database.Export dispatcher" $ do
         it "puts a line in kWh of a flow in MJ in MJ for ILCD, whose exchanges have only their flow's unit" $
             fmap marketLines (ILCD.inFlowUnits energyUnits spinning) `shouldBe` Right [(33.336, mjU), (3.6, mjU)]
 
+        it "multiplies the formula of a line it puts in MJ by what a kWh is worth there, and states a named one as its number" $ do
+            let computed name ex = if exchangeUnitId ex == kwhU then withFormula (Just (ExchangeFormula name "power")) ex else ex
+                with name = spinning{sdbActivities = M.map (\act -> act{activityLines = packExchanges (map (computed name) (exchanges act))}) (sdbActivities spinning)}
+                kwhFormulas db = [efText f | act <- M.elems (sdbActivities db), ex <- exchanges act, exchangeFlowId ex == marketFlow, exchangeAmount ex == 3.6, Just f <- [exchangeFormula ex]]
+            fmap kwhFormulas (ILCD.inFlowUnits energyUnits (with Nothing)) `shouldBe` Right ["power * 3.6"]
+            fmap kwhFormulas (ILCD.inFlowUnits energyUnits (with (Just "power_line"))) `shouldBe` Right ["3.6"]
+
         it "refuses for ILCD a line whose unit does not convert to its flow's" $ do
             let inKg ex = if exchangeUnitId ex == kwhU then ex{techUnitId = kgU} else ex
                 weighed = spinning{sdbActivities = M.map (\act -> act{activityLines = packExchanges (map inKg (exchanges act))}) (sdbActivities spinning)}

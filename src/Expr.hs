@@ -42,6 +42,7 @@ module Expr (
     written,
     render,
     writtenIn,
+    ilcdName,
     respelt,
     times,
     dividedBy,
@@ -65,9 +66,10 @@ import Control.Lens ((&), (?~))
 import Control.Monad (when, (>=>))
 import Data.Aeson (ToJSON (..), Value (String))
 import Data.Bifunctor (first)
-import Data.Char (isAlpha, isDigit)
+import Data.Char (isAlpha, isAscii, isDigit)
 import Data.Either (isRight, lefts)
 import Data.Function (on)
+import Data.Functor ((<&>))
 import Data.Functor.Identity (Identity (..))
 import Data.Graph (SCC (..), stronglyConnComp)
 import Data.Indexing (groupInOrder)
@@ -89,7 +91,7 @@ type Parser = Parsec Void Text
 
 {- | The language a formula was written in.
 
-Five, because five are what the callers actually have.
+Six, because six are what the callers actually have.
 -}
 data Dialect
     = {- | SimaPro's own: @\/\/@ opens a comment and the expression ends
@@ -134,6 +136,14 @@ data Dialect
       divides by zero or overflows gives no number, as Python raises then.
       -}
       Python
+    | {- | An ILCD @<formula>@, in the subset the eILCD modelling requirements
+      allow: the four operations, @^@, the comparisons, @IF@, @AND@, @OR@, @NOT@
+      and @POW@, function names in any case, a comma or @;@ between two
+      arguments. A name is at most 15 letters, digits, underscores or dashes and
+      starts with a letter ('ilcdName'); a dash is read as a minus, as no
+      format VoLCA reads lets a name hold one.
+      -}
+      Ilcd
     deriving (Eq, Show)
 
 {- | What a writer of VoLCA's language must know beyond its functions and
@@ -452,6 +462,7 @@ readable Volca = T.strip . normalizeExpr '.'
 readable (EcoSpold2 _) = T.strip . ecoSpold2Commas
 readable OpenLca = T.toLower . T.strip
 readable Python = T.strip
+readable Ilcd = T.strip . normalizeExpr '.'
 
 {- | Evaluate an expression of the given dialect, with variable substitution.
 
@@ -479,6 +490,7 @@ finite dialect value = case dialect of
     EcoSpold2 _ -> Right value
     OpenLca -> finiteOnly
     Python -> finiteOnly
+    Ilcd -> Right value
   where
     finiteOnly :: Either Refusal Double
     finiteOnly
@@ -493,6 +505,7 @@ constants = \case
     EcoSpold2 _ -> M.empty
     OpenLca -> M.fromList [("pi", pi), ("e", exp 1)]
     Python -> M.empty
+    Ilcd -> M.empty
 
 readFormula :: Dialect -> Text -> Either Refusal Formula
 readFormula dialect = first (Unreadable . refusalReason) . parse (sc *> grammar dialect <* eof) "" . readable dialect
@@ -505,6 +518,7 @@ grammar = \case
     EcoSpold2 conversions -> pFormula (ecoSpold2Language conversions)
     OpenLca -> pOlca
     Python -> pPython
+    Ilcd -> pFormula ilcdLanguage
 
 {- | A formula of a dialect written in VoLCA's language.
 
@@ -577,8 +591,9 @@ operators =
 effect @f@ (a language with no name for a function gives none), and its
 operators by how tightly they bind, loosest first, each chaining from the left
 but the power, which chains as 'powerChains' says, the text between a call's
-arguments, how it writes a condition, and the names it reserves, which a
-parameter cannot have although its grammar may read them so.
+arguments, how it writes a condition, the names it reserves, which a
+parameter cannot have although its grammar may read them so, and whether a
+number may take an exponent.
 -}
 data Writing f = Writing
     { spelledAs :: Function -> f Spelling
@@ -587,7 +602,11 @@ data Writing f = Writing
     , argumentSeparator :: Text
     , conditions :: ConditionForm
     , reserves :: Text -> Bool
+    , numbers :: Numbers
     }
+
+-- | A number with an exponent where that is shorter, or always in decimals, for a language whose formulas read no exponent.
+data Numbers = Shortest | Decimals
 
 -- | The side a chain of one operator groups from: @2 ^ 3 ^ 2@ is @2 ^ 9@ from the right.
 data Chaining = FromLeft | FromRight
@@ -596,7 +615,7 @@ data Chaining = FromLeft | FromRight
 data ConditionForm = ConditionCalled | ValueIfElse
 
 volcaWriting :: (Applicative f) => Writing f
-volcaWriting = Writing{spelledAs = pure . spelling . reference, bindings = operators, powerChains = FromRight, argumentSeparator = "; ", conditions = ConditionCalled, reserves = const False}
+volcaWriting = Writing{spelledAs = pure . spelling . reference, bindings = operators, powerChains = FromRight, argumentSeparator = "; ", conditions = ConditionCalled, reserves = const False, numbers = Shortest}
 
 -- | A formula in VoLCA's language, with the parentheses its reading needs and no other.
 render :: Formula -> Text
@@ -671,11 +690,12 @@ writeWith writing = go 0
         Literal _ -> atom
         Name _ -> atom
 
-    -- Without an exponent where that stays short; 'readAmount' reads back the same Double either way.
+    -- Without an exponent where that stays short, or where the language reads none; 'readAmount' reads back the same Double either way.
     number :: Double -> Text
     number x
         | x == fromInteger whole && x < 1e15 = T.pack (show whole)
         | x >= 1e-4 && x < 1e15 = T.pack (showFFloat Nothing x "")
+        | Decimals <- numbers writing = T.pack (showFFloat Nothing x "")
         | otherwise = T.pack (show x)
       where
         whole :: Integer
@@ -725,6 +745,39 @@ writingOf = \case
     EcoSpold2 conversions -> Just (languageWriting (ecoSpold2Language conversions))
     OpenLca -> Just olcaWriting
     Python -> Just pythonWriting
+    Ilcd -> Just ilcdWriting
+
+{- | How an ILCD formula writes VoLCA's functions: as 'ilcdLanguage' reads
+them, the names of its calls in capitals as the modelling requirements spell
+them, and numbers in decimals, the requirements naming no exponent. It has no @<>@: a formula comparing that way is not written. A name it
+cannot hold is reserved, so a formula reading one is not written either.
+-}
+ilcdWriting :: Writing Maybe
+ilcdWriting = base{spelledAs = spelled, reserves = not . ilcdName, numbers = Decimals}
+  where
+    base :: Writing Maybe
+    base = languageWriting ilcdLanguage
+
+    spelled :: Function -> Maybe Spelling
+    spelled = \case
+        TwoArguments NotEqual -> Nothing
+        f ->
+            spelledAs base f <&> \case
+                Called name -> Called (T.toUpper name)
+                other -> other
+
+{- | Whether ILCD's formulas can hold a name: at most 15 characters, a
+letter first, then letters, digits and underscores. The modelling
+requirements allow a dash too, which this engine never writes: @a-b@ would
+read back as a subtraction.
+-}
+ilcdName :: Text -> Bool
+ilcdName name = case T.uncons name of
+    Just (c, rest) -> T.length name <= 15 && isAsciiLetter c && T.all (\x -> isAsciiLetter x || isDigit x || x == '_') rest
+    Nothing -> False
+  where
+    isAsciiLetter :: Char -> Bool
+    isAsciiLetter x = isAscii x && isAlpha x
 
 {- | How Python, as Brightway evaluates it, writes VoLCA's functions: its
 operators binding as 'pPython' reads them, a condition as @y if c else n@, and
@@ -750,6 +803,7 @@ pythonWriting =
         , argumentSeparator = ", "
         , conditions = ValueIfElse
         , reserves = (`elem` pythonReserved)
+        , numbers = Shortest
         }
   where
     symbols :: [(Function, Spelling)]
@@ -838,6 +892,7 @@ olcaWriting =
         , argumentSeparator = "; "
         , conditions = ConditionCalled
         , reserves = (`elem` map snd infixWords) . T.toLower
+        , numbers = Shortest
         }
   where
     infixWords :: [(Binary, Text)]
@@ -876,6 +931,7 @@ languageWriting language =
         , argumentSeparator = "; "
         , conditions = ConditionCalled
         , reserves = (`elem` [name | (_, Infix name) <- connectiveWords]) . T.toLower
+        , numbers = Shortest
         }
   where
     spelled :: Function -> Maybe Spelling
@@ -1041,6 +1097,22 @@ ecoSpold2Language conversions =
         , connectives = False
         , percent = True
         , unitConversions = Just conversions
+        }
+
+-- | ILCD's, from the eILCD modelling requirements: only the conditions, the connectives as calls and the power.
+ilcdLanguage :: Language
+ilcdLanguage =
+    Language
+        { calls =
+            [ ("if", builder Conditional)
+            , ("and", several And)
+            , ("or", several Or)
+            , ("not", one Not)
+            , ("pow", two Power)
+            ]
+        , connectives = False
+        , percent = False
+        , unitConversions = Nothing
         }
 
 simaProLanguage :: Language

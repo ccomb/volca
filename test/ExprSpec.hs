@@ -366,13 +366,24 @@ spec = do
         it "writes nothing Python computes otherwise or has no name for, and no name Brightway reserves" $
             forM_ ["round(x)", "and(a; b)", "or(a; b)", "xor(a; b)", "mod(a; 2)", "div(a; 2)", "max(a)", "(a < b) < c", "sqr(a)", "power * 2", "e + 1", "yield * 2"] $ \f ->
                 Expr.writtenIn Python f `shouldBe` Nothing
+        it "reads ILCD's formulas as the eILCD examples write them" $ do
+            translate Ilcd "IF (a <= b ; x ; y)" `shouldBe` Right "if(a <= b; x; y)"
+            translate Ilcd "pow(a, 2) + NOT(a > 1)" `shouldBe` Right "a ^ 2 + not(a > 1)"
+        it "writes ILCD's functions in capitals, a semicolon between their arguments" $ do
+            Expr.writtenIn Ilcd "if(and(a > 1; b < 2); x ^ 2; -y)" `shouldBe` Just "IF(AND(a > 1; b < 2); x ^ 2; -y)"
+            Expr.writtenIn Ilcd "or(a; b) + not(c)" `shouldBe` Just "OR(a; b) + NOT(c)"
+        it "writes a number in ILCD's formulas in decimals, without an exponent" $
+            Expr.writtenIn Ilcd "x * 0.000001" `shouldBe` Just "x * 0.000001"
+        it "writes nothing ILCD has no function or operator for, and no name it cannot hold" $
+            forM_ ["max(a; b)", "ln(x)", "a <> b", "sqrt(a)", "a_parameter_named_long * 2", "_a + 1"] $ \f ->
+                Expr.writtenIn Ilcd f `shouldBe` Nothing
         it "reserves a name in its case alone, as Brightway compares them" $
             Expr.writtenIn Python "Power * 2" `shouldBe` Just "Power * 2"
         prop "writes every formula in VoLCA's language as it is" $
             forAll (sized formula) $ \f ->
                 Expr.writtenIn Volca (Expr.render f) === Just (Expr.render f)
         prop "writes a formula in SimaPro's, openLCA's or Python's language only when it computes the same there" $
-            forAll (sized formula) $ \f -> forAll (elements [SimaPro, OpenLca, Python]) $ \dialect ->
+            forAll (sized formula) $ \f -> forAll (elements [SimaPro, OpenLca, Python, Ilcd]) $ \dialect ->
                 let env = M.fromList [("a", 1.5), ("b_2", -2), ("leak", 0.3)]
                  in case Expr.writtenIn dialect (Expr.render f) of
                         Nothing -> True

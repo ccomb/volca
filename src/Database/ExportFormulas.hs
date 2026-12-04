@@ -37,6 +37,7 @@ module Database.ExportFormulas (
     Scaled (..),
     exportFormulas,
     databaseCopies,
+    namedLinesAsParameters,
     formulaWarnings,
     frozenWarnings,
     valuesOnly,
@@ -97,6 +98,7 @@ lineNames = \case
     Expr.OpenLca -> LinesAsParameters
     Expr.Volca -> LinesAsParameters
     Expr.Python -> LinesAsParameters
+    Expr.Ilcd -> LinesAsParameters
 
 {- | Whether a format cannot write a calculated parameter with no value: it
 states an amount beside every formula (EcoSpold 2), or computes the
@@ -107,6 +109,7 @@ leavesOutValueless :: Expr.Dialect -> Bool
 leavesOutValueless = \case
     Expr.EcoSpold2 _ -> True
     Expr.Python -> True
+    Expr.Ilcd -> True
     Expr.SimaPro -> False
     Expr.OpenLca -> False
     Expr.Volca -> False
@@ -116,6 +119,7 @@ computesDatabaseFirst :: Expr.Dialect -> Bool
 computesDatabaseFirst = \case
     Expr.Python -> True
     Expr.OpenLca -> True
+    Expr.Ilcd -> False
     Expr.EcoSpold2 _ -> False
     Expr.SimaPro -> False
     Expr.Volca -> False

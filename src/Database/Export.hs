@@ -30,7 +30,7 @@ module Database.Export (
 
 import Control.Exception (SomeException, try)
 import Control.Monad (mfilter)
-import Data.Bifunctor (first)
+import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
@@ -171,7 +171,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
              in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
     EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-    ILCDProcess -> dependencies >>= \deps -> valuesOnlyWith (ILCD.splitWarnings sdb) (Whole <$> ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb)
+    ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb
     BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
     OpenLcaImpactCategory ->
         Left "openLCA JSON-LD export is not supported"
@@ -202,7 +202,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     (linked, linkWarnings) = case dependencies of
         Right deps -> map changed <$> namedAfterLinks units (referenceConventionOf fmt) deps (dbCrossDBLinks db) (toSimpleDatabase db)
         Left _ -> (toSimpleDatabase db, [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
-    -- These writers write no parameter: what they write as values is said.
+    -- The EcoSpold 1 writer writes no parameter: what it writes as values is said.
     valuesOnlyWith own = fmap (,own <> valuesOnly sdb)
 
 {- | Each input a dependency supplies, written under that supplier's product
