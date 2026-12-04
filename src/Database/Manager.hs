@@ -206,7 +206,7 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import Data.Either (fromRight, isLeft, lefts, partitionEithers, rights)
+import Data.Either (fromRight, isLeft, isRight, lefts, partitionEithers, rights)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
@@ -4396,12 +4396,12 @@ publishLoaded manager dbName loaded indexedDb = do
 {- | Install a database a relink changed, beside the index already published
 with it. A relink rewrites the links to other databases, the dependencies and
 the linking counts ('relinkPlan'), none of which the index reads: it is built
-from the processes, the flows and the synonyms, so the one published with the
-database still describes it. Building it again cost a load as much as the
-relink itself.
+from the processes, the flows and the synonyms, and 'reindexLoaded' builds it
+again when the synonyms change. Building it here cost a load as much as the
+relink itself. A database unloaded while it was being relinked stays unloaded.
 -}
 publishRelinked :: DatabaseManager -> Text -> LoadedDatabase -> STM ()
-publishRelinked manager dbName loaded = modifyTVar' (dmLoadedDbs manager) (M.insert dbName loaded)
+publishRelinked manager dbName loaded = modifyTVar' (dmLoadedDbs manager) (M.adjust (const loaded) dbName)
 
 -- | Helper to remove database from in-memory maps only
 removeFromMemory :: DatabaseManager -> Text -> IO (Either Text ())
@@ -6327,10 +6327,33 @@ listFlowSynonyms :: DatabaseManager -> IO [RefDataStatus]
 listFlowSynonyms = listRefDataG flowSynOps
 
 loadFlowSynonyms :: DatabaseManager -> Text -> IO (Either Text ())
-loadFlowSynonyms = loadRefDataG flowSynOps
+loadFlowSynonyms manager name = loadRefDataG flowSynOps manager name >>= reindexedAfter manager
 
 unloadFlowSynonyms :: DatabaseManager -> Text -> IO (Either Text ())
-unloadFlowSynonyms = unloadRefDataG flowSynOps
+unloadFlowSynonyms manager name = unloadRefDataG flowSynOps manager name >>= reindexedAfter manager
+
+-- | What a change of the synonym sets answered, the indexes built again when it took place.
+reindexedAfter :: DatabaseManager -> Either Text () -> IO (Either Text ())
+reindexedAfter manager outcome = outcome <$ when (isRight outcome) (reindexLoaded manager)
+
+{- | The supplier index of every loaded database, built again under the
+synonym sets loaded now. An index files suppliers by synonym group, and the
+groups are numbered anew whenever a set is loaded or unloaded: an index built
+before would answer a group's number with the suppliers of another group.
+
+Each index comes from the database the same transaction reads, so it
+describes the database beside it. The transaction installs it unbuilt, and the
+build runs just after, outside it.
+-}
+reindexLoaded :: DatabaseManager -> IO ()
+reindexLoaded manager = do
+    synonymDB <- getMergedSynonymDB manager
+    indexes <- atomically $ do
+        loaded <- readTVar (dmLoadedDbs manager)
+        let unbuilt = ML.mapWithKey (\name ld -> buildIndexedDatabaseFromDB name synonymDB (ldDatabase ld)) loaded
+        modifyTVar' (dmIndexedDbs manager) (ML.union unbuilt)
+        pure unbuilt
+    mapM_ Control.Exception.evaluate indexes
 
 addFlowSynonyms :: DatabaseManager -> RefDataConfig -> IO ()
 addFlowSynonyms = addRefDataG flowSynOps

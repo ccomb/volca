@@ -32,7 +32,7 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 import TestHelpers (withDataDirAt)
 
-import Config (DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
+import Config (DatabaseConfig (..), Dependencies (..), RefDataConfig (..), RefDataSource (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.Edit (copyDatabase)
@@ -43,8 +43,10 @@ import Database.Manager (
     LoadedDatabase (..),
     StagedDatabase (..),
     addDependencyToStaged,
+    addFlowSynonyms,
     finalizeDatabase,
     initDatabaseManager,
+    loadFlowSynonyms,
     relinkDatabase,
     relinkDatabaseWithMapping,
     storedSupplierMapping,
@@ -311,6 +313,16 @@ spec = describe "relinkDatabase strict dependency pin" $ do
                 BS.writeFile (homeOf root "consumer" </> "relink.csv") (BS.pack [113, 44, 112, 10, 113, 233, 44, 112, 49, 10])
                 manager <- initDatabaseManager defaultConfig NoCache
                 storedSupplierMapping manager config `shouldReturn` Nothing
+
+        it "links through a synonym set loaded after the supplier, without reloading it" $
+            withSystemTempDirectory "volca-synonyms-after" $ \tmp ->
+                withMappedConsumer (consumerConfig (tmp </> "consumer-data")) $ \manager -> do
+                    let csv = tmp </> "q1-is-p1.csv"
+                    TIO.writeFile csv "name1,name2\nq1,p1\n"
+                    addFlowSynonyms manager (RefDataConfig "q1-is-p1" (FromFile csv) True True False Nothing Nothing)
+                    loadFlowSynonyms manager "q1-is-p1" `shouldReturn` Right ()
+                    relinkDatabase manager "consumer" >>= (`shouldSatisfy` isRight)
+                    linkCount manager "consumer" `shouldReturn` 1
 
         it "goes along with a copy, which links as its source does" $
             withSystemTempDirectory "volca-mapping-copy" $ \root -> withDataDir root $
