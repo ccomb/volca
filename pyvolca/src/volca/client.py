@@ -1130,7 +1130,7 @@ class Client:
         :meth:`load_database` does: ``"database"`` describes the new database,
         under the name it was registered with.
         """
-        self._require_wire(129, "create_database", engine_hint="0.19.1")
+        self._require_wire(129, "create_database", engine_hint="0.20.0")
         return self._require_success(
             self._call("create_database", new_name=new_name, body={"depends": depends}),
             "create_database",
@@ -1726,7 +1726,7 @@ class Client:
 
         Needs an engine speaking wire revision 130.
         """
-        self._require_wire(130, "create_method_collection", engine_hint="0.19.1")
+        self._require_wire(130, "create_method_collection", engine_hint="0.20.0")
         return self._json(self._session.post(self._method_collection_url(new_name, "create")))
 
     def set_method_factor(
@@ -1852,7 +1852,7 @@ class Client:
 
         Needs an engine speaking wire revision 130.
         """
-        self._require_wire(130, "import_method_category", engine_hint="0.19.1")
+        self._require_wire(130, "import_method_category", engine_hint="0.20.0")
         return self._edit_method_categories("import_method_category", collection, {"op": "import", "csv": csv})
 
     def rename_method_category(self, collection: str, method_id: str, name: str) -> dict:
@@ -3357,7 +3357,7 @@ class Client:
         if exchange_contributions:
             self._require_wire(70, "get_impacts_batch(exchange_contributions=True)", engine_hint="0.16.0")
         if top_flows is not None:
-            self._require_wire(127, "get_impacts_batch(top_flows=...)", engine_hint="0.19.1")
+            self._require_wire(127, "get_impacts_batch(top_flows=...)", engine_hint="0.20.0")
         url = (
             f"{self.base_url}/api/v1/db/{self.db}/activity/{process_id}"
             f"/impacts/{collection}"
@@ -3905,10 +3905,10 @@ class Client:
         """
         if cover_percent is not None:
             # An older engine ignores the parameter and answers the first rows.
-            self._require_wire(125, "get_contributing_flows(cover_percent=...)", engine_hint="0.19.1")
+            self._require_wire(125, "get_contributing_flows(cover_percent=...)", engine_hint="0.20.0")
         if by_substance:
             # An older engine ignores the parameter and answers one row per flow.
-            self._require_wire(126, "get_contributing_flows(by_substance=True)", engine_hint="0.19.1")
+            self._require_wire(126, "get_contributing_flows(by_substance=True)", engine_hint="0.20.0")
         collection, method_id = self._resolve_method(method_id, collection)
         return ContributingFlows.from_json(
             self._call(
@@ -3941,7 +3941,7 @@ class Client:
         """
         if cover_percent is not None:
             # An older engine ignores the parameter and answers the first rows.
-            self._require_wire(125, "get_contributing_activities(cover_percent=...)", engine_hint="0.19.1")
+            self._require_wire(125, "get_contributing_activities(cover_percent=...)", engine_hint="0.20.0")
         collection, method_id = self._resolve_method(method_id, collection)
         return ContributingActivities.from_json(self._call(
             "get_contributing_activities",
@@ -4017,9 +4017,9 @@ class Client:
         """Refuse ``feature`` on an engine older than ``minimum``, or than the
         revision that reads a group keeping a substance when one does."""
         if any(g.flow is not None for g in groups):
-            self._require_wire(max(minimum, 122), f"{feature} with a group keeping a substance", engine_hint="0.19.1")
+            self._require_wire(max(minimum, 122), f"{feature} with a group keeping a substance", engine_hint="0.20.0")
         else:
-            self._require_wire(minimum, feature, engine_hint="0.19.1")
+            self._require_wire(minimum, feature, engine_hint="0.20.0")
 
     def group_contributions(
         self,
@@ -4099,7 +4099,7 @@ class Client:
         is refused. A row's ``flow_id`` can start groups through
         :meth:`group_candidates`' ``candidate_flow``.
         """
-        self._require_wire(122, "group_flows", engine_hint="0.19.1")
+        self._require_wire(122, "group_flows", engine_hint="0.20.0")
         collection, method_id = self._resolve_method(method_id, collection)
         return ContributingFlows.from_json(
             self._call(
@@ -4139,7 +4139,7 @@ class Client:
         if (candidate is None) == (candidate_flow is None):
             raise ValueError("group_candidates takes a candidate process or a candidate_flow, exactly one.")
         if candidate_flow is not None:
-            self._require_wire(122, "group_candidates(candidate_flow=...)", engine_hint="0.19.1")
+            self._require_wire(122, "group_candidates(candidate_flow=...)", engine_hint="0.20.0")
         self._require_groups_wire(groups, 120, "group_candidates")
         collection, method_id = self._resolve_method(method_id, collection)
         body = _groups_body(groups, attribution)
@@ -4163,7 +4163,7 @@ class Client:
         database's processes carry, the one to start with first. Each set's
         ``groups`` go to :meth:`group_contributions` as they are.
         """
-        self._require_wire(120, "group_sets", engine_hint="0.19.1")
+        self._require_wire(120, "group_sets", engine_hint="0.20.0")
         return [GroupSet.from_json(s) for s in self._call("list_group_sets")]
 
     # -- Method collections --
