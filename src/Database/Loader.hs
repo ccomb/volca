@@ -2984,7 +2984,7 @@ findActivityCrossDBLinks ::
     Activity ->
     CrossDBLinkingStats
 findActivityCrossDBLinks scan (consumerActUUID, consumerProdUUID) act =
-    mconcat [findExchangeCrossDBLink scan consumerActUUID consumerProdUUID position ex | (position, ex) <- nonPlainExchangesAt act]
+    mconcat (zipWith (findExchangeCrossDBLink scan consumerActUUID consumerProdUUID) [0 ..] (exchanges act))
 
 {- | Find cross-database link for a single exchange.
 
