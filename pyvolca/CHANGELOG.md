@@ -18,6 +18,75 @@ git cliff --unreleased --tag pyvolca-v0.X.Y   # render as a released section
 
 Then paste the rendered block at the top of this file and tighten wording.
 
+## [0.16.0] - 2026-12-04
+
+This release speaks wire revisions 113 to 135 and, like 0.15.0, needs engine
+0.19.0. Each capability below checks the revision it needs and names engine
+0.20.0 when it is missing.
+
+### Changed
+
+- `export_database()` and `export_to_file()` return a zip holding the file and
+  its metadata: the file at the zip's root, `ro-crate-metadata.json` with its
+  licence and the databases it was built on, `EXPORT-REPORT.json` with every
+  note of the export, and `ro-crate-preview.html`. A script that wrote the
+  bytes under the file's own name now writes a zip there: `metadata=False`
+  returns the file alone. A modified database keeps its metadata, which carry
+  its changes report, so `export_to_file(..., metadata=False)` on one raises
+  `VoLCAError` rather than write a zip under the file's name. An engine before
+  wire revision 135 is asked for `ro-crate` by name, and its package keeps the
+  file under `payload/`.
+- Each note of an export comes as an `ExportNoteWarning` with its `level`
+  (`"refused"`, `"unlinked"` or `"changed"`), its sentence, the items it names
+  and their count, so a script can filter them with `warnings` (wire revision
+  134; an older engine's notes still come line by line).
+- A score whose chain reaches an input only a database not loaded would supply
+  raises `ChainRefused`, a `VoLCAError`, where the engine counted that input at
+  zero. `score_activities()` lists such processes in `BatchScores.refused`,
+  each a `RefusedActivity`, and scores the others (wire revision 124).
+- `Server(binary=...)` given a path with a directory part runs that file and no
+  other: a missing one makes `start()` raise `FileNotFoundError`, where it went
+  on to start an engine of another build found in the shared install or on
+  `PATH`. A bare name is looked up as before.
+- `ActivityDetail.is_allocated` still says a block is allocated when its
+  source divides it line by line, though its products carry no
+  `allocation_percent` (wire revision 123).
+
+### Added
+
+- Groups split a score between parts of the supply chain:
+  `group_contributions()` gives each score of a collection split between
+  `Group`s plus the rest, `group_members()` and `group_flows()` the processes
+  and the flows of one group, `group_candidates()` the groups a process or a
+  flow could start, with their part, and `group_sets()` the sets made ready for
+  a classification system the database carries. A group keeps processes by
+  name, product or classification, or emissions and resources by substance
+  (`FlowCriteria`, read as `SubstanceMatch` says); `Attribution` says whether
+  its part is the chain below it or its own emissions (wire revisions 120 to
+  122).
+- A classification filter takes `MatchMode.STARTS_WITH`, so a code takes the
+  codes under it: `"49"` takes `"4923:Freight transport by road"`, not
+  `"1049: …"`.
+- `get_contributing_flows()` and `get_contributing_activities()` take
+  `cover_percent`, which cuts the rows where they cover that share of the
+  category's absolute total (wire revision 125); `get_contributing_flows()`
+  takes `by_substance=True`, which gathers the flows of one name and one medium
+  in the rows of `top_substances`, each a `SubstanceContribution` (wire
+  revision 126).
+- `get_impacts_batch()` takes `top_flows`, how many top contributing flows each
+  result lists, 0 for none (wire revision 127).
+- `create_database(new_name, depends)` creates an empty database of one's own
+  to write processes into (wire revision 129).
+- `create_method_collection()` creates an empty method collection, and
+  `import_method_category()` adds an impact category to it from a CSV table
+  (wire revision 130).
+
+### Deprecated
+
+- `package="ro-crate"` on `export_database()` and `export_to_file()` asks for
+  the default by name and warns with a `DeprecationWarning`; it goes in
+  pyvolca 1.0.
+
 ## [0.15.0] - 2026-11-20
 
 This release speaks wire revisions 113 to 118, and needs engine 0.19.0. An
