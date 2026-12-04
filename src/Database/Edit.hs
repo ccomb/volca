@@ -112,7 +112,6 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
-import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.History (Carried, Journal (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
     Change (..),
@@ -613,7 +612,6 @@ registerCopy manager slug loaded = do
                 newConfig = renameConfig slug added (ldConfig src)
             -- Fresh solver: a distinct name keys a distinct factorization cache.
             solver <- solverFor slug copiedDb
-            synonymDB <- getMergedSynonymDB manager
             let copied =
                     LoadedDatabase
                         { ldDatabase = copiedDb
@@ -621,9 +619,8 @@ registerCopy manager slug loaded = do
                         , ldConfig = newConfig
                         , ldSupplierMapping = ldSupplierMapping src
                         }
-                indexedDb = buildIndexedDatabaseFromDB slug synonymDB copiedDb
             atomically $ do
-                publishLoaded manager slug copied indexedDb
+                publishLoaded manager slug copied
                 modifyTVar' (dmAvailableDbs manager) (M.insert slug newConfig)
             clearMethodMappingCacheForDb manager slug
             -- The copy links where its source does, after a restart too: a
@@ -1353,8 +1350,7 @@ commitMutation manager dbName loaded edited home = do
     let withRuntime = BM25.addBM25Index (initializeRuntimeFields edited synonymDB)
     solver <- solverFor dbName withRuntime
     let loaded' = loaded{ldDatabase = withRuntime, ldSharedSolver = solver}
-        indexedDb = buildIndexedDatabaseFromDB dbName synonymDB withRuntime
-    atomically $ publishLoaded manager dbName loaded' indexedDb
+    atomically $ publishLoaded manager dbName loaded'
     clearMethodMappingCacheForDb manager dbName
     warnings <- case home of
         -- The transient path must not relink: 'relinkDatabase' saves the
