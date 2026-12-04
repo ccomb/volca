@@ -843,6 +843,11 @@ data DatabaseManager = DatabaseManager
     Invalidated on any 'dmLoadedDbs' mutation; collision detection
     runs once per rebuild rather than per hot-path call.
     -}
+    , dmMergedSynonymCache :: !(TVar (Maybe SynonymDB))
+    {- ^ Memoized merge of every loaded flow-synonym set, which numbers the
+    synonym groups the supplier indexes file suppliers under. Invalidated on
+    'dmLoadedFlowSyns' mutation.
+    -}
     , dmMergedUnitConfigCache :: !(TVar (Maybe UnitConversion.UnitConfig))
     {- ^ Memoized merge of every loaded unit-definition set.
     Invalidated on 'dmLoadedUnitDefs' mutation.
@@ -1818,6 +1823,7 @@ newManager ManagerSeed{..} = do
     methodSetTablesCacheVar <- newTVarIO M.empty
     methodIndexCacheVar <- newTVarIO M.empty
     mergedFlowMetadataCacheVar <- newTVarIO Nothing
+    mergedSynonymCacheVar <- newTVarIO Nothing
     mergedUnitConfigCacheVar <- newTVarIO Nothing
     flowClosureCacheVar <- newTVarIO M.empty
     gapIndexCacheVar <- newTVarIO M.empty
@@ -1861,6 +1867,7 @@ newManager ManagerSeed{..} = do
             , dmSubstanceEdges = msSubstanceEdges
             , dmCasBindings = msCasBindings
             , dmMergedFlowMetadataCache = mergedFlowMetadataCacheVar
+            , dmMergedSynonymCache = mergedSynonymCacheVar
             , dmMergedUnitConfigCache = mergedUnitConfigCacheVar
             , dmFlowClosureCache = flowClosureCacheVar
             , dmGapIndexCache = gapIndexCacheVar
@@ -2049,8 +2056,7 @@ loadOneDatabase manager LoadLevel{..} dbConfig = withLogScope (dcName dbConfig) 
             -- indexing, so a CAS-less source (e.g. a SimaPro export) still
             -- reaches the native CAS bridge.
             let loaded = settled{ldDatabase = enrichBioFlowCAS (dmCasBindings manager) (ldDatabase settled)}
-                indexedDb = buildIndexedDatabaseFromDB (dcName dbConfig) llSynonyms (ldDatabase loaded)
-            atomically $ publishLoaded manager (dcName dbConfig) loaded indexedDb
+            atomically $ publishLoaded manager (dcName dbConfig) loaded
             configsNow <- readTVarIO (dmAvailableDbs manager)
             when (source == FromCache && cacheBehind configsNow llOtherIndexes pinRead loaded) $
                 relinkWithin manager (dcName dbConfig) llOtherIndexes (Just pinRead) LoadedToo
@@ -3069,7 +3075,7 @@ loadDatabaseSingleFromConfig manager dbName = do
         ReadForLoad{..} <- parseOrReplay dbConfig synonymDB
         mapping <- liftIO $ storedSupplierMapping manager dbConfig
         let loaded = rlLoaded{ldSupplierMapping = mapping}
-        liftIO $ publish synonymDB loaded rlOrigin rlPinRead
+        liftIO $ publish loaded rlOrigin rlPinRead
         -- What callers get is the database as the relink left it.
         liftIO $ fromMaybe loaded . M.lookup dbName <$> readTVarIO (dmLoadedDbs manager)
 
@@ -3138,11 +3144,11 @@ loadDatabaseSingleFromConfig manager dbName = do
 
     {- The pin read is what the cache holds: when the settled one differs, the
     relink rewrites the cache, even when no link changes. -}
-    publish :: SynonymDB -> LoadedDatabase -> LoadOrigin -> [Text] -> IO ()
-    publish synonymDB loaded origin pinRead = do
+    publish :: LoadedDatabase -> LoadOrigin -> [Text] -> IO ()
+    publish loaded origin pinRead = do
         let dbConfig = ldConfig loaded
         atomically $
-            publishLoaded manager dbName loaded (buildIndexedDatabaseFromDB dbName synonymDB (ldDatabase loaded))
+            publishLoaded manager dbName loaded
         clearMethodMappingCacheForDb manager dbName
         reportProgress Info $ "  [OK] Loaded:" <> T.unpack (dcDisplayName dbConfig)
         -- Auto-extract synonyms from biosphere flows
@@ -3956,8 +3962,7 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
         let !outcome = relinkPlan (planInputs loaded otherIndexes synonymDB unitConfig pin)
             db' = roDatabase outcome
             loaded' = loaded{ldDatabase = db'}
-        atomically $
-            publishLoaded manager dbName loaded' (buildIndexedDatabaseFromDB dbName synonymDB db')
+        atomically (publishRelinked manager dbName loaded')
         clearMethodMappingCacheForDb manager dbName
         {- Nothing more to do when the relink was a verification no-op: links
         and deps already matched the in-memory state, the cache on disk already
@@ -4387,12 +4392,25 @@ withSettings manager dbName (before, loaded) settings act = do
 
 The two maps move together or not at all: a reader that finds the database
 without its index gets one that cross-database linking cannot see into, and
-nothing would report the gap.
+nothing would report the gap. The index is built under the synonym sets read in
+the same transaction, so a set loaded while the database was being read cannot
+leave it numbered as the sets were before.
 -}
-publishLoaded :: DatabaseManager -> Text -> LoadedDatabase -> IndexedDatabase -> STM ()
-publishLoaded manager dbName loaded indexedDb = do
+publishLoaded :: DatabaseManager -> Text -> LoadedDatabase -> STM ()
+publishLoaded manager dbName loaded = do
+    synonymDB <- mergedSynonyms manager
     modifyTVar' (dmLoadedDbs manager) (M.insert dbName loaded)
-    modifyTVar' (dmIndexedDbs manager) (M.insert dbName indexedDb)
+    modifyTVar' (dmIndexedDbs manager) (M.insert dbName (buildIndexedDatabaseFromDB dbName synonymDB (ldDatabase loaded)))
+
+{- | Install a database a relink changed, beside the index already published
+with it. A relink rewrites the links to other databases, the dependencies and
+the linking counts ('relinkPlan'), none of which the index reads: it is built
+from the processes, the flows and the synonyms, and 'reindexLoaded' builds it
+again when the synonyms change. Building it here cost a load as much as the
+relink itself. A database unloaded while it was being relinked stays unloaded.
+-}
+publishRelinked :: DatabaseManager -> Text -> LoadedDatabase -> STM ()
+publishRelinked manager dbName loaded = modifyTVar' (dmLoadedDbs manager) (M.adjust (const loaded) dbName)
 
 -- | Helper to remove database from in-memory maps only
 removeFromMemory :: DatabaseManager -> Text -> IO (Either Text ())
@@ -5309,7 +5327,7 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
         liftIO $ reportProgress Info $ "[STARTING] Finalizing database: " <> T.unpack dbName
         synonymDB <- liftIO (getMergedSynonymDB manager)
         build <- buildFinal staged synonymDB
-        liftIO (publish staged synonymDB build)
+        liftIO (publish staged build)
 
     -- Use the pre-built database from the cache, or build the matrices.
     buildFinal :: StagedDatabase -> SynonymDB -> ExceptT Text IO FinalizedBuild
@@ -5351,8 +5369,8 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
     readyToServe :: SynonymDB -> Database -> Database
     readyToServe synonymDB db = BM25.addBM25Index (initializeRuntimeFields db synonymDB)
 
-    publish :: StagedDatabase -> SynonymDB -> FinalizedBuild -> IO LoadedDatabase
-    publish staged synonymDB FinalizedBuild{..} = do
+    publish :: StagedDatabase -> FinalizedBuild -> IO LoadedDatabase
+    publish staged FinalizedBuild{..} = do
         sharedSolver <- solverFor dbName fbDatabase
         let loaded =
                 LoadedDatabase
@@ -5361,11 +5379,10 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
                     , ldConfig = sdConfig staged
                     , ldSupplierMapping = sdSupplierMapping staged
                     }
-            indexedDb = buildIndexedDatabaseFromDB dbName synonymDB fbDatabase
         -- Move from staged to loaded
         atomically $ do
             modifyTVar' (dmStagedDbs manager) (M.delete dbName)
-            publishLoaded manager dbName loaded indexedDb
+            publishLoaded manager dbName loaded
         clearMethodMappingCacheForDb manager dbName
         -- Finalizing a database nothing settled keeps what its linking found.
         recordFound manager dbName (sdSelectedDeps staged)
@@ -5924,12 +5941,22 @@ readersOf mc others = case mcHome mc of
 
 -- | Get the merged SynonymDB from all loaded synonym databases.
 getMergedSynonymDB :: DatabaseManager -> IO SynonymDB
-getMergedSynonymDB manager = do
-    loaded <- readTVarIO (dmLoadedFlowSyns manager)
-    return $
-        if M.null loaded
-            then emptySynonymDB
-            else mergeSynonymDBs (M.elems loaded)
+getMergedSynonymDB = atomically . mergedSynonyms
+
+{- | The loaded synonym sets merged, read in the caller's transaction: an index
+built from it in the same transaction numbers its groups as the sets loaded at
+that moment do. Merged once per change of the sets, when first asked.
+-}
+mergedSynonyms :: DatabaseManager -> STM SynonymDB
+mergedSynonyms manager = do
+    cached <- readTVar (dmMergedSynonymCache manager)
+    case cached of
+        Just merged -> pure merged
+        Nothing -> do
+            loaded <- readTVar (dmLoadedFlowSyns manager)
+            let merged = if M.null loaded then emptySynonymDB else mergeSynonymDBs (M.elems loaded)
+            writeTVar (dmMergedSynonymCache manager) (Just merged)
+            pure merged
 
 {- | Surface one-way synonym bridges whose direction constraint is void in the
 (merged) set, re-linked in the opposite view by an untyped transitive chain or
@@ -6248,6 +6275,7 @@ that per-kind dispatch adds no observable value.
 -}
 invalidateMergedRefCaches :: DatabaseManager -> STM ()
 invalidateMergedRefCaches manager = do
+    writeTVar (dmMergedSynonymCache manager) Nothing
     writeTVar (dmMergedFlowMetadataCache manager) Nothing
     writeTVar (dmMergedUnitConfigCache manager) Nothing
 
@@ -6318,10 +6346,38 @@ listFlowSynonyms :: DatabaseManager -> IO [RefDataStatus]
 listFlowSynonyms = listRefDataG flowSynOps
 
 loadFlowSynonyms :: DatabaseManager -> Text -> IO (Either Text ())
-loadFlowSynonyms = loadRefDataG flowSynOps
+loadFlowSynonyms manager name = reindexingIfChanged manager (loadRefDataG flowSynOps manager name)
 
 unloadFlowSynonyms :: DatabaseManager -> Text -> IO (Either Text ())
-unloadFlowSynonyms = unloadRefDataG flowSynOps
+unloadFlowSynonyms manager name = reindexingIfChanged manager (unloadRefDataG flowSynOps manager name)
+
+-- | A change of the synonym sets, then 'reindexLoaded' if it changed which sets are loaded.
+reindexingIfChanged :: DatabaseManager -> IO a -> IO a
+reindexingIfChanged manager change = do
+    let loadedSets = M.keysSet <$> readTVarIO (dmLoadedFlowSyns manager)
+    before <- loadedSets
+    outcome <- change
+    after <- loadedSets
+    outcome <$ when (before /= after) (reindexLoaded manager)
+
+{- | The supplier index of every loaded database, built again under the
+synonym sets loaded now. An index files suppliers by synonym group, and the
+groups are numbered anew whenever a set is loaded or unloaded: an index built
+before would answer a group's number with the suppliers of another group.
+
+Each index comes from the database and the synonym sets the same transaction
+reads. The transaction installs it unbuilt, and the build runs just after,
+outside it.
+-}
+reindexLoaded :: DatabaseManager -> IO ()
+reindexLoaded manager = do
+    indexes <- atomically $ do
+        synonymDB <- mergedSynonyms manager
+        loaded <- readTVar (dmLoadedDbs manager)
+        let unbuilt = ML.mapWithKey (\name ld -> buildIndexedDatabaseFromDB name synonymDB (ldDatabase ld)) loaded
+        modifyTVar' (dmIndexedDbs manager) (ML.union unbuilt)
+        pure unbuilt
+    mapM_ Control.Exception.evaluate indexes
 
 addFlowSynonyms :: DatabaseManager -> RefDataConfig -> IO ()
 addFlowSynonyms = addRefDataG flowSynOps
@@ -6475,7 +6531,7 @@ newtype SynonymOrigin = SynonymOrigin Text
 Writes CSV to <data dir>/uploads/flow-synonyms/auto-{source}/data.csv and registers it
 inactive. The pairs never enter the matching: flow matching trusts only the
 curated registry (data/flows.csv) plus sources the user explicitly activates
-(activation lasts for the session and only reaches databases loaded after it);
+(activation lasts for the session and reaches the databases already loaded);
 DB-embedded synonyms are a bootstrap input for offline curation, not a runtime
 one. To regenerate a stale candidate, remove the source and reload.
 -}
