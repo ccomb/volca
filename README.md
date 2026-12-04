@@ -23,27 +23,31 @@ and through MCP for AI assistants.
   filters, the consumers downstream, the shortest path to a supplier, and a
   breakdown by ISIC or CPC classification.
 - **Computes inventories and impact scores** with sparse matrix algebra, with
-  the contribution of each flow, each upstream process and each group of
-  processes you name (transport, electricity…), and scores a whole database
-  in one solve.
+  the contribution of each flow, each upstream process and each group you
+  name, of processes (transport, electricity…) or of substances (methane,
+  wherever it is emitted), and scores a whole database in one solve.
 - **Answers what-if questions**: swap a supplier at any depth, even in another
   database, or score a process at other parameter values, and save those
   values as named scenarios.
 - **Works with method collections**: reads ILCD packages, SimaPro method CSV,
-  openLCA and tabular CSV, turns impact scores into single scores through
-  normalization and weighting, copies a collection to change its factors with a
-  journal and an undo, and compares two collections factor by factor.
+  openLCA and tabular CSV, builds a collection from the tables of a
+  publication, turns impact scores into single scores through normalization and
+  weighting, copies a collection to change its factors with a journal and an
+  undo, and compares two collections factor by factor.
 - **Explains its flow mapping**: how a database flow meets a characterization
   factor is written in data files you can read and change, with coverage
   statistics and an `explain-cf` that says why a flow has, or lacks, a factor.
-- **Edits databases**: change a process, delete a set of processes, copy a
-  database, or divide multi-output processes by price or by mass. Every change
-  is kept in a journal and replayed at the next load.
+- **Edits databases**: start an empty database of your own and write processes
+  into it, from a document if you like, change a process, delete a set of
+  processes, copy a database, or divide multi-output processes by price or by
+  mass. Every change is kept in a journal and replayed at the next load.
 - **Checks quality**: what is malformed in a database, what it computes against
   its own norms, and what is left without a supplier after linking.
 - **Exports** to SimaPro CSV, EcoSpold 1 and 2, ILCD, Brightway and openLCA,
-  or as a package another engine can open when your model is built on a
-  database you may not hand over.
+  under the elementary flow names of the software that will read the file, in a
+  zip with its licence, the databases it was built on and a report of what the
+  format could not carry; or as a package another engine can open when your
+  model is built on a database you may not hand over.
 - **Honours licences**: a database can refuse downloads, inventories or detailed
   scores, and ask its readers to accept its terms first.
 
