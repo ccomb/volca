@@ -657,7 +657,7 @@ reference: what a parent answers an input buying that product with, the block
 standing in for the piece its child will cut.
 -}
 wholeBlockMakes :: Activity -> UUID -> Bool
-wholeBlockMakes act flow = keptWhole act && any (\ex -> isCoproduct ex && exchangeFlowId ex == flow) (exchanges act)
+wholeBlockMakes act flow = keptWhole act && any (\ex -> isCoproduct ex && exchangeFlowId ex == flow) (nonPlainExchanges act)
 
 {- | The process that answers a link to @(activity, product)@: the process of
 that key, or else the one block kept whole under that activity that makes the

@@ -1359,7 +1359,7 @@ buildCutoffWaste db activity =
             , cwfAmount = amt
             , cwfUnit = maybe "" (lookupUnitName . wfUnitId) mFlow
             }
-        | WasteExchange{waActivityLinkId = lid, waIsInput = False, waFlowId = fid, waAmount = amt} <- exchanges activity
+        | WasteExchange{waActivityLinkId = lid, waIsInput = False, waFlowId = fid, waAmount = amt} <- nonPlainExchanges activity
         , isNothing lid
         , not (S.member fid resolved)
         , let mFlow = M.lookup fid (dbWasteFlows db)
@@ -3712,7 +3712,7 @@ isReferenceOutput ex = exchangeIsReference ex && not (exchangeIsInput ex)
 referenceProductUnit :: Database -> ProcessId -> Maybe Text
 referenceProductUnit db pid =
     getUnitNameForExchange (dbUnits db)
-        <$> L.find isReferenceOutput (exchanges (dbActivities db V.! fromIntegral pid))
+        <$> L.find isReferenceOutput (nonPlainExchanges (dbActivities db V.! fromIntegral pid))
 
 {- | Unit-conversion factor κ for a within-DB substitution @from → to@: how
 many reference units of @to@'s product equal one of @from@'s, so the
@@ -4032,7 +4032,7 @@ mkVirtualLink ::
 mkVirtualLink rootDb consumerPid DepRef{drDbName = depDbName, drDb = depDb, drPid = supPid, drRef = supRef} coef =
     let consumerRef = uncurry ProcessRef (dbProcessIdTable rootDb V.! fromIntegral consumerPid)
         supAct = dbActivities depDb V.! fromIntegral supPid
-        refUnit = maybe "" (getUnitNameForExchange (dbUnits depDb)) (L.find isReferenceOutput (exchanges supAct))
+        refUnit = maybe "" (getUnitNameForExchange (dbUnits depDb)) (L.find isReferenceOutput (nonPlainExchanges supAct))
      in CrossDBLink
             { cdlConsumerActUUID = prActivity consumerRef
             , cdlConsumerProdUUID = prProduct consumerRef

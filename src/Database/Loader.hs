@@ -348,7 +348,7 @@ harvestOf entries =
     -- an input carrying the number and a coproduct's name finds it.
     coproductKeys :: (UUID, UUID) -> Activity -> [(UUID, UUID)]
     coproductKeys (actUUID, _) act =
-        [(actUUID, flow) | keptWhole act, flow <- nubOrd [exchangeFlowId ex | ex <- exchanges act, isCoproduct ex]]
+        [(actUUID, flow) | keptWhole act, flow <- nubOrd [exchangeFlowId ex | ex <- nonPlainExchanges act, isCoproduct ex]]
 
     -- The only two rows under one identifier that can be reconciled: a
     -- declaration with no name carries a placeholder, and a real name takes
@@ -1096,7 +1096,7 @@ rankedProducers keyOf unitDB activities techFlowDb =
     madeBy :: UUID.UUID -> Activity -> [(UUID.UUID, Exchange)]
     madeBy prodUUID act =
         [(prodUUID, ex) | ex <- nonPlainExchanges act, exchangeIsReference ex]
-            <> nubOrdOn fst [(exchangeFlowId ex, ex) | keptWhole act, ex <- exchanges act, isCoproduct ex]
+            <> nubOrdOn fst [(exchangeFlowId ex, ex) | keptWhole act, ex <- nonPlainExchanges act, isCoproduct ex]
 
     producing :: UUID.UUID -> UUID.UUID -> Activity -> Exchange -> NameProducer
     producing actUUID prodUUID act ex =
@@ -1553,7 +1553,7 @@ linkSoleProducers db = do
                     ex{techActivityLinkId = Just producer}
             _ -> ex
         linked = M.map (\act -> act{activityLines = packExchanges (map linkToSole (exchanges act))}) (sdbActivities db)
-        count = length . concatMap (filter (isJust . exchangeActivityLinkId) . exchanges) . M.elems
+        count = length . concatMap (filter (isJust . exchangeActivityLinkId) . nonPlainExchanges) . M.elems
     reportProgress Info $ printf "Linking within the database: %d input(s) without an activityLinkId bought the product of a single process here" (count linked - count (sdbActivities db))
     pure db{sdbActivities = linked}
 
@@ -2513,7 +2513,7 @@ countAnsweredDemands db links =
             (+)
             [ (exchangeDemandSite consumer ex, 1 :: Int)
             | (consumer, act) <- M.toList (sdbActivities db)
-            , ex <- exchanges act
+            , ex <- nonPlainExchanges act
             , isSupplierDemand ex
             , not (hasInternalProducer db ex)
             ]
@@ -2524,7 +2524,7 @@ countUnlinkedExchanges db =
     length
         [ ()
         | act <- M.elems (sdbActivities db)
-        , ex <- exchanges act
+        , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (hasInternalProducer db ex)
         ]
@@ -2535,7 +2535,7 @@ countTotalTechInputs db =
     length
         [ ()
         | act <- M.elems (sdbActivities db)
-        , ex <- exchanges act
+        , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         ]
 
@@ -2611,7 +2611,7 @@ collectDanglingProductNames db =
         (crossDBCoveredCounts (dbCrossDBLinks db))
         [ (exchangeDemandSite consumer ex, name)
         | (consumer, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
-        , ex <- exchanges act
+        , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
@@ -2641,7 +2641,7 @@ unsuppliedDemands db wanted named =
     demands =
         [ (exchangeDemandSite consumer ex, ex)
         | (consumer, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
-        , ex <- exchanges act
+        , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
         , demandedName (dbTechFlows db) (dbWasteFlows db) ex == Just wanted
@@ -2670,7 +2670,7 @@ collectStagedDanglingProductNames db links =
         (crossDBCoveredCounts links)
         [ (exchangeDemandSite consumer ex, name)
         | (consumer, act) <- M.toList (sdbActivities db)
-        , ex <- exchanges act
+        , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (hasInternalProducer db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
@@ -2779,7 +2779,7 @@ gapEdgesWith hasProducer db links stats =
             <$> groupInOrder
                 [ (exchangeDemandSite (actUUID, prodUUID) ex, edge)
                 | ((actUUID, prodUUID), act) <- M.toList (sdbActivities db)
-                , ex <- exchanges act
+                , ex <- nonPlainExchanges act
                 , isSupplierDemand ex
                 , not (hasProducer ex)
                 , Just edge <- [mkGapEdge db stats actUUID prodUUID ex]

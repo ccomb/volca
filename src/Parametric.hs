@@ -522,7 +522,7 @@ reachable db root = go S.empty [root]
             | otherwise -> go (S.insert pid seen) (suppliers pid <> rest)
 
     suppliers :: ProcessId -> [ProcessId]
-    suppliers pid = maybe [] (mapMaybe (findProducer (dbProcessIdLookup db)) . filter (not . isBiosphereExchange) . exchanges) (getActivity db pid)
+    suppliers pid = maybe [] (mapMaybe (findProducer (dbProcessIdLookup db)) . filter (not . isBiosphereExchange) . nonPlainExchanges) (getActivity db pid)
 
 {- | The database's parameters a process reads and does not define itself:
 those its exchange and parameter formulas name, and those the database's own

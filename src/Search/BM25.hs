@@ -33,7 +33,7 @@ import qualified Data.Vector.Unboxed.Mutable as VUM
 
 import Search.BM25.Types (BM25Index (..))
 import Search.Normalize (tokenize)
-import Types (Activity, Database (..), TechFlowDB, activityName, exchangeFlowId, exchangeIsReference, exchanges, tfName)
+import Types (Activity, Database (..), TechFlowDB, activityName, exchangeFlowId, exchangeIsReference, nonPlainExchanges, tfName)
 
 {- | Populate the BM25 index field on a Database. Called after
 initializeRuntimeFields during database load. Idempotent.
@@ -134,7 +134,7 @@ name(s). Location is deliberately excluded: it's a structured filter
 documentTokens :: TechFlowDB -> Activity -> [Text]
 documentTokens flowDb a =
     tokenize (activityName a)
-        ++ concatMap productTokens (exchanges a)
+        ++ concatMap productTokens (nonPlainExchanges a)
   where
     -- Index both ReferenceProduct (regular output) and ReferenceInput
     -- (treatment-process input) – both are the activity's product for
