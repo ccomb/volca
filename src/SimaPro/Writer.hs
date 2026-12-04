@@ -883,10 +883,11 @@ bioSection _ WasteExchange{} = Nothing
 -- | The lines a re-import reads back on another side than the database states, each under its activity.
 sideWarnings :: Catalogs -> SimpleDatabase -> [ExportNote]
 sideWarnings cats db =
-    [ itemized Changed (T.pack (show (length against)) <> " lines take in an elementary flow a SimaPro section can only emit, written as emitted with the same inventory:") against
+    [ itemized Changed (T.pack (show (length against)) <> " lines take in an emission to air, water or soil, which SimaPro can only write as emitted, and are written so with the same inventory:") against
     | not (null against)
     ]
   where
+    against :: [Text]
     against =
         S.toList . S.fromList $
             [ activityName act <> " · " <> bfName flow

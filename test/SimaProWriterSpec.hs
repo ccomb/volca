@@ -636,7 +636,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
                 Right (out, notes) -> do
                     firstRowUnder out "Emissions to air" `shouldBe` ["Some emission;non-urban air or from high stacks;kg;0.5;Undefined;;;;;;"]
                     rowsUnder out "Resources" `shouldBe` []
-                    map enItems (filter (T.isInfixOf "a SimaPro section can only emit" . enSentence) notes) `shouldBe` [["thing maker · Some emission"]]
+                    map enItems (filter (T.isInfixOf "SimaPro can only write as emitted" . enSentence) notes) `shouldBe` [["thing maker · Some emission"]]
                     back <- loadBytes out
                     [(compartmentName <$> bfCompartment f, a) | act <- M.elems (sdbActivities back), BiosphereExchange{bioFlowId = i, bioAmount = a} <- exchanges act, Just f <- [M.lookup i (sdbBioFlows back)]]
                         `shouldBe` [(Just Air, 0.5)]

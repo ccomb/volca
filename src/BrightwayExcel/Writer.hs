@@ -181,7 +181,7 @@ renderWorkbookWithWarnings cfg db = do
             <> [ itemized Changed (tshow (length unrecomputed) <> " processes have formulas and no parameter of their own, so Brightway keeps their formulas without recomputing them:") unrecomputed
                | not (null unrecomputed)
                ]
-            <> [ itemized Changed (tshow (length against) <> " lines state an elementary flow against its compartment, written on its side with the same inventory:") against
+            <> [ itemized Changed (tshow (length against) <> " lines take in an emission or give out a resource, written on the side its compartment says with the same inventory:") against
                | not (null against)
                ]
         )
@@ -257,9 +257,9 @@ share a name and a location, or a location where one is named like its product
 ('productsSpeltAlike'): a row names its maker by those alone, so the reader
 could not link each row to the maker of its unit.
 
-Databases whose exchanges all resolve, send no waste to a treatment of the file, keep every resource
-direction recoverable, give no two makers of products spelt alike in different
-units one name and location, and whose amounts all re-parse pass unchanged.
+Databases whose exchanges all resolve, send no waste to a treatment of the file,
+give no two makers of products spelt alike in different units one name and
+location, and whose amounts all re-parse pass unchanged.
 -}
 
 -- | Where a waste exchange is treated, which decides how a workbook can write it.

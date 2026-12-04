@@ -153,7 +153,7 @@ spec = describe "BrightwayExcel.Writer" $ do
                 takeIn ex = ex
             case renderWorkbookWithWarnings cfg takenIn of
                 Left err -> expectationFailure (T.unpack err)
-                Right (_, notes) -> map enItems (filter (T.isInfixOf "against its compartment" . enSentence) notes) `shouldBe` [[activityName elec <> " · " <> bfName co2]]
+                Right (_, notes) -> map enItems (filter (T.isInfixOf "take in an emission or give out a resource" . enSentence) notes) `shouldBe` [[activityName elec <> " · " <> bfName co2]]
             withWritten takenIn $
                 parseBrightwayExcel defaultUnitConfig >=> \case
                     Left err -> expectationFailure (T.unpack err)
