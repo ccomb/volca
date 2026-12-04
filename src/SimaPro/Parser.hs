@@ -592,9 +592,10 @@ decodeBS = TE.decodeUtf8With TEE.lenientDecode
 {-# INLINE decodeBS #-}
 
 {- | A cell without the spaces, tabs and line ends around it, ASCII ones only.
-The file is UTF-8 by the time it is read ('ensureUtf8'), and 'stripBytes' takes
-the second byte of a no-break space (C2 A0) for a space: a name ending in one
-lost that byte and came back ending in an invalid character, another name.
+The file is UTF-8 by the time it is read ('ensureUtf8'), and 'BS8.strip' takes
+byte A0 for a space, which ends a no-break space (C2 A0), an @à@ (C3 A0) and
+other characters: a name ending in one lost that byte and came back ending in
+an invalid character, another name.
 -}
 stripBytes :: BS.ByteString -> BS.ByteString
 stripBytes = BS.dropWhileEnd asciiSpace . BS.dropWhile asciiSpace

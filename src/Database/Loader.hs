@@ -711,8 +711,9 @@ History of manual bumps:
      reference, and the waste an LCI result gives out is an elementary flow
      of medium Waste. Nothing changes type, so a cache written just before
      would keep the treatments without a reference and drop the waste.
-- 97: a SimaPro cell ending in a no-break space keeps it, where the reader
-     cut its second byte and left an invalid character. Nothing changes type,
+- 97: a SimaPro cell ending in a character whose last byte is A0 (a
+     no-break space, an "à") keeps it, where the reader cut that byte and
+     left an invalid character. Nothing changes type,
      so a cache written just before would keep the name with that character.
 
 The signature is stored inside the cache file and checked on load.

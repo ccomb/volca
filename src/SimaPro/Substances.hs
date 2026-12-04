@@ -85,7 +85,7 @@ parseSimaProSubstances raw = case spTool cfg of
         | otherwise = Right ([], [UnreadSection header (length rows)])
     -- A row left out here would leave its flows under their source names, and a separator other than the header's would leave out all of them.
     substance :: Text -> Medium -> BS.ByteString -> Either Text SimaProSubstance
-    substance header medium row = case map (T.strip . decodeBS) (splitCSV (spDelimiter cfg) row) of
+    substance header medium row = case map (decodeBS . stripBytes) (splitCSV (spDelimiter cfg) row) of
         name : unit : rest
             | not (T.null name) -> Right (SimaProSubstance name unit (find (not . T.null) (take 1 rest)) medium)
         _ -> Left ("a row of its section \"" <> header <> "\" gives no name and unit, split on the separator its header names (" <> T.singleton (spDelimiter cfg) <> "): " <> decodeBS row)
