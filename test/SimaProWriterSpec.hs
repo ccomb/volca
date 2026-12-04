@@ -25,6 +25,7 @@ Three properties are pinned:
 module SimaProWriterSpec (spec) where
 
 import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
+import Control.Monad (forM_)
 import qualified Data.ByteString as BS
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
@@ -640,6 +641,15 @@ spec = describe "SimaPro.Writer round-trip" $ do
                     back <- loadBytes out
                     [(compartmentName <$> bfCompartment f, a) | act <- M.elems (sdbActivities back), BiosphereExchange{bioFlowId = i, bioAmount = a} <- exchanges act, Just f <- [M.lookup i (sdbBioFlows back)]]
                         `shouldBe` [(Just Air, 0.5)]
+
+        -- A no-break space and an "à" both end in byte A0 in UTF-8, which a
+        -- byte-wise strip took for a space, leaving the byte before it alone.
+        it "reads back a name ending in a no-break space or an à as it was written" $
+            forM_ ["Some emission\xa0", "Emissione di qualità"] $ \name -> do
+                let db = emissionDb (Just (Compartment Air Nothing))
+                    named = db{sdbBioFlows = M.map (\f -> f{bfName = name}) (sdbBioFlows db)}
+                back <- serBytes named >>= loadBytes
+                map bfName (M.elems (sdbBioFlows back)) `shouldBe` [name]
 
         it "accepts a final waste flow, whose medium is the section's own name" $
             checkSimaProExportable (emissionDb (Just (Compartment Waste Nothing)))
