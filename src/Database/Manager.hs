@@ -3956,8 +3956,7 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
         let !outcome = relinkPlan (planInputs loaded otherIndexes synonymDB unitConfig pin)
             db' = roDatabase outcome
             loaded' = loaded{ldDatabase = db'}
-        atomically $
-            publishLoaded manager dbName loaded' (buildIndexedDatabaseFromDB dbName synonymDB db')
+        atomically (publishRelinked manager dbName loaded')
         clearMethodMappingCacheForDb manager dbName
         {- Nothing more to do when the relink was a verification no-op: links
         and deps already matched the in-memory state, the cache on disk already
@@ -4393,6 +4392,16 @@ publishLoaded :: DatabaseManager -> Text -> LoadedDatabase -> IndexedDatabase ->
 publishLoaded manager dbName loaded indexedDb = do
     modifyTVar' (dmLoadedDbs manager) (M.insert dbName loaded)
     modifyTVar' (dmIndexedDbs manager) (M.insert dbName indexedDb)
+
+{- | Install a database a relink changed, beside the index already published
+with it. A relink rewrites the links to other databases, the dependencies and
+the linking counts ('relinkPlan'), none of which the index reads: it is built
+from the processes, the flows and the synonyms, so the one published with the
+database still describes it. Building it again cost a load as much as the
+relink itself.
+-}
+publishRelinked :: DatabaseManager -> Text -> LoadedDatabase -> STM ()
+publishRelinked manager dbName loaded = modifyTVar' (dmLoadedDbs manager) (M.insert dbName loaded)
 
 -- | Helper to remove database from in-memory maps only
 removeFromMemory :: DatabaseManager -> Text -> IO (Either Text ())
