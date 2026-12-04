@@ -29,6 +29,7 @@ module PackedLines (
     unpack,
     unpackWith,
     keptLines,
+    keptLinesAt,
 ) where
 
 import Control.DeepSeq (NFData (..))
@@ -122,6 +123,12 @@ unpackWith ofKept ofPlain packed = go 0 0 (plKept packed)
 -- | The lines that are not plain, in order. They are held as they are, so this builds nothing.
 keptLines :: PackedLines a -> [a]
 keptLines = plKept
+
+{- | The lines that are not plain, in order, each with its position among all
+the lines: the n-th line marked not plain is the n-th kept line.
+-}
+keptLinesAt :: PackedLines a -> [(Int, a)]
+keptLinesAt packed = zip (VU.toList (VU.elemIndices False (plIsPlain packed))) (plKept packed)
 
 -- A row's number is below the number of shapes: 'pack' numbers the shapes as
 -- it meets them, and 'peek' refuses bytes where one is not.
