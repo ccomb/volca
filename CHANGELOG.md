@@ -1,5 +1,554 @@
 # Changelog
 
+## [0.20.0] - 2026-12-04
+
+### Added
+
+- The contributing processes and flows of an impact category can stop at a
+  share instead of a number of rows: `cover_percent=80` lists them, largest
+  first in absolute value, until they cover more than 80 % of the sum of
+  absolute contributions, which is how the PEF method picks the most relevant
+  ones. Every row of a list of contributions also gives that share and the
+  running total, beside the signed share it already had. The lines of a
+  database whose licence keeps its detail count in that sum (wire revision
+  125; `cover_percent` in pyvolca's `get_contributing_flows` and
+  `get_contributing_activities`).
+- A third skill is built in: `process-from-document` turns a life cycle
+  assessment report, a research paper or a picture of an inventory table
+  into processes of a database. It writes every level of the chain the
+  document gives, from upstream to downstream, links each input to a
+  supplier (a named proxy when none is closer), names the document as the
+  source in each process's description, and creates an empty database of
+  one's own to write into when the person names none, or names one that
+  takes no writing.
+- A group can keep the emissions of a substance: "all the nitrous oxide",
+  "the methane", or "the nitrous oxide of the fields" when a group names both
+  processes and a substance. The substance is read as that substance (by the
+  flow's name, a synonym, a chemical formula or a CAS: `methane` takes fossil
+  and biogenic methane, never dichlorodifluoromethane), or, when asked, as any
+  flow whose name contains the text; a compartment (air, water, soil,
+  resource) narrows it or stands alone. Such groups split each process's own
+  emissions, one emission going to the first group that takes it, so the
+  groups and the rest still add up to the score. The whole-chain reading
+  refuses them, and a request that names no reading reads them this way.
+- The flows of one group, or of the rest, heaviest first, by a POST to the
+  `group-flows` route and the `get_group_flows` tool.
+- The groups a flow could start, by `candidate_flow` on the
+  `group-candidates` route and the `get_group_candidates` tool: the
+  substance in its compartment, then in any, then by its CAS. Wire revision
+  122.
+- An EcoSpold 1 dataset of several products is divided by its allocation
+  keys. When every product takes one fraction of every line it shares, that
+  fraction is the product's share, and a reading that keeps the block whole
+  keeps it to price the products. When the fractions differ from line to
+  line, each line is divided by its own fraction. A line no key gives a
+  product counts 0 for it, and the load says so. A key that names no line,
+  a line twice, or no product leaves the block whole, and the load says why.
+- A dataset that names no reference product but lists allocated products
+  takes the first of them that makes something as its reference, and the
+  load says which.
+- An input that buys a coproduct of a block kept whole, by the block's
+  dataset number, is linked to that block.
+- A database whose inputs are supplied by another loaded database now exports
+  as EcoSpold 1. Each such input is written under its supplier's activity
+  name, place and unit, so a reader holding that database beside the file
+  links it there. The export refuses an input whose supplier states no place,
+  makes another product under the same activity name and place, carries the
+  name of a dataset of the file, or makes its product in a unit the input
+  does not convert to.
+- The EcoSpold 1 export writes a block of several products kept whole as one
+  dataset with its allocation keys: one per product, at its share scaled to
+  100 %, weighed by the prices the products state and failing that by the
+  shares they declare, which the export says it replaces. Read back, the
+  block divides by those shares, and its buyers are linked to it again. A
+  block nothing weighs is written without keys, and the export says why; an
+  input buying one of its coproducts is refused.
+- A coproduct of a block kept whole has a number of its own in that block,
+  which its buyers quote: a dataset buying two products of one block states
+  two numbers, and two blocks making one product are told apart. Reading
+  EcoSpold 1, such a number links the input to the process making the
+  product, the block kept whole or the piece cut from it.
+- One flow stated on several lines of a dataset and bought from one supplier
+  is exported as one line of their total, and the export says so.
+- A database can be exported with its emissions and resources written under the names
+  another piece of software knows: those of a list of flows the configuration
+  names, of a loaded database, or of a loaded method collection. Each flow
+  takes the name of the one flow of that list it is the same substance as, in
+  the same place or in a place that contains its own. When several qualify at
+  its own place, the one spelt as the flow is taken, if only one is, then the one whose place is
+  spelt as the flow's, if only one is; a flow
+  that has none, or several otherwise, keeps its own name. A quantity is converted into the unit of
+  the flow it takes, through the density scoring uses when the two units
+  measure different things (water written in kg, for a flow in m3). The report on every flow
+  (`FLOW-RENAMING.csv`: the name it took or why it kept its own) comes with
+  the export, in the `ro-crate` package or in a zip holding the two. On the
+  command line: `database export DB --flows-like flow-list:NAME`
+  (or `database:NAME`, `method-collection:NAME`). A configuration names its
+  lists in `[[flow-lists]]` entries (`name`, `path` to the master data file of
+  the flows or to an openLCA JSON-LD package of them, `description`). Wire revision 131: `flowsLike` on
+  `POST /api/v1/db/{name}/export` (`{"flowList": name}`, `{"database": name}`
+  or `{"methodCollection": name}`), and `GET /api/v1/flow-lists`, which lists
+  the configured lists by name and description.
+- Both exports send the `X-Volca-Export-Report` header: each note of the export
+  with its level (`refused`, a reader that checks the format may refuse the
+  whole file; `unlinked`, flows the reading software will not link; `changed`,
+  the file says less or differently than the source), its sentence, the first
+  ten items it concerns and how many it concerns in all. Refusals come first;
+  every note gets its sentence before any gets its items, and notes are left
+  out, and counted, only when even their sentences no longer fit. The CLI
+  reads it, and pyvolca surfaces each note as an `ExportNoteWarning` carrying
+  its level. Wire revision 134.
+- An ILCD or openLCA export names the activities of several products it splits
+  in one note, the first ten and how many, rather than one note each.
+- A flow search finds a substance however the database names it. Typed whole,
+  a chemical formula finds the flows of that molecule (`N2O` finds a
+  database's `Dinitrogen monoxide`), a name the synonym registry gives the
+  same substance finds it too (`nitrous oxide`), and so does its CAS number,
+  padded or not (`10024-97-2`, `010024-97-2`). A formula reaches every flow of
+  the molecule: `CO2` finds fossil, biogenic and land-use carbon dioxide
+  alike. The flows that are the substance come first, ahead of the names that
+  only hold the text (`N2O` is also in the names of `LiMn2O4` battery
+  products). Only the whole query is read these ways: `N2O emission` finds
+  by its words alone, as before. The engine carries a short list of formulas,
+  used when no `chem-synonyms` file is configured, or when the configured
+  file is missing, which startup reports; the suggester of missing factors
+  reads it too. Built-in data version 17.
+- An assistant over MCP gets `get_flow_activities`: the processes on one side
+  of a flow, counted, the first fifty listed. Wire revision 121.
+- A compartment table can write a third kind of row, `within`: the first place
+  is part of the second, as a lake is surface water. Scoring reads it as an
+  `if_absent` row, so no score changes. The built-in table now writes five of
+  its six `if_absent` rows this way (lake, forestry and industrial soil, and
+  the two long-term places); groundwater, which only borrows surface water's
+  factor, stays `if_absent`. Built-in data version 19.
+- The contributing flows of an impact category can be gathered by substance:
+  `by_substance=true` adds up the flows of one name and one medium, so fossil
+  carbon dioxide to urban air, rural air and the stratosphere make one row,
+  with the identifiers of its flows and their sub-compartments. The shares and
+  `cover_percent` then read the rows gathered. Names are compared with their
+  case folded, so two databases that spell a substance differently keep two
+  rows (wire revision 126; `by_substance` in pyvolca's
+  `get_contributing_flows`, the rows in `top_substances`).
+- A score can be split between groups of processes, such as transport,
+  electricity or fertilisers, wherever they sit in the supply chain. Each
+  group is a name and a filter on the process name, the product, the location
+  or a classification; a process goes to the first group it answers, and the
+  activity asked about goes to none. Two readings are offered: by default a
+  group counts the whole chain below the first of its processes met, and
+  `own` counts only its processes' own emissions. Every impact category comes
+  at once, and the groups, the rest and the databases whose detail is withheld
+  add up to the score. A second request lists the processes of one group, or
+  of the rest, heaviest first. Both are `POST` routes, `groups` and
+  `group-members`, and an assistant over MCP gets them as
+  `get_group_contributions` and `get_group_members`.
+- A classification filter can be written `starts-with`, or `not-starts-with`,
+  so that a code and everything below it are found together: `starts-with 49`
+  finds `4923:Freight transport by road` and not `1049: …`. Search,
+  deletion by selection and classification presets read it too. Wire revision 119.
+- Groups come made ready for the classification systems a database carries:
+  transport, electricity, heat and fuels, fertilisers, pesticides,
+  agricultural machinery, infrastructure and waste by CPC code, and
+  transport, energy and waste treatment by SimaPro category type. The
+  `group-sets` route lists the sets a database's processes can answer, the
+  first being the one to open with.
+- From one process of a split, the engine proposes the groups it could start,
+  narrowest first: its product, then each level of its classifications, such
+  as `CPC 6511`, `CPC 651`, `CPC 65`, or `Transport\Road`, then `Transport`.
+  Each comes with its part of the score once added at the end of the groups,
+  how many processes it takes and the products of the heaviest; a group that
+  takes nothing, or the same processes as a broader one, is left out. It is a
+  `POST` to the `group-candidates` route, and an assistant over MCP gets both
+  as `list_group_sets` and `get_group_candidates`. Wire revision 120.
+- The `web_url` of `get_group_substances` opens the groups page on its Sankey
+  diagram.
+- A score split between groups can be split again by substance, every group
+  at once, by a POST to the `group-substances` route and the
+  `get_group_substances` tool: which groups emit the nitrous oxide, which the
+  fossil carbon dioxide. The eight substances weighing most over every group
+  are named, one substance being one name in one medium whatever its
+  sub-compartments; each group and the rest give each of them a part, and
+  every other substance together. A group's substances add up to its part,
+  and the groups, the rest and the databases whose licence keeps their detail
+  add up to the score, as on the `groups` route. Wire revision 128.
+- The Groups page writes and reads groups that keep a substance: a line
+  unfolds to its heaviest substances as well as its processes, and "Group
+  like this" next to a substance of the rest offers the groups it could start.
+  The groups tools now link to the page for such a split too, in own
+  emissions.
+- An assistant that splits a score between groups over MCP, with
+  `get_group_contributions` or `get_group_members`, now gets a `web_url` too.
+  It opens the web app's Groups page on the same split: the list of groups
+  and the reading are in its address. There is none when long-term emissions
+  are left out, since the page counts them and would show other totals.
+- An empty database of one's own can be created, to write processes into when
+  no database at hand takes writes: an assistant does it with the MCP tool
+  `create_database`, a program with `POST /api/v1/db/{newName}/create` and the
+  body `{"depends": [...]}`, or pyvolca's `create_database()`. It holds no file:
+  its processes are the ones written into it, kept in its journal and back
+  after a restart, and their suppliers come from the loaded databases it
+  depends on, at least one. It counts against the hosting quota as a copy
+  does, and is deleted like any other database of one's own (wire revision
+  129).
+- An assistant can now create processes in a database of your own, with the
+  `create_activities` tool, as HTTP and the command line already could. It
+  can leave out the amount of a line it does not know: you type it in a form,
+  as when it adds a line to an existing process, and the history marks that
+  line "typed by the user".
+- An assistant whose client shows forms now asks you to accept a database's
+  terms of use in a form: the terms in full and an accept button. The tool you
+  asked for runs once you accept. The assistant can no longer accept them for you, not
+  even through `accept_terms`. Other assistants show the terms in the
+  conversation, as before.
+- The MCP server now serves skills to assistants that read them (MCP
+  revision 2026-07-28, skills extension): instructions an assistant loads
+  when a question calls for them. Two are built in: `carbon-footprint`, the
+  climate change score of a product with its fossil, biogenic and land use
+  parts, and `pef-hotspots`, the most relevant impact categories, processes,
+  and emissions and resources of a product under the PEF 80 % rule. A
+  configuration adds its own with `[[skills]]`, or replaces a built-in one
+  by giving its name.
+- A fourth skill is built in: `method-from-publication` builds an impact
+  assessment method from its publication (a report or a paper in PDF). It
+  keeps the impact categories the publication lists, copies every factor
+  as its tables print it, has the engine apply each multiplier (a
+  reference factor, the share of an element in a compound, a correction
+  the publication applies to some flows), writes one category at a time
+  into a method collection of one's own, and checks each against the
+  flows of the database, saying which factors reach none.
+- A method collection can be built from a published report, one impact
+  category at a time. An assistant creates an empty method collection of its
+  own with the MCP tool `create_method_collection` (over HTTP,
+  `POST /api/v1/method-collections/{newName}/create`), then imports each
+  impact category with `edit_method_categories`, whose new op `import` reads
+  one category and its factors from the method CSV text of the `csv` field. A
+  text that cannot be read as written is refused, each defect named with the
+  lines it is on, and nothing is recorded; a flow unit the engine's unit
+  table does not know is such a defect, where scoring would have counted it
+  as the base unit, and so is one it spells otherwise (`KG` for `kg`). The
+  collection is kept in its journal alone:
+  the list of method collections gives it the path `"journal"` and the format
+  `"Journal"`. After a restart it is not loaded; the new MCP tool
+  `load_method_collection` loads it again. pyvolca creates the collection with
+  `create_method_collection()` and imports a category with
+  `import_method_category()` (wire revision 130).
+- An export can name its emissions and resources after several targets, asked
+  in order: `flowsLike` takes an array, and `--flows-like` can be given more
+  than once. A flow takes the first target that gives it exactly one candidate
+  it can be written in; two candidates in one target keep its name. The report
+  on every flow says which target renamed it (`target_list`, by its kind and
+  name) and which it passed over and why (`passed_over`). A target never takes
+  an identifier an earlier one gave another flow, and a unit two targets name
+  alike is written once. Wire revision 133: an engine of an
+  earlier revision still reads a request naming one target.
+- An activity's impacts, and the `score_activity` tool, take `top_flows`: how many top contributing flows each impact category lists, 5 when left out as before (or the instance's `max_top_flows` when lower), 0 for none; `max_top_flows` now bounds them as it bounds a batch. Without them the answer is a fraction of the size, small enough for an assistant to read whole when it takes the flows from `get_contributing_flows` (wire revision 127; `top_flows` in pyvolca's `get_impacts_batch`).
+- The `score_activity` tool says what each impact category weighs in each weighted score, signed and in absolute value with a running total, so a reader keeps the categories that make 80 % of a single score without computing it, and names each line its `exchange_contributions` split by, so no second call is needed to read them.
+- A database can be exported under the names of SimaPro's substance list: a
+  `[[flow-lists]]` entry may name the CSV SimaPro exports, or a zip holding it.
+  Each emission and resource keeps its own subcompartment, written as SimaPro
+  writes it, and one SimaPro has no word for keeps its source name. Built-in data version 20.
+- A configuration can name the software an export is written for, in
+  `[[software]]` entries: its `name`, the `formats` it reads (by the keyword an
+  export names them by, the first being the one proposed), the `flow-list` it
+  links its emissions and resources to, and a `description`. The configuration
+  is refused at load for a format the engine does not write or listed twice, an
+  empty list of formats, a flow list no `[[flow-lists]]` entry names, or two
+  entries of one name. Wire revision 132: `GET /api/v1/software` lists them in
+  the order written.
+- An assistant adding a line to a process can leave its amount out when it
+  does not know it. If its client shows forms, you type the amount there and
+  the edit goes through; the history then marks that line "typed by the
+  user", so a figure you gave stands apart from one the assistant proposed.
+  The assistant is told which amounts you typed, so it does not take them for
+  figures it made up.
+  Other assistants are told which amounts are missing and to ask you for
+  them. Lines added over HTTP still need their amount.
+- An assistant changing the amount of a line that exists can leave the new
+  amount out when it does not know it, for instance a figure you measured.
+  You type it in the same form as for an added line, which shows what the
+  line holds now; the history marks the change "typed by the user". Other
+  assistants are told which amounts are missing and to ask you for them.
+
+### Changed
+
+- A calculation that adds up a process's supply chain is refused when the
+  chain reaches an input that only a database not loaded would supply: a
+  product no loaded database makes under that name, unit or location, a link
+  to a database not loaded or to a process it no longer holds, or, in a
+  database that declares a dependency, a process nobody ships. Scores,
+  contributions, groups, sensitivity, reduced models, inventories and the
+  supply-chain, biosphere and consumption aggregates answer 422 with a
+  sentence that starts "Refused: the chain of" and names the largest of those
+  inputs; the supply chain, the graph and the direct aggregate still answer
+  and name them all. Loading the database that supplies them lifts the
+  refusal. Before, such inputs counted as zero.
+- The inputs a publisher left unsupplied on purpose (a dataset its release
+  did not ship, a link a curator declined, a waste without a treatment) still
+  count as zero, and every answer still names them.
+- A batch of scores lists the refused processes in `refused`, beside
+  `unsolvable`, and scores the others. The computed quality report counts
+  them with the processes that have no score.
+- A database is listed as partially linked only when some input it asks for
+  would refuse a calculation, so the list and the refusals agree.
+- The `compute_sensitivity` tool scores through the databases the chain
+  reaches, as the sensitivity route does, instead of the root's database
+  alone.
+- Wire revision 124; pyvolca raises `ChainRefused` and lists a batch's
+  refused processes in `BatchScores.refused`.
+- A database's dependencies are now a choice the engine keeps. Added or
+  removed on the setup page, or set by a mapping relink, they hold at every
+  later load, after a restart too, whatever else is loaded. A database that
+  names none links, as before, to every database loaded beside it, and the
+  engine keeps the ones it draws an amount from: an input of zero, which
+  EcoSpold 2 datasets keep, makes no database a dependency. They are kept in
+  `dependencies.toml`, in the data directory.
+- `depends` in the configuration now names the databases a database links to,
+  and no other: a supplier found in another loaded database is no longer
+  linked.
+- A database's matrix cache is no longer thrown away because it has inputs
+  unresolved while other databases are loaded: it is linked again within its
+  dependencies, without reading its source files.
+- A database export is now a zip holding the file and its metadata: the file at
+  the zip's root, its licence and the databases it was built on in
+  `ro-crate-metadata.json`, every note of the export in `EXPORT-REPORT.json`, and
+  a page to read first, `ro-crate-preview.html`. The download is named after the
+  database, the day and the software it is for (`mydb.2026-12-01.brightway.zip`),
+  and memory no longer grows with the package. The file alone takes
+  `"metadata": false` (API), `--without-metadata` (command line) or
+  `metadata=False` (pyvolca). An engine at wire revision 134 or earlier does not
+  read these packages.
+- When an export comes with its metadata, its headers say what is wrong, one
+  sentence per note without the items it concerns, then, when a note names any,
+  send the reader to `EXPORT-REPORT.json` in the zip. The command line and
+  pyvolca end the notes with that line. The file alone keeps the first ten items
+  of each note in the headers, since nothing else in the answer names them.
+- A database whose dependency declares no release is now packaged rather than
+  refused: the description names that dependency without a version. An engine
+  reading such a package checks none of its links, links it to every database
+  loaded as it would the file alone, and says so once on upload.
+- The method CSV has an optional `location` column, after `substance;compartment` like `cas` and `unit`. A factor written for one location keeps it in its own column, and a regionalized collection exported to CSV and read back now gives located factors, where it gave factors named `Water, FR`: the scores of such a re-import can move. A file with a `location` column is refused by an engine older than this one ("unknown key column"); a collection without located factors is written exactly as before.
+- In an EcoSpold 2 database, a process now carries the classifications of its
+  reference product, such as its CPC and HS codes, on top of its own ISIC
+  class; the product's wins on a system both name. Filters by classification
+  find processes by CPC code, the list of a database's classifications grows,
+  the catalogue and its fingerprint change once, and an ILCD export writes
+  these classes too. The waste marker an EcoSpold 2 product row carries is
+  not a classification and is left out. A database cache made by an older
+  engine is rebuilt once. The engine's built-in data is at version 16.
+- Over MCP, a `limit` written as text on `get_contributing_flows` and
+  `get_contributing_activities` is refused instead of being taken as absent.
+- A SimaPro export now names every product as SimaPro names the processes it exports: the product, its place in braces, the activity making it between bars, and a letter for a unit process or a system, "Wheat grain {FR}| wheat production | U". Before, only a product several activities of the file made, or one bought from another database, said where it came from, and a product made once was written by its name alone. A row buying a product names its maker the same way, so the two still link. An input the database left without a supplier stays without one: it keeps the product's name, which no longer meets the maker's row, and the export says so, where before a re-import linked it to the maker. A product whose maker states no place keeps its name alone. Read back, a product comes back under its designation, and a second export writes the same file.
+- An exchange's `share` now says `"byLine": true` for a product its source
+  divides line by line, beside the `{"percent", "formula", "by"}` object of a
+  declared share (wire revision 123). The process of such a product has a
+  null `allocationPercent` and no `massAllocationPercent`, since it has no
+  share to compare a mass with. pyvolca's `ActivityDetail.is_allocated` still
+  says such a block is allocated.
+- An assistant no longer has to choose a method collection to score with. When several are loaded and the call names none, `score_activity`, `score_activities`, `get_impacts`, `get_contributing_flows`, `get_contributing_activities`, the score contributing tools, `compute_sensitivity`, `compare_impacts`, `get_group_members` and `get_group_flows` take the collection the configuration marks `default = true`, and the `basis` of the answer names it; they refused before. A tool asked for a scoring set chooses among the collections that hold it. The tools whose answer names no collection (an impact category's factors, mappings and explanations, and `get_group_candidates`) still refuse and list the collections.
+- The last process of a database created empty can be deleted: the database
+  goes back to holding none, as when it was created, and loads so after a
+  restart. A database read from files still refuses a delete that would leave
+  it with no process.
+- The MCP server now speaks the 2026-07-28 revision of the protocol, which
+  recent assistants try first: they open with `server/discover` instead of
+  falling back to the older handshake. Clients that
+  still open with `initialize` are answered as before, as 2025-03-26.
+- A database exported under the flow names of another tool now takes one of
+  two flows the list holds under the same name at the same place, when the
+  list also holds the factors of a method and only one of them is
+  characterised, or both carry the same factors, so that the choice changes no
+  score that method gives. A candidate reached by its CAS number alone is never
+  chosen this way. The renaming report says so, and names the flows passed
+  over. An openLCA
+  package used as a flow list lends the factors of the impact categories it
+  holds.
+- The pef-hotspots skill reads what the engine now computes: the share of each impact category in the single score, the processes and the substances that cover 80 % of an impact category, and the names of the lines. It asks the score without its top flows, which keeps the answer small enough for an assistant to read whole, and takes the plain EF collection (often named EF-3.1) rather than a variant adapted for a particular tool.
+- The MCP server's instructions name its skills, so an assistant whose client
+  lists them loads the one that fits the question before calling tools. Both
+  built-in skills say that a packaging, an ingredient or a by-product is not
+  the product asked, and to search again with another spelling; and both
+  take the Environmental Footprint collection itself when the person names
+  none.
+- The skills leave the method collection to the engine, which now takes the instance's default, so a small model no longer picks a variant adapted for a particular tool. pef-hotspots scores once and reads the PEF single score from that answer, without listing the scoring sets first, and asks for the absolute shares of the substances as it does for the processes. The server's instructions name the skills before what the tools do, so a client that cuts long instructions still reads them.
+
+### Deprecated
+
+- The `X-Volca-Export-Warnings` header of the exports, the same notes as lines
+  of text without their levels, leaves in 0.21.0; read
+  `X-Volca-Export-Report`.
+- Asking for the package by name, `"package": "ro-crate"` (API),
+  `--package ro-crate` (command line) or `package="ro-crate"` (pyvolca), still
+  reads as the default it now is, and leaves in 0.21.0.
+- A `share` marked `"byLine": true` still carries `"percent": 100` with null
+  `formula` and `by`, the shape an older client reads. Those three keys go
+  from such a share in 0.21.0, one release later than first announced, so that
+  a client has a release in which to read `byLine` first.
+
+### Fixed
+
+- An EcoSpold 1 export now follows the format's schema, so Brightway's
+  importer, which refuses a whole file the schema refuses, reads it. Every
+  dataset carries the metadata the schema requires, and cites the database's
+  release as its source; a CAS number that is not one (such as `0`) is left
+  out; an input a dataset buys from itself gets a number of its own; and a
+  place whose name is longer than the schema's seven characters is written by
+  a code read back as the place ("Europe without Switzerland" as `RER-CH`).
+  What the schema still refuses, such as another long place name, is named
+  in the export's warnings.
+- Brightway linked no line of an EcoSpold 1 export to the dataset making its
+  product: it matches a line by name, category, unit and place, and the
+  export wrote no category on product and input lines. They now carry the
+  category of the activity making the product, as the format's source files
+  do.
+- Some datasets take in a flow that belongs to air, water or soil, such as
+  waste heat. A SimaPro export wrote that line among the resources, and a
+  re-import read it as a natural resource, another flow, so inventories
+  changed. It is now written under its medium's emissions, with the same
+  amount, and the inventory comes back the same. A Brightway export refused a
+  database holding such a line; it now writes it the same way. Both exports
+  list these lines in their warnings, as the openLCA export already did.
+- EcoSpold 1 export writes a coproduct in output group 2, the format's group
+  for an allocated product, instead of group 1, which means an avoided
+  product. Reading still takes a product in group 1, 3, an unknown group or
+  no group as a coproduct, and now says so.
+- A single EcoSpold 1 file holding one dataset of several products gives its
+  processes the same identifiers whether it is loaded alone or from its
+  directory.
+- Brightway could not read a database exported as EcoSpold 1: it stopped on
+  the first dataset, which lacked the technology, the period of validity, the
+  dataset information and the person who entered the data. Each dataset now
+  carries them. Its period of validity is the year it was created, or the
+  year of the export for a dataset stating no creation date, and its text
+  says which.
+- Inside an exported EcoSpold 1 file, Brightway linked none of the inputs to
+  the datasets of the same file: an input said the product's name, and
+  Brightway looks it up by the dataset's name, which is its activity's.
+  EcoSpold 1 gives a dataset one name, so the product, and every input buying
+  it, is now written under the name of the activity making it, and the export
+  warns how many products were renamed so. The datasets of an activity making
+  several products at one place are named after their product and that
+  activity, such as "biogas, from treatment of biowaste", which tells them
+  apart from each other and from another activity making the same product at
+  that place. The export warns of any name still written for two datasets at
+  one place, which a reader would take for one.
+- An EcoSpold 1 file that buys from another loaded database now links those inputs when that database names its activities apart from their products, as one read from EcoSpold 2 does. The engine read the name such an input carries as a product's, while EcoSpold 1 names a dataset, that is an activity: an EcoSpold 1 export of a database buying from another read back with every such input cut off, and the export warned about it. It now looks for the activity first, then for a product of that name, and the warning is gone.
+- A dataset listing its other products at zero no longer leaves formulas reading their names undefined. Allocation leaves such rows out, and their names went with them: a formula reading one could not be computed, and an export wrote it as it was, which another tool read back at zero or refused. Each such name now stays as a parameter at zero, so those formulas compute and export as before. A database loaded from a cache written earlier is read again.
+- An export of more than 65 535 files, or holding a file past 4 GB, failed
+  part way, since its zip took the classic format, which counts no further.
+  It is now written in ZIP64, which every current reader opens, and the
+  engine reads such a package back on upload. A smaller export keeps the
+  classic format, which older readers open too. An EcoSpold 1 export,
+  written as it is read so that its size is known only at the end, takes
+  ZIP64 whenever it is zipped, its package included.
+- Uploading a package no longer holds its export in memory: the export is
+  written where it is read from, its digest checked as it passes.
+- A package names its export after the database in plain letters and
+  digits, so a database whose name holds a colon or a slash, or is the name
+  of a device Windows reserves such as `aux`, makes a package that reads
+  back.
+- An upload whose zip end record places its directory past the end of the
+  file is refused before it is opened, rather than read into memory at the
+  size it claims.
+- A Brightway workbook needing more rows than the 1 048 576 a sheet holds is
+  refused with a message rather than written cut.
+- A flow named without its unit, such as "Gas, natural, in ground" in cubic
+  metres, scored 0 in a method that writes one line per unit ("Gas,
+  natural/kg" and "Gas, natural/m3"): it was given the kilogram line, which a
+  volume cannot be converted to. It now reads the per-unit line its own unit
+  converts to, when the line it was given is one it cannot be converted to.
+  A line it can be converted to keeps serving it, and two per-unit lines
+  that would give it different factors still give nothing rather than a
+  guess: `explain-cf` calls that step ambiguous.
+- A characterization factor added to a method collection of one's own with
+  its medium alone (`{"medium": "air"}`) is taken: a sub-compartment or a
+  qualifier left out, or null, is the empty one, as in a category imported
+  from a CSV. It was refused until both were sent as empty strings, with a
+  message naming the missing key and not what to send.
+- Asked for the producers of an emission, the flow's activities answered
+  none: they read the processes whose product the flow is, and nothing has an
+  emission as its product. They now answer the processes that emit it.
+- The synonym registry tied nitrous oxide to `Stickstoffdioxid`, which is the
+  German name of nitrogen dioxide. It now ties it to `Distickstoffmonoxid`, and
+  `Stickstoffdioxid` to nitrogen dioxide.
+- 1,1,2-trifluoroethane (HFC-143) is no longer read as 1,1,1-trifluoroethane
+  (HFC-143a): they are two molecules, and the factors a method gives the second
+  do not hold for the first. Built-in data version 19.
+- A Brightway workbook writes an emission or resource of unspecified subcompartment
+  under its compartment alone ("air"), the way Brightway holds it, so its
+  importer links the flow instead of leaving it out.
+- An ILCD database places its land use flows under natural resource, in land, as the other formats do. Filed under categories of their own, which name no medium, they had no place: they came back re-filed from a SimaPro export, and an openLCA export warned about them.
+- An ILCD treatment whose reference is a waste flow keeps that flow as its reference. Read as a waste before, it left the treatment with no reference, so an end-of-life dataset gave no inventory and its EcoSpold 1 export lost datasets.
+- The waste an ILCD LCI result gives out is read as an elementary flow of medium Waste, as a SimaPro final waste flow is, rather than dropped from the inventory. The ILCD export writes such a flow back as a waste flow of an LCI result, where it used to refuse the whole database.
+- An ILCD waste input is bought only from a process giving that waste out as its reference, never from another process taking it in.
+- The openLCA export writes a waste flow a process gives out as its reference, and no line sends as a waste, as that process's product, where it used to refuse the database. A flow elementary on one line and a product or waste on another is refused under that reason, rather than as a flow the database does not describe.
+- Under a method that locates its factors, such as the EF 3.1 package of the
+  JRC, a flow that names its country (`Ammonia, FR`) took the world-average
+  factor (3.02 mol H+ eq/kg in Acidification) while the same emission written
+  `Ammonia` by a French activity took the French one (0.857). It now takes its
+  country's factor in every medium.
+- Water and land flows named with their country already took their
+  country's factor, but only at one subcompartment of the method's lines. A
+  water release such as `Water, FR` filed at another place read the world
+  average instead (−42.95 m3-world eq. where France's line is −6.98), and so
+  did a land transformation such as `Transformation, from annual crop, FR`.
+  Each line is now read at its own place.
+- A dependency removed on a database's setup page no longer comes back. The
+  database was read again from its source files whenever its cache still had
+  inputs unresolved and another database was loaded, and linked to every
+  database loaded, the removed one included; after a restart the choice was
+  lost altogether.
+- `score_activity` with `scoring_sets` kept, in `scoringRows`, the rows of every scoring set; it now keeps only those of the sets asked for.
+- A block whose source divides each line between its products on its own
+  terms (EcoSpold 1 keys giving lines different fractions, openLCA causal
+  allocation) no longer pretends each product takes 100 % of it. Read whole,
+  it gets no price made up from those 100 %, so a division by price refuses
+  it and says why instead of splitting it 50/50 by accident; the quality
+  report no longer finds its shares summing to 200 %; an export to openLCA
+  writes no allocation factor for it, and says so.
+- Such a block, kept whole, is refused by the SimaPro export and the
+  allocation check with a reason that says how to divide it: load the files
+  again under the declared key, or divide by a physical property.
+- A SimaPro export now writes an inventory indicator of waste with no subcompartment under Final waste flows. It wrote "waste" beside it, and a re-import read it as waste in waste, a place the compartment table knows nothing of, where the table reads an indicator of waste as waste itself: such flows changed place in every inventory read back.
+- A SimaPro export now names the maker of a product whenever SimaPro would take it for another product of the file. SimaPro tells a product by its name, case aside, so two products the source tells apart by their identifier, "thing" made in Germany and "Thing" made in Italy, came back as one, and a row buying the Italian one read back bought from whichever came first. Products of one name made in different units, as EcoSpold 1 names a dataset after its product ("irrigating" per hectare and per cubic metre), are now written with their unit in their name ("irrigating, per ha"), where a re-import refused the file.
+- A SimaPro export now writes each elementary flow's place in SimaPro's
+  words, read through the compartment table: a flow the database places in
+  "urban air close to ground" or "high population density", or that an export
+  renamed after a method collection, is written in "high. pop.", which SimaPro
+  links. A place SimaPro has no word for keeps the database's, and the export
+  says which places those are.
+- A SimaPro name ending in a slash and a word, as some databases write their places ("Rice, at farm/UN-SEASIA U"), takes that word for a place only when the geographies table knows it. Any word of capitals, digits and dashes passed: "B-S" of the cement type "CEM II/B-S" was read as a place, so a SimaPro export refused the cement it could not name, and names cut at SimaPro's 80 characters lost a fragment taken for a place. Places written after a slash that the table knows read as before.
+- A name in a SimaPro file that ends in a no-break space, as some flows of
+  large databases do, or in some accented letters such as `à`
+  ("Produzione di qualità"), is read as written. The reader cut half of that
+  character and left an invalid one, so the flow or process came back under
+  another name, and a SimaPro export of such a database read back with flows
+  moved. The list of SimaPro substance names keeps that character too, as the
+  other readers now do.
+- A SimaPro export of a database read from EcoSpold 2 now says which treatment each waste goes to when the database treats that waste in several ways. It wrote the waste's name alone, and a re-import sent it to whichever treatment of that name came first, often the market for that waste, which then treated itself: inventories read back moved by orders of magnitude as treatments left their supply chains. The waste row and the treatment's product row now both name the treatment's activity and place, as an input names its supplier.
+- A process written or edited in a unit the database has no row for, but that
+  the unit table knows, is accepted: a product stated per tonne in a database
+  that records only kilograms used to be refused with "this database records no
+  unit "t" nor one equal to it". The database gains a row for that unit, the
+  same one each time the history is replayed, and a later line in another
+  spelling of the same unit ("tonne" after "t") takes that row rather than a
+  second one. An amount to a supplier in another database is still stated in
+  that supplier's unit.
+- A database written into, then given a dependency that names one of its
+  units another way, still loads: a process written per "t" kept that
+  identity in the history, and once a dependency brought a "tonne" row the
+  replay minted another one and stopped. A process now keeps the identity it
+  was written under whenever a spelling of the same unit gives it, and a
+  process restated in another spelling of its unit ("kilogram" over "kg") is
+  taken for the one already there. An emission written by name keeps
+  following the unit row's spelling: one written in "t", then edited by its
+  identifier, still stops the replay once a dependency names the tonne
+  another way.
+
+### Security
+
+- The MCP server refuses a request sent by a page of another site, which a
+  browser could otherwise post to an engine running on the reader's own
+  machine and have it call tools that change a database.
+
 ## [0.19.0] - 2026-11-20
 
 ### Added
