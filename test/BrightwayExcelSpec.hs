@@ -167,8 +167,8 @@ spec = describe "BrightwayExcel.Parser" $ do
                     bfCompartment co2 `shouldBe` Just (Compartment Air Nothing)
                     water <- requireBioFlow bioDB "Water"
                     bfCompartment water `shouldBe` Just (Compartment NaturalResource (Just "in water"))
-                    directionOf bioDB acts "Carbon dioxide, fossil" `shouldBe` Just Emission
-                    directionOf bioDB acts "Water" `shouldBe` Just Resource
+                    directionNamed bioDB acts "Carbon dioxide, fossil" `shouldBe` Just Emission
+                    directionNamed bioDB acts "Water" `shouldBe` Just Resource
 
         it "reads a reordered exchange header by label" $ withFixture $ \path -> do
             parseBrightwayExcel defaultUnitConfig path >>= \case
@@ -426,8 +426,8 @@ inputLink e = case e of
     BiosphereExchange{} -> Nothing
     WasteExchange{} -> Nothing
 
-directionOf :: M.Map UUID.UUID BiosphereFlow -> [Activity] -> Text -> Maybe BioDirection
-directionOf bioDB acts name =
+directionNamed :: M.Map UUID.UUID BiosphereFlow -> [Activity] -> Text -> Maybe BioDirection
+directionNamed bioDB acts name =
     listToMaybe
         [ d
         | ex <- concatMap exchanges acts

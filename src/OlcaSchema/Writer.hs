@@ -79,7 +79,7 @@ import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKey
 import qualified Database.ExportFormulas as EF
 import qualified Expr
 import ILCD.Writer (exportedFlows, ilcdProcessUUID, sharedActivityUUIDs, splitWarnings)
-import OlcaSchema.Parser (directionOf, shippedScenarios)
+import OlcaSchema.Parser (shippedScenarios)
 import Parametric (shareFormulas)
 import Types
 import UnitConversion (UnitConfig, convertUnit)

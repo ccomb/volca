@@ -59,6 +59,10 @@ the matrix are kept), never silently wrong:
     unspecified-emission section. This shifts the flow's medium (and hence its
     generated UUID); air/water/soil media and all SimaPro-origin emissions are
     unaffected;
+  * a line taking in a flow of air, water or soil, which some datasets
+    state, is written under that medium's emission section with its amount,
+    and re-parses as emitted ('bioSection'): the inventory, which adds amounts
+    whatever their direction, is the same;
   * an export writes each place in SimaPro's words ('inSimaProWords'), so a
     flow placed in @high population density@ re-parses at @high. pop.@, and
     one at @air / unspecified@ at @air@ alone, each under the identifier
@@ -162,8 +166,8 @@ SimaPro CSV files emissions into air / water / soil sections only. An
 emission whose compartment medium is some other non-empty value has no faithful
 section, so report it rather than silently filing it under @Emissions to air@.
 An unspecified (empty) medium is allowed – it carries no medium to lose and
-follows SimaPro's air default. Resources are bucketed by direction, not medium,
-so they never offend.
+follows SimaPro's air default. A line taking a flow in is not held to this:
+it goes to its medium's section, or to Resources ('bioSection').
 
 Amounts must also be finite: a NaN or ±Infinity has no parseable literal, so
 'formatAmount' would otherwise flatten it to @0@ and silently undercount the
@@ -828,50 +832,70 @@ wasteLine cats maker WasteExchange{..} =
 wasteLine _ _ TechnosphereExchange{} = Nothing
 wasteLine _ _ BiosphereExchange{} = Nothing
 
-{- | The medium a biosphere exchange belongs to, derived from the flow's
-compartment name. SimaPro splits biosphere rows into six sections keyed on
-the medium: Resources, Emissions to air/water/soil, Final waste flows, and Non
-material emissions, which holds noise.
-Resources are the 'Resource' direction; emissions are bucketed by compartment
-name. A final waste flow and an inventory indicator both count what the
-activity sends away rather than naming a substance exchanged with a medium, so
-they belong to Final waste flows whatever their direction says: their medium
-decides first.
+{- | The section a biosphere exchange is written under. SimaPro splits
+biosphere rows into six sections: Resources, Emissions to air/water/soil, Final
+waste flows, and Non material emissions, which holds noise. A re-import reads
+the medium, and the direction, from the section alone.
+
+The flow's medium decides first. A final waste flow and an inventory indicator
+both count what the activity sends away rather than naming a substance
+exchanged with a medium, so they belong to Final waste flows. A flow of air,
+water or soil goes to its medium's section even when the activity takes it in:
+under Resources it would read back as a natural resource, another flow. It is
+written with its amount, on the side its compartment says ('directionOf'), and
+'sideWarnings' says so. Only a flow whose medium names no emission section
+falls back on the direction.
 -}
 bioSection :: Catalogs -> Exchange -> Maybe BioSec
-bioSection cats ex@BiosphereExchange{bioDirection = dir}
-    | medium `elem` [Just Waste, Just InventoryIndicator] = Just SecWaste
-    | medium == Just Immaterial = Just SecNonMaterial
-    | otherwise = case dir of
-        Resource -> Just SecRes
-        -- Unknown flow → Nothing, mirroring 'bioLine' so an emission keeps a
-        -- section only when it also keeps a row (the two are paired in
-        -- 'serializeActivity'). A *known* flow that records no compartment
-        -- keeps both: it has a row, so it needs a section, and air is where
-        -- this format files an emission it cannot place.
-        Emission -> maybe SecAir sectionForMedium medium <$ flow
+bioSection cats ex@BiosphereExchange{bioDirection = dir} = case medium of
+    Just Waste -> Just SecWaste
+    Just InventoryIndicator -> Just SecWaste
+    Just Immaterial -> Just SecNonMaterial
+    Just Air -> Just SecAir
+    Just Water -> Just SecWater
+    Just Soil -> Just SecSoil
+    Just NaturalResource -> bySide
+    Just Economic -> bySide
+    Just Social -> bySide
+    Nothing -> bySide
   where
     flow :: Maybe BiosphereFlow
     flow = M.lookup (exchangeFlowId ex) (catBio cats)
 
     medium :: Maybe Medium
     medium = compartmentName <$> (bfCompartment =<< flow)
-    sectionForMedium :: Medium -> BioSec
-    sectionForMedium = \case
-        Water -> SecWater
-        Soil -> SecSoil
-        -- 'checkSimaProExportable' refuses an emission to any medium but air,
-        -- water and soil, waste, inventory indicators and noise aside, so the
-        -- other arms never meet an emission in a real export.
-        Air -> SecAir
-        NaturalResource -> SecAir
-        InventoryIndicator -> SecAir
-        Economic -> SecAir
-        Waste -> SecAir
-        Social -> SecAir
-        Immaterial -> SecNonMaterial
+
+    bySide :: Maybe BioSec
+    bySide = case dir of
+        Resource -> Just SecRes
+        -- Unknown flow → Nothing, mirroring 'bioLine' so an emission keeps a
+        -- section only when it also keeps a row (the two are paired in
+        -- 'serializeActivity'). A *known* flow that records no compartment
+        -- keeps both: it has a row, so it needs a section, and air is where
+        -- this format files an emission it cannot place.
+        -- 'checkSimaProExportable' refuses an emission of a natural resource,
+        -- an economic or a social flow, so an emission met here records no
+        -- compartment or names no known flow.
+        Emission -> SecAir <$ flow
 bioSection _ TechnosphereExchange{} = Nothing
 bioSection _ WasteExchange{} = Nothing
+
+-- | The lines a re-import reads back on another side than the database states, each under its activity.
+sideWarnings :: Catalogs -> SimpleDatabase -> [ExportNote]
+sideWarnings cats db =
+    [ itemized Changed (T.pack (show (length against)) <> " lines take in an elementary flow a SimaPro section can only emit, written as emitted with the same inventory:") against
+    | not (null against)
+    ]
+  where
+    against =
+        S.toList . S.fromList $
+            [ activityName act <> " · " <> bfName flow
+            | act <- M.elems (sdbActivities db)
+            , ex@BiosphereExchange{bioDirection = Resource} <- exchanges act
+            , Just written <- [bioSection cats ex]
+            , written /= SecRes
+            , Just flow <- [M.lookup (exchangeFlowId ex) (catBio cats)]
+            ]
 
 data BioSec = SecRes | SecAir | SecWater | SecSoil | SecWaste | SecNonMaterial
     deriving (Eq)
@@ -1124,7 +1148,7 @@ serializeSimaProCSVWithWarnings cfg source = do
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> unnamedWarnings suppliers <> unlinkedWarnings maker db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> sideWarnings cats db <> unnamedWarnings suppliers <> unlinkedWarnings maker db <> srWarnings registry)
 
 {- | How SimaPro's reader links a row to the product it names: by the name as
 the loader folds it (case, dashes, spaces), then by place. Two products whose

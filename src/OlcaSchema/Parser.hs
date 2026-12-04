@@ -20,7 +20,6 @@ module OlcaSchema.Parser (
     Built (..),
     Notice (..),
     describeNotices,
-    directionOf,
     shippedScenarios,
     compartmentOf,
     flowUnit,
@@ -297,22 +296,6 @@ compartmentOf category = case T.splitOn "/" category of
         (_, Right NaturalResource) -> Nothing
         (_, Right m) -> Just m
         (_, Left _) -> Nothing
-
-{- | The direction an elementary line takes from its flow's compartment: a
-resource is taken, anything else emitted.
--}
-directionOf :: Maybe Compartment -> BioDirection
-directionOf comp = case compartmentName <$> comp of
-    Just NaturalResource -> Resource
-    Just Air -> Emission
-    Just Water -> Emission
-    Just Soil -> Emission
-    Just InventoryIndicator -> Emission
-    Just Economic -> Emission
-    Just Waste -> Emission
-    Just Social -> Emission
-    Just Immaterial -> Emission
-    Nothing -> Emission
 
 -- | Whether a line offers its flow to others: a product made, or a waste taken in.
 offers :: P.FlowType -> P.Side -> Bool

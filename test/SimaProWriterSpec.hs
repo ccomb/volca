@@ -626,6 +626,21 @@ spec = describe "SimaPro.Writer round-trip" $ do
                     firstRowUnder out "Emissions to air"
                         `shouldBe` ["Some emission;;kg;0.5;Undefined;;;;;;"]
 
+        -- Some datasets take in a flow of air. Under Resources it would read
+        -- back as a natural resource, another flow; under its medium's section
+        -- it reads back the same flow, emitted, with the same amount.
+        it "writes a flow of air taken in under Emissions to air, says so, and reads it back the same flow" $ do
+            let db = takenIn (emissionDb (Just (Compartment Air (Just "non-urban air or from high stacks"))))
+            case serializeSimaProCSVWithWarnings defaultWriterConfig db of
+                Left err -> expectationFailure (T.unpack err)
+                Right (out, notes) -> do
+                    firstRowUnder out "Emissions to air" `shouldBe` ["Some emission;non-urban air or from high stacks;kg;0.5;Undefined;;;;;;"]
+                    rowsUnder out "Resources" `shouldBe` []
+                    map enItems (filter (T.isInfixOf "a SimaPro section can only emit" . enSentence) notes) `shouldBe` [["thing maker · Some emission"]]
+                    back <- loadBytes out
+                    [(compartmentName <$> bfCompartment f, a) | act <- M.elems (sdbActivities back), BiosphereExchange{bioFlowId = i, bioAmount = a} <- exchanges act, Just f <- [M.lookup i (sdbBioFlows back)]]
+                        `shouldBe` [(Just Air, 0.5)]
+
         it "accepts a final waste flow, whose medium is the section's own name" $
             checkSimaProExportable (emissionDb (Just (Compartment Waste Nothing)))
                 `shouldBe` Right ()
@@ -974,6 +989,13 @@ emissionDb comp =
             Nothing
             Nothing
             noDates
+
+-- | The database with every elementary line taken in rather than emitted.
+takenIn :: SimpleDatabase -> SimpleDatabase
+takenIn db = db{sdbActivities = M.map (\a -> a{activityLines = packExchanges (map takeIn (exchanges a))}) (sdbActivities db)}
+  where
+    takeIn ex@BiosphereExchange{} = ex{bioDirection = Resource}
+    takeIn ex = ex
 
 {- | One activity emitting, or taking from nature, each flow given by its name,
 compartment and CAS.

@@ -242,6 +242,24 @@ data BioDirection = Resource | Emission
     deriving (Eq, Ord, Show, Generic, NFData, Store)
     deriving anyclass (ToSchema)
 
+{- | The direction an elementary line takes from its flow's compartment: a
+resource is taken, anything else emitted. A format that writes no direction
+reads it back this way, so a writer puts a line on this side, with its amount:
+the inventory adds amounts whatever their direction.
+-}
+directionOf :: Maybe Compartment -> BioDirection
+directionOf comp = case compartmentName <$> comp of
+    Just NaturalResource -> Resource
+    Just Air -> Emission
+    Just Water -> Emission
+    Just Soil -> Emission
+    Just InventoryIndicator -> Emission
+    Just Economic -> Emission
+    Just Waste -> Emission
+    Just Social -> Emission
+    Just Immaterial -> Emission
+    Nothing -> Emission
+
 {- | Role of a technosphere exchange within its host activity. `ReferenceInput`
 is the treatment-process case where the activity is defined by the waste flow
 it consumes (see `activityNormFactor`).
