@@ -494,6 +494,17 @@ spec = describe "ILCD.Writer round-trip" $ do
                 -- each ends on a letter: the reader strips a comment's edges, short or long
                 [longText 501, longText 1201, T.strip (T.replicate 120 "a & <b> \x1D11E ")]
 
+        it "is cut once its edges are stripped, as the reader strips them" $ do
+            commentsOf <$> roundTrip (commentedDb ("\n" <> longText 601)) `shouldReturn` [longText 601]
+            let files = ilcdFiles defaultWriteOptions (commentedDb (longText 499 <> "\n\n"))
+            processTexts files `shouldSatisfy` (not . any (T.isInfixOf "common:other"))
+            commentsOf <$> roundTrip (commentedDb (longText 499 <> "\n\n")) `shouldReturn` [longText 499]
+
+        it "leaves aside another tool's extension when the comment is untouched" $ do
+            let files = ilcdFiles defaultWriteOptions (commentedDb (longText 1201))
+                withNote = [(path, if "processes/" `isPrefixOf` path then TE.encodeUtf8 (T.replace "<common:other>" "<common:other><x:fullText xmlns:x=\"urn:x\">kept aside</x:fullText>" (TE.decodeUtf8 bytes)) else bytes) | (path, bytes) <- files]
+            commentsOf <$> parsedFrom withNote `shouldReturn` [longText 1201]
+
         it "is counted in a note naming its process" $ do
             (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions (commentedDb (longText 501)))
             [enCount n | n <- notes, "comment of more than 500 characters" `T.isInfixOf` enSentence n] `shouldBe` [1]

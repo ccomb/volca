@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -30,9 +31,9 @@ Determinism is the contract:
 
 Every file is valid against the ILCD 1.1 schemas (@test-data/ilcd-schemas@),
 which the tests check, but for two limits the schema sets and the data may
-exceed: a name over 500 characters and a CAS number whose registry part has
-seven digits are written whole, an invalid field being better than a part of
-the data lost. A line's comment over 500 characters is cut, and its whole text
+exceed: a name or a parameter's comment over 500 characters and a CAS number
+whose registry part has seven digits are written whole, an invalid field being
+better than a part of the data lost. A line's comment over 500 characters is cut, and its whole text
 kept in the line's extension slot, which the reader takes back.
 
 What round-trips: process UUID, name, location, classifications, the type of
@@ -136,7 +137,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
-import ILCD.Common (commentParts, extensionNamespace)
+import ILCD.Common (CommentParts (..), commentParts, extensionNamespace)
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types
@@ -1290,17 +1291,17 @@ locationBlock loc
     | T.null loc = []
     | otherwise = [elem' "location" loc]
 
--- | Per-exchange comment, English-tagged to match the parser's preference.
-
-{- | A line's comment, cut to the 500 characters the schema allows, and the
-whole text in the extension slot the schema closes a line with, which the
-reader takes back ('commentParts').
+{- | A line's comment, English-tagged to match the parser's preference, cut
+to the 500 characters the schema allows, and the whole text in the extension
+slot the schema closes a line with, which the reader takes back
+('commentParts').
 -}
 commentBlock :: Maybe Text -> [Text]
-commentBlock = foldMap $ \c ->
-    let (shown, whole) = commentParts c
-     in attrElem "generalComment" [("xml:lang", "en")] shown
-            : foldMap (\w -> ["      <common:other>", attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] w, "      </common:other>"]) whole
+commentBlock = foldMap $ \c -> case commentParts c of
+    Whole whole -> [shown whole]
+    Cut{cpShown, cpWhole} -> [shown cpShown, "      <common:other>", attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] cpWhole, "      </common:other>"]
+  where
+    shown = attrElem "generalComment" [("xml:lang", "en")]
 
 {- | Classification block. Each classification system becomes one
 @<common:classification name="...">@ with one @<common:class>@ per
@@ -1493,7 +1494,12 @@ cutComments db =
     ]
   where
     named :: [Text]
-    named = [activityName act | act <- M.elems (sdbActivities db), any (maybe False (isJust . snd . commentParts) . exchangeComment) (exchanges act)]
+    named = [activityName act | act <- M.elems (sdbActivities db), any (maybe False (isCut . commentParts) . exchangeComment) (exchanges act)]
+
+    isCut :: CommentParts -> Bool
+    isCut = \case
+        Cut{} -> True
+        Whole _ -> False
 
 -- | A source dataset the package writes: its identifier, its name, its class, and where to read it.
 data SourceDataset = SourceDataset

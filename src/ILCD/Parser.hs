@@ -1,4 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -37,7 +38,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Char (isAlpha, isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (fromRight, lefts, partitionEithers)
+import Data.Either (fromRight, isLeft, lefts, partitionEithers)
 import Data.Function (on)
 import Data.Indexing (groupInOrder)
 import Data.List (find, groupBy, sortOn, uncons)
@@ -63,7 +64,7 @@ import qualified Xeno.SAX as X
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
-import ILCD.Common (Claimed (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile)
 import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
@@ -118,16 +119,19 @@ pickILCDComment existing lang txt =
                 Nothing -> Just (lang, s)
                 Just _ -> existing
 
+-- | The whole text of a line's comment, which the engine keeps in the line's extension slot when it cuts the comment.
+newtype KeptWhole = KeptWhole Text
+
 {- | A line's comment, given the one shown and the whole text the extension
-slot keeps, and whether that whole text was left aside: it is taken only
-while the comment shown is its beginning, since a tool that edits the
-comment may keep the extension it does not read.
+slot keeps: the whole text while the comment shown is its beginning, and
+otherwise (Left) the comment shown, since a tool that edits the comment may
+keep the extension it does not read.
 -}
-wholeComment :: Maybe Text -> Maybe Text -> (Maybe Text, Bool)
-wholeComment shown Nothing = (shown, False)
-wholeComment shown (Just whole)
-    | shown == Just (fst (commentParts whole)) = (Just whole, False)
-    | otherwise = (shown, True)
+wholeComment :: Maybe Text -> Maybe KeptWhole -> Either (Maybe Text) (Maybe Text)
+wholeComment shown Nothing = Right shown
+wholeComment shown (Just (KeptWhole whole)) = case commentParts whole of
+    Cut{cpShown} | shown == Just cpShown -> Right (Just whole)
+    _ -> Left shown
 
 {- | Which way one exchange goes, as its @exchangeDirection@ element spells it.
 
@@ -649,7 +653,7 @@ data ProcState = ProcState
     {- ^ (xml:lang, comment text) for the open `<exchange>`. English wins;
     otherwise first non-empty. Reset on each `<exchange>` open.
     -}
-    , psExFullText :: !(Maybe Text)
+    , psExFullText :: !(Maybe KeptWhole)
     -- ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
     , psStaleComments :: ![Int]
     , psExAllocations :: ![(Int, Double)]
@@ -843,8 +847,9 @@ parseProcessXML bytes =
                 , psCited = maybe id ((:) . DocSection section . snd) (psCitedName s) (psCited s)
                 , psTextAccum = []
                 }
-        | isElement tag "fullText" && psInExchange s =
-            s{psExFullText = Just (accum s), psTextAccum = []}
+        -- Under the prefix the engine writes it with: another tool's element of that name is not its own.
+        | tag == "volca:fullText" && psInExchange s =
+            s{psExFullText = Just (KeptWhole (accum s)), psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
@@ -925,14 +930,14 @@ parseProcessXML bytes =
                         , ierDirection = psExDirection s
                         , ierAmount = psExAmount s
                         , ierLocation = psExLocation s
-                        , ierComment = comment
+                        , ierComment = either id id comment
                         , ierShare = soleSelfAllocation (psExInternalId s) (psExAllocations s)
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
                         , ierStated = psExStated s
                         }
-                (comment, stale) = wholeComment (snd <$> psExComment s) (psExFullText s)
-             in s{psInExchange = False, psExchanges = ex : psExchanges s, psStaleComments = [psExInternalId s | stale] ++ psStaleComments s, psTextAccum = []}
+                comment = wholeComment (snd <$> psExComment s) (psExFullText s)
+             in s{psInExchange = False, psExchanges = ex : psExchanges s, psStaleComments = [psExInternalId s | isLeft comment] ++ psStaleComments s, psTextAccum = []}
         | otherwise = s{psTextAccum = []}
 
     -- \| The share an exchange declares for itself, and only when it is the

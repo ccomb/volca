@@ -22,6 +22,7 @@ module ILCD.Common (
     latestByUUID,
     tightCloseTags,
     readILCDFile,
+    CommentParts (..),
     commentParts,
     extensionNamespace,
 ) where
@@ -45,15 +46,28 @@ import System.Directory (listDirectory)
 import System.FilePath (takeExtension, (</>))
 import qualified Xeno.SAX as X
 
+-- | A line's comment as ILCD can hold it ('commentParts').
+data CommentParts
+    = -- | Written as it is.
+      Whole !Text
+    | -- | Written cut, the whole text kept beside it.
+      Cut {cpShown :: !Text, cpWhole :: !Text}
+    deriving (Eq, Show)
+
 {- | A line's comment as ILCD can hold it: the comment itself up to 500
 characters, the most the schema allows; past that, its first 499 characters
 and an ellipsis, with the whole text to keep beside them. The schema takes
-one comment per language, so a long one cannot be written in parts.
+one comment per language, so a long one cannot be written in parts. A reader
+strips a comment's edges, so a long one is cut once stripped: otherwise the
+part shown, stripped, would no longer begin the whole text.
 -}
-commentParts :: Text -> (Text, Maybe Text)
+commentParts :: Text -> CommentParts
 commentParts c
-    | T.length c <= 500 = (c, Nothing)
-    | otherwise = (T.take 499 c <> "\x2026", Just c)
+    | T.length c <= 500 = Whole c
+    | T.length stripped <= 500 = Whole stripped
+    | otherwise = Cut{cpShown = T.take 499 stripped <> "\x2026", cpWhole = stripped}
+  where
+    stripped = T.strip c
 
 {- | The namespace of what the engine writes in an ILCD extension slot
 (@common:other@), which other tools leave aside. Published files carry it:
