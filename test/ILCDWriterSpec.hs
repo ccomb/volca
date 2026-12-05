@@ -127,6 +127,7 @@ schemaErrors files = withSystemTempDirectory "ilcd-schema-spec" $ \dir -> do
         , ("flowproperties", "ILCD_FlowPropertyDataSet.xsd")
         , ("unitgroups", "ILCD_UnitGroupDataSet.xsd")
         , ("lifecyclemodels", "ILCD_LifeCycleModelDataSet.xsd")
+        , ("sources", "ILCD_SourceDataSet.xsd")
         ]
 
 -- | The edition 'everyField' gives each process: reference year 2015, valid until 2020, version 02.01.003.
@@ -440,6 +441,25 @@ spec = describe "ILCD.Writer round-trip" $ do
         db' <- roundTrip dated
         map activityDates (M.elems (sdbActivities db')) `shouldSatisfy` (\ds -> not (null ds) && all (== revised) ds)
 
+    describe "the format" $ do
+        it "declare it on every process, with its source in the package, which the schema accepts" $ do
+            db <- loadFixture
+            let files = ilcdFiles defaultWriteOptions db
+            processTexts files `shouldSatisfy` all ("<common:referenceToDataSetFormat type=\"source data set\" refObjectId=\"a97a0155-0234-4b87-b4ce-a45da52f2a40\">" `T.isInfixOf`)
+            [path | (path, _) <- files, "sources/" `isPrefixOf` path] `shouldBe` ["sources/a97a0155-0234-4b87-b4ce-a45da52f2a40.xml"]
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "declare it on a process stating no date, inside its own data entry" $ do
+            db <- loadFixture
+            let undated = db{sdbActivities = M.map (\a -> a{activityDates = noDates}) (sdbActivities db)}
+                files = ilcdFiles defaultWriteOptions undated
+            processTexts files `shouldSatisfy` all (\xml -> "<dataEntryBy>" `T.isInfixOf` xml && not ("timeStamp" `T.isInfixOf` xml))
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "read back the format's source as no source of the data" $ do
+            db' <- loadFixture >>= roundTrip
+            dbdocLiterature (sdbDocumentation db') `shouldBe` []
+
     describe "the edition and the documentation" $ do
         it "round-trip the edition, the description by paragraphs, and the texts of the technology and of the period" $ do
             db' <- roundTrip . everyField =<< loadFixture
@@ -466,11 +486,11 @@ spec = describe "ILCD.Writer round-trip" $ do
                     [enCount n | n <- notes, "no version" `T.isInfixOf` enSentence n] `shouldBe` [M.size (sdbActivities db) + 1]
                     schemaErrors files >>= (`shouldBe` "")
 
-        it "write a version stated without a revision date alone in its administrative information" $ do
+        it "write a version stated without a revision date, and no time of entry" $ do
             db <- everyField <$> loadFixture
             let undated = db{sdbActivities = M.map (\a -> a{activityDates = noDates}) (sdbActivities db)}
                 files = ilcdFiles defaultWriteOptions undated
-            processTexts files `shouldSatisfy` all (\xml -> "<common:dataSetVersion>02.01.003</common:dataSetVersion>" `T.isInfixOf` xml && not ("dataEntryBy" `T.isInfixOf` xml))
+            processTexts files `shouldSatisfy` all (\xml -> "<common:dataSetVersion>02.01.003</common:dataSetVersion>" `T.isInfixOf` xml && not ("timeStamp" `T.isInfixOf` xml) && not ("dateOfLastRevision" `T.isInfixOf` xml))
             schemaErrors files >>= (`shouldBe` "")
 
         it "carry the years, the technology and the version an EcoSpold 1 dataset states" $ do

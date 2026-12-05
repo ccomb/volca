@@ -1,0 +1,1 @@
+- Every process of an ILCD export now declares that it is written in the ILCD format 1.1, as the data network and the Environmental Footprint profile require, and the package carries the dataset describing that format.
