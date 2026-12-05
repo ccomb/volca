@@ -115,12 +115,15 @@ import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM_, mfilter, unless, void, when)
+import Control.Monad (filterM, forM_, mfilter, unless, void, when, zipWithM)
 import Control.Monad.Catch (finally)
 import Control.Monad.IO.Class (liftIO)
+import qualified Data.Bifunctor as Bifunctor
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
+import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Csv as Csv
+import Data.Either (lefts, rights)
 import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Text (Text)
@@ -152,6 +155,7 @@ import API.Types (
     ActivityInput (..),
     ActivityWriteRequest (..),
     ActivityWriteResponse (..),
+    AggregatesRequest (..),
     AvailableMethodCollection (..),
     BinaryContent (..),
     BridgeGroupAPI (..),
@@ -235,6 +239,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
+import Database.Cutoffs (chainRefusalSentence)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -262,7 +267,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, readPackageFactors)
@@ -270,6 +275,7 @@ import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
 import Database.Manager (
+    CollectionName (..),
     DatabaseLoadStatus (..),
     DatabaseManager (..),
     DatabaseSetupInfo (..),
@@ -319,6 +325,8 @@ import Database.Manager (
     loadStatusOf,
     loadUnitDefs,
     madeFrom,
+    mapMethodToTablesCached,
+    mkDepSolverLookup,
     readDocumentFile,
     readRefDataSource,
     relinkDatabase,
@@ -368,6 +376,9 @@ import Database.Upload (
  )
 import qualified Database.UploadedDatabase as UploadedDB
 import EcoSpold.Parser2 (parseElementaryExchanges)
+import qualified ILCD.Writer as ILCD
+import qualified Impact
+import Matrix (accumulateDepDemandsWith)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -377,8 +388,11 @@ import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
 import OlcaSchema.Package (isOlcaPackage, readPackage)
 import Service (Exclusions (..))
+import qualified Service
+import qualified SharedSolver
 import SimaPro.Substances (parseSimaProSubstances, shippedSimaProSpelling)
 import Types (
+    Activity (activityName),
     AddedAt,
     BiosphereFlow (..),
     BlockerReason (..),
@@ -395,16 +409,19 @@ import Types (
     ModelSubstitution (..),
     Modification,
     Permission (..),
+    ProcessId,
     ProcessRef (..),
     Reading (..),
     Release (..),
     Requirement (..),
     SystemModel (..),
+    UUID,
     addedNow,
     addedText,
     allocationKeyText,
     bfCompartmentName,
     bfCompartmentSub,
+    getActivity,
     getUnitNameForBioFlow,
     granted,
     isModified,
@@ -1116,17 +1133,23 @@ exportDatabaseHandler dbName req = do
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
-    let renaming = fmap (renameContext tables . snd) <$> targets
+    beyond <- case (targets, derAggregates req) of
+        (Nothing, Nothing) -> pure (WrittenAsIs, [])
+        (Just named, Nothing) -> pure (FlowsNamedLike (fmap (renameContext tables . snd) named), [])
+        (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own elementary flows."
+        (Nothing, Just asked)
+            | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
+            | otherwise -> Bifunctor.first WithAggregates <$> aggregatesFor dbManager dbName ld asked
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) renaming) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) (fst beyond)) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
             (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
-        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> snd beyond <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where
@@ -1170,6 +1193,63 @@ exportDatabaseHandler dbName req = do
             | (kind, n) <- [("scenarios shipped with the database", length (filter saShipped scenarios)), ("saved scenarios", length (filter (not . saShipped) scenarios))]
             , n > 0
             ]
+
+{- | What the whole chain of each process asked computes, for its aggregated
+dataset: the emissions and resources for one unit of its product, and the
+scores of the collection's methods when one is named; and a note naming the
+processes refused. A process whose chain buys from another database is
+refused, since the package holds this database alone. 404 for a process or a
+collection the engine does not hold; 500 for a score the collection's tables
+cannot compute, which a zero would hide.
+-}
+aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM (M.Map (UUID, UUID) ILCD.Aggregate, [ExportNote])
+aggregatesFor manager dbName ld asked = do
+    found <- traverse resolved (NE.toList (agrProcesses asked))
+    let pids = nubOrd (rights found)
+    methods <- case agrCollection asked of
+        Nothing -> pure []
+        Just name -> maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . mcMethods) =<< liftIO (getMethodCollection manager name)
+    units <- liftIO (getMergedUnitConfig manager)
+    solutions <- liftIO (SharedSolver.computeInventoryMatrixBatchWithDepsCached units (mkDepSolverLookup manager) db dbName (ldSharedSolver ld) pids)
+    outcomes <- liftIO (zipWithM (aggregate methods) pids solutions)
+    computed <- either (failWith err500) pure (sequence outcomes)
+    let refused = lefts found <> lefts computed
+    pure
+        ( M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Right a) <- zip pids computed]
+        , [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
+            <> [changed ("The aggregated datasets refer to the methods of " <> name <> " by their identifiers, and the package does not hold these methods.") | not (null methods), Just name <- [agrCollection asked]]
+        )
+  where
+    db :: Database
+    db = ldDatabase ld
+
+    collection :: CollectionName
+    collection = CollectionName (fromMaybe "" (agrCollection asked))
+
+    -- A process the allocation gate gives no column is refused with the others; an identifier naming none is the caller's error.
+    resolved :: Text -> AppM (Either Text ProcessId)
+    resolved text = case Service.resolveScorable db text of
+        Right (pid, _) -> pure (Right pid)
+        Left (Service.NotScorable why) -> pure (Left why)
+        Left (Service.ActivityNotFound _) -> failWith err404 ("No process " <> text <> " in " <> dbName <> ".")
+        Left other -> failWith err400 (Service.serviceMessage other)
+
+    named :: ProcessId -> Text
+    named pid = maybe (T.pack (show pid)) activityName (getActivity db pid)
+
+    -- Right (Left why) for a process refused, Left for a score that cannot be computed.
+    aggregate :: [Method] -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text (Either Text ILCD.Aggregate))
+    aggregate methods pid = \case
+        Left err -> pure (Right (Left (named pid <> ": " <> err)))
+        Right sol
+            | not (M.null (accumulateDepDemandsWith db [] (SharedSolver.reachedScaling (NE.head (SharedSolver.csScalings sol))))) ->
+                pure (Right (Left (named pid <> ": its chain buys from other databases, which the package does not hold")))
+            | otherwise ->
+                Impact.checkSolution manager SeeDetailedScores sol >>= \case
+                    Left refusal -> pure (Right (Left (chainRefusalSentence (named pid) refusal)))
+                    Right checked -> do
+                        scores <- traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
+                        pure (Right . ILCD.Aggregate (SharedSolver.csInventory sol) <$> sequence scores)
 
 {- | The flows an export names its own after, with the sentences saying which
 flows of the source were left out of them. 404 for a target the engine does

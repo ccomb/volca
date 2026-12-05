@@ -55,6 +55,9 @@ same unit key.
 module ILCD.Writer (
     -- * Options
     WriteOptions (..),
+    Aggregate (..),
+    ImpactResult (..),
+    aggregatedKey,
     defaultWriteOptions,
 
     -- * Writing
@@ -62,6 +65,7 @@ module ILCD.Writer (
     writeILCDArchive,
     writeILCDArchiveWithNotes,
     ilcdFiles,
+    exportable,
     checkILCDExportable,
     checkILCDSuppliers,
     inFlowUnits,
@@ -121,11 +125,99 @@ data WriteOptions = WriteOptions
     -- ^ Who supplies the inputs bought from the databases this one depends on: each is written under its product and its place.
     , woUnits :: UnitConfig
     -- ^ What each unit is worth, to write a line in its flow's unit.
+    , woAggregates :: M.Map (UUID, UUID) Aggregate
+    -- ^ The processes written a second time as aggregated datasets, each with what its whole chain computes.
     }
 
 -- | An export of the database alone, with the units the engine ships.
 defaultWriteOptions :: WriteOptions
-defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig}
+defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty}
+
+{- | What a process's whole chain computes for one unit of its product, as
+its aggregated dataset states it: the emissions and resources, by flow, and
+the impact scores.
+-}
+data Aggregate = Aggregate
+    { agInventory :: !(M.Map UUID Double)
+    , agResults :: ![ImpactResult]
+    }
+    deriving (Eq, Show)
+
+-- | One impact score of an aggregated dataset, under the method that gives it.
+data ImpactResult = ImpactResult
+    { irMethod :: !UUID
+    , irName :: !Text
+    , irAmount :: !Double
+    }
+    deriving (Eq, Show)
+
+{- | The key of a process's aggregated dataset: its own dataset and its own
+product flow, so that a reader links no input to it in place of the process.
+-}
+aggregatedKey :: (UUID, UUID) -> (UUID, UUID)
+aggregatedKey (actUUID, prodUUID) = (minted actUUID, minted prodUUID)
+  where
+    minted :: UUID -> UUID
+    minted u = UUID5.generateNamed ilcdExportNamespace (BS.unpack (TE.encodeUtf8 ("lci-result:" <> uuidText u)))
+
+{- | The database with each process asked an aggregated dataset beside it:
+named and placed as the process, of type @LCI result@, making one unit of a
+product flow of its own, and exchanging the emissions and resources its whole
+chain does. A process that is not in the database, has no product output for
+its reference, or whose chain reaches an elementary flow the database does not
+describe, is refused.
+-}
+withAggregates :: M.Map (UUID, UUID) Aggregate -> SimpleDatabase -> Either Text SimpleDatabase
+withAggregates aggregates db
+    | M.null aggregates = Right db
+    | otherwise = do
+        made <- traverse one (M.toList aggregates)
+        pure
+            db
+                { sdbActivities = M.union (sdbActivities db) (M.fromList [(key, act) | (key, act, _) <- made])
+                , sdbTechFlows = M.union (sdbTechFlows db) (M.fromList [(tfId flow, flow) | (_, _, flow) <- made])
+                }
+  where
+    one :: ((UUID, UUID), Aggregate) -> Either Text ((UUID, UUID), Activity, TechnosphereFlow)
+    one (key, aggregate) = do
+        act <- maybe (Left ("No process " <> processRefText (uncurry ProcessRef key) <> " to aggregate in the database.")) Right (M.lookup key (sdbActivities db))
+        let refused why = Left ("\"" <> activityName act <> "\" cannot be aggregated: " <> why)
+        (productId, remade) <- case [ (productId', \to unit -> TechnosphereExchange{techFlowId = to, techAmount = 1, techUnitId = unit, techRole = ReferenceProduct, techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techComment = Nothing, techPedigree = Nothing, techShare = Nothing, techClassification = classes, techProperties = properties, techFormula = Nothing})
+                                    | TechnosphereExchange{techRole = ReferenceProduct, techFlowId = productId', techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techClassification = classes, techProperties = properties} <- exchanges act
+                                    ] of
+            ref : _ -> Right ref
+            [] -> refused "its reference is not a product it makes."
+        product' <- maybe (refused "its product flow is not described.") Right (M.lookup productId (sdbTechFlows db))
+        elementary <- traverse (line refused) [(flow, amount) | (flow, amount) <- M.toAscList (agInventory aggregate), amount /= 0]
+        let newKey@(_, newFlow) = aggregatedKey key
+            flow = product'{tfId = newFlow}
+            made = remade newFlow (tfUnitId product')
+        pure
+            ( newKey
+            , act
+                { activityLines = packExchanges (made : elementary)
+                , activityParameters = M.empty
+                , activityNativeType = Just (ILCDProcessType "LCI result")
+                , activityFormulaCheck = Nothing
+                }
+            , flow
+            )
+
+    line :: (Text -> Either Text Exchange) -> (UUID, Double) -> Either Text Exchange
+    line refused (flow, amount) = case M.lookup flow (sdbBioFlows db) of
+        Nothing -> refused ("its chain exchanges an elementary flow the database does not describe (" <> uuidText flow <> ").")
+        Just bf ->
+            Right
+                BiosphereExchange
+                    { bioFlowId = flow
+                    , bioAmount = amount
+                    , bioUnitId = bfUnitId bf
+                    , bioDirection = if fmap compartmentName (bfCompartment bf) == Just NaturalResource then Resource else Emission
+                    , bioLocation = LocationNone
+                    , bioComment = Nothing
+                    , bioPedigree = Nothing
+                    , bioFormula = Nothing
+                    }
 
 --------------------------------------------------------------------------------
 -- Process dataset identity
@@ -206,8 +298,12 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     shared = sharedActivityUUIDs db
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
 
+    -- The impact scores each aggregated dataset states, by its key.
+    results :: M.Map (UUID, UUID) [ImpactResult]
+    results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)]
+
     processes =
-        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
+        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) (M.findWithDefault [] pair results) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
         | (pair, act) <- M.toAscList (sdbActivities db)
         , let dsUUID = ilcdProcessUUID shared pair
         ]
@@ -424,7 +520,8 @@ exportable :: WriteOptions -> SimpleDatabase -> Either Text (SimpleDatabase, [Ex
 exportable opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
-    let (db, shapedNotes) = ilcdShaped converted
+    let (shaped, shapedNotes) = ilcdShaped converted
+    db <- withAggregates (woAggregates opts) shaped
     checkILCDExportable db
     checkILCDSuppliers opts db
     pure (db, ownNotes <> shapedNotes)
@@ -620,8 +717,8 @@ several products may share. The reference exchange gets @dataSetInternalID@
 matching @referenceToReferenceFlow@; remaining exchanges follow in their list
 order, so the parser reads them back in the same order it would re-serialize.
 -}
-processXML :: ProcessExport -> UUID -> Activity -> [Text]
-processXML written dsUUID act =
+processXML :: ProcessExport -> [ImpactResult] -> UUID -> Activity -> [Text]
+processXML written impacts dsUUID act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
     , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
@@ -647,9 +744,9 @@ processXML written dsUUID act =
         ++ administrativeBlock (activityDates act)
         ++ ["  <exchanges>"]
         ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
-        ++ [ "  </exchanges>"
-           , "</processDataSet>"
-           ]
+        ++ ["  </exchanges>"]
+        ++ impactsBlock impacts
+        ++ ["</processDataSet>"]
   where
     -- Exchanges are emitted in list order; reference index is the position of
     -- the (first) reference exchange. When none is marked, emit a sentinel past
@@ -689,6 +786,23 @@ exchangeXML variable i ex =
   where
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
+
+{- | The impact scores of an aggregated dataset, each referring to its
+method by the method's own identifier.
+-}
+impactsBlock :: [ImpactResult] -> [Text]
+impactsBlock [] = []
+impactsBlock impacts = ["  <LCIAResults>"] ++ concatMap one impacts ++ ["  </LCIAResults>"]
+  where
+    one :: ImpactResult -> [Text]
+    one r =
+        [ "    <LCIAResult>"
+        , attrOnlyOpen "referenceToLCIAMethodDataSet" [("type", "LCIA method data set"), ("refObjectId", uuidText (irMethod r))]
+        , attrElem "common:shortDescription" [("xml:lang", "en")] (irName r)
+        , "        </referenceToLCIAMethodDataSet>"
+        , elem' "meanAmount" (formatDouble (irAmount r))
+        , "    </LCIAResult>"
+        ]
 
 {- | A process's parameters, each with its formula when it has one, its value,
 and its spread when ILCD's fields can state it ('spreadOf'). In name order.

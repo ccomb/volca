@@ -1794,7 +1794,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 135: a database export is its file with its metadata by default,
+(revision 136: an ILCD database export writes the processes @aggregates@
+names a second time as aggregated datasets, with the scores of the
+collection it names, which an engine of an older revision refuses;
+revision 135: a database export is its file with its metadata by default,
 the file at the zip's root and named as its main entity, beside
 @EXPORT-REPORT.json@ and @ro-crate-preview.html@; @"metadata": false@ for the
 file alone, @software@ naming the software it is for, the name of the
@@ -2120,7 +2123,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 135
+currentWireVersion = 136
 
 getVersion :: AppM Value
 getVersion = do

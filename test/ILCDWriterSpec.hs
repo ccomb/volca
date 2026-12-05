@@ -41,11 +41,14 @@ import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
-    WriteOptions,
+    Aggregate (..),
+    ImpactResult (..),
+    WriteOptions (..),
     checkILCDExportable,
     defaultWriteOptions,
     escapeXml,
     escapeXmlAttr,
+    exportable,
     formatDouble,
     ilcdFiles,
     ilcdProcessUUID,
@@ -159,6 +162,14 @@ withParameters db = db{sdbActivities = M.map parameterised (sdbActivities db)}
                     , activityLines = packExchanges (before ++ withFormula (Just (ExchangeFormula Nothing "c")) line : after)
                     }
         (_, []) -> a
+
+-- | The options writing the fixture's first process a second time, aggregated.
+withAggregate :: SimpleDatabase -> WriteOptions
+withAggregate db = defaultWriteOptions{woAggregates = M.fromList [(key, anAggregate db) | key <- take 1 (M.keys (sdbActivities db))]}
+
+-- | An aggregate emitting 2.5 of the fixture's first elementary flow, and scoring 1.5 under a method.
+anAggregate :: SimpleDatabase -> Aggregate
+anAggregate db = Aggregate (M.fromList [(flow, 2.5) | flow <- take 1 (M.keys (sdbBioFlows db))]) [ImpactResult UUID.nil "Climate change" 1.5]
 
 -- | Unwrap the guard-returning archive writer for a fixture known to be exportable.
 archiveOrFail :: WriteOptions -> SimpleDatabase -> BL.ByteString
@@ -380,6 +391,20 @@ spec = describe "ILCD.Writer round-trip" $ do
             let files = ilcdFiles defaultWriteOptions db
             [() | (_, bytes) <- files, "<referenceToVariable>c</referenceToVariable>" `BS.isInfixOf` bytes] `shouldNotBe` []
             schemaErrors files >>= (`shouldBe` "")
+
+        it "accept an aggregated dataset with its impact scores, which no input reads back linked to" $ do
+            db <- loadFixture
+            let opts = withAggregate db
+            (packaged, _) <- either (fail . T.unpack) pure (exportable opts db)
+            let files = ilcdFiles opts packaged
+            [() | (_, bytes) <- files, "<typeOfDataSet>LCI result</typeOfDataSet>" `BS.isInfixOf` bytes, "<meanAmount>1.5</meanAmount>" `BS.isInfixOf` bytes] `shouldNotBe` []
+            schemaErrors files >>= (`shouldBe` "")
+            back <- withSystemTempDirectory "ilcd-aggregate" $ \dir -> do
+                writeILCDDatabase opts dir db >>= either (fail . T.unpack) pure
+                parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+            let aggregated = [a | a <- M.elems (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
+            map (\a -> [(exchangeFlowId ex, exchangeAmount ex) | ex <- exchanges a, not (exchangeIsReference ex)]) aggregated `shouldBe` [M.toList (agInventory (anAggregate db))]
+            [ex | a <- M.elems (sdbActivities back), ex <- exchanges a, not (exchangeIsReference ex), exchangeFlowId ex `elem` [exchangeFlowId r | g <- aggregated, r <- exchanges g, exchangeIsReference r]] `shouldBe` []
 
         it "accept a multi-output activity split into several processes" $
             schemaErrors (ilcdFiles defaultWriteOptions multiOutputDb) >>= (`shouldBe` "")
