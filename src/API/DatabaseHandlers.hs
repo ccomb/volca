@@ -1146,7 +1146,7 @@ exportDatabaseHandler dbName req = do
         (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own emissions and resources."
         (Nothing, Just asked)
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
-            | otherwise -> (\(made, scenario, said) -> (WithAggregates made scenario, said)) <$> aggregatesFor dbManager dbName ld asked
+            | otherwise -> (\a -> (WithAggregates (agnMade a) (agnScenario a), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
@@ -1209,7 +1209,7 @@ refused, since the package holds this database alone. 404 for a process or a
 collection the engine does not hold; 500 for a score the collection's tables
 cannot compute, which a zero would hide.
 -}
-aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM (M.Map (UUID, UUID) ILCD.Aggregate, Maybe Database, [ExportNote])
+aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM Aggregation
 aggregatesFor manager dbName ld asked = do
     -- Before any lookup, like the other scoring surfaces: a request this instance will not run gets the same answer whatever it names.
     hosting <- asks aeHostingConfig
@@ -1221,19 +1221,25 @@ aggregatesFor manager dbName ld asked = do
     -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
     let computeAt :: Database -> SharedSolver.SharedSolver -> IO (Either Text [Aggregated])
         computeAt at solver = sequence <$> acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) at dbName solver pid >>= aggregate detail at pid) pids
+        atDefaults :: IO (Either Text (Either Text ([Aggregated], Maybe Database)))
+        atDefaults = Right . fmap (,Nothing) <$> computeAt db (ldSharedSolver ld)
     outcome <- withScoringSlot manager $ liftIO $ case detail of
         Modelled _ _ settings@(_ : _) -> withSettings manager dbName (db, ldSharedSolver ld) settings (\at solver -> fmap (,Just (recorded settings at)) <$> computeAt at solver)
-        _ -> Right . fmap (,Nothing) <$> computeAt db (ldSharedSolver ld)
+        Modelled _ _ [] -> atDefaults
+        Scored _ _ -> atDefaults
+        InventoryOnly -> atDefaults
     (computed, scenario) <- either (failWith err400) (either (failWith err500) pure) outcome
     let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
         refused = lefts found <> [why | Unaggregated why <- computed]
     pure
-        ( made
-        , scenario
-        , [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
-            <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoringOf detail]]
-            <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
-        )
+        Aggregation
+            { agnMade = made
+            , agnScenario = scenario
+            , agnNotes =
+                [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
+                    <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoringOf detail]]
+                    <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
+            }
   where
     db :: Database
     db = ldDatabase ld
@@ -1247,7 +1253,21 @@ aggregatesFor manager dbName ld asked = do
             (Nothing, Nothing) -> pure InventoryOnly
             (Just (collection, methods), Nothing) -> pure (Scored collection methods)
             (Nothing, Just _) -> failWith err400 "A life cycle model needs the method collection its aggregated dataset is scored with."
-            (Just (collection, methods), Just models) -> Modelled collection methods <$> either (failWith err400 . Service.serviceMessage) pure (Service.settingsOf db (mdrParameters models))
+            (Just (collection, methods), Just models) -> Modelled collection methods <$> either settingRefusal pure (Service.settingsOf db (mdrParameters models))
+
+    settingRefusal :: Service.ServiceError -> AppM a
+    settingRefusal = \case
+        Service.ActivityNotFound text -> failWith err404 ("No process " <> text <> " in " <> dbName <> ".")
+        other@(Service.InvalidUUID _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.InvalidProcessId _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.AmbiguousActivity _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.FlowNotFound _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.NotScorable _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.MatrixError _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.Withheld _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.ParameterRefused _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.NoSuchLine _) -> failWith err400 (Service.serviceMessage other)
+        other@(Service.ChainRefused _) -> failWith err400 (Service.serviceMessage other)
 
     -- A process the allocation gate gives no column is refused with the others; an identifier naming none is the caller's error.
     resolved :: Text -> AppM (Either Text ProcessId)
@@ -1296,6 +1316,13 @@ aggregatesFor manager dbName ld asked = do
 
     factorsOf :: Database -> SharedSolver.CrossDBSolution -> M.Map (UUID, UUID) Double
     factorsOf at sol = M.fromList [(dbProcessIdTable at V.! j, x / activityNormalizationFactor at (fromIntegral j)) | (j, x) <- zip [0 ..] (U.toList (scaling sol)), x /= 0]
+
+-- | The aggregated datasets an export writes, the database at the values their models set when they set any, and the notes.
+data Aggregation = Aggregation
+    { agnMade :: !(M.Map (UUID, UUID) ILCD.Aggregate)
+    , agnScenario :: !(Maybe Database)
+    , agnNotes :: ![ExportNote]
+    }
 
 -- | What became of a process asked as an aggregated dataset.
 data Aggregated

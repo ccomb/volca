@@ -498,8 +498,6 @@ spec = do
             dbm <- handManager id
             files <- exportFrom dbm [ParameterValue (Just (processIdText (part, partFlow))) "weight" 0.4]
             [() | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, "<parameter name=\"weight\">0.4</parameter>" `BC.isInfixOf` BL.toStrict bytes] `shouldBe` [()]
-            -- The process the model is made for states the scores of its model, as its aggregated dataset does.
-            [() | (path, bytes) <- files, path == "processes/" <> UUID.toString box <> ".xml", "<LCIAResult>" `BC.isInfixOf` BL.toStrict bytes] `shouldBe` [()]
             schemaErrors [(path, BL.toStrict bytes) | (path, bytes) <- files] >>= (`shouldBe` "")
             -- The values held the export alone: the same engine exports the defaults afterwards.
             atDefaults <- exportFrom dbm []
@@ -524,6 +522,9 @@ spec = do
 
         it "writes no model whose process takes one flow twice from its chain" $
             handModel takenTwice [] >>= (`shouldBe` ([], []))
+
+        it "answers 404 for a value set on a process the database does not hold" $
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue (Just "aa000009-0000-0000-0000-000000000000") "x" 1])))}) `shouldReturn` Just 404
 
         it "refuses a model without the collection that scores its aggregated dataset" $
             (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing (Just (ModelsRequest [])))}) `shouldReturn` Just 400

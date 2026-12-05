@@ -72,6 +72,7 @@ module ILCD.Writer (
     exportable,
     packaged,
     modelUUID,
+    AtValues (..),
     checkILCDExportable,
     checkILCDSuppliers,
     inFlowUnits,
@@ -97,6 +98,7 @@ import Data.Char (isDigit)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntMap.Strict as IM
+import qualified Data.IntSet as IS
 import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -108,7 +110,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import System.Directory (createDirectoryIfMissing)
-import System.FilePath (joinPath, splitDirectories, (</>))
+import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
@@ -135,8 +137,8 @@ data WriteOptions = WriteOptions
     -- ^ What each unit is worth, to write a line in its flow's unit.
     , woAggregates :: M.Map (UUID, UUID) Aggregate
     -- ^ The processes written a second time as aggregated datasets, each with what its whole chain computes.
-    , woScenario :: Maybe SimpleDatabase
-    -- ^ The database at the values the life cycle models set their processes to; the database itself when none is given.
+    , woScenario :: Maybe AtValues
+    -- ^ The models' processes at the values the models set them to; the database's own when none is given.
     }
 
 -- | An export of the database alone, with the units the engine ships.
@@ -184,16 +186,22 @@ not describe, or whose aggregated dataset the database already holds (a
 package exported with it, read back), is refused, and named with the reason
 beside the database.
 -}
-withAggregates :: M.Map (UUID, UUID) Aggregate -> SimpleDatabase -> (SimpleDatabase, [Text])
+withAggregates :: M.Map (UUID, UUID) Aggregate -> SimpleDatabase -> Ready
 withAggregates aggregates db =
-    ( db
-        { sdbActivities = M.union (sdbActivities db) (M.fromList [(key, act) | (key, act, _) <- made])
-        , sdbTechFlows = M.union (sdbTechFlows db) (M.fromList [(tfId flow, flow) | (_, _, flow) <- made])
+    Ready
+        { rdDatabase =
+            db
+                { sdbActivities = M.union (sdbActivities db) (M.fromList [(key, act) | (key, act, _) <- made])
+                , sdbTechFlows = M.union (sdbTechFlows db) (M.fromList [(tfId flow, flow) | (_, _, flow) <- made])
+                }
+        , rdAggregates = M.withoutKeys aggregates (M.keysSet refusals)
+        , rdNotes = [itemized Refused (T.pack (show (M.size refusals)) <> " processes are not written as aggregated datasets:") (M.elems refusals) | not (M.null refusals)]
         }
-    , refusals
-    )
   where
-    (refusals, made) = partitionEithers (map one (M.toList aggregates))
+    (unwritten, made) = partitionEithers [either (\why -> Left (key, why)) Right (one (key, aggregate)) | (key, aggregate) <- M.toList aggregates]
+
+    refusals :: M.Map (UUID, UUID) Text
+    refusals = M.fromList unwritten
 
     one :: ((UUID, UUID), Aggregate) -> Either Text ((UUID, UUID), Activity, TechnosphereFlow)
     one (key, aggregate) = do
@@ -316,11 +324,9 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     shared = sharedActivityUUIDs db
     placed = placedLine opts db
 
-    {- The impact scores each aggregated dataset states, by its key; and the
-    process a life cycle model is made for states them too, as the result
-    of its model. -}
+    -- The impact scores each aggregated dataset states, by its key.
     results :: M.Map (UUID, UUID) [ImpactResult]
-    results = M.fromList ([(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)] <> [(key, agResults a) | (key, a@Aggregate{agModel = Just _}) <- M.toList (woAggregates opts)])
+    results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)]
 
     processes =
         [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) (M.findWithDefault [] pair results) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
@@ -486,7 +492,7 @@ writeILCDDatabase opts dir source =
             createDirectoryIfMissing True (dir </> "flows")
             createDirectoryIfMissing True (dir </> "flowproperties")
             createDirectoryIfMissing True (dir </> "unitgroups")
-            mapM_ (\(rel, bytes) -> BS.writeFile (dir </> nativePath rel) bytes) files
+            mapM_ (\(rel, bytes) -> let path = dir </> nativePath rel in createDirectoryIfMissing True (takeDirectory path) >> BS.writeFile path bytes) files
             pure (Right ())
   where
     -- ilcdFiles yields forward-slash package paths; rejoin with the native
@@ -533,11 +539,13 @@ placedLine opts db = placed
 
 -- | The package's files once every guard has passed, and the export's notes, the formulas computed once for both.
 packaged :: WriteOptions -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [ExportNote])
-packaged opts source = do
-    (db, notes) <- exportable opts source
-    scenario <- traverse (fmap fst . shapedFor opts) (woScenario opts)
-    let formulas = ilcdFormulas db
-        (models, modelNotes) = lifeCycleModels opts formulas db (fromMaybe db scenario)
+packaged asked source = do
+    Ready{rdDatabase = db, rdAggregates = written, rdNotes = notes} <- ready asked source
+    scenario <- traverse (\(AtValues at) -> AtValues . fst <$> shapedFor asked at) (woScenario asked)
+    -- A refused aggregated dataset has no model, and no scores to state.
+    let opts = asked{woAggregates = written}
+        formulas = ilcdFormulas db
+        (models, modelNotes) = lifeCycleModels opts formulas db (fromMaybe (AtValues db) scenario)
     pure (sortOn fst (filesWith opts formulas db ++ models), notes <> parameterNotes formulas db <> modelNotes)
 
 {- | The life cycle model of each aggregated dataset that asks for one, as
@@ -550,8 +558,8 @@ inside its own chain, both ends of a link are written on one side, a process
 exchanges a linked flow twice on one side, or the values move an amount the
 written process cannot follow, its formula being written as a value.
 -}
-lifeCycleModels :: WriteOptions -> Exported -> SimpleDatabase -> SimpleDatabase -> ([(FilePath, BS.ByteString)], [ExportNote])
-lifeCycleModels opts formulas db scenario =
+lifeCycleModels :: WriteOptions -> Exported -> SimpleDatabase -> AtValues -> ([(FilePath, BS.ByteString)], [ExportNote])
+lifeCycleModels opts formulas db (AtValues scenario) =
     ( [("lifecyclemodels/" <> uuidStr (modelUUID key) <> ".xml", TE.encodeUtf8 (renderLines xml)) | (key, Right xml) <- outcomes]
     , [itemized Refused (T.show (length refused) <> " life cycle models are not written:") refused | not (null refused)]
     )
@@ -579,14 +587,17 @@ lifeCycleModels opts formulas db scenario =
         let members = root : filter (/= root) (M.keys factors)
             index = M.fromList (zip members [0 :: Int ..])
         acts <- traverse (\key -> (,) key <$> activityOf key) members
+        let
+            byId = IM.fromList [(i, act) | ((_, act), i) <- zip acts [0 ..]]
         links <- concat <$> traverse (linksOf root index) acts
-        mapM_ (aloneOnItsSide index) links
+        mapM_ (aloneOnItsSide byId) links
         -- A process the chain reaches by no line the model can connect would take part in it unseen.
-        case [nameOf key | (key, i) <- M.toList index, i /= 0, i `notElem` concat [[cnUpstream c, cnDownstream c] | c <- links]] of
+        let connected = IS.fromList (concat [[cnUpstream c, cnDownstream c] | c <- links])
+        case [nameOf key | (key, i) <- M.toList index, i /= 0, not (IS.member i connected)] of
             unconnected : _ -> Left (unconnected <> " takes part in the chain by no line a model can connect")
             [] -> Right ()
         instances <- traverse (\(key, act) -> (,) (key, act) <$> settingsOf key act) acts
-        pure (modelXML root index factors links instances)
+        pure (modelXML root index factors (groupInOrder [(cnUpstream c, c) | c <- links]) instances)
 
     -- Each line of a process another process of the chain supplies, connected from the end written as an output.
     linksOf :: (UUID, UUID) -> M.Map (UUID, UUID) Int -> ((UUID, UUID), Activity) -> Either Text [Connection]
@@ -602,7 +613,7 @@ lifeCycleModels opts formulas db scenario =
             , let here = M.findWithDefault 0 key index
                   link
                     | supplier == root = Left ("its product is used inside its own chain, by " <> activityName act <> ", where a model leaves it free")
-                    | otherwise = case [exchangeIsInput r | Just s <- [M.lookup supplier (sdbActivities db)], r <- exchanges s, exchangeIsReference r, exchangeFlowId r == exchangeFlowId ex] of
+                    | otherwise = case [exchangeIsInput r | Just s <- [M.lookup supplier (sdbActivities db)], r <- nonPlainExchanges s, exchangeIsReference r, exchangeFlowId r == exchangeFlowId ex] of
                         [supplierInput]
                             | supplierInput == exchangeIsInput ex -> Left ("both ends of " <> EF.flowName db ex <> " between " <> nameOf supplier <> " and " <> activityName act <> " are written as " <> (if supplierInput then "inputs" else "outputs"))
                             | supplierInput -> Right (Connection here (exchangeFlowId ex) there "")
@@ -611,17 +622,27 @@ lifeCycleModels opts formulas db scenario =
             ]
 
     -- A connection names its flow at both ends, which tells a line apart only when it is the one of that flow on its side.
-    aloneOnItsSide :: M.Map (UUID, UUID) Int -> Connection -> Either Text ()
-    aloneOnItsSide index (Connection upstream flow downstream _) = do
-        once False upstream
-        once True downstream
+    aloneOnItsSide :: IM.IntMap Activity -> Connection -> Either Text ()
+    aloneOnItsSide byId (Connection upstream flow downstream _) = do
+        once AsOutput upstream
+        once AsInput downstream
       where
-        once :: Bool -> Int -> Either Text ()
-        once input i = case [act | (key, j) <- M.toList index, j == i, Just act <- [M.lookup key (sdbActivities db)]] of
-            act : _
-                | length [() | ex <- exchanges act, not (isBiosphereExchange ex), exchangeFlowId ex == flow, exchangeIsInput ex == input] /= 1 ->
-                    Left (activityName act <> " exchanges one flow more than once as " <> (if input then "an input" else "an output") <> ", which a connection cannot tell apart")
+        once :: Side -> Int -> Either Text ()
+        once side i = case IM.lookup i byId of
+            Just act
+                | length [() | ex <- nonPlainExchanges act, not (isBiosphereExchange ex), exchangeFlowId ex == flow, exchangeIsInput ex == isInput side] /= 1 ->
+                    Left (activityName act <> " exchanges one flow more than once as " <> sideName side <> ", which a connection cannot tell apart")
             _ -> Right ()
+
+        isInput :: Side -> Bool
+        isInput = \case
+            AsInput -> True
+            AsOutput -> False
+
+        sideName :: Side -> Text
+        sideName = \case
+            AsInput -> "an input"
+            AsOutput -> "an output"
 
     {- The values of the scenario that differ from the written process's own,
     by the names it writes; refused when a line would not follow them as the
@@ -640,18 +661,19 @@ lifeCycleModels opts formulas db scenario =
             known = M.fromList ([(T.toLower name, M.findWithDefault own name overrides) | (name, (Parameter{parameterDefinition = InputParameter own _}, _)) <- M.toList written] <> [(T.toLower name, v) | (name, (Parameter{parameterDefinition = CalculatedParameter _ _}, WrittenValue v _)) <- M.toList written])
             calculated = [(T.toLower name, formula) | (name, (Parameter{parameterDefinition = CalculatedParameter formula _}, WrittenFormula _)) <- M.toList written]
             values = fst (Expr.settle Expr.Volca known calculated)
-            followed i ex = maybe (Just (exchangeAmount ex)) (\name -> M.lookup (T.toLower name) values) (IM.lookup i (peLines (processExport formulas key)))
+            -- A line refers to a parameter only when its formula names one, as the file writes it; any other is written as its amount.
+            followed i ex = fromMaybe (exchangeAmount ex) ((`M.lookup` values) . T.toLower =<< IM.lookup i (peLines (processExport formulas key)))
             lagging =
                 [ EF.flowName db ex
                 | (i, ex, moved) <- zip3 [0 ..] (exchanges act) (maybe (exchanges act) exchanges (M.lookup key (sdbActivities scenario)))
-                , maybe True (not . (`Expr.agrees` exchangeAmount moved)) (followed i ex)
+                , not (Expr.agrees (followed i ex) (exchangeAmount moved))
                 ]
         case lagging of
             flow : _ -> Left ("the values move the " <> flow <> " of " <> activityName act <> ", which its written process cannot follow, a formula on the way being written as a value")
             [] -> Right (M.toList overrides)
 
-    modelXML :: (UUID, UUID) -> M.Map (UUID, UUID) Int -> M.Map (UUID, UUID) Double -> [Connection] -> [(((UUID, UUID), Activity), [(Text, Double)])] -> [Text]
-    modelXML root index factors links instances =
+    modelXML :: (UUID, UUID) -> M.Map (UUID, UUID) Int -> M.Map (UUID, UUID) Double -> M.Map Int (NE.NonEmpty Connection) -> [(((UUID, UUID), Activity), [(Text, Double)])] -> [Text]
+    modelXML root index factors outgoing instances =
         [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
         , "<lifeCycleModelDataSet xmlns=\"http://eplca.jrc.ec.europa.eu/ILCD/LifeCycleModel/2017\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" locations=\"../ILCDLocations.xml\" version=\"" <> formatVersion <> "\">"
         , "  <lifeCycleModelInformation>"
@@ -681,7 +703,7 @@ lifeCycleModels opts formulas db scenario =
         instanceXML :: (((UUID, UUID), Activity), [(Text, Double)]) -> [Text]
         instanceXML ((key, _), settings) =
             let i = M.findWithDefault 0 key index
-                outputs = M.toAscList (groupInOrder [(cnFlow c, c) | c <- links, cnUpstream c == i])
+                outputs = M.toAscList (groupInOrder [(cnFlow c, c) | c <- maybe [] NE.toList (M.lookup i outgoing)])
              in [attrOnlyOpen "processInstance" [("dataSetInternalID", T.show i), ("multiplicationFactor", formatDouble (M.findWithDefault 0 key factors))]]
                     ++ processReference "referenceToProcess" key
                     ++ (if null settings then [] else ["        <parameters>"] ++ [attrElem "parameter" [("name", name)] (formatDouble value) | (name, value) <- settings] ++ ["        </parameters>"])
@@ -718,6 +740,12 @@ data Connection = Connection
     -- ^ Where the downstream line says its supplier is, empty when it says nowhere.
     }
 
+-- | Processes at the values a life cycle model sets them to, which the written database is not.
+newtype AtValues = AtValues SimpleDatabase
+
+-- | Which side of a process a line is written on.
+data Side = AsInput | AsOutput
+
 -- | The identifier of a process's life cycle model, which its two own identifiers give.
 modelUUID :: (UUID, UUID) -> UUID
 modelUUID (actUUID, prodUUID) = UUID5.generateNamed ilcdExportNamespace (BS.unpack (TE.encodeUtf8 ("lifecycle-model:" <> uuidText actUUID <> ":" <> uuidText prodUUID)))
@@ -728,12 +756,23 @@ lines become each process's own before its lines go to their flows' units,
 so that a formula another reads keeps reading the amount in its own unit.
 -}
 exportable :: WriteOptions -> SimpleDatabase -> Either Text (SimpleDatabase, [ExportNote])
-exportable opts source = do
+exportable opts source = (\r -> (rdDatabase r, rdNotes r)) <$> ready opts source
+
+-- | A database ready to write, the aggregated datasets it holds, and what the export says of it.
+data Ready = Ready
+    { rdDatabase :: !SimpleDatabase
+    , rdAggregates :: !(M.Map (UUID, UUID) Aggregate)
+    -- ^ The aggregates asked that are written, the refused ones left out.
+    , rdNotes :: ![ExportNote]
+    }
+
+ready :: WriteOptions -> SimpleDatabase -> Either Text Ready
+ready opts source = do
     (shaped, notes) <- shapedFor opts source
-    let (db, unaggregated) = withAggregates (woAggregates opts) shaped
-    checkILCDExportable db
-    checkILCDSuppliers opts db
-    pure (db, notes <> [itemized Refused (T.pack (show (length unaggregated)) <> " processes are not written as aggregated datasets:") unaggregated | not (null unaggregated)])
+    let aggregated = withAggregates (woAggregates opts) shaped
+    checkILCDExportable (rdDatabase aggregated)
+    checkILCDSuppliers opts (rdDatabase aggregated)
+    pure aggregated{rdNotes = notes <> rdNotes aggregated}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text (SimpleDatabase, [ExportNote])

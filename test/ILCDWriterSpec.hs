@@ -30,7 +30,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft, isRight)
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -42,6 +42,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
     Aggregate (..),
+    AtValues (..),
     ImpactResult (..),
     WriteOptions (..),
     checkILCDExportable,
@@ -180,8 +181,19 @@ process's key.
 -}
 modelled :: SimpleDatabase -> SimpleDatabase -> (WriteOptions, (UUID, UUID))
 modelled db scenario = case M.keys (M.filter (not . M.null . activityParameters) (sdbActivities db)) of
-    key : _ -> (defaultWriteOptions{woAggregates = M.singleton key (anAggregate db){agModel = Just (M.singleton key 1)}, woScenario = Just scenario}, key)
+    key : _ -> (defaultWriteOptions{woAggregates = M.singleton key (anAggregate db){agModel = Just (M.singleton key 1)}, woScenario = Just (AtValues scenario)}, key)
     [] -> error "the fixture holds no process with parameters"
+
+{- | The fixture with each process's last line given its own amount as its
+formula, as an EcoSpold 2 line naming a variable no formula reads is read.
+-}
+numbered :: SimpleDatabase -> SimpleDatabase
+numbered db = db{sdbActivities = M.map lastNumbered (sdbActivities db)}
+  where
+    lastNumbered :: Activity -> Activity
+    lastNumbered a = case reverse (exchanges a) of
+        line : before | not (exchangeIsReference line), isNothing (exchangeFormula line) -> a{activityLines = packExchanges (reverse (withFormula (Just (ExchangeFormula Nothing (T.pack (show (exchangeAmount line))))) line : before))}
+        _ -> a
 
 {- | The parameterised fixture with @u@ at the value given, and the line
 computed from it multiplied by the factor given: by the same number when the
@@ -460,6 +472,21 @@ spec = describe "ILCD.Writer round-trip" $ do
             (files, notes) <- either (fail . T.unpack) pure (packaged opts db)
             [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID key) <> ".xml"] `shouldBe` []
             map enLevel notes `shouldContain` [Refused]
+
+        it "accept a life cycle model whose process has a line written as the number its formula is" $ do
+            db <- numbered . withParameters <$> loadFixture
+            let (opts, key) = modelled db db
+            (files, notes) <- either (fail . T.unpack) pure (packaged opts db)
+            [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID key) <> ".xml"] `shouldBe` [()]
+            map enLevel notes `shouldNotContain` [Refused]
+
+        it "write no life cycle model of a process whose aggregated dataset is refused" $ do
+            db <- withParameters <$> loadFixture
+            let (opts, _) = modelled db db
+                missing = (UUID.nil, UUID.nil)
+                asked = opts{woAggregates = M.insert missing (anAggregate db){agModel = Just (M.singleton missing 1)} (woAggregates opts)}
+            (files, _) <- either (fail . T.unpack) pure (packaged asked db)
+            [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID missing) <> ".xml"] `shouldBe` []
 
         it "accept a multi-output activity split into several processes" $
             schemaErrors (ilcdFiles defaultWriteOptions multiOutputDb) >>= (`shouldBe` "")
