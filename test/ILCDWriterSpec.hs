@@ -458,11 +458,12 @@ spec = describe "ILCD.Writer round-trip" $ do
         it "leave out the date of last revision of a process stating no version, and say so in one note" $ do
             db <- everyField <$> loadFixture
             let unversioned = db{sdbActivities = M.map (\a -> a{activityEdition = (activityEdition a){edVersion = Nothing}}) (sdbActivities db)}
-            case packaged defaultWriteOptions unversioned of
+            -- The aggregated dataset asked is a copy of its process and counts as one more.
+            case packaged (withAggregate unversioned) unversioned of
                 Left err -> expectationFailure (T.unpack err)
                 Right (files, notes) -> do
                     processTexts files `shouldSatisfy` all (\xml -> not ("publicationAndOwnership" `T.isInfixOf` xml) && "<common:timeStamp>2024-09-06T00:00:00</common:timeStamp>" `T.isInfixOf` xml)
-                    [enCount n | n <- notes, "no version" `T.isInfixOf` enSentence n] `shouldBe` [M.size (sdbActivities db)]
+                    [enCount n | n <- notes, "no version" `T.isInfixOf` enSentence n] `shouldBe` [M.size (sdbActivities db) + 1]
                     schemaErrors files >>= (`shouldBe` "")
 
         it "write a version stated without a revision date alone in its administrative information" $ do

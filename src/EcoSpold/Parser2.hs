@@ -537,7 +537,7 @@ and the revision its file attributes give, major and minor. The release is
 the version of the format, not of the dataset, and is not read.
 -}
 datasetEdition :: DatasetDocs -> EditionReading
-datasetEdition d = editionReading (leadingYear (ddStartDate d)) (leadingYear (ddEndDate d)) revision
+datasetEdition d = editionReading StatedEdition{seReferenceYear = leadingYear (ddStartDate d), seValidUntil = leadingYear (ddEndDate d), seVersion = revision}
   where
     revision :: Either Text (Maybe DatasetVersion)
     revision = case (T.strip (ddMajorRevision d), T.strip (ddMinorRevision d)) of

@@ -1292,9 +1292,19 @@ data EditionReading = EditionReading
     , erLeftOut :: ![Text]
     }
 
--- | The edition three stated values make, each that does not read left out and named.
-editionReading :: Either Text (Maybe Year) -> Either Text (Maybe Year) -> Either Text (Maybe DatasetVersion) -> EditionReading
-editionReading reference validUntil version =
+{- | The values a dataset states for its edition, as read: each a value, none,
+or the text that does not read. Named, so a reader cannot give the last year
+for the first.
+-}
+data StatedEdition = StatedEdition
+    { seReferenceYear :: !(Either Text (Maybe Year))
+    , seValidUntil :: !(Either Text (Maybe Year))
+    , seVersion :: !(Either Text (Maybe DatasetVersion))
+    }
+
+-- | The edition the stated values make, each that does not read left out and named.
+editionReading :: StatedEdition -> EditionReading
+editionReading StatedEdition{seReferenceYear = reference, seValidUntil = validUntil, seVersion = version} =
     EditionReading
         { erEdition = Edition (fromRight Nothing reference) (fromRight Nothing validUntil) (fromRight Nothing version)
         , erLeftOut = lefts [void reference, void validUntil, void version]

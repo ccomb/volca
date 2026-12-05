@@ -30,14 +30,14 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_)
+import Control.Monad (foldM, forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Char (isAlpha, isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (fromRight, partitionEithers)
+import Data.Either (fromRight, lefts, partitionEithers)
 import Data.Function (on)
 import Data.Indexing (groupInOrder)
 import Data.List (find, groupBy, sortOn, uncons)
@@ -79,7 +79,8 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprExchanges :: ![ILCDExchangeRaw]
     , iprClassifications :: !(M.Map Text Text)
     , iprProcessType :: !Text -- ILCD <typeOfDataSet> value (e.g. "Unit process, single operation"); "" when absent
-    , iprLastRevised :: !(Either Text (Maybe Day)) -- dateOfLastRevision, else dataEntryBy/timeStamp, the last time the dataset was saved; Left, naming the field, when it is not a date
+    , iprLastRevised :: !(Maybe Day) -- dateOfLastRevision, else dataEntryBy/timeStamp, the last time the dataset was saved
+    , iprUnreadDates :: ![Text] -- each of those two dates that does not read, naming its field
     , iprDocumentation :: ![DocSection] -- its technology and time period, then the source datasets it cites, one section per role
     , iprDescription :: ![Text] -- the general comment of its dataSetInformation, by paragraphs
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
@@ -953,6 +954,10 @@ parseProcessXML bytes =
 
     buildProcess s = do
         uuid <- UUID.fromText (psUUID s)
+        -- The date of last revision says just that; the time of entry stands in when it is absent or does not read.
+        let revisedAt, enteredAt :: Either Text (Maybe Day)
+            revisedAt = first ("dateOfLastRevision: " <>) (readIsoDate (psRevision s))
+            enteredAt = first ("timeStamp: " <>) (readIsoDate (psTimeStamp s))
         if T.null (psBaseName s)
             then Nothing
             else
@@ -965,24 +970,16 @@ parseProcessXML bytes =
                         , iprExchanges = reverse (psExchanges s)
                         , iprClassifications = psClassifications s
                         , iprProcessType = psProcessType s
-                        , iprLastRevised = lastRevised s
+                        , iprLastRevised = fromRight Nothing revisedAt <|> fromRight Nothing enteredAt
+                        , iprUnreadDates = lefts [void revisedAt, void enteredAt]
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
                                 ++ citationSections (reverse (psCited s))
                         , iprDescription = maybe [] (paragraphsOf . snd) (psDescription s)
-                        , iprEdition = editionReading (leadingYear (psReferenceYear s)) (leadingYear (psValidUntil s)) (statedAs dottedVersion (psVersion s))
+                        , iprEdition = editionReading StatedEdition{seReferenceYear = leadingYear (psReferenceYear s), seValidUntil = leadingYear (psValidUntil s), seVersion = statedAs dottedVersion (psVersion s)}
                         , iprParameters = reverse (psParameters s)
                         }
-
-{- | The last time a process was revised: its date of last revision, which says
-just that, else the time its data was entered. The field the date was read
-from names a date that does not read.
--}
-lastRevised :: ProcState -> Either Text (Maybe Day)
-lastRevised s
-    | T.null (T.strip (psRevision s)) = first ("timeStamp: " <>) (readIsoDate (psTimeStamp s))
-    | otherwise = first ("dateOfLastRevision: " <>) (readIsoDate (psRevision s))
 
 {- | A version as ILCD writes it, @MM.mm@ or @MM.mm.iii@: two or three numbers
 between dots, each within the digits ILCD gives it.
@@ -1057,7 +1054,7 @@ parseProcessFilesParallel built files = do
     parseOneFile path = do
         bytes <- readILCDFile path
         let parsed = parseProcessXML bytes
-        forM_ (parsed >>= either Just (const Nothing) . iprLastRevised) $ \reason ->
+        forM_ (maybe [] iprUnreadDates parsed) $ \reason ->
             reportProgress Warning (path ++ ": " ++ T.unpack reason)
         forM_ (maybe [] formulaSaid parsed) $ \sentence ->
             reportProgress Warning (path ++ ": " ++ T.unpack sentence)
@@ -1292,7 +1289,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                 else Just (ILCDProcessType{iptLabel = iprProcessType p})
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
-        , activityDates = noDates{datesLastRevised = fromRight Nothing (iprLastRevised p)}
+        , activityDates = noDates{datesLastRevised = iprLastRevised p}
         , activityEdition = erEdition (iprEdition p)
         }
   where

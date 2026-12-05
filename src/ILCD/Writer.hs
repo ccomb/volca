@@ -840,7 +840,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedRevisions shaped}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedRevisions (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped

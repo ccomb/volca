@@ -112,7 +112,7 @@ import qualified BrightwayExcel.Parser as BrightwayExcel
 import qualified Codec.Compression.Zstd as Zstd
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async
-import Control.DeepSeq (rnf)
+import Control.DeepSeq (force, rnf)
 import Control.Exception (SomeException, catch, evaluate)
 import Control.Monad
 import Data.Bits (xor)
@@ -292,7 +292,8 @@ data Harvest = Harvest
     -}
     , hvEditionsLeftOut :: ![[T.Text]]
     {- ^ What each dataset read left out of its edition, one entry per dataset
-    as the file holds it rather than per process its allocation gives: see
+    that left something out, as the file holds it rather than per process its
+    allocation gives: see
     'editionWarning'. Filled from the datasets before allocation, not by
     'harvestOf'.
     -}
@@ -1910,7 +1911,9 @@ loadEcoSpoldFiles opts files = do
         case unread <> unreadableNames of
             (refusal : rest) -> return $ Left (refusal NE.:| rest)
             [] -> do
-                let !harvested = (harvestOf (concat keyed)){hvEditionsLeftOut = map pdEditionLeftOut (concatMap snd oks)}
+                -- Forced whole here, so the list holds no dataset of this worker past its return.
+                let !leftOut = force (filter (not . null) (map pdEditionLeftOut (concatMap snd oks)))
+                    !harvested = (harvestOf (concat keyed)){hvEditionsLeftOut = leftOut}
                 -- Each exchange is worked out here, on this worker's core: the formula
                 -- kept on one is otherwise worked out later by the one thread that
                 -- forces the whole database.

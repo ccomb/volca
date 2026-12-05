@@ -352,7 +352,12 @@ spec = do
             fmap (erEdition . iprEdition) reading `shouldBe` Just (Edition (mkYear 2015) (mkYear 2010) (mkDatasetVersion 1 2 3))
 
         it "takes the date of last revision over the time of entry" $
-            fmap iprLastRevised reading `shouldBe` Just (Right (Just (fromGregorian 2020 1 1)))
+            fmap iprLastRevised reading `shouldBe` Just (Just (fromGregorian 2020 1 1))
+
+        it "takes the time of entry when the date of last revision does not read, and names that date" $ do
+            let unread = parseProcessXML (TE.encodeUtf8 (T.replace "2020-01-01T00:00:00" "soon" (TE.decodeUtf8 (documentedProcess "2015" "2010" "01.02.003"))))
+            fmap iprLastRevised unread `shouldBe` Just (Just (fromGregorian 2019 5 5))
+            fmap (map (T.isPrefixOf "dateOfLastRevision") . iprUnreadDates) unread `shouldBe` Just [True]
 
         it "leaves out a year of five digits and a version past its groups, naming them" $
             fmap ((\r -> (erEdition r, erLeftOut r)) . iprEdition) (parseProcessXML (documentedProcess "20100" "2020" "100.00.000"))

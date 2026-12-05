@@ -1146,8 +1146,8 @@ datasetLines opts res num (key, act) =
     referenceAmount = sum [writtenAmount ex | (_, ex) <- w1Lines w, exchangeIsReference ex]
     -- 5 is the format's multi-output process, 1 its unit process.
     kind = if makesCoproducts act then "5" else "1"
-    -- The dataset's own version when it states one the format can hold; else the release's, else the schema's first.
-    version = fromMaybe (maybe "1.0" (\r -> if isDatasetVersion (releaseVersion r) then releaseVersion r else "1.0") (woRelease opts)) (ecoSpold1Version =<< edVersion (activityEdition act))
+    -- The dataset's own version; else the release's; else 0.0, which the schema accepts and the reader takes back as no version.
+    version = maybe (maybe "0.0" (\r -> if isDatasetVersion (releaseVersion r) then releaseVersion r else "0.0") (woRelease opts)) ecoSpold1Version (edVersion (activityEdition act))
 
     allocationLines :: Allocation1 -> [Text]
     allocationLines k =
@@ -1166,13 +1166,11 @@ datasetLines opts res num (key, act) =
 
 {- | A dataset version as the format writes it, a decimal number with no
 trailing zero, as the reader takes it back: 02.20 is @2.2@, 02.01 is @2.01@,
-01.00 is @1.0@. Nothing for one with an internal version, which a decimal
-number cannot hold.
+01.00 is @1.0@. A decimal number has no place for the internal version
+(02.01.003 is written @2.01@), so only that part is lost.
 -}
-ecoSpold1Version :: DatasetVersion -> Maybe Text
-ecoSpold1Version v
-    | dvInternal v == 0 = Just (T.pack (show (dvMajor v)) <> "." <> decimals)
-    | otherwise = Nothing
+ecoSpold1Version :: DatasetVersion -> Text
+ecoSpold1Version v = T.pack (show (dvMajor v)) <> "." <> decimals
   where
     decimals :: Text
     decimals = case T.dropWhileEnd (== '0') (T.justifyRight 2 '0' (T.pack (show (dvMinor v)))) of

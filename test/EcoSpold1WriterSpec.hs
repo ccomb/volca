@@ -621,7 +621,7 @@ spec :: Spec
 spec = do
     describe "the EcoSpold 1 schema" $ do
         it "accepts a dataset citing its release, its version as the schema spells one or not" $
-            forM_ [("2.2", "2.2"), ("2026 v1", "1.0")] $ \(stated, written) -> do
+            forM_ [("2.2", "2.2"), ("2026 v1", "0.0")] $ \(stated, written) -> do
                 let opts = (canonicalWriterOptions exportDay){woRelease = Just (Release "Inventory" stated Nothing), woLicence = LicenceStandard CC0}
                 xml <- writeOk opts (linkedDb supplierLink)
                 T.isInfixOf (" version=\"" <> written <> "\" internalVersion=\"" <> written <> "\" ") xml `shouldBe` True
@@ -913,6 +913,13 @@ spec = do
             case roundTrip sdb{sdbActivities = M.map (\a -> a{activityEdition = noEdition{edVersion = stated}}) (sdbActivities sdb)} of
                 Left err -> expectationFailure ("round-trip failed: " ++ err)
                 Right sdb' -> map (edVersion . activityEdition) (M.elems (sdbActivities sdb')) `shouldSatisfy` (\vs -> not (null vs) && all (== stated) vs)
+
+        it "reads back no version from a dataset stating none, and the major and minor parts of one with an internal version" $ do
+            sdb <- fixtureDb
+            forM_ [(Nothing, Nothing), (mkDatasetVersion 2 1 3, mkDatasetVersion 2 1 0)] $ \(stated, back) ->
+                case roundTrip sdb{sdbActivities = M.map (\a -> a{activityEdition = noEdition{edVersion = stated}}) (sdbActivities sdb)} of
+                    Left err -> expectationFailure ("round-trip failed: " ++ err)
+                    Right sdb' -> map (edVersion . activityEdition) (M.elems (sdbActivities sdb')) `shouldSatisfy` (\vs -> not (null vs) && all (== back) vs)
 
         -- The period the writer states is the year of a date, not the years the data holds for.
         it "reads back no year of data from the period it dated itself, by the creation or by the export" $ do

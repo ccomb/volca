@@ -1020,11 +1020,12 @@ by the export, is not the source's, and gives no year.
 -}
 datasetEdition :: DatasetDocs -> EditionReading
 datasetEdition d
-    | ddTimePeriod d `elem` [undatedPeriod, createdPeriod] = editionReading (Right Nothing) (Right Nothing) version
-    | otherwise = editionReading (leadingYear (ddPeriodStart d)) (leadingYear (ddPeriodEnd d)) version
+    | ddTimePeriod d `elem` [undatedPeriod, createdPeriod] = editionReading StatedEdition{seReferenceYear = Right Nothing, seValidUntil = Right Nothing, seVersion = version}
+    | otherwise = editionReading StatedEdition{seReferenceYear = leadingYear (ddPeriodStart d), seValidUntil = leadingYear (ddPeriodEnd d), seVersion = version}
   where
+    -- Version 0.0 is the one a dataset with no edition is given, by the VoLCA writer among others.
     version :: Either Text (Maybe DatasetVersion)
-    version = statedAs decimalVersion (ddVersion d)
+    version = mfilter (\v -> Just v /= mkDatasetVersion 0 0 0) <$> statedAs decimalVersion (ddVersion d)
 
 {- | The version EcoSpold 1 states, a decimal number: @2.2@ is version 02.20,
 @2.01@ is 02.01, @2@ is 02.00. A fraction of three digits or more has no place
