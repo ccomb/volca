@@ -379,7 +379,7 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
 
     -- The owner, when a process names it, then the reviewers.
     citedContacts :: Declarations -> [Contact]
-    citedContacts d = [dcOwner d | owned] ++ foldMap rvReviewers (reviewOf (dcProfile d))
+    citedContacts d = [dcOwner d | owned] ++ foldMap (NE.toList . rvReviewers) (reviewOf (dcProfile d))
 
     -- A process names its owner beside its version only: without one anywhere, the owner's dataset would be cited by none.
     owned :: Bool
@@ -1343,7 +1343,7 @@ reviewBlock r =
         ++ ["        </review>", "    </validation>"]
   where
     indicator :: Aspect -> Text
-    indicator aspect = attrOnly "common:dataQualityIndicator" [("name", aspectName aspect), ("value", levelName (rtLevel rating)), ("ext:numericValue", T.pack (show (scoreValue (rtScore rating))))]
+    indicator aspect = attrOnly "common:dataQualityIndicator" [("name", aspectName aspect), ("value", levelName (rtLevel rating)), ("ext:numericValue", formatDouble (scoreValue (rtScore rating)))]
       where
         rating :: Rating
         rating = ratingOf (rvQuality r) aspect
@@ -1370,7 +1370,7 @@ ilcdProcessTypes =
     ]
 
 {- | Native-type display label, across all source formats (the value
-'processTypeBlock' writes when ILCD lists it). 'Nothing' when no native type is set.
+'modellingBlock' writes when ILCD lists it). 'Nothing' when no native type is set.
 -}
 nativeTypeLabel :: Maybe NativeActivityType -> Maybe Text
 nativeTypeLabel nt = case nt of
@@ -1465,7 +1465,7 @@ database states, naming the processes.
 -}
 declaredNote :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
 declaredNote declarations db =
-    [ itemized Changed (T.pack (show (length named)) <> " processes declare the owner, the compliance systems" <> reviewed d <> " the export request gives, which their database does not state:") named
+    [ itemized Changed (T.pack (show (length named)) <> " processes declare the compliance systems" <> reviewed d <> " the export request gives, and its owner where they state a version, which their database does not state:") named
     | not (null named)
     , Just d <- [declarations]
     ]
@@ -1476,11 +1476,11 @@ declaredNote declarations db =
     reviewed :: Declarations -> Text
     reviewed d = maybe "" (const " and the review") (reviewOf (dcProfile d))
 
--- | A source dataset the package writes: its identifier, its name, its class when it has one, and where to read it.
+-- | A source dataset the package writes: its identifier, its name, its class, and where to read it.
 data SourceDataset = SourceDataset
     { sdId :: !Text
     , sdName :: !Text
-    , sdClass :: !(Maybe Text)
+    , sdClass :: !Text
     , sdLink :: !(Maybe Text)
     }
 
@@ -1489,18 +1489,18 @@ network gives it, which a process names as the format it is written in. Its
 class tells a reader it is a format, not a source of data.
 -}
 formatSource :: SourceDataset
-formatSource = SourceDataset{sdId = "a97a0155-0234-4b87-b4ce-a45da52f2a40", sdName = "ILCD format " <> formatVersion, sdClass = Just "Data set formats", sdLink = Nothing}
+formatSource = SourceDataset{sdId = "a97a0155-0234-4b87-b4ce-a45da52f2a40", sdName = "ILCD format " <> formatVersion, sdClass = "Data set formats", sdLink = Nothing}
 
 -- | The source dataset of a compliance system, under the network's identifier, in the class a reader leaves out of the literature.
 systemSource :: ComplianceSystem -> SourceDataset
-systemSource s = SourceDataset{sdId = systemSourceId s, sdName = systemSourceName s, sdClass = Just "Compliance systems", sdLink = Nothing}
+systemSource s = SourceDataset{sdId = systemSourceId s, sdName = systemSourceName s, sdClass = "Compliance systems", sdLink = Nothing}
 
 {- | The source dataset of a review report, under an identifier its title and
 link give, in the class of the publications: a document the datasets cite,
 which a reader lists among the literature.
 -}
 reportSource :: Report -> SourceDataset
-reportSource r = SourceDataset{sdId = uuidText (minted ("review-report:" <> T.pack (show (rpTitle r, linkText <$> rpLink r)))), sdName = rpTitle r, sdClass = Just "Publications and communications", sdLink = linkText <$> rpLink r}
+reportSource r = SourceDataset{sdId = uuidText (minted ("review-report:" <> T.pack (show (rpTitle r, linkText <$> rpLink r)))), sdName = rpTitle r, sdClass = "Publications and communications", sdLink = linkText <$> rpLink r}
 
 -- | The identifier of a contact's dataset, which all its fields give: two people of one name are two contacts.
 contactUUID :: Contact -> UUID
@@ -1540,7 +1540,7 @@ sourceXML src =
     , elem' "common:UUID" (sdId src)
     , attrElem "common:shortName" [("xml:lang", "en")] (sdName src)
     ]
-        ++ concat [["      <classificationInformation>", "        <common:classification>", attrElem "common:class" [("level", "0")] cls, "        </common:classification>", "      </classificationInformation>"] | Just cls <- [sdClass src]]
+        ++ ["      <classificationInformation>", "        <common:classification>", attrElem "common:class" [("level", "0")] (sdClass src), "        </common:classification>", "      </classificationInformation>"]
         ++ [attrOnly "referenceToDigitalFile" [("uri", uri)] | Just uri <- [sdLink src]]
         ++ [ "    </dataSetInformation>"
            , "  </sourceInformation>"

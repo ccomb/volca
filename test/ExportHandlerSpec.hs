@@ -30,7 +30,7 @@ import Data.Foldable (for_)
 import Data.List (isPrefixOf, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -721,7 +721,7 @@ spec = do
         it "reads the declarations of a supporting and of a primary dataset" $
             map (fmap (void . derDeclarations) . declaring . T.decodeUtf8 . BL.toStrict) [supportingDeclarations, primaryDeclarations] `shouldBe` [Just (Just ()), Just (Just ())]
 
-        it "refuses a score of 6, a link that is not on the web, an unknown version, a primary dataset without review, and a contact without a name" $
+        it "refuses a score of 6, a link that is not on the web, an unknown version, a primary dataset without review, a contact without a name, no reviewer, and a reviewer named twice" $
             map
                 (isNothing . declaring)
                 [ primaryWith "\"score\":1" "\"score\":6"
@@ -729,8 +729,13 @@ spec = do
                 , primaryWith "\"ef\":\"3.1\"" "\"ef\":\"3.2\""
                 , "{\"owner\":{\"name\":\"Data owner\"},\"profile\":{\"primary\":{\"ef\":\"3.1\",\"rules\":\"pef-method\"}}}"
                 , primaryWith "\"name\":\"First reviewer\"" "\"name\":\" \""
+                , T.replace "\"reviewers\":[{\"name\":\"First reviewer\",\"email\":\"reviewer@example.org\"},{\"name\":\"Data owner\"}]" "\"reviewers\":[]" (T.decodeUtf8 (BL.toStrict primaryDeclarations))
+                , primaryWith "{\"name\":\"Data owner\"}]" "{\"name\":\"Data owner\"},{\"name\":\"Data owner\"}]"
                 ]
-                `shouldBe` replicate 5 True
+                `shouldBe` replicate 7 True
+
+        it "reads an overall score that is the mean of the others" $
+            isJust (declaring (primaryWith "\"score\":2.25" "\"score\":2.75")) `shouldBe` True
 
         it "refuses a target naming two kinds at once" $
             isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\",\"database\":\"b\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True

@@ -53,6 +53,9 @@ import Control.Lens ((&), (?~))
 import Data.Aeson (FromJSON (..), Options (..), SumEncoding (..), ToJSON (..), Value, defaultOptions, genericParseJSON, genericToJSON, withText)
 import Data.Aeson.Types (Parser)
 import Data.Char (isSpace, toLower)
+import Data.Containers.ListUtils (nubOrd)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToSchema (..), format, fromAesonOptions, genericDeclareNamedSchema, maximum_, minimum_, type_)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -170,7 +173,8 @@ instance ToSchema Rules where
 -- | The review that qualifies a primary dataset.
 data Review = Review
     { rvIndependence :: !Independence
-    , rvReviewers :: ![Contact]
+    , rvReviewers :: !(NonEmpty Contact)
+    -- ^ Each once: the profile wants a reviewer, and one named twice is refused
     , rvReport :: !Report
     -- ^ The complete review report, which the profile requires
     , rvQuality :: !Quality
@@ -179,7 +183,11 @@ data Review = Review
     deriving (ToJSON, ToSchema) via (Stripped Review)
 
 instance FromJSON Review where
-    parseJSON = parseClosed
+    parseJSON v = do
+        r <- parseClosed v
+        if length (nubOrd (NE.toList (rvReviewers r))) < length (rvReviewers r)
+            then fail "reviewers: each reviewer once"
+            else pure r
 
 {- | The kinds of review the profile accepts for a primary dataset:
 @accredited-third-party@, @independent-external@, @independent-panel@.
@@ -323,28 +331,31 @@ instance FromJSON Level where
 instance ToSchema Level where
     declareNamedSchema _ = pure (codeSchema "Level" levelCode)
 
--- | A score from 1 to 5. Built by 'score' only.
-newtype Score = Score Int
+{- | A score from 1 to 5, a real number as the profile's extension types it:
+the overall rating is often the mean of the others, such as 2.25. Built by
+'score' only.
+-}
+newtype Score = Score Double
     deriving (Eq, Show)
 
--- | The score, when it is from 1 to 5.
-score :: Int -> Maybe Score
+-- | The score, when it is from 1 to 5 (which leaves out a number that is not finite).
+score :: Double -> Maybe Score
 score n
     | n >= 1 && n <= 5 = Just (Score n)
     | otherwise = Nothing
 
 -- | The score, as a number.
-scoreValue :: Score -> Int
+scoreValue :: Score -> Double
 scoreValue (Score n) = n
 
 instance ToJSON Score where
     toJSON = toJSON . scoreValue
 
 instance FromJSON Score where
-    parseJSON v = parseJSON v >>= maybe (fail "score: a whole number from 1 to 5") pure . score
+    parseJSON v = parseJSON v >>= maybe (fail "score: a number from 1 to 5") pure . score
 
 instance ToSchema Score where
-    declareNamedSchema _ = pure (NamedSchema (Just "Score") (mempty & type_ ?~ OpenApiInteger & minimum_ ?~ 1 & maximum_ ?~ 5))
+    declareNamedSchema _ = pure (NamedSchema (Just "Score") (mempty & type_ ?~ OpenApiNumber & minimum_ ?~ 1 & maximum_ ?~ 5))
 
 -- | A person or an organisation, by name, and its email when given. Built by 'contact' only.
 data Contact = Contact

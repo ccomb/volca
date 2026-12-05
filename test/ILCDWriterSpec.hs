@@ -150,7 +150,7 @@ primaryDeclarations =
         [ "{\"owner\":{\"name\":\"Data owner\"},\"profile\":{\"primary\":{\"ef\":\"3.1\",\"rules\":\"pef-method\",\"review\":{"
         , "\"independence\":\"independent-external\",\"reviewers\":[{\"name\":\"First reviewer\",\"email\":\"reviewer@example.org\"},{\"name\":\"Data owner\"}],"
         , "\"report\":{\"title\":\"Review of the data\",\"link\":\"https://example.org/review.pdf#page=3\"},"
-        , "\"quality\":{\"technological\":{\"level\":\"very-good\",\"score\":1},\"time\":{\"level\":\"good\",\"score\":2},\"geographical\":{\"level\":\"fair\",\"score\":3},\"precision\":{\"level\":\"good\",\"score\":2},\"overall\":{\"level\":\"good\",\"score\":2}}}}}}"
+        , "\"quality\":{\"technological\":{\"level\":\"very-good\",\"score\":1},\"time\":{\"level\":\"good\",\"score\":2},\"geographical\":{\"level\":\"fair\",\"score\":3},\"precision\":{\"level\":\"good\",\"score\":2},\"overall\":{\"level\":\"good\",\"score\":2.25}}}}}}"
         ]
 
 -- | The declarations a request gives, read as the export reads them.
@@ -511,11 +511,11 @@ spec = describe "ILCD.Writer round-trip" $ do
             db <- everyField <$> loadFixture
             let files = ilcdFiles defaultWriteOptions{woDeclarations = Just d} db
                 ratings =
-                    [ "<common:dataQualityIndicator name=\"Technological representativeness\" value=\"Very good\" ext:numericValue=\"1\"/>"
-                    , "<common:dataQualityIndicator name=\"Time representativeness\" value=\"Good\" ext:numericValue=\"2\"/>"
-                    , "<common:dataQualityIndicator name=\"Geographical representativeness\" value=\"Fair\" ext:numericValue=\"3\"/>"
-                    , "<common:dataQualityIndicator name=\"Precision\" value=\"Good\" ext:numericValue=\"2\"/>"
-                    , "<common:dataQualityIndicator name=\"Overall quality\" value=\"Good\" ext:numericValue=\"2\"/>"
+                    [ "<common:dataQualityIndicator name=\"Technological representativeness\" value=\"Very good\" ext:numericValue=\"1.0\"/>"
+                    , "<common:dataQualityIndicator name=\"Time representativeness\" value=\"Good\" ext:numericValue=\"2.0\"/>"
+                    , "<common:dataQualityIndicator name=\"Geographical representativeness\" value=\"Fair\" ext:numericValue=\"3.0\"/>"
+                    , "<common:dataQualityIndicator name=\"Precision\" value=\"Good\" ext:numericValue=\"2.0\"/>"
+                    , "<common:dataQualityIndicator name=\"Overall quality\" value=\"Good\" ext:numericValue=\"2.25\"/>"
                     ]
             map declaredSystems (processTexts files)
                 `shouldSatisfy` all (== ["0eb2b770-2cb1-43cf-9fbc-215df36fe9f0", "1ea48531-e397-4ca7-ac08-056e4fa11826", "1adb438d-4a8b-4919-885e-0a66da3c0f2a", "d92a1a12-2545-49e2-a585-55c259997756", "779fb9ea-de54-4707-b7fc-6154661552b5"])
