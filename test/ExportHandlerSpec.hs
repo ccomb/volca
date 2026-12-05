@@ -56,7 +56,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (buildFromSimple, drained, install, kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
-import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeIsReference, exchanges, noDocumentation, packExchanges, withFormula)
+import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeAmount, exchangeIsReference, exchanges, noDocumentation, packExchanges, withAmount, withFormula)
 import UnitConversion (defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -237,11 +237,6 @@ modelInstances xml = [(attribute "refObjectId=\"" chunk, read (T.unpack (attribu
   where
     attribute key = T.takeWhile (/= '"') . T.drop (T.length key) . snd . T.breakOn key
 
-{- | The life cycle model of a box of five parts, its processes read back:
-each instance's process and factor, and each connection as the upstream
-process, the flow and the downstream process, by their activities.
--}
-
 {- | The instances of the model of a sample process, each with its factor,
 once it is checked that they rebuild the aggregated dataset's emissions: the
 emissions of each process read back, times its factor, summed.
@@ -263,6 +258,10 @@ rebuiltModel asked = do
     and (M.intersectionWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt aggregated) `shouldBe` True
     pure instances
 
+{- | The life cycle model of a box of five parts, its processes read back:
+each instance's process and factor, and each connection as the upstream
+process, the flow and the downstream process, by their activities.
+-}
 modelOfBox :: [ParameterValue] -> IO ([(Text, Double)], [(UUID.UUID, UUID.UUID, UUID.UUID)])
 modelOfBox = handModel id
 
@@ -372,7 +371,12 @@ boxWithBin db =
 sameSide :: SimpleDatabase -> SimpleDatabase
 sameSide db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex then ex{techRole = ReferenceInput, techAmount = 1} else ex | ex <- exchanges a]}) (bin, wasteFlow) (sdbActivities db)}
 
--- | The part takes its granulate by two lines.
+{- | The part takes its granulate by two lines.
+| The box written for two boxes, and the washing of its parts using some of them.
+-}
+boxesForWashing :: SimpleDatabase -> SimpleDatabase
+boxesForWashing db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked box (techInput boxFlow 0.1)])}) (washing, washingFlow) (M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex then withAmount 2 ex else withAmount (2 * exchangeAmount ex) ex | ex <- exchanges a]}) (box, boxFlow) (sdbActivities db))}
+
 takenTwice :: SimpleDatabase -> SimpleDatabase
 takenTwice db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked granulate (techInput granulateFlow 0.01)])}) (part, partFlow) (sdbActivities db)}
 
@@ -529,6 +533,13 @@ spec = do
 
         it "writes no model whose link has both ends on one side" $
             handModel (sameSide . boxWithBin) [] >>= (`shouldBe` ([], []))
+
+        it "lets the process asked make one unit of its product, written for two, and its second instance the rest" $ do
+            (instances, connections) <- handModel boxesForWashing []
+            case [factor | (ref, factor) <- instances, ref == UUID.toText box] of
+                [first', second'] -> (first', second' > 0) `shouldBe` (0.5, True)
+                factors -> expectationFailure ("expected the box twice, got " <> show factors)
+            [c | c@(_, flow, _) <- connections, flow == boxFlow] `shouldBe` [(box, boxFlow, washing)]
 
         it "writes as one line the lines a process takes of one flow from one supplier, so that its model connects them" $ do
             (instances, connections) <- handModel takenTwice []

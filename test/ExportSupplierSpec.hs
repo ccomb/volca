@@ -108,6 +108,15 @@ spec = do
             ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = dependencies} (makingPower (fixture "BR"))
                 `shouldSatisfy` either ("power station" `T.isInfixOf`) (const False)
 
+        it "keeps an input on its supplier in a dependency when an export with models merges the lines before it" $ do
+            let opts =
+                    ILCD.defaultWriteOptions
+                        { ILCD.woDependencies = Dependencies (M.singleton (millU, yarnU, 3) (Elsewhere "background" "power, CH" "CH" PositiveReference [] "" []))
+                        , ILCD.woAggregates = M.singleton (ginAU, fibreAU) (ILCD.Aggregate M.empty [] (Just (M.singleton (ginAU, fibreAU) 1)))
+                        }
+            (files, _) <- either (fail . T.unpack) pure (ILCD.packaged opts (fibreTwice (fixture "BR")))
+            [() | (path, bytes) <- files, path == "processes/" <> UUID.toString millU <> ".xml", "<location>CH</location>" `T.isInfixOf` TE.decodeUtf8 bytes] `shouldBe` [()]
+
         it "refuses an input linked to a process neither it nor a dependency holds" $
             ILCD.writeILCDArchive ILCD.defaultWriteOptions (linkedPower marketU (fixture "BR")) `shouldSatisfy` isLeft
 
@@ -236,6 +245,10 @@ makingPower db = db{sdbActivities = M.insert (marketCHU, powerU) (activity "powe
 -- | The mill's power linked to this process.
 linkedPower :: UUID -> SimpleDatabase -> SimpleDatabase
 linkedPower supplier db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeFlowId ex == powerU then ex{techActivityLinkId = Just supplier} else ex | ex <- exchanges a]}) (millU, yarnU) (sdbActivities db)}
+
+-- | The mill taking its fibre on two lines, both from gin A, before its power.
+fibreTwice :: SimpleDatabase -> SimpleDatabase
+fibreTwice db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (concat [if exchangeFlowId ex == fibreAU then [ex, ex] else [ex] | ex <- exchanges a])}) (millU, yarnU) (sdbActivities db)}
 
 -- | The two farms alone, whose seed nobody in the file buys.
 farmsOnly :: SimpleDatabase -> SimpleDatabase
