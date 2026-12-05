@@ -66,7 +66,7 @@ import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), carryingDatabaseParameters, exportFormulas, frozenWarnings, processExport)
-import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import EcoSpold.Common (deducedPriceProperty, showFFloatTrim)
 import qualified Expr
 import Types

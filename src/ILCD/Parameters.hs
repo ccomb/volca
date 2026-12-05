@@ -30,7 +30,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Database.ExportFormulas (carryingDatabaseParameters, namedLinesAsParameters)
-import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
+import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import qualified Expr
 import Numeric (showFFloat)
 import Types
