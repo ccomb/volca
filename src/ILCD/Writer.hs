@@ -138,7 +138,7 @@ import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), R
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace)
-import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, reviewOf, scoreValue, systemSourceId, systemSourceName)
+import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
@@ -876,7 +876,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> unplacedNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1190,7 +1190,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
         ++ modellingBlock (activityNativeType act) declarations
         ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
-        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
+        ++ concatMap (\(i, ex) -> exchangeXML (maybe (const True) (const regionalisedLocation) declarations) (variableOf i) i ex) indexedExchanges
         ++ ["  </exchanges>"]
         ++ impactsBlock impacts
         ++ ["</processDataSet>"]
@@ -1221,14 +1221,15 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
 
 {- | One @<exchange>@ block. @i@ is the @dataSetInternalID@. An amount that
 is a parameter refers to it, its mean amount 1: ILCD's tools compute the
-amount as the mean times the parameter.
+amount as the mean times the parameter. Its location is written when the
+predicate takes it ('unplacedNote').
 -}
-exchangeXML :: Maybe Text -> Int -> Exchange -> [Text]
-exchangeXML variable i ex =
+exchangeXML :: (Text -> Bool) -> Maybe Text -> Int -> Exchange -> [Text]
+exchangeXML placed variable i ex =
     [ "    <exchange dataSetInternalID=\"" <> T.pack (show i) <> "\">"
     , attrOnly "referenceToFlowDataSet" [("refObjectId", uuidText (exchangeFlowId ex)), ("type", "flow data set")]
     ]
-        ++ locationBlock (exchangeLocation ex)
+        ++ locationBlock (if placed (exchangeLocation ex) then exchangeLocation ex else "")
         ++ [elem' "exchangeDirection" direction]
         ++ maybe [] (\name -> [elem' "referenceToVariable" name]) variable
         ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
@@ -1500,6 +1501,21 @@ cutComments db =
     isCut = \case
         Cut{} -> True
         Whole _ -> False
+
+{- | The note naming the processes whose lines leave out a location the
+Environmental Footprint does not take, when the request declares it
+('regionalisedLocation'): the location of a supplier mostly, which a reader
+of the process alone then no longer sees.
+-}
+unplacedNote :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
+unplacedNote declarations db =
+    [ itemized Changed (T.pack (show (length named)) <> " processes leave out the location of a line that the Environmental Footprint does not take as the region of a flow, often its supplier's:") named
+    | isJust declarations
+    , not (null named)
+    ]
+  where
+    named :: [Text]
+    named = [activityName act | act <- M.elems (sdbActivities db), any (\ex -> not (T.null (exchangeLocation ex)) && not (regionalisedLocation (exchangeLocation ex))) (exchanges act)]
 
 -- | A source dataset the package writes: its identifier, its name, its class, and where to read it.
 data SourceDataset = SourceDataset
