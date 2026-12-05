@@ -63,7 +63,7 @@ import qualified Xeno.SAX as X
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
-import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.Common (Claimed (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile)
 import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
@@ -81,6 +81,7 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprProcessType :: !Text -- ILCD <typeOfDataSet> value (e.g. "Unit process, single operation"); "" when absent
     , iprLastRevised :: !(Maybe Day) -- dateOfLastRevision, else dataEntryBy/timeStamp, the last time the dataset was saved
     , iprUnreadDates :: ![Text] -- each of those two dates that does not read, naming its field
+    , iprStaleComments :: ![Int] -- the dataSetInternalID of each line whose whole comment no longer goes with the one shown, which is kept
     , iprDocumentation :: ![DocSection] -- its technology and time period, then the source datasets it cites, one section per role
     , iprDescription :: ![Text] -- the general comment of its dataSetInformation, by paragraphs
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
@@ -116,6 +117,17 @@ pickILCDComment existing lang txt =
                 _ | lang == "en" -> Just ("en", s)
                 Nothing -> Just (lang, s)
                 Just _ -> existing
+
+{- | A line's comment, given the one shown and the whole text the extension
+slot keeps, and whether that whole text was left aside: it is taken only
+while the comment shown is its beginning, since a tool that edits the
+comment may keep the extension it does not read.
+-}
+wholeComment :: Maybe Text -> Maybe Text -> (Maybe Text, Bool)
+wholeComment shown Nothing = (shown, False)
+wholeComment shown (Just whole)
+    | shown == Just (fst (commentParts whole)) = (Just whole, False)
+    | otherwise = (shown, True)
 
 {- | Which way one exchange goes, as its @exchangeDirection@ element spells it.
 
@@ -637,6 +649,9 @@ data ProcState = ProcState
     {- ^ (xml:lang, comment text) for the open `<exchange>`. English wins;
     otherwise first non-empty. Reset on each `<exchange>` open.
     -}
+    , psExFullText :: !(Maybe Text)
+    -- ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
+    , psStaleComments :: ![Int]
     , psExAllocations :: ![(Int, Double)]
     {- ^ Every (internalReferenceToCoProduct, allocatedFraction) of the open
     `<exchange>`. All of them, because how many there are is what says
@@ -711,6 +726,8 @@ parseProcessXML bytes =
             , psExLocation = ""
             , psLocationPool = M.empty
             , psExComment = Nothing
+            , psExFullText = Nothing
+            , psStaleComments = []
             , psExAllocations = []
             , psAllocRef = Nothing
             , psAllocFraction = Nothing
@@ -755,6 +772,7 @@ parseProcessXML bytes =
                 , psExAmount = 0
                 , psExLocation = ""
                 , psExComment = Nothing
+                , psExFullText = Nothing
                 , psExAllocations = []
                 , psAllocRef = Nothing
                 , psAllocFraction = Nothing
@@ -825,6 +843,8 @@ parseProcessXML bytes =
                 , psCited = maybe id ((:) . DocSection section . snd) (psCitedName s) (psCited s)
                 , psTextAccum = []
                 }
+        | isElement tag "fullText" && psInExchange s =
+            s{psExFullText = Just (accum s), psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
@@ -905,13 +925,14 @@ parseProcessXML bytes =
                         , ierDirection = psExDirection s
                         , ierAmount = psExAmount s
                         , ierLocation = psExLocation s
-                        , ierComment = snd <$> psExComment s
+                        , ierComment = comment
                         , ierShare = soleSelfAllocation (psExInternalId s) (psExAllocations s)
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
                         , ierStated = psExStated s
                         }
-             in s{psInExchange = False, psExchanges = ex : psExchanges s, psTextAccum = []}
+                (comment, stale) = wholeComment (snd <$> psExComment s) (psExFullText s)
+             in s{psInExchange = False, psExchanges = ex : psExchanges s, psStaleComments = [psExInternalId s | stale] ++ psStaleComments s, psTextAccum = []}
         | otherwise = s{psTextAccum = []}
 
     -- \| The share an exchange declares for itself, and only when it is the
@@ -972,6 +993,7 @@ parseProcessXML bytes =
                         , iprProcessType = psProcessType s
                         , iprLastRevised = fromRight Nothing revisedAt <|> fromRight Nothing enteredAt
                         , iprUnreadDates = lefts [void revisedAt, void enteredAt]
+                        , iprStaleComments = reverse (psStaleComments s)
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
@@ -1056,6 +1078,8 @@ parseProcessFilesParallel built files = do
         let parsed = parseProcessXML bytes
         forM_ (maybe [] iprUnreadDates parsed) $ \reason ->
             reportProgress Warning (path ++ ": " ++ T.unpack reason)
+        forM_ (maybe [] iprStaleComments parsed) $ \i ->
+            reportProgress Warning (path ++ ": exchange " ++ show i ++ ": its comment no longer begins the whole text kept beside it, so the comment is read as shown")
         forM_ (maybe [] formulaSaid parsed) $ \sentence ->
             reportProgress Warning (path ++ ": " ++ T.unpack sentence)
         -- The claim is evaluated too: left to be built later, it would hold the

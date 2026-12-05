@@ -22,6 +22,8 @@ module ILCD.Common (
     latestByUUID,
     tightCloseTags,
     readILCDFile,
+    commentParts,
+    extensionNamespace,
 ) where
 
 import qualified Data.ByteString as BS
@@ -42,6 +44,23 @@ import EcoSpold.Common (bsToText, isElement)
 import System.Directory (listDirectory)
 import System.FilePath (takeExtension, (</>))
 import qualified Xeno.SAX as X
+
+{- | A line's comment as ILCD can hold it: the comment itself up to 500
+characters, the most the schema allows; past that, its first 499 characters
+and an ellipsis, with the whole text to keep beside them. The schema takes
+one comment per language, so a long one cannot be written in parts.
+-}
+commentParts :: Text -> (Text, Maybe Text)
+commentParts c
+    | T.length c <= 500 = (c, Nothing)
+    | otherwise = (T.take 499 c <> "\x2026", Just c)
+
+{- | The namespace of what the engine writes in an ILCD extension slot
+(@common:other@), which other tools leave aside. Published files carry it:
+it never changes.
+-}
+extensionNamespace :: Text
+extensionNamespace = "https://volca.run/ilcd"
 
 {- | The file with the space some packages write before a closing tag's bracket
 (@</referenceToX >@) removed.

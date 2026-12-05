@@ -1,0 +1,1 @@
+- An ILCD export writes a line's comment of more than 500 characters cut to the 500 the format allows, ending with an ellipsis, and keeps the whole text in the line's extension slot, where the engine reads it back. Other tools show the cut comment. A note names the processes concerned. The files now pass the schema on these lines.

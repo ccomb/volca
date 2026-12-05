@@ -476,6 +476,35 @@ spec = describe "ILCD.Writer round-trip" $ do
         db' <- roundTrip dated
         map activityDates (M.elems (sdbActivities db')) `shouldSatisfy` (\ds -> not (null ds) && all (== revised) ds)
 
+    describe "a line's comment over 500 characters" $ do
+        it "is written whole up to 500 characters, with no extension" $ do
+            let files = ilcdFiles defaultWriteOptions (commentedDb (longText 500))
+            processTexts files `shouldSatisfy` all (\xml -> (">" <> longText 500 <> "</generalComment>") `T.isInfixOf` xml && not ("common:other" `T.isInfixOf` xml))
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "is cut to 500 characters past that, which the schema accepts, and read back whole" $
+            mapM_
+                ( \c -> do
+                    let files = ilcdFiles defaultWriteOptions (commentedDb c)
+                    schemaErrors files >>= (`shouldBe` "")
+                    db' <- roundTrip (commentedDb c)
+                    commentsOf db' `shouldBe` [c]
+                    ilcdFiles defaultWriteOptions db' `shouldBe` files
+                )
+                -- each ends on a letter: the reader strips a comment's edges, short or long
+                [longText 501, longText 1201, T.strip (T.replicate 120 "a & <b> \x1D11E ")]
+
+        it "is counted in a note naming its process" $ do
+            (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions (commentedDb (longText 501)))
+            [enCount n | n <- notes, "comment of more than 500 characters" `T.isInfixOf` enSentence n] `shouldBe` [1]
+
+        it "is read as shown when another tool edited it, and an extension of another tool is left aside" $ do
+            let files = ilcdFiles defaultWriteOptions (commentedDb (longText 1200))
+                edited = [(path, if "processes/" `isPrefixOf` path then TE.encodeUtf8 (retouched (TE.decodeUtf8 bytes)) else bytes) | (path, bytes) <- files]
+                retouched = T.replace "<common:other>" "<common:other><x:note xmlns:x=\"urn:x\">kept aside</x:note>" . T.replace ("\"en\">" <> T.take 499 (longText 1200)) "\"en\">Edited"
+            db' <- parsedFrom edited
+            commentsOf db' `shouldBe` ["Edited\x2026"]
+
     describe "the format" $ do
         it "declare it on every process, with its source in the package, which the schema accepts" $ do
             db <- loadFixture
@@ -1134,6 +1163,27 @@ richDb =
         , BiosphereExchange fResU 3.0 fUnitU Resource "" Nothing Nothing Nothing
         , refProductEx
         ]
+
+-- | One activity whose emission carries the comment given.
+commentedDb :: Text -> SimpleDatabase
+commentedDb c =
+    oneActivityDb
+        (M.singleton fEmitU fEmission)
+        [BiosphereExchange fEmitU 2.0 fUnitU Emission "" (Just c) Nothing Nothing, refProductEx]
+
+-- | A text of words, the length given.
+longText :: Int -> Text
+longText n = T.take n (T.replicate n "lorem ")
+
+-- | Every line's comment of a database.
+commentsOf :: SimpleDatabase -> [Text]
+commentsOf db = [c | act <- M.elems (sdbActivities db), ex <- exchanges act, Just c <- [exchangeComment ex]]
+
+-- | The database the files given read as.
+parsedFrom :: [(FilePath, BS.ByteString)] -> IO SimpleDatabase
+parsedFrom files = withSystemTempDirectory "ilcd-writer-spec" $ \dir -> do
+    mapM_ (\(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BS.writeFile (dir </> path) bytes) files
+    parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
 
 -- | The database with each of its activities typed an ILCD LCI result.
 asLciResult :: SimpleDatabase -> SimpleDatabase
