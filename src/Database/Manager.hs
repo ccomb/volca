@@ -3728,7 +3728,7 @@ relinkPlan RelinkInputs{..} =
 
     -- The units a parse could not read are found only by the parse: kept.
     linked :: CrossDBLinkingStats
-    linked = (Loader.findAllCrossDBLinks riContext simple){cdlTotalInputs = Loader.countTotalTechInputs simple, cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
+    linked = (Loader.findAllCrossDBLinks riContext simple){cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
 
     newLinks :: [CrossDBLink]
     newLinks = cdlLinks newStats

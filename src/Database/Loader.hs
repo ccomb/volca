@@ -191,6 +191,7 @@ import qualified ILCD.Parser as ILCD
 import Method.Types (Location)
 import qualified OlcaSchema.Package as OlcaPackage
 import qualified OlcaSchema.Parser as OlcaSchema
+import PackedLines (AtPosition (..))
 import Progress
 import qualified SimaPro.Parser as SimaPro
 import SynonymDB (SynonymDB)
@@ -2322,13 +2323,12 @@ fixActivityLinksWithCrossDB ::
 fixActivityLinksWithCrossDB indexedDbs synonymDB unitConfig locationHier policy db = do
     -- Count unlinked exchanges before
     let unlinkedBefore = countUnlinkedExchanges db
-        !totalInputs = countTotalTechInputs db
 
     -- If no unlinked exchanges, skip
     if unlinkedBefore == 0
         then do
             reportProgress Info "No unlinked exchanges to resolve via cross-DB linking"
-            return (db, mempty{cdlTotalInputs = totalInputs})
+            return (db, mempty{cdlTotalInputs = countTotalTechInputs db})
         else do
             reportProgress Info $
                 if null indexedDbs
@@ -2361,11 +2361,9 @@ fixActivityLinksWithCrossDB indexedDbs synonymDB unitConfig locationHier policy 
 
             -- Process all activities to find cross-DB links
             reportProgress Info "Finding cross-database suppliers..."
-            let stats =
-                    findAllCrossDBLinks linkingCtx db
+            let !stats' = findAllCrossDBLinks linkingCtx db
 
             -- Report statistics
-            let !stats' = stats{cdlTotalInputs = totalInputs}
             reportCrossDBLinkingStats db stats'
 
             -- Return the original database unchanged, along with the cross-DB links
@@ -2472,8 +2470,7 @@ relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases
                 , lcGeographyPolicy = policy
                 , lcSupplierAliases = aliases
                 }
-        stats = findAllCrossDBLinks ctx db
-     in stats{cdlTotalInputs = countTotalTechInputs db}
+     in findAllCrossDBLinks ctx db
 
 {- | Product names of technosphere demands with no resolved internal producer –
 the supplier gaps surfaced on the setup page. Covers both nil-link inputs and
@@ -2970,7 +2967,9 @@ data LinkScan = LinkScan
     }
 
 {- | Find all cross-database links without modifying activities
-Returns statistics including the CrossDBLinks for chained solving
+Returns statistics including the CrossDBLinks for chained solving, and the
+inputs asking a supplier ('cdlTotalInputs', as 'countTotalTechInputs' counts
+them), found on the same walk over the lines.
 -}
 findAllCrossDBLinks :: LinkingContext -> SimpleDatabase -> CrossDBLinkingStats
 findAllCrossDBLinks ctx db =
@@ -2987,7 +2986,13 @@ findActivityCrossDBLinks ::
     Activity ->
     CrossDBLinkingStats
 findActivityCrossDBLinks scan (consumerActUUID, consumerProdUUID) act =
-    mconcat (zipWith (findExchangeCrossDBLink scan consumerActUUID consumerProdUUID) [0 ..] (exchanges act))
+    (mconcat [findExchangeCrossDBLink scan consumerActUUID consumerProdUUID (atPosition line) (atLine line) | line <- kept])
+        { cdlTotalInputs = length (filter (isSupplierDemand . atLine) kept)
+        }
+  where
+    -- A plain line is an elementary flow, which no supplier answers: only the others are read.
+    kept :: [AtPosition Exchange]
+    kept = nonPlainExchangesAt act
 
 {- | Find cross-database link for a single exchange.
 

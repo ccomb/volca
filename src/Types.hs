@@ -45,7 +45,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import GHC.Generics (Generic)
 import Matrix.Triples
-import PackedLines (Packable (..), PackedLines, keptLines, pack, unpack, unpackWith)
+import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
 
 import Control.Lens ((&), (.~), (?~))
 import Data.Containers.ListUtils (nubOrdOn)
@@ -1386,6 +1386,10 @@ thousands of lines of an aggregated inventory to find its one product.
 -}
 nonPlainExchanges :: Activity -> [Exchange]
 nonPlainExchanges = keptLines . activityLines
+
+-- | 'nonPlainExchanges', each with its position among all the exchanges of the activity.
+nonPlainExchangesAt :: Activity -> [AtPosition Exchange]
+nonPlainExchangesAt = keptLinesAt . activityLines
 
 -- | The lines of an activity, packed for its 'activityLines'.
 packExchanges :: [Exchange] -> PackedLines Exchange

@@ -29,6 +29,8 @@ module PackedLines (
     unpack,
     unpackWith,
     keptLines,
+    AtPosition (..),
+    keptLinesAt,
 ) where
 
 import Control.DeepSeq (NFData (..))
@@ -118,6 +120,19 @@ unpackWith ofKept ofPlain packed = go 0 0 (plKept packed)
         (Just False, _, k : rest) -> ofKept k : go (line + 1) row rest
         -- Past the last line. Nothing remains of a value 'pack' built.
         _ -> map ofKept kept <> map plain (VU.toList (VU.drop row rows))
+
+-- | A line with its position among all the lines it was packed with.
+data AtPosition a = AtPosition
+    { atPosition :: !Int
+    , atLine :: !a
+    }
+    deriving (Eq, Show)
+
+{- | The lines that are not plain, in order, each with its position among all
+the lines: the n-th line marked not plain is the n-th kept line.
+-}
+keptLinesAt :: PackedLines a -> [AtPosition a]
+keptLinesAt packed = zipWith AtPosition (VU.toList (VU.elemIndices False (plIsPlain packed))) (plKept packed)
 
 -- | The lines that are not plain, in order. They are held as they are, so this builds nothing.
 keptLines :: PackedLines a -> [a]
