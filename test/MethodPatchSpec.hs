@@ -14,7 +14,8 @@ import Method.Types (
     FlowDirection (..),
     Method (..),
     MethodCF (..),
-    FlowUnits (..), MethodCollection (..),
+    MethodCollection (..),
+    noFlowUnits,
  )
 import Test.Hspec
 import Types (PatchOp (..))
@@ -107,7 +108,7 @@ spec = do
             uraniumOre = mkCF "Uranium ore, 1.11 GJ per kg" 1110
             coal = mkCF "Coal" 18
             method = mkMethod "Resource use, fossils" [uranium, uraniumOre, coal]
-            collection = MethodCollection [method] [] [] OnEachFactor
+            collection = MethodCollection [method] [] [] noFlowUnits
 
         it "leaves the collection unchanged when there are no patches" $ do
             let (patched, stats) = applyMethodPatches [] collection

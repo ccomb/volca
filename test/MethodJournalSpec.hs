@@ -53,7 +53,7 @@ ecotox =
         }
 
 collection :: MethodCollection
-collection = MethodCollection [ecotox] [] [] OnEachFactor
+collection = MethodCollection [ecotox] [] [] noFlowUnits
 
 -- | A set weighing one category under the variable « eco ».
 weighing :: T.Text -> ScoringSet
@@ -166,7 +166,7 @@ spec = describe "a method collection's journal" $ do
         refusal (applyMethodOp collection (SetCategoryUnit (uuid 100) "kg" "PAF.m3.day")) `shouldContain` "as recorded"
 
     it "removes a category with its place among the unregionalized ones, and puts it back there" $
-        let two = MethodCollection [ecotox, landUse] [] ["Land use", "Ecotoxicity, freshwater"] OnEachFactor
+        let two = MethodCollection [ecotox, landUse] [] ["Land use", "Ecotoxicity, freshwater"] noFlowUnits
             removed = applyMethodOp two (RemoveCategory 0 ecotox (UnregionalizedAt 1))
          in do
                 fmap (\c -> (map methodName (mcMethods c), mcUnregionalized c)) removed `shouldBe` Right (["Land use"], ["Land use"])

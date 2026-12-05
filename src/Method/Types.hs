@@ -20,6 +20,7 @@ module Method.Types (
     -- * Method Collection
     MethodCollection (..),
     FlowUnits (..),
+    noFlowUnits,
     flowUnitIn,
 
     -- * Scoring sets (formula-based N/W)
@@ -173,26 +174,28 @@ data MethodCollection = MethodCollection
     }
     deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
 
-{- | Where a collection says the unit of the flow a factor applies to. A factor
-read from SimaPro, a CSV or openLCA is stated per a unit of its flow; one read
-from ILCD is stated in its indicator's unit (@CTUe@, @kg CO2 eq@), and the
-flow's own unit comes from the flow's reference property in the package.
+{- | The flows a collection's ILCD methods charge, each with the reference unit
+of its reference property when the package states it. A factor read from ILCD
+is stated in its indicator's unit (@CTUe@, @kg CO2 eq@); one read from
+SimaPro, a CSV or openLCA, or added to the collection by hand, is stated per a
+unit of its flow, and its flow is not here.
 -}
-data FlowUnits
-    = -- | Each factor's 'mcfUnit' is the unit of its flow.
-      OnEachFactor
-    | -- | Each flow's reference unit, as the package states it; a flow absent has no known unit.
-      OfEachFlow !(M.Map UUID Text)
+newtype FlowUnits = FlowUnits (M.Map UUID (Maybe Text))
     deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
 
-{- | The unit of the flow a factor of the collection applies to, if known. An
-ILCD factor never falls back on its own unit: an indicator in @MJ@, a unit the
-engine knows, would pass for the unit of a flow measured in kilograms.
+-- | A collection none of whose flows an ILCD method charges.
+noFlowUnits :: FlowUnits
+noFlowUnits = FlowUnits M.empty
+
+{- | The unit of the flow a factor of the collection applies to, if known. A
+flow an ILCD method charges never falls back on the factor's unit: an
+indicator in @MJ@, a unit the engine knows, would pass for the unit of a flow
+measured in kilograms.
 -}
 flowUnitIn :: MethodCollection -> MethodCF -> Maybe Text
-flowUnitIn collection cf = case mcFlowUnits collection of
-    OnEachFactor -> Just (mcfUnit cf)
-    OfEachFlow units -> M.lookup (mcfFlowRef cf) units
+flowUnitIn collection cf =
+    let FlowUnits units = mcFlowUnits collection
+     in Data.Maybe.fromMaybe (Just (mcfUnit cf)) (M.lookup (mcfFlowRef cf) units)
 
 {- | Formula-based scoring set.
 Variables map short names to impact category names.

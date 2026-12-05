@@ -229,6 +229,16 @@ readDataSets dir parse = do
     claimOf :: FilePath -> IO (Maybe (Claimed a))
     claimOf f = fmap (uncurry (Claimed f)) . parse <$> readILCDFile f
 
+-- | 'readDataSets', handing back the lines about superseded files rather than saying them.
+readIndexed :: forall a. FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (Indexed a))
+readIndexed dir parse = do
+    files <- listXMLFiles dir
+    claims <- mapM claimOf files
+    latestByUUID (Data.Maybe.catMaybes claims)
+  where
+    claimOf :: FilePath -> IO (Maybe (Claimed a))
+    claimOf f = fmap (uncurry (Claimed f)) . parse <$> readILCDFile f
+
 {- | One dataset per UUID out of what a directory was read as, saying which
 files a newer version superseded.
 -}
@@ -304,17 +314,22 @@ parseUnitGroupXML bytes =
     accum s = T.strip $ T.concat $ reverse $ map bsToText (ugTextAccum s)
 
 {- | Each flow property's reference unit, by name, in an ILCD package whose
-@flowproperties/@ and @unitgroups/@ are in the directory given; none for a
-package without them, which then states no flow's unit.
+@flowproperties/@ and @unitgroups/@ are in the directory given, with a line
+per file a newer version superseded; none for a package without them, which
+then states no flow's unit.
 -}
-propertyReferenceUnits :: FilePath -> IO (Either Text (M.Map UUID Text))
+propertyReferenceUnits :: FilePath -> IO (Either Text (Indexed Text))
 propertyReferenceUnits dir = runExceptT $ do
-    unitGroups <- ExceptT $ readIfPresent parseUnitGroups (dir </> "unitgroups")
-    properties <- ExceptT $ readIfPresent parseFlowProperties (dir </> "flowproperties")
-    pure (M.mapMaybe (fmap fst . (`M.lookup` unitGroups)) properties)
+    unitGroups <- ExceptT $ readIfPresent parseUnitGroupXML (dir </> "unitgroups")
+    properties <- ExceptT $ readIfPresent parseFlowPropertyXML (dir </> "flowproperties")
+    pure
+        Indexed
+            { ixByUUID = M.mapMaybe (fmap fst . (`M.lookup` ixByUUID unitGroups)) (ixByUUID properties)
+            , ixSuperseded = ixSuperseded unitGroups <> ixSuperseded properties
+            }
   where
-    readIfPresent :: (FilePath -> IO (Either Text (M.Map UUID a))) -> FilePath -> IO (Either Text (M.Map UUID a))
-    readIfPresent parse sub = doesDirectoryExist sub >>= \present -> if present then parse sub else pure (Right M.empty)
+    readIfPresent :: (BS.ByteString -> Maybe (UUID, a)) -> FilePath -> IO (Either Text (Indexed a))
+    readIfPresent parse sub = doesDirectoryExist sub >>= \present -> if present then readIndexed sub parse else pure (Right (Indexed M.empty []))
 
 --------------------------------------------------------------------------------
 -- Flow Properties: flowPropertyUUID → unitGroupUUID

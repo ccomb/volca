@@ -48,7 +48,7 @@ ecotox =
         }
 
 collection :: MethodCollection
-collection = MethodCollection [ecotox] [] [] OnEachFactor
+collection = MethodCollection [ecotox] [] [] noFlowUnits
 
 -- | A set weighing one category under the variable « eco ».
 weighing :: T.Text -> ScoringSet
@@ -234,11 +234,11 @@ spec = describe "planning a change to a method collection" $ do
             `shouldBe` Right (SetCategoryUnit (uuid 100) "CTUe" "PAF.m3.day")
 
     it "plans a removal with the category's position, its factors and its rank among the unregionalized ones" $
-        let two = MethodCollection [landUse, ecotox] [] ["Ecotoxicity, freshwater"] OnEachFactor
+        let two = MethodCollection [landUse, ecotox] [] ["Ecotoxicity, freshwater"] noFlowUnits
          in fmap fst (planCategoryEdit (uuid 1) two (Delete (uuid 100))) `shouldBe` Right (RemoveCategory 1 ecotox (UnregionalizedAt 0))
 
     it "undoes every change it plans to a category back to where it started" $
-        let two = MethodCollection [landUse, ecotox] [weighing "Land use"] ["Ecotoxicity, freshwater"] OnEachFactor
+        let two = MethodCollection [landUse, ecotox] [weighing "Land use"] ["Ecotoxicity, freshwater"] noFlowUnits
             back edit = do
                 (op, _) <- planCategoryEdit (uuid 300) two edit
                 changed <- applyMethodOp two op
@@ -261,7 +261,7 @@ spec = describe "planning a change to a method collection" $ do
 
     it "names the later line that removed the category of a factor change being undone" $ do
         let lines' = [MethodLine (SetFactor (uuid 100) ammonia 4) Change, MethodLine (RemoveCategory 0 ecotox Regionalized) Change]
-        T.unpack (blockedUndo (MethodCollection [] [] [] OnEachFactor) lines' 1 "replay failed") `shouldContain` "undo line 2 first"
+        T.unpack (blockedUndo (MethodCollection [] [] [] noFlowUnits) lines' 1 "replay failed") `shouldContain` "undo line 2 first"
 
     it "does not blame a later change of unit for a rename it did not block" $ do
         let lines' = [MethodLine (RenameCategory (uuid 100) "Ecotoxicity, freshwater" "Other") Change, MethodLine (SetCategoryUnit (uuid 100) "CTUe" "PAF") Change]

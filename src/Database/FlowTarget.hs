@@ -200,8 +200,8 @@ flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (db
 
 {- | One flow per identifier a method collection characterises, named, placed
 and stated as the first of its factors writes it, in the unit the collection
-gives its flow ('flowUnitIn'): a flow of unknown unit is kept, in no unit the
-renaming can convert into. Pattern and exclusion rows
+gives its flow ('flowUnitIn'). A flow an ILCD package gives no unit is left
+out, and said, as is one of an openLCA package. Pattern and exclusion rows
 characterise families of flows, not a flow, and give none. A factor is placed
 as scoring places it, through the compartment table; one whose compartment
 still names no medium is left out, and said.
@@ -232,17 +232,19 @@ flowTargetFromCollection cfg cmap name collection =
         Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\", with no compartment")
         Just stated@(MT.Compartment medium _ _) -> case placed (MT.normalizeCompartment cmap stated) of
             Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\" at \"" <> medium <> "\"")
-            Just place ->
-                Right
-                    BiosphereFlow
-                        { bfId = mcfFlowRef cf
-                        , bfName = mcfFlowName cf
-                        , bfUnitId = maybe UUID.nil generateUnitUUID (flowUnitIn collection cf)
-                        , bfSynonyms = M.empty
-                        , bfCAS = mcfCAS cf
-                        , bfSubstanceId = Nothing
-                        , bfCompartment = Just place
-                        }
+            Just place -> case flowUnitIn collection cf of
+                Nothing -> Left (NoUnit, "\"" <> mcfFlowName cf <> "\"")
+                Just unit ->
+                    Right
+                        BiosphereFlow
+                            { bfId = mcfFlowRef cf
+                            , bfName = mcfFlowName cf
+                            , bfUnitId = generateUnitUUID unit
+                            , bfSynonyms = M.empty
+                            , bfCAS = mcfCAS cf
+                            , bfSubstanceId = Nothing
+                            , bfCompartment = Just place
+                            }
     -- A qualifier stays in the subcompartment, as databases write it
     -- (@groundwater, long-term@), so a long-term target is never taken for
     -- the place without it.

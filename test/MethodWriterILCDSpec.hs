@@ -59,7 +59,7 @@ mkMethod n name cfs =
         }
 
 collection :: [Method] -> MethodCollection
-collection ms = MethodCollection ms [] [] OnEachFactor
+collection ms = MethodCollection ms [] [] noFlowUnits
 
 {- | Re-read the exported package the way the loader does: build the flow
 enrichment map from the @flows\/@ entries, then parse each @lciamethods\/@ file
@@ -167,7 +167,7 @@ spec = describe "Method.WriterILCD" $ do
         it "counts scoring sets" $ do
             let m = mkMethod 1 "Climate change" []
                 ss = ScoringSet "EF score" "Pt" M.empty M.empty M.empty M.empty M.empty M.empty Nothing M.empty DeclaredInConfig
-            case serializeIlcdMethodEntries (MethodCollection [m] [ss] [] OnEachFactor) of
+            case serializeIlcdMethodEntries (MethodCollection [m] [ss] [] noFlowUnits) of
                 Left err -> expectationFailure (T.unpack err)
                 Right (_, warnings) -> do
                     warnings `shouldSatisfy` any (T.isInfixOf "1 formula scoring sets")
