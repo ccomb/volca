@@ -6,13 +6,14 @@
 package – the inverse of "ILCD.Parser".
 
 The output is a canonical, deterministic ILCD directory tree (and, optionally,
-a zip of it) with four subdirectories, and a fifth when life cycle models are asked:
+a zip of it) with five subdirectories, and a sixth when life cycle models are asked:
 
 @
   processes/      one XML per (activity, product) pair (see 'ilcdProcessUUID')
   flows/          one XML per flow the processes exchange
   flowproperties/ one XML per unit group (1:1 with units)
   unitgroups/     one XML per unit
+  sources/        the source dataset of the ILCD format every process declares
   lifecyclemodels/ one XML per life cycle model asked (see 'lifeCycleModels'), in
                   the eILCD form, valid against its schema in the same folder
 @
