@@ -30,7 +30,7 @@ import App.Env (AppEnv (..), AppM, runApp)
 import Config (defaultConfig)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), addDatabase, getMergedFlowMetadata, initDatabaseManager, loadDatabase)
 import FlowContributionSpec (payloadOf, sampleConfig)
-import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..))
+import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), FlowUnits (..), MethodCollection (..))
 import Types (BiosphereFlow (..))
 import Usage (anonymous)
 
@@ -80,8 +80,8 @@ loadedManager = do
     loadDatabase manager "sample" >>= either (fail . T.unpack) (const (pure ()))
     atomically $
         modifyTVar' (dmLoadedMethods manager) $
-            M.insert "broad" (MethodCollection [climate, energy, water, scarcity] [] [])
-                . M.insert "water-only" (MethodCollection [water] [] [])
+            M.insert "broad" (MethodCollection [climate, energy, water, scarcity] [] [] OnEachFactor)
+                . M.insert "water-only" (MethodCollection [water] [] [] OnEachFactor)
     pure manager
 
 -- | The sample's carbon dioxide, as the database names it.

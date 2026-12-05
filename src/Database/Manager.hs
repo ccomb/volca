@@ -295,6 +295,7 @@ import Method.Types (
     Location (..),
     Method (..),
     MethodCF (..),
+    FlowUnits (..),
     MethodCollection (..),
     ScoringSet (..),
     ScoringSetOrigin (..),
@@ -404,7 +405,8 @@ import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirec
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
-import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo)
+import ILCD.Parser (propertyReferenceUnits)
+import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..))
 import qualified Method.FlowResolver as FlowResolver
 import Method.Journal (MethodLine (..), changesScores, replayMethodJournal)
 import qualified Method.Parser
@@ -5451,7 +5453,7 @@ loadMethodCollectionFromConfig policy mc = (>>= \reading -> reading <$ namedOnce
     parsed = case mcOrigin mc of
         MethodBuiltIn builtin -> pure (builtinMethodCollection builtin)
         MethodFromFile path -> loadMethodCollectionFromPath (methodCacheStamp policy) (mcPackageMethod mc) path
-        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] []) [] Nothing))
+        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] [] OnEachFactor) [] Nothing))
 
 {- | The stamp method caches are kept under, for a run that keeps caches. A
 database with a journal reads its cache and writes none; no method is loaded
@@ -5478,7 +5480,7 @@ it with its file), so a failure says so.
 -}
 builtinMethodCollection :: BuiltinMethod -> Either Text MethodRead
 builtinMethodCollection builtin =
-    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] []) [] Nothing) $
+    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] [] OnEachFactor) [] Nothing) $
         parseMethodCSVBytes (BL.toStrict (builtinMethodContent builtin))
   where
     unreadable :: String -> Text
@@ -5556,8 +5558,10 @@ readMethodPath packageMethod path = runExceptT $ do
         when (noMethodFiles files) $
             throwE ("No method files (.xml/.csv/.json) found in: " <> T.pack (mfDirectory files))
         flows <- ExceptT $ flowDefinitionsFor source (mfDirectory files)
+        propertyUnits <- ExceptT $ propertyUnitsFor source (mfDirectory files)
         parsed <- liftIO $ parseMethodFiles (cfByUUID flows) files
-        (collection, scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
+        (read', scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
+        let collection = read'{mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) propertyUnits}
         liftIO $ reportProgress Info (parseCounts parsed)
         liftIO $ mapM_ (reportProgress Info) (nwCounts collection)
         pure
@@ -5635,6 +5639,26 @@ readMethodPath packageMethod path = runExceptT $ do
                 outcome <- FlowResolver.readFlowDirectory flowsDir
                 mapM_ (\flows -> reportProgress Info $ "  Loaded " <> show (M.size (cfByUUID flows)) <> " flow definitions") outcome
                 pure outcome
+
+    -- Each flow property's reference unit, from the package that holds the flows/ read.
+    propertyUnitsFor :: MethodSource -> FilePath -> IO (Either Text (M.Map UUID Text))
+    propertyUnitsFor (BareMethodFile _) _ = pure (Right M.empty)
+    propertyUnitsFor (MethodDirectory _) dir =
+        FlowResolver.resolveFlowDirectory dir >>= maybe (pure (Right M.empty)) (propertyReferenceUnits . takeDirectory)
+
+    {- A factor read from ILCD is stated in its indicator's unit, so the units of
+    the flows ILCD methods characterise are their reference properties' units;
+    a flow whose property the package does not state has none. -}
+    flowUnitsOf :: ParsedMethodFiles -> M.Map UUID ILCDFlowInfo -> M.Map UUID Text -> FlowUnits
+    flowUnitsOf parsed flowInfo propertyUnits
+        | null (pmfXmlMethods parsed) = OnEachFactor
+        | otherwise =
+            OfEachFlow . M.fromList $
+                [ (mcfFlowRef cf, unit)
+                | m <- pmfXmlMethods parsed
+                , cf <- methodFactors m
+                , Just unit <- [M.lookup (mcfFlowRef cf) flowInfo >>= ilcdFlowPropertyRef >>= (`M.lookup` propertyUnits)]
+                ]
 
     parseMethodFiles :: M.Map UUID ILCDFlowInfo -> MethodFiles -> IO ParsedMethodFiles
     parseMethodFiles flowInfo files = do

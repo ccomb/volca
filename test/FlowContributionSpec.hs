@@ -53,7 +53,7 @@ import API.Types (
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), addDatabase, initDatabaseManager, loadDatabase)
-import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), FlowUnits (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
 import Types (FileReading (..), GeographyPolicy (..), Licence (..), Reading (..))
 import Usage (anonymous)
 
@@ -155,7 +155,7 @@ managerUnder licence = do
     loadDatabase manager "sample" >>= either (fail . T.unpack) (const (pure ()))
     atomically $
         modifyTVar' (dmLoadedMethods manager) $
-            M.insert collectionName (MethodCollection [climateChange] [singleScore] [])
+            M.insert collectionName (MethodCollection [climateChange] [singleScore] [] OnEachFactor)
     pure manager
 
 -- | Run a REST handler against that manager, failing the test on an error status.

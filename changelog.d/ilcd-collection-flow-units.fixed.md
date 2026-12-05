@@ -1,0 +1,1 @@
+- An export that names its elementary flows after a method collection read from ILCD now gives each flow the unit of the flow itself, not the unit of the indicator that charges it, so it renames them: an Environmental Footprint package used this way renamed eleven flows of a background database of some twelve thousand processes, and now renames more than sixteen hundred.

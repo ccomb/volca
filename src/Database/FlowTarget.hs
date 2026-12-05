@@ -29,7 +29,7 @@ import Data.Either (partitionEithers)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -41,7 +41,7 @@ import EcoSpold.Parser1 (generateUnitUUID)
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Mapping (isExclusionCF, isPatternCF)
 import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
-import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..))
+import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..), flowUnitIn)
 import qualified Method.Types as MT
 import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
@@ -57,10 +57,9 @@ data FlowTarget = FlowTarget
     -- ^ How the export's report and warnings name the target.
     , ftFlows :: ![BiosphereFlow]
     , ftUnits :: !UnitDB
-    {- ^ Every unit a flow of 'ftFlows' is measured in. A method collection
-    read from ILCD states some factors in the unit of its result, which is
-    not here: a flow renamed into one would be written in no unit a reader
-    knows.
+    {- ^ Every unit a flow of 'ftFlows' is measured in, and only those the
+    engine knows: a flow renamed into another would be written in no unit a
+    reader knows.
     -}
     , ftLeftOut :: ![Text]
     -- ^ One sentence per reason flows of the source were left out.
@@ -89,16 +88,21 @@ it stands in for the factor for everywhere.
 -}
 type FactorRow = M.Map FactorKey Double
 
--- | Each flow's factors in some methods, patterns and exclusions aside, which characterise families of flows, not a flow.
-factorRows :: [Method] -> M.Map UUID FactorRow
-factorRows methods =
+{- | Each flow's factors in some methods, patterns and exclusions aside, which
+characterise families of flows, not a flow, given the unit of the flow a factor
+applies to. A factor whose flow's unit is unknown is stated per nothing two
+flows could share, and is left out.
+-}
+factorRows :: (MethodCF -> Maybe Text) -> [Method] -> M.Map UUID FactorRow
+factorRows unitOf methods =
     M.fromListWith
         M.union
-        [ (mcfFlowRef cf, M.singleton (FactorKey (methodId m) (mcfConsumerLocation cf) (mcfUnit cf)) (mcfValue cf))
+        [ (mcfFlowRef cf, M.singleton (FactorKey (methodId m) (mcfConsumerLocation cf) unit) (mcfValue cf))
         | m <- methods
         , cf <- methodFactors m
         , mcfValue cf /= 0 || isJust (mcfConsumerLocation cf)
         , not (isExclusionCF cf || isPatternCF cf)
+        , Just unit <- [unitOf cf]
         ]
 
 {- | The factors of the impact categories an extracted openLCA package holds,
@@ -119,7 +123,7 @@ readPackageFactors dir = do
         bytes <- BS.readFile (folder </> file)
         pure $ case parseOlcaImpactCategoryBytes bytes of
             Left e -> Left ("the impact category " <> T.pack file <> " cannot be read: " <> T.pack e)
-            Right category -> let table' = M.unionWith M.union table (factorRows [category]) in table' `seq` Right table'
+            Right category -> let table' = M.unionWith M.union table (factorRows (Just . mcfUnit) [category]) in table' `seq` Right table'
 
 -- | Where a flow of the target sits, against the place of a source flow it can be.
 data Subcompartments
@@ -195,7 +199,9 @@ flowTargetFromDatabase :: Text -> Database -> FlowTarget
 flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
 
 {- | One flow per identifier a method collection characterises, named, placed
-and stated as the first of its factors writes it. Pattern and exclusion rows
+and stated as the first of its factors writes it, in the unit the collection
+gives its flow ('flowUnitIn'): a flow of unknown unit is kept, in no unit the
+renaming can convert into. Pattern and exclusion rows
 characterise families of flows, not a flow, and give none. A factor is placed
 as scoring places it, through the compartment table; one whose compartment
 still names no medium is left out, and said.
@@ -205,10 +211,10 @@ flowTargetFromCollection cfg cmap name collection =
     FlowTarget
         { ftName = name
         , ftFlows = flows
-        , ftUnits = unitsOf (filter (isKnownUnit cfg) (map mcfUnit (M.elems firstById)))
+        , ftUnits = unitsOf (filter (isKnownUnit cfg) (mapMaybe (flowUnitIn collection) (M.elems firstById)))
         , ftLeftOut = leftOutSentences name leftOut
         , ftSubcompartments = AtTheirPlace
-        , ftFactors = factorRows (mcMethods collection)
+        , ftFactors = factorRows (flowUnitIn collection) (mcMethods collection)
         }
   where
     (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
@@ -231,7 +237,7 @@ flowTargetFromCollection cfg cmap name collection =
                     BiosphereFlow
                         { bfId = mcfFlowRef cf
                         , bfName = mcfFlowName cf
-                        , bfUnitId = generateUnitUUID (mcfUnit cf)
+                        , bfUnitId = maybe UUID.nil generateUnitUUID (flowUnitIn collection cf)
                         , bfSynonyms = M.empty
                         , bfCAS = mcfCAS cf
                         , bfSubstanceId = Nothing

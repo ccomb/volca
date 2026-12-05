@@ -19,6 +19,8 @@ module Method.Types (
 
     -- * Method Collection
     MethodCollection (..),
+    FlowUnits (..),
+    flowUnitIn,
 
     -- * Scoring sets (formula-based N/W)
     ScoringSet (..),
@@ -167,8 +169,30 @@ data MethodCollection = MethodCollection
     from the configuration's @global-methods@ for a collection it declares,
     and by its journal for one that keeps a journal.
     -}
+    , mcFlowUnits :: !FlowUnits
     }
     deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
+
+{- | Where a collection says the unit of the flow a factor applies to. A factor
+read from SimaPro, a CSV or openLCA is stated per a unit of its flow; one read
+from ILCD is stated in its indicator's unit (@CTUe@, @kg CO2 eq@), and the
+flow's own unit comes from the flow's reference property in the package.
+-}
+data FlowUnits
+    = -- | Each factor's 'mcfUnit' is the unit of its flow.
+      OnEachFactor
+    | -- | Each flow's reference unit, as the package states it; a flow absent has no known unit.
+      OfEachFlow !(M.Map UUID Text)
+    deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
+
+{- | The unit of the flow a factor of the collection applies to, if known. An
+ILCD factor never falls back on its own unit: an indicator in @MJ@, a unit the
+engine knows, would pass for the unit of a flow measured in kilograms.
+-}
+flowUnitIn :: MethodCollection -> MethodCF -> Maybe Text
+flowUnitIn collection cf = case mcFlowUnits collection of
+    OnEachFactor -> Just (mcfUnit cf)
+    OfEachFlow units -> M.lookup (mcfFlowRef cf) units
 
 {- | Formula-based scoring set.
 Variables map short names to impact category names.

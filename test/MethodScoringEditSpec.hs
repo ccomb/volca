@@ -30,7 +30,7 @@ ozone = category 2 "Ozone depletion"
 water = category 3 "Water use"
 
 collection :: MethodCollection
-collection = MethodCollection [climate, ozone, water] [] []
+collection = MethodCollection [climate, ozone, water] [] [] OnEachFactor
 
 draft :: Text -> [(Int, Double)] -> Maybe Double -> Maybe Double -> RowDraft
 draft label terms = RowDraft label Nothing (termsOf terms)
@@ -74,6 +74,7 @@ translated =
         [climate, category 4 "Ecotoxicity - part 1", category 5 "Ecotoxicity - part 2", water]
         (fst (translateScoring [climate, category 4 "Ecotoxicity - part 1", category 5 "Ecotoxicity - part 2", water] damages [nw]))
         []
+        OnEachFactor
   where
     damages :: [DamageCategory]
     damages = [DamageCategory "Climate change" "kg" [("Climate change", 1)], DamageCategory "Ecotoxicity" "CTUe" [("Ecotoxicity - part 1", 1), ("Ecotoxicity - part 2", 1)]]

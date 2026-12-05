@@ -17,7 +17,7 @@ import Test.Hspec
 import Config (MethodConfig (..), MethodOrigin (..))
 import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig, loadMethodCollectionFromPath)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
-import Method.Types (MethodCollection (MethodCollection, mcMethods))
+import Method.Types (FlowUnits (..), MethodCollection (MethodCollection, mcMethods))
 import SynonymDB.Extract (synonymCandidate)
 
 spec :: Spec
@@ -79,7 +79,7 @@ spec = do
     reading :: MethodRead
     reading =
         MethodRead
-            { mrCollection = MethodCollection [] [] []
+            { mrCollection = MethodCollection [] [] [] OnEachFactor
             , mrWarnings = ["a file left out"]
             , mrSynonyms = synonymCandidate [("alpha", "beta")]
             }

@@ -23,11 +23,14 @@ import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
 import Method.Types
 import OlcaPackageFixture (writePackage)
 import OlcaSchema.Package (readPackage)
-import System.Directory (createDirectory)
+import Control.Monad (when)
+import Database.Manager (loadMethodCollectionFromPath)
+import Method.Cache (MethodRead (..))
+import System.Directory (createDirectory, createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import TestHelpers (loadSampleDatabase)
-import Types (BiosphereFlow (..), Database (..), Medium (..))
+import Types (BiosphereFlow (..), Database (..), Medium (..), Unit (..))
 import qualified Types as VT
 import UnitConversion (defaultUnitConfig)
 
@@ -71,7 +74,7 @@ method :: Text -> [MethodCF] -> Method
 method name = Method (uuid idB) name Nothing "kg CO2 eq" name Nothing
 
 collection :: [Method] -> MethodCollection
-collection ms = MethodCollection ms [] []
+collection ms = MethodCollection ms [] [] OnEachFactor
 
 spec :: Spec
 spec = do
@@ -176,13 +179,92 @@ spec = do
             let exclusion = (factor idB "!Methane" "kg"){mcfFlowRef = uuid idB}
                 target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [(factor idA "Carbon dioxide" "kg"){mcfValue = 2}, exclusion]])
             M.map M.elems (ftFactors target) `shouldBe` M.fromList [(uuid idA, [2])]
+        it "states an ILCD factor's flow in the flow's own unit, never the indicator's" $ do
+            -- MJ is a unit the engine knows: an indicator in MJ must not pass for the unit of the flows it charges.
+            let ilcd = (collection [method "one" [factor idA "Carbon dioxide" "MJ", factor idB "Methane" "MJ"]]){mcFlowUnits = OfEachFlow (M.singleton (uuid idA) "kg")}
+                target = flowTargetFromCollection defaultUnitConfig mempty "c" ilcd
+            [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits target)) | f <- ftFlows target] `shouldBe` [("Carbon dioxide", Just "kg"), ("Methane", Nothing)]
+            map (map fkUnit . M.keys) (M.elems (ftFactors target)) `shouldBe` [["kg"]]
         it "keeps a long-term qualifier in the subcompartment" $ do
             let longTerm = (factor idA "Zinc" "kg"){mcfCompartment = Just (Compartment "water" "groundwater" "long-term")}
                 target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])
             map VT.bfCompartment (ftFlows target) `shouldBe` [Just (VT.Compartment Water (Just "groundwater, long-term"))]
+
+    describe "a method collection read from an ILCD package" $ do
+        it "gives each flow its reference property's unit, whatever unit comes first in its group" $
+            withIlcdMethod True $ \loaded ->
+                fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (OfEachFlow (M.fromList [(uuid massFlow, "kg"), (uuid volumeFlow, "m3")]))
+        it "loads a package without unit groups, stating no flow's unit" $
+            withIlcdMethod False $ \loaded ->
+                fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (OfEachFlow M.empty)
 
     describe "an openLCA impact category" $
         it "states each factor in its flow's unit" $ do
             bytes <- BS.readFile "test-data/olca-schema-mini/impact-category-mini.json"
             fmap (map (\cf -> (mcfFlowName cf, mcfUnit cf)) . methodFactors) (parseOlcaImpactCategoryBytes bytes)
                 `shouldBe` Right (replicate 3 ("Occupation, agriculture", "m2*year") <> [("Water consumption", "m3")])
+
+massFlow, volumeFlow, strayFlow :: Text
+massFlow = "aaaaaaaa-0000-0000-0000-00000000000a"
+volumeFlow = "aaaaaaaa-0000-0000-0000-00000000000b"
+strayFlow = "aaaaaaaa-0000-0000-0000-00000000000c"
+
+{- | An ILCD package of one method in MJ charging three flows: one in kilograms,
+one in a volume group whose reference unit (m3) is not its first (l), and one
+whose property the package does not hold. The unit groups only when asked.
+-}
+withIlcdMethod :: Bool -> (Either Text MethodRead -> IO ()) -> IO ()
+withIlcdMethod withUnitGroups check =
+    withSystemTempDirectory "ilcd-method" $ \root -> do
+        let dir = root </> "ILCD"
+            write sub name body = createDirectoryIfMissing True (dir </> sub) >> writeFile (dir </> sub </> T.unpack name <> ".xml") body
+        write "lciamethods" "aaaaaaaa-0000-0000-0000-000000000001" $
+            unlines $
+                [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                , "<LCIAMethodDataSet><LCIAMethodInformation><dataSetInformation>"
+                , "<UUID>aaaaaaaa-0000-0000-0000-000000000001</UUID><name>Energy</name>"
+                , "</dataSetInformation><quantitativeReference><referenceQuantity><shortDescription>MJ</shortDescription></referenceQuantity></quantitativeReference>"
+                , "</LCIAMethodInformation><characterisationFactors>"
+                ]
+                    <> concat
+                        [ ["<factor><referenceToFlowDataSet refObjectId=\"" <> T.unpack f <> "\"/>", "<exchangeDirection>Output</exchangeDirection><meanValue>1</meanValue></factor>"]
+                        | f <- [massFlow, volumeFlow, strayFlow]
+                        ]
+                    <> ["</characterisationFactors></LCIAMethodDataSet>"]
+        mapM_
+            (\(f, name, property) -> write "flows" f (flowXml f name property))
+            [(massFlow, "Carbon dioxide", "aaaaaaaa-0000-0000-0000-000000000002"), (volumeFlow, "Methane", "aaaaaaaa-0000-0000-0000-000000000003"), (strayFlow, "Ozone", "aaaaaaaa-0000-0000-0000-000000000009")]
+        write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000002" (propertyXml "aaaaaaaa-0000-0000-0000-000000000002" "aaaaaaaa-0000-0000-0000-000000000004")
+        write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000003" (propertyXml "aaaaaaaa-0000-0000-0000-000000000003" "aaaaaaaa-0000-0000-0000-000000000005")
+        when withUnitGroups $ do
+            write "unitgroups" "aaaaaaaa-0000-0000-0000-000000000004" (unitGroupXml "aaaaaaaa-0000-0000-0000-000000000004" 0 ["kg", "g"])
+            write "unitgroups" "aaaaaaaa-0000-0000-0000-000000000005" (unitGroupXml "aaaaaaaa-0000-0000-0000-000000000005" 1 ["l", "m3"])
+        check =<< loadMethodCollectionFromPath Nothing Nothing root
+  where
+    flowXml :: Text -> String -> Text -> String
+    flowXml f name property =
+        concat
+            [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?><flowDataSet xmlns=\"http://lca.jrc.it/ILCD/Flow\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">"
+            , "<flowInformation><dataSetInformation><common:UUID>" <> T.unpack f <> "</common:UUID>"
+            , "<name><baseName xml:lang=\"en\">" <> name <> "</baseName></name>"
+            , "<classificationInformation><common:elementaryFlowCategorization><common:category level=\"0\">Emissions</common:category><common:category level=\"1\">Emissions to air</common:category></common:elementaryFlowCategorization></classificationInformation>"
+            , "</dataSetInformation><quantitativeReference><referenceToReferenceFlowProperty>0</referenceToReferenceFlowProperty></quantitativeReference></flowInformation>"
+            , "<modellingAndValidation><LCIMethod><typeOfDataSet>Elementary flow</typeOfDataSet></LCIMethod></modellingAndValidation>"
+            , "<flowProperties><flowProperty dataSetInternalID=\"0\"><referenceToFlowPropertyDataSet refObjectId=\"" <> T.unpack property <> "\"/><meanValue>1</meanValue></flowProperty></flowProperties></flowDataSet>"
+            ]
+    propertyXml :: Text -> Text -> String
+    propertyXml property group =
+        concat
+            [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?><flowPropertyDataSet xmlns=\"http://lca.jrc.it/ILCD/FlowProperty\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">"
+            , "<flowPropertiesInformation><dataSetInformation><common:UUID>" <> T.unpack property <> "</common:UUID></dataSetInformation>"
+            , "<quantitativeReference><referenceToReferenceUnitGroup refObjectId=\"" <> T.unpack group <> "\"/></quantitativeReference></flowPropertiesInformation></flowPropertyDataSet>"
+            ]
+    unitGroupXml :: Text -> Int -> [String] -> String
+    unitGroupXml group reference units =
+        concat $
+            [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?><unitGroupDataSet xmlns=\"http://lca.jrc.it/ILCD/UnitGroup\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">"
+            , "<unitGroupInformation><dataSetInformation><common:UUID>" <> T.unpack group <> "</common:UUID></dataSetInformation>"
+            , "<quantitativeReference><referenceToReferenceUnit>" <> show reference <> "</referenceToReferenceUnit></quantitativeReference></unitGroupInformation><units>"
+            ]
+                <> ["<unit dataSetInternalID=\"" <> show i <> "\"><name>" <> u <> "</name><meanValue>1</meanValue></unit>" | (i, u) <- zip [0 :: Int ..] units]
+                <> ["</units></unitGroupDataSet>"]

@@ -22,6 +22,7 @@ module ILCD.Parser (
     ILCDProducer (..),
     ReferenceSide (..),
     fixActivityExchanges,
+    propertyReferenceUnits,
 ) where
 
 import Amount (readAmount)
@@ -301,6 +302,19 @@ parseUnitGroupXML bytes =
 
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (ugTextAccum s)
+
+{- | Each flow property's reference unit, by name, in an ILCD package whose
+@flowproperties/@ and @unitgroups/@ are in the directory given; none for a
+package without them, which then states no flow's unit.
+-}
+propertyReferenceUnits :: FilePath -> IO (Either Text (M.Map UUID Text))
+propertyReferenceUnits dir = runExceptT $ do
+    unitGroups <- ExceptT $ readIfPresent parseUnitGroups (dir </> "unitgroups")
+    properties <- ExceptT $ readIfPresent parseFlowProperties (dir </> "flowproperties")
+    pure (M.mapMaybe (fmap fst . (`M.lookup` unitGroups)) properties)
+  where
+    readIfPresent :: (FilePath -> IO (Either Text (M.Map UUID a))) -> FilePath -> IO (Either Text (M.Map UUID a))
+    readIfPresent parse sub = doesDirectoryExist sub >>= \present -> if present then parse sub else pure (Right M.empty)
 
 --------------------------------------------------------------------------------
 -- Flow Properties: flowPropertyUUID → unitGroupUUID
