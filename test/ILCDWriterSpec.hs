@@ -536,6 +536,16 @@ spec = describe "ILCD.Writer round-trip" $ do
             dbdocLiterature (sdbDocumentation db') `shouldBe` []
 
     describe "the declarations" $ do
+        it "leave out a line's location the Environmental Footprint does not take, keep one it takes, and count the process" $ do
+            d <- declared supportingDeclarations
+            let located loc = oneActivityDb (M.singleton fEmitU fEmission) [BiosphereExchange fEmitU 2.0 fUnitU Emission loc Nothing Nothing Nothing, refProductEx]
+                locations opts db = [T.isInfixOf "<location>" xml | xml <- processTexts (ilcdFiles opts db)]
+                declaring = defaultWriteOptions{woDeclarations = Just d}
+            map (locations declaring . located) ["RER", "CH"] `shouldBe` [[False], [True]]
+            locations defaultWriteOptions (located "RER") `shouldBe` [True]
+            (_, notes) <- either (fail . T.unpack) pure (exportable declaring (located "RER"))
+            [enCount note | note <- notes, "does not take as the region of a flow" `T.isInfixOf` enSentence note] `shouldBe` [1]
+
         it "declare a supporting dataset's two systems and its owner, with their sources and contact, which the schemas accept" $ do
             d <- declared supportingDeclarations
             db <- everyField <$> loadFixture

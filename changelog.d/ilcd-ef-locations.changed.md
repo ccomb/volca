@@ -1,0 +1,1 @@
+- An ILCD export that declares an Environmental Footprint profile writes a line's location only when the Environmental Footprint takes it as the region of a flow (its regionalisation list, which has neither RER nor GLO). The engine writes there the location of a line's supplier, which the profile refused on almost every line. A note names the processes concerned.
