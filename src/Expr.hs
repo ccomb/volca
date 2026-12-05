@@ -602,7 +602,7 @@ data Writing f = Writing
     , argumentSeparator :: Text
     , conditions :: ConditionForm
     , reserves :: Text -> Bool
-    , numbers :: Numbers
+    , numerals :: Numbers
     }
 
 -- | A number with an exponent where that is shorter, or always in decimals, for a language whose formulas read no exponent.
@@ -615,7 +615,7 @@ data Chaining = FromLeft | FromRight
 data ConditionForm = ConditionCalled | ValueIfElse
 
 volcaWriting :: (Applicative f) => Writing f
-volcaWriting = Writing{spelledAs = pure . spelling . reference, bindings = operators, powerChains = FromRight, argumentSeparator = "; ", conditions = ConditionCalled, reserves = const False, numbers = Shortest}
+volcaWriting = Writing{spelledAs = pure . spelling . reference, bindings = operators, powerChains = FromRight, argumentSeparator = "; ", conditions = ConditionCalled, reserves = const False, numerals = Shortest}
 
 -- | A formula in VoLCA's language, with the parentheses its reading needs and no other.
 render :: Formula -> Text
@@ -695,7 +695,7 @@ writeWith writing = go 0
     number x
         | x == fromInteger whole && x < 1e15 = T.pack (show whole)
         | x >= 1e-4 && x < 1e15 = T.pack (showFFloat Nothing x "")
-        | Decimals <- numbers writing = T.pack (showFFloat Nothing x "")
+        | Decimals <- numerals writing = T.pack (showFFloat Nothing x "")
         | otherwise = T.pack (show x)
       where
         whole :: Integer
@@ -753,7 +753,7 @@ them, and numbers in decimals, the requirements naming no exponent. It has no @<
 cannot hold is reserved, so a formula reading one is not written either.
 -}
 ilcdWriting :: Writing Maybe
-ilcdWriting = base{spelledAs = spelled, reserves = not . ilcdName, numbers = Decimals}
+ilcdWriting = base{spelledAs = spelled, reserves = not . ilcdName, numerals = Decimals}
   where
     base :: Writing Maybe
     base = languageWriting ilcdLanguage
@@ -803,7 +803,7 @@ pythonWriting =
         , argumentSeparator = ", "
         , conditions = ValueIfElse
         , reserves = (`elem` pythonReserved)
-        , numbers = Shortest
+        , numerals = Shortest
         }
   where
     symbols :: [(Function, Spelling)]
@@ -892,7 +892,7 @@ olcaWriting =
         , argumentSeparator = "; "
         , conditions = ConditionCalled
         , reserves = (`elem` map snd infixWords) . T.toLower
-        , numbers = Shortest
+        , numerals = Shortest
         }
   where
     infixWords :: [(Binary, Text)]
@@ -931,7 +931,7 @@ languageWriting language =
         , argumentSeparator = "; "
         , conditions = ConditionCalled
         , reserves = (`elem` [name | (_, Infix name) <- connectiveWords]) . T.toLower
-        , numbers = Shortest
+        , numerals = Shortest
         }
   where
     spelled :: Function -> Maybe Spelling
