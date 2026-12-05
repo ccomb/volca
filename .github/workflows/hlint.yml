@@ -5,6 +5,9 @@ name: HLint
 # at the repo root, so the baselined exceptions there apply. The version comes
 # from versions.env so a new hlint release can't silently redden CI.
 #
+# `-j` spreads the files over every core of the runner: hlint uses a single
+# core unless told otherwise.
+#
 # Two runs because the partial-function ban covers src and app and stops there,
 # and hlint reads one configuration per invocation. `--hint` replaces the
 # auto-discovered file rather than adding to it, so .hlint-partials.yaml is
@@ -36,6 +39,6 @@ jobs:
         with:
           version: ${{ env.HLINT_VERSION }}
       - name: Lint src, app, test
-        run: hlint src app test
+        run: hlint -j src app test
       - name: Refuse partial functions in src and app
-        run: hlint --hint=.hlint-partials.yaml --only="Avoid restricted function" src app
+        run: hlint -j --hint=.hlint-partials.yaml --only="Avoid restricted function" src app
