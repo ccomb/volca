@@ -572,6 +572,7 @@ placedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange 
 placedLine opts db = \pair i -> regionalised . located pair i
   where
     -- Bound once: its makers' index is built for the database, not for each line.
+    located :: (UUID, UUID) -> Int -> Exchange -> Exchange
     located = locatedLine opts db
 
     regionalised :: Exchange -> Exchange
@@ -1542,6 +1543,7 @@ unplacedNote opts db =
     , not (null named)
     ]
   where
+    located :: (UUID, UUID) -> Int -> Exchange -> Exchange
     located = locatedLine opts db
     named :: [Text]
     named = [activityName act | (pair, act) <- M.toAscList (sdbActivities db), any (leftOut . exchangeLocation) (zipWith (located pair) [0 ..] (exchanges act))]

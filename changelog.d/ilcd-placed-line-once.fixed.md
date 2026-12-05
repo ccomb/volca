@@ -1,1 +1,0 @@
-- An ILCD export works out each line's place from its maker once for the whole database again, instead of once for each line: exporting a background database of about twelve thousand processes takes seconds, not more than the ten minutes after which the server gives up.
