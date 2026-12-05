@@ -27,7 +27,10 @@ Determinism is the contract:
 * every Map/Set-derived list is sorted by key before emission;
 * every 'Double' is formatted through one fixed formatter ('formatDouble');
 * the timestamp is the activity's own last revision. We never inject @now@, so
-  @write (parse (write d)) == write d@ holds byte-for-byte.
+  @write (parse (write d)) == write d@ holds byte-for-byte, but for an export
+  declaring an Environmental Footprint profile: a line then leaves out a
+  location the profile does not take ('placedLine'), and a reader may choose
+  another maker of its product.
 
 Every file is valid against the ILCD 1.1 schemas (@test-data/ilcd-schemas@),
 which the tests check, but for two limits the schema sets and the data may
@@ -559,13 +562,27 @@ writeILCDArchiveWithNotes opts source = do
     bytes <- zipFiles files
     pure (bytes, notes)
 
-{- | A line as the package writes it. An input of a product several processes
-make, in the package or in a dependency, states where its maker is, which is
-the one thing the reader tells makers apart by; 'checkILCDSuppliers' has made
-sure no two of them are at one place.
+{- | A line as the package writes it: located ('locatedLine'), then, when the
+export declares an Environmental Footprint profile, without a location the
+profile does not take as the region of a flow ('regionalisedLocation'). The
+process file, the connections of a life cycle model and the guard telling a
+model's lines apart all read this one line.
 -}
 placedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange -> Exchange
-placedLine opts db = placed
+placedLine opts db pair i = regionalised . locatedLine opts db pair i
+  where
+    regionalised :: Exchange -> Exchange
+    regionalised ex
+        | isJust (woDeclarations opts), not (regionalisedLocation (exchangeLocation ex)) = withLocation LocationNone ex
+        | otherwise = ex
+
+{- | A line with the location the reader tells makers apart by. An input of a
+product several processes make, in the package or in a dependency, states
+where its maker is; 'checkILCDSuppliers' has made sure no two of them are at
+one place.
+-}
+locatedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange -> Exchange
+locatedLine opts db = placed
   where
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
 
@@ -582,6 +599,13 @@ placedLine opts db = placed
         ex@BiosphereExchange{} -> ex
         ex@WasteExchange{} -> ex
 
+-- | The line stating the location given.
+withLocation :: ExchangeLocation -> Exchange -> Exchange
+withLocation loc = \case
+    ex@TechnosphereExchange{} -> ex{techLocation = loc}
+    ex@BiosphereExchange{} -> ex{bioLocation = loc}
+    ex@WasteExchange{} -> ex{waLocation = loc}
+
 -- | The package's files once every guard has passed, and the export's notes, the formulas computed once for both.
 packaged :: WriteOptions -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [ExportNote])
 packaged asked source = do
@@ -591,7 +615,7 @@ packaged asked source = do
     let opts = asked{woAggregates = written, woDependencies = suppliers}
         formulas = ilcdFormulas db
         (models, modelNotes) = lifeCycleModels opts formulas db (fromMaybe (AtValues db) scenario)
-    pure (sortOn fst (filesWith opts formulas db ++ models), notes <> parameterNotes formulas db <> modelNotes)
+    pure (sortOn fst (filesWith opts formulas db ++ models), notes <> unplacedNote opts db <> parameterNotes formulas db <> modelNotes)
 
 {- | The life cycle model of each aggregated dataset that asks for one, as
 files, and a note naming the models refused. A model holds every process of
@@ -876,7 +900,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> unplacedNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1050,7 +1074,9 @@ when that database makes the product at that place more than once, or when a
 process of the package makes it too, since the reader looks there first. A link
 to a process neither the package nor a dependency holds cannot be written at
 all. Within the package, two makers of a product at one place, or one at none,
-cannot be told apart either.
+cannot be told apart either. An export declaring an Environmental Footprint
+profile then leaves out the places the profile does not take ('placedLine'),
+and says so: this guard answers for the places as located.
 -}
 checkILCDSuppliers :: WriteOptions -> SimpleDatabase -> Either Text ()
 checkILCDSuppliers opts db =
@@ -1190,7 +1216,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
         ++ modellingBlock (activityNativeType act) declarations
         ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
-        ++ concatMap (\(i, ex) -> exchangeXML (maybe (const True) (const regionalisedLocation) declarations) (variableOf i) i ex) indexedExchanges
+        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
         ++ ["  </exchanges>"]
         ++ impactsBlock impacts
         ++ ["</processDataSet>"]
@@ -1221,15 +1247,14 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
 
 {- | One @<exchange>@ block. @i@ is the @dataSetInternalID@. An amount that
 is a parameter refers to it, its mean amount 1: ILCD's tools compute the
-amount as the mean times the parameter. Its location is written when the
-predicate takes it ('unplacedNote').
+amount as the mean times the parameter.
 -}
-exchangeXML :: (Text -> Bool) -> Maybe Text -> Int -> Exchange -> [Text]
-exchangeXML placed variable i ex =
+exchangeXML :: Maybe Text -> Int -> Exchange -> [Text]
+exchangeXML variable i ex =
     [ "    <exchange dataSetInternalID=\"" <> T.pack (show i) <> "\">"
     , attrOnly "referenceToFlowDataSet" [("refObjectId", uuidText (exchangeFlowId ex)), ("type", "flow data set")]
     ]
-        ++ locationBlock (if placed (exchangeLocation ex) then exchangeLocation ex else "")
+        ++ locationBlock (exchangeLocation ex)
         ++ [elem' "exchangeDirection" direction]
         ++ maybe [] (\name -> [elem' "referenceToVariable" name]) variable
         ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
@@ -1504,18 +1529,20 @@ cutComments db =
 
 {- | The note naming the processes whose lines leave out a location the
 Environmental Footprint does not take, when the request declares it
-('regionalisedLocation'): the location of a supplier mostly, which a reader
-of the process alone then no longer sees.
+('placedLine'): the location of a supplier mostly, by which a reader of the
+process alone then no longer tells two makers of one product apart.
 -}
-unplacedNote :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
-unplacedNote declarations db =
-    [ itemized Changed (T.pack (show (length named)) <> " processes leave out the location of a line that the Environmental Footprint does not take as the region of a flow, often its supplier's:") named
-    | isJust declarations
+unplacedNote :: WriteOptions -> SimpleDatabase -> [ExportNote]
+unplacedNote opts db =
+    [ itemized Changed (T.pack (show (length named)) <> " processes leave out the location of a line that the Environmental Footprint does not take as the region of a flow, often the place of its supplier, which a reader of the process alone then chooses without it:") named
+    | isJust (woDeclarations opts)
     , not (null named)
     ]
   where
+    located = locatedLine opts db
     named :: [Text]
-    named = [activityName act | act <- M.elems (sdbActivities db), any (\ex -> not (T.null (exchangeLocation ex)) && not (regionalisedLocation (exchangeLocation ex))) (exchanges act)]
+    named = [activityName act | (pair, act) <- M.toAscList (sdbActivities db), any (leftOut . exchangeLocation) (zipWith (located pair) [0 ..] (exchanges act))]
+    leftOut loc = not (T.null loc) && not (regionalisedLocation loc)
 
 -- | A source dataset the package writes: its identifier, its name, its class, and where to read it.
 data SourceDataset = SourceDataset

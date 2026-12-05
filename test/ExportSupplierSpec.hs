@@ -7,6 +7,7 @@ dependency, or the export must refuse.
 module ExportSupplierSpec (spec) where
 
 import qualified BrightwayExcel.Writer as BE
+import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft)
@@ -18,10 +19,12 @@ import qualified Data.UUID as UUID
 import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (buildIndexedDatabase, locationHierarchy)
+import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), dependenciesOf, noDependencies)
 import Database.Loader (defaultLoadOptions, fixActivityLinksWithCrossDB, loadDatabase, loadSimaProCSV)
 import ILCD.Parser (parseILCDDirectory)
 import qualified ILCD.Writer as ILCD
+import ILCDWriterSpec (supportingDeclarations)
 import qualified SimaPro.Writer as SP
 import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
@@ -86,6 +89,14 @@ spec = do
         it "brings each gin back to its own farm when the farms are at two places" $ do
             db <- ilcdRoundTrip (fixture "BR")
             map (supplierOf db) ["gin A", "gin B"] `shouldBe` [Just "farm A", Just "farm B"]
+
+        -- Farm B in RER: the place gin B's input is written with, which the Environmental Footprint does not take.
+        it "leaves out, under a declared profile, the place a line takes from its maker, and names its process alone" $ do
+            d <- either fail pure (A.eitherDecode supportingDeclarations)
+            (_, notes) <- either (fail . T.unpack) pure (ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDeclarations = Just d} (fixture "RER"))
+            [enItems note | note <- notes, "does not take as the region of a flow" `T.isInfixOf` enSentence note] `shouldBe` [["gin B"]]
+            let placesIn opts = [T.count "<location>" (TE.decodeUtf8 bytes) | (path, bytes) <- ILCD.ilcdFiles opts (fixture "RER"), "processes/" `T.isPrefixOf` T.pack path]
+            sum (placesIn ILCD.defaultWriteOptions{ILCD.woDeclarations = Just d}) `shouldBe` sum (placesIn ILCD.defaultWriteOptions) - 1
 
         it "refuses two makers of one product at one place" $
             ILCD.writeILCDArchive ILCD.defaultWriteOptions (fixture "IN") `shouldSatisfy` isLeft

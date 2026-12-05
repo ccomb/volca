@@ -543,7 +543,7 @@ spec = describe "ILCD.Writer round-trip" $ do
                 declaring = defaultWriteOptions{woDeclarations = Just d}
             map (locations declaring . located) ["RER", "CH"] `shouldBe` [[False], [True]]
             locations defaultWriteOptions (located "RER") `shouldBe` [True]
-            (_, notes) <- either (fail . T.unpack) pure (exportable declaring (located "RER"))
+            (_, notes) <- either (fail . T.unpack) pure (packaged declaring (located "RER"))
             [enCount note | note <- notes, "does not take as the region of a flow" `T.isInfixOf` enSentence note] `shouldBe` [1]
 
         it "declare a supporting dataset's two systems and its owner, with their sources and contact, which the schemas accept" $ do
