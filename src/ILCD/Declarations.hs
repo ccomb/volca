@@ -43,6 +43,7 @@ module ILCD.Declarations (
     ComplianceSystem (..),
     complianceSystems,
     reviewOf,
+    regionalisedLocation,
     systemSourceId,
     systemSourceName,
     independenceName,
@@ -57,6 +58,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToSchema (..), format, fromAesonOptions, genericDeclareNamedSchema, maximum_, minimum_, type_)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
@@ -441,3 +443,28 @@ coded what code = withText what $ \t -> maybe (fail (what <> ": " <> T.unpack t 
 -- | Nothing but spaces, or nothing at all.
 blank :: Text -> Bool
 blank = T.all isSpace
+
+{- | Whether the Environmental Footprint takes a line's location: it reads the
+location of a line as the region of an elementary flow, for regionalised
+characterisation factors, and takes only the codes of its regionalisation
+list (@EF_Regionalization_Locations_Reference.xml@ of the profile's
+validation stylesheets), neither RER nor GLO among them. The location of a
+supplier, which the engine writes on a line, is no such region.
+-}
+regionalisedLocation :: Text -> Bool
+regionalisedLocation = (`S.member` regionalisationList)
+  where
+    regionalisationList :: S.Set Text
+    regionalisationList =
+        S.fromList . concatMap T.words $
+            [ "AD AE AF AG AI AL AM AN AO AR AS AT AU AW AZ BA BB BD BE BF BG BH BI"
+            , "BJ BL BN BO BQ BR BS BT BW BY BZ CA CD CF CG CH CI CL CM CN CO CR CS"
+            , "CU CV CW CY CZ DE DJ DK DM DO DZ EC EE EG EH ER ES ES-ca ET FI FJ FK"
+            , "FO FR GA GAM GB GD GE GF GG GH GI GL GM GN GP GQ GR GT GW GY HN HR HT"
+            , "HU ID IE IL IM IN IQ IR IS IT JE JM JO JP KE KG KH KM KN KP KR KW KY"
+            , "KZ LA LB LC LI LK LR LS LT LU LV LY MA MC MD ME MF MG MK ML MM MN MQ"
+            , "MR MS MT MU MW MX MY MZ NA NC NE NG NI NL NO NP NZ OM OPT PA PE PG PH"
+            , "PK PL PM PR PS PT PT-ma PY QA RE RO RS RU RW SA SB SD SE SG SI SK SL"
+            , "SM SN SO SR SS ST SV SX SY SZ TC TD TG TH TJ TL TM TN TO TR TT TW TZ"
+            , "UA UG US UY UZ VA VC VE VG VI VN VU WS YE YT ZA ZM ZW"
+            ]
