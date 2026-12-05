@@ -1781,7 +1781,11 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 136: an ILCD database export writes the processes @aggregates@
+(revision 137: an ILCD database export writes on every process what
+@declarations@ gives, its owner and the profile of the Environmental Footprint
+it meets, with the contacts and sources these cite, which an engine of an
+older revision refuses;
+revision 136: an ILCD database export writes the processes @aggregates@
 names a second time as aggregated datasets, with the scores of the
 collection it names, and with @models@ a life cycle model of each, its
 processes set to the parameter values given, and with @unitScores@ the scores
@@ -2113,7 +2117,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 136
+currentWireVersion = 137
 
 getVersion :: AppM Value
 getVersion = do

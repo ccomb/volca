@@ -6,14 +6,17 @@
 package – the inverse of "ILCD.Parser".
 
 The output is a canonical, deterministic ILCD directory tree (and, optionally,
-a zip of it) with five subdirectories, and a sixth when life cycle models are asked:
+a zip of it) with five subdirectories, a sixth when the processes declare an
+owner or a reviewer, and a seventh when life cycle models are asked:
 
 @
   processes/      one XML per (activity, product) pair (see 'ilcdProcessUUID')
   flows/          one XML per flow the processes exchange
   flowproperties/ one XML per unit group (1:1 with units)
   unitgroups/     one XML per unit
-  sources/        the source dataset of the ILCD format every process declares
+  sources/        the source dataset of the ILCD format every process declares,
+                  and of each compliance system and review report it declares
+  contacts/       one XML per owner or reviewer the processes declare
   lifecyclemodels/ one XML per life cycle model asked (see 'lifeCycleModels'), in
                   the eILCD form, valid against its schema in the same folder
 @
@@ -52,7 +55,9 @@ type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
 activity type): ILCD's @typeOfDataSet@ takes only its own five values. Every
 process declares the format it is written in, ILCD 1.1, and the package
 carries that format's source dataset, which the parser leaves out of the
-sources a database cites.
+sources a database cites. The owner, compliance systems and review an export
+declares ('ILCD.Declarations') come from the request and are written on every
+process alike, with the datasets they cite.
 
 The declared allocation fractions are the exception: the parser now reads
 them, and this writer does not yet write them back, so a block exported here
@@ -93,6 +98,7 @@ module ILCD.Writer (
     ilcdProcessUUID,
     sharedActivityUUIDs,
     splitWarnings,
+    ProcessWritten (..),
     processXML,
     flowXML,
     flowPropertyXML,
@@ -125,10 +131,11 @@ import Amount (readAmount)
 import Control.Applicative ((<|>))
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
-import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
+import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
+import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
@@ -150,11 +157,13 @@ data WriteOptions = WriteOptions
     -- ^ The models' processes at the values the models set them to; the database's own when none is given.
     , woUnitResults :: M.Map (UUID, UUID) [ImpactResult]
     -- ^ The scores each unit process states, by its key: those of the emissions and resources it writes itself
+    , woDeclarations :: Maybe Declarations
+    -- ^ The owner, compliance systems and review every process declares, as the request gives them
     }
 
 -- | An export of the database alone, with the units the engine ships.
 defaultWriteOptions :: WriteOptions
-defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty, woScenario = Nothing, woUnitResults = M.empty}
+defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty, woScenario = Nothing, woUnitResults = M.empty, woDeclarations = Nothing}
 
 {- | What a process's whole chain computes for one unit of its product, as
 its aggregated dataset states it: the emissions and resources, by flow, and
@@ -183,10 +192,10 @@ data ImpactResult = ImpactResult
 product flow, so that a reader links no input to it in place of the process.
 -}
 aggregatedKey :: (UUID, UUID) -> (UUID, UUID)
-aggregatedKey (actUUID, prodUUID) = (minted actUUID, minted prodUUID)
+aggregatedKey (actUUID, prodUUID) = (lciResult actUUID, lciResult prodUUID)
   where
-    minted :: UUID -> UUID
-    minted u = UUID5.generateNamed ilcdExportNamespace (BS.unpack (TE.encodeUtf8 ("lci-result:" <> uuidText u)))
+    lciResult :: UUID -> UUID
+    lciResult u = minted ("lci-result:" <> uuidText u)
 
 {- | The database with each process asked an aggregated dataset beside it:
 named and placed as the process, of type @LCI result@, making one unit of a
@@ -331,7 +340,7 @@ ilcdFiles opts db = filesWith opts (ilcdFormulas db) db
 
 -- | 'ilcdFiles', with the formulas 'ilcdFormulas' gives the database.
 filesWith :: WriteOptions -> Exported -> SimpleDatabase -> [(FilePath, BS.ByteString)]
-filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups ++ formats)
+filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups ++ formats ++ declared)
   where
     shared = sharedActivityUUIDs db
     placed = placedLine opts db
@@ -341,7 +350,7 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)] `M.union` woUnitResults opts
 
     processes =
-        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) (M.findWithDefault [] pair results) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
+        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML ProcessWritten{pwExport = processExport formulas pair, pwImpacts = M.findWithDefault [] pair results, pwDataset = dsUUID, pwDeclarations = woDeclarations opts} act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
         | (pair, act) <- M.toAscList (sdbActivities db)
         , let dsUUID = ilcdProcessUUID shared pair
         ]
@@ -362,7 +371,25 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
         ]
 
     -- Every process declares the format, so the format's source goes with them.
-    formats = [("sources/" <> T.unpack ilcdFormatSourceId <> ".xml", render ilcdFormatSourceXML) | not (null processes)]
+    formats = [sourceFile formatSource | not (null processes)]
+
+    -- The datasets the declarations cite, each once: an owner may review too.
+    declared :: [(FilePath, BS.ByteString)]
+    declared = nubOrd [file | not (null processes), Just d <- [woDeclarations opts], file <- map sourceFile (citedSources d) ++ map contactFile (citedContacts d)]
+
+    -- The owner, when a process names it, then the reviewers.
+    citedContacts :: Declarations -> [Contact]
+    citedContacts d = [dcOwner d | owned] ++ foldMap rvReviewers (reviewOf (dcProfile d))
+
+    -- A process names its owner beside its version only: without one anywhere, the owner's dataset would be cited by none.
+    owned :: Bool
+    owned = any (isJust . edVersion . activityEdition) (sdbActivities db)
+
+    sourceFile :: SourceDataset -> (FilePath, BS.ByteString)
+    sourceFile src = ("sources/" <> T.unpack (sdId src) <> ".xml", render (sourceXML src))
+
+    contactFile :: Contact -> (FilePath, BS.ByteString)
+    contactFile c = ("contacts/" <> uuidStr (contactUUID c) <> ".xml", render (contactXML c))
 
     -- Render the list of lines to canonical UTF-8 bytes.
     render = TE.encodeUtf8 . renderLines
@@ -846,7 +873,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedRevisions (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1114,16 +1141,26 @@ exchangedFlowIds db =
 -- Process XML
 --------------------------------------------------------------------------------
 
+-- | What a process dataset writes beyond its activity.
+data ProcessWritten = ProcessWritten
+    { pwExport :: !ProcessExport
+    -- ^ Its parameters, and the lines whose amount is one
+    , pwImpacts :: ![ImpactResult]
+    , pwDataset :: !UUID
+    -- ^ The dataset UUID 'ilcdProcessUUID' assigned it
+    , pwDeclarations :: !(Maybe Declarations)
+    }
+
 {- | Render one ILCD process dataset for an activity, under the dataset UUID
 'ilcdProcessUUID' assigned it – not necessarily the activity's own UUID, which
 several products may share. The reference exchange gets @dataSetInternalID@
 matching @referenceToReferenceFlow@; remaining exchanges follow in their list
 order, so the parser reads them back in the same order it would re-serialize.
 -}
-processXML :: ProcessExport -> [ImpactResult] -> UUID -> Activity -> [Text]
-processXML written impacts dsUUID act =
+processXML :: ProcessWritten -> Activity -> [Text]
+processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations} act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-    , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
+    , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\"" <> extension <> " version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
     , "    <dataSetInformation>"
     , elem' "common:UUID" (uuidText dsUUID)
@@ -1147,14 +1184,20 @@ processXML written impacts dsUUID act =
         ++ parametersBlock (peParameters written)
         ++ [ "  </processInformation>"
            ]
-        ++ processTypeBlock (activityNativeType act)
-        ++ administrativeBlock (activityDates act) (edVersion (activityEdition act))
+        ++ modellingBlock (activityNativeType act) declarations
+        ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
         ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
         ++ ["  </exchanges>"]
         ++ impactsBlock impacts
         ++ ["</processDataSet>"]
   where
+    -- The review's quality scores are an extension of the format, under the namespace the data network gives it.
+    extension :: Text
+    extension
+        | isJust (reviewOf . dcProfile =<< declarations) = " xmlns:ext=\"http://eplca.jrc.ec.europa.eu/ILCD/Extensions/2017\""
+        | otherwise = ""
+
     -- Exchanges are emitted in list order; reference index is the position of
     -- the (first) reference exchange. When none is marked, emit a sentinel past
     -- the last internalID so the parser's findRefExchange matches no exchange
@@ -1270,22 +1313,47 @@ classificationBlock cls
                ]
             ++ ["        </common:classification>"]
 
-{- | ILCD @<typeOfDataSet>@, where the parser reads it back. The schema lists five
-values; another format's label (SimaPro @Type@, an EcoSpold @activityType@) is
-none of them and is left out rather than written where it does not belong.
+{- | @<modellingAndValidation>@: the ILCD @<typeOfDataSet>@, where the parser
+reads it back, then the review and the compliance systems declared. The schema
+lists five types; another format's label (SimaPro @Type@, an EcoSpold
+@activityType@) is none of them and is left out rather than written where it
+does not belong. Omitted when there is nothing to write.
 -}
-processTypeBlock :: Maybe NativeActivityType -> [Text]
-processTypeBlock nt = case nativeTypeLabel nt of
-    Just label
-        | label `elem` ilcdProcessTypes ->
-            [ "  <modellingAndValidation>"
-            , "    <LCIMethodAndAllocation>"
-            , elem' "typeOfDataSet" label
-            , "    </LCIMethodAndAllocation>"
-            , "  </modellingAndValidation>"
-            ]
-    Just _ -> []
-    Nothing -> []
+modellingBlock :: Maybe NativeActivityType -> Maybe Declarations -> [Text]
+modellingBlock nt declarations
+    | null inner = []
+    | otherwise = ["  <modellingAndValidation>"] ++ inner ++ ["  </modellingAndValidation>"]
+  where
+    inner :: [Text]
+    inner =
+        concat [["    <LCIMethodAndAllocation>", elem' "typeOfDataSet" label, "    </LCIMethodAndAllocation>"] | Just label <- [nativeTypeLabel nt], label `elem` ilcdProcessTypes]
+            ++ foldMap (foldMap reviewBlock . reviewOf . dcProfile) declarations
+            ++ foldMap (complianceBlock . complianceSystems . dcProfile) declarations
+
+{- | @<validation>@: the review of a primary dataset, its five quality
+indicators each in words and in a score, its reviewers and its report.
+-}
+reviewBlock :: Review -> [Text]
+reviewBlock r =
+    ["    <validation>", attrOnlyOpen "review" [("type", independenceName (rvIndependence r))], "        <common:dataQualityIndicators>"]
+        ++ map indicator [minBound .. maxBound]
+        ++ ["        </common:dataQualityIndicators>"]
+        ++ concatMap (contactReference "common:referenceToNameOfReviewerAndInstitution") (rvReviewers r)
+        ++ sourceReference "common:referenceToCompleteReviewReport" (reportSource (rvReport r))
+        ++ ["        </review>", "    </validation>"]
+  where
+    indicator :: Aspect -> Text
+    indicator aspect = attrOnly "common:dataQualityIndicator" [("name", aspectName aspect), ("value", levelName (rtLevel rating)), ("ext:numericValue", T.pack (show (scoreValue (rtScore rating))))]
+      where
+        rating :: Rating
+        rating = ratingOf (rvQuality r) aspect
+
+-- | @<complianceDeclarations>@: one compliance per system, naming its source dataset.
+complianceBlock :: [ComplianceSystem] -> [Text]
+complianceBlock systems = ["    <complianceDeclarations>"] ++ concatMap one systems ++ ["    </complianceDeclarations>"]
+  where
+    one :: ComplianceSystem -> [Text]
+    one system = ["      <compliance>"] ++ sourceReference "common:referenceToComplianceSystem" (systemSource system) ++ ["      </compliance>"]
 
 -- | The version of the ILCD format every dataset root states, as the schemas require.
 formatVersion :: Text
@@ -1354,19 +1422,16 @@ technologyBlock act
 
 {- | @<administrativeInformation>@: the day the dataset was last saved, as the
 time its data was entered, the format it is written in, and its version, with
-that day as its last revision. ILCD requires a version where it puts the last
-revision, so without one the day is written only as the time of entry
-('unversionedRevisions').
+that day as its last revision and its owner. ILCD requires a version where it
+puts the last revision and the owner, so without one the day is written only
+as the time of entry and the owner not at all ('unversionedPublications').
 -}
-administrativeBlock :: DatasetDates -> Maybe DatasetVersion -> [Text]
-administrativeBlock dates version =
+administrativeBlock :: DatasetDates -> Maybe DatasetVersion -> Maybe Contact -> [Text]
+administrativeBlock dates version owner =
     ["  <administrativeInformation>", "    <dataEntryBy>"]
         ++ [elem' "common:timeStamp" (isoDateTime d) | Just d <- [datesLastRevised dates]]
-        ++ [ attrOnlyOpen "common:referenceToDataSetFormat" [("type", "source data set"), ("refObjectId", ilcdFormatSourceId)]
-           , attrElem "common:shortDescription" [("xml:lang", "en")] ilcdFormatName
-           , "      </common:referenceToDataSetFormat>"
-           , "    </dataEntryBy>"
-           ]
+        ++ sourceReference "common:referenceToDataSetFormat" formatSource
+        ++ ["    </dataEntryBy>"]
         ++ foldMap published version
         ++ ["  </administrativeInformation>"]
   where
@@ -1374,53 +1439,129 @@ administrativeBlock dates version =
     published v =
         ["    <publicationAndOwnership>"]
             ++ [elem' "common:dateOfLastRevision" (isoDateTime d) | Just d <- [datesLastRevised dates]]
-            ++ [elem' "common:dataSetVersion" (writtenDatasetVersion v), "    </publicationAndOwnership>"]
+            ++ [elem' "common:dataSetVersion" (writtenDatasetVersion v)]
+            ++ foldMap (contactReference "common:referenceToOwnershipOfDataSet") owner
+            ++ ["    </publicationAndOwnership>"]
 
-{- | The processes whose last revision is written only as the time their data
-was entered, for want of a version: ILCD requires one beside the date of last
-revision, and the export does not make one up. One note for them all.
+{- | The processes that state no version, and what each is left without: ILCD
+writes the date of last revision and the owner beside a version, and the
+export does not make one up. A last revision is still written as the time the
+data was entered. One note for them all.
 -}
-unversionedRevisions :: SimpleDatabase -> [ExportNote]
-unversionedRevisions db =
-    [ itemized Changed (T.pack (show (length named)) <> " processes state a last revision but no version, so the date is written as the time their data was entered and not as their date of last revision, which ILCD writes beside a version:") named
+unversionedPublications :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
+unversionedPublications declarations db =
+    [ itemized Changed (T.pack (show (length named)) <> " processes state no version, beside which alone ILCD writes a date of last revision and an owner, so each leaves out what it names (a last revision is still written as the time its data was entered):") named
     | not (null named)
     ]
   where
     named :: [Text]
-    named = [activityName act | act <- M.elems (sdbActivities db), isJust (datesLastRevised (activityDates act)), isNothing (edVersion (activityEdition act))]
+    named = [activityName act <> ": " <> T.intercalate ", " left | act <- M.elems (sdbActivities db), isNothing (edVersion (activityEdition act)), let left = leftOut act, not (null left)]
 
-{- | The identifier the ILCD data network gives the source dataset of the ILCD
-format 1.1, which a process names as the format it is written in.
+    leftOut :: Activity -> [Text]
+    leftOut act = ["date of last revision" | isJust (datesLastRevised (activityDates act))] ++ ["owner" | isJust declarations]
+
+{- | The note that every process declares what the request gives, which no
+database states, naming the processes.
 -}
-ilcdFormatSourceId :: Text
-ilcdFormatSourceId = "a97a0155-0234-4b87-b4ce-a45da52f2a40"
+declaredNote :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
+declaredNote declarations db =
+    [ itemized Changed (T.pack (show (length named)) <> " processes declare the owner, the compliance systems" <> reviewed d <> " the export request gives, which their database does not state:") named
+    | not (null named)
+    , Just d <- [declarations]
+    ]
+  where
+    named :: [Text]
+    named = map activityName (M.elems (sdbActivities db))
 
--- | The name the format's source dataset and every reference to it give the format.
-ilcdFormatName :: Text
-ilcdFormatName = "ILCD format " <> formatVersion
+    reviewed :: Declarations -> Text
+    reviewed d = maybe "" (const " and the review") (reviewOf (dcProfile d))
 
-{- | The source dataset of the format, under the network's identifier, so the
-reference resolves inside the package. It states no version, so a node that
-holds the network's own dataset keeps it, and the class that tells a reader it
-is a format, not a source of data.
+-- | A source dataset the package writes: its identifier, its name, its class when it has one, and where to read it.
+data SourceDataset = SourceDataset
+    { sdId :: !Text
+    , sdName :: !Text
+    , sdClass :: !(Maybe Text)
+    , sdLink :: !(Maybe Text)
+    }
+
+{- | The source dataset of the ILCD format 1.1, under the identifier the data
+network gives it, which a process names as the format it is written in. Its
+class tells a reader it is a format, not a source of data.
 -}
-ilcdFormatSourceXML :: [Text]
-ilcdFormatSourceXML =
+formatSource :: SourceDataset
+formatSource = SourceDataset{sdId = "a97a0155-0234-4b87-b4ce-a45da52f2a40", sdName = "ILCD format " <> formatVersion, sdClass = Just "Data set formats", sdLink = Nothing}
+
+-- | The source dataset of a compliance system, under the network's identifier, in the class a reader leaves out of the literature.
+systemSource :: ComplianceSystem -> SourceDataset
+systemSource s = SourceDataset{sdId = systemSourceId s, sdName = systemSourceName s, sdClass = Just "Compliance systems", sdLink = Nothing}
+
+{- | The source dataset of a review report, under an identifier its title and
+link give, in the class of the publications: a document the datasets cite,
+which a reader lists among the literature.
+-}
+reportSource :: Report -> SourceDataset
+reportSource r = SourceDataset{sdId = uuidText (minted ("review-report:" <> T.pack (show (rpTitle r, linkText <$> rpLink r)))), sdName = rpTitle r, sdClass = Just "Publications and communications", sdLink = linkText <$> rpLink r}
+
+-- | The identifier of a contact's dataset, which all its fields give: two people of one name are two contacts.
+contactUUID :: Contact -> UUID
+contactUUID c = minted ("contact:" <> T.pack (show (contactName c, contactEmail c)))
+
+-- | A UUID this writer mints, from the text that identifies what it names.
+minted :: Text -> UUID
+minted = UUID5.generateNamed ilcdExportNamespace . BS.unpack . TE.encodeUtf8
+
+-- | The source datasets the declarations cite: the systems, then the review report.
+citedSources :: Declarations -> [SourceDataset]
+citedSources d = map systemSource (complianceSystems (dcProfile d)) ++ foldMap (pure . reportSource . rvReport) (reviewOf (dcProfile d))
+
+-- | A reference to a source dataset, by the element given.
+sourceReference :: Text -> SourceDataset -> [Text]
+sourceReference element src = referenceLines element [("type", "source data set"), ("refObjectId", sdId src)] (sdName src)
+
+-- | A reference to a contact dataset, by the element given.
+contactReference :: Text -> Contact -> [Text]
+contactReference element c = referenceLines element [("type", "contact data set"), ("refObjectId", uuidText (contactUUID c))] (contactName c)
+
+-- | A reference: the element with its attributes, and the short description of what it names.
+referenceLines :: Text -> [(Text, Text)] -> Text -> [Text]
+referenceLines element attrs description =
+    [attrOnlyOpen element attrs, attrElem "common:shortDescription" [("xml:lang", "en")] description, "      </" <> element <> ">"]
+
+{- | A source dataset, its classification and link when it has them. It states
+no version, so a node that holds the network's own dataset of that identifier
+keeps it.
+-}
+sourceXML :: SourceDataset -> [Text]
+sourceXML src =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
     , "<sourceDataSet xmlns=\"http://lca.jrc.it/ILCD/Source\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
     , "  <sourceInformation>"
     , "    <dataSetInformation>"
-    , elem' "common:UUID" ilcdFormatSourceId
-    , attrElem "common:shortName" [("xml:lang", "en")] ilcdFormatName
-    , "      <classificationInformation>"
-    , "        <common:classification>"
-    , attrElem "common:class" [("level", "0")] "Data set formats"
-    , "        </common:classification>"
-    , "      </classificationInformation>"
-    , "    </dataSetInformation>"
-    , "  </sourceInformation>"
-    , "</sourceDataSet>"
+    , elem' "common:UUID" (sdId src)
+    , attrElem "common:shortName" [("xml:lang", "en")] (sdName src)
     ]
+        ++ concat [["      <classificationInformation>", "        <common:classification>", attrElem "common:class" [("level", "0")] cls, "        </common:classification>", "      </classificationInformation>"] | Just cls <- [sdClass src]]
+        ++ [attrOnly "referenceToDigitalFile" [("uri", uri)] | Just uri <- [sdLink src]]
+        ++ [ "    </dataSetInformation>"
+           , "  </sourceInformation>"
+           , "</sourceDataSet>"
+           ]
+
+-- | A contact dataset: its name, and its email when given.
+contactXML :: Contact -> [Text]
+contactXML c =
+    [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    , "<contactDataSet xmlns=\"http://lca.jrc.it/ILCD/Contact\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
+    , "  <contactInformation>"
+    , "    <dataSetInformation>"
+    , elem' "common:UUID" (uuidText (contactUUID c))
+    , attrElem "common:shortName" [("xml:lang", "en")] (contactName c)
+    ]
+        ++ [elem' "email" e | Just e <- [contactEmail c]]
+        ++ [ "    </dataSetInformation>"
+           , "  </contactInformation>"
+           , "</contactDataSet>"
+           ]
 
 --------------------------------------------------------------------------------
 -- Flow XML

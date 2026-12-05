@@ -44,7 +44,7 @@ import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager, LoadedDatabase (..), addDatabase, getDatabase, getMergedUnitConfig, getMethodCollection, initDatabaseManager, loadDatabase, mapMethodToTablesCached, mkDepSolverLookup)
 import Database.Upload (WritableFormat (..))
 import ILCD.Parser (parseILCDDirectory)
-import ILCDWriterSpec (schemaErrors)
+import ILCDWriterSpec (primaryDeclarations, schemaErrors, supportingDeclarations)
 import Impact (checkSolution, scoreSolution)
 import Method.Types (Method (..), MethodCollection (..))
 import Network.HTTP.Types.URI (urlDecode)
@@ -196,7 +196,7 @@ withSimaProLists body =
 -- | Export the sample database under the target given.
 exportLike :: DatabaseManager -> Text -> Maybe Bool -> FlowsLike -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
 exportLike dbm fmt metadata target =
-    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))) Nothing)))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))) Nothing Nothing)))
 
 -- | Export the sample database as asked, from a manager listing one software, @Brightway@.
 exportAs :: DatabaseExportRequest -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
@@ -211,7 +211,15 @@ brightway = SoftwareConfig "Brightway" Nothing (WriteEcoSpold2 :| [WriteSimaPro]
 
 -- | A request for this format, naming nothing else.
 asking :: Text -> DatabaseExportRequest
-asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing Nothing
+asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing Nothing Nothing
+
+-- | An ILCD export request with the declarations given, as a client sends it, read as the engine reads it.
+declaring :: Text -> Maybe DatabaseExportRequest
+declaring declarations = A.decode (BL.fromStrict (T.encodeUtf8 ("{\"format\":\"ilcd\",\"declarations\":" <> declarations <> "}")))
+
+-- | The declarations of a primary dataset, with one piece of their text replaced.
+primaryWith :: Text -> Text -> Text
+primaryWith old new = T.replace old new (T.decodeUtf8 (BL.toStrict primaryDeclarations))
 
 -- | The method and score of each LCIA result an ILCD process states, read off its XML.
 lciaResults :: Text -> [(Text, Double)]
@@ -516,6 +524,18 @@ spec = do
         it "answers 404 for a process the database does not hold" $
             (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing Nothing Nothing)}) `shouldReturn` Just 404
 
+    describe "declarations of an ILCD export" $ do
+        it "writes them on every process, with the contacts and sources they cite" $ do
+            Just asked <- pure (declaring (T.decodeUtf8 (BL.toStrict primaryDeclarations)))
+            res <- exportAs asked{derMetadata = Just False}
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+            [BL.toStrict bytes | (path, bytes) <- files, "processes/" `isPrefixOf` path] `shouldSatisfy` all ("<complianceDeclarations>" `BC.isInfixOf`)
+            [path | (path, _) <- files, "contacts/" `isPrefixOf` path] `shouldSatisfy` (not . null)
+
+        it "refuses declarations in another format than ILCD" $ do
+            Just asked <- pure (declaring (T.decodeUtf8 (BL.toStrict supportingDeclarations)))
+            (statusOf <$> exportAs asked{derFormat = "ecospold2"}) `shouldReturn` Just 400
+
     describe "life cycle models of an ILCD export" $ do
         it "rebuilds the aggregated inventory from its processes, each as many times as the model says" $
             (map snd <$> rebuiltModel sampleB) `shouldReturn` [1, 0.4, 0.16000000000000003]
@@ -697,6 +717,20 @@ spec = do
         -- An engine of an earlier revision reads the request closed: a key it does not know, even null, refuses the export.
         it "leaves out of the request a target it was not given" $
             A.encode (asking "simapro") `shouldBe` "{\"format\":\"simapro\"}"
+
+        it "reads the declarations of a supporting and of a primary dataset" $
+            map (fmap (void . derDeclarations) . declaring . T.decodeUtf8 . BL.toStrict) [supportingDeclarations, primaryDeclarations] `shouldBe` [Just (Just ()), Just (Just ())]
+
+        it "refuses a score of 6, a link that is not on the web, an unknown version, a primary dataset without review, and a contact without a name" $
+            map
+                (isNothing . declaring)
+                [ primaryWith "\"score\":1" "\"score\":6"
+                , primaryWith "https://example.org" "ftp://example.org"
+                , primaryWith "\"ef\":\"3.1\"" "\"ef\":\"3.2\""
+                , "{\"owner\":{\"name\":\"Data owner\"},\"profile\":{\"primary\":{\"ef\":\"3.1\",\"rules\":\"pef-method\"}}}"
+                , primaryWith "\"name\":\"First reviewer\"" "\"name\":\" \""
+                ]
+                `shouldBe` replicate 5 True
 
         it "refuses a target naming two kinds at once" $
             isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\",\"database\":\"b\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True

@@ -35,7 +35,7 @@ import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -52,6 +52,7 @@ import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
+import ILCD.Declarations (Declarations)
 import qualified ILCD.Writer as ILCD
 import Method.Mapping (isExclusionCF)
 import Method.Types (Method (..), MethodCollection (..))
@@ -92,14 +93,15 @@ import Zip (Extent (..), zipFiles)
 (its name, which Brightway's rows use to tell the file's own products from
 bought ones, its release, which EcoSpold 1 cites as every dataset's source,
 and its licence, from which EcoSpold 1 says whether the data is under
-copyright), and the target list of flows whose names its elementary flows are
-written under, if any.
+copyright), what it does beyond writing the database, and what every
+process declares on the request's word, which only ILCD writes.
 -}
 data ExportedAs = ExportedAs
     { eaName :: !Text
     , eaRelease :: !(Maybe Release)
     , eaLicence :: !Licence
     , eaBeyond :: !Beyond
+    , eaDeclarations :: !(Maybe Declarations)
     }
 
 {- | What an export does beyond writing the database: nothing, name its
@@ -178,8 +180,9 @@ name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
 serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
-serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond} db
+serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations} db
     | not (M.null aggregates), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
+    | isJust declarations, fmt /= ILCDProcess = Left "Declarations are written by the ILCD export only."
     | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
         -- Each writer runs its own check*Exportable and returns 'Left' on a database
         -- the format cannot represent faithfully, so the guard is unskippable.
@@ -191,7 +194,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
                 let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
                  in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
         EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = modelled <$> scenario, ILCD.woUnitResults = unitResults} sdb
+        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = modelled <$> scenario, ILCD.woUnitResults = unitResults, ILCD.woDeclarations = declarations} sdb
         BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
         OpenLcaImpactCategory ->
             Left "openLCA JSON-LD export is not supported"

@@ -21,10 +21,11 @@ Three properties are pinned, exactly as for the SimaPro/Brightway writers:
       (the LCIA-precursor vector; an LCIA score is linear in it) as @D@ within
       tolerance, via the engine's 'computeInventoryMatrix'.
 -}
-module ILCDWriterSpec (spec, schemaErrors) where
+module ILCDWriterSpec (spec, schemaErrors, primaryDeclarations, supportingDeclarations) where
 
 import Codec.Archive.Zip (ZipOption (OptDestination), extractFilesFromArchive, toArchive)
 import Control.Exception (IOException, try)
+import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft, isRight)
@@ -41,6 +42,7 @@ import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import ILCD.Declarations (Declarations)
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
     Aggregate (..),
@@ -90,8 +92,12 @@ A fresh directory per call avoids the parser's on-disk flow cache leaking
 between round-trips.
 -}
 roundTrip :: SimpleDatabase -> IO SimpleDatabase
-roundTrip db = withSystemTempDirectory "ilcd-writer-spec" $ \dir -> do
-    writeILCDDatabase defaultWriteOptions dir db
+roundTrip = roundTripWith defaultWriteOptions
+
+-- | 'roundTrip', written with the options given.
+roundTripWith :: WriteOptions -> SimpleDatabase -> IO SimpleDatabase
+roundTripWith opts db = withSystemTempDirectory "ilcd-writer-spec" $ \dir -> do
+    writeILCDDatabase opts dir db
         >>= either (\e -> error ("ILCD write failed: " <> T.unpack e)) pure
     r <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
     case r of
@@ -128,7 +134,36 @@ schemaErrors files = withSystemTempDirectory "ilcd-schema-spec" $ \dir -> do
         , ("unitgroups", "ILCD_UnitGroupDataSet.xsd")
         , ("lifecyclemodels", "ILCD_LifeCycleModelDataSet.xsd")
         , ("sources", "ILCD_SourceDataSet.xsd")
+        , ("contacts", "ILCD_ContactDataSet.xsd")
         ]
+
+-- | The declarations of a supporting dataset of the Environmental Footprint 3.1, as a request gives them.
+supportingDeclarations :: BL.ByteString
+supportingDeclarations = "{\"owner\":{\"name\":\"Data owner\",\"email\":\"owner@example.org\"},\"profile\":{\"supporting\":{\"ef\":\"3.1\"}}}"
+
+{- | The declarations of a primary dataset of the Environmental Footprint 3.1,
+reviewed by an external reviewer and by its owner, as a request gives them.
+-}
+primaryDeclarations :: BL.ByteString
+primaryDeclarations =
+    BL.concat
+        [ "{\"owner\":{\"name\":\"Data owner\"},\"profile\":{\"primary\":{\"ef\":\"3.1\",\"rules\":\"pef-method\",\"review\":{"
+        , "\"independence\":\"independent-external\",\"reviewers\":[{\"name\":\"First reviewer\",\"email\":\"reviewer@example.org\"},{\"name\":\"Data owner\"}],"
+        , "\"report\":{\"title\":\"Review of the data\",\"link\":\"https://example.org/review.pdf#page=3\"},"
+        , "\"quality\":{\"technological\":{\"level\":\"very-good\",\"score\":1},\"time\":{\"level\":\"good\",\"score\":2},\"geographical\":{\"level\":\"fair\",\"score\":3},\"precision\":{\"level\":\"good\",\"score\":2},\"overall\":{\"level\":\"good\",\"score\":2}}}}}}"
+        ]
+
+-- | The declarations a request gives, read as the export reads them.
+declared :: BL.ByteString -> IO Declarations
+declared = either fail pure . A.eitherDecode
+
+-- | The identifiers of the compliance systems one process declares, in the order written.
+declaredSystems :: Text -> [Text]
+declaredSystems xml = [T.takeWhile (/= '"') piece | piece <- drop 1 (T.splitOn "<common:referenceToComplianceSystem type=\"source data set\" refObjectId=\"" xml)]
+
+-- | The paths written under a folder.
+pathsIn :: FilePath -> [(FilePath, BS.ByteString)] -> [FilePath]
+pathsIn folder files = [path | (path, _) <- files, (folder <> "/") `isPrefixOf` path]
 
 -- | The edition 'everyField' gives each process: reference year 2015, valid until 2020, version 02.01.003.
 anEdition :: Edition
@@ -459,6 +494,78 @@ spec = describe "ILCD.Writer round-trip" $ do
         it "read back the format's source as no source of the data" $ do
             db' <- loadFixture >>= roundTrip
             dbdocLiterature (sdbDocumentation db') `shouldBe` []
+
+    describe "the declarations" $ do
+        it "declare a supporting dataset's two systems and its owner, with their sources and contact, which the schemas accept" $ do
+            d <- declared supportingDeclarations
+            db <- everyField <$> loadFixture
+            let files = ilcdFiles defaultWriteOptions{woDeclarations = Just d} db
+            map declaredSystems (processTexts files) `shouldSatisfy` all (== ["2f8a3ebd-befc-4ea9-a6de-34bb6d426d2f", "0eb2b770-2cb1-43cf-9fbc-215df36fe9f0"])
+            processTexts files `shouldSatisfy` all (\xml -> "<common:referenceToOwnershipOfDataSet type=\"contact data set\"" `T.isInfixOf` xml && not ("<validation>" `T.isInfixOf` xml) && not ("xmlns:ext" `T.isInfixOf` xml))
+            pathsIn "sources" files `shouldBe` sort ["sources/2f8a3ebd-befc-4ea9-a6de-34bb6d426d2f.xml", "sources/0eb2b770-2cb1-43cf-9fbc-215df36fe9f0.xml", "sources/a97a0155-0234-4b87-b4ce-a45da52f2a40.xml"]
+            [TE.decodeUtf8 bytes | (path, bytes) <- files, "contacts/" `isPrefixOf` path] `shouldSatisfy` \cs -> length cs == 1 && all ("<email>owner@example.org</email>" `T.isInfixOf`) cs
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "declare a primary dataset's systems, owner and review with its five ratings, which the schemas accept" $ do
+            d <- declared primaryDeclarations
+            db <- everyField <$> loadFixture
+            let files = ilcdFiles defaultWriteOptions{woDeclarations = Just d} db
+                ratings =
+                    [ "<common:dataQualityIndicator name=\"Technological representativeness\" value=\"Very good\" ext:numericValue=\"1\"/>"
+                    , "<common:dataQualityIndicator name=\"Time representativeness\" value=\"Good\" ext:numericValue=\"2\"/>"
+                    , "<common:dataQualityIndicator name=\"Geographical representativeness\" value=\"Fair\" ext:numericValue=\"3\"/>"
+                    , "<common:dataQualityIndicator name=\"Precision\" value=\"Good\" ext:numericValue=\"2\"/>"
+                    , "<common:dataQualityIndicator name=\"Overall quality\" value=\"Good\" ext:numericValue=\"2\"/>"
+                    ]
+            map declaredSystems (processTexts files)
+                `shouldSatisfy` all (== ["0eb2b770-2cb1-43cf-9fbc-215df36fe9f0", "1ea48531-e397-4ca7-ac08-056e4fa11826", "1adb438d-4a8b-4919-885e-0a66da3c0f2a", "d92a1a12-2545-49e2-a585-55c259997756", "779fb9ea-de54-4707-b7fc-6154661552b5"])
+            processTexts files
+                `shouldSatisfy` all
+                    ( \xml ->
+                        all (`T.isInfixOf` xml) ("<review type=\"Independent external review\">" : "<common:referenceToOwnershipOfDataSet type=\"contact data set\"" : "xmlns:ext=\"http://eplca.jrc.ec.europa.eu/ILCD/Extensions/2017\"" : "<common:referenceToCompleteReviewReport type=\"source data set\"" : ratings)
+                            && T.count "<common:referenceToNameOfReviewerAndInstitution type=\"contact data set\"" xml == 2
+                    )
+            -- The format, the five systems and the report; the owner, who reviews too, and the other reviewer.
+            length (pathsIn "sources" files) `shouldBe` 7
+            length (pathsIn "contacts" files) `shouldBe` 2
+            [TE.decodeUtf8 bytes | (path, bytes) <- files, "sources/" `isPrefixOf` path, "Review of the data" `BS.isInfixOf` bytes]
+                `shouldSatisfy` \rs -> length rs == 1 && all ("<referenceToDigitalFile uri=\"https://example.org/review.pdf#page=3\"/>" `T.isInfixOf`) rs
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "write no declaration, contact or source of them when none is asked" $ do
+            db <- everyField <$> loadFixture
+            let files = ilcdFiles defaultWriteOptions db
+            processTexts files `shouldSatisfy` all (\xml -> not (any (`T.isInfixOf` xml) ["complianceDeclarations", "<validation>", "xmlns:ext", "referenceToOwnershipOfDataSet"]))
+            pathsIn "contacts" files `shouldBe` []
+            pathsIn "sources" files `shouldBe` ["sources/a97a0155-0234-4b87-b4ce-a45da52f2a40.xml"]
+
+        it "leave out the owner of a process stating no version, and count it in the one note on processes without a version" $ do
+            d <- declared supportingDeclarations
+            db <- everyField <$> loadFixture
+            let unversioned = db{sdbActivities = M.map (\a -> a{activityEdition = (activityEdition a){edVersion = Nothing}}) (sdbActivities db)}
+            case packaged (withAggregate unversioned){woDeclarations = Just d} unversioned of
+                Left err -> expectationFailure (T.unpack err)
+                Right (files, notes) -> do
+                    processTexts files `shouldSatisfy` all (\xml -> not ("referenceToOwnershipOfDataSet" `T.isInfixOf` xml) && "complianceDeclarations" `T.isInfixOf` xml)
+                    -- Cited by none, the owner's dataset is not written.
+                    pathsIn "contacts" files `shouldBe` []
+                    [(enCount n, all (", owner" `T.isSuffixOf`) (enItems n)) | n <- notes, "no version" `T.isInfixOf` enSentence n] `shouldBe` [(M.size (sdbActivities db) + 1, True)]
+                    schemaErrors files >>= (`shouldBe` "")
+
+        it "say in one note, naming them, that every process and aggregated dataset declares what the request gives" $ do
+            d <- declared primaryDeclarations
+            db <- everyField <$> loadFixture
+            case packaged (withAggregate db){woDeclarations = Just d} db of
+                Left err -> expectationFailure (T.unpack err)
+                Right (_, notes) -> [enCount n | n <- notes, "request gives" `T.isInfixOf` enSentence n] `shouldBe` [M.size (sdbActivities db) + 1]
+
+        it "read back no compliance system as a source of the data, the review report as one, and the classification unchanged" $ do
+            d <- declared primaryDeclarations
+            db <- everyField <$> loadFixture
+            plain <- roundTrip db
+            back <- roundTripWith defaultWriteOptions{woDeclarations = Just d} db
+            map documentName (dbdocLiterature (sdbDocumentation back)) `shouldBe` ["Review of the data"]
+            map activityClassification (M.elems (sdbActivities back)) `shouldBe` map activityClassification (M.elems (sdbActivities plain))
 
     describe "the edition and the documentation" $ do
         it "round-trip the edition, the description by paragraphs, and the texts of the technology and of the period" $ do
