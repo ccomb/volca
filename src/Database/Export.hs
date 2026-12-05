@@ -17,6 +17,7 @@ emit a silent empty file.
 module Database.Export (
     serializeDatabase,
     ExportedAs (..),
+    Beyond (..),
     Exported (..),
     ExportBytes (..),
     bytesOf,
@@ -43,6 +44,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..), changed)
 
 import qualified BrightwayExcel.Writer as BE
 import Data.List.NonEmpty (NonEmpty)
+import Data.UUID (UUID)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingTables (..), ReportRow (..), renameElementaryFlows, renamingFile)
@@ -95,8 +97,18 @@ data ExportedAs = ExportedAs
     { eaName :: !Text
     , eaRelease :: !(Maybe Release)
     , eaLicence :: !Licence
-    , eaFlowsLike :: !(Maybe (NonEmpty RenameContext))
+    , eaBeyond :: !Beyond
     }
+
+{- | What an export does beyond writing the database: nothing, name its
+elementary flows after targets, or write processes a second time as
+aggregated datasets, which only ILCD holds. Never both of the last two: the
+renamed flows are not those the aggregated inventories name.
+-}
+data Beyond
+    = WrittenAsIs
+    | FlowsNamedLike !(NonEmpty RenameContext)
+    | WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate)
 
 {- | The bytes of a database written, and how they come: built whole in memory,
 so their size is known for the asking, or written as they are read, so they
@@ -160,28 +172,38 @@ name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
 serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
-serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaFlowsLike = renaming} db = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
-    -- Each writer runs its own check*Exportable and returns 'Left' on a database
-    -- the format cannot represent faithfully, so the guard is unskippable.
-    SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first (Whole . BL.fromStrict) <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
-    -- One lazy chunk per dataset, never one value holding the file: see
-    -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
-    EcoSpold1 ->
-        dependencies >>= \deps ->
-            let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
-             in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
-    EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-    ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units} sdb
-    BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
-    OpenLcaImpactCategory ->
-        Left "openLCA JSON-LD export is not supported"
-    ColumnarCSV ->
-        Left "a columnar CSV holds a method collection, not a database"
-    OpenLcaPackage -> OLCA.serializeOlcaPackage units saved sdb >>= \(files, said) -> (,said) . Whole <$> zipFiles files
-    UnknownFormat ->
-        Left "cannot export to an unknown format"
+serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond} db
+    | not (M.null aggregates), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
+    | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
+        -- Each writer runs its own check*Exportable and returns 'Left' on a database
+        -- the format cannot represent faithfully, so the guard is unskippable.
+        SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first (Whole . BL.fromStrict) <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
+        -- One lazy chunk per dataset, never one value holding the file: see
+        -- 'ES1.writeSimpleDatabaseChunks' for what a single chunk costs at this size.
+        EcoSpold1 ->
+            dependencies >>= \deps ->
+                let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
+                 in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
+        EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
+        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates} sdb
+        BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
+        OpenLcaImpactCategory ->
+            Left "openLCA JSON-LD export is not supported"
+        ColumnarCSV ->
+            Left "a columnar CSV holds a method collection, not a database"
+        OpenLcaPackage -> OLCA.serializeOlcaPackage units saved sdb >>= \(files, said) -> (,said) . Whole <$> zipFiles files
+        UnknownFormat ->
+            Left "cannot export to an unknown format"
   where
     units = rtUnits tables
+    renaming = case beyond of
+        FlowsNamedLike targets -> Just targets
+        WrittenAsIs -> Nothing
+        WithAggregates _ -> Nothing
+    aggregates = case beyond of
+        WithAggregates asked -> asked
+        WrittenAsIs -> M.empty
+        FlowsNamedLike _ -> M.empty
     (renamed, renamedReport) = case renaming of
         Nothing -> (linked, Nothing)
         Just ctx -> Just <$> renameElementaryFlows ctx linked

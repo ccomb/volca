@@ -575,9 +575,10 @@ newtype ExportRequest = ExportRequest
 {- | Request for a database export: the format, @metadata@ @false@ to receive
 the file alone rather than packaged with the description of its licence, of
 the releases it links to and of its notes, @software@ to name the download
-after the software it is for, and @flowsLike@ to receive its elementary flows
-under the names of a target, with the report on every flow. A method
-collection has no package, so it keeps 'ExportRequest'.
+after the software it is for, @flowsLike@ to receive its elementary flows
+under the names of a target, with the report on every flow, and, for ILCD,
+@aggregates@ to receive processes a second time as aggregated datasets. A
+method collection has no package, so it keeps 'ExportRequest'.
 -}
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
@@ -588,9 +589,27 @@ data DatabaseExportRequest = DatabaseExportRequest
     , derSoftware :: Maybe Text
     -- ^ The software the export is for, one the engine lists, which names the download and the page; it renames no flow, which @flowsLike@ does
     , derFlowsLike :: Maybe FlowsLikeTargets
+    , derAggregates :: Maybe AggregatesRequest
+    -- ^ ILCD only, and not with @flowsLike@, whose renamed flows its inventories would not name
     }
     deriving (Generic)
     deriving (ToSchema) via (Stripped DatabaseExportRequest)
+
+{- | The processes an ILCD export writes a second time as aggregated datasets,
+each holding its whole chain's emissions and resources for one unit of its
+product, and the scores of a method collection's methods when one is named.
+-}
+data AggregatesRequest = AggregatesRequest
+    { agrProcesses :: NonEmpty Text
+    -- ^ Process identifiers, as the activity routes take them
+    , agrCollection :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped AggregatesRequest)
+
+-- Closed: a misspelt @collection@ would be read as absent, and the datasets written without their scores.
+instance FromJSON AggregatesRequest where
+    parseJSON = parseClosed
 
 -- An absent field is left out: an engine of an earlier revision reads the request closed, and refuses a key it does not know even when null.
 instance ToJSON DatabaseExportRequest where

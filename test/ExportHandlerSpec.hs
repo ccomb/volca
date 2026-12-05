@@ -15,7 +15,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 module ExportHandlerSpec (spec) where
 
 import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, encodeExportWarnings, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
-import API.Types (DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
+import API.Types (AggregatesRequest (..), DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip.Conduit.Types (ZipEntry (..))
 import Codec.Archive.Zip.Conduit.UnZip (unZipStream)
@@ -26,7 +26,8 @@ import Control.Monad.ST (runST)
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
-import Data.List (sort)
+import Data.Foldable (for_)
+import Data.List (isPrefixOf, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
@@ -35,20 +36,26 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time (getCurrentTime, utctDay)
+import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import Database.Crate (DownloadName (..), Required (..), Shape (..), exportName)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines, reportPointer, summary)
 import Database.FlowTarget (simaProFlowId)
-import Database.Manager (CachePolicy (..), DatabaseManager, addDatabase, initDatabaseManager, loadDatabase)
+import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager, LoadedDatabase (..), addDatabase, getDatabase, getMergedUnitConfig, getMethodCollection, initDatabaseManager, loadDatabase, mapMethodToTablesCached, mkDepSolverLookup)
 import Database.Upload (WritableFormat (..))
+import ILCD.Parser (parseILCDDirectory)
+import Impact (checkSolution, scoreSolution)
+import Method.Types (Method (..), MethodCollection (..))
 import Network.HTTP.Types.URI (urlDecode)
 import Servant (Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
-import System.Directory (listDirectory)
-import System.FilePath ((</>))
+import Service (resolveActivityAndProcessId)
+import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
+import System.Directory (createDirectoryIfMissing, listDirectory)
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (drained)
-import Types (Acceptance (..), Attribution (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..))
+import Types (Acceptance (..), Activity (..), Attribution (..), Exchange (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..), SimpleDatabase (..), exchanges)
 import Zip (zipFiles)
 
 -- | The zip of these entries, whose names all fit.
@@ -187,7 +194,7 @@ withSimaProLists body =
 -- | Export the sample database under the target given.
 exportLike :: DatabaseManager -> Text -> Maybe Bool -> FlowsLike -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
 exportLike dbm fmt metadata target =
-    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))))))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))) Nothing)))
 
 -- | Export the sample database as asked, from a manager listing one software, @Brightway@.
 exportAs :: DatabaseExportRequest -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
@@ -202,7 +209,21 @@ brightway = SoftwareConfig "Brightway" Nothing (WriteEcoSpold2 :| [WriteSimaPro]
 
 -- | A request for this format, naming nothing else.
 asking :: Text -> DatabaseExportRequest
-asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing
+asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing Nothing
+
+-- | The method and score of each LCIA result an ILCD process states, read off its XML.
+lciaResults :: Text -> [(Text, Double)]
+lciaResults xml = [(attribute "refObjectId=\"" chunk, read (T.unpack (attribute "<meanAmount>" chunk))) | chunk <- drop 1 (T.splitOn "<LCIAResult>" xml)]
+  where
+    attribute key = T.takeWhile (\c -> c /= '"' && c /= '<') . T.drop (T.length key) . snd . T.breakOn key
+
+-- | Each score, under its method's identifier, as the engine computes it.
+agreesWith :: [(UUID.UUID, Double)] -> [(Text, Double)] -> Bool
+agreesWith scores results = sort (map fst results) == sort (map (UUID.toText . fst) scores) && and [abs (r - s) <= 1e-9 * max 1 (abs s) | (m, s) <- scores, (n, r) <- results, n == UUID.toText m]
+
+-- | The sample's first process, by its activity's identifier.
+sampleA :: Text
+sampleA = "aa000001-0000-0000-0000-000000000000"
 
 -- | The name the answer gives the download.
 disposition :: Headers DatabaseExportHeaders BL.ByteString -> Maybe BC.ByteString
@@ -247,6 +268,54 @@ spec = do
 
         it "says nothing more of a package whose every release is declared" $
             snd (packageRequirements [Declared (Release "ecoinvent" "3.12" Nothing)]) `shouldBe` "Database uploaded successfully"
+
+    describe "aggregated datasets of an ILCD export" $ do
+        it "writes a process a second time as an aggregated dataset of its whole chain" $ do
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
+            [path | (path, bytes) <- files, "processes/" `isPrefixOf` path, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
+
+        it "gives an aggregated dataset the scores of the collection named, each under its method" $ do
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators"))}
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+            [path | (path, bytes) <- files, "<referenceToLCIAMethodDataSet type=\"LCIA method data set\"" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
+
+        it "states the inventory and the scores the engine computes for the process" $ do
+            dbm <- initDatabaseManager defaultConfig NoCache
+            addDatabase dbm (sampleNamed "sample" LicenceUnstated)
+            loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
+            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators"))}))
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
+            Just loaded <- getDatabase dbm "sample"
+            units <- getMergedUnitConfig dbm
+            let db = ldDatabase loaded
+            pid <- either (fail . show) (pure . fst) (resolveActivityAndProcessId db sampleA)
+            raw <- either (fail . T.unpack) pure =<< computeInventoryMatrixWithDepsCached units (mkDepSolverLookup dbm) db "sample" (ldSharedSolver loaded) pid
+            checked <- either (fail . show) pure =<< checkSolution dbm SeeDetailedScores raw
+            Just methods <- fmap mcMethods <$> getMethodCollection dbm "plain-indicators"
+            scores <- for methods $ \m -> do
+                tables <- mapMethodToTablesCached dbm "sample" (CollectionName "plain-indicators") db m
+                (,) (methodId m) <$> (either (fail . T.unpack) pure =<< scoreSolution dbm (CollectionName "plain-indicators") m tables checked)
+            back <- withSystemTempDirectory "ilcd-aggregates" $ \dir -> do
+                for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
+                parseILCDDirectory units ReadDeclared dir >>= either (fail . T.unpack) pure
+            let aggregated = [a | a <- M.elems (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
+                written = [(bioFlowId ex, bioAmount ex) | a <- aggregated, ex@BiosphereExchange{} <- exchanges a]
+                expected = [(flow, amount) | (flow, amount) <- M.toList (csInventory raw), amount /= 0]
+            map fst written `shouldBe` map fst expected
+            and (zipWith (\(_, w) (_, e) -> abs (w - e) <= 1e-9 * max 1 (abs e)) written expected) `shouldBe` True
+            [r | (_, bytes) <- files, r <- lciaResults (T.decodeUtf8 (BL.toStrict bytes))] `shouldSatisfy` agreesWith scores
+
+        it "refuses aggregated datasets in another format than ILCD" $
+            (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}) `shouldReturn` Just 400
+
+        it "refuses aggregated datasets with flows named after a target" $
+            withSimaProLists $ \dbm -> do
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}))
+                statusOf res `shouldBe` Just 400
+
+        it "answers 404 for a process the database does not hold" $
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing)}) `shouldReturn` Just 404
 
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
