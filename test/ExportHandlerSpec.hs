@@ -15,7 +15,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 module ExportHandlerSpec (spec) where
 
 import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, encodeExportWarnings, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
-import API.Types (AggregatesRequest (..), DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), SoftwareInfo (..))
+import API.Types (AggregatesRequest (..), DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), ModelsRequest (..), ParameterValue (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip.Conduit.Types (ZipEntry (..))
 import Codec.Archive.Zip.Conduit.UnZip (unZipStream)
@@ -44,6 +44,7 @@ import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager, LoadedDatabase (..), addDatabase, getDatabase, getMergedUnitConfig, getMethodCollection, initDatabaseManager, loadDatabase, mapMethodToTablesCached, mkDepSolverLookup)
 import Database.Upload (WritableFormat (..))
 import ILCD.Parser (parseILCDDirectory)
+import ILCDWriterSpec (schemaErrors)
 import Impact (checkSolution, scoreSolution)
 import Method.Types (Method (..), MethodCollection (..))
 import Network.HTTP.Types.URI (urlDecode)
@@ -54,8 +55,9 @@ import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (drained)
-import Types (Acceptance (..), Activity (..), Attribution (..), Exchange (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..), SimpleDatabase (..), exchanges)
+import TestHelpers (buildFromSimple, drained, install, kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
+import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeIsReference, exchanges, noDocumentation, packExchanges, withFormula)
+import UnitConversion (defaultUnitConfig)
 import Zip (zipFiles)
 
 -- | The zip of these entries, whose names all fit.
@@ -225,6 +227,152 @@ agreesWith scores results = sort (map fst results) == sort (map (UUID.toText . f
 sampleA :: Text
 sampleA = "aa000001-0000-0000-0000-000000000000"
 
+-- | The sample's second process, whose chain runs through two more without coming back.
+sampleB :: Text
+sampleB = "bb000002-0000-0000-0000-000000000000"
+
+-- | Each process instance of a model: the process it refers to, and how many times it takes part.
+modelInstances :: Text -> [(Text, Double)]
+modelInstances xml = [(attribute "refObjectId=\"" chunk, read (T.unpack (attribute "multiplicationFactor=\"" chunk))) | chunk <- drop 1 (T.splitOn "<processInstance " xml)]
+  where
+    attribute key = T.takeWhile (/= '"') . T.drop (T.length key) . snd . T.breakOn key
+
+{- | The life cycle model of a box of five parts, its processes read back:
+each instance's process and factor, and each connection as the upstream
+process, the flow and the downstream process, by their activities.
+-}
+modelOfBox :: [ParameterValue] -> IO ([(Text, Double)], [(UUID.UUID, UUID.UUID, UUID.UUID)])
+modelOfBox = handModel id
+
+-- | The export of the box with its model, at the values given.
+boxExport :: [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+boxExport = handExport id
+
+handExport :: (SimpleDatabase -> SimpleDatabase) -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+handExport change values = do
+    dbm <- handManager change
+    exportFrom dbm values
+
+-- | A manager holding the box, changed as given, under the name @hand@.
+handManager :: (SimpleDatabase -> SimpleDatabase) -> IO DatabaseManager
+handManager change = do
+    dbm <- initDatabaseManager defaultConfig NoCache
+    install dbm "hand" =<< buildFromSimple (change boxDatabase)
+    pure dbm
+
+exportFrom :: DatabaseManager -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+exportFrom dbm values = do
+    res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText (box, boxFlow) :| []) (Just "plain-indicators") (Just (ModelsRequest values)))}))
+    either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+
+handModel :: (SimpleDatabase -> SimpleDatabase) -> [ParameterValue] -> IO ([(Text, Double)], [(UUID.UUID, UUID.UUID, UUID.UUID)])
+handModel change values = do
+    files <- handExport change values
+    let models = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path]
+    pure
+        ( [instance' | model <- models, instance' <- modelInstances model]
+        , [(up, flow, down) | model <- models, (Just up, flow, Just down) <- modelConnections model]
+        )
+
+{- | Each connection of a model: the process upstream, the flow, and the process
+downstream, the processes by the datasets the instances refer to, which are
+their activities' own identifiers in a package where no activity makes two
+products.
+-}
+modelConnections :: Text -> [(Maybe UUID.UUID, UUID.UUID, Maybe UUID.UUID)]
+modelConnections xml =
+    [ (UUID.fromText (refOf chunk), flow, UUID.fromText =<< M.lookup down refs)
+    | chunk <- chunks
+    , out <- drop 1 (T.splitOn "<outputExchange " chunk)
+    , Just flow <- [UUID.fromText (attribute "flowUUID=\"" out)]
+    , down <- map (attribute "id=\"") (drop 1 (T.splitOn "<downstreamProcess " out))
+    ]
+  where
+    chunks = drop 1 (T.splitOn "<processInstance " xml)
+    refs = M.fromList [(attribute "dataSetInternalID=\"" chunk, refOf chunk) | chunk <- chunks]
+    refOf = attribute "refObjectId=\""
+    attribute key = T.takeWhile (/= '"') . T.drop (T.length key) . snd . T.breakOn key
+
+{- | A box of five parts. A part takes 1.02 kg of granulate a kilogram of its
+weight, and 0.02 kg of washing, its weight 0.2 kg: the format's own example
+of a life cycle model, whose factors are 1, 5, 1.02 and 0.02. Each process is
+named after its activity's identifier.
+-}
+boxDatabase :: SimpleDatabase
+boxDatabase =
+    SimpleDatabase
+        { sdbActivities =
+            M.fromList
+                [ made box boxFlow [linked part (techInput partFlow 5)]
+                , made part partFlow [linked granulate (formula "1.02 * weight" (techInput granulateFlow 0.204)), linked washing (formula "0.02 * weight" (techInput washingFlow 0.004))]
+                    `withParameter` ("weight", 0.2)
+                , made granulate granulateFlow [emitting 2]
+                , made washing washingFlow [emitting 1]
+                ]
+        , sdbTechFlows = M.fromList [(f, mkTechFlow f (UUID.toText f)) | f <- [boxFlow, partFlow, granulateFlow, washingFlow, creditFlow, wasteFlow]]
+        , sdbBioFlows = M.singleton carbon (BiosphereFlow carbon "carbon dioxide, fossil" kgUnit M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+        , sdbWasteFlows = M.empty
+        , sdbUnits = units
+        , sdbDocumentation = noDocumentation
+        , sdbParameters = M.empty
+        , sdbProductSystems = []
+        , sdbReferenceConvention = SignedReferences
+        }
+  where
+    formula :: Text -> Exchange -> Exchange
+    formula text = withFormula (Just (ExchangeFormula Nothing text))
+
+    withParameter :: ((UUID.UUID, UUID.UUID), Activity) -> (Text, Double) -> ((UUID.UUID, UUID.UUID), Activity)
+    withParameter (key, act) (name, value) = (key, act{activityParameters = M.singleton name (Parameter (InputParameter value Nothing) Nothing "")})
+
+-- | A process of a hand-built database, named after its activity's identifier.
+made :: UUID.UUID -> UUID.UUID -> [Exchange] -> ((UUID.UUID, UUID.UUID), Activity)
+made act product' lines' = ((act, product'), mkActivity (UUID.toText act) (reference product' : lines'))
+
+-- | An input the process given supplies.
+linked :: UUID.UUID -> Exchange -> Exchange
+linked supplier ex = ex{techActivityLinkId = Just supplier, techSupplierClaim = ClaimById supplier}
+
+emitting :: Double -> Exchange
+emitting amount = BiosphereExchange{bioFlowId = carbon, bioAmount = amount, bioUnitId = kgUnit, bioDirection = Emission, bioLocation = "", bioComment = Nothing, bioPedigree = Nothing, bioFormula = Nothing}
+
+-- | The box, which displaces half a kilogram of a credit another process makes.
+boxWithCredit :: SimpleDatabase -> SimpleDatabase
+boxWithCredit db =
+    db{sdbActivities = M.insert (credit, creditFlow) (snd (made credit creditFlow [emitting 3])) (M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked credit (techInput creditFlow (-0.5))])}) (box, boxFlow) (sdbActivities db))}
+
+-- | The box, which gives half a kilogram of waste to a bin, written as the bin's negative product.
+boxWithBin :: SimpleDatabase -> SimpleDatabase
+boxWithBin db =
+    db{sdbActivities = M.insert (bin, wasteFlow) (mkActivity (UUID.toText bin) [(reference wasteFlow){techAmount = -1}, emitting 1]) (M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked bin (techInput wasteFlow (-0.5))])}) (box, boxFlow) (sdbActivities db))}
+
+-- | The bin's waste written as an input of the bin, as the box's line is: both ends on one side.
+sameSide :: SimpleDatabase -> SimpleDatabase
+sameSide db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex then ex{techRole = ReferenceInput, techAmount = 1} else ex | ex <- exchanges a]}) (bin, wasteFlow) (sdbActivities db)}
+
+-- | The part takes its granulate by two lines.
+takenTwice :: SimpleDatabase -> SimpleDatabase
+takenTwice db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked granulate (techInput granulateFlow 0.01)])}) (part, partFlow) (sdbActivities db)}
+
+box, boxFlow, part, partFlow, granulate, granulateFlow, washing, washingFlow, credit, creditFlow, bin, wasteFlow, carbon :: UUID.UUID
+box = UUID.fromWords 12 0 0 1
+boxFlow = UUID.fromWords 12 0 1 1
+part = UUID.fromWords 12 0 0 2
+partFlow = UUID.fromWords 12 0 1 2
+granulate = UUID.fromWords 12 0 0 3
+granulateFlow = UUID.fromWords 12 0 1 3
+washing = UUID.fromWords 12 0 0 4
+washingFlow = UUID.fromWords 12 0 1 4
+credit = UUID.fromWords 12 0 0 5
+creditFlow = UUID.fromWords 12 0 1 5
+bin = UUID.fromWords 12 0 0 6
+wasteFlow = UUID.fromWords 12 0 1 6
+carbon = UUID.fromWords 12 0 2 1
+
+-- | The dataset of the credit's process, by the identifier the export gives it.
+creditRef :: Text
+creditRef = UUID.toText credit
+
 -- | The name the answer gives the download.
 disposition :: Headers DatabaseExportHeaders BL.ByteString -> Maybe BC.ByteString
 disposition = lookup "Content-Disposition" . getHeaders
@@ -271,12 +419,12 @@ spec = do
 
     describe "aggregated datasets of an ILCD export" $ do
         it "writes a process a second time as an aggregated dataset of its whole chain" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
             [path | (path, bytes) <- files, "processes/" `isPrefixOf` path, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
 
         it "gives an aggregated dataset the scores of the collection named, each under its method" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators"))}
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing)}
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
             [path | (path, bytes) <- files, "<referenceToLCIAMethodDataSet type=\"LCIA method data set\"" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
 
@@ -284,7 +432,7 @@ spec = do
             dbm <- initDatabaseManager defaultConfig NoCache
             addDatabase dbm (sampleNamed "sample" LicenceUnstated)
             loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
-            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators"))}))
+            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing)}))
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
             Just loaded <- getDatabase dbm "sample"
             units <- getMergedUnitConfig dbm
@@ -307,15 +455,79 @@ spec = do
             [r | (_, bytes) <- files, r <- lciaResults (T.decodeUtf8 (BL.toStrict bytes))] `shouldSatisfy` agreesWith scores
 
         it "refuses aggregated datasets in another format than ILCD" $
-            (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}) `shouldReturn` Just 400
+            (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}) `shouldReturn` Just 400
 
         it "refuses aggregated datasets with flows named after a target" $
             withSimaProLists $ \dbm -> do
-                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing)}))
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}))
                 statusOf res `shouldBe` Just 400
 
         it "answers 404 for a process the database does not hold" $
-            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing)}) `shouldReturn` Just 404
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing Nothing)}) `shouldReturn` Just 404
+
+    describe "life cycle models of an ILCD export" $ do
+        it "rebuilds the aggregated inventory from its processes, each as many times as the model says" $ do
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+            back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
+                for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
+                parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+            let models = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path]
+                instances = [(ref, factor) | model <- models, (ref, factor) <- modelInstances model]
+                emitted key = M.fromListWith (+) [(bioFlowId ex, bioAmount ex) | Just a <- [M.lookup key (sdbActivities back)], ex@BiosphereExchange{} <- exchanges a]
+                rebuilt = M.filter (/= 0) (M.unionsWith (+) [M.map (* factor) (emitted key) | (ref, factor) <- instances, key <- M.keys (sdbActivities back), UUID.toText (fst key) == ref])
+                aggregated = M.unionsWith (+) [emitted key | (key, a) <- M.toList (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
+            length models `shouldBe` 1
+            map snd instances `shouldBe` [1, 0.4, 0.16000000000000003]
+            M.keys rebuilt `shouldBe` M.keys aggregated
+            and (M.intersectionWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt aggregated) `shouldBe` True
+
+        it "writes no model of a process whose product its own chain uses" $ do
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
+            [path | (path, _) <- files, "lifecyclemodels/" `isPrefixOf` path] `shouldBe` []
+
+        it "takes each process as many times as the parts its product needs, as the format's own example does" $ do
+            (instances, connections) <- modelOfBox []
+            map snd instances `shouldBe` [1, 5, 1.02, 2.0e-2]
+            connections `shouldBe` [(part, partFlow, box), (granulate, granulateFlow, part), (washing, washingFlow, part)]
+
+        it "sets a model's processes to the values asked, and moves its factors with them" $ do
+            (instances, _) <- modelOfBox [ParameterValue (Just (processIdText (part, partFlow))) "weight" 0.4]
+            map snd instances `shouldBe` [1, 5, 2.04, 4.0e-2]
+            dbm <- handManager id
+            files <- exportFrom dbm [ParameterValue (Just (processIdText (part, partFlow))) "weight" 0.4]
+            [() | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, "<parameter name=\"weight\">0.4</parameter>" `BC.isInfixOf` BL.toStrict bytes] `shouldBe` [()]
+            schemaErrors [(path, BL.toStrict bytes) | (path, bytes) <- files] >>= (`shouldBe` "")
+            -- The values held the export alone: the same engine exports the defaults afterwards.
+            atDefaults <- exportFrom dbm []
+            [factor | (path, bytes) <- atDefaults, "lifecyclemodels/" `isPrefixOf` path, (_, factor) <- modelInstances (T.decodeUtf8 (BL.toStrict bytes))] `shouldBe` [1, 5, 1.02, 2.0e-2]
+
+        it "writes the same package twice from the same request" $ do
+            first' <- boxExport []
+            second' <- boxExport []
+            first' `shouldBe` second'
+
+        it "writes a negative factor for a product the chain displaces" $ do
+            (instances, _) <- handModel boxWithCredit []
+            [factor | (ref, factor) <- instances, ref == creditRef] `shouldBe` [-0.5]
+
+        it "connects a waste to the process that treats it, both ends as written" $ do
+            (instances, connections) <- handModel boxWithBin []
+            map snd instances `shouldBe` [1, 5, 1.02, 2.0e-2, 0.5]
+            [c | c@(_, flow, _) <- connections, flow == wasteFlow] `shouldBe` [(bin, wasteFlow, box)]
+
+        it "writes no model whose link has both ends on one side" $
+            handModel (sameSide . boxWithBin) [] >>= (`shouldBe` ([], []))
+
+        it "writes no model whose process takes one flow twice from its chain" $
+            handModel takenTwice [] >>= (`shouldBe` ([], []))
+
+        it "answers 404 for a value set on a process the database does not hold" $
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue (Just "aa000009-0000-0000-0000-000000000000") "x" 1])))}) `shouldReturn` Just 404
+
+        it "refuses a model without the collection that scores its aggregated dataset" $
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing (Just (ModelsRequest [])))}) `shouldReturn` Just 400
 
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
@@ -578,3 +790,7 @@ spec = do
             let long = itemized Refused "12 datasets hold a name longer than 255 characters:" [T.replicate 300 (T.pack (show n)) | n <- [1 :: Int .. 12]]
             fmap (\r -> (map (\n -> (enLevel n, length (enItems n) < 10, enCount n)) (erNotes r), erOmitted r)) (decoded [long, changed "a change"])
                 `shouldBe` Just ([(Refused, True, 12), (Changed, True, 0)], 0)
+
+-- | A process's identifier as a request names it.
+processIdText :: (UUID.UUID, UUID.UUID) -> Text
+processIdText (act, prod) = UUID.toText act <> "_" <> UUID.toText prod

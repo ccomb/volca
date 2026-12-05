@@ -21,7 +21,7 @@ Three properties are pinned, exactly as for the SimaPro/Brightway writers:
       (the LCIA-precursor vector; an LCIA score is linear in it) as @D@ within
       tolerance, via the engine's 'computeInventoryMatrix'.
 -}
-module ILCDWriterSpec (spec) where
+module ILCDWriterSpec (spec, schemaErrors) where
 
 import Codec.Archive.Zip (ZipOption (OptDestination), extractFilesFromArchive, toArchive)
 import Control.Exception (IOException, try)
@@ -30,7 +30,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Either (isLeft, isRight)
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -42,6 +42,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
     Aggregate (..),
+    AtValues (..),
     ImpactResult (..),
     WriteOptions (..),
     checkILCDExportable,
@@ -52,6 +53,8 @@ import ILCD.Writer (
     formatDouble,
     ilcdFiles,
     ilcdProcessUUID,
+    modelUUID,
+    packaged,
     sharedActivityUUIDs,
     splitWarnings,
     writeILCDArchive,
@@ -121,6 +124,7 @@ schemaErrors files = withSystemTempDirectory "ilcd-schema-spec" $ \dir -> do
         , ("flows", "ILCD_FlowDataSet.xsd")
         , ("flowproperties", "ILCD_FlowPropertyDataSet.xsd")
         , ("unitgroups", "ILCD_UnitGroupDataSet.xsd")
+        , ("lifecyclemodels", "ILCD_LifeCycleModelDataSet.xsd")
         ]
 
 {- | The fixture with every field the writer has a place for filled in: a
@@ -169,7 +173,42 @@ withAggregate db = defaultWriteOptions{woAggregates = M.fromList [(key, anAggreg
 
 -- | An aggregate emitting 2.5 of the fixture's first elementary flow, and scoring 1.5 under a method.
 anAggregate :: SimpleDatabase -> Aggregate
-anAggregate db = Aggregate (M.fromList [(flow, 2.5) | flow <- take 1 (M.keys (sdbBioFlows db))]) [ImpactResult UUID.nil "Climate change" 1.5]
+anAggregate db = Aggregate (M.fromList [(flow, 2.5) | flow <- take 1 (M.keys (sdbBioFlows db))]) [ImpactResult UUID.nil "Climate change" 1.5] Nothing
+
+{- | The options writing a life cycle model of the fixture's first process
+with parameters, alone in its chain, at the scenario given; and that
+process's key.
+-}
+modelled :: SimpleDatabase -> SimpleDatabase -> (WriteOptions, (UUID, UUID))
+modelled db scenario = case M.keys (M.filter (not . M.null . activityParameters) (sdbActivities db)) of
+    key : _ -> (defaultWriteOptions{woAggregates = M.singleton key (anAggregate db){agModel = Just (M.singleton key 1)}, woScenario = Just (AtValues scenario)}, key)
+    [] -> error "the fixture holds no process with parameters"
+
+{- | The fixture with each process's last line given its own amount as its
+formula, as an EcoSpold 2 line naming a variable no formula reads is read.
+-}
+numbered :: SimpleDatabase -> SimpleDatabase
+numbered db = db{sdbActivities = M.map lastNumbered (sdbActivities db)}
+  where
+    lastNumbered :: Activity -> Activity
+    lastNumbered a = case reverse (exchanges a) of
+        line : before | not (exchangeIsReference line), isNothing (exchangeFormula line) -> a{activityLines = packExchanges (reverse (withFormula (Just (ExchangeFormula Nothing (T.pack (show (exchangeAmount line))))) line : before))}
+        _ -> a
+
+{- | The parameterised fixture with @u@ at the value given, and the line
+computed from it multiplied by the factor given: by the same number when the
+line follows @u@, by another when something the written process does not
+state moved it.
+-}
+scenarioAt :: Double -> Double -> SimpleDatabase -> SimpleDatabase
+scenarioAt u factor db = db{sdbActivities = M.map moved (sdbActivities db)}
+  where
+    moved :: Activity -> Activity
+    moved a =
+        a
+            { activityParameters = M.adjust (\p -> p{parameterDefinition = InputParameter u Nothing}) "u" (activityParameters a)
+            , activityLines = packExchanges [if exchangeFormula ex == Just (ExchangeFormula Nothing "c") then withAmount (exchangeAmount ex * factor) ex else ex | ex <- exchanges a]
+            }
 
 -- | Unwrap the guard-returning archive writer for a fixture known to be exportable.
 archiveOrFail :: WriteOptions -> SimpleDatabase -> BL.ByteString
@@ -417,6 +456,37 @@ spec = describe "ILCD.Writer round-trip" $ do
             (again, notesAgain) <- either (fail . T.unpack) pure (exportable opts written)
             [n | n <- notesAgain, enLevel n == Refused] `shouldSatisfy` ((== [1]) . map enCount)
             M.size (sdbActivities again) `shouldBe` M.size (sdbActivities written)
+
+        it "accept a life cycle model, its process set to the values of the scenario" $ do
+            db <- withParameters <$> loadFixture
+            let (opts, key) = modelled db (scenarioAt 2 2 db)
+            (files, notes) <- either (fail . T.unpack) pure (packaged opts db)
+            let model = [bytes | (path, bytes) <- files, path == "lifecyclemodels/" <> show (modelUUID key) <> ".xml"]
+            notes `shouldBe` filter ((/= Refused) . enLevel) notes
+            map (BS.isInfixOf "<parameter name=\"u\">2.0</parameter>") model `shouldBe` [True]
+            schemaErrors [(path, bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path] >>= (`shouldBe` "")
+
+        it "refuse a life cycle model whose scenario moves an amount its written process cannot follow" $ do
+            db <- withParameters <$> loadFixture
+            let (opts, key) = modelled db (scenarioAt 2 3 db)
+            (files, notes) <- either (fail . T.unpack) pure (packaged opts db)
+            [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID key) <> ".xml"] `shouldBe` []
+            map enLevel notes `shouldContain` [Refused]
+
+        it "accept a life cycle model whose process has a line written as the number its formula is" $ do
+            db <- numbered . withParameters <$> loadFixture
+            let (opts, key) = modelled db db
+            (files, notes) <- either (fail . T.unpack) pure (packaged opts db)
+            [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID key) <> ".xml"] `shouldBe` [()]
+            map enLevel notes `shouldNotContain` [Refused]
+
+        it "write no life cycle model of a process whose aggregated dataset is refused" $ do
+            db <- withParameters <$> loadFixture
+            let (opts, _) = modelled db db
+                missing = (UUID.nil, UUID.nil)
+                asked = opts{woAggregates = M.insert missing (anAggregate db){agModel = Just (M.singleton missing 1)} (woAggregates opts)}
+            (files, _) <- either (fail . T.unpack) pure (packaged asked db)
+            [() | (path, _) <- files, path == "lifecyclemodels/" <> show (modelUUID missing) <> ".xml"] `shouldBe` []
 
         it "accept a multi-output activity split into several processes" $
             schemaErrors (ilcdFiles defaultWriteOptions multiOutputDb) >>= (`shouldBe` "")

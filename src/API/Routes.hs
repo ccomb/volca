@@ -1783,7 +1783,9 @@ does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 136: an ILCD database export writes the processes @aggregates@
 names a second time as aggregated datasets, with the scores of the
-collection it names, which an engine of an older revision refuses;
+collection it names, and with @models@ a life cycle model of each, its
+processes set to the parameter values given, which an engine of an older
+revision refuses;
 revision 135: a database export is its file with its metadata by default,
 the file at the zip's root and named as its main entity, beside
 @EXPORT-REPORT.json@ and @ro-crate-preview.html@; @"metadata": false@ for the

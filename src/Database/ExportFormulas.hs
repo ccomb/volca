@@ -37,6 +37,7 @@ module Database.ExportFormulas (
     Scaled (..),
     exportFormulas,
     databaseCopies,
+    flowName,
     carryingDatabaseParameters,
     namedLinesAsParameters,
     formulaWarnings,
