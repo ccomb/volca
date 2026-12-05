@@ -39,8 +39,10 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 136
-"""The newest wire revision this pyvolca understands (revision 136 let an
+KNOWN_WIRE = 137
+"""The newest wire revision this pyvolca understands (revision 137 let an
+ILCD database export declare an owner and a profile of the Environmental
+Footprint on every process, which this client does not ask yet; revision 136 let an
 ILCD database export write processes a second time as aggregated datasets,
 with a life cycle model of each,
 which this client does not ask yet; revision 135 made a

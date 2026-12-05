@@ -171,6 +171,7 @@ library
                      , ReducedModel
                      , Zip
                      , ILCD.Common
+                     , ILCD.Declarations
                      , ILCD.Parameters
                      , ILCD.Parser
                      , OlcaSchema.Package

@@ -1117,7 +1117,8 @@ flow. With @flowsLike@, its elementary flows are written under the names of the
 targets, asked in order, and the report on every flow ('renamingFile') goes with
 the export: in the package, or else in a zip holding the two. Failures surface
 as HTTP errors: 400 for an unknown format, package or software, a format the
-software does not read, data the target format cannot represent,
+software does not read, declarations asked of another format than ILCD,
+data the target format cannot represent,
 or a configured flow list whose file cannot be read, 403 for a target
 database whose licence keeps its inventory, 404 for a database, a flow list or
 a method collection the engine does not hold, never a 200 with a failure flag.
@@ -1155,7 +1156,7 @@ exportDatabaseHandler dbName req = do
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) (fst beyond)) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) (fst beyond) (derDeclarations req)) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
             (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))

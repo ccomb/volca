@@ -446,7 +446,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
         modification env = do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
-        export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" Nothing metadata Nothing Nothing Nothing)))
+        export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" Nothing metadata Nothing Nothing Nothing Nothing)))
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do

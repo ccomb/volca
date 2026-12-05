@@ -550,7 +550,7 @@ exportAsk wire args
     | otherwise = AskAlone (request Nothing Nothing) "this engine cannot package an export: the file comes alone"
   where
     request :: Maybe Text -> Maybe Bool -> DatabaseExportRequest
-    request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args)) Nothing
+    request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args)) Nothing Nothing
 
 -- | Where an export's notes are in full, with their items.
 data FullReport

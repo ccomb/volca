@@ -17,6 +17,7 @@ import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchemaRef, fromAeso
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import GHC.Generics
+import ILCD.Declarations (Declarations)
 import Types (
     AllocationProperty,
     BlockerReason (..),
@@ -578,8 +579,10 @@ the file alone rather than packaged with the description of its licence, of
 the releases it links to and of its notes, @software@ to name the download
 after the software it is for, @flowsLike@ to receive its elementary flows
 under the names of a target, with the report on every flow, and, for ILCD,
-@aggregates@ to receive processes a second time as aggregated datasets. A
-method collection has no package, so it keeps 'ExportRequest'.
+@aggregates@ to receive processes a second time as aggregated datasets and
+@declarations@ for what every process declares: its owner, and the profile of
+the Environmental Footprint it meets ('Declarations'). A method collection has
+no package, so it keeps 'ExportRequest'.
 -}
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
@@ -592,6 +595,11 @@ data DatabaseExportRequest = DatabaseExportRequest
     , derFlowsLike :: Maybe FlowsLikeTargets
     , derAggregates :: Maybe AggregatesRequest
     -- ^ ILCD only, and not with @flowsLike@, whose renamed flows its inventories would not name
+    , derDeclarations :: Maybe Declarations
+    {- ^ ILCD only: @{"owner": {"name", "email"?}, "profile": {"supporting": {"ef"}}}@,
+    or @{"primary": {"ef", "rules", "review"}}@ as the profile; written on
+    every process and aggregated dataset, with the contacts and sources cited
+    -}
     }
     deriving (Generic)
     deriving (ToSchema) via (Stripped DatabaseExportRequest)
