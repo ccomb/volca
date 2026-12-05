@@ -569,8 +569,12 @@ process file, the connections of a life cycle model and the guard telling a
 model's lines apart all read this one line.
 -}
 placedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange -> Exchange
-placedLine opts db pair i = regionalised . locatedLine opts db pair i
+placedLine opts db = \pair i -> regionalised . located pair i
   where
+    -- Bound once: its makers' index is built for the database, not for each line.
+    located :: (UUID, UUID) -> Int -> Exchange -> Exchange
+    located = locatedLine opts db
+
     regionalised :: Exchange -> Exchange
     regionalised ex
         | isJust (woDeclarations opts), not (regionalisedLocation (exchangeLocation ex)) = withLocation LocationNone ex
@@ -1539,6 +1543,7 @@ unplacedNote opts db =
     , not (null named)
     ]
   where
+    located :: (UUID, UUID) -> Int -> Exchange -> Exchange
     located = locatedLine opts db
     named :: [Text]
     named = [activityName act | (pair, act) <- M.toAscList (sdbActivities db), any (leftOut . exchangeLocation) (zipWith (located pair) [0 ..] (exchanges act))]
