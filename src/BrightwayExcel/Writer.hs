@@ -503,16 +503,11 @@ parameterTable params =
           | (name, (p, written)) <- M.toAscList params
           , let (amount, formula, spread) = case written of
                     WrittenValue v u -> (CNum v, CEmpty, fromMaybe noSpread (spreadCells v =<< u))
-                    WrittenFormula f -> (maybe CEmpty CNum (computed p), CText f, noSpread)
+                    WrittenFormula f -> (maybe CEmpty CNum (storedValue p), CText f, noSpread)
           ]
   where
     noSpread :: [Cell]
     noSpread = replicate 5 CEmpty
-
-    computed :: Parameter -> Maybe Double
-    computed p = case parameterDefinition p of
-        CalculatedParameter _ v -> v
-        InputParameter v _ -> Just v
 
 {- | A spread as the columns @uncertainty type@, @loc@, @scale@, @minimum@ and
 @maximum@ state it, the inverse of 'BrightwayExcel.Parser.uncertaintyOf'. None

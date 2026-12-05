@@ -37,6 +37,7 @@ module Database.ExportFormulas (
     Scaled (..),
     exportFormulas,
     databaseCopies,
+    carryingDatabaseParameters,
     namedLinesAsParameters,
     formulaWarnings,
     frozenWarnings,
@@ -101,7 +102,8 @@ lineNames = \case
     Expr.Ilcd -> LinesAsParameters
 
 {- | Whether a format cannot write a calculated parameter with no value: it
-states an amount beside every formula (EcoSpold 2), or computes the
+states an amount beside every formula (EcoSpold 2, and ILCD as the eILCD
+examples write it, though its schema lets the value out), or computes the
 database's parameters before any process's, where a formula with no value
 reads a name no parameter of that level has (Brightway).
 -}
@@ -209,6 +211,23 @@ there, a line read by a name shadowing a database parameter of that name.
 -}
 databaseCopies :: SimpleDatabase -> M.Map (UUID, UUID) (M.Map Text Parameter)
 databaseCopies db = M.map (\act -> databaseParametersIn (namedLinesAsParameters (const True) (namesReadByDatabase db) act) (sdbParameters db)) (sdbActivities db)
+
+{- | The database with each process holding the database's parameters it reads
+as its own ('databaseCopies'), and none left above them, for a format with no
+parameter above a process's; and the note on those no process reads, which
+are not written.
+-}
+carryingDatabaseParameters :: SimpleDatabase -> (SimpleDatabase, [ExportNote])
+carryingDatabaseParameters db =
+    ( db{sdbActivities = M.mapWithKey (\key act -> act{activityParameters = M.union (activityParameters act) (M.findWithDefault M.empty key copies)}) (sdbActivities db), sdbParameters = M.empty}
+    , [changed (T.pack (show (S.size unread)) <> " parameters of the database are read by no process, and not written") | not (S.null unread)]
+    )
+  where
+    copies :: M.Map (UUID, UUID) (M.Map Text Parameter)
+    copies = databaseCopies db
+
+    unread :: S.Set Text
+    unread = S.difference (M.keysSet (sdbParameters db)) (S.unions (map M.keysSet (M.elems copies)))
 
 {- | The database's calculated parameters a process reads whose formula
 reads, itself or through others of the database, a name the process defines,

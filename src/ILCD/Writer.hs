@@ -31,11 +31,14 @@ better than a part of the data lost.
 What round-trips: process UUID, name, location, classifications, the type of
 dataset where it is one the format lists,
 every exchange (flow ref, direction, amount, location, per-exchange comment;
-the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), the
+the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), a
+line's formula through the parameter it refers to, the process's parameters
+(formula, value, the spreads ILCD's fields state, comment; the database's own
+copied into each process that reads them, under names ILCD holds), the
 exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
 reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
-fields the parser drops (activity description, synonyms, params, pedigree)
-are not representable in this ILCD profile and are not emitted. Neither is the
+fields the parser drops (activity description, synonyms, pedigree) are not
+representable in this ILCD profile and are not emitted. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
 activity type): ILCD's @typeOfDataSet@ takes only its own five values.
 
@@ -194,12 +197,14 @@ the @processes/@ prefix the parser keys on). 'writeILCDDatabase' maps them to
 the native separator before touching disk.
 -}
 ilcdFiles :: WriteOptions -> SimpleDatabase -> [(FilePath, BS.ByteString)]
-ilcdFiles opts db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
+ilcdFiles opts db = filesWith opts (ilcdFormulas db) db
+
+-- | 'ilcdFiles', with the formulas 'ilcdFormulas' gives the database.
+filesWith :: WriteOptions -> Exported -> SimpleDatabase -> [(FilePath, BS.ByteString)]
+filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
   where
     shared = sharedActivityUUIDs db
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
-
-    formulas = ilcdFormulas db
 
     processes =
         [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
@@ -374,14 +379,14 @@ export guard's 'Left' without touching disk.
 -}
 writeILCDDatabase :: WriteOptions -> FilePath -> SimpleDatabase -> IO (Either Text ())
 writeILCDDatabase opts dir source =
-    case exportable opts source of
+    case packaged opts source of
         Left err -> pure (Left err)
-        Right (db, _) -> do
+        Right (files, _) -> do
             createDirectoryIfMissing True (dir </> "processes")
             createDirectoryIfMissing True (dir </> "flows")
             createDirectoryIfMissing True (dir </> "flowproperties")
             createDirectoryIfMissing True (dir </> "unitgroups")
-            mapM_ (\(rel, bytes) -> BS.writeFile (dir </> nativePath rel) bytes) (ilcdFiles opts db)
+            mapM_ (\(rel, bytes) -> BS.writeFile (dir </> nativePath rel) bytes) files
             pure (Right ())
   where
     -- ilcdFiles yields forward-slash package paths; rejoin with the native
@@ -399,12 +404,19 @@ writeILCDArchive opts = fmap fst . writeILCDArchiveWithNotes opts
 -- | The archive, and what the export says of the parameters and formulas it renamed, left out or wrote as values.
 writeILCDArchiveWithNotes :: WriteOptions -> SimpleDatabase -> Either Text (BL.ByteString, [ExportNote])
 writeILCDArchiveWithNotes opts source = do
-    (db, notes) <- exportable opts source
-    bytes <- zipFiles (ilcdFiles opts db)
+    (files, notes) <- packaged opts source
+    bytes <- zipFiles files
     pure (bytes, notes)
 
+-- | The package's files once every guard has passed, and the export's notes, the formulas computed once for both.
+packaged :: WriteOptions -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [ExportNote])
+packaged opts source = do
+    (db, notes) <- exportable opts source
+    let formulas = ilcdFormulas db
+    pure (filesWith opts formulas db, notes <> parameterNotes formulas db)
+
 {- | The database as 'ilcdFiles' writes it, once every guard has passed, and
-what the export says of its parameters. The database's parameters and named
+what the export says of the parameters it copied and renamed. The database's parameters and named
 lines become each process's own before its lines go to their flows' units,
 so that a formula another reads keeps reading the amount in its own unit.
 -}
@@ -415,7 +427,7 @@ exportable opts source = do
     let (db, shapedNotes) = ilcdShaped converted
     checkILCDExportable db
     checkILCDSuppliers opts db
-    pure (db, ownNotes <> shapedNotes <> parameterNotes db)
+    pure (db, ownNotes <> shapedNotes)
 
 {- | The formulas a database's processes are written with, in ILCD's language.
 A formula longer than the 255 characters ILCD's tools read is written as its
@@ -444,12 +456,9 @@ ilcdFormulas db = exported{exProcesses = M.map short (exProcesses exported), exF
         ]
 
 -- | What the export says of the formulas it wrote as values, and of the spreads it could not write.
-parameterNotes :: SimpleDatabase -> [ExportNote]
-parameterNotes db = formulaWarnings formulas <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+parameterNotes :: Exported -> SimpleDatabase -> [ExportNote]
+parameterNotes formulas db = formulaWarnings formulas <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
   where
-    formulas :: Exported
-    formulas = ilcdFormulas db
-
     spreadless :: [Text]
     spreadless =
         [ activityName act <> " · " <> name
@@ -698,11 +707,6 @@ parametersBlock params
                )
             ++ [attrElem "comment" [("xml:lang", "en")] (parameterDescription p) | not (T.null (parameterDescription p))]
             ++ ["        </variableParameter>"]
-
-    storedValue :: Parameter -> Maybe Double
-    storedValue p = case parameterDefinition p of
-        CalculatedParameter _ v -> v
-        InputParameter v _ -> Just v
 
     spreadXML :: Spread -> [Text]
     spreadXML sp =

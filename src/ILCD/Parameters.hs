@@ -29,7 +29,7 @@ import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
-import Database.ExportFormulas (databaseCopies, namedLinesAsParameters)
+import Database.ExportFormulas (carryingDatabaseParameters, namedLinesAsParameters)
 import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import qualified Expr
 import Numeric (showFFloat)
@@ -41,19 +41,14 @@ no parameter above a process's, and no line others read by name. What of the
 database's is read by no process is said.
 -}
 ownParameters :: SimpleDatabase -> (SimpleDatabase, [ExportNote])
-ownParameters sdb = (sdb{sdbActivities = M.mapWithKey own (sdbActivities sdb), sdbParameters = M.empty}, unreadNote)
+ownParameters sdb = (carrying{sdbActivities = M.map own (sdbActivities carrying)}, unreadNote)
   where
-    copies :: M.Map (UUID, UUID) (M.Map Text Parameter)
-    copies = databaseCopies sdb
-
-    own :: (UUID, UUID) -> Activity -> Activity
-    own key act = (if computesLines act then namedLinesAsParameters (const True) [] else id) act{activityParameters = M.union (activityParameters act) (M.findWithDefault M.empty key copies)}
-
-    unread :: S.Set Text
-    unread = S.difference (M.keysSet (sdbParameters sdb)) (S.unions (map M.keysSet (M.elems copies)))
-
+    carrying :: SimpleDatabase
     unreadNote :: [ExportNote]
-    unreadNote = [changed (tshow (S.size unread) <> " parameters of the database are read by no process, and not written") | not (S.null unread)]
+    (carrying, unreadNote) = carryingDatabaseParameters sdb
+
+    own :: Activity -> Activity
+    own act = if computesLines act then namedLinesAsParameters (const True) [] act else act
 
 {- | The database as ILCD processes hold its formulas, once 'ownParameters'
 made them each process's own: a parameter for each line whose amount is
@@ -198,7 +193,9 @@ spreadOf value = \case
         , let written = threeDecimals (gsd * gsd)
         , fmap sqrt (readAmount written) `agreesWith` gsd ->
             Just (Spread "log-normal" Nothing Nothing (Just written))
-    _ -> Nothing
+    Triangular{} -> Nothing
+    Lognormal{} -> Nothing
+    Normal{} -> Nothing
   where
     agreesWith :: Maybe Double -> Double -> Bool
     agreesWith read' x = maybe False (`Expr.agrees` x) read'

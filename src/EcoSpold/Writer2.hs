@@ -65,7 +65,7 @@ import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
-import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), databaseCopies, exportFormulas, frozenWarnings, processExport)
+import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), carryingDatabaseParameters, exportFormulas, frozenWarnings, processExport)
 import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 import EcoSpold.Common (deducedPriceProperty, showFFloatTrim)
 import qualified Expr
@@ -109,22 +109,17 @@ writeEcoSpold2WithWarnings meta sdb = do
           | (key@(actUUID, prodUUID), act) <- M.toAscList (sdbActivities carrying)
           ]
         , frozenWarnings exported
-            <> [changed (T.pack (show (S.size unread)) <> " parameters of the database are read by no process, and not written") | not (S.null unread)]
+            <> unreadNote
             <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, a number of it having no finite value:") spreadless | not (null spreadless)]
         )
   where
-    copies :: M.Map (UUID.UUID, UUID.UUID) (M.Map Text Parameter)
-    copies = databaseCopies sdb
-
     -- Each dataset with the database's parameters it reads as its own.
     carrying :: SimpleDatabase
-    carrying = sdb{sdbActivities = M.mapWithKey (\key act -> act{activityParameters = M.union (activityParameters act) (M.findWithDefault M.empty key copies)}) (sdbActivities sdb), sdbParameters = M.empty}
+    unreadNote :: [ExportNote]
+    (carrying, unreadNote) = carryingDatabaseParameters sdb
 
     exported :: Exported
     exported = exportFormulas (Expr.EcoSpold2 M.empty) (\_ ex -> Times (writtenSign ex)) carrying
-
-    unread :: S.Set Text
-    unread = S.difference (M.keysSet (sdbParameters sdb)) (S.unions (map M.keysSet (M.elems copies)))
 
     spreadless :: [Text]
     spreadless =
@@ -504,9 +499,7 @@ renderParameter activity (name, (parameter, written)) = case amount of
     amount :: Maybe Double
     amount = case written of
         WrittenValue v _ -> Just v
-        WrittenFormula _ -> case parameterDefinition parameter of
-            CalculatedParameter _ value -> value
-            InputParameter v _ -> Just v
+        WrittenFormula _ -> storedValue parameter
 
     relation :: Text
     relation = case written of

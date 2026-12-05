@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -9,6 +10,10 @@ This module parses all four to build a complete activity database.
 module ILCD.Parser (
     parseILCDDirectory,
     parseProcessXML,
+    ReadParameters (..),
+    readParameters,
+    lineReading,
+    formulaSaid,
     ILCDProcessRaw (..),
     ILCDExchangeRaw (..),
     ILCDDirection (..),
@@ -29,13 +34,15 @@ import Control.Monad (foldM, forM_)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import qualified Data.ByteString as BS
+import Data.Char (isAlpha, isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (fromRight, partitionEithers)
-import Data.Indexing (groupInOrder, repeated)
-import Data.List (find, uncons)
+import Data.Indexing (groupInOrder)
+import Data.List (find, sortOn, uncons)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Maybe
+import Data.Ord (Down (..))
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -55,7 +62,7 @@ import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
 import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile)
-import ILCD.Parameters (Spread (..), uncertaintyOf)
+import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
@@ -132,6 +139,7 @@ data ILCDExchangeRaw = ILCDExchangeRaw
     , ierShare :: !(Maybe Double) -- <allocation allocatedFraction>, in percent, when the exchange allocates to itself
     , ierVariable :: !(Maybe Text) -- <referenceToVariable>, the parameter the amount is
     , ierMean :: !(Maybe Double) -- <meanAmount>, what that parameter is multiplied by
+    , ierStated :: !Bool -- whether <resultingAmount> is given; without it 'ierAmount' is the mean amount
     }
 
 {- | Parse an ILCD directory into a SimpleDatabase.
@@ -649,6 +657,7 @@ data ProcState = ProcState
     -- ^ (xml:lang, short description) of the open citation, English winning.
     , psExVariable :: !(Maybe Text)
     , psExMean :: !(Maybe Double)
+    , psExStated :: !Bool
     , psParameter :: !(Maybe ILCDParameterRaw)
     -- ^ The open @<variableParameter>@.
     , psParameters :: ![ILCDParameterRaw]
@@ -698,6 +707,7 @@ parseProcessXML bytes =
             , psCitedName = Nothing
             , psExVariable = Nothing
             , psExMean = Nothing
+            , psExStated = False
             , psParameter = Nothing
             , psParameters = []
             , psCited = []
@@ -723,6 +733,7 @@ parseProcessXML bytes =
                 , psAllocFraction = Nothing
                 , psExVariable = Nothing
                 , psExMean = Nothing
+                , psExStated = False
                 }
         | isElement tag "variableParameter" && not (psInExchange s) =
             s{psParameter = Just noParameter, psTextAccum = []}
@@ -807,7 +818,7 @@ parseProcessXML bytes =
         | isElement tag "exchangeDirection" && psInExchange s =
             s{psExDirection = readDirection (accum s), psTextAccum = []}
         | isElement tag "resultingAmount" && psInExchange s =
-            s{psExAmount = parseDouble (accum s), psTextAccum = []}
+            s{psExAmount = parseDouble (accum s), psExStated = True, psTextAccum = []}
         | isElement tag "meanAmount" && psInExchange s =
             let mean = readAmount (accum s)
              in s{psExAmount = if psExAmount s == 0 then Data.Maybe.fromMaybe 0 mean else psExAmount s, psExMean = mean, psTextAccum = []}
@@ -858,6 +869,7 @@ parseProcessXML bytes =
                         , ierShare = soleSelfAllocation (psExInternalId s) (psExAllocations s)
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
+                        , ierStated = psExStated s
                         }
              in s{psInExchange = False, psExchanges = ex : psExchanges s, psTextAccum = []}
         | otherwise = s{psTextAccum = []}
@@ -976,8 +988,8 @@ parseProcessFilesParallel built files = do
         let parsed = parseProcessXML bytes
         forM_ (parsed >>= either Just (const Nothing) . iprLastRevised) $ \reason ->
             reportProgress Warning (path ++ ": timeStamp: " ++ T.unpack reason)
-        forM_ (maybe [] repeatedParameters parsed) $ \name ->
-            reportProgress Warning (path ++ ": parameter " ++ T.unpack name ++ " is defined more than once, and none of its definitions is kept")
+        forM_ (maybe [] formulaSaid parsed) $ \sentence ->
+            reportProgress Warning (path ++ ": " ++ T.unpack sentence)
         -- The claim is evaluated too: left to be built later, it would hold the
         -- raw form for its UUID.
         traverse (\raw -> evaluate . Claimed path (iprUUID raw) =<< evaluate (force (built raw))) parsed
@@ -1012,29 +1024,177 @@ keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB p =
             (maybe (iprUUID p) ierFlowRef (findRefExchange p))
             (Data.Maybe.listToMaybe [exchangeFlowId ex | ex <- nonPlainExchanges activity, exchangeIsReference ex])
 
-{- | A parameter as the engine keeps it: its formula in VoLCA's language,
-valued at its mean, or its mean and the spread its fields state. A formula
-VoLCA cannot read leaves its mean, and a parameter with neither is not kept.
+{- | A process's parameters as the engine keeps them, under names a formula
+can hold, each computed one valued as its formula gives it; the names given
+in place of those a formula cannot hold; the values line formulas read, by
+lowercased name; and what reading them left aside or changed.
 -}
-ilcdParameter :: ILCDParameterRaw -> Maybe (Text, Parameter)
-ilcdParameter raw
-    | T.null (iparName raw) = Nothing
-    | otherwise = (\definition -> (iparName raw, Parameter{parameterDefinition = definition, parameterUnit = Nothing, parameterDescription = iparComment raw})) <$> definition'
+data ReadParameters = ReadParameters
+    { rpParameters :: !(M.Map Text Parameter)
+    , rpRenamed :: !(M.Map Text Text)
+    , rpValues :: !(M.Map Text Double)
+    , rpSaid :: ![Text]
+    }
+
+{- | A process's parameters. A name two definitions share, whatever their
+case, says neither value: both are left out. A formula VoLCA cannot read
+leaves the value its parameter states, and a parameter with neither is not
+kept. A name a formula cannot hold, such as one with a dash, which a formula
+would read as a subtraction, takes one it can hold, in the formulas too.
+-}
+readParameters :: ILCDProcessRaw -> ReadParameters
+readParameters p =
+    ReadParameters
+        { rpParameters = parameters
+        , rpRenamed = renamed
+        , rpValues = values
+        , rpSaid = renamings <> repeats <> concat [said | (_, _, said) <- readings] <> unsettled <> disagreeing
+        }
   where
+    named :: [ILCDParameterRaw]
+    named = filter (not . T.null . iparName) (iprParameters p)
+
+    renamed :: M.Map Text Text
+    renamed = M.filterWithKey (\name _ -> not (formulaName name)) (ilcdNames (map iparName named))
+
+    renamings :: [Text]
+    renamings = ["parameter " <> old <> " is read as " <> new <> ", a name a formula can hold" | (old, new) <- M.toList renamed]
+
+    -- The definitions of each name, as formulas read names: whatever the case.
+    grouped :: M.Map Text (NE.NonEmpty ILCDParameterRaw)
+    grouped = groupInOrder [(T.toLower (M.findWithDefault (iparName raw) (iparName raw) renamed), raw) | raw <- named]
+
+    repeats :: [Text]
+    repeats = ["parameter " <> T.intercalate ", " (nubOrd (map iparName (NE.toList definitions))) <> " is defined more than once, and none of its definitions is kept" | definitions <- M.elems grouped, NE.length definitions > 1]
+
+    readings :: [(Text, Maybe Parameter, [Text])]
+    readings = map (ilcdParameter renamed) (M.elems (M.mapMaybe sole grouped))
+
+    -- As the file states them; names are unique by 'grouped'.
+    stated :: M.Map Text Parameter
+    stated = M.mapMaybe sole (groupInOrder [(name, parameter) | (name, Just parameter, _) <- readings])
+
+    values :: M.Map Text Double
+    refused :: [(Text, Expr.Unsettled)]
+    (values, refused) = Expr.settle Expr.Volca (M.mapKeys T.toLower (M.mapMaybe given stated)) [(T.toLower name, formula) | (name, Parameter{parameterDefinition = CalculatedParameter formula _}) <- M.toList stated]
+
+    given :: Parameter -> Maybe Double
+    given parameter = case parameterDefinition parameter of
+        InputParameter value _ -> Just value
+        CalculatedParameter _ _ -> Nothing
+
+    parameters :: M.Map Text Parameter
+    parameters = M.mapWithKey settled stated
+
+    settled :: Text -> Parameter -> Parameter
+    settled name parameter = case parameterDefinition parameter of
+        CalculatedParameter formula mean -> parameter{parameterDefinition = CalculatedParameter formula (M.lookup (T.toLower name) values <|> mean)}
+        InputParameter _ _ -> parameter
+
+    unsettled :: [Text]
+    unsettled = ["parameter " <> originalOf name <> ": " <> unsettledWhy why <> "; the value it states is kept" | (name, why) <- refused]
+
+    originalOf :: Text -> Text
+    originalOf name = Data.Maybe.fromMaybe name (find ((== name) . T.toLower) (M.keys stated))
+
+    disagreeing :: [Text]
+    disagreeing =
+        [ "parameter " <> name <> ": its formula gives " <> T.pack (show value) <> ", not the value " <> T.pack (show mean) <> " it states; the formula's value is kept"
+        | (name, Parameter{parameterDefinition = CalculatedParameter _ (Just mean)}) <- M.toList stated
+        , Just value <- [M.lookup (T.toLower name) values]
+        , not (Expr.agrees value mean)
+        ]
+
+-- | Why a computed parameter has no value, in words.
+unsettledWhy :: Expr.Unsettled -> Text
+unsettledWhy = \case
+    Expr.NoValue refusal -> "its formula has no value (" <> Expr.describeRefusal refusal <> ")"
+    Expr.Circular through -> "its formula needs its own value, through " <> T.intercalate ", " (NE.toList through)
+    Expr.Ambiguous _ -> "it is defined more than once"
+
+{- | One parameter as the engine keeps it, under the name it is read as: its
+formula in VoLCA's language, valued at its mean, or its mean and the spread
+its fields state; and what reading it left aside.
+-}
+ilcdParameter :: M.Map Text Text -> ILCDParameterRaw -> (Text, Maybe Parameter, [Text])
+ilcdParameter renamed raw = (name, (\definition -> Parameter{parameterDefinition = definition, parameterUnit = Nothing, parameterDescription = iparComment raw}) <$> definition', said)
+  where
+    name :: Text
+    name = M.findWithDefault (iparName raw) (iparName raw) renamed
+
+    input :: Maybe ParameterDefinition
+    input = (\mean -> InputParameter mean (uncertaintyOf mean (Spread (iparDistribution raw) (iparMinimum raw) (iparMaximum raw) (iparDeviation raw)))) <$> iparMean raw
+
     definition' :: Maybe ParameterDefinition
-    definition' = case either (const Nothing) Just . Expr.translate Expr.Ilcd =<< iparFormula raw of
-        Just text -> Just (CalculatedParameter text (iparMean raw))
-        Nothing -> (\mean -> InputParameter mean (uncertaintyOf mean (Spread (iparDistribution raw) (iparMinimum raw) (iparMaximum raw) (iparDeviation raw)))) <$> iparMean raw
+    said :: [Text]
+    (definition', said) = case iparFormula raw of
+        Nothing -> (input, ["parameter " <> name <> " states neither a value nor a formula, and is not kept" | Data.Maybe.isNothing input])
+        Just formula -> case Expr.translate Expr.Ilcd (respellIn renamed formula) of
+            Right text -> (Just (CalculatedParameter text (iparMean raw)), [])
+            Left refusal ->
+                ( input
+                , ["parameter " <> name <> ": its formula " <> formula <> " cannot be read (" <> Expr.describeRefusal refusal <> ")" <> maybe ", and it states no value: it is not kept" (const "; the value it states is read") input]
+                )
 
--- | The names a process gives more than one parameter.
-repeatedParameters :: ILCDProcessRaw -> [Text]
-repeatedParameters = repeated . filter (not . T.null) . map iparName . iprParameters
+{- | How a line takes its amount from a parameter of its process, when it
+refers to one: the formula it keeps and its amount, or why it keeps its own
+amount alone. The amount is the parameter's value times the line's mean
+amount when the file gives no resulting amount; otherwise the file's, which
+the formula must give.
+-}
+lineReading :: ReadParameters -> ILCDExchangeRaw -> Maybe (Either Text (ExchangeFormula, Double))
+lineReading reading raw = read' <$> ierVariable raw
+  where
+    read' :: Text -> Either Text (ExchangeFormula, Double)
+    read' variable = do
+        let name = M.findWithDefault variable variable (rpRenamed reading)
+            mean = Data.Maybe.fromMaybe 1 (ierMean raw)
+            text = if mean == 1 then name else Expr.times mean name
+        _ <- maybe (Left ("an exchange refers to parameter " <> variable <> ", which the process does not define; its amount is read")) Right (find ((== T.toLower name) . T.toLower) (M.keys (rpParameters reading)))
+        value <- either (\refusal -> Left ("an exchange reads parameter " <> variable <> ", which has no value (" <> Expr.describeRefusal refusal <> "); its amount is read")) Right (Expr.evaluate Expr.Volca (rpValues reading) text)
+        settledAt variable (ExchangeFormula Nothing text) value
 
--- | The value a parameter states, computed or given.
-parameterValue :: Parameter -> Maybe Double
-parameterValue p = case parameterDefinition p of
-    InputParameter v _ -> Just v
-    CalculatedParameter _ v -> v
+    -- Without a resulting amount, the formula's value is the amount; with one, the formula must give it.
+    settledAt :: Text -> ExchangeFormula -> Double -> Either Text (ExchangeFormula, Double)
+    settledAt variable formula value
+        | not (ierStated raw) = Right (formula, value)
+        | Expr.agrees value (ierAmount raw) = Right (formula, ierAmount raw)
+        | otherwise = Left ("an exchange's amount, " <> T.pack (show (ierAmount raw)) <> ", is not what parameter " <> variable <> " gives, " <> T.pack (show value) <> "; its amount is read without the formula")
+
+-- | What reading a process's parameters and line formulas left aside or changed.
+formulaSaid :: ILCDProcessRaw -> [Text]
+formulaSaid p = rpSaid reading <> [why | Just (Left why) <- map (lineReading reading) (iprExchanges p)]
+  where
+    reading :: ReadParameters
+    reading = readParameters p
+
+-- | Whether a formula can name a parameter so: a letter, then letters, digits or underscores.
+formulaName :: Text -> Bool
+formulaName name = case T.uncons name of
+    Just (c, rest) -> isAscii c && isAlpha c && T.all (\x -> isAscii x && (isAlphaNum x || x == '_')) rest
+    Nothing -> False
+
+{- | A formula with each renamed parameter under its new name, the longest
+names first, so that one name holding another is replaced whole; a name is
+replaced only where no letter, digit or underscore touches it.
+-}
+respellIn :: M.Map Text Text -> Text -> Text
+respellIn renamed formula = foldl (flip respell) formula (sortOn (Down . T.length . fst) (M.toList renamed))
+  where
+    respell :: (Text, Text) -> Text -> Text
+    respell (old, new) = go
+      where
+        go :: Text -> Text
+        go text = case T.breakOn old text of
+            (before, after)
+                | T.null after -> before
+                | otherwise ->
+                    let rest = T.drop (T.length old) after
+                        alone = maybe True (not . nameChar . snd) (T.unsnoc before) && maybe True (not . nameChar . fst) (T.uncons rest)
+                     in before <> (if alone then new else old) <> go rest
+
+    nameChar :: Char -> Bool
+    nameChar c = isAlphaNum c || c == '_'
 
 findRefExchange :: ILCDProcessRaw -> Maybe ILCDExchangeRaw
 findRefExchange p =
@@ -1053,7 +1213,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
         , activityLocation = iprLocation p
         , activityLocationSource = declaredLocationSource (iprLocation p)
         , activityUnit = refUnit
-        , activityLines = packExchanges (map (\raw -> withFormula (lineFormula raw) (mkExchange (iprRefFlowIdx p) raw)) (iprExchanges p))
+        , activityLines = packExchanges (map line (iprExchanges p))
         , activityParameters = parameters
         , activityNativeType =
             if T.null (iprProcessType p)
@@ -1064,24 +1224,18 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
         , activityDates = noDates{datesLastRevised = fromRight Nothing (iprLastRevised p)}
         }
   where
-    -- A name two parameters share says neither value: both are left out, and the load says so ('repeatedParameters').
+    -- What reading them leaves aside the load says ('formulaSaid').
+    reading :: ReadParameters
+    reading = readParameters p
+
     parameters :: M.Map Text Parameter
-    parameters = M.mapMaybe sole (groupInOrder (Data.Maybe.mapMaybe ilcdParameter (iprParameters p)))
+    parameters = rpParameters reading
 
-    values :: M.Map Text Double
-    values = M.mapMaybe parameterValue parameters
-
-    {- A line whose amount is a parameter of its process reads it, times its
-    mean amount when that is not 1, when that gives the amount the file states.
-    -}
-    lineFormula :: ILCDExchangeRaw -> Maybe ExchangeFormula
-    lineFormula raw = do
-        name <- ierVariable raw
-        _ <- find ((== T.toLower name) . T.toLower) (M.keys parameters)
-        let mean = Data.Maybe.fromMaybe 1 (ierMean raw)
-            text = if mean == 1 then name else Expr.times mean name
-        value <- either (const Nothing) Just (Expr.evaluate Expr.Volca values text)
-        if Expr.agrees value (ierAmount raw) then Just (ExchangeFormula Nothing text) else Nothing
+    line :: ILCDExchangeRaw -> Exchange
+    line raw = case lineReading reading raw of
+        Just (Right (formula, amount)) -> withFormula (Just formula) (mkExchange (iprRefFlowIdx p) raw{ierAmount = amount})
+        Just (Left _) -> mkExchange (iprRefFlowIdx p) raw
+        Nothing -> mkExchange (iprRefFlowIdx p) raw
 
     -- \| The share the source declared for one product output, read from its
     --    own @<allocation allocatedFraction>@.
