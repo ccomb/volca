@@ -139,6 +139,27 @@ everyField db = db{sdbActivities = M.map filled (sdbActivities db)}
         BiosphereExchange{} -> ex{bioLocation = LocationCode "FR", bioComment = Just "a line's comment"}
         WasteExchange{} -> ex{waLocation = LocationCode "FR", waComment = Just "a line's comment"}
 
+{- | The database with parameters in each process, of each spread ILCD
+states, and its first line other than the reference computed from them.
+-}
+withParameters :: SimpleDatabase -> SimpleDatabase
+withParameters db = db{sdbActivities = M.map parameterised (sdbActivities db)}
+  where
+    parameterised :: Activity -> Activity
+    parameterised a = case span exchangeIsReference (exchanges a) of
+        (before, line : after) ->
+            let amount = exchangeAmount line
+             in a
+                    { activityParameters =
+                        M.fromList
+                            [ ("k", Parameter (InputParameter amount (Just (Lognormal amount 1.2))) Nothing "a comment")
+                            , ("u", Parameter (InputParameter 1 (Just (Uniform 0.5 1.5))) Nothing "")
+                            , ("c", Parameter (CalculatedParameter "if(k > 0; k; 0) * u" (Just amount)) Nothing "")
+                            ]
+                    , activityLines = packExchanges (before ++ withFormula (Just (ExchangeFormula Nothing "c")) line : after)
+                    }
+        (_, []) -> a
+
 -- | Unwrap the guard-returning archive writer for a fixture known to be exportable.
 archiveOrFail :: WriteOptions -> SimpleDatabase -> BL.ByteString
 archiveOrFail opts db =
@@ -353,6 +374,12 @@ spec = describe "ILCD.Writer round-trip" $ do
         it "accept every file of a package that fills each field the writer has" $ do
             db <- everyField <$> loadFixture
             schemaErrors (ilcdFiles defaultWriteOptions db) >>= (`shouldBe` "")
+
+        it "accept the parameters of a process, their spreads, and the lines reading them" $ do
+            db <- withParameters . everyField <$> loadFixture
+            let files = ilcdFiles defaultWriteOptions db
+            [() | (_, bytes) <- files, "<referenceToVariable>c</referenceToVariable>" `BS.isInfixOf` bytes] `shouldNotBe` []
+            schemaErrors files >>= (`shouldBe` "")
 
         it "accept a multi-output activity split into several processes" $
             schemaErrors (ilcdFiles defaultWriteOptions multiOutputDb) >>= (`shouldBe` "")

@@ -31,11 +31,14 @@ better than a part of the data lost.
 What round-trips: process UUID, name, location, classifications, the type of
 dataset where it is one the format lists,
 every exchange (flow ref, direction, amount, location, per-exchange comment;
-the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), the
+the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), a
+line's formula through the parameter it refers to, the process's parameters
+(formula, value, the spreads ILCD's fields state, comment; the database's own
+copied into each process that reads them, under names ILCD holds), the
 exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
 reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
-fields the parser drops (activity description, synonyms, params, pedigree)
-are not representable in this ILCD profile and are not emitted. Neither is the
+fields the parser drops (activity description, synonyms, pedigree) are not
+representable in this ILCD profile and are not emitted. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
 activity type): ILCD's @typeOfDataSet@ takes only its own five values.
 
@@ -57,6 +60,7 @@ module ILCD.Writer (
     -- * Writing
     writeILCDDatabase,
     writeILCDArchive,
+    writeILCDArchiveWithNotes,
     ilcdFiles,
     checkILCDExportable,
     checkILCDSuppliers,
@@ -81,9 +85,11 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
 import Data.Either (lefts, rights)
 import Data.Indexing (repeated)
+import qualified Data.IntMap.Strict as IM
 import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -95,9 +101,12 @@ import System.FilePath (joinPath, splitDirectories, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
+import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
+import qualified Expr
+import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
 import Zip (zipFiles)
@@ -188,13 +197,17 @@ the @processes/@ prefix the parser keys on). 'writeILCDDatabase' maps them to
 the native separator before touching disk.
 -}
 ilcdFiles :: WriteOptions -> SimpleDatabase -> [(FilePath, BS.ByteString)]
-ilcdFiles opts db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
+ilcdFiles opts db = filesWith opts (ilcdFormulas db) db
+
+-- | 'ilcdFiles', with the formulas 'ilcdFormulas' gives the database.
+filesWith :: WriteOptions -> Exported -> SimpleDatabase -> [(FilePath, BS.ByteString)]
+filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
   where
     shared = sharedActivityUUIDs db
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
 
     processes =
-        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
+        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
         | (pair, act) <- M.toAscList (sdbActivities db)
         , let dsUUID = ilcdProcessUUID shared pair
         ]
@@ -366,14 +379,14 @@ export guard's 'Left' without touching disk.
 -}
 writeILCDDatabase :: WriteOptions -> FilePath -> SimpleDatabase -> IO (Either Text ())
 writeILCDDatabase opts dir source =
-    case exportable opts source of
+    case packaged opts source of
         Left err -> pure (Left err)
-        Right db -> do
+        Right (files, _) -> do
             createDirectoryIfMissing True (dir </> "processes")
             createDirectoryIfMissing True (dir </> "flows")
             createDirectoryIfMissing True (dir </> "flowproperties")
             createDirectoryIfMissing True (dir </> "unitgroups")
-            mapM_ (\(rel, bytes) -> BS.writeFile (dir </> nativePath rel) bytes) (ilcdFiles opts db)
+            mapM_ (\(rel, bytes) -> BS.writeFile (dir </> nativePath rel) bytes) files
             pure (Right ())
   where
     -- ilcdFiles yields forward-slash package paths; rejoin with the native
@@ -386,20 +399,79 @@ database the format cannot represent faithfully, so an unguarded caller cannot
 silently emit a corrupt archive.
 -}
 writeILCDArchive :: WriteOptions -> SimpleDatabase -> Either Text BL.ByteString
-writeILCDArchive opts source = zipFiles . ilcdFiles opts =<< exportable opts source
+writeILCDArchive opts = fmap fst . writeILCDArchiveWithNotes opts
 
--- | The database as 'ilcdFiles' writes it, once every guard has passed.
-exportable :: WriteOptions -> SimpleDatabase -> Either Text SimpleDatabase
+-- | The archive, and what the export says of the parameters and formulas it renamed, left out or wrote as values.
+writeILCDArchiveWithNotes :: WriteOptions -> SimpleDatabase -> Either Text (BL.ByteString, [ExportNote])
+writeILCDArchiveWithNotes opts source = do
+    (files, notes) <- packaged opts source
+    bytes <- zipFiles files
+    pure (bytes, notes)
+
+-- | The package's files once every guard has passed, and the export's notes, the formulas computed once for both.
+packaged :: WriteOptions -> SimpleDatabase -> Either Text ([(FilePath, BS.ByteString)], [ExportNote])
+packaged opts source = do
+    (db, notes) <- exportable opts source
+    let formulas = ilcdFormulas db
+    pure (filesWith opts formulas db, notes <> parameterNotes formulas db)
+
+{- | The database as 'ilcdFiles' writes it, once every guard has passed, and
+what the export says of the parameters it copied and renamed. The database's parameters and named
+lines become each process's own before its lines go to their flows' units,
+so that a formula another reads keeps reading the amount in its own unit.
+-}
+exportable :: WriteOptions -> SimpleDatabase -> Either Text (SimpleDatabase, [ExportNote])
 exportable opts source = do
-    db <- inFlowUnits (woUnits opts) source
+    let (owned, ownNotes) = ownParameters source
+    converted <- inFlowUnits (woUnits opts) owned
+    let (db, shapedNotes) = ilcdShaped converted
     checkILCDExportable db
     checkILCDSuppliers opts db
-    pure db
+    pure (db, ownNotes <> shapedNotes)
+
+{- | The formulas a database's processes are written with, in ILCD's language.
+A formula longer than the 255 characters ILCD's tools read is written as its
+value.
+-}
+ilcdFormulas :: SimpleDatabase -> Exported
+ilcdFormulas db = exported{exProcesses = M.map short (exProcesses exported), exFrozen = exFrozen exported <> long}
+  where
+    exported :: Exported
+    exported = exportFormulas Expr.Ilcd (\_ _ -> Times 1) db
+
+    short :: ProcessExport -> ProcessExport
+    short pe = pe{peParameters = M.map shortened (peParameters pe)}
+
+    shortened :: (Parameter, Written) -> (Parameter, Written)
+    shortened (p, w) = case (w, parameterDefinition p) of
+        (WrittenFormula text, CalculatedParameter _ (Just v)) | T.length text > 255 -> (p, WrittenValue v Nothing)
+        _ -> (p, w)
+
+    long :: [Text]
+    long =
+        [ maybe "?" activityName (M.lookup key (sdbActivities db)) <> " · " <> name <> ": longer than 255 characters"
+        | (key, pe) <- M.toAscList (exProcesses exported)
+        , (name, (_, WrittenFormula text)) <- M.toAscList (peParameters pe)
+        , T.length text > 255
+        ]
+
+-- | What the export says of the formulas it wrote as values, and of the spreads it could not write.
+parameterNotes :: Exported -> SimpleDatabase -> [ExportNote]
+parameterNotes formulas db = formulaWarnings formulas <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+  where
+    spreadless :: [Text]
+    spreadless =
+        [ activityName act <> " · " <> name
+        | (key, act) <- M.toAscList (sdbActivities db)
+        , (name, (_, WrittenValue v (Just u))) <- M.toAscList (peParameters (processExport formulas key))
+        , isNothing (spreadOf v u)
+        ]
 
 {- | Every line in its flow's unit. An ILCD exchange has no unit of its own:
 the reader takes it from the flow, so 2 kWh asked of a flow in MJ is written
 7.2, never 2. The amount goes through 'convertUnit', as the matrix converts a
-line, so the reread number is the same 'Double'. A unit pair the table cannot
+line, so the reread number is the same 'Double'; a formula no other reads is
+multiplied by the unit's worth. A unit pair the table cannot
 convert is refused, naming the lines. A line whose flow the database does not
 describe is left as it is.
 -}
@@ -418,14 +490,21 @@ inFlowUnits units db = case concatMap (lefts . snd) (M.elems converted) of
         Just unit | unit /= exchangeUnitId ex -> do
             let from = unitNamed (exchangeUnitId ex)
                 to = unitNamed unit
-            amount <- maybe (Left (activityName act <> " · " <> from <> " does not convert to " <> to)) Right (convertUnit units from to (exchangeAmount ex))
-            Right (inUnit unit (withAmount amount ex))
+            let refused = Left (activityName act <> " · " <> from <> " does not convert to " <> to)
+            amount <- maybe refused Right (convertUnit units from to (exchangeAmount ex))
+            factor <- maybe refused Right (convertUnit units from to 1)
+            Right (inUnit unit (restated factor amount ex))
         _ -> Right ex
     flowUnitOf uid =
         (tfUnitId <$> M.lookup uid (sdbTechFlows db))
             <|> (bfUnitId <$> M.lookup uid (sdbBioFlows db))
             <|> (wfUnitId <$> M.lookup uid (sdbWasteFlows db))
     unitNamed uid = maybe (uuidText uid) unitName (M.lookup uid (sdbUnits db))
+    -- A formula no other reads follows its line into the flow's unit; a named line is stated as its number ('withAmount').
+    restated factor amount ex = case exchangeFormula ex of
+        Just f@ExchangeFormula{efName = Nothing}
+            | not (formulaIsNumber ex) -> withFormula (Just f{efText = Expr.times factor (efText f)}) (withAmount amount ex)
+        _ -> withAmount amount ex
     inUnit uid = \case
         ex@TechnosphereExchange{} -> ex{techUnitId = uid}
         ex@BiosphereExchange{} -> ex{bioUnitId = uid}
@@ -541,8 +620,8 @@ several products may share. The reference exchange gets @dataSetInternalID@
 matching @referenceToReferenceFlow@; remaining exchanges follow in their list
 order, so the parser reads them back in the same order it would re-serialize.
 -}
-processXML :: UUID -> Activity -> [Text]
-processXML dsUUID act =
+processXML :: ProcessExport -> UUID -> Activity -> [Text]
+processXML written dsUUID act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
     , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
@@ -561,12 +640,13 @@ processXML dsUUID act =
            , attrOnly "locationOfOperationSupplyOrProduction" [("location", activityLocation act)]
            , "    </geography>"
            ]
+        ++ parametersBlock (peParameters written)
         ++ [ "  </processInformation>"
            ]
         ++ processTypeBlock (activityNativeType act)
         ++ administrativeBlock (activityDates act)
         ++ ["  <exchanges>"]
-        ++ concatMap (uncurry exchangeXML) indexedExchanges
+        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
         ++ [ "  </exchanges>"
            , "</processDataSet>"
            ]
@@ -576,21 +656,32 @@ processXML dsUUID act =
     -- the last internalID so the parser's findRefExchange matches no exchange
     -- and preserves the "no reference" state instead of fabricating one at 0.
     indexedExchanges = zip [0 ..] (exchanges act)
+
+    -- The parameter a line's amount is, when it is one written, as its definition spells it.
+    variableOf :: Int -> Maybe Text
+    variableOf i = (`M.lookup` spellings) . T.toLower =<< IM.lookup i (peLines written)
+
+    spellings :: M.Map Text Text
+    spellings = M.fromList [(T.toLower name, name) | name <- M.keys (peParameters written)]
+
     refIdx :: Int
     refIdx = case [i | (i, ex) <- indexedExchanges, exchangeIsReference ex] of
         (i : _) -> i
         [] -> length indexedExchanges
 
--- | One @<exchange>@ block. @i@ is the @dataSetInternalID@.
-exchangeXML :: Int -> Exchange -> [Text]
-exchangeXML i ex =
+{- | One @<exchange>@ block. @i@ is the @dataSetInternalID@. An amount that
+is a parameter refers to it, its mean amount 1: ILCD's tools compute the
+amount as the mean times the parameter.
+-}
+exchangeXML :: Maybe Text -> Int -> Exchange -> [Text]
+exchangeXML variable i ex =
     [ "    <exchange dataSetInternalID=\"" <> T.pack (show i) <> "\">"
     , attrOnly "referenceToFlowDataSet" [("refObjectId", uuidText (exchangeFlowId ex)), ("type", "flow data set")]
     ]
         ++ locationBlock (exchangeLocation ex)
-        ++ [ elem' "exchangeDirection" direction
-           , -- The schema requires the mean; with no parameters written, the result is the same number.
-             elem' "meanAmount" amount
+        ++ [elem' "exchangeDirection" direction]
+        ++ maybe [] (\name -> [elem' "referenceToVariable" name]) variable
+        ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
            , elem' "resultingAmount" amount
            ]
         ++ commentBlock (exchangeComment ex)
@@ -598,6 +689,31 @@ exchangeXML i ex =
   where
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
+
+{- | A process's parameters, each with its formula when it has one, its value,
+and its spread when ILCD's fields can state it ('spreadOf'). In name order.
+-}
+parametersBlock :: M.Map Text (Parameter, Written) -> [Text]
+parametersBlock params
+    | M.null params = []
+    | otherwise = ["    <mathematicalRelations>"] ++ concatMap parameterXML (M.toAscList params) ++ ["    </mathematicalRelations>"]
+  where
+    parameterXML :: (Text, (Parameter, Written)) -> [Text]
+    parameterXML (name, (p, w)) =
+        [attrOnlyOpen "variableParameter" [("name", name)]]
+            ++ ( case w of
+                    WrittenFormula text -> elem' "formula" text : maybe [] (\v -> [elem' "meanValue" (formatDouble v)]) (storedValue p)
+                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] spreadXML (spreadOf v =<< u)
+               )
+            ++ [attrElem "comment" [("xml:lang", "en")] (parameterDescription p) | not (T.null (parameterDescription p))]
+            ++ ["        </variableParameter>"]
+
+    spreadXML :: Spread -> [Text]
+    spreadXML sp =
+        maybe [] (\v -> [elem' "minimumValue" (formatDouble v)]) (spMinimum sp)
+            ++ maybe [] (\v -> [elem' "maximumValue" (formatDouble v)]) (spMaximum sp)
+            ++ [elem' "uncertaintyDistributionType" (spDistribution sp)]
+            ++ maybe [] (\d -> [elem' "relativeStandardDeviation95In" d]) (spDeviation sp)
 
 {- | Per-exchange @<location>@, which the parser reads back into the exchange's
 location field. Omitted when empty – the common case, since ILCD geography lives

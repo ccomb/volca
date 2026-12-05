@@ -11,9 +11,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
+import qualified Expr
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
-import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, parseILCDDirectory, parseProcessXML)
+import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReadParameters (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, formulaSaid, lineReading, parseILCDDirectory, parseProcessXML, readParameters)
 import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -615,6 +616,24 @@ spec = do
     -- -----------------------------------------------------------------------
     -- parseProcessXML: basic fields
     -- -----------------------------------------------------------------------
+    describe "the parameters of a process" $ do
+        let Just raw = parseProcessXML ilcdProcessWithParameters
+            reading = readParameters raw
+            said = formulaSaid raw
+        it "gives a name with a dash one a formula can hold, in the formulas too" $ do
+            M.member "grweight" (rpParameters reading) `shouldBe` True
+            fmap parameterDefinition (M.lookup "load" (rpParameters reading)) `shouldBe` Just (CalculatedParameter "grweight * 2" (Just 2400))
+        it "keeps neither of two definitions whose names differ by their case, and says so" $ do
+            filter (`elem` ["Rate", "rate"]) (M.keys (rpParameters reading)) `shouldBe` []
+            filter ("is defined more than once" `T.isInfixOf`) said `shouldSatisfy` ((== 1) . length)
+        it "reads the value of a parameter whose formula it cannot read, and says so" $ do
+            fmap parameterDefinition (M.lookup "side" (rpParameters reading)) `shouldBe` Just (InputParameter 3 Nothing)
+            filter ("sqrt(area) cannot be read" `T.isInfixOf`) said `shouldSatisfy` ((== 1) . length)
+        it "computes a line's amount from its parameter when the file gives no resulting amount" $
+            map (lineReading reading) (iprExchanges raw) `shouldBe` [Nothing, Just (Right (ExchangeFormula Nothing (Expr.times 2 "load"), 4800)), Just (Left "an exchange refers to parameter nope, which the process does not define; its amount is read")]
+        it "says which parameter it renamed" $
+            said `shouldContain` ["parameter gr-weight is read as grweight, a name a formula can hold"]
+
     describe "parseProcessXML basic fields" $ do
         it "parses process UUID" $
             fmap iprUUID (parseProcessXML ilcdProcessWithClassification)
@@ -771,6 +790,54 @@ ilcdProcessWithClassification =
     \<referenceToFlowDataSet refObjectId=\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"/>\
     \<exchangeDirection>Output</exchangeDirection>\
     \<resultingAmount>1.0</resultingAmount>\
+    \</exchange>\
+    \</exchanges>\
+    \</processDataSet>"
+
+{- | A process whose parameters hold a name with a dash, two names that differ
+by their case, and a formula ILCD's functions do not write; a line reads one
+of them with no resulting amount, another a parameter the process lacks.
+-}
+ilcdProcessWithParameters :: BS.ByteString
+ilcdProcessWithParameters =
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+    \<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" \
+    \xmlns:common=\"http://lca.jrc.it/ILCD/Common\">\
+    \<processInformation>\
+    \<dataSetInformation>\
+    \<common:UUID>32345678-1234-1234-1234-123456789abc</common:UUID>\
+    \<name><baseName>Parameterised</baseName></name>\
+    \</dataSetInformation>\
+    \<quantitativeReference>\
+    \<referenceToReferenceFlow>0</referenceToReferenceFlow>\
+    \</quantitativeReference>\
+    \<mathematicalRelations>\
+    \<variableParameter name=\"gr-weight\"><meanValue>1200</meanValue></variableParameter>\
+    \<variableParameter name=\"load\"><formula>gr-weight * 2</formula><meanValue>2400</meanValue></variableParameter>\
+    \<variableParameter name=\"area\"><meanValue>9</meanValue></variableParameter>\
+    \<variableParameter name=\"side\"><formula>sqrt(area)</formula><meanValue>3</meanValue></variableParameter>\
+    \<variableParameter name=\"Rate\"><meanValue>1</meanValue></variableParameter>\
+    \<variableParameter name=\"rate\"><meanValue>2</meanValue></variableParameter>\
+    \</mathematicalRelations>\
+    \</processInformation>\
+    \<exchanges>\
+    \<exchange dataSetInternalID=\"0\">\
+    \<referenceToFlowDataSet refObjectId=\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\"/>\
+    \<exchangeDirection>Output</exchangeDirection>\
+    \<resultingAmount>1.0</resultingAmount>\
+    \</exchange>\
+    \<exchange dataSetInternalID=\"1\">\
+    \<referenceToFlowDataSet refObjectId=\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeef\"/>\
+    \<exchangeDirection>Input</exchangeDirection>\
+    \<meanAmount>2</meanAmount>\
+    \<referenceToVariable>load</referenceToVariable>\
+    \</exchange>\
+    \<exchange dataSetInternalID=\"2\">\
+    \<referenceToFlowDataSet refObjectId=\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee0\"/>\
+    \<exchangeDirection>Input</exchangeDirection>\
+    \<meanAmount>5</meanAmount>\
+    \<resultingAmount>5</resultingAmount>\
+    \<referenceToVariable>nope</referenceToVariable>\
     \</exchange>\
     \</exchanges>\
     \</processDataSet>"

@@ -1267,6 +1267,12 @@ data Parameter = Parameter
     }
     deriving (Eq, Show, Generic, NFData, Store)
 
+-- | The value a parameter states: its own, or its formula's at the dataset's defaults when that is known.
+storedValue :: Parameter -> Maybe Double
+storedValue p = case parameterDefinition p of
+    InputParameter v _ -> Just v
+    CalculatedParameter _ v -> v
+
 -- | How a parameter gets its value.
 data ParameterDefinition
     = -- | A value the dataset states, and how it may vary when the dataset says so.
