@@ -292,6 +292,7 @@ import Method.Types (
     Compartment (..),
     CompartmentMap,
     EnergyDensityMap,
+    FlowUnits (..),
     Location (..),
     Method (..),
     MethodCF (..),
@@ -302,6 +303,7 @@ import Method.Types (
     buildEnergyDensityMapFromCSV,
     compartmentMapSize,
     energyDensityMapSize,
+    noFlowUnits,
  )
 import Parametric (Setting, parameterised)
 import Progress (ProgressLevel (..), reportCacheOperation, reportError, reportProgress, reportProgressWithTiming, withLogScope)
@@ -403,8 +405,10 @@ import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptS
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory, listDirectoryRecursive)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
+import ILCD.Common (Indexed (..))
+import ILCD.Parser (propertyReferenceUnits)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
-import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo)
+import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..))
 import qualified Method.FlowResolver as FlowResolver
 import Method.Journal (MethodLine (..), changesScores, replayMethodJournal)
 import qualified Method.Parser
@@ -5451,7 +5455,7 @@ loadMethodCollectionFromConfig policy mc = (>>= \reading -> reading <$ namedOnce
     parsed = case mcOrigin mc of
         MethodBuiltIn builtin -> pure (builtinMethodCollection builtin)
         MethodFromFile path -> loadMethodCollectionFromPath (methodCacheStamp policy) (mcPackageMethod mc) path
-        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] []) [] Nothing))
+        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] [] noFlowUnits) [] Nothing))
 
 {- | The stamp method caches are kept under, for a run that keeps caches. A
 database with a journal reads its cache and writes none; no method is loaded
@@ -5478,7 +5482,7 @@ it with its file), so a failure says so.
 -}
 builtinMethodCollection :: BuiltinMethod -> Either Text MethodRead
 builtinMethodCollection builtin =
-    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] []) [] Nothing) $
+    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] [] noFlowUnits) [] Nothing) $
         parseMethodCSVBytes (BL.toStrict (builtinMethodContent builtin))
   where
     unreadable :: String -> Text
@@ -5556,14 +5560,16 @@ readMethodPath packageMethod path = runExceptT $ do
         when (noMethodFiles files) $
             throwE ("No method files (.xml/.csv/.json) found in: " <> T.pack (mfDirectory files))
         flows <- ExceptT $ flowDefinitionsFor source (mfDirectory files)
+        properties <- ExceptT $ propertyUnitsFor source (mfDirectory files)
         parsed <- liftIO $ parseMethodFiles (cfByUUID flows) files
-        (collection, scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
+        (read', scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
+        let collection = read'{mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) (ixByUUID properties)}
         liftIO $ reportProgress Info (parseCounts parsed)
         liftIO $ mapM_ (reportProgress Info) (nwCounts collection)
         pure
             MethodRead
                 { mrCollection = collection
-                , mrWarnings = cfSuperseded flows <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
+                , mrWarnings = cfSuperseded flows <> ixSuperseded properties <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
                 , mrSynonyms = synonymCandidate (extractFromILCDFlows (cfByUUID flows))
                 }
     {- What the path turned out to hold. A bare method file carries its own CFs
@@ -5635,6 +5641,23 @@ readMethodPath packageMethod path = runExceptT $ do
                 outcome <- FlowResolver.readFlowDirectory flowsDir
                 mapM_ (\flows -> reportProgress Info $ "  Loaded " <> show (M.size (cfByUUID flows)) <> " flow definitions") outcome
                 pure outcome
+
+    -- Each flow property's reference unit, from the package that holds the flows/ read.
+    propertyUnitsFor :: MethodSource -> FilePath -> IO (Either Text (Indexed Text))
+    propertyUnitsFor (BareMethodFile _) _ = pure (Right (Indexed M.empty []))
+    propertyUnitsFor (MethodDirectory _) dir =
+        FlowResolver.resolveFlowDirectory dir >>= maybe (pure (Right (Indexed M.empty []))) (propertyReferenceUnits . takeDirectory)
+
+    {- A factor read from ILCD is stated in its indicator's unit, so each flow an
+    ILCD method charges takes its reference property's unit, or none when the
+    package does not state it. -}
+    flowUnitsOf :: ParsedMethodFiles -> M.Map UUID ILCDFlowInfo -> M.Map UUID Text -> FlowUnits
+    flowUnitsOf parsed flowInfo propertyUnits =
+        FlowUnits . M.fromList $
+            [ (mcfFlowRef cf, M.lookup (mcfFlowRef cf) flowInfo >>= ilcdFlowPropertyRef >>= (`M.lookup` propertyUnits))
+            | m <- pmfXmlMethods parsed
+            , cf <- methodFactors m
+            ]
 
     parseMethodFiles :: M.Map UUID ILCDFlowInfo -> MethodFiles -> IO ParsedMethodFiles
     parseMethodFiles flowInfo files = do

@@ -46,7 +46,7 @@ import GHC.Generics (Generic)
 
 import qualified Expr
 import Method.Scoring (counted, linearTerms, shortNames, singleScoreName, writeSum)
-import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits)
 import SynonymDB (normalizeNameKeepUnit)
 
 {- | Damage category: groups impact subcategories into a parent category.
@@ -92,7 +92,7 @@ may group the impact categories of another file.
 simaProCollection :: SimaProMethodFile -> (MethodCollection, [Text])
 simaProCollection f =
     let (sets, warnings) = translateScoring (smfMethods f) (smfDamages f) (smfNWSets f)
-     in (MethodCollection (smfMethods f) sets [], concatMap factorClashes (smfMethods f) <> warnings)
+     in (MethodCollection (smfMethods f) sets [] noFlowUnits, concatMap factorClashes (smfMethods f) <> warnings)
 
 {- | The flows a category gives two different factors at one place, in words,
 one line a flow. A database flow matched by its name can get only one of

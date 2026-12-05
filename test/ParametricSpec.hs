@@ -54,7 +54,7 @@ import Database.Rebuild (rebuildFromActivities)
 import qualified Expr
 import FlowContributionSpec (payloadOf)
 import Method.Mapping (LongTermMode (..))
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits)
 import qualified Method.Types as MT
 import Parametric (Check (..), ParameterRefusal (..), Setting (..), checkFormula, describeParameterRefusal, editedParameters, instantiate, parameterised)
 import Servant (ServerError (..), runHandler)
@@ -704,8 +704,8 @@ scoringManager = do
     manager <- bakeryManager
     install manager "grid" grid
     install manager "bakery" bakery
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "co2" (MethodCollection [climate] [] []))
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "model" (MethodCollection [located, climate] [single, circular] []))
+    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "co2" (MethodCollection [climate] [] [] noFlowUnits))
+    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "model" (MethodCollection [located, climate] [single, circular] [] noFlowUnits))
     pure manager
   where
     -- Only the grid has German electricity, so only the grid's tables find a located factor.

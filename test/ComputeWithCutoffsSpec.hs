@@ -55,7 +55,7 @@ import qualified Database.Manager as DM
 import DependencyFlowClosureSpec (install)
 import DependencyLicenceSpec (climate, collection, configFor, own, runIn)
 import FlowContributionSpec (payloadOf)
-import Method.Types (Method (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Method.Types (Method (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits)
 import SynonymDB (emptySynonymDB)
 import TestHelpers (kgUnit, linkDatabases, mkActivity, mkTechFlow, reference, techInput, units)
 import Types
@@ -163,7 +163,7 @@ managerOf dbs = do
     manager <- DM.initDatabaseManager defaultConfig DM.NoCache
     mapM_ (\(name, licence, _) -> DM.addDatabase manager (configFor name licence)) dbs
     mapM_ (\(name, _, db) -> install manager name db) dbs
-    atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [climate] [single] []))
+    atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [climate] [single] [] noFlowUnits))
     pure manager
 
 mainManager :: IO (DM.DatabaseManager, Database)
