@@ -56,7 +56,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (buildFromSimple, drained, install, kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
-import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeIsReference, exchanges, noDocumentation, packExchanges, withFormula)
+import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeAmount, exchangeIsReference, exchanges, noDocumentation, packExchanges, withAmount, withFormula)
 import UnitConversion (defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -237,6 +237,27 @@ modelInstances xml = [(attribute "refObjectId=\"" chunk, read (T.unpack (attribu
   where
     attribute key = T.takeWhile (/= '"') . T.drop (T.length key) . snd . T.breakOn key
 
+{- | The instances of the model of a sample process, each with its factor,
+once it is checked that they rebuild the aggregated dataset's emissions: the
+emissions of each process read back, times its factor, summed.
+-}
+rebuiltModel :: Text -> IO [(Text, Double)]
+rebuiltModel asked = do
+    res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (asked :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
+    files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+    back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
+        for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
+        parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+    let models = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path]
+        instances = [(ref, factor) | model <- models, (ref, factor) <- modelInstances model]
+        emitted key = M.fromListWith (+) [(bioFlowId ex, bioAmount ex) | Just a <- [M.lookup key (sdbActivities back)], ex@BiosphereExchange{} <- exchanges a]
+        rebuilt = M.filter (/= 0) (M.unionsWith (+) [M.map (* factor) (emitted key) | (ref, factor) <- instances, key <- M.keys (sdbActivities back), UUID.toText (fst key) == ref])
+        aggregated = M.unionsWith (+) [emitted key | (key, a) <- M.toList (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
+    length models `shouldBe` 1
+    M.keys rebuilt `shouldBe` M.keys aggregated
+    and (M.intersectionWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt aggregated) `shouldBe` True
+    pure instances
+
 {- | The life cycle model of a box of five parts, its processes read back:
 each instance's process and factor, and each connection as the upstream
 process, the flow and the downstream process, by their activities.
@@ -350,7 +371,12 @@ boxWithBin db =
 sameSide :: SimpleDatabase -> SimpleDatabase
 sameSide db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex then ex{techRole = ReferenceInput, techAmount = 1} else ex | ex <- exchanges a]}) (bin, wasteFlow) (sdbActivities db)}
 
--- | The part takes its granulate by two lines.
+{- | The part takes its granulate by two lines.
+| The box written for two boxes, and the washing of its parts using some of them.
+-}
+boxesForWashing :: SimpleDatabase -> SimpleDatabase
+boxesForWashing db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked box (techInput boxFlow 0.1)])}) (washing, washingFlow) (M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex then withAmount 2 ex else withAmount (2 * exchangeAmount ex) ex | ex <- exchanges a]}) (box, boxFlow) (sdbActivities db))}
+
 takenTwice :: SimpleDatabase -> SimpleDatabase
 takenTwice db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked granulate (techInput granulateFlow 0.01)])}) (part, partFlow) (sdbActivities db)}
 
@@ -466,26 +492,14 @@ spec = do
             (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing Nothing)}) `shouldReturn` Just 404
 
     describe "life cycle models of an ILCD export" $ do
-        it "rebuilds the aggregated inventory from its processes, each as many times as the model says" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
-            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
-            back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
-                for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
-                parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
-            let models = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path]
-                instances = [(ref, factor) | model <- models, (ref, factor) <- modelInstances model]
-                emitted key = M.fromListWith (+) [(bioFlowId ex, bioAmount ex) | Just a <- [M.lookup key (sdbActivities back)], ex@BiosphereExchange{} <- exchanges a]
-                rebuilt = M.filter (/= 0) (M.unionsWith (+) [M.map (* factor) (emitted key) | (ref, factor) <- instances, key <- M.keys (sdbActivities back), UUID.toText (fst key) == ref])
-                aggregated = M.unionsWith (+) [emitted key | (key, a) <- M.toList (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
-            length models `shouldBe` 1
-            map snd instances `shouldBe` [1, 0.4, 0.16000000000000003]
-            M.keys rebuilt `shouldBe` M.keys aggregated
-            and (M.intersectionWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt aggregated) `shouldBe` True
+        it "rebuilds the aggregated inventory from its processes, each as many times as the model says" $
+            (map snd <$> rebuiltModel sampleB) `shouldReturn` [1, 0.4, 0.16000000000000003]
 
-        it "writes no model of a process whose product its own chain uses" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
-            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
-            [path | (path, _) <- files, "lifecyclemodels/" `isPrefixOf` path] `shouldBe` []
+        it "makes what a process's own chain uses of its product by a second instance of it, the first left free" $ do
+            instances <- rebuiltModel sampleA
+            case instances of
+                (root, 1) : _ -> [ref | (ref, _) <- instances, ref == root] `shouldBe` [root, root]
+                _ -> expectationFailure ("expected the process asked first, once, got " <> show instances)
 
         it "takes each process as many times as the parts its product needs, as the format's own example does" $ do
             (instances, connections) <- modelOfBox []
@@ -520,8 +534,25 @@ spec = do
         it "writes no model whose link has both ends on one side" $
             handModel (sameSide . boxWithBin) [] >>= (`shouldBe` ([], []))
 
-        it "writes no model whose process takes one flow twice from its chain" $
-            handModel takenTwice [] >>= (`shouldBe` ([], []))
+        it "lets the process asked make one unit of its product, written for two, and its second instance the rest" $ do
+            (instances, connections) <- handModel boxesForWashing []
+            case [factor | (ref, factor) <- instances, ref == UUID.toText box] of
+                [first', second'] -> (first', second' > 0) `shouldBe` (0.5, True)
+                factors -> expectationFailure ("expected the box twice, got " <> show factors)
+            [c | c@(_, flow, _) <- connections, flow == boxFlow] `shouldBe` [(box, boxFlow, washing)]
+
+        it "writes as one line the lines a process takes of one flow from one supplier, so that its model connects them" $ do
+            (instances, connections) <- handModel takenTwice []
+            map snd instances `shouldBe` [1, 5, 1.07, 2.0e-2]
+            connections `shouldBe` [(part, partFlow, box), (granulate, granulateFlow, part), (washing, washingFlow, part)]
+            files <- handExport takenTwice []
+            [length (filter (BC.isInfixOf (BC.pack ("refObjectId=\"" <> UUID.toString granulateFlow <> "\""))) (BC.lines (BL.toStrict bytes))) | (path, bytes) <- files, path == "processes/" <> UUID.toString part <> ".xml"] `shouldBe` [1]
+
+        it "writes the lines a process takes of one flow apart when the export asks for no model" $ do
+            dbm <- handManager takenTwice
+            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False}))
+            files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
+            [length (filter (BC.isInfixOf (BC.pack ("refObjectId=\"" <> UUID.toString granulateFlow <> "\""))) (BC.lines (BL.toStrict bytes))) | (path, bytes) <- files, path == "processes/" <> UUID.toString part <> ".xml"] `shouldBe` [2]
 
         it "answers 404 for a value set on a process the database does not hold" $
             (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue (Just "aa000009-0000-0000-0000-000000000000") "x" 1])))}) `shouldReturn` Just 404
