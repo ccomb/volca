@@ -12,17 +12,19 @@ module App.Env (
     countedEach,
     usageLookup,
     httpOrigin,
+    withScoringSlot,
 ) where
 
 import qualified Config
-import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow)
+import Control.Concurrent.QSem (signalQSem, waitQSem)
+import Control.Monad.Catch (MonadCatch, MonadMask, MonadThrow, bracket_)
 import Control.Monad.Except (MonadError)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader, ReaderT (..), asks)
 import Data.Foldable (for_)
 import Data.JournalFile (Author, Channel (..), Origin (..))
 import Data.Text (Text)
-import Database.Manager (DatabaseManager, LoadedDatabase (..), getDatabase, releasesRead)
+import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase, releasesRead)
 import Servant (Handler, ServerError)
 import qualified Service
 import Types (Activity (..), Database (..))
@@ -82,3 +84,14 @@ countedEach kind dbName answered action = do
         for_ (answered result) $ \processId ->
             liftIO (recordUse lg (usageLookup (aeDbManager env)) (aeReader env) (Use kind dbName processId))
     pure result
+
+{- | Run a scoring computation once one of the instance's slots is free.
+
+Every request in flight holds its solutions in memory, and past the number of
+processor cores more of them finish no sooner. Enough of them at once exhaust the heap
+and take the process down for every caller, where a request that waits its
+turn loses nothing. Waiting rather than refusing, because the request is
+legitimate and the answer would be the same a few seconds later.
+-}
+withScoringSlot :: DatabaseManager -> AppM a -> AppM a
+withScoringSlot dm = maybe id (\slots -> bracket_ (liftIO (waitQSem slots)) (liftIO (signalQSem slots))) (dmScoringSlots dm)

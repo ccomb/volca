@@ -406,6 +406,18 @@ spec = describe "ILCD.Writer round-trip" $ do
             map (\a -> [(exchangeFlowId ex, exchangeAmount ex) | ex <- exchanges a, not (exchangeIsReference ex)]) aggregated `shouldBe` [M.toList (agInventory (anAggregate db))]
             [ex | a <- M.elems (sdbActivities back), ex <- exchanges a, not (exchangeIsReference ex), exchangeFlowId ex `elem` [exchangeFlowId r | g <- aggregated, r <- exchanges g, exchangeIsReference r]] `shouldBe` []
 
+        it "name a process it cannot aggregate in the notes, and write the others" $ do
+            db <- loadFixture
+            let opts = withAggregate db
+                missing = opts{woAggregates = M.insert (UUID.nil, UUID.nil) (anAggregate db) (woAggregates opts)}
+            (written, notes) <- either (fail . T.unpack) pure (exportable missing db)
+            [n | n <- notes, enLevel n == Refused] `shouldSatisfy` ((== [1]) . map enCount)
+            [() | a <- M.elems (sdbActivities written), activityNativeType a == Just (ILCDProcessType "LCI result")] `shouldBe` [()]
+            -- Read back with its aggregated dataset, the same process is refused rather than written over the stale one.
+            (again, notesAgain) <- either (fail . T.unpack) pure (exportable opts written)
+            [n | n <- notesAgain, enLevel n == Refused] `shouldSatisfy` ((== [1]) . map enCount)
+            M.size (sdbActivities again) `shouldBe` M.size (sdbActivities written)
+
         it "accept a multi-output activity split into several processes" $
             schemaErrors (ilcdFiles defaultWriteOptions multiOutputDb) >>= (`shouldBe` "")
 

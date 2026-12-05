@@ -38,7 +38,9 @@ copied into each process that reads them, under names ILCD holds), the
 exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
 reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
 fields the parser drops (activity description, synonyms, pedigree) are not
-representable in this ILCD profile and are not emitted. Neither is the
+representable in this ILCD profile and are not emitted. An aggregated
+dataset's impact scores (@LCIAResults@) are the other exception: written, and
+not read back, since the engine computes scores rather than reading them. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
 activity type): ILCD's @typeOfDataSet@ takes only its own five values.
 
@@ -84,10 +86,11 @@ module ILCD.Writer (
     unitGroupXML,
 ) where
 
+import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
-import Data.Either (lefts, rights)
+import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (repeated)
 import qualified Data.IntMap.Strict as IM
 import Data.List (sortOn)
@@ -164,38 +167,41 @@ aggregatedKey (actUUID, prodUUID) = (minted actUUID, minted prodUUID)
 named and placed as the process, of type @LCI result@, making one unit of a
 product flow of its own, and exchanging the emissions and resources its whole
 chain does. A process that is not in the database, has no product output for
-its reference, or whose chain reaches an elementary flow the database does not
-describe, is refused.
+its reference, whose chain reaches an emission or resource the database does
+not describe, or whose aggregated dataset the database already holds (a
+package exported with it, read back), is refused, and named with the reason
+beside the database.
 -}
-withAggregates :: M.Map (UUID, UUID) Aggregate -> SimpleDatabase -> Either Text SimpleDatabase
-withAggregates aggregates db
-    | M.null aggregates = Right db
-    | otherwise = do
-        made <- traverse one (M.toList aggregates)
-        pure
-            db
-                { sdbActivities = M.union (sdbActivities db) (M.fromList [(key, act) | (key, act, _) <- made])
-                , sdbTechFlows = M.union (sdbTechFlows db) (M.fromList [(tfId flow, flow) | (_, _, flow) <- made])
-                }
+withAggregates :: M.Map (UUID, UUID) Aggregate -> SimpleDatabase -> (SimpleDatabase, [Text])
+withAggregates aggregates db =
+    ( db
+        { sdbActivities = M.union (sdbActivities db) (M.fromList [(key, act) | (key, act, _) <- made])
+        , sdbTechFlows = M.union (sdbTechFlows db) (M.fromList [(tfId flow, flow) | (_, _, flow) <- made])
+        }
+    , refusals
+    )
   where
+    (refusals, made) = partitionEithers (map one (M.toList aggregates))
+
     one :: ((UUID, UUID), Aggregate) -> Either Text ((UUID, UUID), Activity, TechnosphereFlow)
     one (key, aggregate) = do
         act <- maybe (Left ("No process " <> processRefText (uncurry ProcessRef key) <> " to aggregate in the database.")) Right (M.lookup key (sdbActivities db))
-        let refused why = Left ("\"" <> activityName act <> "\" cannot be aggregated: " <> why)
+        let refused why = Left (activityName act <> ": " <> why)
         (productId, remade) <- case [ (productId', \to unit -> TechnosphereExchange{techFlowId = to, techAmount = 1, techUnitId = unit, techRole = ReferenceProduct, techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techComment = Nothing, techPedigree = Nothing, techShare = Nothing, techClassification = classes, techProperties = properties, techFormula = Nothing})
                                     | TechnosphereExchange{techRole = ReferenceProduct, techFlowId = productId', techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techClassification = classes, techProperties = properties} <- exchanges act
                                     ] of
             ref : _ -> Right ref
-            [] -> refused "its reference is not a product it makes."
-        product' <- maybe (refused "its product flow is not described.") Right (M.lookup productId (sdbTechFlows db))
+            [] -> refused "its reference is not a product it makes"
+        product' <- maybe (refused "its product flow is not described") Right (M.lookup productId (sdbTechFlows db))
         elementary <- traverse (line refused) [(flow, amount) | (flow, amount) <- M.toAscList (agInventory aggregate), amount /= 0]
         let newKey@(_, newFlow) = aggregatedKey key
             flow = product'{tfId = newFlow}
-            made = remade newFlow (tfUnitId product')
+            reference = remade newFlow (tfUnitId product')
+        when (M.member newKey (sdbActivities db) || M.member newFlow (sdbTechFlows db)) (refused "the database already holds its aggregated dataset, read back from an earlier export")
         pure
             ( newKey
             , act
-                { activityLines = packExchanges (made : elementary)
+                { activityLines = packExchanges (reference : elementary)
                 , activityParameters = M.empty
                 , activityNativeType = Just (ILCDProcessType "LCI result")
                 , activityFormulaCheck = Nothing
@@ -205,7 +211,7 @@ withAggregates aggregates db
 
     line :: (Text -> Either Text Exchange) -> (UUID, Double) -> Either Text Exchange
     line refused (flow, amount) = case M.lookup flow (sdbBioFlows db) of
-        Nothing -> refused ("its chain exchanges an elementary flow the database does not describe (" <> uuidText flow <> ").")
+        Nothing -> refused ("its chain exchanges an emission or resource the database does not describe (" <> uuidText flow <> ")")
         Just bf ->
             Right
                 BiosphereExchange
@@ -521,10 +527,10 @@ exportable opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
     let (shaped, shapedNotes) = ilcdShaped converted
-    db <- withAggregates (woAggregates opts) shaped
+    let (db, unaggregated) = withAggregates (woAggregates opts) shaped
     checkILCDExportable db
     checkILCDSuppliers opts db
-    pure (db, ownNotes <> shapedNotes)
+    pure (db, ownNotes <> shapedNotes <> [itemized Refused (T.pack (show (length unaggregated)) <> " processes are not written as aggregated datasets:") unaggregated | not (null unaggregated)])
 
 {- | The formulas a database's processes are written with, in ILCD's language.
 A formula longer than the 255 characters ILCD's tools read is written as its

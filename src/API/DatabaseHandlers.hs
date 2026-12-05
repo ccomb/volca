@@ -115,7 +115,7 @@ import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM_, mfilter, unless, void, when, zipWithM)
+import Control.Monad (filterM, forM_, mfilter, unless, void, when)
 import Control.Monad.Catch (finally)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.Bifunctor as Bifunctor
@@ -219,8 +219,9 @@ import API.Types (
     toExchangeEdits,
     toParameterEdits,
  )
-import App.Env (AppEnv (..), AppM, httpOrigin)
+import App.Env (AppEnv (..), AppM, httpOrigin, withScoringSlot)
 import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
+import qualified Config
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad.Reader (asks)
 import Data.Aeson (Value)
@@ -235,6 +236,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust, maybeToList)
 import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
+import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.Author (RestatedLine (..))
@@ -375,6 +377,7 @@ import Database.Upload (
     writtenAs,
  )
 import qualified Database.UploadedDatabase as UploadedDB
+import EcoSpold.Common (acrossCapabilities)
 import EcoSpold.Parser2 (parseElementaryExchanges)
 import qualified ILCD.Writer as ILCD
 import qualified Impact
@@ -1136,7 +1139,7 @@ exportDatabaseHandler dbName req = do
     beyond <- case (targets, derAggregates req) of
         (Nothing, Nothing) -> pure (WrittenAsIs, [])
         (Just named, Nothing) -> pure (FlowsNamedLike (fmap (renameContext tables . snd) named), [])
-        (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own elementary flows."
+        (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own emissions and resources."
         (Nothing, Just asked)
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
             | otherwise -> Bifunctor.first WithAggregates <$> aggregatesFor dbManager dbName ld asked
@@ -1204,27 +1207,27 @@ cannot compute, which a zero would hide.
 -}
 aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM (M.Map (UUID, UUID) ILCD.Aggregate, [ExportNote])
 aggregatesFor manager dbName ld asked = do
+    -- Before any lookup, like the other scoring surfaces: a request this instance will not run gets the same answer whatever it names.
+    hosting <- asks aeHostingConfig
+    forM_ (Config.scoringRefusal hosting (length (agrProcesses asked)) Nothing) (failWith err403)
     found <- traverse resolved (NE.toList (agrProcesses asked))
     let pids = nubOrd (rights found)
-    methods <- case agrCollection asked of
-        Nothing -> pure []
-        Just name -> maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . mcMethods) =<< liftIO (getMethodCollection manager name)
+    scoring <- for (agrCollection asked) $ \name ->
+        maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . (,) (CollectionName name) . mcMethods) =<< liftIO (getMethodCollection manager name)
     units <- liftIO (getMergedUnitConfig manager)
-    solutions <- liftIO (SharedSolver.computeInventoryMatrixBatchWithDepsCached units (mkDepSolverLookup manager) db dbName (ldSharedSolver ld) pids)
-    outcomes <- liftIO (zipWithM (aggregate methods) pids solutions)
+    -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
+    outcomes <- withScoringSlot manager $ liftIO $ acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) db dbName (ldSharedSolver ld) pid >>= aggregate scoring pid) pids
     computed <- either (failWith err500) pure (sequence outcomes)
-    let refused = lefts found <> lefts computed
+    let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
+        refused = lefts found <> [why | Unaggregated why <- computed]
     pure
-        ( M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Right a) <- zip pids computed]
+        ( made
         , [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
-            <> [changed ("The aggregated datasets refer to the methods of " <> name <> " by their identifiers, and the package does not hold these methods.") | not (null methods), Just name <- [agrCollection asked]]
+            <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoring]]
         )
   where
     db :: Database
     db = ldDatabase ld
-
-    collection :: CollectionName
-    collection = CollectionName (fromMaybe "" (agrCollection asked))
 
     -- A process the allocation gate gives no column is refused with the others; an identifier naming none is the caller's error.
     resolved :: Text -> AppM (Either Text ProcessId)
@@ -1232,24 +1235,40 @@ aggregatesFor manager dbName ld asked = do
         Right (pid, _) -> pure (Right pid)
         Left (Service.NotScorable why) -> pure (Left why)
         Left (Service.ActivityNotFound _) -> failWith err404 ("No process " <> text <> " in " <> dbName <> ".")
-        Left other -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.InvalidUUID _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.InvalidProcessId _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.AmbiguousActivity _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.FlowNotFound _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.MatrixError _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.Withheld _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.ParameterRefused _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.NoSuchLine _) -> failWith err400 (Service.serviceMessage other)
+        Left other@(Service.ChainRefused _) -> failWith err400 (Service.serviceMessage other)
 
     named :: ProcessId -> Text
     named pid = maybe (T.pack (show pid)) activityName (getActivity db pid)
 
-    -- Right (Left why) for a process refused, Left for a score that cannot be computed.
-    aggregate :: [Method] -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text (Either Text ILCD.Aggregate))
-    aggregate methods pid = \case
-        Left err -> pure (Right (Left (named pid <> ": " <> err)))
+    -- Left for a score that cannot be computed, which fails the export.
+    aggregate :: Maybe (CollectionName, [Method]) -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text Aggregated)
+    aggregate scoring pid = \case
+        Left err -> pure (Right (Unaggregated (named pid <> ": " <> err)))
         Right sol
             | not (M.null (accumulateDepDemandsWith db [] (SharedSolver.reachedScaling (NE.head (SharedSolver.csScalings sol))))) ->
-                pure (Right (Left (named pid <> ": its chain buys from other databases, which the package does not hold")))
+                pure (Right (Unaggregated (named pid <> ": its chain buys from other databases, which the package does not hold")))
             | otherwise ->
                 Impact.checkSolution manager SeeDetailedScores sol >>= \case
-                    Left refusal -> pure (Right (Left (chainRefusalSentence (named pid) refusal)))
+                    Left refusal -> pure (Right (Unaggregated (chainRefusalSentence (named pid) refusal)))
                     Right checked -> do
-                        scores <- traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
-                        pure (Right . ILCD.Aggregate (SharedSolver.csInventory sol) <$> sequence scores)
+                        scores <- case scoring of
+                            Nothing -> pure []
+                            Just (collection, methods) -> traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
+                        pure (Made . ILCD.Aggregate (SharedSolver.csInventory sol) <$> sequence scores)
+
+-- | What became of a process asked as an aggregated dataset.
+data Aggregated
+    = Made ILCD.Aggregate
+    | -- | Refused, with the sentence naming the process and saying why: a note of the export.
+      Unaggregated Text
 
 {- | The flows an export names its own after, with the sentences saying which
 flows of the source were left out of them. 404 for a target the engine does
