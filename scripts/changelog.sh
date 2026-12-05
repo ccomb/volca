@@ -20,8 +20,37 @@ entries() {
     done
 }
 
+# The versions a deprecation waiting for a release may not promise its removal
+# for, as an extended regex: the release itself, and while a patch cycle is open
+# the minor it may still be raised to. In 0.19.1-dev, a removal announced for
+# 0.20.0 met a release that became 0.20.0, and had to be put off.
+#   forbidden X.Y.Z [open]
+forbidden() {
+    x=${1%%.*}
+    rest=${1#*.}
+    y=${rest%%.*}
+    z=${rest#*.}
+    if [ "$z" = 0 ]; then
+        versions="$x\\.$y(\\.0)?"
+    else
+        versions="$x\\.$y\\.$z"
+        if [ "${2:-}" = open ]; then versions="$versions|$x\\.$((y + 1))(\\.0)?"; fi
+    fi
+    # Not a digit before, nor a digit or letter after: 0.21 is not 10.21, 0.215
+    # or 0.21.3, while it ends a sentence as well as a clause.
+    echo "(^|[^0-9.])($versions)(\$|[^0-9A-Za-z.]|\\.(\$|[^0-9]))"
+}
+
+# The entries are checked against the release being cut when there is one, and
+# otherwise against the version volca.cabal is on its way to.
 check() {
     status=0
+    if [ -n "${1:-}" ]; then
+        promise=$(forbidden "$1")
+    else
+        cabal=$(sed -n 's/^version: *//p' volca.cabal)
+        promise=$(forbidden "${cabal%-dev}" "$(case $cabal in *-dev) echo open ;; esac)")
+    fi
     for f in "$dir"/*; do
         [ -e "$f" ] || continue
         name=${f#"$dir"/}
@@ -39,6 +68,9 @@ check() {
             status=1
         elif grep -qvE '^(- |  |$)' "$f"; then
             echo "$f: each line opens an entry with '- ' or continues one with two spaces"
+            status=1
+        elif [ "$section" = deprecated ] && grep -qE "$promise" "$f"; then
+            echo "$f: promises a removal for a release already under way; promise it for a later one"
             status=1
         fi
     done
@@ -68,7 +100,7 @@ release() {
         echo "usage: $0 release X.Y.Z"
         exit 1
     fi
-    check
+    check "$version"
     if [ -z "$(show)" ]; then
         echo "no entry in $dir/ to release"
         exit 1
