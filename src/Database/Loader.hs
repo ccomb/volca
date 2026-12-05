@@ -112,7 +112,7 @@ import qualified BrightwayExcel.Parser as BrightwayExcel
 import qualified Codec.Compression.Zstd as Zstd
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async
-import Control.DeepSeq (force, rnf)
+import Control.DeepSeq (rnf)
 import Control.Exception (SomeException, catch, evaluate)
 import Control.Monad
 import Data.Bits (xor)
@@ -2137,9 +2137,10 @@ loadCompressedCacheFile zstdFile = do
                                             reportError $ "Zstd decompression failed: " ++ show err
                                             return Nothing
                                         Zstd.Decompress decompressed -> do
-                                            let !db = decodeEx decompressed
-                                            -- Force full evaluation to prevent lazy thunk buildup
-                                            db' <- evaluate (force db)
+                                            -- 'store' evaluates each value it reads before building the next
+                                            -- one with it, so the database comes out whole: forcing it deeply
+                                            -- again walked a gigabyte of values for nothing.
+                                            db' <- evaluate (decodeEx decompressed)
                                             reportCacheOperation $
                                                 "Matrix cache loaded: "
                                                     ++ show (dbActivityCount db')
