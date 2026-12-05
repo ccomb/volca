@@ -41,6 +41,7 @@ import Types (
     crossDBRedundantSources,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
  )
@@ -159,6 +160,7 @@ supplierDB offset =
                 , activityNativeId = Nothing
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates
+                , activityEdition = noEdition
                 }
      in SimpleDatabase
             { sdbActivities = M.singleton (actUUID, prodUUID) act
@@ -249,6 +251,7 @@ consumerDB offset n =
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
              in ((actUUID, prodUUID), act)
         activities = M.fromList [mkConsumer i | i <- [1 .. n]]

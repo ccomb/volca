@@ -78,6 +78,7 @@ import Types (
     exchanges,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     toSimpleDatabase,
@@ -526,6 +527,7 @@ supplierDB offset products =
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                in (((actUUID, prodUUID), act), (flowUUID, flow))
             | (i, name) <- zip [0 ..] products
@@ -596,6 +598,7 @@ consumerDB offset products =
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                in (((actUUID, prodUUID), act), [(inFlowUUID, inFlow), (outFlowUUID, outFlow)])
             | (i, name) <- zip [0 ..] products

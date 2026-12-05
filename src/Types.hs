@@ -34,6 +34,7 @@ import Data.String (IsString (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.Read as TR
 import Data.Time.Calendar (Day)
 import Data.Time.Clock (UTCTime (..), getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
@@ -48,8 +49,11 @@ import Matrix.Triples
 import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
 
 import Control.Lens ((&), (.~), (?~))
-import Data.Containers.ListUtils (nubOrdOn)
+import Data.Char (isDigit)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import Data.Either (fromRight, lefts)
 import Data.Foldable (toList)
+import Data.Functor (void)
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.List (find, nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -1194,6 +1198,136 @@ data DatasetDates = DatasetDates
 noDates :: DatasetDates
 noDates = DatasetDates Nothing Nothing Nothing
 
+{- | A year a dataset states, from 1 to 9999: the four digits ILCD gives a
+year. Built by 'mkYear' only.
+-}
+newtype Year = Year Int
+    deriving (Show, Eq, Ord, Generic, NFData, Store)
+
+-- | A year, when it has four digits at most and is not zero or negative.
+mkYear :: Int -> Maybe Year
+mkYear n
+    | n >= 1 && n <= 9999 = Just (Year n)
+    | otherwise = Nothing
+
+yearNumber :: Year -> Int
+yearNumber (Year n) = n
+
+{- | The version of a dataset: major updates, minor revisions, and a count of
+internal versions, as ILCD numbers them. Built by 'mkDatasetVersion' only,
+which keeps each part to the digits ILCD writes it with.
+-}
+data DatasetVersion = DatasetVersion
+    { dvMajor :: !Int
+    , dvMinor :: !Int
+    , dvInternal :: !Int
+    }
+    deriving (Show, Eq, Ord, Generic, NFData, Store)
+
+-- | A version, when its parts are at most 99, 99 and 999, and none is negative.
+mkDatasetVersion :: Int -> Int -> Int -> Maybe DatasetVersion
+mkDatasetVersion major minor internal
+    | within 99 major && within 99 minor && within 999 internal = Just (DatasetVersion major minor internal)
+    | otherwise = Nothing
+  where
+    within :: Int -> Int -> Bool
+    within top n = n >= 0 && n <= top
+
+-- | The version as ILCD writes it, @MM.mm.iii@: @02.00.000@.
+writtenDatasetVersion :: DatasetVersion -> Text
+writtenDatasetVersion v = T.intercalate "." [padded 2 (dvMajor v), padded 2 (dvMinor v), padded 3 (dvInternal v)]
+  where
+    padded :: Int -> Int -> Text
+    padded width = T.justifyRight width '0' . T.pack . show
+
+{- | When a dataset says its data holds and which version of it this is. The
+texts that describe the period and the technology stay in the documentation
+sections ('timePeriodLabel', 'technologyLabel'); only what a reader computes
+with or compares is typed here.
+-}
+data Edition = Edition
+    { edReferenceYear :: !(Maybe Year)
+    -- ^ The year the data stands for, or the first of its period
+    , edValidUntil :: !(Maybe Year)
+    -- ^ The last year it holds for, as the source says it, even before the first
+    , edVersion :: !(Maybe DatasetVersion)
+    }
+    deriving (Show, Eq, Generic, NFData, Store)
+
+-- | A dataset that states neither a period nor a version.
+noEdition :: Edition
+noEdition = Edition Nothing Nothing Nothing
+
+{- | The year a date or a year states: the digits it starts with, before a dash
+or the end. A blank value states none; anything else is refused with the value,
+a year past 9999 too, rather than read as some other year.
+-}
+leadingYear :: Text -> Either Text (Maybe Year)
+leadingYear = statedAs $ \stated -> case T.span isDigit stated of
+    (digits, rest) | T.null rest || "-" `T.isPrefixOf` rest -> mkYear =<< wholeNumber digits
+    _ -> Nothing
+
+{- | A value a dataset states, read by the reader given: none when it is
+blank, and refused with the value when it does not read.
+-}
+statedAs :: (Text -> Maybe a) -> Text -> Either Text (Maybe a)
+statedAs readIt raw = case T.strip raw of
+    "" -> Right Nothing
+    stated -> maybe (Left stated) (Right . Just) (readIt stated)
+
+{- | A number written in digits alone: no sign, no fraction, nothing after.
+Read whole before it is made an 'Int', so a number too long for one is refused
+rather than wrapped round to a small one.
+-}
+wholeNumber :: Text -> Maybe Int
+wholeNumber t = case TR.decimal t :: Either String (Integer, Text) of
+    Right (n, rest) | T.null rest && n <= toInteger (maxBound :: Int) -> Just (fromInteger n)
+    _ -> Nothing
+
+{- | An edition as a reader made it out of a dataset, and each value it left
+out for not reading as a year or a version.
+-}
+data EditionReading = EditionReading
+    { erEdition :: !Edition
+    , erLeftOut :: ![Text]
+    }
+
+{- | The values a dataset states for its edition, as read: each a value, none,
+or the text that does not read. Named, so a reader cannot give the last year
+for the first.
+-}
+data StatedEdition = StatedEdition
+    { seReferenceYear :: !(Either Text (Maybe Year))
+    , seValidUntil :: !(Either Text (Maybe Year))
+    , seVersion :: !(Either Text (Maybe DatasetVersion))
+    }
+
+-- | The edition the stated values make, each that does not read left out and named.
+editionReading :: StatedEdition -> EditionReading
+editionReading StatedEdition{seReferenceYear = reference, seValidUntil = validUntil, seVersion = version} =
+    EditionReading
+        { erEdition = Edition (fromRight Nothing reference) (fromRight Nothing validUntil) (fromRight Nothing version)
+        , erLeftOut = lefts [void reference, void validUntil, void version]
+        }
+
+{- | The one warning a load gives for the years and versions its datasets state
+and that do not read, given what each dataset left out: said once for the
+database, with a few of the values, rather than once per dataset.
+-}
+editionWarning :: [[Text]] -> Maybe Text
+editionWarning perDataset = case filter (not . null) perDataset of
+    [] -> Nothing
+    leftOut ->
+        Just $
+            T.pack (show (length leftOut))
+                <> (if length leftOut == 1 then " dataset states" else " datasets state")
+                <> " a year or a version that does not read as one (a year from 1 to 9999, a version up to 99.99.999), and it is left out: "
+                <> T.intercalate ", " (map (\v -> "\"" <> v <> "\"") (take 5 values))
+                <> (if length values > 5 then ", ..." else "")
+      where
+        values :: [Text]
+        values = nubOrd (concat leftOut)
+
 {- | A day written the ISO 8601 way, as the XML formats write their timestamps.
 A @dateTime@ keeps its day: the hour a file was saved at says nothing a reader
 of the dataset needs. A blank value states no date; anything else that does not
@@ -1369,6 +1503,7 @@ data Activity = Activity
     , activityNativeId :: !(Maybe NativeProcessId) -- Source dataset block this activity was read from: what the SimaPro parser mints the activity UUID from, and what its writer writes back. Nothing when the source format lacks the field
     , activityFormulaCheck :: !(Maybe FormulaCheck) -- Outcome of the mathematicalRelation consistency check; Nothing when the dataset has no formulas or the format has none
     , activityDates :: !DatasetDates -- The days the dataset says it was written on
+    , activityEdition :: !Edition -- The years its data holds for and its version, where the source states them
     }
     deriving (Generic, NFData, Store)
 
@@ -3313,6 +3448,21 @@ under, written by the parser and read by 'systemModelsRead'.
 -}
 systemModelLabel :: Text
 systemModelLabel = "System model"
+
+{- | The labels of the documentation sections the ILCD writer reads by label,
+and which the readers file the texts under: the technology a dataset
+describes, the period its data stands for, and what an EcoSpold 1 process or
+an EcoSpold 2 activity includes.
+-}
+technologyLabel, timePeriodLabel, includedProcessesLabel, includedActivitiesLabel :: Text
+technologyLabel = "Technology"
+timePeriodLabel = "Time period"
+includedProcessesLabel = "Included processes"
+includedActivitiesLabel = "Included activities"
+
+-- | The text of the documentation section a dataset states under this label, or nothing.
+sectionText :: Text -> Activity -> Text
+sectionText label act = T.intercalate "\n" [docText s | s <- activityDocumentation act, docLabel s == label]
 
 {- | The system models the activities of a database state, each once. One is
 the proposal its owner confirms; several, the owner is shown them all rather

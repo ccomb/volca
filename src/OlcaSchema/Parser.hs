@@ -650,6 +650,7 @@ assemble cx p env notices lines' =
             , activityNativeId = Nothing
             , activityFormulaCheck = formulaCheck lines'
             , activityDates = noDates
+            , activityEdition = noEdition
             }
 
     -- A process the gate will refuse for having no reference keeps its own id as its product.

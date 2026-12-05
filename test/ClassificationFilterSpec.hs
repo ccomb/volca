@@ -72,6 +72,7 @@ import Types (
     findProcessId,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     processIdToText,
@@ -637,4 +638,5 @@ mkActivity name classification exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }

@@ -112,7 +112,7 @@ import qualified BrightwayExcel.Parser as BrightwayExcel
 import qualified Codec.Compression.Zstd as Zstd
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async
-import Control.DeepSeq (rnf)
+import Control.DeepSeq (force, rnf)
 import Control.Exception (SomeException, catch, evaluate)
 import Control.Monad
 import Data.Bits (xor)
@@ -290,6 +290,13 @@ data Harvest = Harvest
     is what a writer prints and what a conversion looks up, so two names under
     one identifier are two units, not two spellings: see 'unitNamesDisagreeing'.
     -}
+    , hvEditionsLeftOut :: ![[T.Text]]
+    {- ^ What each dataset read left out of its edition, one entry per dataset
+    that left something out, as the file holds it rather than per process its
+    allocation gives: see
+    'editionWarning'. Filled from the datasets before allocation, not by
+    'harvestOf'.
+    -}
     }
 
 instance Semigroup Harvest where
@@ -306,10 +313,11 @@ instance Semigroup Harvest where
             , hvRawFlows = hvRawFlows a + hvRawFlows b
             , hvRawUnits = hvRawUnits a + hvRawUnits b
             , hvLiterature = S.union (hvLiterature a) (hvLiterature b)
+            , hvEditionsLeftOut = hvEditionsLeftOut a <> hvEditionsLeftOut b
             }
 
 instance Monoid Harvest where
-    mempty = Harvest M.empty MS.empty MS.empty MS.empty M.empty M.empty M.empty 0 0 S.empty M.empty
+    mempty = Harvest M.empty MS.empty MS.empty MS.empty M.empty M.empty M.empty 0 0 S.empty M.empty []
 
 {- | Harvest a batch of parsed datasets, each already keyed by the (activity,
 product) pair its source names it under.
@@ -342,6 +350,7 @@ harvestOf entries =
         , hvRawUnits = length units
         , hvUnitNames = MS.fromListWith S.union [(unitId u, S.singleton (unitName u)) | u <- units, not (isPlaceholderUnit u)]
         , hvLiterature = S.fromList (concatMap (pdLiterature . snd) entries)
+        , hvEditionsLeftOut = []
         }
   where
     -- A block kept whole answers its number for each of its coproducts too,
@@ -719,6 +728,9 @@ History of manual bumps:
 - 98: an ILCD process keeps its parameters, and a line whose amount is one
      of them reads it. Nothing changes type, so a cache written just before
      would hold the process without them.
+- 99: Activity record gained activityEdition (the reference year, the year
+     its data is valid until and the version a dataset states), and an ILCD
+     process keeps its description, technology and time period.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -726,7 +738,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 98
+     in hi `xor` lo `xor` 99
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -1852,6 +1864,7 @@ loadEcoSpoldFiles opts files = do
                     unitDeduplication
                     totalRawUnits
             reportMemoryUsage "Final parsing memory usage"
+            mapM_ (reportProgress Warning . T.unpack) (editionWarning (hvEditionsLeftOut harvested))
 
             -- For EcoSpold1: fix activity links using supplier lookup table
             let simpleDb = harvestDatabase (referenceConventionOf (if isEcoSpold1 then EcoSpold1 else EcoSpold2)) harvested
@@ -1898,7 +1911,9 @@ loadEcoSpoldFiles opts files = do
         case unread <> unreadableNames of
             (refusal : rest) -> return $ Left (refusal NE.:| rest)
             [] -> do
-                let !harvested = harvestOf (concat keyed)
+                -- Forced whole here, so the list holds no dataset of this worker past its return.
+                let !leftOut = force (filter (not . null) (map pdEditionLeftOut (concatMap snd oks)))
+                    !harvested = (harvestOf (concat keyed)){hvEditionsLeftOut = leftOut}
                 -- Each exchange is worked out here, on this worker's core: the formula
                 -- kept on one is otherwise worked out later by the one thread that
                 -- forces the whole database.
@@ -2020,6 +2035,7 @@ loadSingleEcoSpold1File opts filepath = do
             reportProgress Info $ printf "  Activities: %d processes" (M.size (hvActivities harvested))
             reportProgress Info $ printf "  Flows: %d tech + %d bio + %d waste (from %d raw)" (M.size (hvTechFlows harvested)) (M.size (hvBioFlows harvested)) (M.size (hvWasteFlows harvested)) (hvRawFlows harvested)
             reportProgress Info $ printf "  Units: %d unique (from %d raw)" (M.size (hvUnits harvested)) (hvRawUnits harvested)
+            mapM_ (reportProgress Warning . T.unpack) (editionWarning (map pdEditionLeftOut parsed))
 
             Right <$> fixEcoSpold1ActivityLinks locationAliases (numberIndex harvested) simpleDb
   where

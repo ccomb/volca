@@ -36,7 +36,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
-import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, undatedPeriod)
+import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, createdPeriod, docSection, isElement, joinParts, nonEmptyText, placeOfCode, undatedPeriod)
 import Progress (ProgressLevel (..), reportProgress)
 import Types
 import qualified Xeno.SAX as X
@@ -261,10 +261,11 @@ data DatasetDocs = DatasetDocs
     , ddPendingPersonNumber :: !Int -- attributes of the open <person>
     , ddPendingPersonName :: !Text
     , ddTimestamp :: !Text -- <dataset timestamp>, when the dataset was created, as written
+    , ddVersion :: !Text -- <dataSetInformation version>, as written
     }
 
 emptyDatasetDocs :: DatasetDocs
-emptyDatasetDocs = DatasetDocs "" "" "" "" "" "" "" "" "" "" 0 0 IM.empty IM.empty emptySource1 0 "" ""
+emptyDatasetDocs = DatasetDocs "" "" "" "" "" "" "" "" "" "" 0 0 IM.empty IM.empty emptySource1 0 "" "" ""
 
 -- | Parsing state accumulator
 data ParseState = ParseState
@@ -423,6 +424,7 @@ docAttr name value state
     | on "person" "number" = setDocs (\d -> d{ddPendingPersonNumber = num})
     | on "person" "name" = setDocs (\d -> d{ddPendingPersonName = txt})
     | on "dataset" "timestamp" = setDocs (\d -> d{ddTimestamp = txt})
+    | on "dataSetInformation" "version" = setDocs (\d -> d{ddVersion = txt})
     | otherwise = state
   where
     txt = bsToText value
@@ -909,10 +911,10 @@ who vouched for it.
 documentationSections :: DatasetDocs -> [DocSection]
 documentationSections d =
     concat
-        [ docSection "Included processes" (ddIncludedProcesses d)
+        [ docSection includedProcessesLabel (ddIncludedProcesses d)
         , docSection "Geography" (ddGeography d)
-        , docSection "Technology" (ddTechnology d)
-        , docSection "Time period" (joinParts " " [period, ddTimePeriod d])
+        , docSection technologyLabel (ddTechnology d)
+        , docSection timePeriodLabel (joinParts " " [period, ddTimePeriod d])
         , docSection "Sampling procedure" (ddSampling d)
         , docSection "Extrapolations" (ddExtrapolations d)
         , docSection "Production volume" (ddProductionVolume d)
@@ -1012,6 +1014,33 @@ unreadableAmountsSeen st
     named "" = "no name"
     named t = "\"" <> t <> "\""
 
+{- | The edition a dataset states: the years its period starts and ends in,
+and its version. A period the VoLCA writer dated itself, by the creation or
+by the export, is not the source's, and gives no year.
+-}
+datasetEdition :: DatasetDocs -> EditionReading
+datasetEdition d
+    | ddTimePeriod d `elem` [undatedPeriod, createdPeriod] = editionReading StatedEdition{seReferenceYear = Right Nothing, seValidUntil = Right Nothing, seVersion = version}
+    | otherwise = editionReading StatedEdition{seReferenceYear = leadingYear (ddPeriodStart d), seValidUntil = leadingYear (ddPeriodEnd d), seVersion = version}
+  where
+    -- Version 0.0 is the one a dataset with no edition is given, by the VoLCA writer among others.
+    version :: Either Text (Maybe DatasetVersion)
+    version = mfilter (\v -> Just v /= mkDatasetVersion 0 0 0) <$> statedAs decimalVersion (ddVersion d)
+
+{- | The version EcoSpold 1 states, a decimal number: @2.2@ is version 02.20,
+@2.01@ is 02.01, @2@ is 02.00. A fraction of three digits or more has no place
+in the two ILCD gives minor revisions, and reads as none.
+-}
+decimalVersion :: Text -> Maybe DatasetVersion
+decimalVersion stated = case T.splitOn "." stated of
+    [whole] -> wholeNumber whole >>= \major -> mkDatasetVersion major 0 0
+    [whole, fraction]
+        | T.length fraction `elem` [1, 2] -> do
+            major <- wholeNumber whole
+            minor <- wholeNumber (T.justifyLeft 2 '0' fraction)
+            mkDatasetVersion major minor 0
+    _ -> Nothing
+
 -- | Build the final per-dataset result, applying the cut-off strategy.
 buildResult :: ParseState -> Either String ParsedDataset
 buildResult st =
@@ -1026,6 +1055,7 @@ buildResult st =
         locationSource = maybe LocationUnspecified declaredLocationSource (psLocation st)
         refUnit = fromMaybe "UNKNOWN_UNIT" (psRefUnit st)
         description = reverse (psDescription st)
+        edition = datasetEdition (psDocs st)
         flowNames = M.fromList ([(tfId f, tfName f) | f <- psTechFlows st] <> [(bfId f, bfName f) | f <- psBioFlows st])
         nameOf ex = M.findWithDefault "" (exchangeFlowId ex) flowNames
         readKeys = sequence (psKeys st)
@@ -1056,6 +1086,7 @@ buildResult st =
                 , activityNativeId = datasetIdentifier (psDatasetNumber st)
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates{datesCreated = fromRight Nothing created}
+                , activityEdition = erEdition edition
                 }
         pack act =
             ParsedDataset
@@ -1081,6 +1112,7 @@ buildResult st =
                            ]
                         ++ [datasetPrefix st <> "an allocation key states a number or a fraction that does not read, so its keys are not applied and the block is kept whole" | Nothing <- [readKeys]]
                         ++ map (datasetPrefix st <>) (dvWarnings division)
+                , pdEditionLeftOut = erLeftOut edition
                 , pdLiterature = mapMaybe sourceDocument (IM.elems (ddSources (psDocs st)))
                 , pdExchangeShares = dvPairs division
                 }

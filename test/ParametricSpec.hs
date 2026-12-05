@@ -935,6 +935,7 @@ activity name exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 reference :: UUID -> Exchange

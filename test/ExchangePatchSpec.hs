@@ -36,6 +36,7 @@ import Types (
     exchanges,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     scaleExchange,
@@ -129,6 +130,7 @@ activity name location exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 {- | Two processes: a trellis system creosoting its poles, and an orchard

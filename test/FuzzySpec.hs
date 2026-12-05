@@ -29,6 +29,7 @@ mkActivity name xs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- Index-builder helper: create a BM25 index over a list of activity names.

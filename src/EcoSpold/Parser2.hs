@@ -273,10 +273,12 @@ data DatasetDocs = DatasetDocs
     , ddElementLang :: !Text -- xml:lang of the element currently open, whichever it is
     , ddCreated :: !Text -- fileAttributes/@creationTimestamp, as written
     , ddLastEdited :: !Text -- fileAttributes/@lastEditTimestamp, as written
+    , ddMajorRevision :: !Text -- fileAttributes/@majorRevision, as written
+    , ddMinorRevision :: !Text -- fileAttributes/@minorRevision, as written
     }
 
 emptyDatasetDocs :: DatasetDocs
-emptyDatasetDocs = DatasetDocs "" "" "" "" "" "" "" "" "" "" "" "" "" [] emptyReview "" "" ""
+emptyDatasetDocs = DatasetDocs "" "" "" "" "" "" "" "" "" "" "" "" "" [] emptyReview "" "" "" "" ""
 
 {- | Update a comment slot with a newly seen `<comment xml:lang="…">` text.
 Prefer English; otherwise keep the first non-empty entry. Empty / blank
@@ -503,6 +505,8 @@ docAttr name value state
     | on "review" "reviewDate" = setReview (\r -> r{rvDate = txt})
     | on "fileAttributes" "creationTimestamp" = setDocs (\d -> d{ddCreated = txt})
     | on "fileAttributes" "lastEditTimestamp" = setDocs (\d -> d{ddLastEdited = txt})
+    | on "fileAttributes" "majorRevision" = setDocs (\d -> d{ddMajorRevision = txt})
+    | on "fileAttributes" "minorRevision" = setDocs (\d -> d{ddMinorRevision = txt})
     -- ecospold2 states the language on the element carrying the text, not on
     -- the <comment> around it, which is why 'psPendingCommentLang' does not
     -- see it. Kept for whichever element is open, since the multilingual ones
@@ -527,6 +531,21 @@ datasetDates d =
     created, lastEdited :: Either Text (Maybe Day)
     created = first ("creationTimestamp: " <>) (readIsoDate (ddCreated d))
     lastEdited = first ("lastEditTimestamp: " <>) (readIsoDate (ddLastEdited d))
+
+{- | The edition a dataset states: the years its period starts and ends in,
+and the revision its file attributes give, major and minor. The release is
+the version of the format, not of the dataset, and is not read.
+-}
+datasetEdition :: DatasetDocs -> EditionReading
+datasetEdition d = editionReading StatedEdition{seReferenceYear = leadingYear (ddStartDate d), seValidUntil = leadingYear (ddEndDate d), seVersion = revision}
+  where
+    revision :: Either Text (Maybe DatasetVersion)
+    revision = case (T.strip (ddMajorRevision d), T.strip (ddMinorRevision d)) of
+        ("", "") -> Right Nothing
+        (major, minor) -> maybe (Left (major <> "." <> minor)) (Right . Just) $ do
+            m <- wholeNumber major
+            n <- wholeNumber minor
+            mkDatasetVersion m n 0
 
 {- | Which documentation field the element now closing belongs to, if any,
 given how far up the path the element it documents sits. ecospold2 wraps a free
@@ -612,10 +631,10 @@ who vouched for it.
 documentationSections :: DatasetDocs -> [DocSection]
 documentationSections d =
     concat
-        [ docSection "Included activities" (joinParts " " [ddIncludedStart d, ddIncludedEnd d])
+        [ docSection includedActivitiesLabel (joinParts " " [ddIncludedStart d, ddIncludedEnd d])
         , docSection "Geography" (ddGeography d)
-        , docSection "Technology" (ddTechnology d)
-        , docSection "Time period" (joinParts " " [period, ddTimePeriod d])
+        , docSection technologyLabel (ddTechnology d)
+        , docSection timePeriodLabel (joinParts " " [period, ddTimePeriod d])
         , docSection systemModelLabel (ddSystemModel d)
         , docSection "Sampling procedure" (ddSampling d)
         , docSection "Extrapolations" (ddExtrapolations d)
@@ -1316,6 +1335,7 @@ parseWithXeno conversions xmlContent = do
             readings = [ReadLine ex ef (relation names <$> efMathRel ef) | (ex, ef) <- pairs]
             formulaCheck = checkFormulas names [(rlExchange r, rlRelation r) | r <- readings]
             (dates, dateWarnings) = datasetDates (psDocs st)
+            edition = datasetEdition (psDocs st)
             -- Apply cutoff strategy to exchanges
             activity =
                 Activity
@@ -1333,6 +1353,7 @@ parseWithXeno conversions xmlContent = do
                     , activityNativeId = Nothing
                     , activityFormulaCheck = formulaCheck
                     , activityDates = dates
+                    , activityEdition = erEdition edition
                     }
          in -- A file that yields no exchange at all is not a dataset: a stray or
             -- truncated XML the SAX fold walked through without complaint. A
@@ -1357,6 +1378,7 @@ parseWithXeno conversions xmlContent = do
                             , pdProductNumbers = []
                             , pdActivityId = psActivityId st
                             , pdWarnings = map T.pack (reverse (psWarnings st)) ++ placeholdersUsed st ++ dateWarnings
+                            , pdEditionLeftOut = erLeftOut edition
                             , pdLiterature = []
                             , pdExchangeShares = noExchangeShares
                             }

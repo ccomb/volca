@@ -224,7 +224,7 @@ soloDb name prodU extra techs bios wastes =
         }
   where
     ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-    act = Activity name [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (ref : extra)) M.empty Nothing Nothing Nothing noDates
+    act = Activity name [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (ref : extra)) M.empty Nothing Nothing Nothing noDates noEdition
 
 -- | Empty database: no activities, no flows.
 emptyDb :: SimpleDatabase
@@ -256,7 +256,7 @@ linkedDb link =
   where
     supU = supplierLink
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
     supplier = mkAct "aaa supplier" supU []
     -- The consumer's input consumes the supplier's product and links to it.
@@ -335,7 +335,7 @@ coproductDb =
     prodAU = read "44444444-0000-4000-8000-00000000000a"
     prodBU = read "44444444-0000-4000-8000-00000000000b"
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
     inputOnA = TechnosphereExchange prodAU 2.0 kgUnit Input (Just supU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
 
@@ -379,7 +379,7 @@ twinsDb =
     digestateB = read "77777777-0000-4000-8000-00000000000b"
     engineC = read "88888888-0000-4000-8000-00000000000c"
     engineD = read "88888888-0000-4000-8000-00000000000d"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
     buying supplier = TechnosphereExchange biogasU 2.0 kgUnit Input (Just supplier) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
 
@@ -417,7 +417,7 @@ tapWaterDb nlWaterU =
     itU = read "66666666-0000-4000-8000-0000000000aa"
     nlU = read "66666666-0000-4000-8000-0000000000bb"
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm loc prodU exs = Activity nm [] [] M.empty M.empty loc LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates
+    mkAct nm loc prodU exs = Activity nm [] [] M.empty M.empty loc LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
     input = TechnosphereExchange waterU 0.07 kgUnit Input (Just itU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
 
@@ -621,7 +621,7 @@ spec :: Spec
 spec = do
     describe "the EcoSpold 1 schema" $ do
         it "accepts a dataset citing its release, its version as the schema spells one or not" $
-            forM_ [("2.2", "2.2"), ("2026 v1", "1.0")] $ \(stated, written) -> do
+            forM_ [("2.2", "2.2"), ("2026 v1", "0.0")] $ \(stated, written) -> do
                 let opts = (canonicalWriterOptions exportDay){woRelease = Just (Release "Inventory" stated Nothing), woLicence = LicenceStandard CC0}
                 xml <- writeOk opts (linkedDb supplierLink)
                 T.isInfixOf (" version=\"" <> written <> "\" internalVersion=\"" <> written <> "\" ") xml `shouldBe` True
@@ -906,7 +906,29 @@ spec = do
 
     -- The format keeps the day a dataset was created; the other two have no
     -- place in it and are not passed off as that one.
-    describe "dates" $
+    describe "dates" $ do
+        it "writes the version a dataset states, which reads back the same" $ do
+            sdb <- fixtureDb
+            let stated = mkDatasetVersion 2 20 0
+            case roundTrip sdb{sdbActivities = M.map (\a -> a{activityEdition = noEdition{edVersion = stated}}) (sdbActivities sdb)} of
+                Left err -> expectationFailure ("round-trip failed: " ++ err)
+                Right sdb' -> map (edVersion . activityEdition) (M.elems (sdbActivities sdb')) `shouldSatisfy` (\vs -> not (null vs) && all (== stated) vs)
+
+        it "reads back no version from a dataset stating none, and the major and minor parts of one with an internal version" $ do
+            sdb <- fixtureDb
+            forM_ [(Nothing, Nothing), (mkDatasetVersion 2 1 3, mkDatasetVersion 2 1 0)] $ \(stated, back) ->
+                case roundTrip sdb{sdbActivities = M.map (\a -> a{activityEdition = noEdition{edVersion = stated}}) (sdbActivities sdb)} of
+                    Left err -> expectationFailure ("round-trip failed: " ++ err)
+                    Right sdb' -> map (edVersion . activityEdition) (M.elems (sdbActivities sdb')) `shouldSatisfy` (\vs -> not (null vs) && all (== back) vs)
+
+        -- The period the writer states is the year of a date, not the years the data holds for.
+        it "reads back no year of data from the period it dated itself, by the creation or by the export" $ do
+            sdb <- fixtureDb
+            forM_ [noDates{datesCreated = Just (fromGregorian 2011 6 30)}, noDates] $ \dates ->
+                case roundTrip sdb{sdbActivities = M.map (\a -> a{activityDates = dates}) (sdbActivities sdb)} of
+                    Left err -> expectationFailure ("round-trip failed: " ++ err)
+                    Right sdb' -> [(edReferenceYear e, edValidUntil e) | e <- map activityEdition (M.elems (sdbActivities sdb'))] `shouldSatisfy` (\ys -> not (null ys) && all (== (Nothing, Nothing)) ys)
+
         it "round-trips the creation date" $ do
             sdb <- fixtureDb
             let created = noDates{datesCreated = Just (fromGregorian 2011 6 30)}
@@ -1162,6 +1184,7 @@ spec = do
                         Nothing
                         Nothing
                         noDates
+                        noEdition
                 sdb =
                     SimpleDatabase
                         { sdbActivities = M.singleton (prodU, prodU) act

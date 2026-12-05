@@ -150,6 +150,7 @@ import Types (
     locationCode,
     mediumText,
     noDates,
+    noEdition,
     noProperties,
     packExchanges,
     parseProcessRef,
@@ -466,6 +467,7 @@ buildActivity a unitLabel exchangeList =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 {- | How a complaint names the line it is about. What an author can act on is

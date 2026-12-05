@@ -81,6 +81,7 @@ mkActivity name loc exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 refEx :: UUID.UUID -> Exchange

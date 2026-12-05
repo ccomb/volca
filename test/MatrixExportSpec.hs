@@ -404,6 +404,7 @@ blankActivity name exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- | The activity's own product, in the amount its dataset records. Negative for a treatment.

@@ -71,6 +71,7 @@ import Types (
     UnresolvedProduct (..),
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     processRefText,
@@ -129,6 +130,7 @@ targetActivity name loc unit flowUUID =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 targetDB :: SimpleDatabase

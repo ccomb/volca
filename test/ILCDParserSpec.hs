@@ -10,6 +10,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import qualified Expr
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
@@ -94,6 +95,7 @@ activityWithRefExchange fid =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- An activity with a single unresolved input exchange for the given flow UUID
@@ -131,6 +133,7 @@ activityWithInputExchange fid =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- ---------------------------------------------------------------------------
@@ -284,8 +287,82 @@ activityNamed name db = case find ((== name) . activityName) (M.elems (sdbActivi
 namesOf :: SimpleDatabase -> [Text]
 namesOf db = sortOn id [activityName a | a <- M.elems (sdbActivities db)]
 
+{- | A process documenting itself in two languages, with comments outside its
+dataset information, a revision date beside the time of entry, and the years
+and version given.
+-}
+documentedProcess :: Text -> Text -> Text -> BS.ByteString
+documentedProcess referenceYear validUntil version =
+    TE.encodeUtf8 $
+        "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">\n\
+        \  <processInformation>\n\
+        \    <dataSetInformation>\n\
+        \      <common:UUID>aaaaaaaa-0000-0000-0000-000000000010</common:UUID>\n\
+        \      <name><baseName xml:lang=\"en\">Documented</baseName></name>\n\
+        \      <common:generalComment xml:lang=\"de\">Deutsch.</common:generalComment>\n\
+        \      <common:generalComment xml:lang=\"en\">First.\n\
+        \\n\
+        \Second, and\n\
+        \its second line.</common:generalComment>\n\
+        \    </dataSetInformation>\n\
+        \    <time>\n\
+        \      <common:referenceYear>"
+            <> referenceYear
+            <> "</common:referenceYear>\n\
+               \      <common:dataSetValidUntil>"
+            <> validUntil
+            <> "</common:dataSetValidUntil>\n\
+               \      <common:timeRepresentativenessDescription xml:lang=\"fr\">Moyenne.</common:timeRepresentativenessDescription>\n\
+               \    </time>\n\
+               \    <technology>\n\
+               \      <technologyDescriptionAndIncludedProcesses xml:lang=\"en\">Kilns.</technologyDescriptionAndIncludedProcesses>\n\
+               \    </technology>\n\
+               \  </processInformation>\n\
+               \  <administrativeInformation>\n\
+               \    <dataEntryBy><common:timeStamp>2019-05-05T00:00:00</common:timeStamp></dataEntryBy>\n\
+               \    <publicationAndOwnership>\n\
+               \      <common:dateOfLastRevision>2020-01-01T00:00:00</common:dateOfLastRevision>\n\
+               \      <common:dataSetVersion>"
+            <> version
+            <> "</common:dataSetVersion>\n\
+               \    </publicationAndOwnership>\n\
+               \  </administrativeInformation>\n\
+               \  <exchanges>\n\
+               \    <exchange dataSetInternalID=\"0\">\n\
+               \      <referenceToFlowDataSet refObjectId=\"aaaaaaaa-0000-0000-0000-000000000004\" type=\"flow data set\"/>\n\
+               \      <exchangeDirection>Output</exchangeDirection>\n\
+               \      <resultingAmount>1.0</resultingAmount>\n\
+               \      <common:generalComment xml:lang=\"en\">A line's comment.</common:generalComment>\n\
+               \    </exchange>\n\
+               \  </exchanges>\n\
+               \  <LCIAResults><LCIAResult><meanAmount>1</meanAmount><common:generalComment xml:lang=\"en\">A score's comment.</common:generalComment></LCIAResult></LCIAResults>\n\
+               \</processDataSet>\n"
+
 spec :: Spec
 spec = do
+    describe "the documentation of a process" $ do
+        let reading = parseProcessXML (documentedProcess "2015" "2010" "01.02.003")
+        it "reads the general comment of its dataset information, English first, by paragraphs, and no other comment" $
+            fmap iprDescription reading `shouldBe` Just ["First.", "Second, and\nits second line."]
+
+        it "files the technology and the period under their labels, in the one language a text has" $
+            fmap (take 2 . iprDocumentation) reading `shouldBe` Just [DocSection technologyLabel "Kilns.", DocSection timePeriodLabel "Moyenne."]
+
+        it "reads the years as the source orders them, and the version in its three groups" $
+            fmap (erEdition . iprEdition) reading `shouldBe` Just (Edition (mkYear 2015) (mkYear 2010) (mkDatasetVersion 1 2 3))
+
+        it "takes the date of last revision over the time of entry" $
+            fmap iprLastRevised reading `shouldBe` Just (Just (fromGregorian 2020 1 1))
+
+        it "takes the time of entry when the date of last revision does not read, and names that date" $ do
+            let unread = parseProcessXML (TE.encodeUtf8 (T.replace "2020-01-01T00:00:00" "soon" (TE.decodeUtf8 (documentedProcess "2015" "2010" "01.02.003"))))
+            fmap iprLastRevised unread `shouldBe` Just (Just (fromGregorian 2019 5 5))
+            fmap (map (T.isPrefixOf "dateOfLastRevision") . iprUnreadDates) unread `shouldBe` Just [True]
+
+        it "leaves out a year of five digits and a version past its groups, naming them" $
+            fmap ((\r -> (erEdition r, erLeftOut r)) . iprEdition) (parseProcessXML (documentedProcess "20100" "2020" "100.00.000"))
+                `shouldBe` Just (Edition Nothing (mkYear 2020) Nothing, ["20100", "100.00.000"])
+
     -- -----------------------------------------------------------------------
     -- Full directory parse (SAMPLE.ilcd fixture)
     -- -----------------------------------------------------------------------

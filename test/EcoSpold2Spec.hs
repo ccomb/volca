@@ -511,6 +511,19 @@ perExchangeComments = describe "per-exchange comments" $ do
                 sectionNamed "Technology" act
                     `shouldBe` Just "Conditions at the Port of Rotterdam.\nMaterial composition from Maibach et al."
 
+        it "reads the years of the period and the revision of the file as the dataset's edition, not the release of the format" $
+            withSystemTempDirectory "es2-edition" $ \dir -> do
+                let path = dir </> "12345678-1234-5678-9abc-123456789001_12345678-1234-5678-9abc-123456789002.spold"
+                    dated =
+                        TE.encodeUtf8
+                            . T.replace "    </activityDescription>" "      <timePeriod startDate=\"2010-01-01\" endDate=\"2015-12-31\" isDataValidForEntirePeriod=\"true\"/>\n    </activityDescription>"
+                            . T.replace "    </administrativeInformation>" "      <fileAttributes majorRelease=\"3\" minorRelease=\"0\" majorRevision=\"5\" minorRevision=\"2\"/>\n    </administrativeInformation>"
+                            $ TE.decodeUtf8 documentedXml
+                BS.writeFile path dated
+                result <- streamParseActivityAndFlowsFromFile M.empty path
+                fmap (activityEdition . pdActivity) result
+                    `shouldBe` Right (Edition (mkYear 2010) (mkYear 2015) (mkDatasetVersion 5 2 0))
+
         it "assembles the published source from the three attributes it is spread over" $
             onDocumented $ \act ->
                 sectionNamed "Published in" act `shouldBe` Just "Spielmann M. (2007), Water Transport"

@@ -999,6 +999,7 @@ emissionDb comp =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- | The database with every elementary line taken in rather than emitted.
 takenIn :: SimpleDatabase -> SimpleDatabase
@@ -1066,6 +1067,7 @@ wasteDb mTreatment =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- | The activity and place each input of the activities so named is bought from.
 suppliersOf :: Text -> SimpleDatabase -> [Maybe (Text, Text)]
@@ -1081,7 +1083,7 @@ suppliersOf name db =
 
 -- | An activity at a place, of this reference unit, with these exchanges.
 activityOf :: Text -> Text -> Text -> [Exchange] -> Activity
-activityOf name location unit lines' = Activity name [] [] M.empty M.empty location LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates
+activityOf name location unit lines' = Activity name [] [] M.empty M.empty location LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates noEdition
 
 -- | A product row, or an input bought from this supplier.
 lineOf :: UUID -> Double -> UUID -> TechRole -> Maybe UUID -> Exchange
@@ -1205,6 +1207,7 @@ twoTreatmentsDb =
             Nothing
             Nothing
             noDates
+            noEdition
 
 {- | The rows a serialized export carries under a section header, or an empty
 list when the section is absent. The writer joins with CRLF, so the carriage
@@ -1305,6 +1308,7 @@ designationDb =
             Nothing
             Nothing
             noDates
+            noEdition
     market =
         Activity
             "market for electricity, medium voltage"
@@ -1321,6 +1325,7 @@ designationDb =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- ---------------------------------------------------------------------------
 -- Allocation round-trip fixture
@@ -1374,6 +1379,7 @@ allocationDb =
             Nothing
             Nothing
             noDates
+            noEdition
 
 {- | A 0%-allocated activity: its shared material input is stored at 0 (the parser
 scaled every shared amount by allocFraction = 0 on import). A correct writer emits
@@ -1422,6 +1428,7 @@ zeroAllocationDb =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- ---------------------------------------------------------------------------
 -- Round-trip guard fixtures (comment-as-pedigree, metadata-key collision)
@@ -1473,6 +1480,7 @@ commentDb ped cmt =
             Nothing
             Nothing
             noDates
+            noEdition
 
 {- | One activity with the given name and a single reference product. Exercises
 the metadata-key collision guard: a name equal to a SimaPro key is rejected.
@@ -1511,6 +1519,7 @@ namedDb name =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- ---------------------------------------------------------------------------
 -- Field-shape guard fixtures (shared by the field-shape guard specs)
@@ -1568,7 +1577,7 @@ guardDb alloc ntype exs =
         }
   where
     act =
-        Activity "guard maker" [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (map withShare exs)) M.empty ntype Nothing Nothing noDates
+        Activity "guard maker" [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (map withShare exs)) M.empty ntype Nothing Nothing noDates noEdition
     -- The share a source declares lives on the reference exchange.
     withShare ex = case ex of
         TechnosphereExchange{techRole = ReferenceProduct} -> ex{techShare = (\p -> ShareDeclared (DeclaredShare p Nothing Nothing)) <$> alloc}

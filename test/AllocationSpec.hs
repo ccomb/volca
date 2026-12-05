@@ -621,6 +621,7 @@ activity exs =
         , activityNativeId = Just (NativeProcessId "block-1")
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 units :: UnitDB

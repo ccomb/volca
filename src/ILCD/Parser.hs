@@ -30,15 +30,17 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_)
+import Control.Monad (foldM, forM_, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Char (isAlpha, isAlphaNum, isAscii)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (fromRight, partitionEithers)
+import Data.Either (fromRight, lefts, partitionEithers)
+import Data.Function (on)
 import Data.Indexing (groupInOrder)
-import Data.List (find, sortOn, uncons)
+import Data.List (find, groupBy, sortOn, uncons)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Maybe
@@ -77,8 +79,11 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprExchanges :: ![ILCDExchangeRaw]
     , iprClassifications :: !(M.Map Text Text)
     , iprProcessType :: !Text -- ILCD <typeOfDataSet> value (e.g. "Unit process, single operation"); "" when absent
-    , iprLastRevised :: !(Either Text (Maybe Day)) -- dataEntryBy/timeStamp, the last time the dataset was saved; Left when it is not a date
-    , iprDocumentation :: ![DocSection] -- the source datasets it cites, one section per role
+    , iprLastRevised :: !(Maybe Day) -- dateOfLastRevision, else dataEntryBy/timeStamp, the last time the dataset was saved
+    , iprUnreadDates :: ![Text] -- each of those two dates that does not read, naming its field
+    , iprDocumentation :: ![DocSection] -- its technology and time period, then the source datasets it cites, one section per role
+    , iprDescription :: ![Text] -- the general comment of its dataSetInformation, by paragraphs
+    , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
     }
 
@@ -167,13 +172,15 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO $ reportProgress Info $ printf "Parsing %d ILCD process files..." (length processFiles)
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB) processFiles
+    -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> (erLeftOut (iprEdition raw), keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
     processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
+    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map fst (M.elems processes)))
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
     -- Step 5: Build ActivityMap
-    let activityMap = buildActivityMap processes
+    let activityMap = buildActivityMap (M.map snd processes)
 
     literature <- ExceptT $ parseSources (dir </> "sources")
 
@@ -662,6 +669,18 @@ data ProcState = ProcState
     -- ^ The open @<variableParameter>@.
     , psParameters :: ![ILCDParameterRaw]
     -- ^ Every parameter closed so far, latest first.
+    , psInDataSetInformation :: !Bool
+    -- ^ Inside @<dataSetInformation>@, whose general comment describes the process.
+    , psDescription :: !(Maybe (Text, Text))
+    -- ^ (xml:lang, text) of the process's general comment, English winning.
+    , psTechnology :: !(Maybe (Text, Text))
+    -- ^ (xml:lang, text) of @<technologyDescriptionAndIncludedProcesses>@, English winning.
+    , psTimeDescription :: !(Maybe (Text, Text))
+    -- ^ (xml:lang, text) of @<common:timeRepresentativenessDescription>@, English winning.
+    , psReferenceYear :: !Text
+    , psValidUntil :: !Text
+    , psVersion :: !Text -- <common:dataSetVersion>, as written
+    , psRevision :: !Text -- <common:dateOfLastRevision>, as written
     , psCited :: ![DocSection]
     {- ^ Every named citation closed so far, latest first, one source name under
     its section. One that states no short description is left out: it names
@@ -710,6 +729,14 @@ parseProcessXML bytes =
             , psExStated = False
             , psParameter = Nothing
             , psParameters = []
+            , psInDataSetInformation = False
+            , psDescription = Nothing
+            , psTechnology = Nothing
+            , psTimeDescription = Nothing
+            , psReferenceYear = ""
+            , psValidUntil = ""
+            , psVersion = ""
+            , psRevision = ""
             , psCited = []
             }
         )
@@ -737,8 +764,10 @@ parseProcessXML bytes =
                 }
         | isElement tag "variableParameter" && not (psInExchange s) =
             s{psParameter = Just noParameter, psTextAccum = []}
-        | isElement tag "generalComment" || isElement tag "shortDescription" =
+        | any (isElement tag) ["generalComment", "shortDescription", "technologyDescriptionAndIncludedProcesses", "timeRepresentativenessDescription"] =
             s{psPendingCommentLang = "", psTextAccum = []}
+        | isElement tag "dataSetInformation" && not (psInExchange s) =
+            s{psInDataSetInformation = True, psTextAccum = []}
         | not (psInExchange s)
         , Just section <- citationSection tag =
             s{psCitation = Just section, psCitedName = Nothing, psTextAccum = []}
@@ -768,10 +797,10 @@ parseProcessXML bytes =
             s{psLocation = bsToText value}
         | isElement name "name" && not (psInExchange s) && not (psInName s) =
             s{psPendingClassName = bsToText value}
-        | isElement name "xml:lang" && (psInExchange s || Data.Maybe.isJust (psCitation s)) =
-            -- Capture lang on `<common:generalComment>` (and other tags), only
-            -- inside an exchange or a citation. We use it at closeTag time to
-            -- pick the best translation.
+        | isElement name "xml:lang" =
+            -- The language of the multilingual text now open, which its close
+            -- reads to pick the best translation. Each of those texts resets it
+            -- when it opens, so one element's language never passes to another.
             s{psPendingCommentLang = bsToText value}
         | otherwise = s
 
@@ -797,14 +826,25 @@ parseProcessXML bytes =
                 , psTextAccum = []
                 }
         | isElement tag "generalComment" && psInExchange s =
-            -- Capture per-exchange comment only. Process-level
-            -- <generalComment> (inside processInformation, NOT inside an
-            -- exchange) hits the `otherwise` branch and is harmlessly dropped.
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
                 , psPendingCommentLang = ""
                 , psTextAccum = []
                 }
+        | isElement tag "generalComment" && psInDataSetInformation s =
+            -- The process's own description. The comment of an impact score,
+            -- outside both, is not read.
+            s{psDescription = pickILCDComment (psDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+        | isElement tag "dataSetInformation" =
+            s{psInDataSetInformation = False, psTextAccum = []}
+        | isElement tag "technologyDescriptionAndIncludedProcesses" =
+            s{psTechnology = pickILCDComment (psTechnology s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+        | isElement tag "timeRepresentativenessDescription" =
+            s{psTimeDescription = pickILCDComment (psTimeDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+        | isElement tag "referenceYear" = s{psReferenceYear = accum s, psTextAccum = []}
+        | isElement tag "dataSetValidUntil" = s{psValidUntil = accum s, psTextAccum = []}
+        | isElement tag "dataSetVersion" = s{psVersion = accum s, psTextAccum = []}
+        | isElement tag "dateOfLastRevision" = s{psRevision = accum s, psTextAccum = []}
         | isElement tag "UUID" && T.null (psUUID s) =
             s{psUUID = accum s, psTextAccum = []}
         | isElement tag "baseName" && psInName s =
@@ -914,6 +954,10 @@ parseProcessXML bytes =
 
     buildProcess s = do
         uuid <- UUID.fromText (psUUID s)
+        -- The date of last revision says just that; the time of entry stands in when it is absent or does not read.
+        let revisedAt, enteredAt :: Either Text (Maybe Day)
+            revisedAt = first ("dateOfLastRevision: " <>) (readIsoDate (psRevision s))
+            enteredAt = first ("timeStamp: " <>) (readIsoDate (psTimeStamp s))
         if T.null (psBaseName s)
             then Nothing
             else
@@ -926,10 +970,34 @@ parseProcessXML bytes =
                         , iprExchanges = reverse (psExchanges s)
                         , iprClassifications = psClassifications s
                         , iprProcessType = psProcessType s
-                        , iprLastRevised = readIsoDate (psTimeStamp s)
-                        , iprDocumentation = citationSections (reverse (psCited s))
+                        , iprLastRevised = fromRight Nothing revisedAt <|> fromRight Nothing enteredAt
+                        , iprUnreadDates = lefts [void revisedAt, void enteredAt]
+                        , iprDocumentation =
+                            [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
+                                ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
+                                ++ citationSections (reverse (psCited s))
+                        , iprDescription = maybe [] (paragraphsOf . snd) (psDescription s)
+                        , iprEdition = editionReading StatedEdition{seReferenceYear = leadingYear (psReferenceYear s), seValidUntil = leadingYear (psValidUntil s), seVersion = statedAs dottedVersion (psVersion s)}
                         , iprParameters = reverse (psParameters s)
                         }
+
+{- | A version as ILCD writes it, @MM.mm@ or @MM.mm.iii@: two or three numbers
+between dots, each within the digits ILCD gives it.
+-}
+dottedVersion :: Text -> Maybe DatasetVersion
+dottedVersion stated = case traverse wholeNumber (T.splitOn "." stated) of
+    Just [major, minor] -> mkDatasetVersion major minor 0
+    Just [major, minor, internal] -> mkDatasetVersion major minor internal
+    _ -> Nothing
+
+{- | A text cut into its paragraphs at each blank line, as the writer joins a
+description's paragraphs into one general comment.
+-}
+paragraphsOf :: Text -> [Text]
+paragraphsOf = map (T.intercalate "\n") . filter (not . all blank) . groupBy ((==) `on` blank) . T.lines
+  where
+    blank :: Text -> Bool
+    blank = T.null . T.strip
 
 {- | The sections a process's citations of source datasets fill, by the element
 citing them, in the order a reader wants them: where the data comes from, how it
@@ -986,8 +1054,8 @@ parseProcessFilesParallel built files = do
     parseOneFile path = do
         bytes <- readILCDFile path
         let parsed = parseProcessXML bytes
-        forM_ (parsed >>= either Just (const Nothing) . iprLastRevised) $ \reason ->
-            reportProgress Warning (path ++ ": timeStamp: " ++ T.unpack reason)
+        forM_ (maybe [] iprUnreadDates parsed) $ \reason ->
+            reportProgress Warning (path ++ ": " ++ T.unpack reason)
         forM_ (maybe [] formulaSaid parsed) $ \sentence ->
             reportProgress Warning (path ++ ": " ++ T.unpack sentence)
         -- The claim is evaluated too: left to be built later, it would hold the
@@ -1206,7 +1274,7 @@ buildActivity :: M.Map UUID ILCDFlowInfo -> TechFlowDB -> BioFlowDB -> WasteFlow
 buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
     Activity
         { activityName = iprName p
-        , activityDescription = []
+        , activityDescription = iprDescription p
         , activityDocumentation = iprDocumentation p
         , activitySynonyms = M.empty
         , activityClassification = iprClassifications p
@@ -1221,7 +1289,8 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                 else Just (ILCDProcessType{iptLabel = iprProcessType p})
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
-        , activityDates = noDates{datesLastRevised = fromRight Nothing (iprLastRevised p)}
+        , activityDates = noDates{datesLastRevised = iprLastRevised p}
+        , activityEdition = erEdition (iprEdition p)
         }
   where
     -- What reading them leaves aside the load says ('formulaSaid').

@@ -104,6 +104,7 @@ oneProcess lines' =
             , activityNativeId = Nothing
             , activityFormulaCheck = Nothing
             , activityDates = noDates
+            , activityEdition = noEdition
             }
 
 bio :: UUID -> Double -> BioDirection -> Exchange
