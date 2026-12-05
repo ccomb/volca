@@ -41,8 +41,8 @@ exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
 reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
 fields the parser drops (activity description, synonyms, pedigree) are not
 representable in this ILCD profile and are not emitted. An aggregated
-dataset's impact scores (@LCIAResults@) are the other exception: written, and
-not read back, since the engine computes scores rather than reading them. Neither is the
+dataset's impact scores (@LCIAResults@), and a unit process's when asked, are
+the other exception: written, and not read back, since the engine computes scores rather than reading them. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
 activity type): ILCD's @typeOfDataSet@ takes only its own five values.
 
@@ -140,11 +140,13 @@ data WriteOptions = WriteOptions
     -- ^ The processes written a second time as aggregated datasets, each with what its whole chain computes.
     , woScenario :: Maybe AtValues
     -- ^ The models' processes at the values the models set them to; the database's own when none is given.
+    , woUnitResults :: M.Map (UUID, UUID) [ImpactResult]
+    -- ^ The scores each unit process states, by its key: those of the emissions and resources it writes itself
     }
 
 -- | An export of the database alone, with the units the engine ships.
 defaultWriteOptions :: WriteOptions
-defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty, woScenario = Nothing}
+defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty, woScenario = Nothing, woUnitResults = M.empty}
 
 {- | What a process's whole chain computes for one unit of its product, as
 its aggregated dataset states it: the emissions and resources, by flow, and
@@ -161,7 +163,7 @@ data Aggregate = Aggregate
     }
     deriving (Eq, Show)
 
--- | One impact score of an aggregated dataset, under the method that gives it.
+-- | One impact score of an aggregated dataset or a unit process, under the method that gives it.
 data ImpactResult = ImpactResult
     { irMethod :: !UUID
     , irName :: !Text
@@ -326,9 +328,9 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     shared = sharedActivityUUIDs db
     placed = placedLine opts db
 
-    -- The impact scores each aggregated dataset states, by its key.
+    -- The impact scores each aggregated dataset and each unit process states, by its key; the two never share one.
     results :: M.Map (UUID, UUID) [ImpactResult]
-    results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)]
+    results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)] `M.union` woUnitResults opts
 
     processes =
         [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML (processExport formulas pair) (M.findWithDefault [] pair results) dsUUID act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))

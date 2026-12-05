@@ -231,6 +231,7 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Char (toLower)
 import Data.Foldable (toList)
 import Data.Indexing (repeated)
+import Data.Int (Int32)
 import Data.JournalFile (Author (..), Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
@@ -241,6 +242,7 @@ import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Author (RestatedLine (..))
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
 import Database.Cutoffs (chainRefusalSentence)
@@ -314,6 +316,7 @@ import Database.Manager (
     getFlowSynonymGroups,
     getMergedCompartmentMap,
     getMergedEnergyDensities,
+    getMergedFlowMetadata,
     getMergedUnitConfig,
     getMethodCollection,
     listCompartmentMappings,
@@ -329,6 +332,7 @@ import Database.Manager (
     loadStatusOf,
     loadUnitDefs,
     madeFrom,
+    mapMethodSetToTablesCached,
     mapMethodToTablesCached,
     mkDepSolverLookup,
     readDocumentFile,
@@ -385,10 +389,11 @@ import EcoSpold.Parser2 (parseElementaryExchanges)
 import qualified ILCD.Writer as ILCD
 import qualified Impact
 import Matrix (accumulateDepDemandsWith, activityNormalizationFactor)
+import Matrix.Triples (SparseTriple (..), entriesOfColumn)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
-import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), provenanceStrategyText, strategyToText)
+import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), LongTermMode (..), provenanceStrategyText, rowFactorsOf, strategyToText)
 import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
@@ -1146,7 +1151,7 @@ exportDatabaseHandler dbName req = do
         (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own emissions and resources."
         (Nothing, Just asked)
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
-            | otherwise -> (\a -> (WithAggregates (agnMade a) (agnScenario a), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
+            | otherwise -> (\a -> (WithAggregates (agnMade a) (agnScenario a) (agnUnitScores a), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
@@ -1218,6 +1223,15 @@ aggregatesFor manager dbName ld asked = do
     let pids = nubOrd (rights found)
     detail <- detailOf
     units <- liftIO (getMergedUnitConfig manager)
+    -- Unit scores solve nothing: they do not count against the batch limit above.
+    OwnScores{osScored = unitScores, osUnallocated = unscored} <- case (fromMaybe False (agrUnitScores asked), scoringOf detail) of
+        (False, _) -> pure (OwnScores M.empty [])
+        (True, Nothing) -> failWith err400 "Scores on the unit processes need the method collection that gives them."
+        (True, Just (collection, methods)) -> do
+            (flows, unitDB) <- liftIO (getMergedFlowMetadata manager)
+            set <- liftIO (mapMethodSetToTablesCached manager dbName collection db methods)
+            factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db (set :| []) (map methodId methods))
+            pure (ownLineScores db factorsAt methods)
     -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
     let computeAt :: Database -> SharedSolver.SharedSolver -> IO (Either Text [Aggregated])
         computeAt at solver = sequence <$> acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) at dbName solver pid >>= aggregate detail at pid) pids
@@ -1231,14 +1245,19 @@ aggregatesFor manager dbName ld asked = do
     (computed, scenario) <- either (failWith err400) (either (failWith err500) pure) outcome
     let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
         refused = lefts found <> [why | Unaggregated why <- computed]
+        -- A collection may hold no method: then no unit process states a score.
+        unitsScored = not (all null unitScores)
     pure
         Aggregation
             { agnMade = made
             , agnScenario = scenario
+            , agnUnitScores = unitScores
             , agnNotes =
                 [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
-                    <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoringOf detail]]
+                    <> [changed ("The datasets that state scores refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made) || unitsScored, Just (CollectionName name, _ : _) <- [scoringOf detail]]
                     <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
+                    <> [changed "The unit processes state the scores of the emissions and resources they write themselves, for their reference amount as written; the scores of each chain are in its aggregated dataset." | unitsScored]
+                    <> [itemized Refused (T.pack (show (length unscored)) <> " processes state no scores, since they are not allocated:") unscored | not (null unscored)]
             }
   where
     db :: Database
@@ -1321,7 +1340,40 @@ aggregatesFor manager dbName ld asked = do
 data Aggregation = Aggregation
     { agnMade :: !(M.Map (UUID, UUID) ILCD.Aggregate)
     , agnScenario :: !(Maybe Database)
+    , agnUnitScores :: !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+    -- ^ The scores each unit process states, when they are asked
     , agnNotes :: ![ExportNote]
+    }
+
+{- | The scores of the elementary lines each process writes itself, for its
+reference amount as written: what a unit process's own inventory scores, not
+what its chain does. A process with no elementary line scores zero; one the
+allocation gate gives no column has none, and is named apart.
+-}
+ownLineScores :: Database -> (Int32 -> Int32 -> [Double]) -> [Method] -> OwnScores
+ownLineScores db factorsAt methods =
+    OwnScores
+        { osScored = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, results pid) | (pid, _, Right _) <- gated]
+        , -- A block of several products is one activity, named once.
+          osUnallocated = M.elems (M.fromList [(fst (dbProcessIdTable db V.! fromIntegral pid), activityName act) | (pid, act, Left _) <- gated])
+        }
+  where
+    gated :: [(ProcessId, Activity, Either AllocationRefusal AllocatedActivity)]
+    gated = [(pid, act, asAllocated act) | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))]
+
+    results :: ProcessId -> [ILCD.ImpactResult]
+    results pid = zipWith (\m s -> ILCD.ImpactResult (methodId m) (methodName m) (activityNormalizationFactor db pid * s)) methods (U.toList (columnSums pid))
+
+    -- A column holds one unit of reference: the lines as written are it times the normalization factor.
+    columnSums :: ProcessId -> U.Vector Double
+    columnSums pid =
+        let column = dbActivityIndex db V.! fromIntegral pid
+         in U.foldl' (\acc (SparseTriple row _ v) -> U.zipWith (+) acc (U.fromList (map (* v) (factorsAt row column)))) (U.replicate (length methods) 0) (entriesOfColumn (dbBiosphere db) (fromIntegral column))
+
+-- | The scores each unit process states, and the activities that state none since they are not allocated.
+data OwnScores = OwnScores
+    { osScored :: !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+    , osUnallocated :: ![Text]
     }
 
 -- | What became of a process asked as an aggregated dataset.

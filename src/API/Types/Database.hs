@@ -606,6 +606,10 @@ data AggregatesRequest = AggregatesRequest
     , agrCollection :: Maybe Text
     , agrModels :: Maybe ModelsRequest
     -- ^ A life cycle model of each aggregated dataset; needs the collection, whose scores the model's result states
+    , agrUnitScores :: Maybe Bool
+    {- ^ Each unit process states the scores of the elementary flows it writes
+    itself, for its reference amount as written; needs the collection
+    -}
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped AggregatesRequest)

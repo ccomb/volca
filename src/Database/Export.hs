@@ -110,8 +110,11 @@ renamed flows are not those the aggregated inventories name.
 data Beyond
     = WrittenAsIs
     | FlowsNamedLike !(NonEmpty RenameContext)
-    | -- | And the database at the values the life cycle models set their processes to, when they set any.
-      WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate) !(Maybe Database)
+    | {- | And the database at the values the life cycle models set their
+      processes to, when they set any, and the scores each unit process states,
+      when they are asked.
+      -}
+      WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate) !(Maybe Database) !(M.Map (UUID, UUID) [ILCD.ImpactResult])
 
 {- | The bytes of a database written, and how they come: built whole in memory,
 so their size is known for the asking, or written as they are read, so they
@@ -188,7 +191,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
                 let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
                  in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
         EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = modelled <$> scenario} sdb
+        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = modelled <$> scenario, ILCD.woUnitResults = unitResults} sdb
         BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
         OpenLcaImpactCategory ->
             Left "openLCA JSON-LD export is not supported"
@@ -202,14 +205,14 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     renaming = case beyond of
         FlowsNamedLike targets -> Just targets
         WrittenAsIs -> Nothing
-        WithAggregates _ _ -> Nothing
+        WithAggregates{} -> Nothing
     -- Only the processes of the models are read at the values, so only they are carried.
     modelled :: Database -> ILCD.AtValues
     modelled at = ILCD.AtValues (simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems aggregates), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]])
-    (aggregates, scenario) = case beyond of
-        WithAggregates asked at -> (asked, at)
-        WrittenAsIs -> (M.empty, Nothing)
-        FlowsNamedLike _ -> (M.empty, Nothing)
+    (aggregates, scenario, unitResults) = case beyond of
+        WithAggregates asked at unitScores -> (asked, at, unitScores)
+        WrittenAsIs -> (M.empty, Nothing, M.empty)
+        FlowsNamedLike _ -> (M.empty, Nothing, M.empty)
     (renamed, renamedReport) = case renaming of
         Nothing -> (linked, Nothing)
         Just ctx -> Just <$> renameElementaryFlows ctx linked

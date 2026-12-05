@@ -243,7 +243,7 @@ emissions of each process read back, times its factor, summed.
 -}
 rebuiltModel :: Text -> IO [(Text, Double)]
 rebuiltModel asked = do
-    res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (asked :| []) (Just "plain-indicators") (Just (ModelsRequest [])))}
+    res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (asked :| []) (Just "plain-indicators") (Just (ModelsRequest [])) Nothing)}
     files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
     back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
         for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
@@ -282,9 +282,34 @@ handManager change = do
     pure dbm
 
 exportFrom :: DatabaseManager -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
-exportFrom dbm values = do
-    res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText (box, boxFlow) :| []) (Just "plain-indicators") (Just (ModelsRequest values)))}))
+exportFrom = exportWith Nothing
+
+-- | The export of the box with its model, each unit process scored.
+scoredExport :: (SimpleDatabase -> SimpleDatabase) -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+scoredExport change values = handManager change >>= \dbm -> exportWith (Just True) dbm values
+
+exportWith :: Maybe Bool -> DatabaseManager -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+exportWith unitScores dbm values = do
+    res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText (box, boxFlow) :| []) (Just "plain-indicators") (Just (ModelsRequest values)) unitScores)}))
     either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+
+{- | The scores each process file states, by the process's identifier: each
+method's identifier with its amount, in the order written.
+-}
+statedScores :: [(FilePath, BL.ByteString)] -> M.Map Text [(Text, Double)]
+statedScores files =
+    M.fromList
+        [ (T.pack (takeWhile (/= '.') (drop (length ("processes/" :: String)) path)), [(attribute "refObjectId=\"" '"' chunk, read (T.unpack (attribute "<meanAmount>" '<' chunk))) | chunk <- drop 1 (T.splitOn "<LCIAResult>" xml)])
+        | (path, bytes) <- files
+        , "processes/" `isPrefixOf` path
+        , let xml = T.decodeUtf8 (BL.toStrict bytes)
+        ]
+  where
+    attribute key end = T.takeWhile (/= end) . T.drop (T.length key) . snd . T.breakOn key
+
+-- | Each method's score of a process, by its activity, as its file states them.
+scoresOf :: M.Map Text [(Text, Double)] -> UUID.UUID -> [Double]
+scoresOf stated act = map snd (M.findWithDefault [] (UUID.toText act) stated)
 
 handModel :: (SimpleDatabase -> SimpleDatabase) -> [ParameterValue] -> IO ([(Text, Double)], [(UUID.UUID, UUID.UUID, UUID.UUID)])
 handModel change values = do
@@ -445,12 +470,12 @@ spec = do
 
     describe "aggregated datasets of an ILCD export" $ do
         it "writes a process a second time as an aggregated dataset of its whole chain" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
             [path | (path, bytes) <- files, "processes/" `isPrefixOf` path, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
 
         it "gives an aggregated dataset the scores of the collection named, each under its method" $ do
-            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing)}
+            res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing Nothing)}
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
             [path | (path, bytes) <- files, "<referenceToLCIAMethodDataSet type=\"LCIA method data set\"" `BC.isInfixOf` BL.toStrict bytes] `shouldSatisfy` ((== 1) . length)
 
@@ -458,7 +483,7 @@ spec = do
             dbm <- initDatabaseManager defaultConfig NoCache
             addDatabase dbm (sampleNamed "sample" LicenceUnstated)
             loadDatabase dbm "sample" >>= either (fail . T.unpack) (const (pure ()))
-            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing)}))
+            res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (sampleA :| []) (Just "plain-indicators") Nothing Nothing)}))
             files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
             Just loaded <- getDatabase dbm "sample"
             units <- getMergedUnitConfig dbm
@@ -481,15 +506,15 @@ spec = do
             [r | (_, bytes) <- files, r <- lciaResults (T.decodeUtf8 (BL.toStrict bytes))] `shouldSatisfy` agreesWith scores
 
         it "refuses aggregated datasets in another format than ILCD" $
-            (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}) `shouldReturn` Just 400
+            (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}) `shouldReturn` Just 400
 
         it "refuses aggregated datasets with flows named after a target" $
             withSimaProLists $ \dbm -> do
-                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing)}))
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}))
                 statusOf res `shouldBe` Just 400
 
         it "answers 404 for a process the database does not hold" $
-            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing Nothing)}) `shouldReturn` Just 404
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest ("aa000009-0000-0000-0000-000000000000" :| []) Nothing Nothing Nothing)}) `shouldReturn` Just 404
 
     describe "life cycle models of an ILCD export" $ do
         it "rebuilds the aggregated inventory from its processes, each as many times as the model says" $
@@ -531,6 +556,43 @@ spec = do
             map snd instances `shouldBe` [1, 5, 1.02, 2.0e-2, 0.5]
             [c | c@(_, flow, _) <- connections, flow == wasteFlow] `shouldBe` [(bin, wasteFlow, box)]
 
+        it "scores each unit process by the elementary flows it writes itself, for its reference amount as written" $ do
+            stated <- statedScores <$> scoredExport boxWithBin []
+            -- The bin, written for minus one kilogram of waste, emits what the washing does; the granulate twice that.
+            let washingScores = scoresOf stated washing
+            washingScores `shouldSatisfy` any (/= 0)
+            scoresOf stated bin `shouldBe` washingScores
+            scoresOf stated granulate `shouldBe` map (* 2) washingScores
+            -- A process writing no elementary flow states zero for each method, which the format still asks for.
+            scoresOf stated part `shouldBe` map (const 0) washingScores
+
+        it "rebuilds the aggregated dataset's scores from the unit processes' scores, each times its factor" $ do
+            files <- scoredExport boxWithBin []
+            let stated = statedScores files
+                instances = [instance' | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, instance' <- modelInstances (T.decodeUtf8 (BL.toStrict bytes))]
+                -- An instance whose process states no scores shortens the sum, which the length then shows.
+                rebuilt = case [map ((* factor) . snd) (M.findWithDefault [] ref stated) | (ref, factor) <- instances] of
+                    [] -> []
+                    perInstance -> foldr1 (zipWith (+)) perInstance
+                aggregated = [map snd scores | (path, bytes) <- files, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes, Just scores <- [M.lookup (T.pack (takeWhile (/= '.') (drop (length ("processes/" :: String)) path))) stated]]
+            case aggregated of
+                [scores] -> (length rebuilt, and (zipWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt scores)) `shouldBe` (length scores, True)
+                other -> expectationFailure ("expected one aggregated dataset, got " <> show (length other))
+
+        it "scores the unit processes at their own values, whatever values the model sets" $ do
+            let emittingByWeight db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [withFormula (Just (ExchangeFormula Nothing "10 * weight")) (emitting 2)])}) (part, partFlow) (sdbActivities db)}
+            atDefaults <- statedScores <$> scoredExport emittingByWeight []
+            atValues <- statedScores <$> scoredExport emittingByWeight [ParameterValue (Just (processIdText (part, partFlow))) "weight" 0.4]
+            scoresOf atValues part `shouldBe` scoresOf atDefaults part
+
+        it "states no scores on the unit processes unless asked" $ do
+            stated <- statedScores <$> boxExport []
+            scoresOf stated part `shouldBe` []
+
+        it "refuses scores on the unit processes without the collection that gives them, and not when they are not asked" $ do
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing Nothing (Just True))}) `shouldReturn` Just 400
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing Nothing (Just False))}) `shouldReturn` Nothing
+
         it "writes no model whose link has both ends on one side" $
             handModel (sameSide . boxWithBin) [] >>= (`shouldBe` ([], []))
 
@@ -555,10 +617,10 @@ spec = do
             [length (filter (BC.isInfixOf (BC.pack ("refObjectId=\"" <> UUID.toString granulateFlow <> "\""))) (BC.lines (BL.toStrict bytes))) | (path, bytes) <- files, path == "processes/" <> UUID.toString part <> ".xml"] `shouldBe` [2]
 
         it "answers 404 for a value set on a process the database does not hold" $
-            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue (Just "aa000009-0000-0000-0000-000000000000") "x" 1])))}) `shouldReturn` Just 404
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue (Just "aa000009-0000-0000-0000-000000000000") "x" 1])) Nothing)}) `shouldReturn` Just 404
 
         it "refuses a model without the collection that scores its aggregated dataset" $
-            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing (Just (ModelsRequest [])))}) `shouldReturn` Just 400
+            (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing (Just (ModelsRequest [])) Nothing)}) `shouldReturn` Just 400
 
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
