@@ -139,10 +139,9 @@ data WriteOptions = WriteOptions
     , woAggregates :: M.Map (UUID, UUID) Aggregate
     -- ^ The processes written a second time as aggregated datasets, each with what its whole chain computes.
     , woScenario :: Maybe AtValues
+    -- ^ The models' processes at the values the models set them to; the database's own when none is given.
     , woUnitResults :: M.Map (UUID, UUID) [ImpactResult]
-    {- ^ The scores each unit process states, by its key: those of the elementary flows it writes itself
-    ^ The models' processes at the values the models set them to; the database's own when none is given.
-    -}
+    -- ^ The scores each unit process states, by its key: those of the emissions and resources it writes itself
     }
 
 -- | An export of the database alone, with the units the engine ships.

@@ -570,10 +570,13 @@ spec = do
             files <- scoredExport boxWithBin []
             let stated = statedScores files
                 instances = [instance' | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, instance' <- modelInstances (T.decodeUtf8 (BL.toStrict bytes))]
-                rebuilt = foldr (zipWith (+)) (repeat 0) [map ((* factor) . snd) (M.findWithDefault [] ref stated) | (ref, factor) <- instances]
+                -- An instance whose process states no scores shortens the sum, which the length then shows.
+                rebuilt = case [map ((* factor) . snd) (M.findWithDefault [] ref stated) | (ref, factor) <- instances] of
+                    [] -> []
+                    perInstance -> foldr1 (zipWith (+)) perInstance
                 aggregated = [map snd scores | (path, bytes) <- files, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes, Just scores <- [M.lookup (T.pack (takeWhile (/= '.') (drop (length ("processes/" :: String)) path))) stated]]
             case aggregated of
-                [scores] -> and (zipWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt scores) `shouldBe` True
+                [scores] -> (length rebuilt, and (zipWith (\r a -> abs (r - a) <= 1e-9 * max 1 (abs a)) rebuilt scores)) `shouldBe` (length scores, True)
                 other -> expectationFailure ("expected one aggregated dataset, got " <> show (length other))
 
         it "scores the unit processes at their own values, whatever values the model sets" $ do

@@ -1224,8 +1224,8 @@ aggregatesFor manager dbName ld asked = do
     detail <- detailOf
     units <- liftIO (getMergedUnitConfig manager)
     -- Unit scores solve nothing: they do not count against the batch limit above.
-    (unitScores, unscored) <- case (fromMaybe False (agrUnitScores asked), scoringOf detail) of
-        (False, _) -> pure (M.empty, [])
+    OwnScores{osScored = unitScores, osUnallocated = unscored} <- case (fromMaybe False (agrUnitScores asked), scoringOf detail) of
+        (False, _) -> pure (OwnScores M.empty [])
         (True, Nothing) -> failWith err400 "Scores on the unit processes need the method collection that gives them."
         (True, Just (collection, methods)) -> do
             (flows, unitDB) <- liftIO (getMergedFlowMetadata manager)
@@ -1245,6 +1245,8 @@ aggregatesFor manager dbName ld asked = do
     (computed, scenario) <- either (failWith err400) (either (failWith err500) pure) outcome
     let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
         refused = lefts found <> [why | Unaggregated why <- computed]
+        -- A collection may hold no method: then no unit process states a score.
+        unitsScored = not (all null unitScores)
     pure
         Aggregation
             { agnMade = made
@@ -1252,9 +1254,9 @@ aggregatesFor manager dbName ld asked = do
             , agnUnitScores = unitScores
             , agnNotes =
                 [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
-                    <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoringOf detail]]
+                    <> [changed ("The datasets that state scores refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made) || unitsScored, Just (CollectionName name, _ : _) <- [scoringOf detail]]
                     <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
-                    <> [changed "The unit processes state the scores of the elementary flows they write themselves, for their reference amount as written; the scores of each chain are in its aggregated dataset." | not (M.null unitScores)]
+                    <> [changed "The unit processes state the scores of the emissions and resources they write themselves, for their reference amount as written; the scores of each chain are in its aggregated dataset." | unitsScored]
                     <> [itemized Refused (T.pack (show (length unscored)) <> " processes state no scores, since they are not allocated:") unscored | not (null unscored)]
             }
   where
@@ -1348,14 +1350,16 @@ reference amount as written: what a unit process's own inventory scores, not
 what its chain does. A process with no elementary line scores zero; one the
 allocation gate gives no column has none, and is named apart.
 -}
-ownLineScores :: Database -> (Int32 -> Int32 -> [Double]) -> [Method] -> (M.Map (UUID, UUID) [ILCD.ImpactResult], [Text])
+ownLineScores :: Database -> (Int32 -> Int32 -> [Double]) -> [Method] -> OwnScores
 ownLineScores db factorsAt methods =
-    ( M.fromList [(dbProcessIdTable db V.! fromIntegral pid, results pid) | (pid, Right _) <- gated]
-    , [activityName act | (pid, Left _) <- gated, Just act <- [getActivity db pid]]
-    )
+    OwnScores
+        { osScored = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, results pid) | (pid, _, Right _) <- gated]
+        , -- A block of several products is one activity, named once.
+          osUnallocated = M.elems (M.fromList [(fst (dbProcessIdTable db V.! fromIntegral pid), activityName act) | (pid, act, Left _) <- gated])
+        }
   where
-    gated :: [(ProcessId, Either AllocationRefusal AllocatedActivity)]
-    gated = [(pid, asAllocated act) | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))]
+    gated :: [(ProcessId, Activity, Either AllocationRefusal AllocatedActivity)]
+    gated = [(pid, act, asAllocated act) | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))]
 
     results :: ProcessId -> [ILCD.ImpactResult]
     results pid = zipWith (\m s -> ILCD.ImpactResult (methodId m) (methodName m) (activityNormalizationFactor db pid * s)) methods (U.toList (columnSums pid))
@@ -1365,6 +1369,12 @@ ownLineScores db factorsAt methods =
     columnSums pid =
         let column = dbActivityIndex db V.! fromIntegral pid
          in U.foldl' (\acc (SparseTriple row _ v) -> U.zipWith (+) acc (U.fromList (map (* v) (factorsAt row column)))) (U.replicate (length methods) 0) (entriesOfColumn (dbBiosphere db) (fromIntegral column))
+
+-- | The scores each unit process states, and the activities that state none since they are not allocated.
+data OwnScores = OwnScores
+    { osScored :: !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+    , osUnallocated :: ![Text]
+    }
 
 -- | What became of a process asked as an aggregated dataset.
 data Aggregated
