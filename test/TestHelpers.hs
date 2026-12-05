@@ -16,6 +16,7 @@ module TestHelpers (
     withActivityWrittenFor,
     withActivityWrittenForTen,
     rebuilt,
+    buildFromSimple,
     mkSolverFromDb,
     install,
     shippedGeographies,

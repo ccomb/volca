@@ -4,6 +4,7 @@
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : API.DatabaseHandlers
@@ -118,7 +119,6 @@ import Control.Exception (SomeException, try)
 import Control.Monad (filterM, forM_, mfilter, unless, void, when)
 import Control.Monad.Catch (finally)
 import Control.Monad.IO.Class (liftIO)
-import qualified Data.Bifunctor as Bifunctor
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Containers.ListUtils (nubOrd)
@@ -192,6 +192,7 @@ import API.Types (
     ModelExceptionAPI (..),
     ModelParameterAPI (..),
     ModelSubstitutionAPI (..),
+    ModelsRequest (..),
     ParametersEditRequest (..),
     ParametersEditResponse (..),
     QualityCheckAPI (..),
@@ -239,6 +240,7 @@ import Data.Time.Clock (getCurrentTime, utctDay)
 import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import qualified Data.Vector.Unboxed as U
 import Database.Author (RestatedLine (..))
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
 import Database.Cutoffs (chainRefusalSentence)
@@ -352,6 +354,7 @@ import Database.Manager (
     unloadFlowSynonyms,
     unloadUnitDefs,
     withExtracted,
+    withSettings,
  )
 import qualified Database.Quality as Quality
 import Database.RelinkMapping (readSupplierMapping)
@@ -381,7 +384,7 @@ import EcoSpold.Common (acrossCapabilities)
 import EcoSpold.Parser2 (parseElementaryExchanges)
 import qualified ILCD.Writer as ILCD
 import qualified Impact
-import Matrix (accumulateDepDemandsWith)
+import Matrix (accumulateDepDemandsWith, activityNormalizationFactor)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -390,6 +393,7 @@ import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable,
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
 import OlcaSchema.Package (isOlcaPackage, readPackage)
+import Parametric (Setting, recorded)
 import Service (Exclusions (..))
 import qualified Service
 import qualified SharedSolver
@@ -1142,7 +1146,7 @@ exportDatabaseHandler dbName req = do
         (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own emissions and resources."
         (Nothing, Just asked)
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
-            | otherwise -> Bifunctor.first WithAggregates <$> aggregatesFor dbManager dbName ld asked
+            | otherwise -> (\(made, scenario, said) -> (WithAggregates made scenario, said)) <$> aggregatesFor dbManager dbName ld asked
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
@@ -1205,29 +1209,45 @@ refused, since the package holds this database alone. 404 for a process or a
 collection the engine does not hold; 500 for a score the collection's tables
 cannot compute, which a zero would hide.
 -}
-aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM (M.Map (UUID, UUID) ILCD.Aggregate, [ExportNote])
+aggregatesFor :: DatabaseManager -> Text -> LoadedDatabase -> AggregatesRequest -> AppM (M.Map (UUID, UUID) ILCD.Aggregate, Maybe Database, [ExportNote])
 aggregatesFor manager dbName ld asked = do
     -- Before any lookup, like the other scoring surfaces: a request this instance will not run gets the same answer whatever it names.
     hosting <- asks aeHostingConfig
     forM_ (Config.scoringRefusal hosting (length (agrProcesses asked)) Nothing) (failWith err403)
     found <- traverse resolved (NE.toList (agrProcesses asked))
     let pids = nubOrd (rights found)
-    scoring <- for (agrCollection asked) $ \name ->
-        maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . (,) (CollectionName name) . mcMethods) =<< liftIO (getMethodCollection manager name)
+    detail <- detailOf
     units <- liftIO (getMergedUnitConfig manager)
     -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
-    outcomes <- withScoringSlot manager $ liftIO $ acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) db dbName (ldSharedSolver ld) pid >>= aggregate scoring pid) pids
-    computed <- either (failWith err500) pure (sequence outcomes)
+    let computeAt :: Database -> SharedSolver.SharedSolver -> IO (Either Text [Aggregated])
+        computeAt at solver = sequence <$> acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) at dbName solver pid >>= aggregate detail at pid) pids
+    outcome <- withScoringSlot manager $ liftIO $ case detail of
+        Modelled _ _ settings@(_ : _) -> withSettings manager dbName (db, ldSharedSolver ld) settings (\at solver -> fmap (,Just (recorded settings at)) <$> computeAt at solver)
+        _ -> Right . fmap (,Nothing) <$> computeAt db (ldSharedSolver ld)
+    (computed, scenario) <- either (failWith err400) (either (failWith err500) pure) outcome
     let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
         refused = lefts found <> [why | Unaggregated why <- computed]
     pure
         ( made
+        , scenario
         , [itemized Refused (T.pack (show (length refused)) <> " processes are not written as aggregated datasets:") refused | not (null refused)]
-            <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoring]]
+            <> [changed ("The aggregated datasets refer to the impact categories of the method collection " <> name <> " by their identifiers, and the package does not hold them.") | not (M.null made), Just (CollectionName name, _ : _) <- [scoringOf detail]]
+            <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
         )
   where
     db :: Database
     db = ldDatabase ld
+
+    -- A model states the scores of its aggregated dataset, so it needs the collection that gives them.
+    detailOf :: AppM Detail
+    detailOf = do
+        scoring <- for (agrCollection asked) $ \name ->
+            maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . (,) (CollectionName name) . mcMethods) =<< liftIO (getMethodCollection manager name)
+        case (scoring, agrModels asked) of
+            (Nothing, Nothing) -> pure InventoryOnly
+            (Just (collection, methods), Nothing) -> pure (Scored collection methods)
+            (Nothing, Just _) -> failWith err400 "A life cycle model needs the method collection its aggregated dataset is scored with."
+            (Just (collection, methods), Just models) -> Modelled collection methods <$> either (failWith err400 . Service.serviceMessage) pure (Service.settingsOf db (mdrParameters models))
 
     -- A process the allocation gate gives no column is refused with the others; an identifier naming none is the caller's error.
     resolved :: Text -> AppM (Either Text ProcessId)
@@ -1249,26 +1269,52 @@ aggregatesFor manager dbName ld asked = do
     named pid = maybe (T.pack (show pid)) activityName (getActivity db pid)
 
     -- Left for a score that cannot be computed, which fails the export.
-    aggregate :: Maybe (CollectionName, [Method]) -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text Aggregated)
-    aggregate scoring pid = \case
+    aggregate :: Detail -> Database -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text Aggregated)
+    aggregate detail at pid = \case
         Left err -> pure (Right (Unaggregated (named pid <> ": " <> err)))
         Right sol
-            | not (M.null (accumulateDepDemandsWith db [] (SharedSolver.reachedScaling (NE.head (SharedSolver.csScalings sol))))) ->
+            | not (M.null (accumulateDepDemandsWith at [] (scaling sol))) ->
                 pure (Right (Unaggregated (named pid <> ": its chain buys from other databases, which the package does not hold")))
             | otherwise ->
                 Impact.checkSolution manager SeeDetailedScores sol >>= \case
                     Left refusal -> pure (Right (Unaggregated (chainRefusalSentence (named pid) refusal)))
                     Right checked -> do
-                        scores <- case scoring of
+                        scores <- case scoringOf detail of
                             Nothing -> pure []
                             Just (collection, methods) -> traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
-                        pure (Made . ILCD.Aggregate (SharedSolver.csInventory sol) <$> sequence scores)
+                        pure ((\results -> Made (ILCD.Aggregate (SharedSolver.csInventory sol) results (factorsWhenModelled detail at sol))) <$> sequence scores)
+
+    scaling :: SharedSolver.CrossDBSolution -> U.Vector Double
+    scaling = SharedSolver.reachedScaling . NE.head . SharedSolver.csScalings
+
+    -- How many times each process of the chain, as its dataset writes it, takes part: its scaling over its reference amount.
+    factorsWhenModelled :: Detail -> Database -> SharedSolver.CrossDBSolution -> Maybe (M.Map (UUID, UUID) Double)
+    factorsWhenModelled detail at sol = case detail of
+        InventoryOnly -> Nothing
+        Scored _ _ -> Nothing
+        Modelled{} -> Just (factorsOf at sol)
+
+    factorsOf :: Database -> SharedSolver.CrossDBSolution -> M.Map (UUID, UUID) Double
+    factorsOf at sol = M.fromList [(dbProcessIdTable at V.! j, x / activityNormalizationFactor at (fromIntegral j)) | (j, x) <- zip [0 ..] (U.toList (scaling sol)), x /= 0]
 
 -- | What became of a process asked as an aggregated dataset.
 data Aggregated
     = Made ILCD.Aggregate
     | -- | Refused, with the sentence naming the process and saying why: a note of the export.
       Unaggregated Text
+
+-- | What the aggregated datasets state beside their inventory.
+data Detail
+    = InventoryOnly
+    | Scored CollectionName [Method]
+    | -- | And a life cycle model of each, its processes set to these values; a model states its scores, so it is always scored.
+      Modelled CollectionName [Method] [Setting]
+
+scoringOf :: Detail -> Maybe (CollectionName, [Method])
+scoringOf = \case
+    InventoryOnly -> Nothing
+    Scored collection methods -> Just (collection, methods)
+    Modelled collection methods _ -> Just (collection, methods)
 
 {- | The flows an export names its own after, with the sentences saying which
 flows of the source were left out of them. 404 for a target the engine does

@@ -6,6 +6,7 @@
 module API.Types.Database where
 
 import API.JsonOptions (Stripped (..), parseClosed, stripLowerPrefix)
+import API.Types.Activity (ParameterValue)
 import Control.Lens ((&), (?~))
 import Data.Aeson
 import Data.Char (toLower)
@@ -603,9 +604,25 @@ data AggregatesRequest = AggregatesRequest
     { agrProcesses :: NonEmpty Text
     -- ^ Process identifiers, as the activity routes take them
     , agrCollection :: Maybe Text
+    , agrModels :: Maybe ModelsRequest
+    -- ^ A life cycle model of each aggregated dataset; needs the collection, whose scores the model's result states
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped AggregatesRequest)
+
+{- | The life cycle model written beside each aggregated dataset: every process
+of its chain, as many times as it takes part, set to these parameter values,
+which the aggregated datasets are computed at too.
+-}
+newtype ModelsRequest = ModelsRequest
+    { mdrParameters :: [ParameterValue]
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped ModelsRequest)
+
+-- Closed: a misspelt @parameters@ would be read as none, and the models written at the defaults.
+instance FromJSON ModelsRequest where
+    parseJSON = parseClosed
 
 -- Closed: a misspelt @collection@ would be read as absent, and the datasets written without their scores.
 instance FromJSON AggregatesRequest where

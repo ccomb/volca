@@ -108,7 +108,8 @@ renamed flows are not those the aggregated inventories name.
 data Beyond
     = WrittenAsIs
     | FlowsNamedLike !(NonEmpty RenameContext)
-    | WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate)
+    | -- | And the database at the values the life cycle models set their processes to, when they set any.
+      WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate) !(Maybe Database)
 
 {- | The bytes of a database written, and how they come: built whole in memory,
 so their size is known for the asking, or written as they are read, so they
@@ -185,7 +186,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
                 let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
                  in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
         EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates} sdb
+        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = toSimpleDatabase <$> scenario} sdb
         BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
         OpenLcaImpactCategory ->
             Left "openLCA JSON-LD export is not supported"
@@ -199,11 +200,11 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     renaming = case beyond of
         FlowsNamedLike targets -> Just targets
         WrittenAsIs -> Nothing
-        WithAggregates _ -> Nothing
-    aggregates = case beyond of
-        WithAggregates asked -> asked
-        WrittenAsIs -> M.empty
-        FlowsNamedLike _ -> M.empty
+        WithAggregates _ _ -> Nothing
+    (aggregates, scenario) = case beyond of
+        WithAggregates asked at -> (asked, at)
+        WrittenAsIs -> (M.empty, Nothing)
+        FlowsNamedLike _ -> (M.empty, Nothing)
     (renamed, renamedReport) = case renaming of
         Nothing -> (linked, Nothing)
         Just ctx -> Just <$> renameElementaryFlows ctx linked

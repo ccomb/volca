@@ -42,6 +42,7 @@ revision only matter to a client that opted out of that check with
 KNOWN_WIRE = 136
 """The newest wire revision this pyvolca understands (revision 136 let an
 ILCD database export write processes a second time as aggregated datasets,
+with a life cycle model of each,
 which this client does not ask yet; revision 135 made a
 database export its file with its metadata by default, which
 ``export_database()`` asks, the file alone through ``metadata=False``;

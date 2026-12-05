@@ -15,6 +15,7 @@ module Parametric (
     describeParameterRefusal,
     instantiate,
     parameterised,
+    recorded,
     databaseParametersRead,
     databaseParametersIn,
     Moving (..),
@@ -157,6 +158,36 @@ accept db (databaseWide, own) (mPid, name, value) =
 
 lowered :: M.Map Text a -> M.Map Text a
 lowered = M.mapKeys T.toLower
+
+{- | The database with each setting stored as its parameter's value. The
+database 'parameterised' gives restates the amounts the settings move and
+leaves the parameters at their defaults, which is all a score reads; a
+database written out at the settings states their values too. Each setting
+was checked by 'instantiate': it names an input parameter at its level, and
+a process's applies to every row of its activity.
+-}
+recorded :: [Setting] -> Database -> Database
+recorded settings db =
+    db
+        { dbParameters = setIn [s | s@Setting{settingProcess = Nothing} <- settings] (dbParameters db)
+        , dbActivities = V.imap (\i act -> act{activityParameters = setIn (M.findWithDefault [] (activityUUIDOf (fromIntegral i)) own) (activityParameters act)}) (dbActivities db)
+        }
+  where
+    own :: M.Map (Maybe UUID) [Setting]
+    own = M.fromListWith (<>) [(activityUUIDOf pid, [s]) | s@Setting{settingProcess = Just pid} <- settings]
+
+    activityUUIDOf :: ProcessId -> Maybe UUID
+    activityUUIDOf pid = fst <$> dbProcessIdTable db V.!? fromIntegral pid
+
+    setIn :: [Setting] -> M.Map Text Parameter -> M.Map Text Parameter
+    setIn these = M.mapWithKey (\name p -> maybe p (`valued` p) (M.lookup (T.toLower name) values))
+      where
+        values = M.fromList [(T.toLower (settingName s), settingValue s) | s <- these]
+
+    valued :: Double -> Parameter -> Parameter
+    valued value p = case parameterDefinition p of
+        InputParameter _ spread -> p{parameterDefinition = InputParameter value spread}
+        CalculatedParameter{} -> p
 
 {- | The process at the settings, when one of its amounts moves. Its own names
 shadow the database's it reads; the settings replace input values at their
