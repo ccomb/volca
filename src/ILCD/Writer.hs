@@ -95,6 +95,7 @@ import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntMap.Strict as IM
@@ -102,7 +103,7 @@ import qualified Data.IntSet as IS
 import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -552,11 +553,14 @@ packaged asked source = do
 files, and a note naming the models refused. A model holds every process of
 the chain, the aggregated process first, each as many times as its scaling
 says and set to the values of the scenario, and a connection for each of
-their lines another process of the chain supplies. A model is refused when a
-reader would not rebuild the aggregated dataset from it: the product is used
-inside its own chain, both ends of a link are written on one side, a process
-exchanges a linked flow twice on one side, or the values move an amount the
-written process cannot follow, its formula being written as a value.
+their lines another process of the chain supplies. The aggregated process
+takes part once, its reference flow free as the format asks; when the chain
+uses its product too, a second instance of it, after the others, makes what
+the chain uses. A model is refused when a reader would not rebuild the
+aggregated dataset from it: both ends of a link are written on one side, a
+process exchanges a linked flow twice on one side from one place, or the
+values move an amount the written process cannot follow, its formula being
+written as a value.
 -}
 lifeCycleModels :: WriteOptions -> Exported -> SimpleDatabase -> AtValues -> ([(FilePath, BS.ByteString)], [ExportNote])
 lifeCycleModels opts formulas db (AtValues scenario) =
@@ -588,8 +592,10 @@ lifeCycleModels opts formulas db (AtValues scenario) =
             index = M.fromList (zip members [0 :: Int ..])
         acts <- traverse (\key -> (,) key <$> activityOf key) members
         let
-            byId = IM.fromList [(i, act) | ((_, act), i) <- zip acts [0 ..]]
-        links <- concat <$> traverse (linksOf root index) acts
+            -- The second instance of the aggregated process, when the chain uses its product.
+            twin = if or [(l, exchangeFlowId ex) == root | (_, act) <- acts, ex <- nonPlainExchanges act, not (exchangeIsReference ex), Just l <- [exchangeActivityLinkId ex]] then Just (length members) else Nothing
+            byId = IM.fromList ([(i, keyed) | (keyed, i) <- zip acts [0 ..]] <> [(t, first) | Just t <- [twin], first : _ <- [acts]])
+        links <- concat <$> traverse (linksOf root twin index) acts
         mapM_ (aloneOnItsSide byId) links
         -- A process the chain reaches by no line the model can connect would take part in it unseen.
         let connected = IS.fromList (concat [[cnUpstream c, cnDownstream c] | c <- links])
@@ -597,42 +603,58 @@ lifeCycleModels opts formulas db (AtValues scenario) =
             unconnected : _ -> Left (unconnected <> " takes part in the chain by no line a model can connect")
             [] -> Right ()
         instances <- traverse (\(key, act) -> (,) (key, act) <$> settingsOf key act) acts
-        pure (modelXML root index factors (groupInOrder [(cnUpstream c, c) | c <- links]) instances)
+        let rootFactor = M.findWithDefault 1 root factors
+            numbered = [(i, M.findWithDefault 0 key factors, member) | (i, member@((key, _), _)) <- zip [0 ..] instances]
+            -- The aggregated process makes its one unit; its second instance makes the rest of what the chain asks of it.
+            written = case (numbered, twin) of
+                ((i, _, rootInstance) : others, Just t) -> (i, 1, rootInstance) : others <> [(t, rootFactor - 1, rootInstance)]
+                _ -> numbered
+        pure (modelXML root (groupInOrder [(cnUpstream c, c) | c <- links]) written)
 
     -- Each line of a process another process of the chain supplies, connected from the end written as an output.
-    linksOf :: (UUID, UUID) -> M.Map (UUID, UUID) Int -> ((UUID, UUID), Activity) -> Either Text [Connection]
-    linksOf root index (key, act) =
-        sequence
-            [ link
-            | (i, ex) <- zip [0 ..] (exchanges act)
-            , not (exchangeIsReference ex)
-            , not (isBiosphereExchange ex)
-            , Just supplierActivity <- [exchangeActivityLinkId ex]
-            , let supplier = (supplierActivity, exchangeFlowId ex)
-            , Just there <- [M.lookup supplier index]
-            , let here = M.findWithDefault 0 key index
-                  link
-                    | supplier == root = Left ("its product is used inside its own chain, by " <> activityName act <> ", where a model leaves it free")
-                    | otherwise = case [exchangeIsInput r | Just s <- [M.lookup supplier (sdbActivities db)], r <- nonPlainExchanges s, exchangeIsReference r, exchangeFlowId r == exchangeFlowId ex] of
+    {- Each line of a process another process of the chain supplies, connected
+    from the end written as an output. The aggregated process's product comes
+    from its second instance, which takes the same lines as it does. -}
+    linksOf :: (UUID, UUID) -> Maybe Int -> M.Map (UUID, UUID) Int -> ((UUID, UUID), Activity) -> Either Text [Connection]
+    linksOf root twin index (key, act) =
+        concat
+            <$> sequence
+                [ link
+                | (i, ex) <- zip [0 ..] (exchanges act)
+                , not (exchangeIsReference ex)
+                , not (isBiosphereExchange ex)
+                , Just supplierActivity <- [exchangeActivityLinkId ex]
+                , let supplier = (supplierActivity, exchangeFlowId ex)
+                , Just found <- [M.lookup supplier index]
+                , let there = if supplier == root then fromMaybe found twin else found
+                      heres = M.findWithDefault 0 key index : [t | key == root, Just t <- [twin]]
+                      link = case [exchangeIsInput r | Just s <- [M.lookup supplier (sdbActivities db)], r <- nonPlainExchanges s, exchangeIsReference r, exchangeFlowId r == exchangeFlowId ex] of
                         [supplierInput]
                             | supplierInput == exchangeIsInput ex -> Left ("both ends of " <> EF.flowName db ex <> " between " <> nameOf supplier <> " and " <> activityName act <> " are written as " <> (if supplierInput then "inputs" else "outputs"))
-                            | supplierInput -> Right (Connection here (exchangeFlowId ex) there "")
-                            | otherwise -> Right (Connection there (exchangeFlowId ex) here (exchangeLocation (placed key i ex)))
+                            | supplierInput -> Right [Connection here (exchangeFlowId ex) there "" | here <- heres]
+                            | otherwise -> Right [Connection there (exchangeFlowId ex) here (exchangeLocation (placed key i ex)) | here <- heres]
                         _ -> Left (nameOf supplier <> " does not make " <> EF.flowName db ex <> " once")
-            ]
+                ]
 
-    -- A connection names its flow at both ends, which tells a line apart only when it is the one of that flow on its side.
-    aloneOnItsSide :: IM.IntMap Activity -> Connection -> Either Text ()
-    aloneOnItsSide byId (Connection upstream flow downstream _) = do
+    {- A connection names its flow at both ends, and the place it comes from at
+    the downstream one, which tells a line apart only when it is the one of
+    that flow, from that place, on its side. -}
+    aloneOnItsSide :: IM.IntMap ((UUID, UUID), Activity) -> Connection -> Either Text ()
+    aloneOnItsSide byId (Connection upstream flow downstream location) = do
         once AsOutput upstream
         once AsInput downstream
       where
         once :: Side -> Int -> Either Text ()
         once side i = case IM.lookup i byId of
-            Just act
-                | length [() | ex <- nonPlainExchanges act, not (isBiosphereExchange ex), exchangeFlowId ex == flow, exchangeIsInput ex == isInput side] /= 1 ->
+            Just (key, act)
+                | length [() | (j, ex) <- zip [0 ..] (exchanges act), not (isBiosphereExchange ex), exchangeFlowId ex == flow, exchangeIsInput ex == isInput side, fromPlace side key j ex] /= 1 ->
                     Left (activityName act <> " exchanges one flow more than once as " <> sideName side <> ", which a connection cannot tell apart")
             _ -> Right ()
+
+        fromPlace :: Side -> (UUID, UUID) -> Int -> Exchange -> Bool
+        fromPlace side key j ex = case side of
+            AsInput | not (T.null location) -> exchangeLocation (placed key j ex) == location
+            _ -> True
 
         isInput :: Side -> Bool
         isInput = \case
@@ -672,8 +694,8 @@ lifeCycleModels opts formulas db (AtValues scenario) =
             flow : _ -> Left ("the values move the " <> flow <> " of " <> activityName act <> ", which its written process cannot follow, a formula on the way being written as a value")
             [] -> Right (M.toList overrides)
 
-    modelXML :: (UUID, UUID) -> M.Map (UUID, UUID) Int -> M.Map (UUID, UUID) Double -> M.Map Int (NE.NonEmpty Connection) -> [(((UUID, UUID), Activity), [(Text, Double)])] -> [Text]
-    modelXML root index factors outgoing instances =
+    modelXML :: (UUID, UUID) -> M.Map Int (NE.NonEmpty Connection) -> [(Int, Double, (((UUID, UUID), Activity), [(Text, Double)]))] -> [Text]
+    modelXML root outgoing instances =
         [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
         , "<lifeCycleModelDataSet xmlns=\"http://eplca.jrc.ec.europa.eu/ILCD/LifeCycleModel/2017\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" locations=\"../ILCDLocations.xml\" version=\"" <> formatVersion <> "\">"
         , "  <lifeCycleModelInformation>"
@@ -700,11 +722,10 @@ lifeCycleModels opts formulas db (AtValues scenario) =
                , "</lifeCycleModelDataSet>"
                ]
       where
-        instanceXML :: (((UUID, UUID), Activity), [(Text, Double)]) -> [Text]
-        instanceXML ((key, _), settings) =
-            let i = M.findWithDefault 0 key index
-                outputs = M.toAscList (groupInOrder [(cnFlow c, c) | c <- maybe [] NE.toList (M.lookup i outgoing)])
-             in [attrOnlyOpen "processInstance" [("dataSetInternalID", T.show i), ("multiplicationFactor", formatDouble (M.findWithDefault 0 key factors))]]
+        instanceXML :: (Int, Double, (((UUID, UUID), Activity), [(Text, Double)])) -> [Text]
+        instanceXML (i, factor, ((key, _), settings)) =
+            let outputs = M.toAscList (groupInOrder [(cnFlow c, c) | c <- maybe [] NE.toList (M.lookup i outgoing)])
+             in [attrOnlyOpen "processInstance" [("dataSetInternalID", T.show i), ("multiplicationFactor", formatDouble factor)]]
                     ++ processReference "referenceToProcess" key
                     ++ (if null settings then [] else ["        <parameters>"] ++ [attrElem "parameter" [("name", name)] (formatDouble value) | (name, value) <- settings] ++ ["        </parameters>"])
                     ++ ( if null outputs
@@ -779,8 +800,65 @@ shapedFor :: WriteOptions -> SimpleDatabase -> Either Text (SimpleDatabase, [Exp
 shapedFor opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
-    let (shaped, shapedNotes) = ilcdShaped converted
-    pure (shaped, ownNotes <> shapedNotes)
+    let (merged, mergeNotes) = if any (isJust . agModel) (woAggregates opts) then withRepeatsMerged converted else (converted, [])
+        (shaped, shapedNotes) = ilcdShaped merged
+    pure (shaped, ownNotes <> mergeNotes <> shapedNotes)
+
+{- | Every process with its lines of one product from one supplier, on one
+side, written as one line, and a note naming the processes changed. A life
+cycle model's connection names the product and where it comes from, not the
+line: a reader would link one of two such lines and leave the other out of
+the chain. The amounts and formulas add up, the comments are joined, and a
+data quality score the lines do not share is left out. A line other formulas
+read by its name stays as it is.
+-}
+withRepeatsMerged :: SimpleDatabase -> (SimpleDatabase, [ExportNote])
+withRepeatsMerged db =
+    ( db{sdbActivities = M.union (M.fromList [(key, act) | (key, (_, act)) <- changedActs]) (sdbActivities db)}
+    , [itemized Changed (T.show (length changedActs) <> " processes write as one line their lines of one product from one supplier, which a life cycle model's connection cannot tell apart:") [name | (_, (name, _)) <- changedActs] | not (null changedActs)]
+    )
+  where
+    changedActs :: [((UUID, UUID), (Text, Activity))]
+    changedActs = [(key, (activityName act, merged)) | (key, act) <- M.toAscList (sdbActivities db), Just merged <- [mergedRepeats act]]
+
+-- | The activity with its repeated lines merged ('withRepeatsMerged'); Nothing when it has none.
+mergedRepeats :: Activity -> Maybe Activity
+mergedRepeats act
+    | length groups == length written = Nothing
+    | otherwise = Just act{activityLines = packExchanges (map (merged . fmap snd) groups)}
+  where
+    written :: [Exchange]
+    written = exchanges act
+
+    -- The lines in their order, each group where its first line was.
+    groups :: [NE.NonEmpty (Int, Exchange)]
+    groups = sortOn (fst . NE.head) (M.elems (groupInOrder [(repeatKey i ex, (i, ex)) | (i, ex) <- zip [0 :: Int ..] written]))
+
+    repeatKey :: Int -> Exchange -> Either Int (UUID, Bool, UUID)
+    repeatKey i ex = case exchangeActivityLinkId ex of
+        Just supplier | not (exchangeIsReference ex), not (isBiosphereExchange ex), maybe True (isNothing . efName) (exchangeFormula ex) -> Right (exchangeFlowId ex, exchangeIsInput ex, supplier)
+        _ -> Left i
+
+    merged :: NE.NonEmpty Exchange -> Exchange
+    merged (ex NE.:| []) = ex
+    merged group =
+        withRemarks
+            (nubOrd (mapMaybe exchangeComment (NE.toList group)))
+            (case map exchangePedigree (NE.toList group) of p : ps | all (== p) ps -> p; _ -> Nothing)
+            (withFormula formula (withAmount (sum (fmap exchangeAmount group)) (NE.head group)))
+      where
+        formula :: Maybe ExchangeFormula
+        formula
+            | all (isNothing . exchangeFormula) group = Nothing
+            | otherwise = Just (ExchangeFormula Nothing (T.intercalate " + " ["(" <> maybe (Expr.render (Expr.Literal (exchangeAmount l))) efText (exchangeFormula l) <> ")" | l <- NE.toList group]))
+
+    withRemarks :: [Text] -> Maybe Pedigree -> Exchange -> Exchange
+    withRemarks comments pedigree ex =
+        let comment = if null comments then Nothing else Just (T.intercalate "; " comments)
+         in case ex of
+                TechnosphereExchange{} -> ex{techComment = comment, techPedigree = pedigree}
+                BiosphereExchange{} -> ex{bioComment = comment, bioPedigree = pedigree}
+                WasteExchange{} -> ex{waComment = comment, waPedigree = pedigree}
 
 {- | The formulas a database's processes are written with, in ILCD's language.
 A formula longer than the 255 characters ILCD's tools read is written as its
