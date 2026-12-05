@@ -22,6 +22,10 @@ entries() {
 
 check() {
     status=0
+    # The release these entries wait for, 0.21 out of 0.21.0-dev. An entry that
+    # names it promises something for a release already under way: in 0.20.0, a
+    # removal announced "in 0.20.0" during that very cycle had to be put off.
+    minor=$(sed -n 's/^version: *\([0-9]*\.[0-9]*\)\..*/\1/p' volca.cabal | sed 's/\./\\./')
     for f in "$dir"/*; do
         [ -e "$f" ] || continue
         name=${f#"$dir"/}
@@ -39,6 +43,9 @@ check() {
             status=1
         elif grep -qvE '^(- |  |$)' "$f"; then
             echo "$f: each line opens an entry with '- ' or continues one with two spaces"
+            status=1
+        elif grep -qE "(^|[^0-9.])$minor(\$|[^0-9A-Za-z])" "$f"; then
+            echo "$f: names the release it waits for; say in the present what it does, and promise a removal for a later release"
             status=1
         fi
     done
