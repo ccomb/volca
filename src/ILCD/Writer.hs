@@ -48,7 +48,10 @@ ILCD profile and are not emitted. An aggregated
 dataset's impact scores (@LCIAResults@), and a unit process's when asked, are
 the other exception: written, and not read back, since the engine computes scores rather than reading them. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
-activity type): ILCD's @typeOfDataSet@ takes only its own five values.
+activity type): ILCD's @typeOfDataSet@ takes only its own five values. Every
+process declares the format it is written in, ILCD 1.1, and the package
+carries that format's source dataset, which the parser leaves out of the
+sources a database cites.
 
 The declared allocation fractions are the exception: the parser now reads
 them, and this writer does not yet write them back, so a block exported here
@@ -112,7 +115,6 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import System.Directory (createDirectoryIfMissing)
@@ -328,7 +330,7 @@ ilcdFiles opts db = filesWith opts (ilcdFormulas db) db
 
 -- | 'ilcdFiles', with the formulas 'ilcdFormulas' gives the database.
 filesWith :: WriteOptions -> Exported -> SimpleDatabase -> [(FilePath, BS.ByteString)]
-filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups)
+filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unitGroups ++ formats)
   where
     shared = sharedActivityUUIDs db
     placed = placedLine opts db
@@ -357,6 +359,9 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
         [ ("unitgroups/" <> uuidStr uid <> ".xml", render (unitGroupXML u))
         | (uid, u) <- M.toAscList (sdbUnits db)
         ]
+
+    -- Every process declares the format, so the format's source goes with them.
+    formats = [("sources/" <> T.unpack ilcdFormatSourceId <> ".xml", render ilcdFormatSourceXML) | not (null processes)]
 
     -- Render the list of lines to canonical UTF-8 bytes.
     render = TE.encodeUtf8 . renderLines
@@ -1347,22 +1352,23 @@ technologyBlock act
     text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- [technologyLabel, includedProcessesLabel, includedActivitiesLabel]])
 
 {- | @<administrativeInformation>@: the day the dataset was last saved, as the
-time its data was entered, and its version, with that day as its last
-revision. ILCD requires a version where it puts the last revision, so without
-one the day is written only as the time of entry ('unversionedRevisions').
-Omitted when the dataset states neither.
+time its data was entered, the format it is written in, and its version, with
+that day as its last revision. ILCD requires a version where it puts the last
+revision, so without one the day is written only as the time of entry
+('unversionedRevisions').
 -}
 administrativeBlock :: DatasetDates -> Maybe DatasetVersion -> [Text]
-administrativeBlock dates version
-    | null inner = []
-    | otherwise = ["  <administrativeInformation>"] ++ inner ++ ["  </administrativeInformation>"]
+administrativeBlock dates version =
+    ["  <administrativeInformation>", "    <dataEntryBy>"]
+        ++ [elem' "common:timeStamp" (isoDateTime d) | Just d <- [datesLastRevised dates]]
+        ++ [ attrOnlyOpen "common:referenceToDataSetFormat" [("type", "source data set"), ("refObjectId", ilcdFormatSourceId)]
+           , attrElem "common:shortDescription" [("xml:lang", "en")] ilcdFormatName
+           , "      </common:referenceToDataSetFormat>"
+           , "    </dataEntryBy>"
+           ]
+        ++ foldMap published version
+        ++ ["  </administrativeInformation>"]
   where
-    inner :: [Text]
-    inner = foldMap entered (datesLastRevised dates) ++ foldMap published version
-
-    entered :: Day -> [Text]
-    entered d = ["    <dataEntryBy>", elem' "common:timeStamp" (isoDateTime d), "    </dataEntryBy>"]
-
     published :: DatasetVersion -> [Text]
     published v =
         ["    <publicationAndOwnership>"]
@@ -1381,6 +1387,39 @@ unversionedRevisions db =
   where
     named :: [Text]
     named = [activityName act | act <- M.elems (sdbActivities db), isJust (datesLastRevised (activityDates act)), isNothing (edVersion (activityEdition act))]
+
+{- | The identifier the ILCD data network gives the source dataset of the ILCD
+format 1.1, which a process names as the format it is written in.
+-}
+ilcdFormatSourceId :: Text
+ilcdFormatSourceId = "a97a0155-0234-4b87-b4ce-a45da52f2a40"
+
+-- | The name the format's source dataset and every reference to it give the format.
+ilcdFormatName :: Text
+ilcdFormatName = "ILCD format " <> formatVersion
+
+{- | The source dataset of the format, under the network's identifier, so the
+reference resolves inside the package. It states no version, so a node that
+holds the network's own dataset keeps it, and the class that tells a reader it
+is a format, not a source of data.
+-}
+ilcdFormatSourceXML :: [Text]
+ilcdFormatSourceXML =
+    [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+    , "<sourceDataSet xmlns=\"http://lca.jrc.it/ILCD/Source\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"" <> formatVersion <> "\">"
+    , "  <sourceInformation>"
+    , "    <dataSetInformation>"
+    , elem' "common:UUID" ilcdFormatSourceId
+    , attrElem "common:shortName" [("xml:lang", "en")] ilcdFormatName
+    , "      <classificationInformation>"
+    , "        <common:classification>"
+    , attrElem "common:class" [("level", "0")] "Data set formats"
+    , "        </common:classification>"
+    , "      </classificationInformation>"
+    , "    </dataSetInformation>"
+    , "  </sourceInformation>"
+    , "</sourceDataSet>"
+    ]
 
 --------------------------------------------------------------------------------
 -- Flow XML

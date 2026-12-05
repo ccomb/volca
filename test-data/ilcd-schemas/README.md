@@ -1,6 +1,7 @@
 The ILCD Format 1.1 schemas (build 983), unmodified, from the ILCD Format SDK of
 the European Commission's JRC, under the licence in
 `ILCD_format_and_editor_license.txt`; `xml.xsd` is the W3C schema they import.
+`ILCD_SourceDataSet.xsd` is from the same SDK and build.
 `ILCD_LifeCycleModelDataSet.xsd` comes, unmodified but for its line endings,
 from the JRC's eILCD SDK 2.1.1, which extends the format with life cycle
 models; it imports the common schemas above, of which the SDK ships the same
