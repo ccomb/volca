@@ -1753,6 +1753,7 @@ processBlockToActivity unitCfg gp pb@ProcessBlock{..} =
                     , activityNativeId = nativeId
                     , activityFormulaCheck = Nothing
                     , activityDates = noDates{datesStated = statedDay pbDate}
+                    , activityEdition = noEdition
                     }
             allUnits =
                 map

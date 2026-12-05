@@ -70,6 +70,7 @@ minimalActivity name exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 refExchange :: UUID.UUID -> Exchange

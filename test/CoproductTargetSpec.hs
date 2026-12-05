@@ -389,6 +389,7 @@ bareActivity name exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 techFlow :: UUID -> Text -> TechnosphereFlow

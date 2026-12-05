@@ -96,6 +96,7 @@ import Types (
     exchanges,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     processRefText,
@@ -996,4 +997,5 @@ supplierActivity =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }

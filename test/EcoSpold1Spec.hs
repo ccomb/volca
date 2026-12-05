@@ -3,6 +3,7 @@
 
 module EcoSpold1Spec (spec) where
 
+import Control.Monad (forM_)
 import qualified Data.ByteString.Char8 as BC
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
@@ -14,8 +15,9 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import EcoSpold.Common (ParsedDataset (..))
+import EcoSpold.Common (ParsedDataset (..), createdPeriod, undatedPeriod)
 import EcoSpold.Parser1
+import Progress (LogLine (llText), getLogLines)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -481,6 +483,28 @@ nullMarkerXml =
         , "</ecoSpold>"
         ]
 
+-- | 'datedPeriodXml' whose dataset information states the version given.
+versionedXml :: BC.ByteString -> BC.ByteString -> BC.ByteString
+versionedXml bounds version = BC.unlines (concatMap withVersion (BC.lines (datedPeriodXml bounds)))
+  where
+    withVersion :: BC.ByteString -> [BC.ByteString]
+    withVersion l
+        | "</processInformation>" `BC.isInfixOf` l = ["        <dataSetInformation type=\"1\" version=\"" <> version <> "\"/>", l]
+        | otherwise = [l]
+
+-- | The fixture with its period described by the text given, as the VoLCA writer describes the period it dates.
+withPeriodText :: BC.ByteString -> Text -> BC.ByteString
+withPeriodText xml note = TE.encodeUtf8 (T.replace "<timePeriod>" ("<timePeriod text=\"" <> note <> "\">") (TE.decodeUtf8 xml))
+
+-- | What reading the fixture gives as its edition, and the values it left out of it.
+editionOf :: BC.ByteString -> Either String (Edition, [Text])
+editionOf xml = (\p -> (activityEdition (pdActivity p), pdEditionLeftOut p)) <$> parseWithXeno xml
+
+-- | The edition stating the years and the version given.
+edition :: Maybe Int -> Maybe Int -> Maybe (Int, Int) -> Edition
+edition reference validUntil version =
+    Edition (mkYear =<< reference) (mkYear =<< validUntil) ((\(major, minor) -> mkDatasetVersion major minor 0) =<< version)
+
 -- | The documentation section under that label, if the parser recorded one.
 sectionNamed :: Text -> Activity -> Maybe Text
 sectionNamed label act = lookup label [(docLabel s, docText s) | s <- activityDocumentation act]
@@ -555,6 +579,54 @@ everyAmountUnreadableXml =
 
 spec :: Spec
 spec = do
+    describe "dataset edition" $ do
+        it "reads the years of the period stated as years" $
+            withDocumented $
+                \act -> activityEdition act `shouldBe` edition (Just 2023) (Just 2024) Nothing
+
+        it "reads the year a date of the period starts with" $
+            editionOf (datedPeriodXml "<startDate>2000-01-01</startDate><endDate>2020-12-31</endDate>")
+                `shouldBe` Right (edition (Just 2000) (Just 2020) Nothing, [])
+
+        it "keeps the years in the order the source gives them, reversed or not" $
+            editionOf (datedPeriodXml "<startYear>2020</startYear><endYear>2010</endYear>")
+                `shouldBe` Right (edition (Just 2020) (Just 2010) Nothing, [])
+
+        it "leaves out a year of five digits, and says which value it left out" $
+            editionOf (datedPeriodXml "<startYear>20100</startYear><endYear>2015</endYear>")
+                `shouldBe` Right (edition Nothing (Just 2015) Nothing, ["20100"])
+
+        it "reads the version of the dataset information as a decimal number" $
+            mapM (\v -> fst <$> editionOf (versionedXml "" v)) ["2.0", "2.2", "2.01", "2"]
+                `shouldBe` Right [edition Nothing Nothing (Just (2, 0)), edition Nothing Nothing (Just (2, 20)), edition Nothing Nothing (Just (2, 1)), edition Nothing Nothing (Just (2, 0))]
+
+        it "leaves out a version whose fraction has no place in two digits" $
+            editionOf (versionedXml "" "2.001") `shouldBe` Right (noEdition, ["2.001"])
+
+        it "takes no year out of a period the VoLCA writer dated itself" $
+            forM_ [createdPeriod, undatedPeriod] $ \note ->
+                editionOf (datedPeriodXml "<startDate>2024-01-01</startDate><endDate>2024-12-31</endDate>" `withPeriodText` note)
+                    `shouldBe` Right (noEdition, [])
+
+        it "says once for the database how many datasets left a value out, with the values" $
+            editionWarning [["20100"], [], ["2.001", "20100"]]
+                `shouldBe` Just "2 datasets state a year or a version that does not read as one (a year from 1 to 9999, a version up to 99.99.999), and it is left out: \"20100\", \"2.001\""
+
+        it "says nothing when every dataset reads" $
+            editionWarning [[], []] `shouldBe` Nothing
+
+        it "warns once for a directory, not once per file" $
+            withSystemTempDirectory "es1-edition" $ \dir -> do
+                let unreadable = datedPeriodXml "<startYear>20100</startYear>"
+                BC.writeFile (dir </> "first.xml") unreadable
+                BC.writeFile (dir </> "second.xml") (TE.encodeUtf8 (T.replace "dated" "other" (TE.decodeUtf8 unreadable)))
+                (since, _) <- getLogLines 0
+                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                (_, newLines) <- getLogLines since
+                fmap (M.size . sdbActivities) loaded `shouldBe` Right 2
+                filter ("year or a version" `isInfixOf`) (map llText newLines)
+                    `shouldBe` ["[WARN] 2 datasets state a year or a version that does not read as one (a year from 1 to 9999, a version up to 99.99.999), and it is left out: \"20100\""]
+
     describe "dataset documentation" $ do
         it "names the source the dataset was published in, not the first one read" $
             withDocumented $ \act ->

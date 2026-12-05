@@ -200,6 +200,7 @@ spec = do
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
                 techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty Nothing Nothing)
@@ -291,6 +292,7 @@ spec = do
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
                 techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty Nothing Nothing)
@@ -377,6 +379,7 @@ spec = do
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                 pRef =
                     TechnosphereExchange
@@ -423,6 +426,7 @@ spec = do
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                 activityMap = M.fromList [((tA, wW), treatment), ((pA, yY), producer)]
                 techFlowDB =

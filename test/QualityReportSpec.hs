@@ -48,6 +48,7 @@ import Types (
     mkPedigree,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
  )
@@ -128,6 +129,7 @@ mkActivityAt name location exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 techExchange :: UUID -> Double -> TechRole -> Exchange

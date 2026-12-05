@@ -333,6 +333,7 @@ buildFixture comp = do
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- | A UnitConfig that knows kg and two energy units; the shipped default knows no energy.
 energyUnits :: UnitConfig
@@ -371,7 +372,7 @@ techLine flow amount unit role claim loc formula =
         }
 
 activityOf :: Text -> Text -> Text -> [Exchange] -> Activity
-activityOf name loc unit lines' = Activity name [] [] M.empty M.empty loc LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates
+activityOf name loc unit lines' = Activity name [] [] M.empty M.empty loc LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates noEdition
 
 databaseOf :: M.Map (UUID, UUID) Activity -> [TechnosphereFlow] -> SimpleDatabase
 databaseOf acts flows =

@@ -31,7 +31,11 @@ whose registry part has seven digits are written whole, an invalid field being
 better than a part of the data lost.
 
 What round-trips: process UUID, name, location, classifications, the type of
-dataset where it is one the format lists,
+dataset where it is one the format lists, the description (its paragraphs
+joined by a blank line in one general comment), the reference year, the year
+the data is valid until, the version, the texts of the time period and of the
+technology (what a process or an activity includes is written after the
+technology, in the one field ILCD has for both, and comes back as part of it),
 every exchange (flow ref, direction, amount, location, per-exchange comment;
 the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), a
 line's formula through the parameter it refers to, the process's parameters
@@ -39,8 +43,8 @@ line's formula through the parameter it refers to, the process's parameters
 copied into each process that reads them, under names ILCD holds), the
 exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
 reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
-fields the parser drops (activity description, synonyms, pedigree) are not
-representable in this ILCD profile and are not emitted. An aggregated
+fields the parser drops (synonyms, pedigree) are not representable in this
+ILCD profile and are not emitted. An aggregated
 dataset's impact scores (@LCIAResults@), and a unit process's when asked, are
 the other exception: written, and not read back, since the engine computes scores rather than reading them. Neither is the
 type another format gives its datasets (SimaPro's \"Unit process\", an EcoSpold
@@ -108,6 +112,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import System.Directory (createDirectoryIfMissing)
@@ -835,7 +840,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedRevisions shaped}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1121,19 +1126,23 @@ processXML written impacts dsUUID act =
     , "      </name>"
     ]
         ++ classificationBlock (activityClassification act)
+        ++ descriptionBlock (activityDescription act)
         ++ [ "    </dataSetInformation>"
            , "    <quantitativeReference>"
            , elem' "referenceToReferenceFlow" (T.pack (show refIdx))
            , "    </quantitativeReference>"
-           , "    <geography>"
+           ]
+        ++ timeBlock (activityEdition act) (sectionText timePeriodLabel act)
+        ++ [ "    <geography>"
            , attrOnly "locationOfOperationSupplyOrProduction" [("location", activityLocation act)]
            , "    </geography>"
            ]
+        ++ technologyBlock act
         ++ parametersBlock (peParameters written)
         ++ [ "  </processInformation>"
            ]
         ++ processTypeBlock (activityNativeType act)
-        ++ administrativeBlock (activityDates act)
+        ++ administrativeBlock (activityDates act) (edVersion (activityEdition act))
         ++ ["  <exchanges>"]
         ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
         ++ ["  </exchanges>"]
@@ -1296,21 +1305,82 @@ nativeTypeLabel nt = case nt of
     Just (EcoSpoldActivityType{eatLabel = label}) -> Just label
     Nothing -> Nothing
 
-{- | @<administrativeInformation>@: the day the dataset was last saved, the one
-date this format has a place for. Omitted when there is none.
+{- | The process's description, its paragraphs joined by a blank line into the
+one general comment ILCD gives it, which the parser cuts back at each blank
+line. Omitted when there is none.
 -}
-administrativeBlock :: DatasetDates -> [Text]
-administrativeBlock dates =
-    foldMap
-        ( \d ->
-            [ "  <administrativeInformation>"
-            , "    <dataEntryBy>"
-            , elem' "common:timeStamp" (isoDateTime d)
-            , "    </dataEntryBy>"
-            , "  </administrativeInformation>"
-            ]
-        )
-        (datesLastRevised dates)
+descriptionBlock :: [Text] -> [Text]
+descriptionBlock paragraphs =
+    [attrElem "common:generalComment" [("xml:lang", "en")] text | not (T.null (T.strip text))]
+  where
+    text :: Text
+    text = T.intercalate "\n\n" paragraphs
+
+{- | @<time>@: the reference year, the year the data is valid until, and the
+text describing the period, each where the dataset states it. Omitted when it
+states none.
+-}
+timeBlock :: Edition -> Text -> [Text]
+timeBlock edition description
+    | null fields = []
+    | otherwise = ["    <time>"] ++ fields ++ ["    </time>"]
+  where
+    fields :: [Text]
+    fields =
+        [elem' "common:referenceYear" (yearText y) | Just y <- [edReferenceYear edition]]
+            ++ [elem' "common:dataSetValidUntil" (yearText y) | Just y <- [edValidUntil edition]]
+            ++ [attrElem "common:timeRepresentativenessDescription" [("xml:lang", "en")] description | not (T.null (T.strip description))]
+
+    yearText :: Year -> Text
+    yearText = T.pack . show . yearNumber
+
+{- | @<technology>@: the technology the dataset describes, then what its
+process or activity includes, the one field ILCD has for both. Omitted when the
+dataset states neither.
+-}
+technologyBlock :: Activity -> [Text]
+technologyBlock act
+    | T.null text = []
+    | otherwise = ["    <technology>", attrElem "technologyDescriptionAndIncludedProcesses" [("xml:lang", "en")] text, "    </technology>"]
+  where
+    text :: Text
+    text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- [technologyLabel, includedProcessesLabel, includedActivitiesLabel]])
+
+{- | @<administrativeInformation>@: the day the dataset was last saved, as the
+time its data was entered, and its version, with that day as its last
+revision. ILCD requires a version where it puts the last revision, so without
+one the day is written only as the time of entry ('unversionedRevisions').
+Omitted when the dataset states neither.
+-}
+administrativeBlock :: DatasetDates -> Maybe DatasetVersion -> [Text]
+administrativeBlock dates version
+    | null inner = []
+    | otherwise = ["  <administrativeInformation>"] ++ inner ++ ["  </administrativeInformation>"]
+  where
+    inner :: [Text]
+    inner = foldMap entered (datesLastRevised dates) ++ foldMap published version
+
+    entered :: Day -> [Text]
+    entered d = ["    <dataEntryBy>", elem' "common:timeStamp" (isoDateTime d), "    </dataEntryBy>"]
+
+    published :: DatasetVersion -> [Text]
+    published v =
+        ["    <publicationAndOwnership>"]
+            ++ [elem' "common:dateOfLastRevision" (isoDateTime d) | Just d <- [datesLastRevised dates]]
+            ++ [elem' "common:dataSetVersion" (writtenDatasetVersion v), "    </publicationAndOwnership>"]
+
+{- | The processes whose last revision is written only as the time their data
+was entered, for want of a version: ILCD requires one beside the date of last
+revision, and the export does not make one up. One note for them all.
+-}
+unversionedRevisions :: SimpleDatabase -> [ExportNote]
+unversionedRevisions db =
+    [ itemized Changed (T.pack (show (length named)) <> " processes state a last revision but no version, so the date is written as the time their data was entered and not as their date of last revision, which ILCD writes beside a version:") named
+    | not (null named)
+    ]
+  where
+    named :: [Text]
+    named = [activityName act | act <- M.elems (sdbActivities db), isJust (datesLastRevised (activityDates act)), isNothing (edVersion (activityEdition act))]
 
 --------------------------------------------------------------------------------
 -- Flow XML

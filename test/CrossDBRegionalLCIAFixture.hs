@@ -110,6 +110,7 @@ mkActivity _ loc =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 emptyIndexes :: Indexes

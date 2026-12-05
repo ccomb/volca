@@ -64,6 +64,7 @@ import Types (
     Unit (..),
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
  )
@@ -277,6 +278,7 @@ activity name lines' =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 techLine :: UUID -> Double -> TechRole -> Maybe UUID -> Exchange

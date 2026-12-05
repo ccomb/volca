@@ -72,6 +72,7 @@ import Types (
     exchanges,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
  )
@@ -679,6 +680,7 @@ entry key r =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = rowDates r
+        , activityEdition = noEdition
         }
     )
   where

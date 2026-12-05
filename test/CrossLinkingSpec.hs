@@ -490,6 +490,7 @@ mkActivityAt loc =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 mkRefExchangeAt :: Text -> Exchange

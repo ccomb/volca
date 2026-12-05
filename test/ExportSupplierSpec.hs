@@ -282,7 +282,7 @@ simple acts flows =
 
 activity :: Text -> Text -> [Exchange] -> Activity
 activity name location exs =
-    Activity name [] [] M.empty M.empty location LocationDeclared "kg" (packExchanges exs) M.empty Nothing Nothing Nothing noDates
+    Activity name [] [] M.empty M.empty location LocationDeclared "kg" (packExchanges exs) M.empty Nothing Nothing Nothing noDates noEdition
 
 reference :: UUID -> Exchange
 reference flow = TechnosphereExchange flow 1.0 kgU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing

@@ -34,11 +34,13 @@ import Data.Maybe (fromMaybe, isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
+import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
     Aggregate (..),
@@ -127,8 +129,58 @@ schemaErrors files = withSystemTempDirectory "ilcd-schema-spec" $ \dir -> do
         , ("lifecyclemodels", "ILCD_LifeCycleModelDataSet.xsd")
         ]
 
+-- | The edition 'everyField' gives each process: reference year 2015, valid until 2020, version 02.01.003.
+anEdition :: Edition
+anEdition = Edition (mkYear 2015) (mkYear 2020) (mkDatasetVersion 2 1 3)
+
+-- | The description 'everyField' gives each process, in two paragraphs, the second of two lines.
+describedBy :: [Text]
+describedBy = ["Hard coal from open-pit mines.", "Data from 2015.\nAveraged over the mines."]
+
+{- | An EcoSpold 1 dataset stating its period in years, its technology, what
+it includes and its version, as the schema shapes them.
+-}
+documentedEcoSpold1 :: BS.ByteString
+documentedEcoSpold1 =
+    TE.encodeUtf8 $
+        T.unlines
+            [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            , "<ecoSpold xmlns=\"http://www.EcoInvent.org/EcoSpold01\">"
+            , "  <dataset number=\"1\">"
+            , "    <metaInformation>"
+            , "      <processInformation>"
+            , "        <referenceFunction name=\"sawn timber\" category=\"wood\" subCategory=\"sawing\" unit=\"m3\" includedProcesses=\"Debarking and sawing.\"/>"
+            , "        <geography location=\"CH\"/>"
+            , "        <technology text=\"Band saws.\"/>"
+            , "        <timePeriod dataValidForEntirePeriod=\"true\" text=\"Survey of 2010.\">"
+            , "          <startYear>2010</startYear>"
+            , "          <endYear>2015</endYear>"
+            , "        </timePeriod>"
+            , "        <dataSetInformation type=\"1\" impactAssessmentResult=\"false\" timestamp=\"2011-03-01T00:00:00\" version=\"2.0\" internalVersion=\"2.0\" energyValues=\"0\"/>"
+            , "      </processInformation>"
+            , "    </metaInformation>"
+            , "    <flowData>"
+            , "      <exchange number=\"1\" name=\"sawn timber\" category=\"wood\" subCategory=\"sawing\" location=\"CH\" unit=\"m3\" meanValue=\"1.0\">"
+            , "        <outputGroup>0</outputGroup>"
+            , "      </exchange>"
+            , "    </flowData>"
+            , "  </dataset>"
+            , "</ecoSpold>"
+            ]
+
+-- | The database an EcoSpold 1 file loads as, read from a fresh directory.
+loadEcoSpold1 :: BS.ByteString -> IO SimpleDatabase
+loadEcoSpold1 bytes = withSystemTempDirectory "ilcd-from-ecospold1" $ \dir -> do
+    BS.writeFile (dir </> "dataset.xml") bytes
+    loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir >>= either (fail . T.unpack) pure
+
+-- | The text of each process file of a package.
+processTexts :: [(FilePath, BS.ByteString)] -> [Text]
+processTexts files = [TE.decodeUtf8 bytes | (path, bytes) <- files, "processes/" `isPrefixOf` path]
+
 {- | The fixture with every field the writer has a place for filled in: a
-type of dataset, a revision date, and a location and a comment on each line.
+type of dataset, a revision date, an edition, a description, the texts of the
+technology and of the period, and a location and a comment on each line.
 -}
 everyField :: SimpleDatabase -> SimpleDatabase
 everyField db = db{sdbActivities = M.map filled (sdbActivities db)}
@@ -138,6 +190,9 @@ everyField db = db{sdbActivities = M.map filled (sdbActivities db)}
         a
             { activityNativeType = Just (ILCDProcessType "Unit process, black box")
             , activityDates = noDates{datesLastRevised = Just (fromGregorian 2024 9 6)}
+            , activityEdition = anEdition
+            , activityDescription = describedBy
+            , activityDocumentation = [DocSection technologyLabel "Open-pit mining.", DocSection timePeriodLabel "Annual average."]
             , activityLines = packExchanges (map located (exchanges a))
             }
     located :: Exchange -> Exchange
@@ -384,6 +439,58 @@ spec = describe "ILCD.Writer round-trip" $ do
             dated = db{sdbActivities = M.map (\a -> a{activityDates = revised{datesCreated = Just (fromGregorian 2011 6 30)}}) (sdbActivities db)}
         db' <- roundTrip dated
         map activityDates (M.elems (sdbActivities db')) `shouldSatisfy` (\ds -> not (null ds) && all (== revised) ds)
+
+    describe "the edition and the documentation" $ do
+        it "round-trip the edition, the description by paragraphs, and the texts of the technology and of the period" $ do
+            db' <- roundTrip . everyField =<< loadFixture
+            let read' a = (activityEdition a, activityDescription a, [s | s <- activityDocumentation a, docLabel s `elem` [technologyLabel, timePeriodLabel]], activityDates a)
+            map read' (M.elems (sdbActivities db'))
+                `shouldSatisfy` ( \rs ->
+                                    not (null rs)
+                                        && all (== (anEdition, describedBy, [DocSection technologyLabel "Open-pit mining.", DocSection timePeriodLabel "Annual average."], noDates{datesLastRevised = Just (fromGregorian 2024 9 6)})) rs
+                                )
+
+        it "write the version in the three groups ILCD numbers it with, and the revision date beside it" $ do
+            db <- everyField <$> loadFixture
+            processTexts (ilcdFiles defaultWriteOptions db)
+                `shouldSatisfy` all (\xml -> "<common:dateOfLastRevision>2024-09-06T00:00:00</common:dateOfLastRevision>" `T.isInfixOf` xml && "<common:dataSetVersion>02.01.003</common:dataSetVersion>" `T.isInfixOf` xml)
+
+        it "leave out the date of last revision of a process stating no version, and say so in one note" $ do
+            db <- everyField <$> loadFixture
+            let unversioned = db{sdbActivities = M.map (\a -> a{activityEdition = (activityEdition a){edVersion = Nothing}}) (sdbActivities db)}
+            case packaged defaultWriteOptions unversioned of
+                Left err -> expectationFailure (T.unpack err)
+                Right (files, notes) -> do
+                    processTexts files `shouldSatisfy` all (\xml -> not ("publicationAndOwnership" `T.isInfixOf` xml) && "<common:timeStamp>2024-09-06T00:00:00</common:timeStamp>" `T.isInfixOf` xml)
+                    [enCount n | n <- notes, "no version" `T.isInfixOf` enSentence n] `shouldBe` [M.size (sdbActivities db)]
+                    schemaErrors files >>= (`shouldBe` "")
+
+        it "write a version stated without a revision date alone in its administrative information" $ do
+            db <- everyField <$> loadFixture
+            let undated = db{sdbActivities = M.map (\a -> a{activityDates = noDates}) (sdbActivities db)}
+                files = ilcdFiles defaultWriteOptions undated
+            processTexts files `shouldSatisfy` all (\xml -> "<common:dataSetVersion>02.01.003</common:dataSetVersion>" `T.isInfixOf` xml && not ("dataEntryBy" `T.isInfixOf` xml))
+            schemaErrors files >>= (`shouldBe` "")
+
+        it "carry the years, the technology and the version an EcoSpold 1 dataset states" $ do
+            db <- loadEcoSpold1 documentedEcoSpold1
+            let files = ilcdFiles defaultWriteOptions db
+            processTexts files
+                `shouldSatisfy` all
+                    ( \xml ->
+                        all
+                            (`T.isInfixOf` xml)
+                            [ "<common:referenceYear>2010</common:referenceYear>"
+                            , "<common:dataSetValidUntil>2015</common:dataSetValidUntil>"
+                            , "<common:timeRepresentativenessDescription xml:lang=\"en\">2010 - 2015 Survey of 2010.</common:timeRepresentativenessDescription>"
+                            , "<technologyDescriptionAndIncludedProcesses xml:lang=\"en\">Band saws.\n\nDebarking and sawing.</technologyDescriptionAndIncludedProcesses>"
+                            , "<common:dataSetVersion>02.00.000</common:dataSetVersion>"
+                            ]
+                    )
+            schemaErrors files >>= (`shouldBe` "")
+            db' <- roundTrip db
+            [(activityEdition a, sectionText technologyLabel a) | a <- M.elems (sdbActivities db')]
+                `shouldBe` [(Edition (mkYear 2010) (mkYear 2015) (mkDatasetVersion 2 0 0), "Band saws.\n\nDebarking and sawing.")]
 
     it "round-trips a small-exponent amount without scientific-notation loss" $ do
         -- show 3.3e-20 emits scientific notation the parser re-reads lossily;
@@ -804,6 +911,7 @@ multiOutputDb =
             Nothing
             Nothing
             noDates
+            noEdition
 
 -- ---------------------------------------------------------------------------
 -- Feature fixtures (single-output, exercising the recent ILCD writer fixes)
@@ -879,6 +987,7 @@ oneActivityDb bios exs =
             , activityNativeId = Nothing
             , activityFormulaCheck = Nothing
             , activityDates = noDates
+            , activityEdition = noEdition
             }
 
 refProductEx :: Exchange

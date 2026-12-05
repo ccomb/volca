@@ -103,6 +103,7 @@ mkActivity loc =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = VT.noEdition
         }
 
 -- Triples: (bioRow=0, col=i, value=v) for each activity.

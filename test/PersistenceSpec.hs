@@ -116,6 +116,7 @@ import Types (
     exchanges,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     processRefText,
@@ -1221,4 +1222,5 @@ milkActivity name =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }

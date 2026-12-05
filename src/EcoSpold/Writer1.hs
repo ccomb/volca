@@ -148,7 +148,7 @@ import Database.CrossLinking (normalizeText)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
-import EcoSpold.Common (placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
+import EcoSpold.Common (createdPeriod, placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -1116,7 +1116,7 @@ datasetLines opts res num (key, act) =
     , indent 3 <> "<processInformation>"
     , indent 4 <> "<referenceFunction" <> refFunctionAttrs (referenceFunctionName res key act) act referenceAmount <> "/>"
     , indent 4 <> "<geography location=" <> attr (writtenLocation place) <> (if writtenLocation place == place then "" else " text=" <> attr place) <> "/>"
-    , indent 4 <> "<technology text=" <> attr (documented "Technology" act) <> "/>"
+    , indent 4 <> "<technology text=" <> attr (sectionText technologyLabel act) <> "/>"
     ]
         ++ periodLines dated
         ++ [ indent 4 <> "<dataSetInformation type=" <> attr kind <> " impactAssessmentResult=\"false\" timestamp=" <> attr stamp <> " version=" <> attr version <> " internalVersion=" <> attr version <> " energyValues=\"0\"/>"
@@ -1146,7 +1146,8 @@ datasetLines opts res num (key, act) =
     referenceAmount = sum [writtenAmount ex | (_, ex) <- w1Lines w, exchangeIsReference ex]
     -- 5 is the format's multi-output process, 1 its unit process.
     kind = if makesCoproducts act then "5" else "1"
-    version = maybe "1.0" (\r -> if isDatasetVersion (releaseVersion r) then releaseVersion r else "1.0") (woRelease opts)
+    -- The dataset's own version when it states one the format can hold; else the release's, else the schema's first.
+    version = fromMaybe (maybe "1.0" (\r -> if isDatasetVersion (releaseVersion r) then releaseVersion r else "1.0") (woRelease opts)) (ecoSpold1Version =<< edVersion (activityEdition act))
 
     allocationLines :: Allocation1 -> [Text]
     allocationLines k =
@@ -1162,6 +1163,21 @@ datasetLines opts res num (key, act) =
         Keyed (SharesOverPrices _) _ -> ""
         SingleProduct -> ""
         Unkeyed _ -> ""
+
+{- | A dataset version as the format writes it, a decimal number with no
+trailing zero, as the reader takes it back: 02.20 is @2.2@, 02.01 is @2.01@,
+01.00 is @1.0@. Nothing for one with an internal version, which a decimal
+number cannot hold.
+-}
+ecoSpold1Version :: DatasetVersion -> Maybe Text
+ecoSpold1Version v
+    | dvInternal v == 0 = Just (T.pack (show (dvMajor v)) <> "." <> decimals)
+    | otherwise = Nothing
+  where
+    decimals :: Text
+    decimals = case T.dropWhileEnd (== '0') (T.justifyRight 2 '0' (T.pack (show (dvMinor v)))) of
+        "" -> "0"
+        kept -> kept
 
 {- | Whether a release's version reads as the format's dataset version: the
 schema wants one or two digits, a dot and one or two digits (@2.2@, never
@@ -1189,10 +1205,6 @@ sourceAttrs opts =
 -- | Whether data under this licence is under copyright: all but data dedicated to the public domain.
 underCopyright :: Licence -> Bool
 underCopyright licence = licence /= LicenceStandard CC0
-
--- | The text of the documentation section a dataset states under this label, or nothing.
-documented :: Text -> Activity -> Text
-documented label act = T.intercalate "\n" [docText s | s <- activityDocumentation act, docLabel s == label]
 
 {- | The day a dataset is dated by: its creation, the one date the format
 reads back, or the export's.
@@ -1227,7 +1239,7 @@ periodLines dated =
   where
     (year, _, _) = toGregorian (datedDay dated)
     note = case dated of
-        Created _ -> "The year the dataset was created."
+        Created _ -> createdPeriod
         ExportedOn _ -> undatedPeriod
 
 {- | @\<referenceFunction\>@ attributes in a fixed order, each the schema

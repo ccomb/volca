@@ -79,6 +79,7 @@ import Types (
     Unit (..),
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
  )
@@ -507,6 +508,7 @@ supplierDB offset products =
                         , activityNativeId = Nothing
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
+                        , activityEdition = noEdition
                         }
                in (((actUUID, prodUUID), act), (flowUUID, flow))
             | (i, name) <- zip [0 ..] products

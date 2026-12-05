@@ -22,6 +22,7 @@ module EcoSpold.Common (
 
     -- * What the EcoSpold 1 writer and reader agree on
     undatedPeriod,
+    createdPeriod,
     writtenLocation,
     placeOfCode,
 ) where
@@ -65,6 +66,11 @@ data ParsedDataset = ParsedDataset
     -}
     , pdWarnings :: ![Text]
     -- ^ What the reader could not make sense of, for the caller to report.
+    , pdEditionLeftOut :: ![Text]
+    {- ^ The years and the version the dataset states that do not read, left
+    out of its edition: counted once for the database ('editionWarning'), not
+    reported with the dataset's own warnings.
+    -}
     , pdLiterature :: ![LibraryDocument]
     -- ^ The sources the dataset cites, gathered into the database's literature.
     , pdExchangeShares :: !ExchangeShares
@@ -260,6 +266,13 @@ take that day for the dataset's creation, so the next export dates it anew.
 -}
 undatedPeriod :: Text
 undatedPeriod = "The source states no creation date: the year of the export."
+
+{- | The text the EcoSpold 1 writer gives the period it dates by the year a
+dataset was created. Like 'undatedPeriod', it says the period is the writer's,
+not the source's, so the reader takes no year of data out of it.
+-}
+createdPeriod :: Text
+createdPeriod = "The year the dataset was created."
 
 {- | The code EcoSpold 1 writes for a place whose name is longer than the
 seven characters its schema gives a location, and the place a code stands for

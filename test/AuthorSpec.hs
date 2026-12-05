@@ -88,6 +88,7 @@ import Types (
     isTechnosphereExchange,
     noDates,
     noDocumentation,
+    noEdition,
     noProperties,
     packExchanges,
     processIdToText,
@@ -1136,6 +1137,7 @@ importedActivity =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- | Milk bought with no supplier named, at a location.
@@ -1416,6 +1418,7 @@ treatmentActivity =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 supplierActivityAt :: UUID -> UUID -> Activity
@@ -1462,4 +1465,5 @@ supplierActivityAt actId prodId =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }

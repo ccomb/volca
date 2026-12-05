@@ -60,6 +60,7 @@ minimalActivity name loc exs =
         , activityNativeId = Nothing
         , activityFormulaCheck = Nothing
         , activityDates = noDates
+        , activityEdition = noEdition
         }
 
 -- | The same activity, filed in the source's obsolete category.
@@ -81,6 +82,7 @@ minimalDataset act techs =
         , pdWarnings = []
         , pdLiterature = []
         , pdExchangeShares = noExchangeShares
+        , pdEditionLeftOut = []
         }
 
 {- | One reader's share of a load, always under the same (activity, product)
