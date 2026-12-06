@@ -36,8 +36,8 @@ module Database.FlowRenaming (
     Passed (..),
     ReportRow (..),
     renameElementaryFlows,
+    RenamingOutcome (..),
     Renaming,
-    renamingOf,
     renamed,
     inventoryRenamed,
     renamingReportCSV,
@@ -385,6 +385,23 @@ passesOn = \case
     TargetIdHeld _ -> True
     NoSimaProSpelling _ -> True
 
+-- | What 'renameElementaryFlows' gives.
+data RenamingOutcome = RenamingOutcome
+    { roWritten :: !SimpleDatabase
+    -- ^ The database, its renamed flows' lines pointing at their targets.
+    , roReport :: ![ReportRow]
+    -- ^ One row per flow, in source name order.
+    , roDecisions :: !Renaming
+    -- ^ The decisions, to write another view of the same lines alike.
+    }
+
+{- | What 'renameElementaryFlows' decides, apart from the database it decides
+on: which flow goes to which target, in which unit, and each line unit's
+factor, so that the same decisions write another view of the same lines (an
+aggregated inventory, the database at a scenario's values).
+-}
+newtype Renaming = Renaming (M.Map UUID Move)
+
 -- | Where a renamed flow's lines go: the target, its unit, and each line unit's factor into it.
 data Move = Move
     { mvTarget :: !BiosphereFlow
@@ -410,25 +427,13 @@ target never overwrites a flow that keeps its name and holds the target's
 identifier, nor the flow an earlier target gave that identifier to: the flows
 heading there go on to the next target, or keep theirs.
 -}
-renameElementaryFlows :: NonEmpty RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renameElementaryFlows contexts sdb = (written, rows)
-  where
-    (written, rows, _) = renamingOf contexts sdb
-
-{- | What 'renameElementaryFlows' decides, apart from the database it decides
-on: which flow goes to which target, in which unit, and each line unit's
-factor, so that the same decisions write another view of the same lines (an
-aggregated inventory, the database at a scenario's values).
--}
-newtype Renaming = Renaming (M.Map UUID Move)
-
--- | What 'renameElementaryFlows' gives, and the decisions it took.
-renamingOf :: NonEmpty RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow], Renaming)
-renamingOf contexts sdb =
-    ( movedBy moves sdb
-    , sortOn (bfName . rrSource) [ReportRow f (unitNameOf (bfUnitId f)) (either Kept fst d) passed | (f, (d, passed)) <- M.elems settled]
-    , Renaming moves
-    )
+renameElementaryFlows :: NonEmpty RenameContext -> SimpleDatabase -> RenamingOutcome
+renameElementaryFlows contexts sdb =
+    RenamingOutcome
+        { roWritten = movedBy moves sdb
+        , roReport = sortOn (bfName . rrSource) [ReportRow f (unitNameOf (bfUnitId f)) (either Kept fst d) passed | (f, (d, passed)) <- M.elems settled]
+        , roDecisions = Renaming moves
+        }
   where
     settled :: M.Map UUID (BiosphereFlow, (Either Kept (Decision, Move), [Passed]))
     settled = M.map (fmap outcome) (withoutClashes (M.mapMaybeWithKey (\fid us -> (\f -> (f, route contexts f us)) <$> M.lookup fid (sdbBioFlows sdb)) lineUnits))
@@ -563,8 +568,11 @@ renamed (Renaming moves) sdb = case unconverted of
 {- | An inventory by flow, summed over lines whatever their unit, under the
 same decisions: each renamed flow under its target, times the factor its lines
 share, and two flows going to one target summed. Refused, with the flows, when
-a flow's lines are in units of different factors, since their sum is then in
-no one unit.
+a flow it holds an amount of has lines in units of different factors, since
+their sum is then in no one unit. The decisions know the units of the flow's
+lines in the whole database, not in the chain the inventory sums, so a chain
+whose own lines share one unit is refused too: the inventory cannot tell. A
+zero amount holds none of the flow, and is never refused.
 -}
 inventoryRenamed :: Renaming -> M.Map UUID Double -> Either (NonEmpty UUID) (M.Map UUID Double)
 inventoryRenamed (Renaming moves) inventory = case NE.nonEmpty (lefts moved) of
@@ -572,7 +580,7 @@ inventoryRenamed (Renaming moves) inventory = case NE.nonEmpty (lefts moved) of
     Nothing -> Right (M.fromListWith (+) (rights moved))
   where
     moved :: [Either UUID (UUID, Double)]
-    moved = [maybe (Right (fid, amount)) (into fid amount) (M.lookup fid moves) | (fid, amount) <- M.toList inventory]
+    moved = [maybe (Right (fid, amount)) (into fid amount) (M.lookup fid moves) | (fid, amount) <- M.toList inventory, amount /= 0]
     into :: UUID -> Double -> Move -> Either UUID (UUID, Double)
     into fid amount mv = case S.toList (S.fromList (M.elems (mvFactors mv))) of
         [k] -> Right (bfId (mvTarget mv), amount * k)

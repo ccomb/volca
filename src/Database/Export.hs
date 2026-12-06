@@ -19,7 +19,6 @@ module Database.Export (
     ExportedAs (..),
     Beyond (..),
     AggregatedDatasets (..),
-    writtenAsIs,
     Exported (..),
     ExportBytes (..),
     bytesOf,
@@ -50,7 +49,7 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
-import Database.FlowRenaming (Decision (..), RenameContext, Renaming, RenamingTables (..), ReportRow (..), inventoryRenamed, renamed, renamingFile, renamingOf)
+import Database.FlowRenaming (Decision (..), RenameContext, RenamingOutcome (..), RenamingTables (..), ReportRow (..), inventoryRenamed, renameElementaryFlows, renamed, renamingFile)
 import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
@@ -117,10 +116,6 @@ data Beyond = Beyond
     , byAggregates :: !(Maybe AggregatedDatasets)
     }
 
--- | The database written as it is.
-writtenAsIs :: Beyond
-writtenAsIs = Beyond Nothing Nothing
-
 {- | The aggregated datasets asked, the database at the values the life cycle
 models set their processes to, when they set any, and the scores each unit
 process states, when they are asked.
@@ -129,6 +124,13 @@ data AggregatedDatasets = AggregatedDatasets
     { adMade :: !(M.Map (UUID, UUID) ILCD.Aggregate)
     , adScenario :: !(Maybe Database)
     , adUnitScores :: !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+    }
+
+-- | The aggregated datasets an ILCD export writes, the database at its models' values, and what it says of them.
+data AsWritten = AsWritten
+    { awMade :: !(M.Map (UUID, UUID) ILCD.Aggregate)
+    , awAtValues :: !(Maybe ILCD.AtValues)
+    , awNotes :: ![ExportNote]
     }
 
 {- | The bytes of a database written, and how they come: built whole in memory,
@@ -209,7 +211,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
         EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
         ILCDProcess -> do
             deps <- dependencies
-            (aggregates, atValues, aggregateNotes) <- aggregatedAsWritten
+            AsWritten{awMade = aggregates, awAtValues = atValues, awNotes = aggregateNotes} <- aggregatedAsWritten
             bimap Whole ((aggregateNotes <> ILCD.splitWarnings sdb) <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = atValues, ILCD.woUnitResults = unitResults, ILCD.woDeclarations = declarations} sdb
         BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
         OpenLcaImpactCategory ->
@@ -221,34 +223,42 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             Left "cannot export to an unknown format"
   where
     units = rtUnits tables
+    asked :: M.Map (UUID, UUID) ILCD.Aggregate
     asked = maybe M.empty adMade (byAggregates beyond)
+    unitResults :: M.Map (UUID, UUID) [ILCD.ImpactResult]
     unitResults = maybe M.empty adUnitScores (byAggregates beyond)
     -- Only the processes of the models are read at the values, so only they are carried.
     modelled :: Database -> SimpleDatabase
     modelled at = simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems asked), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]]
-    decided :: Maybe (SimpleDatabase, [ReportRow], Renaming)
-    decided = (`renamingOf` linked) <$> byRenaming beyond
-    (named, renamedReport) = maybe (linked, Nothing) (\(written, rows, _) -> (written, Just rows)) decided
+    decided :: Maybe RenamingOutcome
+    decided = (`renameElementaryFlows` linked) <$> byRenaming beyond
+    named :: SimpleDatabase
+    named = maybe linked roWritten decided
+    renamedReport :: Maybe [ReportRow]
+    renamedReport = roReport <$> decided
     {- The aggregated datasets and the database at the scenario's values, under
     the decisions that named the unit processes' flows: never a second renaming,
     which could decide otherwise on a part of the flows. An aggregated dataset
-    whose inventory sums lines of one flow in units its renaming converts
-    differently is left out, and said. Their scores are the source flows'. -}
-    aggregatedAsWritten :: Either Text (M.Map (UUID, UUID) ILCD.Aggregate, Maybe ILCD.AtValues, [ExportNote])
-    aggregatedAsWritten = case decided of
-        Nothing -> Right (asked, ILCD.AtValues . modelled <$> scenario, [])
-        Just (_, _, renaming) -> do
+    whose inventory holds a flow the database writes in units its renaming
+    converts differently is left out, and said. Their scores are the source
+    flows'. -}
+    aggregatedAsWritten :: Either Text AsWritten
+    aggregatedAsWritten = case roDecisions <$> decided of
+        Nothing -> Right (AsWritten asked (ILCD.AtValues . modelled <$> scenario) [])
+        Just renaming -> do
             atValues <- traverse (fmap ILCD.AtValues . renamed renaming . modelled) scenario
             let (refused, written) = M.mapEither (\ag -> (\inventory -> ag{ILCD.agInventory = inventory}) <$> inventoryRenamed renaming (ILCD.agInventory ag)) asked
                 mixed = [processLabel key <> " (" <> T.intercalate ", " (map flowLabel (toList fids)) <> ")" | (key, fids) <- M.toList refused]
             pure
-                ( written
-                , atValues
-                , [itemized Refused (T.pack (show (length mixed)) <> " processes are not written as aggregated datasets: their inventory sums lines of one flow in units its renaming converts differently.") mixed | not (null mixed)]
-                    <> [changed "The scores the export states are those of the flows as the database names them, before their renaming." | not (M.null asked)]
+                ( AsWritten written atValues $
+                    [itemized Refused (T.pack (show (length mixed)) <> " processes are not written as aggregated datasets: their inventory holds a flow the database writes in units its renaming converts differently, whose sum is in no one unit.") mixed | not (null mixed)]
+                        <> [changed "The scores the export states are those of the flows as the database names them, before their renaming." | not (all (null . ILCD.agResults) written && all null unitResults)]
                 )
+    scenario :: Maybe Database
     scenario = byAggregates beyond >>= adScenario
+    processLabel :: (UUID, UUID) -> Text
     processLabel key = maybe (T.pack (show key)) activityName (M.lookup key (sdbActivities linked))
+    flowLabel :: UUID -> Text
     flowLabel fid = maybe (T.pack (show fid)) bfName (M.lookup fid (sdbBioFlows linked))
     -- A SimaPro file writes each place in SimaPro's words, and the report states the place the file writes.
     (sdb, spellingWarnings) = case fmt of
