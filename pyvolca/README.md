@@ -2469,6 +2469,10 @@ would count them as zero (wire revision 124). The message names the main
 ones; the supply chain of the process names them all. Loading the database
 that supplies them lifts the refusal.
 
+The chain may instead run a process the allocation gate refused, such as a
+block of several products kept whole: the message names it and why. A
+database read under an allocation key that divides it lifts the refusal.
+
 **Constructor**: `ChainRefused(message: str, status_code: int | None = None, body: str = '')`
 
 ### `DownloadError`
@@ -3098,10 +3102,12 @@ result to inspect, not a failure.
 ### `RefusedActivity`
 
 A process of a batch whose chain reaches inputs that only a database not
-loaded would supply: a score would count them as zero, so the engine
-refuses it (wire revision 124).
+loaded would supply, or runs a process the allocation gate refused (a
+block of several products kept whole): a score would count them as zero,
+so the engine refuses it (wire revision 124).
 
-``count`` is how many such inputs the chain reaches, ``reason`` the
+``count`` is how many such inputs the chain reaches (1 for a process the
+allocation gate refused), ``reason`` the
 sentence a single score of this process is refused with, naming the main
 ones. ``parameter_set`` is the position of the set it is refused at, when
 the batch gave sets.

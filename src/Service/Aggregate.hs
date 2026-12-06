@@ -52,7 +52,6 @@ import Service (
     ServiceError (..),
     SortOrder (..),
     SupplyChainFilter (..),
-    buildSupplyChainFromScalingVectorCrossDB,
     convertToInventoryExport,
     demandFor,
     functionalUnitIn,
@@ -60,6 +59,7 @@ import Service (
     getReferenceProductName,
     noExclusions,
     resolveScorable,
+    supplyChainWithCutoffs,
     supplyFor,
     unswapped,
  )
@@ -215,7 +215,7 @@ aggregate unitConfig geographies flowDB unitDB db dbName solver depLookup indexF
                                 Right supplyVec -> do
                                     let af = emptyFilter (apMaxDepth params)
                                     eResp <-
-                                        buildSupplyChainFromScalingVectorCrossDB
+                                        supplyChainWithCutoffs
                                             unitConfig
                                             geographies
                                             depLookup
@@ -226,8 +226,7 @@ aggregate unitConfig geographies flowDB unitDB db dbName solver depLookup indexF
                                             (unswapped db supplyVec)
                                             af
                                     return $ do
-                                        resp <- eResp
-                                        let cutoffs = Cutoffs (scrCutoffInputs resp) (scrWithheldCutoffs resp)
+                                        (resp, cutoffs) <- eResp
                                         summedOver activity cutoffs (reduce params functionalUnit cutoffs (rowsFromSupplyChain resp)){aggWithheldDatabases = scrWithheldDatabases resp}
                     ScopeBiosphere -> do
                         solE <- computeInventoryMatrixWithDepsCached unitConfig depLookup db dbName solver processId
@@ -258,7 +257,7 @@ aggregate unitConfig geographies flowDB unitDB db dbName solver depLookup indexF
                                             { aggWithheldDatabases = consumptionLines hidden
                                             }
   where
-    -- Every scope but the direct one sums the chain: refused when it reaches inputs no loaded database supplies.
+    -- Every scope but the direct one sums the chain: refused when it reaches inputs no loaded database supplies, or a process the allocation gate refused.
     summedOver :: Activity -> Cutoffs -> Aggregation -> Either ServiceError Aggregation
     summedOver activity cutoffs answer = maybe (Right answer) (Left . ChainRefused . chainRefusalSentence (activityName activity)) (chainRefusalOf cutoffs)
 

@@ -200,7 +200,8 @@ refuses takesFromAnother reason = case reason of
 {- | Whether some input of a database refuses a calculation whose chain reaches
 it: an unsupplied edge 'refuses' holds for, or a link the loaded databases do
 not answer. What a database's status says, so the status and the refusals
-agree.
+of cut-offs agree; a process the allocation gate refused is warned of at load
+instead.
 -}
 refusesSomewhere :: GapIndex -> Bool
 refusesSomewhere index =
@@ -230,11 +231,13 @@ it does not. A result that sums the chain holds no refusing one ('checked').
 data Cutoffs = Cutoffs
     { cutoffShown :: [CutoffInput]
     , cutoffWithheld :: [WithheldCutoffs]
+    , cutoffUnallocated :: [ChainRefusal]
+    -- ^ The processes the allocation gate refused that the chain runs, each a 'ReachesUnallocated'
     }
     deriving (Show, Eq)
 
 noCutoffs :: Cutoffs
-noCutoffs = Cutoffs{cutoffShown = [], cutoffWithheld = []}
+noCutoffs = Cutoffs{cutoffShown = [], cutoffWithheld = [], cutoffUnallocated = []}
 
 {- | What one cut-off input is grouped by: the same product asked for the same
 way, of the same named supplier, as the gap report groups its entries.
@@ -344,6 +347,7 @@ cutoffsReached indexOf withheld scalings =
             , let inputs = cutoffInputsIn indexOf part
             , not (null inputs)
             ]
+        , cutoffUnallocated = unallocatedReached indexOf withheld scalings
         }
   where
     hidden, shown :: [Reached]
@@ -388,9 +392,12 @@ refusalCount = \case
     ReachesCutoffs{crCount = count} -> count
     ReachesUnallocated{} -> 1
 
--- | The refusal the refusing cut-offs amount to, if any.
+{- | The refusal what a chain reaches amounts to, if any: a process the
+allocation gate refused first, then the refusing cut-offs.
+-}
 chainRefusalOf :: Cutoffs -> Maybe ChainRefusal
 chainRefusalOf cutoffs
+    | refusal : _ <- cutoffUnallocated cutoffs = Just refusal
     | count == 0 = Nothing
     | otherwise = Just ReachesCutoffs{crCount = count, crProducts = map ciProduct named}
   where
@@ -431,7 +438,8 @@ chainRefusalSentence what = \case
     named ps = " (" <> T.intercalate ", " (take 3 ps) <> (if length ps > 3 then ", \8230" else "") <> ")"
 
 {- | A solution whose chain reaches no input that a database not loaded would
-supply, with the cut-offs it does reach. Only 'checked' and 'checkedOf' make
+supply and runs no process the allocation gate refused, with the cut-offs it
+does reach. Only 'checked' and 'checkedOf' make
 one, so a calculation that sums the chain cannot be handed a solution nobody
 checked.
 -}
@@ -441,16 +449,9 @@ data CheckedSolution = CheckedSolution
     -- ^ The cut-offs the chain reaches, none of them refusing
     }
 
-{- | Check a solution against the indexes of the databases it reached: refused
-when it runs a process the allocation gate refused, or one buying from it,
-and otherwise when its chain reaches a refusing cut-off.
--}
+-- | Check a solution against the indexes of the databases it reached.
 checked :: (Text -> GapIndex) -> S.Set Text -> CrossDBSolution -> Either ChainRefusal CheckedSolution
-checked indexOf withheld sol = case unallocatedReached indexOf withheld scalings of
-    refusal : _ -> Left refusal
-    [] -> verdictOn sol (cutoffsReached indexOf withheld scalings)
-  where
-    scalings = NE.toList (csScalings sol)
+checked indexOf withheld sol = verdictOn sol (cutoffsReached indexOf withheld (NE.toList (csScalings sol)))
 
 -- | 'checked' with the index of every database the solution reached, taken as 'cutoffsOf' takes them.
 checkedOf :: (Text -> Database -> IO GapIndex) -> S.Set Text -> CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)

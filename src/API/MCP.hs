@@ -2259,7 +2259,7 @@ callGetSupplyChain dbManager presets rid args = runTool rid $ do
                     root <-
                         liftIO (Service.computeScalingVectorWithSubstitutionsCrossDB unitCfg depLookup db dbName solver processId subs) >>= liftShow
                     liftIO (Service.buildSupplyChainFromScalingVectorCrossDB unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName processId root scf) >>= liftShow
-        pure $ toolSuccessJson rid (withCutoffNotice (Cutoffs (scrCutoffInputs chain) (scrWithheldCutoffs chain)) (toJSON chain))
+        pure $ toolSuccessJson rid (withCutoffNotice (Cutoffs (scrCutoffInputs chain) (scrWithheldCutoffs chain) []) (toJSON chain))
 
 {- | Generic SQL-group-by aggregation. One small primitive for "how much X is
 in Y" questions -- replaces ad-hoc decomposition tools.
@@ -2306,7 +2306,7 @@ callAggregate dbManager presets rid args (db, solver) =
                                 result <- Agg.aggregate unitCfg (DM.managerGeographies dbManager) mFlows mUnits db dbName solver (DM.mkDepSolverLookup dbManager) (DM.getGapIndex dbManager) pid params
                                 case result of
                                     Left err -> return $ toolError rid (Service.serviceMessage err)
-                                    Right agg -> return $ toolSuccessJson rid (withCutoffNotice (Cutoffs (aggCutoffInputs agg) (aggWithheldCutoffs agg)) (toJSON agg))
+                                    Right agg -> return $ toolSuccessJson rid (withCutoffNotice (Cutoffs (aggCutoffInputs agg) (aggWithheldCutoffs agg) []) (toJSON agg))
   where
     scopeFromArg = case textArg "scope" args of
         Just "direct" -> Right Agg.ScopeDirect
@@ -4118,7 +4118,7 @@ callScoreActivity dbManager mHosting mBaseUrl rid args =
                         maybe id attachMarketHintByName mActName $
                             addWebUrlMaybe
                                 mTopUrl
-                                (withCutoffNotice (Cutoffs (lbrCutoffInputs lbr) (lbrWithheldCutoffs lbr)) (overObject (<> KM.fromList panelFields) (slimLCIAPanel (toJSON lbr))))
+                                (withCutoffNotice (Cutoffs (lbrCutoffInputs lbr) (lbrWithheldCutoffs lbr) []) (overObject (<> KM.fromList panelFields) (slimLCIAPanel (toJSON lbr))))
                 except (toolSuccessJson rid <$> filterScoringSets (map ssName (mcScoringSets mc)) wantedSets enriched)
 
 {- | What each impact category weighs in every score of every set, by set then

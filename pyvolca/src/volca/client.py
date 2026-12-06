@@ -209,6 +209,10 @@ class ChainRefused(VoLCAError):
     would count them as zero (wire revision 124). The message names the main
     ones; the supply chain of the process names them all. Loading the database
     that supplies them lifts the refusal.
+
+    The chain may instead run a process the allocation gate refused, such as a
+    block of several products kept whole: the message names it and why. A
+    database read under an allocation key that divides it lifts the refusal.
     """
 
 

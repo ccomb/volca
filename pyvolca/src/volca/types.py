@@ -866,10 +866,12 @@ class UnsolvableActivity:
 @dataclass
 class RefusedActivity:
     """A process of a batch whose chain reaches inputs that only a database not
-    loaded would supply: a score would count them as zero, so the engine
-    refuses it (wire revision 124).
+    loaded would supply, or runs a process the allocation gate refused (a
+    block of several products kept whole): a score would count them as zero,
+    so the engine refuses it (wire revision 124).
 
-    ``count`` is how many such inputs the chain reaches, ``reason`` the
+    ``count`` is how many such inputs the chain reaches (1 for a process the
+    allocation gate refused), ``reason`` the
     sentence a single score of this process is refused with, naming the main
     ones. ``parameter_set`` is the position of the set it is refused at, when
     the batch gave sets.

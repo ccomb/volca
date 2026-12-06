@@ -13,6 +13,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
+import qualified Data.Text as T
 import Test.Hspec
 
 import API.Types (CutoffInput (..), WithheldCutoffs (..))
@@ -22,8 +23,10 @@ import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIn
 import Database.Loader (GapReason (..), GapReport (..), gapReportForLoaded)
 import Database.Manager (CachePolicy (..), clearMethodMappingCacheForDb, getGapIndex, initDatabaseManager)
 import Impact (LicencedSolution (..), WithheldPart (..), partitionByLicence)
+import Service (ServiceError (ChainRefused))
+import qualified Service.Aggregate as Agg
 import qualified SharedSolver as SS
-import TestHelpers (linkDatabases, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, techInput, units)
+import TestHelpers (linkDatabases, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, techInput, units)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -168,7 +171,7 @@ spec = do
             db <- mainDb
             sol <- solve [] "main" db (actR, rFlow)
             metBy (indexIn [("main", db)]) (shown sol)
-                `shouldBe` Cutoffs [cutoff "main" "M" 6.5 2 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "main" "M" 6.5 2 noNameMatch] [] []
 
         it "keeps apart one product named from two absent suppliers, as the gap report does" $ do
             -- R asks 1 kg of M of mill A and 2 kg of M of mill B; neither mill is loaded.
@@ -204,9 +207,9 @@ spec = do
                 dbs = [("consumer", linked), ("supplier", supplier)]
             sol <- solve [("supplier", supplier)] "consumer" linked (actR, rFlow)
             metBy (indexIn dbs) (shown sol)
-                `shouldBe` Cutoffs [cutoff "supplier" "K" 0.5 1 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "supplier" "K" 0.5 1 noNameMatch] [] []
             metBy (indexIn dbs) (partitionByLicence M.empty (S.singleton "supplier") (asChecked sol))
-                `shouldBe` Cutoffs [] [WithheldCutoffs "supplier" 1 1]
+                `shouldBe` Cutoffs [] [WithheldCutoffs "supplier" 1 1] []
 
         it "lists an input whose source identity no database holds" $ do
             db <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo absentAct mFlow 0.5])])
@@ -233,7 +236,7 @@ spec = do
             sol <- solve [] "main" db (actR, rFlow)
             let twice = sol{SS.csScalings = NE.head (SS.csScalings sol) NE.:| NE.toList (SS.csScalings sol)}
             metBy (indexIn [("main", db)]) (shown twice)
-                `shouldBe` Cutoffs [cutoff "main" "M" 13 2 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "main" "M" 13 2 noNameMatch] [] []
 
         it "says nothing when every input is supplied" $ do
             db <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo actP pFlow 2]), ((actP, pFlow), mkActivity "P" [reference pFlow])])
@@ -323,6 +326,17 @@ spec = do
             sol <- solve [("supplier", supplier)] "consumer" linked (actR, rFlow)
             refusal (checked (indexIn [("consumer", linked), ("supplier", supplier)]) S.empty sol)
                 `shouldBe` Just ReachesUnallocated{crProcess = Just "dairy", crDatabase = "supplier", crWhy = "2 product outputs kept whole by the allocation key this database was read under: a database derived from it under another key divides them"}
+
+        it "refuses every aggregate that sums the chain, naming the block" $ do
+            db <- dairyDb 1
+            solver <- mkSolverFromDb db "main"
+            pid <- maybe (fail "no such process") pure (M.lookup (actR, rFlow) (dbProcessIdLookup db))
+            let summed scope =
+                    Agg.aggregate defaultUnitConfig shippedGeographies (dbBioFlows db) (dbUnits db) db "main" solver (mkDepLookupFromMap M.empty) (\_ d -> pure (gapIndexOf d)) (processIdToText db pid) (Agg.emptyAggregateParams scope)
+                refusedNaming = \case
+                    Left (ChainRefused sentence) -> "\"dairy\"" `T.isInfixOf` sentence
+                    _ -> False
+            traverse (fmap refusedNaming . summed) [Agg.ScopeSupplyChain, Agg.ScopeBiosphere, Agg.ScopeConsumption] >>= (`shouldBe` [True, True, True])
 
         it "names no process of a database whose licence keeps its detail" $ do
             db <- dairyDb 1
