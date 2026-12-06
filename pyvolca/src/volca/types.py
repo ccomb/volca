@@ -4478,7 +4478,7 @@ class LifeCycleModels:
 @dataclass(frozen=True)
 class AggregateScores:
     """The scores of the aggregated datasets, under the methods of a loaded
-    collection; with ``models``, a life cycle model of each, and with
+    method collection; with ``models``, a life cycle model of each, and with
     ``unit_scores``, the scores of the flows each unit process writes itself,
     for its reference amount as written."""
 

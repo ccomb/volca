@@ -2098,7 +2098,7 @@ class Client:
 
         ``aggregates`` (:class:`Aggregates`, ILCD only, wire revision 136)
         writes chosen processes a second time as aggregated datasets, with the
-        scores of a collection, life cycle models and the scores of each unit
+        scores of a method collection, life cycle models and the scores of each unit
         process when asked; with ``flows_like`` they name the flows as the
         unit processes do (wire revision 138). ``declarations``
         (:class:`ComplianceDeclarations`, ILCD only, wire revision 137) writes

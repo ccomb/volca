@@ -1175,7 +1175,7 @@ revision 135.
 
 ``aggregates`` (`Aggregates`, ILCD only, wire revision 136)
 writes chosen processes a second time as aggregated datasets, with the
-scores of a collection, life cycle models and the scores of each unit
+scores of a method collection, life cycle models and the scores of each unit
 process when asked; with ``flows_like`` they name the flows as the
 unit processes do (wire revision 138). ``declarations``
 (`ComplianceDeclarations`, ILCD only, wire revision 137) writes
@@ -4673,7 +4673,7 @@ Serialise to the wire shape consumed by SubstitutionRequest.
 ### `AggregateScores`
 
 The scores of the aggregated datasets, under the methods of a loaded
-collection; with ``models``, a life cycle model of each, and with
+method collection; with ``models``, a life cycle model of each, and with
 ``unit_scores``, the scores of the flows each unit process writes itself,
 for its reference amount as written.
 
