@@ -172,6 +172,7 @@ library
                      , Zip
                      , ILCD.Common
                      , ILCD.Declarations
+                     , ILCD.LifeCycleModel
                      , ILCD.Parameters
                      , ILCD.Parser
                      , OlcaSchema.Package
@@ -341,6 +342,7 @@ test-suite lca-tests
                      , ServerSpec
                      , IdleSpec
                      , ReplSpec
+                     , ILCDLifeCycleModelSpec
                      , ILCDParserSpec
                      , SupplyChainSpec
                      , HotspotSpec
