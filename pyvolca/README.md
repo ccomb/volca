@@ -1137,7 +1137,7 @@ form you can compare or filter on, and ``result.steps_tried`` lists the
 rungs the cascade walked before the one that answered. ``collection``
 names the collection to read when several carry the method.
 
-##### `Client.export_database(fmt: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None) -> bytes`
+##### `Client.export_database(fmt: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None, flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None, software: str | None = None, aggregates: Aggregates | None = None, declarations: ComplianceDeclarations | None = None) -> bytes`
 
 Export a loaded database, returning the bytes of a zip: the export
 with its metadata.
@@ -1160,6 +1160,27 @@ release declared (see `set_release`) is named as such.
 asks for them anyway and warns that it did. ``package="ro-crate"``
 asks for the default by name, with a `DeprecationWarning`; it
 keeps working until pyvolca 1.0 removes it.
+
+``flows_like`` writes every emission and resource under the name and
+identifier of the one target flow it is the same as: a
+`FlowListTarget`, `DatabaseTarget` or
+`MethodCollectionTarget`, or several, asked in order. The
+report on every flow, ``FLOW-RENAMING.csv``, comes beside the file;
+with ``metadata=False`` the bytes are then a zip of the two. Needs wire
+revision 131, 133 for several targets. ``software`` names the download
+and the package's page after a software `list_software` lists;
+it renames no flow, which ``flows_like`` does, with a
+`FlowListTarget` of the list the software links to. Needs wire
+revision 135.
+
+``aggregates`` (`Aggregates`, ILCD only, wire revision 136)
+writes chosen processes a second time as aggregated datasets, with the
+scores of a method collection, life cycle models and the scores of each unit
+process when asked; with ``flows_like`` they name the flows as the
+unit processes do (wire revision 138). ``declarations``
+(`ComplianceDeclarations`, ILCD only, wire revision 137) writes
+on every dataset its owner and the profile of the Environmental
+Footprint it meets.
 
 An engine before wire revision 135 is asked for ``ro-crate`` by name,
 and its package keeps the file under ``payload/``; one before 49
@@ -1186,13 +1207,15 @@ What the format cannot carry faithfully arrives in the
 `warnings`, one `ExportNoteWarning` per note. Raises VoLCAError
 on an HTTP error, including a collection that is not loaded.
 
-##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None) -> None`
+##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None, flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None, software: str | None = None, aggregates: Aggregates | None = None, declarations: ComplianceDeclarations | None = None) -> None`
 
 Export a database (see `export_database`) and write it to a file:
 a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
-A modified database exports only with its metadata, so ``metadata=False``
-on one raises VoLCAError rather than write a zip under the file's name.
+A modified database exports only with its metadata, and an export
+under other flow names comes with its renaming report, so
+``metadata=False`` on either raises VoLCAError rather than write a zip
+under the file's name.
 
 ##### `Client.finalize_database(db_name: str | None = None) -> dict`
 
@@ -1644,6 +1667,12 @@ The typed entries carry ``depends_on``, so callers can derive
 cross-DB dependency sets from declared topology rather than
 hardcoding allowlists.
 
+##### `Client.list_flow_lists()`
+
+The lists of flows the engine's configuration names, each
+``{"name", "description"}``, which an export names its flows after
+with ``flows_like=FlowListTarget(name)``. Needs wire revision 131.
+
 ##### `Client.list_method_collections()`
 
 List every method collection the engine knows (loaded or staged).
@@ -1674,6 +1703,14 @@ List reference-data sets of one ``kind`` (loaded, staged, or built-in).
 
 Each entry carries ``name``, ``displayName``, ``status``, ``isAuto``
 (a built-in bundled set) and ``entryCount``.
+
+##### `Client.list_software()`
+
+The software the engine's configuration names, each
+``{"name", "description", "formats", "flowList"}``: the formats it
+reads, the first being the one proposed, and the list of flows it
+links to, when one is configured. An export is written for one with
+``software=name``. Needs wire revision 132.
 
 ##### `Client.load_database(db_name: str) -> dict`
 
@@ -2379,6 +2416,22 @@ No-op if a healthy server is already reachable on ``base_url``.
 ##### `Server.stop()`
 
 Stop the server via shutdown endpoint, then terminate process.
+
+### `EFRules`
+
+The rules a primary dataset of the Environmental Footprint follows.
+
+### `EFVersion`
+
+A version of the Environmental Footprint a dataset declares.
+
+### `RatingLevel`
+
+The level a review gives one aspect of a dataset's quality.
+
+### `ReviewIndependence`
+
+How independent of the dataset its review is.
 
 ### `TechRole`
 
@@ -4617,6 +4670,149 @@ database does not change.
 
 Serialise to the wire shape consumed by SubstitutionRequest.
 
+### `AggregateScores`
+
+The scores of the aggregated datasets, under the methods of a loaded
+method collection; with ``models``, a life cycle model of each, and with
+``unit_scores``, the scores of the flows each unit process writes itself,
+for its reference amount as written.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `collection` | `str` | _required_ |
+| `models` | `LifeCycleModels \| None` | None |
+| `unit_scores` | `bool` | False |
+
+### `Aggregates`
+
+Processes an ILCD export writes a second time as aggregated datasets,
+each holding its whole chain's emissions and resources for one unit of its
+product. ``processes`` are process ids, as `Client.get_activity`
+takes them. Without ``scores`` the datasets state no score.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `processes` | `collections.abc.Sequence[str]` | _required_ |
+| `scores` | `AggregateScores \| None` | None |
+
+### `ComplianceDeclarations`
+
+What an ILCD export writes on every process and aggregated dataset: its
+owner and the profile of the Environmental Footprint it meets, with the
+contacts and sources these cite. The engine checks the values (a reviewer
+named once, a link that is http or https, a score from 1 to 5) and says
+which one it refuses.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `owner` | `DatasetContact` | _required_ |
+| `profile` | `SupportingProfile \| PrimaryProfile` | _required_ |
+
+### `DatabaseTarget`
+
+Name the export's flows after a loaded database's.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+
+### `DatasetContact`
+
+A person or organisation the declarations name: the owner, a reviewer.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+| `email` | `str \| None` | None |
+
+### `DatasetReview`
+
+The review of a primary dataset.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `independence` | `Union[ReviewIndependence, Literal['accredited-third-party', 'independent-external', 'independent-panel']]` | _required_ |
+| `reviewers` | `collections.abc.Sequence[DatasetContact]` | _required_ |
+| `report` | `ReviewReport` | _required_ |
+| `quality` | `ReviewQuality` | _required_ |
+
+### `FlowListTarget`
+
+Name the export's flows after a list of flows the engine's
+configuration names, as `Client.list_flow_lists` lists them.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+
+### `LifeCycleModels`
+
+A life cycle model beside each aggregated dataset: every process of its
+chain, as many times as it takes part, at these parameter values, which
+the aggregated datasets are computed at too. None given: the defaults.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `parameters` | `collections.abc.Sequence[ParameterValue]` | () |
+
+### `MethodCollectionTarget`
+
+Name the export's flows after those a loaded method collection
+characterises (``"EF-3.1"`` for the flows of the Environmental Footprint).
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+
+### `PrimaryProfile`
+
+A primary dataset of the Environmental Footprint, reviewed under its rules.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
+| `rules` | `Union[EFRules, Literal['pef-method', 'oef-method', 'pefcr-requirements', 'oefsr-requirements']]` | _required_ |
+| `review` | `DatasetReview` | _required_ |
+
+### `ReviewQuality`
+
+The five aspects of quality a review of a primary dataset rates.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `technological` | `ReviewRating` | _required_ |
+| `time` | `ReviewRating` | _required_ |
+| `geographical` | `ReviewRating` | _required_ |
+| `precision` | `ReviewRating` | _required_ |
+| `overall` | `ReviewRating` | _required_ |
+
+### `ReviewRating`
+
+One aspect of a dataset's quality: a level, and a score from 1 (best) to 5.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `level` | `Union[RatingLevel, Literal['very-good', 'good', 'fair']]` | _required_ |
+| `score` | `float` | _required_ |
+
+### `ReviewReport`
+
+The complete report of a review, and where to read it.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `title` | `str` | _required_ |
+| `link` | `str \| None` | None |
+
+### `SupportingProfile`
+
+A dataset that supports a study of the Environmental Footprint without
+being its primary data: no review asked.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
+
 ### `ReducedModel`
 
 An activity's scores as a function of some of its parameters, from `Client.reduced_model`.
@@ -5105,6 +5301,10 @@ Type alias: `Union[TechnosphereExchange, BiosphereExchange, WasteExchange]`.
 ### `RefDataKind`
 
 Type alias: `Literal['flow-synonyms', 'compartment-mappings', 'units']`.
+
+### `FlowsTarget`
+
+Type alias: `Union[FlowListTarget, DatabaseTarget, MethodCollectionTarget]`.
 
 <!-- END: api-reference -->
 

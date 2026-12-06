@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'pyvolca/**'
+      # The export request the engine's suite reads too: pyvolca must still send it.
+      - 'test-data/export-requests/**'
       - '.github/workflows/pyvolca.yml'
 
 concurrency:

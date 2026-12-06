@@ -42,25 +42,27 @@ revision only matter to a client that opted out of that check with
 KNOWN_WIRE = 138
 """The newest wire revision this pyvolca understands (revision 138 let an
 ILCD database export write aggregated datasets with flows named after a
-target, which this client does not ask yet; revision 137 let an
+target, which ``aggregates`` with ``flows_like`` of ``export_database()`` asks; revision 137 let an
 ILCD database export declare an owner and a profile of the Environmental
-Footprint on every process, which this client does not ask yet; revision 136 let an
+Footprint on every process, which ``declarations`` of ``export_database()`` asks; revision 136 let an
 ILCD database export write processes a second time as aggregated datasets,
-with a life cycle model of each,
-which this client does not ask yet; revision 135 made a
+with a life cycle model of each, which ``aggregates`` of
+``export_database()`` asks; revision 135 made a
 database export its file with its metadata by default, which
-``export_database()`` asks, the file alone through ``metadata=False``;
+``export_database()`` asks, the file alone through ``metadata=False``, and
+wrote an export for a software, which its ``software`` asks;
 revision 134 sent the
 notes of an export with their levels in the ``X-Volca-Export-Report`` header,
 which ``export_database()`` and ``export_method_collection()`` surface as
 ``ExportNoteWarning``; revision 133 let a
 database export name several targets for its elementary flows, asked in order,
-which this client does not ask yet; revision 132 listed the
-software the configuration names on the ``software`` route, which this client
-does not ask yet; revision 131 let a
+which a list given to ``flows_like`` asks; revision 132 listed the
+software the configuration names on the ``software`` route, which
+``list_software()`` reads; revision 131 let a
 database export write its elementary flows under the names of a list of flows,
 a database or a method collection, and listed the configured lists on the
-``flow-lists`` route, which this client does not ask yet; revision 130 created an
+``flow-lists`` route, which ``flows_like`` of ``export_database()`` and
+``list_flow_lists()`` ask; revision 130 created an
 empty method collection and imported an impact category into it from the text
 of a method CSV, which ``create_method_collection()`` and
 ``import_method_category()`` ask; revision 129 created an

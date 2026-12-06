@@ -1,0 +1,32 @@
+{
+  "format": "ilcd",
+  "flowsLike": [{"methodCollection": "EF-3.1"}, {"flowList": "fixture"}, {"database": "agribalyse"}],
+  "software": "openLCA",
+  "aggregates": {
+    "processes": ["aa000001-0000-0000-0000-000000000000_product-a-uuid"],
+    "collection": "EF-3.1",
+    "models": {"parameters": [{"name": "weight", "value": 0.4, "process": "aa000001-0000-0000-0000-000000000000_product-a-uuid"}, {"name": "yield", "value": 2.5}]},
+    "unitScores": true
+  },
+  "declarations": {
+    "owner": {"name": "Data owner", "email": "owner@example.org"},
+    "profile": {
+      "primary": {
+        "ef": "3.1",
+        "rules": "pef-method",
+        "review": {
+          "independence": "independent-external",
+          "reviewers": [{"name": "First reviewer", "email": "reviewer@example.org"}, {"name": "Data owner"}],
+          "report": {"title": "Review of the data", "link": "https://example.org/review.pdf"},
+          "quality": {
+            "technological": {"level": "very-good", "score": 1},
+            "time": {"level": "good", "score": 2},
+            "geographical": {"level": "fair", "score": 3},
+            "precision": {"level": "good", "score": 2},
+            "overall": {"level": "good", "score": 2.25}
+          }
+        }
+      }
+    }
+  }
+}

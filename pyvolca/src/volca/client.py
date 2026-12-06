@@ -53,6 +53,12 @@ from typing import Any, Iterable, Literal, Sequence, get_args
 import requests
 
 from .types import (
+    Aggregates,
+    ComplianceDeclarations,
+    DatabaseTarget,
+    FlowListTarget,
+    FlowsTarget,
+    MethodCollectionTarget,
     UnitDefinition,
     Activity,
     ActivityComparison,
@@ -2051,6 +2057,10 @@ class Client:
         *,
         metadata: bool = True,
         package: str | None = None,
+        flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None,
+        software: str | None = None,
+        aggregates: Aggregates | None = None,
+        declarations: ComplianceDeclarations | None = None,
     ) -> bytes:
         """Export a loaded database, returning the bytes of a zip: the export
         with its metadata.
@@ -2073,6 +2083,27 @@ class Client:
         asks for them anyway and warns that it did. ``package="ro-crate"``
         asks for the default by name, with a :class:`DeprecationWarning`; it
         keeps working until pyvolca 1.0 removes it.
+
+        ``flows_like`` writes every emission and resource under the name and
+        identifier of the one target flow it is the same as: a
+        :class:`FlowListTarget`, :class:`DatabaseTarget` or
+        :class:`MethodCollectionTarget`, or several, asked in order. The
+        report on every flow, ``FLOW-RENAMING.csv``, comes beside the file;
+        with ``metadata=False`` the bytes are then a zip of the two. Needs wire
+        revision 131, 133 for several targets. ``software`` names the download
+        and the package's page after a software :meth:`list_software` lists;
+        it renames no flow, which ``flows_like`` does, with a
+        :class:`FlowListTarget` of the list the software links to. Needs wire
+        revision 135.
+
+        ``aggregates`` (:class:`Aggregates`, ILCD only, wire revision 136)
+        writes chosen processes a second time as aggregated datasets, with the
+        scores of a method collection, life cycle models and the scores of each unit
+        process when asked; with ``flows_like`` they name the flows as the
+        unit processes do (wire revision 138). ``declarations``
+        (:class:`ComplianceDeclarations`, ILCD only, wire revision 137) writes
+        on every dataset its owner and the profile of the Environmental
+        Footprint it meets.
 
         An engine before wire revision 135 is asked for ``ro-crate`` by name,
         and its package keeps the file under ``payload/``; one before 49
@@ -2106,7 +2137,26 @@ class Client:
                     "ask either package or metadata=False, not both: the first asks "
                     "for the export with its metadata, the second for the file alone"
                 )
+        targets = _flows_targets(flows_like)
+        if fmt_norm != "ilcd" and (aggregates is not None or declarations is not None):
+            raise VoLCAError("aggregates and declarations are written by the ILCD export only")
+        if targets:
+            self._require_wire(131 if len(targets) == 1 else 133, "export_database(flows_like=...)", engine_hint="0.20.0")
+        if software is not None:
+            self._require_wire(135, "export_database(software=...)", engine_hint="0.20.0")
+        if aggregates is not None:
+            self._require_wire(138 if targets else 136, "export_database(aggregates=...)" + (" with flows_like" if targets else ""), engine_hint="0.21.0")
+        if declarations is not None:
+            self._require_wire(137, "export_database(declarations=...)", engine_hint="0.21.0")
         body: dict = {"format": fmt_norm}
+        if targets:
+            body["flowsLike"] = targets[0].to_wire() if len(targets) == 1 else [t.to_wire() for t in targets]
+        if software is not None:
+            body["software"] = software
+        if aggregates is not None:
+            body["aggregates"] = aggregates.to_wire()
+        if declarations is not None:
+            body["declarations"] = declarations.to_wire()
         target = self._db(db_name)
         if not metadata and self._is_modified(target):
             warnings.warn(
@@ -2193,6 +2243,22 @@ class Client:
         """
         self._require_wire(41, "licences", engine_hint="0.15.0")
         return self._json(self._session.get(f"{self.base_url}/api/v1/licences"))
+
+    def list_flow_lists(self) -> list[dict]:
+        """The lists of flows the engine's configuration names, each
+        ``{"name", "description"}``, which an export names its flows after
+        with ``flows_like=FlowListTarget(name)``. Needs wire revision 131."""
+        self._require_wire(131, "list_flow_lists", engine_hint="0.20.0")
+        return self._json(self._session.get(f"{self.base_url}/api/v1/flow-lists"))
+
+    def list_software(self) -> list[dict]:
+        """The software the engine's configuration names, each
+        ``{"name", "description", "formats", "flowList"}``: the formats it
+        reads, the first being the one proposed, and the list of flows it
+        links to, when one is configured. An export is written for one with
+        ``software=name``. Needs wire revision 132."""
+        self._require_wire(132, "list_software", engine_hint="0.20.0")
+        return self._json(self._session.get(f"{self.base_url}/api/v1/software"))
 
     def set_release(self, release: dict | None, db_name: str | None = None) -> dict | None:
         """Declare which published database an uploaded database is.
@@ -2299,19 +2365,41 @@ class Client:
         *,
         metadata: bool = True,
         package: str | None = None,
+        flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None,
+        software: str | None = None,
+        aggregates: Aggregates | None = None,
+        declarations: ComplianceDeclarations | None = None,
     ) -> None:
         """Export a database (see :meth:`export_database`) and write it to a file:
         a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
-        A modified database exports only with its metadata, so ``metadata=False``
-        on one raises VoLCAError rather than write a zip under the file's name."""
+        A modified database exports only with its metadata, and an export
+        under other flow names comes with its renaming report, so
+        ``metadata=False`` on either raises VoLCAError rather than write a zip
+        under the file's name."""
         target = self._db(db_name)
         if not metadata and self._is_modified(target):
             raise VoLCAError(
                 f"{target} was modified: it exports only with its metadata, which carry its "
                 f"changes report, so {out_path} would hold a zip, not the file alone"
             )
-        Path(out_path).write_bytes(self.export_database(fmt, db_name=db_name, metadata=metadata, package=package))
+        if not metadata and flows_like is not None:
+            raise VoLCAError(
+                f"an export under other flow names comes with its renaming report, "
+                f"so {out_path} would hold a zip, not the file alone: ask for its metadata"
+            )
+        Path(out_path).write_bytes(
+            self.export_database(
+                fmt,
+                db_name=db_name,
+                metadata=metadata,
+                package=package,
+                flows_like=flows_like,
+                software=software,
+                aggregates=aggregates,
+                declarations=declarations,
+            )
+        )
 
     def _is_modified(self, db_name: str) -> bool:
         return any(db.name == db_name and db.modified for db in self.list_databases())
@@ -4568,3 +4656,15 @@ def _resolve_wire_name(py_name: str, op: _Operation) -> str | None:
         if candidate in spec_params:
             return candidate
     return None
+
+
+def _flows_targets(flows_like: FlowsTarget | Sequence[FlowsTarget] | None) -> tuple:
+    """The targets ``flows_like`` names, in order; none for ``None``."""
+    if flows_like is None:
+        return ()
+    if isinstance(flows_like, (FlowListTarget, DatabaseTarget, MethodCollectionTarget)):
+        return (flows_like,)
+    targets = tuple(flows_like)
+    if not targets:
+        raise VoLCAError("flows_like names at least one target")
+    return targets

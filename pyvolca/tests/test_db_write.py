@@ -1100,3 +1100,139 @@ class TestSetRelease:
         call = self._put(client, session, None)
         assert call[1]["data"] == "null"
         assert call[1]["headers"] == {"Content-Type": "application/json"}
+
+
+def _every_option_request() -> dict:
+    """The request the engine's own suite reads too: one source of truth for the wire spelling."""
+    import json
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[2] / "test-data" / "export-requests" / "ilcd-every-option.json"
+    if not path.exists():
+        pytest.skip("engine source not alongside; nothing to compare against")
+    return json.loads(path.read_text())
+
+
+class TestExportOptions:
+    @pytest.fixture(autouse=True)
+    def _engine_at_138(self, mocked_client):
+        _at_wire(mocked_client[0], 138)
+
+    def test_every_option_sent_as_the_engine_reads_it(self, mocked_client):
+        from volca import (
+            AggregateScores,
+            Aggregates,
+            ComplianceDeclarations,
+            DatabaseTarget,
+            DatasetContact,
+            DatasetReview,
+            FlowListTarget,
+            LifeCycleModels,
+            MethodCollectionTarget,
+            ParameterValue,
+            PrimaryProfile,
+            ReviewQuality,
+            ReviewRating,
+            ReviewReport,
+        )
+
+        client, session = mocked_client
+        _raw(session, b"x")
+        process = "aa000001-0000-0000-0000-000000000000_product-a-uuid"
+        owner = DatasetContact("Data owner", "owner@example.org")
+        client.export_database(
+            "ilcd",
+            flows_like=[MethodCollectionTarget("EF-3.1"), FlowListTarget("fixture"), DatabaseTarget("agribalyse")],
+            software="openLCA",
+            aggregates=Aggregates(
+                [process],
+                AggregateScores("EF-3.1", LifeCycleModels([ParameterValue("weight", 0.4, process), ParameterValue("yield", 2.5)]), unit_scores=True),
+            ),
+            declarations=ComplianceDeclarations(
+                owner,
+                PrimaryProfile(
+                    "3.1",
+                    "pef-method",
+                    DatasetReview(
+                        "independent-external",
+                        [DatasetContact("First reviewer", "reviewer@example.org"), DatasetContact("Data owner")],
+                        ReviewReport("Review of the data", "https://example.org/review.pdf"),
+                        ReviewQuality(
+                            ReviewRating("very-good", 1),
+                            ReviewRating("good", 2),
+                            ReviewRating("fair", 3),
+                            ReviewRating("good", 2),
+                            ReviewRating("good", 2.25),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        assert session.post.call_args[1]["json"] == _every_option_request()
+
+    def test_one_target_sent_as_an_object_an_older_engine_reads(self, mocked_client):
+        from volca import MethodCollectionTarget
+
+        client, session = mocked_client
+        _at_wire(client, 131)
+        _raw(session, b"x")
+        client.export_database("ilcd", flows_like=MethodCollectionTarget("EF-3.1"))
+        assert session.post.call_args[1]["json"] == {"format": "ilcd", "flowsLike": {"methodCollection": "EF-3.1"}, "package": "ro-crate"}
+
+    def test_aggregates_without_scores_send_the_processes_alone(self, mocked_client):
+        from volca import Aggregates
+
+        client, session = mocked_client
+        _raw(session, b"x")
+        client.export_database("ilcd", aggregates=Aggregates(["p"]))
+        assert session.post.call_args[1]["json"] == {"format": "ilcd", "aggregates": {"processes": ["p"]}}
+
+    @pytest.mark.parametrize(
+        ("wire", "options"),
+        [
+            (130, lambda v: {"flows_like": v.MethodCollectionTarget("EF-3.1")}),
+            (132, lambda v: {"flows_like": [v.MethodCollectionTarget("EF-3.1"), v.FlowListTarget("x")]}),
+            (134, lambda v: {"software": "openLCA"}),
+            (135, lambda v: {"aggregates": v.Aggregates(["p"])}),
+            (136, lambda v: {"declarations": v.ComplianceDeclarations(v.DatasetContact("o"), v.SupportingProfile("3.1"))}),
+            (137, lambda v: {"aggregates": v.Aggregates(["p"]), "flows_like": v.MethodCollectionTarget("EF-3.1")}),
+        ],
+    )
+    def test_each_option_refused_by_an_engine_one_revision_short(self, mocked_client, wire, options):
+        import volca
+
+        client, session = mocked_client
+        _at_wire(client, wire)
+        with pytest.raises(VoLCAError, match="needs engine wire revision"):
+            client.export_database("ilcd", **options(volca))
+        session.post.assert_not_called()
+
+    def test_aggregates_and_declarations_refused_outside_ilcd(self, mocked_client):
+        from volca import Aggregates
+
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="ILCD export only"):
+            client.export_database("ecospold2", aggregates=Aggregates(["p"]))
+        session.post.assert_not_called()
+
+    def test_empty_target_list_refused_before_request(self, mocked_client):
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="at least one target"):
+            client.export_database("ilcd", flows_like=[])
+        session.post.assert_not_called()
+
+    def test_empty_process_list_and_unknown_level_refused_by_the_types(self):
+        from volca import Aggregates, ReviewRating
+
+        with pytest.raises(ValueError, match="at least one"):
+            Aggregates([])
+        with pytest.raises(ValueError, match="very-good"):
+            ReviewRating("great", 1)
+
+    def test_file_alone_under_other_names_refused_before_request(self, mocked_client, tmp_path):
+        from volca import MethodCollectionTarget
+
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="renaming report"):
+            client.export_to_file("ilcd", str(tmp_path / "out.zip"), metadata=False, flows_like=MethodCollectionTarget("EF-3.1"))
+        session.post.assert_not_called()

@@ -4400,3 +4400,275 @@ class DatabaseComparison:
             raise ValueError("a limit truncated the comparison; ask for it without one to get every pair")
         differing = [PairedActivities(c.matched_on, c.comparison.base, c.comparison.other) for c in self.changed + self.redated]
         return differing + self.unchanged
+
+
+# ---------------------------------------------------------------------------
+# What a database export asks beyond its format: the names its flows take,
+# the processes it writes a second time as aggregated datasets, and the
+# declarations an ILCD export writes on every dataset.
+
+
+def _member(kind: Any, value: Any, where: str) -> Any:
+    """``value`` as a member of ``kind``, from the member or its wire string."""
+    try:
+        return kind(value)
+    except ValueError:
+        valid = ", ".join(repr(m.value) for m in kind)
+        raise ValueError(f"{where} must be one of {valid}; got {value!r}") from None
+
+
+def _non_empty(items: Sequence[Any], where: str) -> tuple:
+    """``items`` as a tuple, refused when it holds none: the engine reads the list as non-empty."""
+    if isinstance(items, str) or not items:
+        raise ValueError(f"{where} names at least one")
+    return tuple(items)
+
+
+@dataclass(frozen=True)
+class FlowListTarget:
+    """Name the export's flows after a list of flows the engine's
+    configuration names, as :meth:`Client.list_flow_lists` lists them."""
+
+    name: str
+
+    def to_wire(self) -> dict:
+        return {"flowList": self.name}
+
+
+@dataclass(frozen=True)
+class DatabaseTarget:
+    """Name the export's flows after a loaded database's."""
+
+    name: str
+
+    def to_wire(self) -> dict:
+        return {"database": self.name}
+
+
+@dataclass(frozen=True)
+class MethodCollectionTarget:
+    """Name the export's flows after those a loaded method collection
+    characterises (``"EF-3.1"`` for the flows of the Environmental Footprint)."""
+
+    name: str
+
+    def to_wire(self) -> dict:
+        return {"methodCollection": self.name}
+
+
+FlowsTarget = Union[FlowListTarget, DatabaseTarget, MethodCollectionTarget]
+"""One target an export names its flows after."""
+
+
+@dataclass(frozen=True)
+class LifeCycleModels:
+    """A life cycle model beside each aggregated dataset: every process of its
+    chain, as many times as it takes part, at these parameter values, which
+    the aggregated datasets are computed at too. None given: the defaults."""
+
+    parameters: Sequence[ParameterValue] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "parameters", tuple(self.parameters))
+
+    def to_wire(self) -> dict:
+        return {"parameters": [p.to_wire() for p in self.parameters]}
+
+
+@dataclass(frozen=True)
+class AggregateScores:
+    """The scores of the aggregated datasets, under the methods of a loaded
+    method collection; with ``models``, a life cycle model of each, and with
+    ``unit_scores``, the scores of the flows each unit process writes itself,
+    for its reference amount as written."""
+
+    collection: str
+    models: LifeCycleModels | None = None
+    unit_scores: bool = False
+
+
+@dataclass(frozen=True)
+class Aggregates:
+    """Processes an ILCD export writes a second time as aggregated datasets,
+    each holding its whole chain's emissions and resources for one unit of its
+    product. ``processes`` are process ids, as :meth:`Client.get_activity`
+    takes them. Without ``scores`` the datasets state no score."""
+
+    processes: Sequence[str]
+    scores: AggregateScores | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "processes", _non_empty(self.processes, "Aggregates.processes"))
+
+    def to_wire(self) -> dict:
+        wire: dict = {"processes": list(self.processes)}
+        if self.scores is not None:
+            wire["collection"] = self.scores.collection
+            if self.scores.models is not None:
+                wire["models"] = self.scores.models.to_wire()
+            if self.scores.unit_scores:
+                wire["unitScores"] = True
+        return wire
+
+
+class EFVersion(_StrEnum):
+    """A version of the Environmental Footprint a dataset declares."""
+
+    EF_2_0 = "2.0"
+    EF_3_0 = "3.0"
+    EF_3_1 = "3.1"
+    EF_4_0 = "4.0"
+
+
+EFVersionLike = Union[EFVersion, Literal["2.0", "3.0", "3.1", "4.0"]]
+
+
+class EFRules(_StrEnum):
+    """The rules a primary dataset of the Environmental Footprint follows."""
+
+    PEF_METHOD = "pef-method"
+    OEF_METHOD = "oef-method"
+    PEFCR_REQUIREMENTS = "pefcr-requirements"
+    OEFSR_REQUIREMENTS = "oefsr-requirements"
+
+
+EFRulesLike = Union[EFRules, Literal["pef-method", "oef-method", "pefcr-requirements", "oefsr-requirements"]]
+
+
+class ReviewIndependence(_StrEnum):
+    """How independent of the dataset its review is."""
+
+    ACCREDITED_THIRD_PARTY = "accredited-third-party"
+    INDEPENDENT_EXTERNAL = "independent-external"
+    INDEPENDENT_PANEL = "independent-panel"
+
+
+ReviewIndependenceLike = Union[ReviewIndependence, Literal["accredited-third-party", "independent-external", "independent-panel"]]
+
+
+class RatingLevel(_StrEnum):
+    """The level a review gives one aspect of a dataset's quality."""
+
+    VERY_GOOD = "very-good"
+    GOOD = "good"
+    FAIR = "fair"
+
+
+RatingLevelLike = Union[RatingLevel, Literal["very-good", "good", "fair"]]
+
+
+@dataclass(frozen=True)
+class DatasetContact:
+    """A person or organisation the declarations name: the owner, a reviewer."""
+
+    name: str
+    email: str | None = None
+
+    def to_wire(self) -> dict:
+        return _drop_none({"name": self.name, "email": self.email})
+
+
+@dataclass(frozen=True)
+class ReviewRating:
+    """One aspect of a dataset's quality: a level, and a score from 1 (best) to 5."""
+
+    level: RatingLevelLike
+    score: float
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "level", _member(RatingLevel, self.level, "ReviewRating.level"))
+
+    def to_wire(self) -> dict:
+        return {"level": str(self.level), "score": self.score}
+
+
+@dataclass(frozen=True)
+class ReviewQuality:
+    """The five aspects of quality a review of a primary dataset rates."""
+
+    technological: ReviewRating
+    time: ReviewRating
+    geographical: ReviewRating
+    precision: ReviewRating
+    overall: ReviewRating
+
+    def to_wire(self) -> dict:
+        return {f.name: getattr(self, f.name).to_wire() for f in dataclasses.fields(self)}
+
+
+@dataclass(frozen=True)
+class ReviewReport:
+    """The complete report of a review, and where to read it."""
+
+    title: str
+    link: str | None = None
+
+    def to_wire(self) -> dict:
+        return _drop_none({"title": self.title, "link": self.link})
+
+
+@dataclass(frozen=True)
+class DatasetReview:
+    """The review of a primary dataset."""
+
+    independence: ReviewIndependenceLike
+    reviewers: Sequence[DatasetContact]
+    report: ReviewReport
+    quality: ReviewQuality
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "independence", _member(ReviewIndependence, self.independence, "DatasetReview.independence"))
+        object.__setattr__(self, "reviewers", _non_empty(self.reviewers, "DatasetReview.reviewers"))
+
+    def to_wire(self) -> dict:
+        return {
+            "independence": str(self.independence),
+            "reviewers": [r.to_wire() for r in self.reviewers],
+            "report": self.report.to_wire(),
+            "quality": self.quality.to_wire(),
+        }
+
+
+@dataclass(frozen=True)
+class SupportingProfile:
+    """A dataset that supports a study of the Environmental Footprint without
+    being its primary data: no review asked."""
+
+    ef: EFVersionLike
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ef", _member(EFVersion, self.ef, "SupportingProfile.ef"))
+
+    def to_wire(self) -> dict:
+        return {"supporting": {"ef": str(self.ef)}}
+
+
+@dataclass(frozen=True)
+class PrimaryProfile:
+    """A primary dataset of the Environmental Footprint, reviewed under its rules."""
+
+    ef: EFVersionLike
+    rules: EFRulesLike
+    review: DatasetReview
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "ef", _member(EFVersion, self.ef, "PrimaryProfile.ef"))
+        object.__setattr__(self, "rules", _member(EFRules, self.rules, "PrimaryProfile.rules"))
+
+    def to_wire(self) -> dict:
+        return {"primary": {"ef": str(self.ef), "rules": str(self.rules), "review": self.review.to_wire()}}
+
+
+@dataclass(frozen=True)
+class ComplianceDeclarations:
+    """What an ILCD export writes on every process and aggregated dataset: its
+    owner and the profile of the Environmental Footprint it meets, with the
+    contacts and sources these cite. The engine checks the values (a reviewer
+    named once, a link that is http or https, a score from 1 to 5) and says
+    which one it refuses."""
+
+    owner: DatasetContact
+    profile: SupportingProfile | PrimaryProfile
+
+    def to_wire(self) -> dict:
+        return {"owner": self.owner.to_wire(), "profile": self.profile.to_wire()}
