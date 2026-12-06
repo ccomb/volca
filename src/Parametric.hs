@@ -15,6 +15,7 @@ module Parametric (
     describeParameterRefusal,
     instantiate,
     parameterised,
+    lineAt,
     recorded,
     databaseParametersRead,
     databaseParametersIn,
@@ -109,6 +110,18 @@ candidates db databaseWide ownByProcess =
                , (pid, act) <- zip [0 ..] (V.toList (dbActivities db))
                , any (`M.member` databaseWide) (M.keys (lowered (databaseParametersRead act (dbParameters db))))
                ]
+
+{- | A line of a process at its own values, those named set to the values
+given by lowered name, or why its formula gives no number there. A line with
+no formula is its amount. The process's database parameters are not read: for
+a process that reads none, as an ILCD process copies its own.
+-}
+lineAt :: Values -> Activity -> Exchange -> Either Text Double
+lineAt set act ex = case exchangeFormula ex of
+    Nothing -> Right (exchangeAmount ex)
+    Just ExchangeFormula{efText = formula} -> do
+        value <- first Expr.describeRefusal (Expr.evaluate Expr.Volca (valuesAt (scopeWith (activityParameters act) M.empty (namedLines act)) M.empty set) formula)
+        if isNaN value || isInfinite value then Left ("the formula gives no finite number: " <> T.pack (show value)) else Right value
 
 -- | The database at the settings with the activities that moved in it, or why it has none.
 parameterised :: UnitConfig -> Database -> [Setting] -> Either Text (M.Map ProcessId Activity, Database)

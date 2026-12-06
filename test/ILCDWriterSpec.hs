@@ -791,6 +791,36 @@ spec = describe "ILCD.Writer round-trip" $ do
         db <- loadFixture
         length (processPaths (ilcdFiles defaultWriteOptions db)) `shouldBe` M.size (sdbActivities db)
 
+    describe "life cycle models read back" $ do
+        it "keep the values of the model as a scenario, and its target at those values" $ do
+            db <- withParameters <$> loadFixture
+            let atTwo = scenarioAt 2 2 db
+                (opts, key) = modelled db atTwo
+            back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
+                writeILCDDatabase opts dir db >>= either (fail . T.unpack) pure
+                parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+            let systems = sdbProductSystems back
+            concat [[(redefinedName r, redefinedValue r) | r <- parameterSetValues set] | s <- systems, set <- systemSets s] `shouldContain` [("u", 2)]
+            map systemTarget systems `shouldBe` [exchangeAmount ex | Just a <- [M.lookup key (sdbActivities atTwo)], ex <- exchanges a, exchangeIsReference ex]
+
+        it "link an input to the supplier the model names, ahead of the reader's ranking" $
+            withSystemTempDirectory "ilcd-model-links" $ \dir -> do
+                writeILCDDatabase defaultWriteOptions dir twoMakersDb >>= either (fail . T.unpack) pure
+                before <- parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+                let idOf name = case [a | ((a, _), act) <- M.toList (sdbActivities before), activityName act == name] of
+                        [a] -> pure a
+                        found -> fail ("one process named " <> T.unpack name <> " expected, found " <> show (length found))
+                    linksOf db = [(techFlowId ex, techActivityLinkId ex) | act <- M.elems (sdbActivities db), activityName act == "consumer", ex@TechnosphereExchange{techRole = Input} <- exchanges act]
+                makerA <- idOf "A maker"
+                makerB <- idOf "B maker"
+                user <- idOf "consumer"
+                linksOf before `shouldBe` [(fProdU, Just makerA)]
+                createDirectoryIfMissing True (dir </> "lifecyclemodels")
+                BS.writeFile (dir </> "lifecyclemodels" </> "feeding.xml") (modelFeeding makerB fProdU user)
+                after <- parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
+                linksOf after `shouldBe` [(fProdU, Just makerB)]
+                map systemName (sdbProductSystems after) `shouldBe` ["B feeds the consumer"]
+
     describe "checkILCDExportable" $ do
         it "accepts a single-output database" $ do
             db <- loadFixture
@@ -1167,6 +1197,55 @@ oneActivityDb bios exs =
             , activityDates = noDates
             , activityEdition = noEdition
             }
+
+{- | Two makers of product P at two places, and a consumer of it whose input
+states no place: the reader links it to the first maker by name.
+-}
+twoMakersDb :: SimpleDatabase
+twoMakersDb =
+    (oneActivityDb M.empty [refProductEx])
+        { sdbActivities =
+            M.fromList
+                [ ((makerAU, fProdU), maker "A maker" "FR")
+                , ((makerBU, fProdU), maker "B maker" "DE")
+                , ((userU, otherU), (maker "consumer" "FR"){activityLines = packExchanges [refProductEx{techFlowId = otherU}, refProductEx{techRole = Input, techAmount = 2}]})
+                ]
+        , sdbTechFlows = M.fromList [(fProdU, fProduct), (otherU, fProduct{tfId = otherU, tfName = "product O"})]
+        }
+  where
+    maker :: Text -> Text -> Activity
+    maker name place = case M.elems (sdbActivities (oneActivityDb M.empty [refProductEx])) of
+        act : _ -> act{activityName = name, activityLocation = place}
+        [] -> error "oneActivityDb holds one activity"
+
+makerAU, makerBU, userU, otherU :: UUID
+makerAU = read "bbbbbbbb-0000-4000-8000-0000000000a1"
+makerBU = read "bbbbbbbb-0000-4000-8000-0000000000a2"
+userU = read "bbbbbbbb-0000-4000-8000-0000000000a3"
+otherU = read "bbbbbbbb-0000-4000-8000-0000000000c2"
+
+-- | A life cycle model in which the first process given feeds the flow given to the second, its reference.
+modelFeeding :: UUID -> UUID -> UUID -> BS.ByteString
+modelFeeding supplier flow user =
+    TE.encodeUtf8 $
+        T.unlines
+            [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+            , "<lifeCycleModelDataSet xmlns=\"http://eplca.jrc.ec.europa.eu/ILCD/LifeCycleModel/2017\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\" version=\"1.1\">"
+            , "  <lifeCycleModelInformation>"
+            , "    <dataSetInformation><common:UUID>cccccccc-0000-4000-8000-000000000001</common:UUID><name><baseName xml:lang=\"en\">B feeds the consumer</baseName></name></dataSetInformation>"
+            , "    <quantitativeReference><referenceToReferenceProcess>1</referenceToReferenceProcess></quantitativeReference>"
+            , "    <technology><processes>"
+            , "      <processInstance dataSetInternalID=\"0\" multiplicationFactor=\"2\">"
+            , "        <referenceToProcess refObjectId=\"" <> UUID.toText supplier <> "\" type=\"process data set\" version=\"01.00.000\"/>"
+            , "        <connections><outputExchange flowUUID=\"" <> UUID.toText flow <> "\"><downstreamProcess flowUUID=\"" <> UUID.toText flow <> "\" id=\"1\"/></outputExchange></connections>"
+            , "      </processInstance>"
+            , "      <processInstance dataSetInternalID=\"1\" multiplicationFactor=\"1\">"
+            , "        <referenceToProcess refObjectId=\"" <> UUID.toText user <> "\" type=\"process data set\" version=\"01.00.000\"/>"
+            , "      </processInstance>"
+            , "    </processes></technology>"
+            , "  </lifeCycleModelInformation>"
+            , "</lifeCycleModelDataSet>"
+            ]
 
 refProductEx :: Exchange
 refProductEx = TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing

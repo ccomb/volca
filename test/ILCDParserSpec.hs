@@ -582,7 +582,7 @@ spec = do
                         , ((actUUID2, prodUUID2), at "FR" (named "electricity production" (activityWithRefExchange flowUUID1)))
                         ]
                 idx = buildSupplierIndex activities
-                act = fixActivityExchanges idx (inputFrom "FR" (activityWithInputExchange flowUUID1))
+                act = fixActivityExchanges idx M.empty UUID.nil (inputFrom "FR" (activityWithInputExchange flowUUID1))
             [techActivityLinkId e | e@TechnosphereExchange{} <- exchanges act] `shouldBe` [Just actUUID2]
 
         it "falls back to the ranking when no process sits at the stated location" $ do
@@ -592,7 +592,7 @@ spec = do
                         , ((actUUID2, prodUUID2), at "FR" (named "electricity production" (activityWithRefExchange flowUUID1)))
                         ]
                 idx = buildSupplierIndex activities
-                act = fixActivityExchanges idx (inputFrom "CN" (activityWithInputExchange flowUUID1))
+                act = fixActivityExchanges idx M.empty UUID.nil (inputFrom "CN" (activityWithInputExchange flowUUID1))
             [techActivityLinkId e | e@TechnosphereExchange{} <- exchanges act] `shouldBe` [Just actUUID1]
 
     -- -------------------------------------------------------------------
@@ -602,7 +602,7 @@ spec = do
         it "resolves input exchange flow UUID to supplier (actUUID, prodUUID)" $ do
             let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" GivesOut NE.:| [])]
                 act = activityWithInputExchange flowUUID1
-                fixed = fixActivityExchanges idx act
+                fixed = fixActivityExchanges idx M.empty UUID.nil act
             case exchanges fixed of
                 [TechnosphereExchange{techFlowId = fid, techActivityLinkId = Just alink}] -> do
                     fid `shouldBe` prodUUID1
@@ -612,7 +612,7 @@ spec = do
         it "leaves input exchange unchanged when flow UUID not in index" $ do
             let idx = M.empty
                 act = activityWithInputExchange flowUUID1
-                fixed = fixActivityExchanges idx act
+                fixed = fixActivityExchanges idx M.empty UUID.nil act
             case exchanges fixed of
                 [TechnosphereExchange{techFlowId = fid}] ->
                     fid `shouldBe` flowUUID1
@@ -621,7 +621,7 @@ spec = do
         it "does not touch output (reference) exchanges" $ do
             let idx = M.fromList [(flowUUID1, ILCDProducer actUUID1 prodUUID1 "" GivesOut NE.:| [])]
                 act = activityWithRefExchange flowUUID1
-                fixed = fixActivityExchanges idx act
+                fixed = fixActivityExchanges idx M.empty UUID.nil act
             case exchanges fixed of
                 [TechnosphereExchange{techFlowId = fid, techRole = role}] -> do
                     fid `shouldBe` flowUUID1 -- unchanged

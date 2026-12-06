@@ -32,7 +32,7 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_, void)
+import Control.Monad (foldM, forM_, unless, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
 import Data.Bifunctor (first)
@@ -66,6 +66,7 @@ import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
 import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.LifeCycleModel (Connected (..), LineKey, ModelRaw, firstChoices, lineKeyOf, parseModelXML, productSystems)
 import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
@@ -190,22 +191,25 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> (erLeftOut (iprEdition raw), keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> (erLeftOut (iprEdition raw), rpRenamed (readParameters raw), keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
     processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
-    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map fst (M.elems processes)))
+    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning [leftOut | (leftOut, _, _) <- M.elems processes])
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
     -- Step 5: Build ActivityMap
-    let activityMap = buildActivityMap (M.map snd processes)
+    let activityMap = buildActivityMap (M.map (\(_, _, keyed) -> keyed) processes)
+        -- The names a model's values must be looked up under, as each process's parameters were read.
+        renamed = M.map (\(_, names, _) -> names) processes
 
     literature <- ExceptT $ parseSources (dir </> "sources")
+    models <- liftIO $ readModels (dir </> "lifecyclemodels")
 
     -- Step 6: Fix supplier links (name-based, like SimaPro)
     let techFlows = withWasteReferences wasteFlowDB activityMap techFlowDB
         bioFlows = withFinalWastes wasteFlowDB activityMap bioFlowDB
         simpleDb = SimpleDatabase activityMap techFlows bioFlows wasteFlowDB unitDB noDocumentation{dbdocLiterature = literature} M.empty [] (referenceConventionOf ILCDProcess)
-    fixedDb <- liftIO $ fixILCDActivityLinks simpleDb
+    fixedDb <- liftIO $ fixILCDActivityLinks renamed models simpleDb
     liftIO $
         reportProgress Info $
             printf
@@ -1474,8 +1478,9 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
 {- | One process declaring a flow as its reference, where it declares it, and
 whether it takes that flow in rather than giving it out.
 
-The location is carried because an ILCD exchange states one of its own, and
-that is the only thing in the file that says which producer an input meant.
+The location is carried because an ILCD exchange states one of its own, and,
+short of a life cycle model naming the supplier, that is the only thing in the
+package that says which producer an input meant.
 -}
 data ILCDProducer = ILCDProducer
     { ipActivity :: !UUID
@@ -1501,12 +1506,53 @@ names the flow, never the process.
 -}
 type SupplierIndex = M.Map UUID (NE.NonEmpty ILCDProducer)
 
-fixILCDActivityLinks :: SimpleDatabase -> IO SimpleDatabase
-fixILCDActivityLinks db = do
+{- | The database with each input linked: to the supplier the life cycle
+models agree on, else by the line's location and the ranking; and with each
+model as a product system.
+-}
+fixILCDActivityLinks :: M.Map UUID (M.Map Text Text) -> M.Map UUID ModelRaw -> SimpleDatabase -> IO SimpleDatabase
+fixILCDActivityLinks renamed models db = do
     let idx = buildSupplierIndex (sdbActivities db)
+        connected = firstChoices (makes idx) productUnit (sdbActivities db) models
+        (systems, systemNotes) = productSystems (sdbActivities db) renamed models
     reportProgress Info $ printf "Built supplier index with %d entries for ILCD linking" (M.size idx)
     mapM_ (reportProgress Warning) (sharedProducts idx)
-    return db{sdbActivities = M.map (fixActivityExchanges idx) (sdbActivities db)}
+    mapM_ (reportProgress Warning . T.unpack) (cnNotes connected <> systemNotes)
+    unless (M.null models) $
+        reportProgress Info $
+            printf
+                "Read %d life cycle model(s): %d input(s) linked as a model says, %d left to the ranking because models disagree, %d scenario(s)"
+                (M.size models)
+                (M.size (cnChoices connected))
+                (cnDisputed connected)
+                (length [() | s <- systems, not (null (systemSets s))])
+    return db{sdbActivities = M.mapWithKey (fixActivityExchanges idx (cnChoices connected) . fst) (sdbActivities db), sdbProductSystems = systems}
+  where
+    makes :: SupplierIndex -> ProcessRef -> Bool
+    makes idx (ProcessRef activity flow) = maybe False (any (\p -> ipActivity p == activity && ipReference p == GivesOut)) (M.lookup flow idx)
+
+    productUnit :: Bool -> UUID -> Maybe UUID
+    productUnit isTech flow
+        | isTech = tfUnitId <$> M.lookup flow (sdbTechFlows db)
+        | otherwise = wfUnitId <$> M.lookup flow (sdbWasteFlows db)
+
+{- | The life cycle models of a package, by UUID, saying what could not be read.
+A package without a @lifecyclemodels/@ directory has none.
+-}
+readModels :: FilePath -> IO (M.Map UUID ModelRaw)
+readModels dir = do
+    present <- doesDirectoryExist dir
+    if not present
+        then pure M.empty
+        else do
+            outcome <- readIndexed dir parseModelXML
+            case outcome of
+                Left why -> M.empty <$ reportProgress Warning ("The life cycle models are not read: " <> T.unpack why)
+                Right indexed -> do
+                    mapM_ (reportProgress Warning . T.unpack) (ixSuperseded indexed)
+                    let (unread, models) = M.mapEither id (ixByUUID indexed)
+                    forM_ (M.toList unread) $ \(uuid, why) -> reportProgress Warning ("Life cycle model " <> UUID.toString uuid <> " is not read: " <> T.unpack why)
+                    pure models
 
 {- | How many product flows more than one process makes, said once.
 
@@ -1549,8 +1595,8 @@ buildSupplierIndex activities =
     supplierOrder act actUUID prodUUID =
         (activityIsObsolete act, activityName act, activityLocation act, actUUID, prodUUID)
 
-fixActivityExchanges :: SupplierIndex -> Activity -> Activity
-fixActivityExchanges idx act =
+fixActivityExchanges :: SupplierIndex -> M.Map LineKey ProcessRef -> UUID -> Activity -> Activity
+fixActivityExchanges idx choices activity act =
     act{activityLines = packExchanges (map fixEx (exchanges act))}
   where
     -- Only relink plain @Input@ exchanges. @ReferenceInput@ is the activity's
@@ -1558,11 +1604,11 @@ fixActivityExchanges idx act =
     -- (it is a reference exchange) but rewriting it would point the activity
     -- at itself and erase the role, breaking 'activityNormFactor'.
     fixEx ex@TechnosphereExchange{techFlowId = fid, techRole = Input, techLocation = loc} =
-        case supplierFor loc fid of
-            Just p ->
+        case modelled ex <|> ranked (supplierFor loc fid) of
+            Just (ProcessRef supplier product') ->
                 ex
-                    { techFlowId = ipProduct p
-                    , techActivityLinkId = Just (ipActivity p)
+                    { techFlowId = product'
+                    , techActivityLinkId = Just supplier
                     }
             Nothing -> ex
     fixEx ex@TechnosphereExchange{} = ex
@@ -1571,17 +1617,24 @@ fixActivityExchanges idx act =
     -- reference, by the same lookup as a technosphere input. A treatment
     -- taking it in is another taker of it, never its supplier.
     fixEx ex@WasteExchange{waFlowId = fid, waIsInput = True, waLocation = loc} =
-        case supplierAmong ((== GivesOut) . ipReference) loc fid of
-            Just p ->
+        case modelled ex <|> ranked (supplierAmong ((== GivesOut) . ipReference) loc fid) of
+            Just (ProcessRef supplier product') ->
                 ex
-                    { waFlowId = ipProduct p
-                    , waActivityLinkId = Just (ipActivity p)
+                    { waFlowId = product'
+                    , waActivityLinkId = Just supplier
                     }
             Nothing -> ex
     fixEx ex@WasteExchange{} = ex
 
-    {- The exchange's own location is the only thing an ILCD file says about
-    which producer an input meant, so a process there answers ahead of the
+    -- The supplier the life cycle models agree on comes before any the file leaves to the reader.
+    modelled :: Exchange -> Maybe ProcessRef
+    modelled ex = M.lookup (lineKeyOf activity ex) choices
+
+    ranked :: Maybe ILCDProducer -> Maybe ProcessRef
+    ranked = fmap (\p -> ProcessRef (ipActivity p) (ipProduct p))
+
+    {- Short of a model, the exchange's own location is the only thing an ILCD
+    package says about which producer an input meant, so a process there answers ahead of the
     ranking. Where the file says nothing, or names a location no producer of
     that flow sits at, the ranking answers instead. -}
     supplierFor :: ExchangeLocation -> UUID -> Maybe ILCDProducer

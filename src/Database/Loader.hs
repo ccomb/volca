@@ -731,6 +731,8 @@ History of manual bumps:
 - 99: Activity record gained activityEdition (the reference year, the year
      its data is valid until and the version a dataset states), and an ILCD
      process keeps its description, technology and time period.
+- 100: an ILCD package's life cycle models link the inputs they connect and
+     are kept as product systems, with their parameter values as a scenario.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -738,7 +740,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 99
+     in hi `xor` lo `xor` 100
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

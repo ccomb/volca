@@ -1281,7 +1281,8 @@ description r = case r of
         "A database's scenarios: name and parameter values, as {process?, name, \
         \value}. To score one, send its values as a scoring request's parameters. \
         \Marked shipped: come with the database (an openLCA package's parameter \
-        \sets, named after their product system); others saved on it, which \
+        \sets, or the values of an ILCD package's life cycle models, named after \
+        \their product system or model); others saved on it, which \
         \databases read from the configuration cannot hold. One an edit made \
         \unusable (parameter removed, say) carries the problem."
     SaveScenario ->
