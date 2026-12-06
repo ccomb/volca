@@ -52,7 +52,7 @@ import Servant (Headers, ServerError, errBody, errHTTPCode, getHeaders, getRespo
 import Service (resolveActivityAndProcessId)
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
 import System.Directory (createDirectoryIfMissing, listDirectory)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeBaseName, takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (buildFromSimple, drained, install, kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
@@ -231,6 +231,12 @@ lciaResults xml = [(attribute "refObjectId=\"" chunk, read (T.unpack (attribute 
 agreesWith :: [(UUID.UUID, Double)] -> [(Text, Double)] -> Bool
 agreesWith scores results = sort (map fst results) == sort (map (UUID.toText . fst) scores) && and [abs (r - s) <= 1e-9 * max 1 (abs s) | (m, s) <- scores, (n, r) <- results, n == UUID.toText m]
 
+-- | The identifier of every flow a process's lines point at.
+flowsReferred :: Text -> [Text]
+flowsReferred xml = [T.takeWhile (/= '"') (T.drop (T.length key) (snd (T.breakOn key chunk))) | chunk <- drop 1 (T.splitOn "<referenceToFlowDataSet " xml)]
+  where
+    key = "refObjectId=\""
+
 -- | The sample's first process, by its activity's identifier.
 sampleA :: Text
 sampleA = "aa000001-0000-0000-0000-000000000000"
@@ -250,9 +256,15 @@ once it is checked that they rebuild the aggregated dataset's emissions: the
 emissions of each process read back, times its factor, summed.
 -}
 rebuiltModel :: Text -> IO [(Text, Double)]
-rebuiltModel asked = do
-    res <- exportAs (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (asked :| []) (Just "plain-indicators") (Just (ModelsRequest [])) Nothing)}
-    files <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+rebuiltModel asked = rebuiltFrom . unzipped . getResponse =<< either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) pure =<< exportAs (modelled asked)
+
+-- | An ILCD export of the process given, with its aggregated dataset, its scores and its model.
+modelled :: Text -> DatabaseExportRequest
+modelled asked = (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (asked :| []) (Just "plain-indicators") (Just (ModelsRequest [])) Nothing)}
+
+-- | What 'rebuiltModel' checks, on the files of an export.
+rebuiltFrom :: [(FilePath, BL.ByteString)] -> IO [(Text, Double)]
+rebuiltFrom files = do
     back <- withSystemTempDirectory "ilcd-models" $ \dir -> do
         for_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BL.writeFile (dir </> path) bytes
         parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
@@ -516,9 +528,35 @@ spec = do
         it "refuses aggregated datasets in another format than ILCD" $
             (statusOf <$> exportAs (asking "ecospold2"){derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}) `shouldReturn` Just 400
 
-        it "refuses aggregated datasets with flows named after a target" $
-            withSimaProLists $ \dbm -> do
-                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ilcd"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "simapro" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}))
+        it "names the flows of the aggregated datasets and of the models after a target, as the unit processes do" $
+            withRenamingManager $ \dbm -> do
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (modelled sampleA){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "fixture" :| []))}))
+                outer <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+                files <- maybe (fail "expected the export beside its report") (pure . unzipped) (lookup "sample.zip" outer)
+                let aggregated = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "processes/" `isPrefixOf` path, "<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes]
+                    flowFiles = [T.pack (takeBaseName path) | (path, _) <- files, "flows/" `isPrefixOf` path]
+                    pointedAt = [ref | xml <- aggregated, ref <- flowsReferred xml]
+                (length aggregated, "5b3c1a52-8f0e-4c55-9d0e-3a0c2f7e9b11" `elem` pointedAt) `shouldBe` (1, True)
+                filter (`notElem` flowFiles) pointedAt `shouldBe` []
+                schemaErrors [(path, BL.toStrict bytes) | (path, bytes) <- files] >>= (`shouldBe` "")
+                _ <- rebuiltFrom files
+                pure ()
+
+        it "writes the unit processes named after a target the same with or without aggregated datasets" $
+            withRenamingManager $ \dbm -> do
+                let like = Just (FlowsLikeTargets (LikeFlowList "fixture" :| []))
+                    unitProcesses req = do
+                        res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" req))
+                        outer <- either (\e -> fail ("expected an export, got " <> show (errHTTPCode e))) (pure . unzipped . getResponse) res
+                        files <- maybe (fail "expected the export beside its report") (pure . unzipped) (lookup "sample.zip" outer)
+                        pure [(path, bytes) | (path, bytes) <- files, "processes/" `isPrefixOf` path, not ("<typeOfDataSet>LCI result</typeOfDataSet>" `BC.isInfixOf` BL.toStrict bytes)]
+                alone <- unitProcesses (asking "ilcd"){derMetadata = Just False, derFlowsLike = like}
+                withAggregates <- unitProcesses (asking "ilcd"){derMetadata = Just False, derFlowsLike = like, derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}
+                withAggregates `shouldBe` alone
+
+        it "refuses aggregated datasets with flows named after a target in another format than ILCD" $
+            withRenamingManager $ \dbm -> do
+                res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (asking "ecospold2"){derFlowsLike = Just (FlowsLikeTargets (LikeFlowList "fixture" :| [])), derAggregates = Just (AggregatesRequest (sampleA :| []) Nothing Nothing Nothing)}))
                 statusOf res `shouldBe` Just 400
 
         it "answers 404 for a process the database does not hold" $
