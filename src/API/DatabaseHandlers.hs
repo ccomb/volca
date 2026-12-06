@@ -273,7 +273,7 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
+import Database.Export (AggregatedDatasets (..), Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, readPackageFactors)
@@ -1146,23 +1146,22 @@ exportDatabaseHandler dbName req = do
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
-    beyond <- case (targets, derAggregates req) of
-        (Nothing, Nothing) -> pure (WrittenAsIs, [])
-        (Just named, Nothing) -> pure (FlowsNamedLike (fmap (renameContext tables . snd) named), [])
-        (Just _, Just _) -> failWith err400 "Aggregated datasets cannot be written with flowsLike: their inventories name the database's own emissions and resources."
-        (Nothing, Just asked)
+    (aggregated, aggregateNotes) <- case derAggregates req of
+        Nothing -> pure (Nothing, [])
+        Just asked
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
-            | otherwise -> (\a -> (WithAggregates (agnMade a) (agnScenario a) (agnUnitScores a), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
+            | otherwise -> (\a -> (Just (AggregatedDatasets (agnMade a) (agnScenario a) (agnUnitScores a)), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
+    let beyond = Beyond (fmap (renameContext tables . snd) <$> targets) aggregated
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) (fst beyond) (derDeclarations req)) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req)) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
             (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
-        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> snd beyond <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where

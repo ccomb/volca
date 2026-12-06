@@ -18,6 +18,8 @@ module Database.Export (
     serializeDatabase,
     ExportedAs (..),
     Beyond (..),
+    AggregatedDatasets (..),
+    writtenAsIs,
     Exported (..),
     ExportBytes (..),
     bytesOf,
@@ -40,14 +42,15 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
-import Database.ExportNote (ExportNote (..), NoteLevel (..), changed)
+import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 
 import qualified BrightwayExcel.Writer as BE
+import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
-import Database.FlowRenaming (Decision (..), RenameContext, RenamingTables (..), ReportRow (..), renameElementaryFlows, renamingFile)
+import Database.FlowRenaming (Decision (..), RenameContext, Renaming, RenamingTables (..), ReportRow (..), inventoryRenamed, renamed, renamingFile, renamingOf)
 import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
@@ -104,19 +107,29 @@ data ExportedAs = ExportedAs
     , eaDeclarations :: !(Maybe Declarations)
     }
 
-{- | What an export does beyond writing the database: nothing, name its
-elementary flows after targets, or write processes a second time as
-aggregated datasets, which only ILCD holds. Never both of the last two: the
-renamed flows are not those the aggregated inventories name.
+{- | What an export does beyond writing the database: name its elementary
+flows after targets, write processes a second time as aggregated datasets,
+which only ILCD holds, both, or neither. With both, the aggregated
+inventories and the life cycle models name the flows as the unit processes do.
 -}
-data Beyond
-    = WrittenAsIs
-    | FlowsNamedLike !(NonEmpty RenameContext)
-    | {- | And the database at the values the life cycle models set their
-      processes to, when they set any, and the scores each unit process states,
-      when they are asked.
-      -}
-      WithAggregates !(M.Map (UUID, UUID) ILCD.Aggregate) !(Maybe Database) !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+data Beyond = Beyond
+    { byRenaming :: !(Maybe (NonEmpty RenameContext))
+    , byAggregates :: !(Maybe AggregatedDatasets)
+    }
+
+-- | The database written as it is.
+writtenAsIs :: Beyond
+writtenAsIs = Beyond Nothing Nothing
+
+{- | The aggregated datasets asked, the database at the values the life cycle
+models set their processes to, when they set any, and the scores each unit
+process states, when they are asked.
+-}
+data AggregatedDatasets = AggregatedDatasets
+    { adMade :: !(M.Map (UUID, UUID) ILCD.Aggregate)
+    , adScenario :: !(Maybe Database)
+    , adUnitScores :: !(M.Map (UUID, UUID) [ILCD.ImpactResult])
+    }
 
 {- | The bytes of a database written, and how they come: built whole in memory,
 so their size is known for the asking, or written as they are read, so they
@@ -181,7 +194,7 @@ the report on every flow comes back beside the bytes.
 -}
 serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
 serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations} db
-    | not (M.null aggregates), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
+    | isJust (byAggregates beyond), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
     | isJust declarations, fmt /= ILCDProcess = Left "Declarations are written by the ILCD export only."
     | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
         -- Each writer runs its own check*Exportable and returns 'Left' on a database
@@ -194,7 +207,10 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
                 let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
                  in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
         EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
-        ILCDProcess -> dependencies >>= \deps -> bimap Whole (ILCD.splitWarnings sdb <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = modelled <$> scenario, ILCD.woUnitResults = unitResults, ILCD.woDeclarations = declarations} sdb
+        ILCDProcess -> do
+            deps <- dependencies
+            (aggregates, atValues, aggregateNotes) <- aggregatedAsWritten
+            bimap Whole ((aggregateNotes <> ILCD.splitWarnings sdb) <>) <$> ILCD.writeILCDArchiveWithNotes ILCD.defaultWriteOptions{ILCD.woDependencies = deps, ILCD.woUnits = units, ILCD.woAggregates = aggregates, ILCD.woScenario = atValues, ILCD.woUnitResults = unitResults, ILCD.woDeclarations = declarations} sdb
         BrightwayExcel -> dependencies >>= \deps -> first Whole <$> BE.renderWorkbookWithWarnings BE.defaultWriterConfig{BE.wcDatabaseName = name, BE.wcDependencies = deps, BE.wcUnits = units} sdb
         OpenLcaImpactCategory ->
             Left "openLCA JSON-LD export is not supported"
@@ -205,24 +221,39 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             Left "cannot export to an unknown format"
   where
     units = rtUnits tables
-    renaming = case beyond of
-        FlowsNamedLike targets -> Just targets
-        WrittenAsIs -> Nothing
-        WithAggregates{} -> Nothing
+    asked = maybe M.empty adMade (byAggregates beyond)
+    unitResults = maybe M.empty adUnitScores (byAggregates beyond)
     -- Only the processes of the models are read at the values, so only they are carried.
-    modelled :: Database -> ILCD.AtValues
-    modelled at = ILCD.AtValues (simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems aggregates), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]])
-    (aggregates, scenario, unitResults) = case beyond of
-        WithAggregates asked at unitScores -> (asked, at, unitScores)
-        WrittenAsIs -> (M.empty, Nothing, M.empty)
-        FlowsNamedLike _ -> (M.empty, Nothing, M.empty)
-    (renamed, renamedReport) = case renaming of
-        Nothing -> (linked, Nothing)
-        Just ctx -> Just <$> renameElementaryFlows ctx linked
+    modelled :: Database -> SimpleDatabase
+    modelled at = simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems asked), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]]
+    decided :: Maybe (SimpleDatabase, [ReportRow], Renaming)
+    decided = (`renamingOf` linked) <$> byRenaming beyond
+    (named, renamedReport) = maybe (linked, Nothing) (\(written, rows, _) -> (written, Just rows)) decided
+    {- The aggregated datasets and the database at the scenario's values, under
+    the decisions that named the unit processes' flows: never a second renaming,
+    which could decide otherwise on a part of the flows. An aggregated dataset
+    whose inventory sums lines of one flow in units its renaming converts
+    differently is left out, and said. Their scores are the source flows'. -}
+    aggregatedAsWritten :: Either Text (M.Map (UUID, UUID) ILCD.Aggregate, Maybe ILCD.AtValues, [ExportNote])
+    aggregatedAsWritten = case decided of
+        Nothing -> Right (asked, ILCD.AtValues . modelled <$> scenario, [])
+        Just (_, _, renaming) -> do
+            atValues <- traverse (fmap ILCD.AtValues . renamed renaming . modelled) scenario
+            let (refused, written) = M.mapEither (\ag -> (\inventory -> ag{ILCD.agInventory = inventory}) <$> inventoryRenamed renaming (ILCD.agInventory ag)) asked
+                mixed = [processLabel key <> " (" <> T.intercalate ", " (map flowLabel (toList fids)) <> ")" | (key, fids) <- M.toList refused]
+            pure
+                ( written
+                , atValues
+                , [itemized Refused (T.pack (show (length mixed)) <> " processes are not written as aggregated datasets: their inventory sums lines of one flow in units its renaming converts differently.") mixed | not (null mixed)]
+                    <> [changed "The scores the export states are those of the flows as the database names them, before their renaming." | not (M.null asked)]
+                )
+    scenario = byAggregates beyond >>= adScenario
+    processLabel key = maybe (T.pack (show key)) activityName (M.lookup key (sdbActivities linked))
+    flowLabel fid = maybe (T.pack (show fid)) bfName (M.lookup fid (sdbBioFlows linked))
     -- A SimaPro file writes each place in SimaPro's words, and the report states the place the file writes.
     (sdb, spellingWarnings) = case fmt of
-        SimaProCSV -> SP.inSimaProWords (rtCompartments tables) renamed
-        _ -> (renamed, [])
+        SimaProCSV -> SP.inSimaProWords (rtCompartments tables) named
+        _ -> (named, [])
     report = map writtenPlace <$> renamedReport
     writtenPlace row = case rrDecision row of
         d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}

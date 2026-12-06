@@ -594,7 +594,7 @@ data DatabaseExportRequest = DatabaseExportRequest
     -- ^ The software the export is for, one the engine lists, which names the download and the page; it renames no flow, which @flowsLike@ does
     , derFlowsLike :: Maybe FlowsLikeTargets
     , derAggregates :: Maybe AggregatesRequest
-    -- ^ ILCD only, and not with @flowsLike@, whose renamed flows its inventories would not name
+    -- ^ ILCD only; with @flowsLike@, its inventories and models name the flows as the unit processes do, and its scores are the source flows'
     , derDeclarations :: Maybe Declarations
     {- ^ ILCD only: @{"owner": {"name", "email"?}, "profile": {"supporting": {"ef"}}}@,
     or @{"primary": {"ef", "rules", "review"}}@ as the profile; written on
