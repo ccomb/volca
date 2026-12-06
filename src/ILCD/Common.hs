@@ -25,6 +25,7 @@ module ILCD.Common (
     CommentParts (..),
     commentParts,
     extensionNamespace,
+    schemaPercent,
 ) where
 
 import qualified Data.ByteString as BS
@@ -75,6 +76,22 @@ it never changes.
 -}
 extensionNamespace :: Text
 extensionNamespace = "https://volca.run/ilcd"
+
+{- | A percentage as the schema's @common:Perc@ holds it: five digits at most,
+three of them after the point. 33.333333 is 33.333, 123.4567 is 123.46. A
+number of more than five digits before the point has no form the schema
+takes, and is given back whole.
+-}
+schemaPercent :: Double -> Double
+schemaPercent p
+    | isNaN p || isInfinite p || before > 5 = p
+    | otherwise = fromIntegral (round (p * scale) :: Integer) / scale
+  where
+    before :: Int
+    before = length (show (truncate (abs p) :: Integer))
+
+    scale :: Double
+    scale = 10 ^ min 3 (5 - before)
 
 {- | The file with the space some packages write before a closing tag's bracket
 (@</referenceToX >@) removed.

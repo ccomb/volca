@@ -54,7 +54,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Read as TR
 import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
-import Database.Allocation (Allocating (..), allocate)
+import Database.Allocation (Allocating (..), allocate, isCoproduct, keptWhole)
 import Network.HTTP.Types.URI (urlDecode)
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
@@ -65,7 +65,7 @@ import qualified Xeno.SAX as X
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
-import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent)
 import ILCD.LifeCycleModel (Connected (..), LineKey, ModelRaw, firstChoices, lineKeyOf, parseModelXML, productSystems)
 import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
@@ -687,7 +687,10 @@ data ProcState = ProcState
     otherwise first non-empty. Reset on each `<exchange>` open.
     -}
     , psExFullText :: !(Maybe KeptWhole)
-    -- ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
+    , psExExactShare :: !(Maybe Double)
+    {- ^ The share of the open `<exchange>` the engine writes whole in its extension slot when the schema's percentage rounds it ('schemaPercent').
+    ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
+    -}
     , psStaleComments :: ![Int]
     , psExAllocations :: ![(Int, Double)]
     {- ^ Every (internalReferenceToCoProduct, allocatedFraction) of the open
@@ -764,6 +767,7 @@ parseProcessXML bytes =
             , psLocationPool = M.empty
             , psExComment = Nothing
             , psExFullText = Nothing
+            , psExExactShare = Nothing
             , psStaleComments = []
             , psExAllocations = []
             , psAllocRef = Nothing
@@ -810,6 +814,7 @@ parseProcessXML bytes =
                 , psExLocation = ""
                 , psExComment = Nothing
                 , psExFullText = Nothing
+                , psExExactShare = Nothing
                 , psExAllocations = []
                 , psAllocRef = Nothing
                 , psAllocFraction = Nothing
@@ -883,6 +888,8 @@ parseProcessXML bytes =
         -- Under the prefix the engine writes it with: another tool's element of that name is not its own.
         | tag == "volca:fullText" && psInExchange s =
             s{psExFullText = Just (KeptWhole (accum s)), psTextAccum = []}
+        | tag == "volca:allocatedFraction" && psInExchange s =
+            s{psExExactShare = readAmount (accum s), psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
@@ -964,7 +971,7 @@ parseProcessXML bytes =
                         , ierAmount = psExAmount s
                         , ierLocation = psExLocation s
                         , ierComment = either id id comment
-                        , ierShare = soleSelfAllocation (psExInternalId s) (psExAllocations s)
+                        , ierShare = exactShare (psExExactShare s) <$> soleSelfAllocation (psExInternalId s) (psExAllocations s)
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
                         , ierStated = psExStated s
@@ -987,6 +994,12 @@ parseProcessXML bytes =
     --    So several entries yield no share at all, and the allocation gate refuses
     --    the dataset. Refused is the right answer for a form we cannot represent.
     --
+    -- The share kept whole beside the attribute, as long as the attribute is still what it rounds to.
+    exactShare :: Maybe Double -> Double -> Double
+    exactShare kept shown = case kept of
+        Just whole | schemaPercent whole == shown -> whole
+        _ -> shown
+
     soleSelfAllocation :: Int -> [(Int, Double)] -> Maybe Double
     soleSelfAllocation ownId allocations = case allocations of
         [(ref, fraction)] | ref == ownId -> Just fraction
@@ -1582,14 +1595,22 @@ buildSupplierIndex activities =
     M.map (NE.map snd . NE.sortWith fst) $
         M.fromListWith
             (<>)
-            [ (exchangeFlowId ex, (supplierOrder act actUUID prodUUID, producing act actUUID prodUUID ex) NE.:| [])
+            [ (exchangeFlowId ex, (supplierOrder act actUUID prodUUID, producing act actUUID made ex) NE.:| [])
             | ((actUUID, prodUUID), act) <- M.toList activities
-            , ex <- nonPlainExchanges act
-            , exchangeIsReference ex
+            , (made, ex) <- madeBy prodUUID act
             ]
   where
+    {- The reference under the process's own key, and each coproduct of a
+    block kept whole under its own flow, which the matrix finds in the block,
+    as the loader's index does. A coproduct written on two rows makes one
+    producer. -}
+    madeBy :: UUID -> Activity -> [(UUID, Exchange)]
+    madeBy prodUUID act =
+        [(prodUUID, ex) | ex <- nonPlainExchanges act, exchangeIsReference ex]
+            <> M.toList (M.fromListWith (\_ first' -> first') [(exchangeFlowId ex, ex) | keptWhole act, ex <- nonPlainExchanges act, isCoproduct ex])
+
     producing :: Activity -> UUID -> UUID -> Exchange -> ILCDProducer
-    producing act actUUID prodUUID ex = ILCDProducer actUUID prodUUID (activityLocation act) (if exchangeIsInput ex then TakesIn else GivesOut)
+    producing act actUUID made ex = ILCDProducer actUUID made (activityLocation act) (if exchangeIsInput ex then TakesIn else GivesOut)
 
     supplierOrder :: Activity -> UUID -> UUID -> (Bool, Text, Text, UUID, UUID)
     supplierOrder act actUUID prodUUID =

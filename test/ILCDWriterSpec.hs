@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Round-trip contract for "ILCD.Writer", the inverse of "ILCD.Parser".
@@ -96,10 +97,17 @@ roundTrip = roundTripWith defaultWriteOptions
 
 -- | 'roundTrip', written with the options given.
 roundTripWith :: WriteOptions -> SimpleDatabase -> IO SimpleDatabase
-roundTripWith opts db = withSystemTempDirectory "ilcd-writer-spec" $ \dir -> do
+roundTripWith opts = roundTripAs opts ReadDeclared
+
+-- | 'roundTrip', read back as the reading given says.
+roundTripReading :: FileReading -> SimpleDatabase -> IO SimpleDatabase
+roundTripReading = roundTripAs defaultWriteOptions
+
+roundTripAs :: WriteOptions -> FileReading -> SimpleDatabase -> IO SimpleDatabase
+roundTripAs opts reading db = withSystemTempDirectory "ilcd-writer-spec" $ \dir -> do
     writeILCDDatabase opts dir db
         >>= either (\e -> error ("ILCD write failed: " <> T.unpack e)) pure
-    r <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+    r <- parseILCDDirectory defaultUnitConfig reading dir
     case r of
         Left err -> error ("round-trip parse failed: " <> T.unpack err)
         Right db' -> pure db'
@@ -821,6 +829,54 @@ spec = describe "ILCD.Writer round-trip" $ do
                 linksOf after `shouldBe` [(fProdU, Just makerB)]
                 map systemName (sdbProductSystems after) `shouldBe` ["B feeds the consumer"]
 
+    describe "a block of several products kept whole" $ do
+        let lineOf flow act = [ex | ex <- exchanges act, exchangeFlowId ex == flow]
+            amountsOf flow db = [(activityName act, map exchangeAmount (lineOf flow act)) | ((a, _), act) <- M.toAscList (sdbActivities db), a == fActU]
+            near expected got = and (zipWith (\(n, xs) (m, ys) -> n == m && length xs == length ys && and (zipWith (\x y -> abs (x - y) < 1e-12) xs ys)) expected got) && length expected == length got
+
+        it "states each product's share, so that read as declared it is divided as its shares say" $ do
+            back <- roundTripReading ReadDeclared (dairyDb 60 40)
+            amountsOf elecU back `shouldSatisfy` near [("dairy", [3]), ("dairy", [2])]
+            amountsOf fEmitU back `shouldSatisfy` near [("dairy", [1.8]), ("dairy", [1.2])]
+
+        it "reads back whole, with its shares, and an input buying its coproduct still linked to it" $ do
+            back <- roundTripReading ReadWhole (dairyDb 60 40)
+            [exchangeDeclaredShare ex | ((a, _), act) <- M.toList (sdbActivities back), a == fActU, ex <- exchanges act, exchangeIsProductOutput ex]
+                `shouldBe` [Just (DeclaredShare 60 Nothing Nothing), Just (DeclaredShare 40 Nothing Nothing)]
+            [(exchangeFlowId ex, exchangeActivityLinkId ex) | ((a, _), act) <- M.toList (sdbActivities back), a == userU, ex@TechnosphereExchange{techRole = Input} <- exchanges act]
+                `shouldBe` [(creamU, Just fActU)]
+
+        it "writes the same files again once read back whole" $ do
+            back <- roundTripReading ReadWhole (dairyDb 60 40)
+            ilcdFiles defaultWriteOptions back `shouldBe` ilcdFiles defaultWriteOptions (dairyDb 60 40)
+
+        it "writes a share the schema's percentage cannot hold rounded, keeps it whole beside, and reads it back whole" $ do
+            let third = 100 / 3
+                files = ilcdFiles defaultWriteOptions (dairyDb third (100 - third))
+            schemaErrors files >>= (`shouldBe` "")
+            [() | (_, bytes) <- files, "allocatedFraction=\"33.333\"" `BS.isInfixOf` bytes] `shouldBe` [()]
+            back <- roundTripReading ReadWhole (dairyDb third (100 - third))
+            [dsPercent <$> exchangeDeclaredShare ex | act <- M.elems (sdbActivities back), ex <- exchanges act, exchangeIsProductOutput ex, exchangeFlowId ex == fProdU] `shouldBe` [Just third]
+            (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions (dairyDb third (100 - third)))
+            notes `shouldSatisfy` any (T.isInfixOf "more digits than the schema" . enSentence)
+
+        it "states no share on a process whose share is already applied to its lines" $ do
+            let split = oneActivityDb M.empty [refProductEx{techShare = Just (ShareDeclared (DeclaredShare 51 Nothing Nothing))}]
+            [() | (_, bytes) <- ilcdFiles defaultWriteOptions split, "<allocations>" `BS.isInfixOf` bytes] `shouldBe` []
+
+        it "states no share on a block nothing weighs, and says so" $ do
+            let unweighed = withLines fActU (\exs -> [ex{techShare = Nothing} | ex@TechnosphereExchange{techRole = Coproduct} <- exs] <> [ex | ex <- exs, not (isCoproductLine ex)]) (dairyDb 60 40)
+            [() | (_, bytes) <- ilcdFiles defaultWriteOptions unweighed, "<allocations>" `BS.isInfixOf` bytes] `shouldBe` []
+            (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions unweighed)
+            notes `shouldSatisfy` any (T.isInfixOf "written without shares" . enSentence)
+
+        it "writes an avoided product as an input of the opposite amount, which reads back as one" $ do
+            let avoiding = withLines userU (<> [(refProductEx{techFlowId = elecU, techRole = AvoidedProduct, techAmount = 0.5})]) (dairyDb 60 40)
+            back <- roundTripReading ReadWhole avoiding
+            [(techRole ex, techAmount ex) | ((a, _), act) <- M.toList (sdbActivities back), a == userU, ex@TechnosphereExchange{} <- exchanges act, techFlowId ex == elecU] `shouldBe` [(Input, -0.5)]
+            (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions avoiding)
+            notes `shouldSatisfy` any (T.isInfixOf "avoided product" . enSentence)
+
     describe "checkILCDExportable" $ do
         it "accepts a single-output database" $ do
             db <- loadFixture
@@ -1246,6 +1302,54 @@ modelFeeding supplier flow user =
             , "  </lifeCycleModelInformation>"
             , "</lifeCycleModelDataSet>"
             ]
+
+{- | A dairy kept whole, as a database read under @none@ holds it: 10 kg of
+milk and 2 kg of cream at the shares given, from 5 kWh of electricity, with
+3 kg of carbon dioxide; and a process buying 1 kg of the cream.
+-}
+dairyDb :: Double -> Double -> SimpleDatabase
+dairyDb milk cream =
+    (oneActivityDb (M.singleton fEmitU fEmission) [])
+        { sdbActivities =
+            M.fromList
+                [ ((fActU, fProdU), dairy)
+                , ((userU, otherU), (dairy{activityName = "yoghurt"}){activityLines = packExchanges [refProductEx{techFlowId = otherU}, refProductEx{techFlowId = creamU, techRole = Input}]})
+                ]
+        , sdbTechFlows = M.fromList [(fProdU, fProduct{tfName = "milk"}), (creamU, fProduct{tfId = creamU, tfName = "cream"}), (elecU, fProduct{tfId = elecU, tfName = "electricity"}), (otherU, fProduct{tfId = otherU, tfName = "yoghurt"})]
+        }
+  where
+    dairy :: Activity
+    dairy = case M.elems (sdbActivities (oneActivityDb M.empty [])) of
+        act : _ ->
+            act
+                { activityName = "dairy"
+                , activityLines =
+                    packExchanges
+                        [ refProductEx{techAmount = 10, techShare = shareOf milk}
+                        , refProductEx{techFlowId = creamU, techAmount = 2, techRole = Coproduct, techShare = shareOf cream}
+                        , refProductEx{techFlowId = elecU, techAmount = 5, techRole = Input}
+                        , BiosphereExchange fEmitU 3 fUnitU Emission "" Nothing Nothing Nothing
+                        ]
+                }
+        [] -> error "oneActivityDb holds one activity"
+
+    shareOf :: Double -> Maybe ProductShare
+    shareOf p = Just (ShareDeclared (DeclaredShare p Nothing Nothing))
+
+creamU, elecU :: UUID
+creamU = read "bbbbbbbb-0000-4000-8000-0000000000c3"
+elecU = read "bbbbbbbb-0000-4000-8000-0000000000c4"
+
+-- | The database with the lines of one activity changed.
+withLines :: UUID -> ([Exchange] -> [Exchange]) -> SimpleDatabase -> SimpleDatabase
+withLines actU change db = db{sdbActivities = M.mapWithKey (\(a, _) act -> if a == actU then act{activityLines = packExchanges (change (exchanges act))} else act) (sdbActivities db)}
+
+isCoproductLine :: Exchange -> Bool
+isCoproductLine = \case
+    TechnosphereExchange{techRole = Coproduct} -> True
+    TechnosphereExchange{} -> False
+    BiosphereExchange{} -> False
+    WasteExchange{} -> False
 
 refProductEx :: Exchange
 refProductEx = TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
