@@ -43,7 +43,7 @@ import qualified Data.Text as T
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 
 import Data.Indexing (groupInOrder)
-import Database.Allocation (producerKeyOf)
+import Database.Allocation (producerKeyOf, productsMade)
 import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, normalizeText)
 import Types
 
@@ -282,9 +282,8 @@ makersByProduct db =
     M.fromListWith
         S.union
         [ (exchangeFlowId ex, S.singleton act)
-        | ((act, _), activity) <- M.toList (sdbActivities db)
-        , ex <- nonPlainExchanges activity
-        , exchangeIsReference ex
+        | ((act, prod), activity) <- M.toList (sdbActivities db)
+        , (_, ex) <- productsMade prod activity
         ]
 
 {- | The products named by their maker, the products of one key together, with

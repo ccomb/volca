@@ -118,7 +118,7 @@ import Control.Monad
 import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import Data.Char (toLower)
-import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder)
 import Data.List (intercalate, sort, sortBy, sortOn)
@@ -153,6 +153,7 @@ import Database.Allocation (
     noExchangeShares,
     producerKeyBy,
     producerKeyOf,
+    productsMade,
  )
 import Database.CrossLinking (
     AliasMap,
@@ -1104,18 +1105,10 @@ rankedProducers keyOf unitDB activities techFlowDb =
             (<>)
             [ (keyOf (normalizeText (tfName flow)) act, producing actUUID made act ex NE.:| [])
             | ((actUUID, prodUUID), act) <- M.toList activities
-            , (made, ex) <- madeBy prodUUID act
+            , (made, ex) <- productsMade prodUUID act
             , Just flow <- [M.lookup (exchangeFlowId ex) techFlowDb]
             ]
   where
-    -- The reference under the process's own key, and each coproduct of a
-    -- block kept whole under the key its child will give the piece making it
-    -- ('producerKeyOf'). A coproduct written on two rows makes one producer.
-    madeBy :: UUID.UUID -> Activity -> [(UUID.UUID, Exchange)]
-    madeBy prodUUID act =
-        [(prodUUID, ex) | ex <- nonPlainExchanges act, exchangeIsReference ex]
-            <> nubOrdOn fst [(exchangeFlowId ex, ex) | keptWhole act, ex <- nonPlainExchanges act, isCoproduct ex]
-
     producing :: UUID.UUID -> UUID.UUID -> Activity -> Exchange -> NameProducer
     producing actUUID prodUUID act ex =
         NameProducer

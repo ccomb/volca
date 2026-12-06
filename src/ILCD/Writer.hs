@@ -37,7 +37,9 @@ which the tests check, but for two limits the schema sets and the data may
 exceed: a name or a parameter's comment over 500 characters and a CAS number
 whose registry part has seven digits are written whole, an invalid field being
 better than a part of the data lost. A line's comment over 500 characters is cut, and its whole text
-kept in the line's extension slot, which the reader takes back.
+kept in the line's extension slot, which the reader takes back; so is a
+product's share with more digits than the schema's percentage holds, written
+rounded.
 
 What round-trips: process UUID, name, location, classifications, the type of
 dataset where it is one the format lists, the description (its paragraphs
@@ -64,10 +66,16 @@ sources a database cites. The owner, compliance systems and review an export
 declares ('ILCD.Declarations') come from the request and are written on every
 process alike, with the datasets they cite.
 
-The declared allocation fractions are the exception: the parser now reads
-them, and this writer does not yet write them back, so a block exported here
-loses the shares it was loaded with and its re-import is refused by the
-allocation gate. Emitting @<allocations>@ is what closes that.
+A block of several products kept whole (a database read under
+@allocation = "none"@) states each product's share as allocated to itself,
+the form the parser reads: weighed as every writer of such a block weighs it
+('blockWeights'), rounded to the schema's percentage, and kept whole in the
+extension slot when that changes it. Read under @declared@ it is divided as
+the database read it would have been; under @none@ it is the block again. A
+process whose share is already applied to its lines states none. So
+@write (parse (write d)) == write d@ holds under the reading @d@ was read with.
+An avoided product, which ILCD has no place for, is written as an input of the
+opposite amount and comes back as one.
 
 The flow→unit indirection mirrors the parser's resolution chain
 @flow → flowProperty → unitGroup@: we emit one flowProperty and one unitGroup
@@ -134,13 +142,14 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
+import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, productsMade, sharesOverridden)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
-import ILCD.Common (CommentParts (..), commentParts, extensionNamespace)
+import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types
@@ -356,7 +365,7 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)] `M.union` woUnitResults opts
 
     processes =
-        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML ProcessWritten{pwExport = processExport formulas pair, pwImpacts = M.findWithDefault [] pair results, pwDataset = dsUUID, pwDeclarations = woDeclarations opts} act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
+        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML ProcessWritten{pwExport = processExport formulas pair, pwImpacts = M.findWithDefault [] pair results, pwDataset = dsUUID, pwDeclarations = woDeclarations opts, pwShares = weighedShares (blockShares (woUnits opts) (sdbUnits db) act)} act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
         | (pair, act) <- M.toAscList (sdbActivities db)
         , let dsUUID = ilcdProcessUUID shared pair
         ]
@@ -904,18 +913,77 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
 shapedFor opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
-    let merged
-            | any (isJust . agModel) (woAggregates opts) = withRepeatsMerged (woDependencies opts) converted
-            | otherwise = Shaped converted (woDependencies opts) []
+    let (substituted, avoidedNotes) = avoidedAsInputs converted
+        weighed = sharesAsWritten (woUnits opts) substituted
+        merged
+            | any (isJust . agModel) (woAggregates opts) = withRepeatsMerged (woDependencies opts) weighed
+            | otherwise = Shaped weighed (woDependencies opts) []
         (shaped, shapedNotes) = ilcdShaped (shDatabase merged)
-    pure merged{shDatabase = shaped, shNotes = ownNotes <> shNotes merged <> shapedNotes}
+    pure merged{shDatabase = shaped, shNotes = ownNotes <> avoidedNotes <> shNotes merged <> shapedNotes}
+
+{- | Each product of a block weighed in the file that declares no share,
+given the one the file states ('blockShares'): a block weighed by its prices
+reads back kept whole, and its coproducts make what an input buys there
+('productsMade'), so the guards count them as makers as a reader will.
+-}
+sharesAsWritten :: UnitConfig -> SimpleDatabase -> SimpleDatabase
+sharesAsWritten cfg db = db{sdbActivities = M.map stamped (sdbActivities db)}
+  where
+    stamped :: Activity -> Activity
+    stamped act = case blockShares cfg (sdbUnits db) act of
+        Just (WeighedBy _ shares) -> act{activityLines = packExchanges (zipWith (stamp shares) [0 ..] (exchanges act))}
+        Just (Unweighed _) -> act
+        Nothing -> act
+
+    stamp :: IM.IntMap Double -> Int -> Exchange -> Exchange
+    stamp shares i ex = case ex of
+        TechnosphereExchange{techShare = Nothing}
+            | Just share <- IM.lookup i shares -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))}
+        TechnosphereExchange{} -> ex
+        BiosphereExchange{} -> ex
+        WasteExchange{} -> ex
+
+{- | Every avoided product as an input of the opposite amount, the way the
+EcoSpold writers write it, and a note naming the processes changed. ILCD has
+no place for a substitution: written as the output it is, it reads back as a
+coproduct with no share, which the allocation gate refuses. As a negative
+input it reads back with the same effect on the inventory, under the role of
+an input.
+-}
+avoidedAsInputs :: SimpleDatabase -> (SimpleDatabase, [ExportNote])
+avoidedAsInputs db =
+    ( db{sdbActivities = M.union (M.map snd changed) (sdbActivities db)}
+    , [itemized Changed (T.show (M.size changed) <> " processes write an avoided product as an input of the opposite amount, which ILCD reads back as an input:") (map fst (M.elems changed)) | not (M.null changed)]
+    )
+  where
+    changed :: M.Map (UUID, UUID) (Text, Activity)
+    changed = M.mapMaybe substituted (sdbActivities db)
+
+    substituted :: Activity -> Maybe (Text, Activity)
+    substituted act
+        | any isAvoided (exchanges act) = Just (activityName act, act{activityLines = packExchanges (map negativeInput (exchanges act))})
+        | otherwise = Nothing
+
+    isAvoided :: Exchange -> Bool
+    isAvoided = \case
+        TechnosphereExchange{techRole = AvoidedProduct} -> True
+        TechnosphereExchange{} -> False
+        BiosphereExchange{} -> False
+        WasteExchange{} -> False
+
+    negativeInput :: Exchange -> Exchange
+    negativeInput ex = case ex of
+        TechnosphereExchange{techRole = AvoidedProduct, techAmount = amount} -> restated (-1) (negate amount) ex{techRole = Input}
+        TechnosphereExchange{} -> ex
+        BiosphereExchange{} -> ex
+        WasteExchange{} -> ex
 
 -- | A database shaped for ILCD, its suppliers in other databases by the positions of its lines as written, and what the shaping says.
 data Shaped = Shaped
@@ -963,7 +1031,7 @@ mergedRepeats act
 
     repeatKey :: Int -> Exchange -> Either Int Repeated
     repeatKey i ex = case exchangeActivityLinkId ex of
-        Just supplier | not (exchangeIsReference ex), not (isBiosphereExchange ex) -> Right Repeated{rpFlow = exchangeFlowId ex, rpSide = if exchangeIsInput ex then AsInput else AsOutput, rpSupplier = supplier}
+        Just supplier | not (exchangeIsReference ex), not (exchangeIsProductOutput ex), not (isBiosphereExchange ex) -> Right Repeated{rpFlow = exchangeFlowId ex, rpSide = if exchangeIsInput ex then AsInput else AsOutput, rpSupplier = supplier}
         _ -> Left i
 
     merged :: NE.NonEmpty Exchange -> Exchange
@@ -1051,22 +1119,38 @@ inFlowUnits units db = case concatMap (lefts . snd) (M.elems converted) of
             let refused = Left (activityName act <> " · " <> from <> " does not convert to " <> to)
             amount <- maybe refused Right (convertUnit units from to (exchangeAmount ex))
             factor <- maybe refused Right (convertUnit units from to 1)
-            Right (inUnit unit (restated factor amount ex))
+            Right (inUnit unit (perUnitOf factor (restated factor amount ex)))
         _ -> Right ex
     flowUnitOf uid =
         (tfUnitId <$> M.lookup uid (sdbTechFlows db))
             <|> (bfUnitId <$> M.lookup uid (sdbBioFlows db))
             <|> (wfUnitId <$> M.lookup uid (sdbWasteFlows db))
     unitNamed uid = maybe (uuidText uid) unitName (M.lookup uid (sdbUnits db))
-    -- A formula no other reads follows its line into the flow's unit; a named line is stated as its number ('withAmount').
-    restated factor amount ex = case exchangeFormula ex of
-        Just f@ExchangeFormula{efName = Nothing}
-            | not (formulaIsNumber ex) -> withFormula (Just f{efText = Expr.times factor (efText f)}) (withAmount amount ex)
-        _ -> withAmount amount ex
+    -- A property is stated per unit of its line ('productProperty'), so it follows the line into the flow's unit.
+    perUnitOf factor = \case
+        ex@TechnosphereExchange{techProperties = props} ->
+            ex{techProperties = props{epDryMass = per <$> epDryMass props, epWetMass = per <$> epWetMass props, epPrice = price <$> epPrice props}}
+        ex@BiosphereExchange{} -> ex
+        ex@WasteExchange{} -> ex
+      where
+        per stated = stated{saAmount = saAmount stated / factor}
+        price = \case
+            StatedPrice stated -> StatedPrice (per stated)
+            DeducedFromShare amount -> DeducedFromShare (amount / factor)
     inUnit uid = \case
         ex@TechnosphereExchange{} -> ex{techUnitId = uid}
         ex@BiosphereExchange{} -> ex{bioUnitId = uid}
         ex@WasteExchange{} -> ex{waUnitId = uid}
+
+{- | A line restated as the factor given times what it was, @amount@ being
+that product already: a formula no other reads follows it, scaled; a named
+line is stated as its number ('withAmount').
+-}
+restated :: Double -> Double -> Exchange -> Exchange
+restated factor amount ex = case exchangeFormula ex of
+    Just f@ExchangeFormula{efName = Nothing}
+        | not (formulaIsNumber ex) -> withFormula (Just f{efText = Expr.times factor (efText f)}) (withAmount amount ex)
+    _ -> withAmount amount ex
 
 {- | Guard an ILCD export against inputs whose supplier a re-import would not find.
 
@@ -1113,7 +1197,7 @@ checkILCDSuppliers opts db =
         ]
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
-    packageMakers = M.fromList [(exchangeFlowId r, a) | a <- M.elems (sdbActivities db), r <- nonPlainExchanges a, exchangeIsReference r]
+    packageMakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a]
     unwritable ex = \case
         InDependency e
             | Just own <- M.lookup (techFlowId ex) packageMakers ->
@@ -1182,6 +1266,8 @@ data ProcessWritten = ProcessWritten
     , pwDataset :: !UUID
     -- ^ The dataset UUID 'ilcdProcessUUID' assigned it
     , pwDeclarations :: !(Maybe Declarations)
+    , pwShares :: !(IM.IntMap Double)
+    -- ^ The share of each product of a block kept whole, by the position of its line ('blockShares')
     }
 
 {- | Render one ILCD process dataset for an activity, under the dataset UUID
@@ -1191,7 +1277,7 @@ matching @referenceToReferenceFlow@; remaining exchanges follow in their list
 order, so the parser reads them back in the same order it would re-serialize.
 -}
 processXML :: ProcessWritten -> Activity -> [Text]
-processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations} act =
+processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations, pwShares = shares} act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
     , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\"" <> extension <> " version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
@@ -1220,7 +1306,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
         ++ modellingBlock (activityNativeType act) declarations
         ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
-        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) i ex) indexedExchanges
+        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) (IM.lookup i shares) i ex) indexedExchanges
         ++ ["  </exchanges>"]
         ++ impactsBlock impacts
         ++ ["</processDataSet>"]
@@ -1251,10 +1337,13 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
 
 {- | One @<exchange>@ block. @i@ is the @dataSetInternalID@. An amount that
 is a parameter refers to it, its mean amount 1: ILCD's tools compute the
-amount as the mean times the parameter.
+amount as the mean times the parameter. A product of a block kept whole
+states its share of the block as allocated to itself, the one form
+"ILCD.Parser" reads, rounded to the schema's percentage and kept whole in the
+extension slot when that changes it.
 -}
-exchangeXML :: Maybe Text -> Int -> Exchange -> [Text]
-exchangeXML variable i ex =
+exchangeXML :: Maybe Text -> Maybe Double -> Int -> Exchange -> [Text]
+exchangeXML variable share i ex =
     [ "    <exchange dataSetInternalID=\"" <> T.pack (show i) <> "\">"
     , attrOnly "referenceToFlowDataSet" [("refObjectId", uuidText (exchangeFlowId ex)), ("type", "flow data set")]
     ]
@@ -1264,11 +1353,14 @@ exchangeXML variable i ex =
         ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
            , elem' "resultingAmount" amount
            ]
-        ++ commentBlock (exchangeComment ex)
+        ++ foldMap (\p -> ["      <allocations>", attrOnly "allocation" [("internalReferenceToCoProduct", T.pack (show i)), ("allocatedFraction", formatDouble (schemaPercent p))], "      </allocations>"]) share
+        ++ shown
+        ++ extensionBlock (kept ++ [attrElem "volca:allocatedFraction" [("xmlns:volca", extensionNamespace)] (formatDouble p) | Just p <- [share], schemaPercent p /= p])
         ++ ["    </exchange>"]
   where
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
+    CommentLines{clShown = shown, clKept = kept} = commentBlock (exchangeComment ex)
 
 {- | The impact scores of an aggregated dataset, each referring to its
 method by the method's own identifier.
@@ -1322,16 +1414,80 @@ locationBlock loc
     | otherwise = [elem' "location" loc]
 
 {- | A line's comment, English-tagged to match the parser's preference, cut
-to the 500 characters the schema allows, and the whole text in the extension
+to the 500 characters the schema allows, and the whole text for the extension
 slot the schema closes a line with, which the reader takes back
 ('commentParts').
 -}
-commentBlock :: Maybe Text -> [Text]
-commentBlock = foldMap $ \c -> case commentParts c of
-    Whole whole -> [shown whole]
-    Cut{cpShown, cpWhole} -> [shown cpShown, "      <common:other>", attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] cpWhole, "      </common:other>"]
+commentBlock :: Maybe Text -> CommentLines
+commentBlock = maybe (CommentLines [] []) $ \c -> case commentParts c of
+    Whole whole -> CommentLines [shown whole] []
+    Cut{cpShown, cpWhole} -> CommentLines [shown cpShown] [attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] cpWhole]
   where
     shown = attrElem "generalComment" [("xml:lang", "en")]
+
+-- | A line's comment: what its own element shows, and what the extension slot keeps.
+data CommentLines = CommentLines
+    { clShown :: ![Text]
+    , clKept :: ![Text]
+    }
+
+-- | The one extension slot a line closes with, holding what the engine keeps there; none when it keeps nothing.
+extensionBlock :: [Text] -> [Text]
+extensionBlock [] = []
+extensionBlock kept = ["      <common:other>"] ++ kept ++ ["      </common:other>"]
+
+{- | How the products of a block kept whole are weighed in the file, the
+way every writer of such a block weighs them ('blockBasis'): by the prices
+they state, else by the shares they declare. Nothing for an activity whose
+shares are already applied to its lines, which a share written again would
+divide a second time on reading. The shares are written as they are, not
+scaled to 100 %: "ILCD.Parser" applies them as declared.
+-}
+data BlockShares
+    = WeighedBy !KeyBasis !(IM.IntMap Double)
+    | Unweighed !Text
+    deriving (Eq, Show)
+
+blockShares :: UnitConfig -> UnitDB -> Activity -> Maybe BlockShares
+blockShares cfg unitDB act
+    | not (any isCoproduct (nonPlainExchanges act)) = Nothing
+    | otherwise = Just (either Unweighed weighed (blockBasis cfg unitDB (map snd products)))
+  where
+    products :: [(Int, Exchange)]
+    products = filter (exchangeIsProductOutput . snd) (zip [0 ..] (exchanges act))
+
+    weighed :: (KeyBasis, [Double]) -> BlockShares
+    weighed (basis, shares) = WeighedBy basis (IM.fromList (zip (map fst products) shares))
+
+-- | The shares a process writes, by the positions of its lines: none but a weighed block's.
+weighedShares :: Maybe BlockShares -> IM.IntMap Double
+weighedShares = \case
+    Just (WeighedBy _ shares) -> shares
+    Just (Unweighed _) -> IM.empty
+    Nothing -> IM.empty
+
+{- | What writing the blocks kept whole says: those nothing weighs, written
+without shares; those weighed by their prices and not their shares; those
+whose shares do not add up to the 100 % the schema asks; those whose shares
+the schema's percentage rounds, kept whole beside it.
+-}
+blockNotes :: UnitConfig -> SimpleDatabase -> [ExportNote]
+blockNotes cfg db =
+    noted Changed "blocks of several products are written without shares, which leaves a reader nothing to divide them by:" [name <> ": " <> why | (_, name, Unweighed why) <- blocks]
+        <> noted Changed "blocks of several products are written divided by the prices their products state, not by the shares they declare:" [name | (act, name, WeighedBy FromPrices shares) <- blocks, sharesOverridden (IM.elems shares) (productsOf act)]
+        <> noted Changed "blocks of several products are written divided by the shares their products declare, since their prices cannot weigh them:" [name <> ": " <> why | (_, name, WeighedBy (SharesOverPrices why) _) <- blocks]
+        <> noted Changed "blocks of several products state shares adding up to other than the 100 % the schema asks, written as declared:" [name <> " (" <> T.pack (show total) <> " %)" | (_, name, WeighedBy _ shares) <- blocks, let total = sum (IM.elems shares), abs (total - 100) > 0.01]
+        <> noted Changed "blocks of several products state a share with more digits than the schema's percentage holds, written rounded and kept whole in an extension that other tools may not read:" [name | (_, name, WeighedBy _ shares) <- blocks, any (\p -> schemaPercent p /= p) (IM.elems shares)]
+        <> noted Changed "blocks of several products declare a share by a formula, which the schema has no place for, written at the share's value:" [name | (act, name, WeighedBy basis _) <- blocks, basis /= FromPrices, any (isJust . dsFormula) (mapMaybe exchangeDeclaredShare (productsOf act))]
+  where
+    blocks :: [(Activity, Text, BlockShares)]
+    blocks = [(act, activityName act, b) | act <- M.elems (sdbActivities db), Just b <- [blockShares cfg (sdbUnits db) act]]
+
+    productsOf :: Activity -> [Exchange]
+    productsOf = filter exchangeIsProductOutput . exchanges
+
+    noted :: NoteLevel -> Text -> [Text] -> [ExportNote]
+    noted level heading named = [itemized level (T.pack (show (length named)) <> " " <> heading) named | not (null named)]
 
 {- | Classification block. Each classification system becomes one
 @<common:classification name="...">@ with one @<common:class>@ per
