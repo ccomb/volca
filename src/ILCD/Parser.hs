@@ -54,7 +54,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Read as TR
 import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
-import Database.Allocation (Allocating (..), allocate, isCoproduct, keptWhole)
+import Database.Allocation (Allocating (..), allocate, productsMade)
 import Network.HTTP.Types.URI (urlDecode)
 import System.Directory (doesDirectoryExist)
 import System.FilePath ((</>))
@@ -687,10 +687,9 @@ data ProcState = ProcState
     otherwise first non-empty. Reset on each `<exchange>` open.
     -}
     , psExFullText :: !(Maybe KeptWhole)
+    -- ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
     , psExExactShare :: !(Maybe Double)
-    {- ^ The share of the open `<exchange>` the engine writes whole in its extension slot when the schema's percentage rounds it ('schemaPercent').
-    ^ The whole comment of the open `<exchange>`, which the engine writes in its extension slot when the comment is cut ('commentParts').
-    -}
+    -- ^ The share of the open `<exchange>` the engine writes whole in its extension slot when the schema's percentage rounds it ('schemaPercent').
     , psStaleComments :: ![Int]
     , psExAllocations :: ![(Int, Double)]
     {- ^ Every (internalReferenceToCoProduct, allocatedFraction) of the open
@@ -993,7 +992,7 @@ parseProcessXML bytes =
     --
     --    So several entries yield no share at all, and the allocation gate refuses
     --    the dataset. Refused is the right answer for a form we cannot represent.
-    --
+
     -- The share kept whole beside the attribute, as long as the attribute is still what it rounds to.
     exactShare :: Maybe Double -> Double -> Double
     exactShare kept shown = case kept of
@@ -1488,8 +1487,9 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
 -- Fix activity links (supplier resolution by name)
 --------------------------------------------------------------------------------
 
-{- | One process declaring a flow as its reference, where it declares it, and
-whether it takes that flow in rather than giving it out.
+{- | One process making a flow, as its reference or as a coproduct of a block
+kept whole ('productsMade'), where it makes it, and whether its reference is
+a flow it takes in rather than gives out.
 
 The location is carried because an ILCD exchange states one of its own, and,
 short of a life cycle model naming the supplier, that is the only thing in the
@@ -1510,7 +1510,7 @@ data ILCDProducer = ILCDProducer
 data ReferenceSide = GivesOut | TakesIn
     deriving (Eq, Show)
 
-{- | Flow UUID → every process declaring that flow as its reference output,
+{- | Flow UUID → every process making that flow ('productsMade'),
 ranked so the head is the one an input that says nothing more is linked to.
 
 Several is the ordinary shape rather than the exception: one product made in
@@ -1597,18 +1597,9 @@ buildSupplierIndex activities =
             (<>)
             [ (exchangeFlowId ex, (supplierOrder act actUUID prodUUID, producing act actUUID made ex) NE.:| [])
             | ((actUUID, prodUUID), act) <- M.toList activities
-            , (made, ex) <- madeBy prodUUID act
+            , (made, ex) <- productsMade prodUUID act
             ]
   where
-    {- The reference under the process's own key, and each coproduct of a
-    block kept whole under its own flow, which the matrix finds in the block,
-    as the loader's index does. A coproduct written on two rows makes one
-    producer. -}
-    madeBy :: UUID -> Activity -> [(UUID, Exchange)]
-    madeBy prodUUID act =
-        [(prodUUID, ex) | ex <- nonPlainExchanges act, exchangeIsReference ex]
-            <> M.toList (M.fromListWith (\_ first' -> first') [(exchangeFlowId ex, ex) | keptWhole act, ex <- nonPlainExchanges act, isCoproduct ex])
-
     producing :: Activity -> UUID -> UUID -> Exchange -> ILCDProducer
     producing act actUUID made ex = ILCDProducer actUUID made (activityLocation act) (if exchangeIsInput ex then TakesIn else GivesOut)
 

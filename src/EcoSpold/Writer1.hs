@@ -143,7 +143,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (Day, fromGregorian, toGregorian)
 import Data.Time.Format.ISO8601 (iso8601Show)
 import qualified Data.UUID as UUID
-import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
+import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, producerKeyOf, sharesOverridden)
 import Database.CrossLinking (normalizeText)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
@@ -457,7 +457,7 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
     kinds :: [NoteKind]
     kinds =
         [ NoteKind Changed "datasets of several products are written without allocation keys, which leaves a reader nothing to divide them by:" (\w -> case w1Division w of Unkeyed why -> Just (nameOf w <> ": " <> why); SingleProduct -> Nothing; Keyed _ _ -> Nothing)
-        , NoteKind Changed "datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:" (\w -> case w1Division w of Keyed FromPrices shares -> naming (overridden shares (products w)) (nameOf w); Keyed FromShares _ -> Nothing; Keyed (SharesOverPrices _) _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
+        , NoteKind Changed "datasets of several products are divided by the prices their products state, not by the shares they declare, which the format has no place for:" (\w -> case w1Division w of Keyed FromPrices shares -> naming (sharesOverridden shares (products w)) (nameOf w); Keyed FromShares _ -> Nothing; Keyed (SharesOverPrices _) _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
         , NoteKind Changed "datasets of several products are divided by the shares their products declare, since their prices cannot weigh them:" (\w -> case w1Division w of Keyed (SharesOverPrices why) _ -> Just (nameOf w <> ": " <> why); Keyed FromPrices _ -> Nothing; Keyed FromShares _ -> Nothing; SingleProduct -> Nothing; Unkeyed _ -> Nothing)
         , NoteKind Changed "datasets declare shares adding up to other than 100 %, written scaled to 100 %:" (\w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
         , NoteKind Changed "datasets have a share formula, which the format has no place for, and are written at the share's value:" (\w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
@@ -518,10 +518,6 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
 
     products :: Written1 -> [Exchange]
     products w = filter exchangeIsProductOutput (exchanges (w1Activity w))
-
-    -- A share a product declares that the key, written in its place, does not give it.
-    overridden :: [Double] -> [Exchange] -> Bool
-    overridden shares ps = or [abs (dsPercent d - share) > 0.01 | (share, p) <- zip shares ps, Just d <- [exchangeDeclaredShare p]]
 
 {- | Canonical export order: sorted by the name each dataset is written under
 ('datasetNames') and its location, so dataset numbers (and thus flow UUIDs)
@@ -1028,17 +1024,8 @@ data Division1
     | -- | Several, written without keys, and why.
       Unkeyed !Text
 
--- | What the percentages of a block's keys come from.
-data KeyBasis
-    = -- | The prices its products are stated to sell for: an economic key.
-      FromPrices
-    | -- | The shares its products declare, or the prices deduced from them, which weigh alike.
-      FromShares
-    | -- | The shares its products declare, and why the prices stated beside them could not weigh it.
-      SharesOverPrices !Text
-
 {- | The keys of a dataset making several products, from what weighs them
-('blockWeights'), scaled to add up to 100: a reader takes the fractions a line
+('blockBasis'), scaled to add up to 100: a reader takes the fractions a line
 receives to add up to that. A block with nothing to weigh by, every product at
 0 %, or no line its products share is written without keys.
 -}
@@ -1046,28 +1033,10 @@ divisionOf :: UnitConfig -> UnitDB -> Activity -> Division1
 divisionOf cfg unitDB act
     | not (any isCoproduct products) = SingleProduct
     | all exchangeIsProductOutput (exchanges act) = Unkeyed "its products share no line"
-    | otherwise = case blockWeights cfg unitDB products of
-        PricesWeigh shares
-            | any (\p -> statesPrice p && not (declaresZero p)) products -> scaled FromPrices shares
-            -- The prices deduced from the shares give them back only to the last
-            -- digit, which would then move at every export: the shares weigh.
-            | otherwise -> scaled FromShares (fromMaybe shares (traverse (fmap dsPercent . exchangeDeclaredShare) products))
-        SharesWeigh why shares -> scaled (SharesOverPrices why) shares
-        NothingWeighs why -> Unkeyed why
+    | otherwise = either Unkeyed (uncurry scaled) (blockBasis cfg unitDB products)
   where
     products :: [Exchange]
     products = filter exchangeIsProductOutput (exchanges act)
-
-    -- A product held at 0 % is never weighed ('propertyKeyShares'), so its price weighs nothing.
-    declaresZero :: Exchange -> Bool
-    declaresZero ex = (dsPercent <$> exchangeDeclaredShare ex) == Just 0
-
-    -- A price deduced from a share is that share again, and no reason to call the key economic.
-    statesPrice :: Exchange -> Bool
-    statesPrice ex = case epPrice (exchangeProperties ex) of
-        Just (StatedPrice _) -> True
-        Just (DeducedFromShare _) -> False
-        Nothing -> False
 
     scaled :: KeyBasis -> [Double] -> Division1
     scaled basis shares

@@ -142,7 +142,7 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Database.Allocation (Weights (..), blockWeights, isCoproduct)
+import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, productsMade, sharesOverridden)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
@@ -921,11 +921,34 @@ shapedFor opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
     let (substituted, avoidedNotes) = avoidedAsInputs converted
+        weighed = sharesAsWritten (woUnits opts) substituted
         merged
-            | any (isJust . agModel) (woAggregates opts) = withRepeatsMerged (woDependencies opts) substituted
-            | otherwise = Shaped substituted (woDependencies opts) []
+            | any (isJust . agModel) (woAggregates opts) = withRepeatsMerged (woDependencies opts) weighed
+            | otherwise = Shaped weighed (woDependencies opts) []
         (shaped, shapedNotes) = ilcdShaped (shDatabase merged)
     pure merged{shDatabase = shaped, shNotes = ownNotes <> avoidedNotes <> shNotes merged <> shapedNotes}
+
+{- | Each product of a block weighed in the file that declares no share,
+given the one the file states ('blockShares'): a block weighed by its prices
+reads back kept whole, and its coproducts make what an input buys there
+('productsMade'), so the guards count them as makers as a reader will.
+-}
+sharesAsWritten :: UnitConfig -> SimpleDatabase -> SimpleDatabase
+sharesAsWritten cfg db = db{sdbActivities = M.map stamped (sdbActivities db)}
+  where
+    stamped :: Activity -> Activity
+    stamped act = case blockShares cfg (sdbUnits db) act of
+        Just (WeighedBy _ shares) -> act{activityLines = packExchanges (zipWith (stamp shares) [0 ..] (exchanges act))}
+        Just (Unweighed _) -> act
+        Nothing -> act
+
+    stamp :: IM.IntMap Double -> Int -> Exchange -> Exchange
+    stamp shares i ex = case ex of
+        TechnosphereExchange{techShare = Nothing}
+            | Just share <- IM.lookup i shares -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))}
+        TechnosphereExchange{} -> ex
+        BiosphereExchange{} -> ex
+        WasteExchange{} -> ex
 
 {- | Every avoided product as an input of the opposite amount, the way the
 EcoSpold writers write it, and a note naming the processes changed. ILCD has
@@ -957,8 +980,7 @@ avoidedAsInputs db =
 
     negativeInput :: Exchange -> Exchange
     negativeInput ex = case ex of
-        TechnosphereExchange{techRole = AvoidedProduct, techAmount = amount, techFormula = formula} ->
-            ex{techRole = Input, techAmount = negate amount, techFormula = (\f -> f{efText = "-(" <> efText f <> ")"}) <$> formula}
+        TechnosphereExchange{techRole = AvoidedProduct, techAmount = amount} -> restated (-1) (negate amount) ex{techRole = Input}
         TechnosphereExchange{} -> ex
         BiosphereExchange{} -> ex
         WasteExchange{} -> ex
@@ -1097,22 +1119,38 @@ inFlowUnits units db = case concatMap (lefts . snd) (M.elems converted) of
             let refused = Left (activityName act <> " · " <> from <> " does not convert to " <> to)
             amount <- maybe refused Right (convertUnit units from to (exchangeAmount ex))
             factor <- maybe refused Right (convertUnit units from to 1)
-            Right (inUnit unit (restated factor amount ex))
+            Right (inUnit unit (perUnitOf factor (restated factor amount ex)))
         _ -> Right ex
     flowUnitOf uid =
         (tfUnitId <$> M.lookup uid (sdbTechFlows db))
             <|> (bfUnitId <$> M.lookup uid (sdbBioFlows db))
             <|> (wfUnitId <$> M.lookup uid (sdbWasteFlows db))
     unitNamed uid = maybe (uuidText uid) unitName (M.lookup uid (sdbUnits db))
-    -- A formula no other reads follows its line into the flow's unit; a named line is stated as its number ('withAmount').
-    restated factor amount ex = case exchangeFormula ex of
-        Just f@ExchangeFormula{efName = Nothing}
-            | not (formulaIsNumber ex) -> withFormula (Just f{efText = Expr.times factor (efText f)}) (withAmount amount ex)
-        _ -> withAmount amount ex
+    -- A property is stated per unit of its line ('productProperty'), so it follows the line into the flow's unit.
+    perUnitOf factor = \case
+        ex@TechnosphereExchange{techProperties = props} ->
+            ex{techProperties = props{epDryMass = per <$> epDryMass props, epWetMass = per <$> epWetMass props, epPrice = price <$> epPrice props}}
+        ex@BiosphereExchange{} -> ex
+        ex@WasteExchange{} -> ex
+      where
+        per stated = stated{saAmount = saAmount stated / factor}
+        price = \case
+            StatedPrice stated -> StatedPrice (per stated)
+            DeducedFromShare amount -> DeducedFromShare (amount / factor)
     inUnit uid = \case
         ex@TechnosphereExchange{} -> ex{techUnitId = uid}
         ex@BiosphereExchange{} -> ex{bioUnitId = uid}
         ex@WasteExchange{} -> ex{waUnitId = uid}
+
+{- | A line restated as the factor given times what it was, @amount@ being
+that product already: a formula no other reads follows it, scaled; a named
+line is stated as its number ('withAmount').
+-}
+restated :: Double -> Double -> Exchange -> Exchange
+restated factor amount ex = case exchangeFormula ex of
+    Just f@ExchangeFormula{efName = Nothing}
+        | not (formulaIsNumber ex) -> withFormula (Just f{efText = Expr.times factor (efText f)}) (withAmount amount ex)
+    _ -> withAmount amount ex
 
 {- | Guard an ILCD export against inputs whose supplier a re-import would not find.
 
@@ -1159,7 +1197,7 @@ checkILCDSuppliers opts db =
         ]
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
-    packageMakers = M.fromList [(exchangeFlowId r, a) | a <- M.elems (sdbActivities db), r <- nonPlainExchanges a, exchangeIsReference r]
+    packageMakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a]
     unwritable ex = \case
         InDependency e
             | Just own <- M.lookup (techFlowId ex) packageMakers ->
@@ -1322,7 +1360,7 @@ exchangeXML variable share i ex =
   where
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
-    (shown, kept) = commentBlock (exchangeComment ex)
+    CommentLines{clShown = shown, clKept = kept} = commentBlock (exchangeComment ex)
 
 {- | The impact scores of an aggregated dataset, each referring to its
 method by the method's own identifier.
@@ -1380,12 +1418,18 @@ to the 500 characters the schema allows, and the whole text for the extension
 slot the schema closes a line with, which the reader takes back
 ('commentParts').
 -}
-commentBlock :: Maybe Text -> ([Text], [Text])
-commentBlock = foldMap $ \c -> case commentParts c of
-    Whole whole -> ([shown whole], [])
-    Cut{cpShown, cpWhole} -> ([shown cpShown], [attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] cpWhole])
+commentBlock :: Maybe Text -> CommentLines
+commentBlock = maybe (CommentLines [] []) $ \c -> case commentParts c of
+    Whole whole -> CommentLines [shown whole] []
+    Cut{cpShown, cpWhole} -> CommentLines [shown cpShown] [attrElem "volca:fullText" [("xmlns:volca", extensionNamespace)] cpWhole]
   where
     shown = attrElem "generalComment" [("xml:lang", "en")]
+
+-- | A line's comment: what its own element shows, and what the extension slot keeps.
+data CommentLines = CommentLines
+    { clShown :: ![Text]
+    , clKept :: ![Text]
+    }
 
 -- | The one extension slot a line closes with, holding what the engine keeps there; none when it keeps nothing.
 extensionBlock :: [Text] -> [Text]
@@ -1393,53 +1437,27 @@ extensionBlock [] = []
 extensionBlock kept = ["      <common:other>"] ++ kept ++ ["      </common:other>"]
 
 {- | How the products of a block kept whole are weighed in the file, the
-way every writer of such a block weighs them ('blockWeights'): by the prices
+way every writer of such a block weighs them ('blockBasis'): by the prices
 they state, else by the shares they declare. Nothing for an activity whose
 shares are already applied to its lines, which a share written again would
 divide a second time on reading. The shares are written as they are, not
 scaled to 100 %: "ILCD.Parser" applies them as declared.
 -}
 data BlockShares
-    = WeighedBy !WeighedBy !(IM.IntMap Double)
+    = WeighedBy !KeyBasis !(IM.IntMap Double)
     | Unweighed !Text
-    deriving (Eq, Show)
-
--- | What weighs a block kept whole in the file.
-data WeighedBy
-    = ByStatedPrices
-    | ByDeclaredShares
-    | -- | Its declared shares, and why its prices cannot weigh it.
-      SharesOverPrices !Text
     deriving (Eq, Show)
 
 blockShares :: UnitConfig -> UnitDB -> Activity -> Maybe BlockShares
 blockShares cfg unitDB act
     | not (any isCoproduct (nonPlainExchanges act)) = Nothing
-    | otherwise = Just $ case blockWeights cfg unitDB (map snd products) of
-        PricesWeigh shares
-            | any (\(_, p) -> statesPrice p && not (declaresZero p)) products -> weighed ByStatedPrices shares
-            -- The prices deduced from the shares give them back only to the last
-            -- digit, which would then move at every export: the shares weigh.
-            | otherwise -> weighed ByDeclaredShares (fromMaybe shares (traverse (fmap dsPercent . exchangeDeclaredShare . snd) products))
-        SharesWeigh why shares -> weighed (SharesOverPrices why) shares
-        NothingWeighs why -> Unweighed why
+    | otherwise = Just (either Unweighed weighed (blockBasis cfg unitDB (map snd products)))
   where
     products :: [(Int, Exchange)]
     products = filter (exchangeIsProductOutput . snd) (zip [0 ..] (exchanges act))
 
-    weighed :: WeighedBy -> [Double] -> BlockShares
-    weighed by shares = WeighedBy by (IM.fromList (zip (map fst products) shares))
-
-    -- A product held at 0 % is never weighed ('propertyKeyShares'), so its price weighs nothing.
-    declaresZero :: Exchange -> Bool
-    declaresZero ex = (dsPercent <$> exchangeDeclaredShare ex) == Just 0
-
-    -- A price deduced from a share is that share again, and no reason to call the block weighed by price.
-    statesPrice :: Exchange -> Bool
-    statesPrice ex = case epPrice (exchangeProperties ex) of
-        Just (StatedPrice _) -> True
-        Just (DeducedFromShare _) -> False
-        Nothing -> False
+    weighed :: (KeyBasis, [Double]) -> BlockShares
+    weighed (basis, shares) = WeighedBy basis (IM.fromList (zip (map fst products) shares))
 
 -- | The shares a process writes, by the positions of its lines: none but a weighed block's.
 weighedShares :: Maybe BlockShares -> IM.IntMap Double
@@ -1455,14 +1473,18 @@ the schema's percentage rounds, kept whole beside it.
 -}
 blockNotes :: UnitConfig -> SimpleDatabase -> [ExportNote]
 blockNotes cfg db =
-    noted Changed "blocks of several products are written without shares, which leaves a reader nothing to divide them by:" [name <> ": " <> why | (name, Unweighed why) <- blocks]
-        <> noted Changed "blocks of several products are written divided by the prices their products state, not by the shares they declare:" [name | (name, WeighedBy ByStatedPrices _) <- blocks]
-        <> noted Changed "blocks of several products are written divided by the shares their products declare, since their prices cannot weigh them:" [name <> ": " <> why | (name, WeighedBy (SharesOverPrices why) _) <- blocks]
-        <> noted Changed "blocks of several products state shares adding up to other than the 100 % the schema asks, written as declared:" [name <> " (" <> T.pack (show total) <> " %)" | (name, WeighedBy _ shares) <- blocks, let total = sum (IM.elems shares), abs (total - 100) > 0.01]
-        <> noted Changed "blocks of several products state a share with more digits than the schema's percentage holds, written rounded and kept whole in an extension that other tools may not read:" [name | (name, WeighedBy _ shares) <- blocks, any (\p -> schemaPercent p /= p) (IM.elems shares)]
+    noted Changed "blocks of several products are written without shares, which leaves a reader nothing to divide them by:" [name <> ": " <> why | (_, name, Unweighed why) <- blocks]
+        <> noted Changed "blocks of several products are written divided by the prices their products state, not by the shares they declare:" [name | (act, name, WeighedBy FromPrices shares) <- blocks, sharesOverridden (IM.elems shares) (productsOf act)]
+        <> noted Changed "blocks of several products are written divided by the shares their products declare, since their prices cannot weigh them:" [name <> ": " <> why | (_, name, WeighedBy (SharesOverPrices why) _) <- blocks]
+        <> noted Changed "blocks of several products state shares adding up to other than the 100 % the schema asks, written as declared:" [name <> " (" <> T.pack (show total) <> " %)" | (_, name, WeighedBy _ shares) <- blocks, let total = sum (IM.elems shares), abs (total - 100) > 0.01]
+        <> noted Changed "blocks of several products state a share with more digits than the schema's percentage holds, written rounded and kept whole in an extension that other tools may not read:" [name | (_, name, WeighedBy _ shares) <- blocks, any (\p -> schemaPercent p /= p) (IM.elems shares)]
+        <> noted Changed "blocks of several products declare a share by a formula, which the schema has no place for, written at the share's value:" [name | (act, name, WeighedBy basis _) <- blocks, basis /= FromPrices, any (isJust . dsFormula) (mapMaybe exchangeDeclaredShare (productsOf act))]
   where
-    blocks :: [(Text, BlockShares)]
-    blocks = [(activityName act, b) | act <- M.elems (sdbActivities db), Just b <- [blockShares cfg (sdbUnits db) act]]
+    blocks :: [(Activity, Text, BlockShares)]
+    blocks = [(act, activityName act, b) | act <- M.elems (sdbActivities db), Just b <- [blockShares cfg (sdbUnits db) act]]
+
+    productsOf :: Activity -> [Exchange]
+    productsOf = filter exchangeIsProductOutput . exchanges
 
     noted :: NoteLevel -> Text -> [Text] -> [ExportNote]
     noted level heading named = [itemized level (T.pack (show (length named)) <> " " <> heading) named | not (null named)]

@@ -38,6 +38,7 @@ module Database.Allocation (
     asReference,
     isCoproduct,
     keptWhole,
+    productsMade,
     producerCandidatesBy,
     producerKeyBy,
     producerKeyOf,
@@ -47,6 +48,9 @@ module Database.Allocation (
     propertyKeyShares,
     Weights (..),
     blockWeights,
+    KeyBasis (..),
+    blockBasis,
+    sharesOverridden,
     PropertyRefusal (..),
     propertyName,
     productProperty,
@@ -57,7 +61,7 @@ module Database.Allocation (
 
 import Control.Applicative ((<|>))
 import Data.Bifunctor (first)
-import Data.Containers.ListUtils (nubOrd)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.List (find, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -409,6 +413,44 @@ blockWeights cfg unitDB products
         Just block | Left refusal <- propertyShares Price unitDB cfg block -> describePropertyRefusal Price (dividedByLine Price block refusal)
         _ -> "every product declares 0 %"
 
+-- | What weighs a block kept whole in a file.
+data KeyBasis
+    = -- | The prices its products are stated to sell for: an economic key.
+      FromPrices
+    | -- | The shares its products declare, or the prices deduced from them, which weigh alike.
+      FromShares
+    | -- | The shares its products declare, and why the prices stated beside them could not weigh it.
+      SharesOverPrices !Text
+    deriving (Eq, Show)
+
+{- | The weights of a block's products ('blockWeights') and what gives them,
+or why nothing does. Prices deduced from the shares give the shares back
+only to the last digit, which would then move at every export: the shares
+weigh, written as declared.
+-}
+blockBasis :: UnitConfig -> UnitDB -> [Exchange] -> Either Text (KeyBasis, [Double])
+blockBasis cfg unitDB products = case blockWeights cfg unitDB products of
+    PricesWeigh shares
+        | any (\p -> statesPrice p && not (declaresZero p)) products -> Right (FromPrices, shares)
+        | otherwise -> Right (FromShares, fromMaybe shares (traverse (fmap dsPercent . exchangeDeclaredShare) products))
+    SharesWeigh why shares -> Right (SharesOverPrices why, shares)
+    NothingWeighs why -> Left why
+  where
+    -- A product held at 0 % is never weighed ('propertyKeyShares'), so its price weighs nothing.
+    declaresZero :: Exchange -> Bool
+    declaresZero ex = (dsPercent <$> exchangeDeclaredShare ex) == Just 0
+
+    -- A price deduced from a share is that share again, and no reason to call the key economic.
+    statesPrice :: Exchange -> Bool
+    statesPrice ex = case epPrice (exchangeProperties ex) of
+        Just (StatedPrice _) -> True
+        Just (DeducedFromShare _) -> False
+        Nothing -> False
+
+-- | Whether a product declares a share the weights written in its place do not give it.
+sharesOverridden :: [Double] -> [Exchange] -> Bool
+sharesOverridden shares products = or [abs (dsPercent d - share) > 0.01 | (share, p) <- zip shares products, Just d <- [exchangeDeclaredShare p]]
+
 -- | 'allocate' over a parsed list, in order.
 allocateAll :: Allocating -> [Activity] -> [Activity]
 allocateAll alloc = concatMap (NE.toList . allocate alloc)
@@ -658,6 +700,18 @@ standing in for the piece its child will cut.
 -}
 wholeBlockMakes :: Activity -> UUID -> Bool
 wholeBlockMakes act flow = keptWhole act && any (\ex -> isCoproduct ex && exchangeFlowId ex == flow) (nonPlainExchanges act)
+
+{- | What an activity kept under @product@ answers an input with, under the
+key that input finds it by: its reference under its own, and each coproduct
+of a block kept whole under its flow, the key its child will give the piece
+making it ('producerKeyOf'). A coproduct written on two rows answers once.
+Every index of producers asks this, so a reader and a writer guarding what it
+will find count the same makers.
+-}
+productsMade :: UUID -> Activity -> [(UUID, Exchange)]
+productsMade prodUUID act =
+    [(prodUUID, ex) | ex <- nonPlainExchanges act, exchangeIsReference ex]
+        <> nubOrdOn fst [(exchangeFlowId ex, ex) | keptWhole act, ex <- nonPlainExchanges act, isCoproduct ex]
 
 {- | The process that answers a link to @(activity, product)@: the process of
 that key, or else the one block kept whole under that activity that makes the

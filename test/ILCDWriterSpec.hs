@@ -877,6 +877,43 @@ spec = describe "ILCD.Writer round-trip" $ do
             (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions avoiding)
             notes `shouldSatisfy` any (T.isInfixOf "avoided product" . enSentence)
 
+        it "locates an input buying a coproduct another process makes too, so it reads back from the one it bought from" $ do
+            let dairy = dairyDb 60 40
+                separator = case M.lookup (userU, otherU) (sdbActivities dairy) of
+                    Just act -> act{activityName = "separator", activityLocation = "CH", activityLines = packExchanges [refProductEx{techFlowId = creamU}]}
+                    Nothing -> error "dairyDb holds the yoghurt"
+                fromSeparator ex = case ex of
+                    TechnosphereExchange{techFlowId = flow} | flow == creamU -> ex{techActivityLinkId = Just separatorU}
+                    TechnosphereExchange{} -> ex
+                    BiosphereExchange{} -> ex
+                    WasteExchange{} -> ex
+                bought = withLines userU (map fromSeparator) dairy
+                both = bought{sdbActivities = M.insert (separatorU, creamU) separator (sdbActivities bought)}
+            back <- roundTripReading ReadWhole both
+            [exchangeActivityLinkId ex | ((a, _), act) <- M.toList (sdbActivities back), a == userU, ex@TechnosphereExchange{techRole = Input} <- exchanges act] `shouldBe` [Just separatorU]
+
+        it "weighs a block by its prices per unit of each line, once its lines are in their flows' units" $ do
+            let priced price ex = ex{techProperties = noProperties{epPrice = Just (StatedPrice StatedAmount{saUnit = "EUR", saAmount = price})}}
+                inGrams ex = case ex of
+                    TechnosphereExchange{techFlowId = flow}
+                        | flow == fProdU -> priced 0.5 ex
+                        | flow == creamU -> priced 0.001 ex{techAmount = 2000, techUnitId = gramU}
+                        | otherwise -> ex
+                    BiosphereExchange{} -> ex
+                    WasteExchange{} -> ex
+                dairy = withLines fActU (map inGrams) (dairyDb 60 40)
+                files = ilcdFiles defaultWriteOptions dairy{sdbUnits = M.insert gramU (Unit gramU "g" "g" "") (sdbUnits dairy)}
+            [() | (_, bytes) <- files, "allocatedFraction=\"71.429\"" `BS.isInfixOf` bytes] `shouldBe` [()]
+
+        it "says a share declared by a formula is written at its value" $ do
+            let byFormula ex = case ex of
+                    TechnosphereExchange{techRole = ReferenceProduct} -> ex{techShare = Just (ShareDeclared (DeclaredShare 60 (Just "milk_share") Nothing))}
+                    TechnosphereExchange{} -> ex
+                    BiosphereExchange{} -> ex
+                    WasteExchange{} -> ex
+            (_, notes) <- either (fail . T.unpack) pure (exportable defaultWriteOptions (withLines fActU (map byFormula) (dairyDb 60 40)))
+            notes `shouldSatisfy` any (T.isInfixOf "by a formula" . enSentence)
+
     describe "checkILCDExportable" $ do
         it "accepts a single-output database" $ do
             db <- loadFixture
@@ -1339,6 +1376,10 @@ dairyDb milk cream =
 creamU, elecU :: UUID
 creamU = read "bbbbbbbb-0000-4000-8000-0000000000c3"
 elecU = read "bbbbbbbb-0000-4000-8000-0000000000c4"
+
+separatorU, gramU :: UUID
+separatorU = read "bbbbbbbb-0000-4000-8000-0000000000a4"
+gramU = read "22222222-0000-4000-8000-000000000002"
 
 -- | The database with the lines of one activity changed.
 withLines :: UUID -> ([Exchange] -> [Exchange]) -> SimpleDatabase -> SimpleDatabase
