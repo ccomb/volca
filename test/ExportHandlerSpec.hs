@@ -778,6 +778,22 @@ spec = do
         it "refuses a target naming two kinds at once" $
             isNothing (A.decode "{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\",\"database\":\"b\"}}" :: Maybe DatabaseExportRequest) `shouldBe` True
 
+        it "reads the request pyvolca sends with every option, from the file its suite compares against" $ do
+            bytes <- BL.readFile "test-data/export-requests/ilcd-every-option.json"
+            req <- either fail pure (A.eitherDecode bytes :: Either String DatabaseExportRequest)
+            ( derFormat req
+                , unFlowsLikeTargets <$> derFlowsLike req
+                , derSoftware req
+                , (\a -> (agrProcesses a, agrCollection a, length . mdrParameters <$> agrModels a, agrUnitScores a)) <$> derAggregates req
+                , isJust (derDeclarations req)
+                )
+                `shouldBe` ( "ilcd"
+                           , Just (LikeMethodCollection "EF-3.1" :| [LikeFlowList "fixture", LikeDatabase "agribalyse"])
+                           , Just "openLCA"
+                           , Just ("aa000001-0000-0000-0000-000000000000_product-a-uuid" :| [], Just "EF-3.1", Just 2, Just True)
+                           , True
+                           )
+
     describe "exporting under the names of a target" $ do
         it "sends, without a package, the export and the report on every flow in one zip" $
             withRenamingManager $ \dbm ->
