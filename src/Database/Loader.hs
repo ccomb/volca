@@ -151,7 +151,6 @@ import Database.Allocation (
     isCoproduct,
     keptWhole,
     noExchangeShares,
-    producerKeyBy,
     producerKeyOf,
     productsMade,
  )
@@ -179,7 +178,7 @@ import Database.CrossLinking (
     locationHierarchy,
     normalizeUnicode,
  )
-import Database.MatrixBuild (findProducer)
+import Database.MatrixBuild (findProducer, wholeBlockSupplier)
 import Database.Patch (applyExchangePatches, describeExchangePatch)
 import Database.Upload (DatabaseFormat (..), listDirectoryRecursive, referenceConventionOf)
 import EcoSpold.Common (ParsedDataset (..), distributeFiles)
@@ -2941,8 +2940,7 @@ tables, since a simple view may hold some processes only).
 -}
 answeredHere :: Database -> Exchange -> Bool
 answeredHere db ex =
-    isJust (findProducer (dbProcessIdLookup db) ex)
-        || maybe False (\activity -> isJust (producerKeyBy activityAt (dbProcessIdLookup db) (activity, exchangeFlowId ex))) (exchangeActivityLinkId ex)
+    isJust (findProducer (dbProcessIdLookup db) ex) || isJust (wholeBlockSupplier activityAt (dbProcessIdLookup db) ex)
   where
     activityAt pid = dbActivities db V.! fromIntegral pid
 

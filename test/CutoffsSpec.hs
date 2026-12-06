@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Which unsupplied product inputs a solution meets.
@@ -12,6 +13,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
+import qualified Data.Text as T
 import Test.Hspec
 
 import API.Types (CutoffInput (..), WithheldCutoffs (..))
@@ -21,8 +23,10 @@ import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIn
 import Database.Loader (GapReason (..), GapReport (..), gapReportForLoaded)
 import Database.Manager (CachePolicy (..), clearMethodMappingCacheForDb, getGapIndex, initDatabaseManager)
 import Impact (LicencedSolution (..), WithheldPart (..), partitionByLicence)
+import Service (ServiceError (ChainRefused))
+import qualified Service.Aggregate as Agg
 import qualified SharedSolver as SS
-import TestHelpers (linkDatabases, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, techInput, units)
+import TestHelpers (linkDatabases, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, techInput, units)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -85,6 +89,24 @@ mainDb =
             , ((actQ, qFlow), mkActivity "Q" [reference qFlow, techInput nFlow 1])
             ]
 
+{- | A dairy kept whole, 10 kg of P at 60 % and 2 kg of M at 40 % from 5 kg
+of K that S makes; R buys P, its reference, Q buys the cream M given, W buys
+Q.
+-}
+dairyDb :: Double -> IO Database
+dairyDb cream =
+    build $
+        simple
+            [ ((actP, pFlow), mkActivity "dairy" [(reference pFlow){techAmount = 10, techShare = shareOf 60}, (reference mFlow){techRole = Coproduct, techAmount = 2, techShare = shareOf 40}, linkedTo actS kFlow 5])
+            , ((actS, kFlow), mkActivity "S" [reference kFlow])
+            , ((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo actP pFlow 1])
+            , ((actQ, qFlow), mkActivity "Q" [reference qFlow, linkedTo actP mFlow cream])
+            , ((actW, wFlow), mkActivity "W" [reference wFlow, linkedTo actQ qFlow 1])
+            ]
+
+shareOf :: Double -> Maybe ProductShare
+shareOf p = Just (ShareDeclared (DeclaredShare p Nothing Nothing))
+
 -- | Solve one unit of a process; the databases listed are its dependencies.
 solve :: [(Text, Database)] -> Text -> Database -> (UUID, UUID) -> IO SS.CrossDBSolution
 solve deps name db key = do
@@ -102,7 +124,7 @@ asChecked :: SS.CrossDBSolution -> CheckedSolution
 asChecked = either (error . show) id . checked (const noGap) S.empty
 
 noGap :: GapIndex
-noGap = GapIndex False M.empty M.empty
+noGap = GapIndex False M.empty M.empty M.empty
 
 -- | The index of every database of the example, scanned as the cache would.
 indexIn :: [(Text, Database)] -> Text -> GapIndex
@@ -149,7 +171,7 @@ spec = do
             db <- mainDb
             sol <- solve [] "main" db (actR, rFlow)
             metBy (indexIn [("main", db)]) (shown sol)
-                `shouldBe` Cutoffs [cutoff "main" "M" 6.5 2 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "main" "M" 6.5 2 noNameMatch] [] []
 
         it "keeps apart one product named from two absent suppliers, as the gap report does" $ do
             -- R asks 1 kg of M of mill A and 2 kg of M of mill B; neither mill is loaded.
@@ -185,9 +207,9 @@ spec = do
                 dbs = [("consumer", linked), ("supplier", supplier)]
             sol <- solve [("supplier", supplier)] "consumer" linked (actR, rFlow)
             metBy (indexIn dbs) (shown sol)
-                `shouldBe` Cutoffs [cutoff "supplier" "K" 0.5 1 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "supplier" "K" 0.5 1 noNameMatch] [] []
             metBy (indexIn dbs) (partitionByLicence M.empty (S.singleton "supplier") (asChecked sol))
-                `shouldBe` Cutoffs [] [WithheldCutoffs "supplier" 1 1]
+                `shouldBe` Cutoffs [] [WithheldCutoffs "supplier" 1 1] []
 
         it "lists an input whose source identity no database holds" $ do
             db <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo absentAct mFlow 0.5])])
@@ -214,7 +236,7 @@ spec = do
             sol <- solve [] "main" db (actR, rFlow)
             let twice = sol{SS.csScalings = NE.head (SS.csScalings sol) NE.:| NE.toList (SS.csScalings sol)}
             metBy (indexIn [("main", db)]) (shown twice)
-                `shouldBe` Cutoffs [cutoff "main" "M" 13 2 noNameMatch] []
+                `shouldBe` Cutoffs [cutoff "main" "M" 13 2 noNameMatch] [] []
 
         it "says nothing when every input is supplied" $ do
             db <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo actP pFlow 2]), ((actP, pFlow), mkActivity "P" [reference pFlow])])
@@ -240,7 +262,7 @@ spec = do
             db <- mainDb
             sol <- solve [] "main" db (actR, rFlow)
             either Just (const Nothing) (checked (indexIn [("main", db)]) S.empty sol)
-                `shouldBe` Just (ChainRefusal 1 ["M"])
+                `shouldBe` Just (ReachesCutoffs 1 ["M"])
 
         it "serves a chain that does not reach the missing input" $ do
             -- Q needs N, which nobody makes; P alone, run from a database without Q, reaches nothing missing.
@@ -257,7 +279,7 @@ spec = do
             db <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow, linkedTo absentAct mFlow 0.5])])
             sol <- solve [] "main" db (actR, rFlow)
             let declaring = gapIndexIn (const Nothing) ["background"] db
-            either Just (const Nothing) (checked (const declaring) S.empty sol) `shouldBe` Just (ChainRefusal 1 ["M"])
+            either Just (const Nothing) (checked (const declaring) S.empty sol) `shouldBe` Just (ReachesCutoffs 1 ["M"])
             refusesSomewhere declaring `shouldBe` True
             refusesSomewhere (gapIndexOf db) `shouldBe` False
 
@@ -267,7 +289,59 @@ spec = do
             let linked = linkM consumer supplier
             sol <- solve [("supplier", supplier)] "consumer" linked (actR, rFlow)
             either Just (const Nothing) (checked (indexIn [("consumer", linked), ("supplier", supplier)]) (S.singleton "supplier") sol)
-                `shouldBe` Just (ChainRefusal 1 [])
+                `shouldBe` Just (ReachesCutoffs 1 [])
+
+    describe "a process the allocation gate refused" $ do
+        let refusal = either Just (const Nothing)
+            named = \case
+                Just ReachesUnallocated{crProcess = process} -> Just process
+                Just ReachesCutoffs{} -> Nothing
+                Nothing -> Nothing
+            checkedIn db key = checked (indexIn [("main", db)]) S.empty <$> solve [] "main" db key
+
+        it "refuses a chain buying the reference of a block kept whole, which has no column, naming it" $ do
+            db <- dairyDb 1
+            checkedIn db (actR, rFlow) >>= ((`shouldBe` Just (Just "dairy")) . named . refusal)
+
+        it "refuses a chain buying a coproduct of a block kept whole, a line the matrix drops" $ do
+            db <- dairyDb 1
+            checkedIn db (actQ, qFlow) >>= ((`shouldBe` Just (Just "dairy")) . named . refusal)
+
+        it "refuses a chain running a buyer further down" $ do
+            db <- dairyDb 1
+            checkedIn db (actW, wFlow) >>= ((`shouldBe` Just (Just "dairy")) . named . refusal)
+
+        it "serves a chain upstream of the block" $ do
+            db <- dairyDb 1
+            checkedIn db (actS, kFlow) >>= ((`shouldBe` Nothing) . refusal)
+
+        it "serves a buyer whose line takes none of the coproduct" $ do
+            db <- dairyDb 0
+            checkedIn db (actQ, qFlow) >>= ((`shouldBe` Nothing) . refusal)
+
+        it "refuses a chain reaching such a block in a database it takes from" $ do
+            supplier <- build (simple [((actP, pFlow), mkActivity "dairy" [(reference pFlow){techAmount = 10, techShare = shareOf 60}, (reference mFlow){techRole = Coproduct, techAmount = 2, techShare = shareOf 40}]), ((actS, kFlow), mkActivity "S" [reference kFlow])])
+            consumer <- build (simple [((actR, rFlow), mkActivity "R" [reference rFlow])])
+            let linked = linkDatabases consumer supplier "supplier" 1
+            sol <- solve [("supplier", supplier)] "consumer" linked (actR, rFlow)
+            refusal (checked (indexIn [("consumer", linked), ("supplier", supplier)]) S.empty sol)
+                `shouldBe` Just ReachesUnallocated{crProcess = Just "dairy", crDatabase = "supplier", crWhy = "2 product outputs kept whole by the allocation key this database was read under: a database derived from it under another key divides them"}
+
+        it "refuses every aggregate that sums the chain, naming the block" $ do
+            db <- dairyDb 1
+            solver <- mkSolverFromDb db "main"
+            pid <- maybe (fail "no such process") pure (M.lookup (actR, rFlow) (dbProcessIdLookup db))
+            let summed scope =
+                    Agg.aggregate defaultUnitConfig shippedGeographies (dbBioFlows db) (dbUnits db) db "main" solver (mkDepLookupFromMap M.empty) (\_ d -> pure (gapIndexOf d)) (processIdToText db pid) (Agg.emptyAggregateParams scope)
+                refusedNaming = \case
+                    Left (ChainRefused sentence) -> "\"dairy\"" `T.isInfixOf` sentence
+                    _ -> False
+            traverse (fmap refusedNaming . summed) [Agg.ScopeSupplyChain, Agg.ScopeBiosphere, Agg.ScopeConsumption] >>= (`shouldBe` [True, True, True])
+
+        it "names no process of a database whose licence keeps its detail" $ do
+            db <- dairyDb 1
+            sol <- solve [] "main" db (actR, rFlow)
+            named (refusal (checked (indexIn [("main", db)]) (S.singleton "main") sol)) `shouldBe` Just Nothing
 
     describe "a link to another database" $ do
         it "refuses the chain while the database it names is not loaded" $ do

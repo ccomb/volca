@@ -21,6 +21,7 @@ module Database.MatrixBuild (
     lineRows,
     technosphereChange,
     findProducer,
+    wholeBlockSupplier,
     linkedProducer,
 ) where
 
@@ -106,6 +107,17 @@ safeDenom f = if abs f > 1e-15 then f else 1.0
 findProducer :: M.Map (UUID, UUID) ProcessId -> Exchange -> Maybe ProcessId
 findProducer lkp ex =
     exchangeActivityLinkId ex >>= \actUUID -> M.lookup (actUUID, exchangeFlowId ex) lkp
+
+{- | The block kept whole whose coproduct this line buys, when it buys one: the
+matrix draws nothing for such a line, the block having no column to draw on,
+as for its reference ('Database.Cutoffs' refuses a chain running it).
+-}
+wholeBlockSupplier :: (ProcessId -> Activity) -> M.Map (UUID, UUID) ProcessId -> Exchange -> Maybe ProcessId
+wholeBlockSupplier activityOf lkp ex = case exchangeActivityLinkId ex of
+    Just activity
+        | Nothing <- findProducer lkp ex ->
+            producerKeyBy activityOf lkp (activity, exchangeFlowId ex) >>= (`M.lookup` lkp)
+    _ -> Nothing
 
 {- | The row a consumer names as this exchange's target: the row the matrix
 routes it through, else the row its activity link alone names. The fallback
@@ -215,17 +227,8 @@ buildTechTriples unitConfig unitDB tables supplierRefUnits =
     lkp = itProcessIdLookup tables
     actCount = itActivityCount tables
     step (normFactor, j, allocated, ex)
-        | boughtFromWholeBlock ex = Right mempty
+        | isJust (wholeBlockSupplier ((itActivities tables V.!) . fromIntegral) lkp ex) = Right mempty
         | otherwise = techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j (allocatedActivity allocated) ex
-
-    -- A coproduct of a block a parent keeps whole: the block has no column to
-    -- draw on, as for its reference, and warned once for itself.
-    boughtFromWholeBlock :: Exchange -> Bool
-    boughtFromWholeBlock ex = case exchangeActivityLinkId ex of
-        Just activity
-            | Nothing <- findProducer lkp ex ->
-                isJust (producerKeyBy ((itActivities tables V.!) . fromIntegral) lkp (activity, exchangeFlowId ex))
-        _ -> False
     pack rs = let (ts, ws) = fold rs in (VU.fromList ts, refusals ++ ws)
 
 techTriple ::

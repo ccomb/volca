@@ -389,7 +389,8 @@ data UnsolvableEntry = UnsolvableEntry
 instance NFData UnsolvableEntry
 
 {- | An activity of a batch whose chain reaches inputs that only a database not
-loaded would supply: a score would count them as zero, so it is refused.
+loaded would supply, or runs a process the allocation gate refused: a score
+would count them as zero, so it is refused.
 -}
 data RefusedEntry = RefusedEntry
     { reProcessId :: Text
@@ -397,7 +398,7 @@ data RefusedEntry = RefusedEntry
     , reParameterSet :: Maybe Int
     -- ^ The position of the parameter set it is refused at, when the request gave sets
     , reCount :: Int
-    -- ^ How many such inputs the chain reaches
+    -- ^ How many such inputs the chain reaches; 1 for a process the allocation gate refused
     , reReason :: Text
     -- ^ The sentence a single score of this activity is refused with
     }

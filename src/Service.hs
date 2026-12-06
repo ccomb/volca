@@ -2881,7 +2881,25 @@ buildSupplyChainFromScalingVectorCrossDB ::
     RootSolution ->
     SupplyChainFilter ->
     IO (Either ServiceError SupplyChainResponse)
-buildSupplyChainFromScalingVectorCrossDB unitCfg geographies depLookup indexFor rootDb rootDbName rootPid root scf = do
+buildSupplyChainFromScalingVectorCrossDB unitCfg geographies depLookup indexFor rootDb rootDbName rootPid root scf =
+    fmap fst <$> supplyChainWithCutoffs unitCfg geographies depLookup indexFor rootDb rootDbName rootPid root scf
+
+{- | 'buildSupplyChainFromScalingVectorCrossDB' with all the chain reaches,
+the processes the allocation gate refused included, which the response does
+not carry: what a calculation summing the chain is refused on.
+-}
+supplyChainWithCutoffs ::
+    UnitConfig ->
+    Geographies ->
+    SharedSolver.DepSolverLookup ->
+    (Text -> Database -> IO GapIndex) ->
+    Database ->
+    Text ->
+    ProcessId ->
+    RootSolution ->
+    SupplyChainFilter ->
+    IO (Either ServiceError (SupplyChainResponse, Cutoffs))
+supplyChainWithCutoffs unitCfg geographies depLookup indexFor rootDb rootDbName rootPid root scf = do
     let rootActivity = dbActivities rootDb V.! fromIntegral rootPid
         rootRefAmount = getReferenceProductAmount rootActivity
         rootBlock = sourceBlockOf rootDb rootPid
@@ -2909,8 +2927,7 @@ buildSupplyChainFromScalingVectorCrossDB unitCfg geographies depLookup indexFor 
         Left err -> pure (Left err)
         Right (Collected amounts entries edges reached, withheld, withheldInputs) -> do
             cutoffs <- cutoffsOf indexFor (refusingFor rootDbName scf) reached
-            pure $
-                Right
+            let response =
                     SupplyChainResponse
                         { scrRoot = rootSummary
                         , scrFunctionalUnit = functionalUnitIn rootDb rootActivity
@@ -2923,6 +2940,7 @@ buildSupplyChainFromScalingVectorCrossDB unitCfg geographies depLookup indexFor 
                         , scrCutoffInputs = cutoffShown cutoffs
                         , scrWithheldCutoffs = cutoffWithheld cutoffs
                         }
+            pure (Right (response, cutoffs))
 
 {- | The chain a root reaches, in its own database and in every dependency it
 buys from, with the edges when the filter asks for them, and what the refusing

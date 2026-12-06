@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | The product inputs a calculation met that no loaded database supplies.
@@ -8,6 +9,7 @@ something other than zero.
 -}
 module Database.Cutoffs (
     GapIndex (..),
+    Unallocated (..),
     gapIndexOf,
     gapIndexIn,
     scannedGaps,
@@ -23,6 +25,7 @@ module Database.Cutoffs (
     cutoffsOf,
     ChainRefusal (..),
     chainRefusalOf,
+    refusalCount,
     chainRefusedPrefix,
     chainRefusalSentence,
     CheckedSolution,
@@ -44,10 +47,12 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
+import Database.Allocation (AllocationRefusal, asAllocated, describeRefusal)
 import Database.Loader (GapEdge (..), GapReason (..), gapEdgesForLoaded, gapEdgesOfProcesses, gapReasons)
+import Database.MatrixBuild (wholeBlockSupplier)
 import Matrix (activityNormalizationFactor, linkConsumer, processScaling)
 import SharedSolver (CrossDBSolution (..), Reached (..))
-import Types (BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, blockerReason, findProcessId)
+import Types (Activity (..), BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, blockerReason, exchangeAmount, exchangeIsReference, findProcessId, nonPlainExchanges)
 
 {- | A database's unsupplied edges, by the process that asks for them, and
 whether the database takes from another one, which decides what an identity
@@ -64,6 +69,19 @@ data GapIndex = GapIndex
     values the database keeps its links in that order, each with its amount
     at those values, so a link zero by default may carry one there.
     -}
+    , giUnallocated :: M.Map ProcessId Unallocated
+    {- ^ The processes a chain running them reaches one the allocation gate
+    refused through: such a process has no column, so a result would leave it
+    out ('unallocatedAmong'). Apart from the edges: the gap report and the
+    database's status count what a loaded database would supply, not this.
+    -}
+    }
+    deriving (Show, Eq)
+
+-- | The process the allocation gate refused that a chain reaches, and why it refused it.
+data Unallocated = Unallocated
+    { unProcess :: ProcessId
+    , unRefusal :: AllocationRefusal
     }
     deriving (Show, Eq)
 
@@ -84,7 +102,37 @@ gapIndexIn answered declared db = withLinksAnswered answered declared db (scanne
 
 -- | The unsupplied edges of the database, the long part of a scan, which reads nothing but the database.
 scannedGaps :: Database -> GapIndex
-scannedGaps db = indexedByConsumer db (gapEdgesForLoaded db)
+scannedGaps db = (indexedByConsumer db (gapEdgesForLoaded db)){giUnallocated = unallocatedAmong db [0 .. dbActivityCount db - 1]}
+
+{- | Of the processes given, those whose column the allocation gate left empty,
+each standing for itself, and those with a line buying a coproduct of a block
+kept whole, which the matrix drops ('wholeBlockSupplier'), each standing for
+that block: the two decisions of "Database.MatrixBuild" that leave a chain
+running them short of a process. A line at zero buys nothing.
+-}
+unallocatedAmong :: Database -> [ProcessId] -> M.Map ProcessId Unallocated
+unallocatedAmong db pids =
+    M.fromList
+        [ (pid, Unallocated refused why)
+        | pid <- pids
+        , let act = activityOf pid
+        , (refused, why) <- take 1 (whyOf pid act)
+        ]
+  where
+    activityOf :: ProcessId -> Activity
+    activityOf pid = dbActivities db V.! fromIntegral pid
+
+    whyOf :: ProcessId -> Activity -> [(ProcessId, AllocationRefusal)]
+    whyOf pid act = case asAllocated act of
+        Left why -> [(pid, why)]
+        Right _ ->
+            [ (block, why)
+            | ex <- nonPlainExchanges act
+            , not (exchangeIsReference ex)
+            , exchangeAmount ex /= 0
+            , Just block <- [wholeBlockSupplier activityOf (dbProcessIdLookup db) ex]
+            , Left why <- [asAllocated (activityOf block)]
+            ]
 
 {- | The index with the links the loaded databases do not answer and the
 dependencies the configuration declares, both read from the manager: a cache
@@ -109,8 +157,12 @@ of the database before: theirs scanned again, the others' kept.
 -}
 gapIndexMoved :: Database -> [ProcessId] -> GapIndex -> GapIndex
 gapIndexMoved db moved before =
-    before{giByConsumer = M.union (giByConsumer fresh) (M.withoutKeys (giByConsumer before) (S.fromList moved))}
+    before
+        { giByConsumer = M.union (giByConsumer fresh) (M.withoutKeys (giByConsumer before) movedSet)
+        , giUnallocated = M.union (unallocatedAmong db moved) (M.withoutKeys (giUnallocated before) movedSet)
+        }
   where
+    movedSet = S.fromList moved
     fresh = indexedByConsumer db (gapEdgesOfProcesses db moved)
 
 indexedByConsumer :: Database -> [GapEdge] -> GapIndex
@@ -118,6 +170,7 @@ indexedByConsumer db edges =
     GapIndex
         { giTakesFromAnother = not (null (dbDependsOn db))
         , giUnanswered = M.empty
+        , giUnallocated = M.empty
         , giByConsumer =
             NE.toList
                 <$> groupInOrder
@@ -147,7 +200,8 @@ refuses takesFromAnother reason = case reason of
 {- | Whether some input of a database refuses a calculation whose chain reaches
 it: an unsupplied edge 'refuses' holds for, or a link the loaded databases do
 not answer. What a database's status says, so the status and the refusals
-agree.
+of cut-offs agree; a process the allocation gate refused is warned of at load
+instead.
 -}
 refusesSomewhere :: GapIndex -> Bool
 refusesSomewhere index =
@@ -177,11 +231,13 @@ it does not. A result that sums the chain holds no refusing one ('checked').
 data Cutoffs = Cutoffs
     { cutoffShown :: [CutoffInput]
     , cutoffWithheld :: [WithheldCutoffs]
+    , cutoffUnallocated :: [ChainRefusal]
+    -- ^ The processes the allocation gate refused that the chain runs, each a 'ReachesUnallocated'
     }
     deriving (Show, Eq)
 
 noCutoffs :: Cutoffs
-noCutoffs = Cutoffs{cutoffShown = [], cutoffWithheld = []}
+noCutoffs = Cutoffs{cutoffShown = [], cutoffWithheld = [], cutoffUnallocated = []}
 
 {- | What one cut-off input is grouped by: the same product asked for the same
 way, of the same named supplier, as the gap report groups its entries.
@@ -291,6 +347,7 @@ cutoffsReached indexOf withheld scalings =
             , let inputs = cutoffInputsIn indexOf part
             , not (null inputs)
             ]
+        , cutoffUnallocated = unallocatedReached indexOf withheld scalings
         }
   where
     hidden, shown :: [Reached]
@@ -304,24 +361,45 @@ The lookup answers only the names it was built from; any other is answered
 with no gap, and none is asked, every name coming from the same list.
 -}
 cutoffsOf :: (Text -> Database -> IO GapIndex) -> S.Set Text -> [Reached] -> IO Cutoffs
-cutoffsOf indexFor withheld scalings = do
+cutoffsOf indexFor withheld scalings = (\indexOf -> cutoffsReached indexOf withheld scalings) <$> indexesOf indexFor scalings
+
+-- | The index of every database the calculation ran, as 'cutoffsOf' and 'checkedOf' read them.
+indexesOf :: (Text -> Database -> IO GapIndex) -> [Reached] -> IO (Text -> GapIndex)
+indexesOf indexFor scalings = do
     built <- M.fromList <$> traverse (\(Reached name db _) -> (,) name <$> indexFor name db) scalings
-    pure (cutoffsReached (\name -> M.findWithDefault (GapIndex False M.empty M.empty) name built) withheld scalings)
+    pure (\name -> M.findWithDefault (GapIndex False M.empty M.empty M.empty) name built)
 
 {- | Why a calculation that sums the chain is refused: how many refusing inputs
-the chain reaches, and the largest of those the licences let it name.
+the chain reaches, and the largest of those the licences let it name; or a
+process it runs that the allocation gate refused, which has no column.
 -}
-data ChainRefusal = ChainRefusal
-    { crCount :: Int
-    , crProducts :: [Text]
-    }
+data ChainRefusal
+    = ReachesCutoffs
+        { crCount :: Int
+        , crProducts :: [Text]
+        }
+    | ReachesUnallocated
+        { crProcess :: Maybe Text
+        -- ^ Its name, unless the licence of its database keeps that to itself
+        , crDatabase :: Text
+        , crWhy :: Text
+        }
     deriving (Show, Eq)
 
--- | The refusal the refusing cut-offs amount to, if any.
+-- | How many things a refusal counts: the refusing inputs, or the one process.
+refusalCount :: ChainRefusal -> Int
+refusalCount = \case
+    ReachesCutoffs{crCount = count} -> count
+    ReachesUnallocated{} -> 1
+
+{- | The refusal what a chain reaches amounts to, if any: a process the
+allocation gate refused first, then the refusing cut-offs.
+-}
 chainRefusalOf :: Cutoffs -> Maybe ChainRefusal
 chainRefusalOf cutoffs
+    | refusal : _ <- cutoffUnallocated cutoffs = Just refusal
     | count == 0 = Nothing
-    | otherwise = Just ChainRefusal{crCount = count, crProducts = map ciProduct named}
+    | otherwise = Just ReachesCutoffs{crCount = count, crProducts = map ciProduct named}
   where
     named = filter ciRefusing (cutoffShown cutoffs)
     count = length named + sum (map wcRefusing (cutoffWithheld cutoffs))
@@ -337,21 +415,31 @@ count, the first products by what the chain asks of them, and where to read
 them all.
 -}
 chainRefusalSentence :: Text -> ChainRefusal -> Text
-chainRefusalSentence what refusal =
-    chainRefusedPrefix
-        <> what
-        <> " reaches "
-        <> T.pack (show (crCount refusal))
-        <> (if crCount refusal == 1 then " input" else " inputs")
-        <> " that a database would supply once loaded and linked"
-        <> named (crProducts refusal)
-        <> "; its upstream names them."
+chainRefusalSentence what = \case
+    ReachesCutoffs{crCount = count, crProducts = products} ->
+        chainRefusedPrefix
+            <> what
+            <> " reaches "
+            <> T.pack (show count)
+            <> (if count == 1 then " input" else " inputs")
+            <> " that a database would supply once loaded and linked"
+            <> named products
+            <> "; its upstream names them."
+    ReachesUnallocated{crProcess = process, crDatabase = database, crWhy = why} ->
+        chainRefusedPrefix
+            <> what
+            <> " reaches "
+            <> maybe ("a process of " <> database) (\name -> "\"" <> name <> "\" in " <> database) process
+            <> ", which is not allocated ("
+            <> why
+            <> "), so its result would leave that process and its upstream out."
   where
     named [] = ""
     named ps = " (" <> T.intercalate ", " (take 3 ps) <> (if length ps > 3 then ", \8230" else "") <> ")"
 
 {- | A solution whose chain reaches no input that a database not loaded would
-supply, with the cut-offs it does reach. Only 'checked' and 'checkedOf' make
+supply and runs no process the allocation gate refused, with the cut-offs it
+does reach. Only 'checked' and 'checkedOf' make
 one, so a calculation that sums the chain cannot be handed a solution nobody
 checked.
 -}
@@ -367,7 +455,20 @@ checked indexOf withheld sol = verdictOn sol (cutoffsReached indexOf withheld (N
 
 -- | 'checked' with the index of every database the solution reached, taken as 'cutoffsOf' takes them.
 checkedOf :: (Text -> Database -> IO GapIndex) -> S.Set Text -> CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
-checkedOf indexFor withheld sol = verdictOn sol <$> cutoffsOf indexFor withheld (NE.toList (csScalings sol))
+checkedOf indexFor withheld sol = (\indexOf -> checked indexOf withheld sol) <$> indexesOf indexFor (NE.toList (csScalings sol))
+
+-- | The refused processes a solution runs, through itself or a buyer of its coproduct, in each database it reached.
+unallocatedReached :: (Text -> GapIndex) -> S.Set Text -> [Reached] -> [ChainRefusal]
+unallocatedReached indexOf withheld scalings =
+    [ ReachesUnallocated
+        { crProcess = if name `S.member` withheld then Nothing else Just (activityName (dbActivities db V.! fromIntegral (unProcess cut)))
+        , crDatabase = name
+        , crWhy = describeRefusal (unRefusal cut)
+        }
+    | Reached name db scaling <- scalings
+    , (pid, cut) <- M.toList (giUnallocated (indexOf name))
+    , processScaling db scaling pid /= 0
+    ]
 
 verdictOn :: CrossDBSolution -> Cutoffs -> Either ChainRefusal CheckedSolution
 verdictOn sol cutoffs = maybe (Right (CheckedSolution sol cutoffs)) Left (chainRefusalOf cutoffs)

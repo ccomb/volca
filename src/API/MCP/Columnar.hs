@@ -168,7 +168,7 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
         | r <- birRefused bir
         ]
     refusedNotice :: Text
-    refusedNotice = "Each refused process has a chain reaching inputs that only a database not loaded would supply (count says how many): a score would count them as zero. score_activity on one names them; loading the database that supplies them lifts the refusal."
+    refusedNotice = "Each refused process has a chain a score would count short: it reaches inputs that only a database not loaded would supply (count says how many; loading the database that supplies them lifts the refusal), or it runs a process the allocation gate refused, such as a block of several products kept whole (count is 1; a database read under an allocation key that divides it lifts the refusal). score_activity on one names them."
     cutoffCount :: LCIABatchResult -> Int
     cutoffCount lbr = length (lbrCutoffInputs lbr) + sum (map wcCount (lbrWithheldCutoffs lbr))
     -- The lists stand once per row that met any, keyed by its process id, beside the count in its row.

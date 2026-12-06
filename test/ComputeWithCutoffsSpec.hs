@@ -485,7 +485,7 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
 
     it "names five inputs in the notice and puts one \"and\" before the last count" $ do
         let shown = [cutoff "main" name 1 1 noNameMatch | name <- ["A", "B", "C", "D", "E", "F", "G"]]
-        cutoffNotice Cutoffs{cutoffShown = shown, cutoffWithheld = [WithheldCutoffs "dep" 1 0]}
+        cutoffNotice Cutoffs{cutoffShown = shown, cutoffWithheld = [WithheldCutoffs "dep" 1 0], cutoffUnallocated = []}
             `shouldBe` Just "This result counts 8 inputs no loaded database supplies as zero: A (1.000 kg), B (1.000 kg), C (1.000 kg), D (1.000 kg), E (1.000 kg), 2 more, and 1 inside dep, whose licence keeps the detail to itself; each listed input says why no database supplies it, and the gap report has them all."
 
     describe "what each score rests on, said once per answer" $ do

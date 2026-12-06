@@ -756,7 +756,8 @@ description r = case r of
         \'quantityPerUnit'. Inputs the publisher left unsupplied count as zero, in \
         \'cutoffInputs'; 'withheldCutoffs' counts those a licence hides. Every scope \
         \but direct is refused when the chain reaches inputs only a database not \
-        \loaded would supply, naming them."
+        \loaded would supply, or runs a process the allocation gate refused, \
+        \naming them."
     GetSupplyChain ->
         "LCA / ACV: flat list of all upstream \
         \processes (chaîne amont, filière, \
@@ -1135,7 +1136,8 @@ description r = case r of
         \invalid; refused allocation: unscorable; no solver answer (a loop \
         \consuming all it makes): unsolvable, one line per reason with its \
         \process_ids; a chain reaching inputs only a database not loaded would \
-        \supply: refused, one entry per process with the 'count' of such inputs, \
+        \supply, or running a process the allocation gate refused: refused, one \
+        \entry per process with the 'count' of such inputs (1 for the latter), \
         \'refused_notice' once saying what lifts it; the rest still \
         \ranked. 'basis' once for all (see \
         \score_activity); a row's parameter set is a position in 'parameterSets'. \

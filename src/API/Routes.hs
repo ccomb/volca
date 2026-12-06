@@ -56,7 +56,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database
 import qualified Database.ComputedQuality as CQ
-import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution, reshaped)
+import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution, refusalCount, reshaped)
 import Database.Edit (authorContext, editExchanges)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), DatabaseSetupInfo (..), LoadedDatabase (..), getDatabase, getMergedUnitConfig)
@@ -1223,7 +1223,7 @@ scoreTargets scope targets = do
         RefusedEntry
             { reProcessId = btRequestedId target
             , reParameterSet = bsParameterSet scope
-            , reCount = crCount refusal
+            , reCount = refusalCount refusal
             , reReason = chainRefusalSentence (activityName (btActivity target)) refusal
             }
 
