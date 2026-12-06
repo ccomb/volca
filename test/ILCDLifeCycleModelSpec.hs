@@ -7,7 +7,6 @@ reader and why, and the product system and scenario each model becomes.
 module ILCDLifeCycleModelSpec (spec) where
 
 import qualified Data.ByteString.Char8 as BC
-import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -61,8 +60,8 @@ consumerActivity inputs =
                 ]
         }
 
-makes :: Supplier -> Bool
-makes (Supplier a f) = maybe False (any (\ex -> exchangeIsReference ex && exchangeFlowId ex == f) . exchanges) (M.lookup (a, f) activities)
+makes :: ProcessRef -> Bool
+makes (ProcessRef a f) = maybe False (any (\ex -> exchangeIsReference ex && exchangeFlowId ex == f) . exchanges) (M.lookup (a, f) activities)
 
 unitOf :: Bool -> UUID -> Maybe UUID
 unitOf _ f
@@ -81,9 +80,10 @@ feeding upstream out input location =
                 [ (0, InstanceRaw (Just upstream) (Just 1) [] [(out, [Downstream 1 input location])])
                 , (1, InstanceRaw (Just consumer) (Just 1) [] [])
                 ]
+        , mrUnread = []
         }
 
-choices :: [ModelRaw] -> M.Map LineKey FirstChoice
+choices :: [ModelRaw] -> M.Map LineKey ProcessRef
 choices models = cnChoices (connected models)
 
 connected :: [ModelRaw] -> Connected
@@ -93,30 +93,37 @@ spec :: Spec
 spec = do
     describe "the connections of a life cycle model" $ do
         it "choose the supplier they name, ahead of the ranking" $
-            choices [feeding makerDE fP fP Nothing] `shouldBe` M.singleton (consumer, fP, "") (Agreed (Supplier makerDE fP))
+            choices [feeding makerDE fP fP Nothing] `shouldBe` M.singleton (LineKey consumer fP "") (ProcessRef makerDE fP)
 
         it "link an input of another flow in the same unit, under the flow the supplier makes" $
-            choices [feeding makerQ fQ fCargo Nothing] `shouldBe` M.singleton (consumer, fCargo, "") (Agreed (Supplier makerQ fQ))
+            choices [feeding makerQ fQ fCargo Nothing] `shouldBe` M.singleton (LineKey consumer fCargo "") (ProcessRef makerQ fQ)
 
         it "leave an input of another unit to the reader, and say why" $ do
             choices [feeding makerR fR fCargo Nothing] `shouldBe` M.empty
             cnNotes (connected [feeding makerR fR fCargo Nothing]) `shouldSatisfy` any ("different units" `T.isInfixOf`)
 
-        it "leave a line two models disagree on to the ranking, and name both models" $ do
+        it "leave a line two models disagree on to the ranking, count it, and name both models" $ do
             let models = [feeding makerFR fP fP Nothing, (feeding makerDE fP fP Nothing){mrName = "other"}]
-            choices models `shouldBe` M.singleton (consumer, fP, "") (Disputed (Supplier makerFR fP) (Supplier makerDE fP NE.:| []))
+            choices models `shouldBe` M.empty
+            cnDisputed (connected models) `shouldBe` 1
             cnNotes (connected models) `shouldSatisfy` any (\n -> "model" `T.isInfixOf` n && "other" `T.isInfixOf` n)
 
         it "agree with themselves when two models name the same supplier" $
-            choices [feeding makerDE fP fP Nothing, (feeding makerDE fP fP Nothing){mrName = "other"}] `shouldBe` M.singleton (consumer, fP, "") (Agreed (Supplier makerDE fP))
+            choices [feeding makerDE fP fP Nothing, (feeding makerDE fP fP Nothing){mrName = "other"}] `shouldBe` M.singleton (LineKey consumer fP "") (ProcessRef makerDE fP)
 
-        it "link every input of the flow when the location they state is on no line" $
-            choices [feeding makerDE fP fP (Just "GLO")] `shouldBe` M.singleton (consumer, fP, "") (Agreed (Supplier makerDE fP))
+        it "link the one input of the flow when the location they state is on no line" $
+            choices [feeding makerDE fP fP (Just "GLO")] `shouldBe` M.singleton (LineKey consumer fP "") (ProcessRef makerDE fP)
 
         it "link only the inputs at the location they state when a line has it" $ do
             let twoPlaces = M.insert (consumer, fP) (consumerActivity [(techInput fP 1){techLocation = "FR"}, (techInput fP 1){techLocation = "DE"}]) activities
                 stated = cnChoices (firstChoices makes unitOf twoPlaces (M.singleton (uuid 900) (feeding makerDE fP fP (Just "DE"))))
-            stated `shouldBe` M.singleton (consumer, fP, "DE") (Agreed (Supplier makerDE fP))
+            stated `shouldBe` M.singleton (LineKey consumer fP "DE") (ProcessRef makerDE fP)
+
+        it "link no input, and say why, when the flow is taken in at several locations and they state none" $ do
+            let twoPlaces = M.insert (consumer, fP) (consumerActivity [(techInput fP 1){techLocation = "FR"}, (techInput fP 1){techLocation = "DE"}]) activities
+                unstated = firstChoices makes unitOf twoPlaces (M.singleton (uuid 900) (feeding makerDE fP fP Nothing))
+            cnChoices unstated `shouldBe` M.empty
+            cnNotes unstated `shouldSatisfy` any ("several locations" `T.isInfixOf`)
 
         it "leave a connection out when the upstream process does not make the flow it leaves by" $ do
             choices [feeding makerFR fQ fP Nothing] `shouldBe` M.empty
@@ -130,12 +137,12 @@ spec = do
 
         it "give the chosen supplier to the line it was made for, and to no other" $ do
             let made = choices [feeding makerDE fP fP Nothing]
-            chosenSupplier made consumer ((techInput fP 2){techLocation = ""}) `shouldBe` Just (Supplier makerDE fP)
-            chosenSupplier made consumer ((techInput fP 2){techLocation = "FR"}) `shouldBe` Nothing
-            chosenSupplier made makerFR ((techInput fP 2){techLocation = ""}) `shouldBe` Nothing
+            M.lookup (lineKeyOf consumer ((techInput fP 2){techLocation = ""})) made `shouldBe` Just (ProcessRef makerDE fP)
+            M.lookup (lineKeyOf consumer ((techInput fP 2){techLocation = "FR"})) made `shouldBe` Nothing
+            M.lookup (lineKeyOf makerFR ((techInput fP 2){techLocation = ""})) made `shouldBe` Nothing
 
     describe "a life cycle model as a product system" $ do
-        let systemOf model = productSystems activities (M.singleton (uuid 900) model)
+        let systemOf model = productSystems activities M.empty (M.singleton (uuid 900) model)
             withValues values = (feeding makerDE fP fP Nothing){mrInstances = M.insert 1 (InstanceRaw (Just consumer) (Just 5) values []) (mrInstances (feeding makerDE fP fP Nothing))}
 
         it "makes the reference line as written at the model's values, times its factor" $
@@ -160,6 +167,16 @@ spec = do
             notes `shouldSatisfy` any ("computed by a formula" `T.isInfixOf`)
             notes `shouldSatisfy` any ("not a parameter" `T.isInfixOf`)
 
+        it "finds a value under the name the process's parameter was read as" $ do
+            let renamedActivities = M.adjust (\a -> a{activityParameters = M.insert "loadfactor" (Parameter (InputParameter 1 Nothing) Nothing "") (activityParameters a)}) (consumer, fP) activities
+                (systems, _) = productSystems renamedActivities (M.singleton consumer (M.singleton "load-factor" "loadfactor")) (M.singleton (uuid 900) (withValues [("load-factor", 0.8)]))
+            map systemSets systems `shouldBe` [[ParameterSet "values of the model" [Redefinition "loadfactor" 0.8 (OfProcess consumer)]]]
+
+        it "names no reference, and says why, when its reference instance gives one parameter two values" $ do
+            let (systems, notes) = systemOf (withValues [("weight", 0.2), ("Weight", 0.5)])
+            map systemReference systems `shouldBe` [Nothing]
+            notes `shouldSatisfy` any ("two values" `T.isInfixOf`)
+
         it "names no reference, and says why, when its reference instance states no factor" $ do
             let model = (withValues []){mrInstances = M.adjust (\i -> i{irFactor = Nothing}) 1 (mrInstances (withValues []))}
                 (systems, notes) = systemOf model
@@ -168,7 +185,7 @@ spec = do
 
         it "names apart two models of one name, so that both scenarios are kept" $ do
             let model = withValues [("weight", 0.2)]
-                (systems, _) = productSystems activities (M.fromList [(uuid 900, model), (uuid 901, model)])
+                (systems, _) = productSystems activities M.empty (M.fromList [(uuid 900, model), (uuid 901, model)])
             length (M.fromList [(systemName s, ()) | s <- systems]) `shouldBe` 2
 
     describe "a life cycle model file" $ do
@@ -184,8 +201,13 @@ spec = do
                                     [ (0, InstanceRaw (Just makerDE) (Just 1.02) [] [(fP, [Downstream 1 fCargo (Just "GLO")])])
                                     , (1, InstanceRaw (Just consumer) (Just 4.000000000000001e-6) [("distance", 200), ("utilisation", 0.6)] [])
                                     ]
+                            , mrUnread = []
                             }
                     )
+
+        it "says what it cannot read, such as a parameter value that is not a number" $
+            fmap (fmap mrUnread . snd) (parseModelXML (BC.pack (T.unpack (T.replace ">0.6<" ">0,6<" (T.pack (BC.unpack sample))))))
+                `shouldBe` Just (Right ["parameter utilisation: 0,6 is not a number"])
 
         it "is refused when two instances share an internal id" $
             fmap (either (const "refused") (const "read") . snd) (parseModelXML (BC.pack (T.unpack (T.replace "dataSetInternalID=\"1\"" "dataSetInternalID=\"0\"" (T.pack (BC.unpack sample)))))) `shouldBe` Just ("refused" :: String)

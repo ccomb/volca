@@ -81,6 +81,7 @@
       , EcoSpold.Parser1
       , EcoSpold.Parser2
       , ILCD.Common
+      , ILCD.LifeCycleModel
       , ILCD.Parser
       , OlcaSchema.Package
       , OlcaSchema.Parser

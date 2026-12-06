@@ -2113,9 +2113,10 @@ data ScenarioValue = ScenarioValue
     }
     deriving (Eq, Show, Generic, NFData, Store)
 
-{- | A product system an openLCA package ships: the row it is built around,
-how much of its product, and its parameter sets as the file states them,
-which the engine lists as scenarios and an openLCA export writes back.
+{- | A product system an openLCA package ships, or an ILCD package's life cycle
+model: the row it is built around, how much of its product, and its parameter
+sets as the file states them, which the engine lists as scenarios and an
+openLCA export writes back.
 -}
 data ProductSystem = ProductSystem
     { systemId :: !UUID

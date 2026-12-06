@@ -21,19 +21,17 @@ module ILCD.LifeCycleModel (
     InstanceRaw (..),
     Downstream (..),
     parseModelXML,
-    Supplier (..),
-    FirstChoice (..),
-    LineKey,
+    LineKey (..),
+    lineKeyOf,
     Connected (..),
     firstChoices,
-    chosenSupplier,
     productSystems,
 ) where
 
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
-import Data.Indexing (groupInOrder)
+import Data.Indexing (groupInOrder, uniqueIndex)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isNothing, listToMaybe)
@@ -55,6 +53,8 @@ data ModelRaw = ModelRaw
     -- ^ The internal id of the instance whose process is the model's reference
     , mrInstances :: !(M.Map Int InstanceRaw)
     -- ^ By internal id
+    , mrUnread :: ![Text]
+    -- ^ What the file states that could not be read, each said once
     }
     deriving (Eq, Show)
 
@@ -89,6 +89,7 @@ data ModelReading = ModelReading
     , rdDownstream :: !(Maybe Text, Maybe Text, Maybe Text)
     -- ^ The instance, flow and location of the downstream process open
     , rdParameter :: !(Maybe Text)
+    , rdUnread :: ![Text]
     , rdOpen :: !BS.ByteString
     , rdText :: ![BS.ByteString]
     }
@@ -104,17 +105,14 @@ parseModelXML bytes = case X.fold openTag attr endOpen txt closeTag txt start by
         pure (uuid, model r)
   where
     start :: ModelReading
-    start = ModelReading Nothing Nothing Nothing [] Nothing Nothing (Nothing, Nothing, Nothing) Nothing "" []
+    start = ModelReading Nothing Nothing Nothing [] Nothing Nothing (Nothing, Nothing, Nothing) Nothing [] "" []
 
     model :: ModelReading -> Either Text ModelRaw
     model r = do
         ids <- traverse (\(i, inst) -> maybe (Left "a process instance states no internal id") (\n -> Right (n, inst)) i) (reverse (rdInstances r))
-        let repeated = M.keys (M.filter (> (1 :: Int)) (M.fromListWith (+) [(i, 1) | (i, _) <- ids]))
-        case repeated of
-            [] -> Right ()
-            _ -> Left ("internal id(s) given to two process instances: " <> T.intercalate ", " (map (T.pack . show) repeated))
+        byId <- first (\repeated -> "internal id(s) given to two process instances: " <> T.intercalate ", " (map (T.pack . show) (NE.toList repeated))) (uniqueIndex ids)
         reference <- traverse (\t -> maybe (Left ("its reference process is not an internal id: " <> t)) Right (readInt t)) (rdReference r)
-        pure ModelRaw{mrName = fromMaybe "" (rdName r), mrReference = reference, mrInstances = M.fromList ids}
+        pure ModelRaw{mrName = fromMaybe "" (rdName r), mrReference = reference, mrInstances = byId, mrUnread = nubOrd (reverse (rdUnread r))}
 
     openTag :: ModelReading -> BS.ByteString -> ModelReading
     openTag r tag
@@ -159,11 +157,13 @@ parseModelXML bytes = case X.fold openTag attr endOpen txt closeTag txt start by
     endOpen :: ModelReading -> BS.ByteString -> ModelReading
     endOpen r tag
         | isElement tag "downstreamProcess"
-        , Just (flow, downs) <- rdOutput r
-        , (Just i, Just f, l) <- rdDownstream r
-        , Just n <- readInt i
-        , Just fid <- UUID.fromText f =
-            r{rdOutput = Just (flow, Downstream n fid (mfilter' l) : downs)}
+        , Just (flow, downs) <- rdOutput r =
+            case rdDownstream r of
+                (Just i, Just f, l)
+                    | Just n <- readInt i
+                    , Just fid <- UUID.fromText f ->
+                        r{rdOutput = Just (flow, Downstream n fid (nonBlank l) : downs)}
+                _ -> unread r "a downstream process with no readable internal id or flow"
         | otherwise = r
 
     txt :: ModelReading -> BS.ByteString -> ModelReading
@@ -175,14 +175,15 @@ parseModelXML bytes = case X.fold openTag attr endOpen txt closeTag txt start by
         | isElement tag "baseName", isNothing (rdName r), isNothing (rdInstance r) = done r{rdName = Just said}
         | isElement tag "referenceToReferenceProcess" = done r{rdReference = Just said}
         | isElement tag "parameter"
-        , Just (i, inst) <- rdInstance r
-        , Just name <- rdParameter r
-        , Just value <- readAmount said =
-            done r{rdInstance = Just (i, inst{irParameters = (name, value) : irParameters inst})}
+        , Just (i, inst) <- rdInstance r =
+            case (rdParameter r, readAmount said) of
+                (Just name, Just value) -> done r{rdInstance = Just (i, inst{irParameters = (name, value) : irParameters inst})}
+                (name, _) -> done (unread r ("parameter " <> fromMaybe "with no name" name <> ": " <> said <> " is not a number"))
         | isElement tag "outputExchange"
-        , Just (i, inst) <- rdInstance r
-        , Just (Just flow, downs) <- rdOutput r =
-            done r{rdInstance = Just (i, inst{irOutputs = (flow, reverse downs) : irOutputs inst}), rdOutput = Nothing}
+        , Just (i, inst) <- rdInstance r =
+            case rdOutput r of
+                Just (Just flow, downs) -> done r{rdInstance = Just (i, inst{irOutputs = (flow, reverse downs) : irOutputs inst}), rdOutput = Nothing}
+                _ -> done (unread r{rdOutput = Nothing} "an output exchange with no readable flow")
         | isElement tag "processInstance"
         , Just (i, inst) <- rdInstance r =
             done r{rdInstances = (i, inst{irParameters = reverse (irParameters inst), irOutputs = reverse (irOutputs inst)}) : rdInstances r, rdInstance = Nothing}
@@ -191,8 +192,11 @@ parseModelXML bytes = case X.fold openTag attr endOpen txt closeTag txt start by
         said = T.strip (T.concat (reverse (map bsToText (rdText r))))
         done r' = r'{rdText = []}
 
-    mfilter' :: Maybe Text -> Maybe Text
-    mfilter' = \case
+    unread :: ModelReading -> Text -> ModelReading
+    unread r what = r{rdUnread = what : rdUnread r}
+
+    nonBlank :: Maybe Text -> Maybe Text
+    nonBlank = \case
         Just l | not (T.null l) -> Just l
         _ -> Nothing
 
@@ -201,23 +205,17 @@ readInt t = case reads (T.unpack t) of
     [(n, "")] -> Just n
     _ -> Nothing
 
--- | A supplier a model names: the process and the product of it the connection leaves by.
-data Supplier = Supplier {suActivity :: !UUID, suProduct :: !UUID}
+-- | The line a choice is for: the consuming process, the flow of its line, and the line's own location.
+data LineKey = LineKey
+    { lkConsumer :: !UUID
+    , lkFlow :: !UUID
+    , lkLocation :: !Text
+    }
     deriving (Eq, Ord, Show)
 
-{- | What the models say supplies one input: one supplier, or several that
-disagree, which is at least two by construction.
--}
-data FirstChoice
-    = Agreed !Supplier
-    | Disputed !Supplier !(NE.NonEmpty Supplier)
-    deriving (Eq, Show)
-
-{- | The line a choice is for: the consuming process, the flow of its line and
-the line's own location. Keyed on the line's location rather than the one a
-connection states, so one line is never under two keys.
--}
-type LineKey = (UUID, UUID, Text)
+-- | The key of a line of a process, under which the choice made for it is found.
+lineKeyOf :: UUID -> Exchange -> LineKey
+lineKeyOf consumer ex = LineKey consumer (exchangeFlowId ex) (exchangeLocation ex)
 
 -- | Why a connection was not turned into a choice.
 data LeftOut
@@ -225,6 +223,7 @@ data LeftOut
     | NoProcess
     | NotItsProduct
     | NoSuchInput
+    | SeveralInputs
     | UnitsDiffer
     deriving (Eq, Ord, Show)
 
@@ -234,39 +233,46 @@ leftOutWhy = \case
     NoProcess -> "an instance they join names no process of the package"
     NotItsProduct -> "they leave a process by an output that is not its reference product, such as a waste sent to treatment, which is not linked from a model yet"
     NoSuchInput -> "the downstream process has no input of the flow they name"
+    SeveralInputs -> "the downstream process has inputs of the flow at several locations, and they state none of them"
     UnitsDiffer -> "the flow they leave by and the flow of the input are in different units"
 
--- | The choices the models make, and what reading them says.
+{- | The supplier the models agree on for each line, as the product row it
+names, and what reading them says.
+-}
 data Connected = Connected
-    { cnChoices :: !(M.Map LineKey FirstChoice)
+    { cnChoices :: !(M.Map LineKey ProcessRef)
+    , cnDisputed :: !Int
+    -- ^ How many lines the models name different suppliers for
     , cnNotes :: ![Text]
     }
 
 {- | The supplier each model names for the lines of its processes. A choice is
 made only where the upstream process makes the flow its connection leaves by,
-and the input is of the same unit; the lines of a downstream process are those
-of the flow named and, when a location is stated and a line has it, of that
-location alone, as the writer reads it. Models that name different suppliers
-for one line leave it to the reader's ranking.
+and the input is of the same unit. The input is the line of the flow named
+at the location stated; with no location stated, or one no line has, the one
+line of the flow, and none when the process has lines of it at several
+locations, which only a location tells apart. Models that name different
+suppliers for one line leave it to the reader's ranking.
 -}
 firstChoices ::
     -- | Whether a process makes a flow as its reference product
-    (Supplier -> Bool) ->
-    -- | The unit of a product flow, for a line of each kind
+    (ProcessRef -> Bool) ->
+    -- | The unit of a product flow, for a line of each kind: technosphere or waste
     (Bool -> UUID -> Maybe UUID) ->
     ActivityMap ->
     M.Map UUID ModelRaw ->
     Connected
 firstChoices makes unitOf activities models =
     Connected
-        { cnChoices = M.map choice claimed
+        { cnChoices = M.mapMaybe agreed claimed
+        , cnDisputed = M.size disputed
         , cnNotes = leftOutNotes <> disputedNotes
         }
   where
     byActivity :: M.Map UUID [Activity]
-    byActivity = NE.toList <$> groupInOrder [(a, act) | ((a, _), act) <- M.toList activities]
+    byActivity = map snd <$> rowsByActivity activities
 
-    attempts :: [Either LeftOut (LineKey, (Supplier, Text))]
+    attempts :: [Either LeftOut (LineKey, (ProcessRef, Text))]
     attempts =
         [ attempt
         | m <- M.elems models
@@ -276,33 +282,38 @@ firstChoices makes unitOf activities models =
         , attempt <- connect m inst flow d
         ]
 
-    connect :: ModelRaw -> InstanceRaw -> UUID -> Downstream -> [Either LeftOut (LineKey, (Supplier, Text))]
+    connect :: ModelRaw -> InstanceRaw -> UUID -> Downstream -> [Either LeftOut (LineKey, (ProcessRef, Text))]
     connect m inst flow d = case M.lookup (dsInstance d) (mrInstances m) of
         Nothing -> [Left NoInstance]
         Just target -> case (irProcess inst, irProcess target) of
             (Just upstream, Just consumer)
                 | not (M.member upstream byActivity) || not (M.member consumer byActivity) -> [Left NoProcess]
                 | not (makes supplier) -> [Left NotItsProduct]
-                | null lines' -> [Left NoSuchInput]
-                | otherwise ->
-                    [ if unitOf isTech flow == Just unit then Right ((consumer, dsFlow d, location), (supplier, mrName m)) else Left UnitsDiffer
-                    | (isTech, location, unit) <- located
-                    ]
+                | otherwise -> case located of
+                    Left why -> [Left why]
+                    Right (isTech, location, unit)
+                        | unitOf isTech flow == Just unit -> [Right (LineKey consumer (dsFlow d) location, (supplier, mrName m))]
+                        | otherwise -> [Left UnitsDiffer]
               where
-                supplier = Supplier upstream flow
-                lines' = nubOrd [(isTechInput ex, exchangeLocation ex, exchangeUnitId ex) | act <- M.findWithDefault [] consumer byActivity, ex <- exchanges act, consumable ex, exchangeFlowId ex == dsFlow d]
-                located = case [l | l@(_, location, _) <- lines', Just location == dsLocation d] of
-                    [] -> lines'
-                    there -> there
+                supplier = ProcessRef upstream flow
+                inputs = nubOrd [(isTechInput ex, exchangeLocation ex, exchangeUnitId ex) | act <- M.findWithDefault [] consumer byActivity, ex <- exchanges act, consumable ex, exchangeFlowId ex == dsFlow d]
+                located = case ([l | l@(_, location, _) <- inputs, Just location == dsLocation d], inputs) of
+                    (l : _, _) -> Right l
+                    ([], [l]) -> Right l
+                    ([], []) -> Left NoSuchInput
+                    ([], _ : _ : _) -> Left SeveralInputs
             _ -> [Left NoProcess]
 
-    claimed :: M.Map LineKey (NE.NonEmpty Supplier, S.Set Text)
+    claimed :: M.Map LineKey (NE.NonEmpty ProcessRef, S.Set Text)
     claimed = M.map (\(suppliers, names) -> (NE.nub (NE.sort suppliers), names)) (M.fromListWith (<>) [(key, (s NE.:| [], S.singleton name)) | Right (key, (s, name)) <- attempts])
 
-    choice :: (NE.NonEmpty Supplier, S.Set Text) -> FirstChoice
-    choice (suppliers, _) = case suppliers of
-        s NE.:| [] -> Agreed s
-        s NE.:| (other : rest) -> Disputed s (other NE.:| rest)
+    agreed :: (NE.NonEmpty ProcessRef, S.Set Text) -> Maybe ProcessRef
+    agreed (suppliers, _) = case suppliers of
+        s NE.:| [] -> Just s
+        _ NE.:| (_ : _) -> Nothing
+
+    disputed :: M.Map LineKey (NE.NonEmpty ProcessRef, S.Set Text)
+    disputed = M.filter (\(suppliers, _) -> NE.length suppliers > 1) claimed
 
     leftOutNotes :: [Text]
     leftOutNotes =
@@ -310,38 +321,37 @@ firstChoices makes unitOf activities models =
         | (why, n) <- M.toList (M.fromListWith (+) [(why, 1 :: Int) | Left why <- attempts])
         ]
 
+    -- One line however many: the first line disputed, its models and suppliers, tells what the count is of.
     disputedNotes :: [Text]
     disputedNotes =
-        [ "life cycle models "
+        [ T.pack (show (M.size disputed))
+            <> " input(s) are fed by different suppliers in different life cycle models, and keep the reader's own choice, so the chain read is not the one each model describes; the first, flow "
+            <> UUID.toText (lkFlow key)
+            <> " of process "
+            <> UUID.toText (lkConsumer key)
+            <> ", is fed by "
+            <> T.intercalate ", " [UUID.toText (prActivity s) | s <- NE.toList suppliers]
+            <> " in "
             <> T.intercalate ", " (S.toList names)
-            <> " name different suppliers of flow "
-            <> UUID.toText flow
-            <> " in process "
-            <> UUID.toText consumer
-            <> " ("
-            <> T.intercalate ", " [UUID.toText (suActivity s) | s <- NE.toList suppliers]
-            <> "): the reader's own choice is kept, so the chain read is not the one each describes"
-        | ((consumer, flow, _), (suppliers, names)) <- M.toList claimed
-        , NE.length suppliers > 1
+        | Just ((key, (suppliers, names)), _) <- [M.minViewWithKey disputed]
         ]
 
 -- | Whether a line is one a supplier can feed: an ordinary input or a waste taken in, never a treatment's own reference.
 consumable :: Exchange -> Bool
 consumable = \case
-    TechnosphereExchange{techRole = Input} -> True
-    WasteExchange{waIsInput = True} -> True
-    _ -> False
+    TechnosphereExchange{techRole = role} -> role == Input
+    BiosphereExchange{} -> False
+    WasteExchange{waIsInput = taken} -> taken
 
 isTechInput :: Exchange -> Bool
 isTechInput = \case
     TechnosphereExchange{} -> True
-    _ -> False
+    BiosphereExchange{} -> False
+    WasteExchange{} -> False
 
--- | The supplier the models agree on for a line of a process, if any.
-chosenSupplier :: M.Map LineKey FirstChoice -> UUID -> Exchange -> Maybe Supplier
-chosenSupplier choices consumer ex = case M.lookup (consumer, exchangeFlowId ex, exchangeLocation ex) choices of
-    Just (Agreed s) -> Just s
-    _ -> Nothing
+-- | The rows of each activity, with their keys.
+rowsByActivity :: ActivityMap -> M.Map UUID [((UUID, UUID), Activity)]
+rowsByActivity activities = NE.toList <$> groupInOrder [(a, (key, act)) | (key@(a, _), act) <- M.toList activities]
 
 {- | Each model as a product system: its reference row, how much of it the
 model makes, and one parameter set of the values its instances give. A system
@@ -349,11 +359,19 @@ whose reference cannot be told is kept without one, as openLCA's are, and
 named apart from another model of the same name, whose set would otherwise
 take the same name and both be dropped.
 -}
-productSystems :: ActivityMap -> M.Map UUID ModelRaw -> ([ProductSystem], [Text])
-productSystems activities models = (map fst built, concatMap snd built)
+productSystems ::
+    ActivityMap ->
+    -- | For each process, the names its parameters were read under in place of those a formula cannot hold
+    M.Map UUID (M.Map Text Text) ->
+    M.Map UUID ModelRaw ->
+    ([ProductSystem], [Text])
+productSystems activities renamed models = (map fst built, concatMap snd built)
   where
+    byActivity :: M.Map UUID [((UUID, UUID), Activity)]
+    byActivity = rowsByActivity activities
+
     built :: [(ProductSystem, [Text])]
-    built = [productSystem activities uuid (nameOf uuid m) m | (uuid, m) <- M.toList models]
+    built = [productSystem byActivity renamed uuid (nameOf uuid m) m | (uuid, m) <- M.toList models]
 
     shared :: S.Set Text
     shared = M.keysSet (M.filter (> (1 :: Int)) (M.fromListWith (+) [(mrName m, 1) | m <- M.elems models]))
@@ -364,17 +382,18 @@ productSystems activities models = (map fst built, concatMap snd built)
         | otherwise = mrName m
 
 -- | One model as a product system of the name given, and what building it says.
-productSystem :: ActivityMap -> UUID -> Text -> ModelRaw -> (ProductSystem, [Text])
-productSystem activities uuid name m =
+productSystem :: M.Map UUID [((UUID, UUID), Activity)] -> M.Map UUID (M.Map Text Text) -> UUID -> Text -> ModelRaw -> (ProductSystem, [Text])
+productSystem byActivity renamed uuid name m =
     ( ProductSystem{systemId = uuid, systemName = name, systemReference = fst <$> reference, systemTarget = maybe 0 snd reference, systemSets = sets}
     , referenceNotes <> setNotes
     )
   where
-    byActivity :: M.Map UUID [((UUID, UUID), Activity)]
-    byActivity = NE.toList <$> groupInOrder [(a, (key, act)) | (key@(a, _), act) <- M.toList activities]
-
     named :: Text -> Text
     named why = "life cycle model " <> name <> ": " <> why
+
+    -- What an instance of a process states, under the names the process's parameters were read as, lowered.
+    statedBy :: UUID -> InstanceRaw -> M.Map Text (NE.NonEmpty (Text, Double))
+    statedBy p inst = groupInOrder [(T.toLower (M.findWithDefault n n (M.findWithDefault M.empty p renamed)), (n, v)) | (n, v) <- irParameters inst]
 
     -- The target is the reference line as written, at the reference instance's values, times its factor: not the net amount.
     reference :: Maybe (ProcessRef, Double)
@@ -389,12 +408,18 @@ productSystem activities uuid name m =
             _ -> Left ("its reference process " <> UUID.toText process <> " is written as several rows by allocation, so the system names none")
         factor <- maybe (Left "its reference instance states no multiplication factor") Right (irFactor inst)
         line <- maybe (Left "its reference process has no reference line") Right (listToMaybe [ex | ex <- exchanges act, exchangeIsReference ex])
-        amount <- first ("its reference amount at the model's values: " <>) (lineAt (M.fromList [(T.toLower n, v) | (n, v) <- irParameters inst]) act line)
+        values <- traverse (oneValue . NE.toList) (statedBy process inst)
+        amount <- first ("its reference amount at the model's values: " <>) (lineAt values act line)
         pure (ProcessRef a product', factor * amount)
 
-    -- Each process the instances name, with what each of its instances states, by lowered name.
+    oneValue :: [(Text, Double)] -> Either Text Double
+    oneValue said = case nubOrd (map snd said) of
+        [v] -> Right v
+        _ -> Left ("its reference instance gives " <> T.intercalate ", " (nubOrd (map fst said)) <> " two values, so it makes no amount the system can name")
+
+    -- Each process the instances name, with what each of its instances states.
     stated :: M.Map UUID [M.Map Text (NE.NonEmpty (Text, Double))]
-    stated = NE.toList <$> groupInOrder [(p, groupInOrder [(T.toLower n, (n, v)) | (n, v) <- irParameters inst]) | inst <- M.elems (mrInstances m), Just p <- [irProcess inst]]
+    stated = NE.toList <$> groupInOrder [(p, statedBy p inst) | inst <- M.elems (mrInstances m), Just p <- [irProcess inst]]
 
     outcomes :: [Either Text (UUID, Text, NE.NonEmpty Double)]
     outcomes = [effective p lname byInstance | (p, byInstance) <- M.toList stated, lname <- S.toList (S.unions (map M.keysSet byInstance))]
@@ -407,7 +432,7 @@ productSystem activities uuid name m =
       where
         values = [Redefinition own v (OfProcess p) | Right (p, own, v NE.:| []) <- outcomes]
         conflicts = [own | Right (_, own, _ NE.:| (_ : _)) <- outcomes]
-        dropped = [named why | Left why <- outcomes]
+        dropped = [named why | Left why <- outcomes] <> map named (mrUnread m)
 
     {- The values the instances of a process give one parameter: each its own,
     else the process's, so an instance stating nothing is not overruled by
