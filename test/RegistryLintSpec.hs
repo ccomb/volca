@@ -123,6 +123,14 @@ spec = do
                     classOf "Water, fresh" `shouldBe` classOf "Water, unspecified natural origin"
                     classOf "Water, fresh" `shouldNotBe` classOf "Water, river"
 
+                -- A name shared by two intensities of one land use must not
+                -- join them: the class would give an extensive field the
+                -- larger factor of an intensive one.
+                it "keeps extensive and intensive arable land apart" $ do
+                    classOf "arable, non-irrigated, extensive" `shouldNotBe` Nothing
+                    classOf "arable, non-irrigated, extensive" `shouldNotBe` classOf "arable, non-irrigated, intensive"
+                    classOf "Produktion von Getreide, Hackfrüchten, Gemüse, etc." `shouldBe` classOf "arable, non-irrigated"
+
                 -- Inventories write these pesticides under their common name,
                 -- the methods under the chemical one, and the inventory carries
                 -- no CAS number that would bridge them.

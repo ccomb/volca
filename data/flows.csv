@@ -566,8 +566,7 @@ Norflurazon,"Pyridazinone, 4-chloro-5-(methylamino)-2-(alpha,alpha,alpha-trifluo
 O-(6-chloro-3-phenyl-4-pyridazinyl) S-octylcarbonothionate,Pyridate
 "Oberirdische Deponien, z.B. Reaktor-, Inertstoff-, oder Reststoffdeponie","Occupation, dump site"
 Obstanbau,"Occupation, permanent crop, irrigated"
-"Occupation, annual crop, non-irrigated, extensive","Produktion von Getreide, Hackfrüchten, Gemüse, etc."
-"Occupation, annual crop, non-irrigated, intensive","Produktion von Getreide, Hackfrüchten, Gemüse, etc."
+"Occupation, annual crop, non-irrigated","Produktion von Getreide, Hackfrüchten, Gemüse, etc.",,,"EcoSpold 2 master data give this German synonym to both the extensive and the intensive class; it names neither intensity, so it is the unspecified class"
 "Occupation, forest, unspecified",Wald ohne nähere Angaben
 "Occupation, permanent crop, non-irrigated",Weinbau
 "Occupation, seabed, infrastructure","Pipelines, Bohrplattformen"
