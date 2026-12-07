@@ -71,15 +71,13 @@ WORKDIR /build
 # Copy ONLY dependency specification files first (for layer caching)
 COPY volca.cabal /build/volca/
 COPY gen-cabal-config.sh /build/volca/
+COPY dependencies.project /build/volca/
 
 # Set up cabal.project with LINK_MODE=musl.
-# This project is written here rather than copied, so it inherits nothing
-# from the repository's own cabal.project: the hold on
-# insert-ordered-containers has to be repeated, and allow-newer above
-# would let the breaking version in otherwise.
-RUN echo "packages: ./volca" > /build/cabal.project \
-    && echo "allow-newer: true" >> /build/cabal.project \
-    && echo "constraints: insert-ordered-containers < 0.3" >> /build/cabal.project \
+# This project is written here rather than copied, to leave out the
+# repository's build settings; it imports the dependency choices instead of
+# repeating them, so a hold or a package flag added there reaches this image.
+RUN printf 'packages: ./volca\nimport: ./volca/dependencies.project\n' > /build/cabal.project \
     && LINK_MODE="musl" \
     OUTPUT_DIR="/build" \
     /build/volca/gen-cabal-config.sh
