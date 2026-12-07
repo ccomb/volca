@@ -1504,6 +1504,15 @@ spreadAround amount = \case
         | amount /= 0 = Right ()
         | otherwise = Left "bounds stated in numbers around an amount of zero"
 
+{- | An exchange's spread as a writer writes it, in the numbers of the amount
+it writes; none on an amount of 0, where every draw is 0 and the numbers
+spread nothing.
+-}
+spreadAt :: Double -> Maybe Spread -> Maybe Uncertainty
+spreadAt amount spread
+    | amount == 0 = Nothing
+    | otherwise = uncertaintyAt amount <$> spread
+
 -- | The spread of an amount, in the absolute numbers of 'Uncertainty'.
 uncertaintyAt :: Double -> Spread -> Uncertainty
 uncertaintyAt amount = \case
@@ -1579,10 +1588,8 @@ amount off 0.
 -}
 instance ToJSON Exchange where
     toJSON ex = case toJSON (Stripped ex) of
-        Object o -> Object (KM.insert "spread" (maybe Null (toJSON . uncertaintyAt amount) (mfilter (const (amount /= 0)) (exchangeSpread ex))) o)
+        Object o -> Object (KM.insert "spread" (maybe Null toJSON (spreadAt (exchangeAmount ex) (exchangeSpread ex))) o)
         other -> other
-      where
-        amount = exchangeAmount ex
 
 instance FromJSON Exchange where
     parseJSON = withObject "Exchange" $ \o -> do

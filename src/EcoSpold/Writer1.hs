@@ -941,7 +941,7 @@ written1 res num (key, act) =
         , w1Name = referenceFunctionName res key act
         , w1Activity = act
         , w1Lines = numbered
-        , w1SpreadsDropped = dropped
+        , w1SpreadsDropped = mgSpreadsDropped merged
         , w1Division = division
         , w1Keys = case division of
             Keyed _ shares -> keysOf shares numbered
@@ -949,7 +949,8 @@ written1 res num (key, act) =
             Unkeyed _ -> []
         }
   where
-    (numbered, dropped) = mergeRepeated [(exchangeNumber res key num ex, ex) | ex <- exchanges act]
+    numbered = mgLines merged
+    merged = mergeRepeated [(exchangeNumber res key num ex, ex) | ex <- exchanges act]
     division = divisionOf (rUnitConfig res) (rUnits res) act
 
 -- | Where a line goes among the lines of its dataset.
@@ -975,13 +976,24 @@ data LineShape = LineShape
     }
     deriving (Eq, Ord)
 
+-- | The lines of a dataset once repeated lines are merged ('mergeRepeated').
+data Merged = Merged
+    { mgLines :: ![(Int, Exchange)]
+    , mgSpreadsDropped :: !Bool
+    -- ^ Whether lines of different distributions were merged, so their line states none
+    }
+
 {- | Lines of one number and one shape merged into the first of them, carrying
 their total. A product line is never merged: two of them are refused. The
 merged line keeps the distribution its lines share, in factors of the amount,
-and states none when they differ, which the second component says.
+and states none when they differ, which 'mgSpreadsDropped' says.
 -}
-mergeRepeated :: [(Int, Exchange)] -> ([(Int, Exchange)], Bool)
-mergeRepeated numbered = ([(n, total shape ex) | (shape, (n, ex)) <- firsts], any (uneven . spreadsOf . fst) firsts)
+mergeRepeated :: [(Int, Exchange)] -> Merged
+mergeRepeated numbered =
+    Merged
+        { mgLines = [(n, total shape ex) | (shape, (n, ex)) <- firsts]
+        , mgSpreadsDropped = any (uneven . spreadsOf . fst) firsts
+        }
   where
     firsts :: [(Shape, (Int, Exchange))]
     firsts = nubOrdOn fst shaped
@@ -1368,7 +1380,7 @@ exchangeAttrs res number key ex =
         <> attr (unitNameFor (rUnits res) (exchangeUnitId ex))
         <> " meanValue="
         <> attr (formatAmount (writtenAmount ex))
-        <> (if writtenAmount ex == 0 then "" else foldMap (spreadAttrs . uncertaintyAt (writtenAmount ex)) (exchangeSpread ex))
+        <> foldMap spreadAttrs (spreadAt (writtenAmount ex) (exchangeSpread ex))
         <> maybe "" (\c -> " CASNumber=" <> attr c) cas
         <> maybe "" (\c -> " generalComment=" <> attr c) (exchangeComment ex)
   where
@@ -1394,6 +1406,7 @@ spreadAttrs = \case
     Triangular lo likely hi -> typed "3" [("minValue", lo), ("maxValue", hi), ("mostLikelyValue", likely)]
     Uniform lo hi -> typed "4" [("minValue", lo), ("maxValue", hi)]
   where
+    typed :: Text -> [(Text, Double)] -> Text
     typed kind numbers = " uncertaintyType=" <> attr kind <> T.concat [" " <> k <> "=" <> attr (formatAmount v) | (k, v) <- numbers]
 
 {- | The name a line is written under: its dataset's for a reference exchange,

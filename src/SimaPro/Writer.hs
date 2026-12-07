@@ -97,6 +97,7 @@ module SimaPro.Writer (
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import Data.Either (lefts)
 import Data.Indexing (groupInOrder)
@@ -1008,9 +1009,16 @@ bioRowText l@Line{..} =
 
 -- | A line's distribution in the numbers of its amount; none on an amount of 0, where every draw is 0.
 lineSpread :: Line -> Maybe Uncertainty
-lineSpread Line{..}
-    | lAmount == 0 = Nothing
-    | otherwise = uncertaintyAt lAmount <$> lSpread
+lineSpread Line{..} = spreadAt lAmount (mfilter (not . offAmount) lSpread)
+
+{- | A triangle whose likeliest value is not the amount: SimaPro has no column
+for it and reads the row's amount there, so such a line is written at a fixed
+amount ('simaProWarnings').
+-}
+offAmount :: Spread -> Bool
+offAmount = \case
+    TriangularSpread _ likely _ -> not (Expr.agrees likely 1)
+    _ -> False
 
 {- | Serialize a single activity to a @Process … End@ block (list of lines,
 without trailing terminator). Flow/unit names are resolved through the
@@ -1350,7 +1358,18 @@ simaProWarnings db exported =
         <> [ itemized Changed (T.pack (show (length offCentre)) <> " parameters spread around another value than their own, which SimaPro reads centred on the value:") offCentre
            | not (null offCentre)
            ]
+        <> [ itemized Changed (T.pack (show (length spreadless)) <> " processes write lines at a fixed amount, though they state a distribution: a product row has no column for one, and a triangle has none for a likeliest value other than the amount:") spreadless
+           | not (null spreadless)
+           ]
   where
+    spreadless =
+        [ activityName act
+        | act <- M.elems (sdbActivities db)
+        , any lostSpread (exchanges act)
+        ]
+    lostSpread ex = case exchangeSpread ex of
+        Just spread | exchangeAmount ex /= 0 -> exchangeIsProductOutput ex || isAvoidedProduct ex || offAmount spread
+        _ -> False
     offCentre =
         [ place <> " · " <> name
         | (place, params) <- ("the database", sdbParameters db) : [(activityName act, activityParameters act) | act <- M.elems (sdbActivities db)]

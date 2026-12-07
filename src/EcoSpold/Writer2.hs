@@ -527,7 +527,7 @@ spreadNumbers u = if all (\(_, v) -> not (isNaN v || isInfinite v)) numbers then
         Triangular low likely high -> ("triangular", [("minValue", low), ("mostLikelyValue", likely), ("maxValue", high)])
         Uniform low high -> ("uniform", [("minValue", low), ("maxValue", high)])
 
--- | A spread as an @\<uncertainty\>@ element, none when 'spreadNumbers' gives none: the warnings name it.
+-- | A spread as an @\<uncertainty\>@ element, none when 'spreadNumbers' gives none: the warnings name such a parameter.
 uncertaintyLines :: Maybe Uncertainty -> [Text]
 uncertaintyLines spread = case spreadNumbers =<< spread of
     Nothing -> []
@@ -616,7 +616,7 @@ renderBiosphere env lf ex =
     [openTag]
         ++ nameLine 8 (reBioFlow env flowId >>= justName)
         ++ unitNameLine 8 (reUnitName env (bioUnitId ex))
-        ++ uncertaintyLines (uncertaintyAt (bioAmount ex) <$> exchangeSpread ex)
+        ++ uncertaintyLines (spreadAt (bioAmount ex) (exchangeSpread ex))
         ++ compartmentBlock (reBioFlow env flowId >>= bfCompartment)
         ++ [groupLine]
         ++ synonymLines 8 (reBioSyns env flowId)
@@ -684,7 +684,7 @@ intermediateExchange line =
     [openTag]
         ++ nameLine 8 (ilName line)
         ++ unitNameLine 8 (ilUnitName line)
-        ++ uncertaintyLines (uncertaintyAt (ilAmount line) <$> ilSpread line)
+        ++ uncertaintyLines (spreadAt (ilAmount line) (ilSpread line))
         ++ [ilGroup line]
         ++ classificationBlock (ilClassification line)
         ++ synonymLines 8 (ilSynonyms line)
