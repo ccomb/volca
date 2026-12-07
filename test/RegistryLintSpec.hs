@@ -104,6 +104,16 @@ spec = do
                     ]
                         `shouldBe` []
 
+                -- The EF 3.1 method of the JRC writes land use without the
+                -- "Occupation, " or "Transformation, " prefix and has no
+                -- organic class: each name below otherwise reaches no factor.
+                it "bridges the land use names BAFU writes to the ones the JRC EF 3.1 method writes" $
+                    [ pair
+                    | pair@(written, jrc) <- bafuLandUseNames
+                    , isNothing (classOf jrc) || classOf written /= classOf jrc
+                    ]
+                        `shouldBe` []
+
                 -- The adapted EF 3.1 method writes fresh water only without a
                 -- region, and every region under the unspecified-origin name:
                 -- the class is what lets a regional fresh-water flow find its
@@ -258,6 +268,21 @@ ecoinvent2ResourceNames =
     , ("Aluminium, resource correction", "Aluminium")
     , ("Silver, 3.2ppm in sulfide, Ag 1.2ppm, Cu and Te, in crude ore", "Silver")
     , ("Water, unspecified, Europe", "Water, unspecified natural origin, RER")
+    ]
+
+{- | Land use name of a BAFU EcoSpold 1 file, the JRC EF 3.1 name whose factor
+the adapted EF 3.1 method gives it.
+-}
+bafuLandUseNames :: [(Text, Text)]
+bafuLandUseNames =
+    [ ("Occupation, urban", "urban")
+    , ("Transformation, to traffic area", "to traffic area")
+    , ("Transformation, from forest, intensive, normal", "from forest, intensive")
+    , ("Occupation, tropical rain forest", "forest, natural")
+    , ("Occupation, annual crop, organic", "arable")
+    , ("Transformation, from arable, organic", "from arable")
+    , ("Transformation, to arable, organic", "to arable")
+    , ("Transformation, from arable, non-irrigated, diverse-intensive", "from arable, non-irrigated, intensive")
     ]
 
 -- | Common pesticide name, the name the EF 3.1 methods characterize.

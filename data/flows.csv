@@ -941,6 +941,24 @@ natural gas,"Gas, natural"
 "Transformation, to permanent crop, fruit, intensive","to permanent crops, irrigated, intensive"
 "Transformation, to traffic area, road embankment","to traffic area, rail/road embankment"
 "Transformation, to unspecified, used","to unspecified, used"
+"Occupation, urban",urban
+"Transformation, to urban",to urban
+"Transformation, to traffic area",to traffic area
+"Occupation, agriculture, mosaic","agriculture, mosaic"
+"Transformation, from agriculture, mosaic","from agriculture, mosaic"
+"Transformation, from forest, natural","from forest, natural"
+"Transformation, from forest, intensive, normal","from forest, intensive"
+"Transformation, from forest, intensive, short-cycle","from forest, intensive"
+"Occupation, tropical rain forest","forest, natural",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, to tropical rain forest","to forest, natural",,,the adapted EF 3.1 method gives both the same factor
+"Occupation, annual crop, organic",arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, from annual crop, organic",from arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, to annual crop, organic",to arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Occupation, pasture, man made, organic",pasture/meadow,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Occupation, annual crop, non-irrigated, diverse-intensive","arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, from annual crop, non-irrigated, diverse-intensive","from arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, to annual crop, non-irrigated, diverse-intensive","to arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, from permanent crop, fruit, extensive","from permanent crops, non-irrigated, extensive",,,the adapted EF 3.1 method gives both the same factor
 "Particulates, < 2.5 um",particles (PM2.5)
 "Particulates, < 10 um",particles (PM10)
 "Particulates, > 2.5 um, and < 10um",particles (PM10)
