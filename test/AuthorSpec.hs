@@ -35,6 +35,7 @@ import Database.Author (
     ExchangeSelector (..),
     FlowRef (..),
     ResolvedInsert (..),
+    SpreadEdit (..),
     amountsBeforeEach,
     applyExchangeEdits,
     authoredActivityUUID,
@@ -77,11 +78,13 @@ import Types (
     TechRole (..),
     TechnosphereFlow (..),
     UUID,
+    Uncertainty (..),
     Unit (..),
     WasteFlow (..),
     WasteRole (..),
     activityReferenceShare,
     exchangeAmount,
+    exchangeSpread,
     exchanges,
     findProcessId,
     getActivity,
@@ -92,6 +95,7 @@ import Types (
     noProperties,
     packExchanges,
     processIdToText,
+    spreadAt,
     toSimpleDatabase,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
@@ -638,7 +642,7 @@ spec = do
                 edited <-
                     editOrFail
                         [ RemoveExchange (SelectBiosphere co2Id)
-                        , SetAmount (SelectInput supplierPid) 3 FromCall
+                        , SetAmount (SelectInput supplierPid) 3 FromCall KeepSpread
                         , AddExchange (wasteOut treatPid 0.1 Nothing) FromCall
                         ]
                 activityFacts (eaActivity edited) `shouldBe` activityFacts importedActivity
@@ -648,7 +652,7 @@ spec = do
             -- sets, beside the line that was there.
             it "reads the amounts before each edit with the unit rows the edits bring" $
                 withTonnes $ \cfg -> do
-                    let edits = [AddExchange (AuthoredTechInput supplierPid 0.5 (Just "t") Nothing) FromCall, SetAmount (SelectInput supplierPid) 0.7 FromCall]
+                    let edits = [AddExchange (AuthoredTechInput supplierPid 0.5 (Just "t") Nothing Nothing) FromCall, SetAmount (SelectInput supplierPid) 0.7 FromCall KeepSpread]
                     map length (amountsBeforeEach (contextOf fixtureDb){acUnitConfig = cfg} importedActivity edits) `shouldBe` [0, 2]
 
             it "keeps the pedigree of the lines it leaves alone" $ do
@@ -694,12 +698,12 @@ spec = do
                         Right edited -> pure edited
 
                 it "is named by its flow and its location, apart from a linked line of that flow" $ do
-                    edited <- editUnlinked [SetAmount (SelectUnlinkedInput supplierProdId (Just (LocationCode "FR"))) 5 FromCall]
+                    edited <- editUnlinked [SetAmount (SelectUnlinkedInput supplierProdId (Just (LocationCode "FR"))) 5 FromCall KeepSpread]
                     eaMatched edited `shouldBe` [1]
                     map techAmount (inputsOf (eaActivity edited)) `shouldBe` [8, 5, 3]
 
                 it "is named at every location when the selector states none" $ do
-                    edited <- editUnlinked [SetAmount (SelectUnlinkedInput supplierProdId Nothing) 4 FromCall]
+                    edited <- editUnlinked [SetAmount (SelectUnlinkedInput supplierProdId Nothing) 4 FromCall KeepSpread]
                     map techAmount (inputsOf (eaActivity edited)) `shouldBe` [8, 4, 4]
 
                 it "is named for the person by its flow, with what each line chosen holds now" $ do
@@ -728,15 +732,37 @@ spec = do
                     map fst reached `shouldBe` [2, 3, 4, 5, 7, 8, 9]
                     mapM_
                         ( \(i, s) -> do
-                            edited <- editUnlinked [SetAmount s 42 FromCall]
+                            edited <- editUnlinked [SetAmount s 42 FromCall KeepSpread]
                             exchangeAmount (exchanges (eaActivity edited) !! i) `shouldBe` 42
                         )
                         reached
 
             it "sets an amount and leaves the rest of the line alone" $ do
-                edited <- editOrFail [SetAmount (SelectInput supplierPid) 3 FromCall]
+                edited <- editOrFail [SetAmount (SelectInput supplierPid) 3 FromCall KeepSpread]
                 map (\ex -> (techAmount ex, techComment ex, techPedigree ex)) (inputsOf (eaActivity edited))
                     `shouldBe` [(3, Just "milk in", Just milkPedigree)]
+
+            it "keeps, replaces or removes the distribution of the lines whose amount it sets" $ do
+                let spreadOfInput edits = do
+                        edited <- editOrFail (SetAmount (SelectInput supplierPid) 2 FromCall (ReplaceSpread (Lognormal 2 1.5)) : edits)
+                        pure (map (\ex -> spreadAt (exchangeAmount ex) (exchangeSpread ex)) (inputsOf (eaActivity edited)))
+                spreadOfInput [] `shouldReturn` [Just (Lognormal 2 1.5)]
+                spreadOfInput [SetAmount (SelectInput supplierPid) 4 FromCall KeepSpread] `shouldReturn` [Just (Lognormal 4 1.5)]
+                spreadOfInput [SetAmount (SelectInput supplierPid) 4 FromCall (ReplaceSpread (Uniform 3 5))] `shouldReturn` [Just (Uniform 3 5)]
+                spreadOfInput [SetAmount (SelectInput supplierPid) 4 FromCall RemoveSpread] `shouldReturn` [Nothing]
+
+            it "refuses a distribution that does not spread the amount it is stated with" $ do
+                case applyExchangeEdits (contextOf fixtureDb) [SetAmount (SelectInput supplierPid) 2 FromCall (ReplaceSpread (Lognormal 3 1.5))] importedActivity of
+                    Left errs -> errs `shouldSatisfy` any (isInfixOf "does not spread its amount")
+                    Right _ -> expectationFailure "a lognormal centred on 3 accepted around an amount of 2"
+                case applyExchangeEdits (contextOf fixtureDb) [AddExchange (techInput supplierPid 2 Nothing){atiSpread = Just (Uniform 3 3)} FromCall] importedActivity of
+                    Left errs -> errs `shouldSatisfy` any (isInfixOf "does not spread its amount")
+                    Right _ -> expectationFailure "a uniform of no width accepted"
+
+            it "adds a line with the distribution it states" $ do
+                edited <- editOrFail [AddExchange (bioOf (FlowByName "Nitrous oxide" air "kg") 0.5 Nothing){abSpread = Just (Triangular 0.4 0.5 0.6)} FromCall]
+                [spreadAt (exchangeAmount ex) (Just spread) | ex <- exchanges (eaActivity edited), Just spread <- [exchangeSpread ex]]
+                    `shouldBe` [Just (Triangular 0.4 0.5 0.6)]
 
             it "adds a line the way authoring resolves one" $ do
                 edited <- editOrFail [AddExchange (bioOf (FlowByName "Nitrous oxide" air "kg") 0.5 Nothing) FromCall]
@@ -820,13 +846,13 @@ spec = do
                 -- works would not be the edit that was asked for.
                 editRefused
                     "matches no exchange"
-                    [RemoveExchange (SelectBiosphere co2Id), SetAmount (SelectBiosphere co2Id) 1 FromCall]
+                    [RemoveExchange (SelectBiosphere co2Id), SetAmount (SelectBiosphere co2Id) 1 FromCall KeepSpread]
 
             it "reports every defect of an edit list at once" $
                 case applyExchangeEdits
                     (contextOf fixtureDb)
                     [ RemoveExchange (SelectBiosphere (mkUUID 998))
-                    , SetAmount (SelectInput supplierPid) (0 / 0) FromCall
+                    , SetAmount (SelectInput supplierPid) (0 / 0) FromCall KeepSpread
                     , AddExchange (techInput "nope" 1 Nothing) FromCall
                     ]
                     importedActivity of
@@ -911,11 +937,11 @@ fromCall = map (`AuthoredLine` FromCall)
 
 techInput :: Text -> Double -> Maybe Text -> AuthoredExchange
 techInput provider amount unit =
-    AuthoredTechInput{atiProvider = provider, atiAmount = amount, atiUnit = unit, atiComment = Nothing}
+    AuthoredTechInput{atiProvider = provider, atiAmount = amount, atiUnit = unit, atiComment = Nothing, atiSpread = Nothing}
 
 wasteOut :: Text -> Double -> Maybe Text -> AuthoredExchange
 wasteOut provider amount unit =
-    AuthoredWasteOutput{awProvider = provider, awAmount = amount, awUnit = unit, awComment = Nothing}
+    AuthoredWasteOutput{awProvider = provider, awAmount = amount, awUnit = unit, awComment = Nothing, awSpread = Nothing}
 
 {- | Lines that each bring a flow new to a database holding no products or
 waste flows of its own: two biosphere flows around a dependency's product and
@@ -976,6 +1002,7 @@ bioOf flow amount unit =
         , abAmount = amount
         , abUnit = unit
         , abComment = Nothing
+        , abSpread = Nothing
         }
 
 air :: Compartment

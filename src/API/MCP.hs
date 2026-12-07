@@ -782,6 +782,8 @@ paramsToSchema ps =
                 .= object
                     [ "select" .= selectorItemSchema
                     , "amount" .= nullableNumberField "New amount for every line the selector names. Left out (or null) when you do not know it: the user is asked for it."
+                    , "spread" .= distributionField "How the new amount varies, in its own numbers. Left out, a line keeps its distribution, scaled to the new amount"
+                    , "removeSpread" .= object ["type" .= ("boolean" :: Text), "description" .= ("true: the lines lose their distribution" :: Text)]
                     ]
             , "required" .= (["select"] :: [Text])
             ]
@@ -863,11 +865,7 @@ paramsToSchema ps =
                     , "formula" .= stringField "Formula of a calculated parameter, in the engine's formula language"
                     , "unit" .= stringField "Unit of the parameter"
                     , "description" .= stringField "What the parameter stands for"
-                    , "uncertainty"
-                        .= object
-                            [ "type" .= ("object" :: Text)
-                            , "description" .= ("How an input value varies: {distribution: lognormal, geometricMean, geometricSd} | {distribution: normal, mean, sd} | {distribution: triangular, minimum, mode, maximum} | {distribution: uniform, minimum, maximum}" :: Text)
-                            ]
+                    , "uncertainty" .= distributionField "How an input value varies"
                     ]
             , "required" .= (["name"] :: [Text])
             ]
@@ -881,6 +879,7 @@ paramsToSchema ps =
                     , "amount" .= nullableNumberField "Amount exchanged. Left out (or null) when you do not know it: the user is asked for it."
                     , "unit" .= stringField "Unit the amount is stated in. Defaults to the reference unit of the 'provider' process."
                     , "comment" .= stringField "Free-text note on this line"
+                    , "spread" .= distributionField "How the amount varies, in its own numbers"
                     ]
             , "required" .= (["provider"] :: [Text])
             ]
@@ -898,6 +897,7 @@ paramsToSchema ps =
                     , "subCompartment" .= stringField "Sub-compartment, e.g. \"low population density\". Part of what tells two flows of one name apart."
                     , "unit" .= stringField "Unit. Part of a named flow's identity, so it cannot be omitted there."
                     , "comment" .= stringField "Free-text note on this line"
+                    , "spread" .= distributionField "How the amount varies, in its own numbers"
                     ]
             , "required" .= (["direction"] :: [Text])
             ]
@@ -923,6 +923,11 @@ paramsToSchema ps =
     arrayOf items = object ["type" .= ("array" :: Text), "items" .= items]
 
     stringField desc = object ["type" .= ("string" :: Text), "description" .= (desc :: Text)]
+    distributionField desc =
+        object
+            [ "type" .= ("object" :: Text)
+            , "description" .= (desc <> ": {distribution: lognormal, geometricMean, geometricSd} | {distribution: normal, mean, sd} | {distribution: triangular, minimum, mode, maximum} | {distribution: uniform, minimum, maximum}" :: Text)
+            ]
     nullableNumberField desc = object ["type" .= (["number", "null"] :: [Text]), "description" .= (desc :: Text)]
     numberField desc = object ["type" .= ("number" :: Text), "description" .= (desc :: Text)]
 

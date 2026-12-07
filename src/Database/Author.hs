@@ -68,6 +68,7 @@ module Database.Author (
     ExchangeSelector (..),
     ExchangeEdit (..),
     AmountFrom (..),
+    SpreadEdit (..),
     ActivityText (..),
     EditedActivity (..),
     RestatedLine (..),
@@ -125,11 +126,13 @@ import Types (
     Price (..),
     ProcessId,
     ProcessRef (..),
+    Spread,
     StatedAmount (..),
     SupplierClaim (..),
     TechRole (..),
     TechnosphereFlow (..),
     UUID,
+    Uncertainty (..),
     Unit (..),
     UnitDB,
     WasteFlow (..),
@@ -141,6 +144,7 @@ import Types (
     exchangeIsProductOutput,
     exchangeIsReference,
     exchangeProperties,
+    exchangeSpread,
     exchanges,
     findProcessIdByActivityUUID,
     formulaIsNumber,
@@ -156,8 +160,10 @@ import Types (
     parseProcessRef,
     processRefText,
     propertyName,
+    spreadAround,
     withAmount,
     withFormula,
+    withSpread,
  )
 import UnitConversion (UnitConfig (ucUnits), UnitReading (..), convertUnit, isKnownUnit, readUnit, unitKey)
 
@@ -242,6 +248,8 @@ data AuthoredExchange
         , atiAmount :: Double
         , atiUnit :: Maybe Text
         , atiComment :: Maybe Text
+        , atiSpread :: Maybe Uncertainty
+        -- ^ The distribution of its amount, in the numbers of the amount as stated
         }
     | AuthoredBio
         { abFlow :: FlowRef
@@ -249,12 +257,14 @@ data AuthoredExchange
         , abAmount :: Double
         , abUnit :: Maybe Text
         , abComment :: Maybe Text
+        , abSpread :: Maybe Uncertainty
         }
     | AuthoredWasteOutput
         { awProvider :: Text
         , awAmount :: Double
         , awUnit :: Maybe Text
         , awComment :: Maybe Text
+        , awSpread :: Maybe Uncertainty
         }
     deriving (Eq, Show)
 
@@ -630,6 +640,13 @@ person typed.
 data AmountFrom = FromCall | TypedByPerson
     deriving (Eq, Show)
 
+{- | What an amount set does to the distribution of the lines it sets. Kept, a
+distribution spreads the new amount by the factors it spread the old one; a
+replacing one is stated in the numbers of the new amount.
+-}
+data SpreadEdit = KeepSpread | ReplaceSpread Uncertainty | RemoveSpread
+    deriving (Eq, Show)
+
 {- | One change to an activity: a line of its inventory, one of its texts, or
 one of its parameters. Edits apply in the order given, so removing a line and
 then setting its amount is refused – by then it matches nothing – rather than
@@ -637,7 +654,7 @@ quietly reordered into something that works.
 -}
 data ExchangeEdit
     = RemoveExchange ExchangeSelector
-    | SetAmount ExchangeSelector Double AmountFrom
+    | SetAmount ExchangeSelector Double AmountFrom SpreadEdit
     | AddExchange AuthoredExchange AmountFrom
     | SetText ActivityText
     | -- | A line's formula in VoLCA's language, or none; a named line keeps its name either way.
@@ -790,7 +807,7 @@ amountsBeforeEach given act edits = zipWith (amountsBefore . accActivity) (scanl
 
 amountsBefore :: Activity -> ExchangeEdit -> [Double]
 amountsBefore activity = \case
-    SetAmount selector _ _ -> named selector
+    SetAmount selector _ _ _ -> named selector
     RemoveExchange selector -> named selector
     SetFormula selector _ -> named selector
     SetSupplier selector _ -> named selector
@@ -843,7 +860,9 @@ applyOneEdit ctx act edit = case edit of
     RemoveExchange sel -> case selectFrom sel current of
         Left err -> Left [err]
         Right (matched, isSelected) -> Right (changed (filter (not . isSelected) current) matched)
-    SetAmount sel amount _ -> onSelected (amountCheck amount) (selectFrom sel current) (withAmount amount)
+    SetAmount sel amount _ spreadEdit -> case respread amount spreadEdit of
+        Left why -> onSelected (amountCheck amount <> [why]) (selectFrom sel current) id
+        Right spreadOf -> onSelected (amountCheck amount) (selectFrom sel current) (\ex -> withSpread (spreadOf (exchangeSpread ex)) (withAmount amount ex))
     SetFormula sel formula -> onSelected (foldMap formulaProblems formula) (selectFrom sel current) (reformulated formula)
     SetProperty prop flow value -> onSelected (foldMap (propertyCheck (acUnitConfig ctx) prop) value) (selectProduct flow current) (withProperty prop value)
     -- An added line resolves exactly as a written one does: same provider
@@ -1222,8 +1241,29 @@ adoptedBio adoption = case adoption of
     NothingToAdopt -> Nothing
 
 resolveOne :: AuthorContext -> AuthoredExchange -> Either [Text] ResolvedExchange
-resolveOne ctx ex = case ex of
-    AuthoredTechInput provider amount mUnit comment ->
+resolveOne ctx ex = do
+    resolved <- resolvedLine ctx ex
+    spread <- mapLeft (\why -> ["its distribution does not spread its amount: " <> why]) (traverse (spreadAround amount) stated)
+    pure resolved{reExchange = withSpread spread (reExchange resolved)}
+  where
+    (amount, stated) = case ex of
+        AuthoredTechInput{atiAmount = a, atiSpread = s} -> (a, s)
+        AuthoredBio{abAmount = a, abSpread = s} -> (a, s)
+        AuthoredWasteOutput{awAmount = a, awSpread = s} -> (a, s)
+
+{- | The distribution a line set to this amount carries, given the one it
+carried; or why the one stated does not spread the amount.
+-}
+respread :: Double -> SpreadEdit -> Either Text (Maybe Spread -> Maybe Spread)
+respread amount = \case
+    KeepSpread -> Right id
+    RemoveSpread -> Right (const Nothing)
+    ReplaceSpread stated -> const . Just <$> mapLeft ("its distribution does not spread its amount: " <>) (spreadAround amount stated)
+
+-- | An added line as the database holds it, before its distribution.
+resolvedLine :: AuthorContext -> AuthoredExchange -> Either [Text] ResolvedExchange
+resolvedLine ctx ex = case ex of
+    AuthoredTechInput provider amount mUnit comment _ ->
         resolveLinked ctx provider amount mUnit (fmap (maybe NothingToAdopt AdoptProduct) . adoptTechFlow ctx) $ \sup unitRef ->
             TechnosphereExchange
                 { techFlowId = prProduct (supKey sup)
@@ -1241,7 +1281,7 @@ resolveOne ctx ex = case ex of
                 , techProperties = noProperties
                 , techSpread = Nothing
                 }
-    AuthoredWasteOutput provider amount mUnit comment ->
+    AuthoredWasteOutput provider amount mUnit comment _ ->
         resolveLinked ctx provider amount mUnit (fmap (maybe NothingToAdopt AdoptWaste) . adoptWasteFlow ctx) $ \sup unitRef ->
             WasteExchange
                 { waFlowId = prProduct (supKey sup)
@@ -1256,7 +1296,7 @@ resolveOne ctx ex = case ex of
                 , waFormula = Nothing
                 , waSpread = Nothing
                 }
-    AuthoredBio flowRef direction amount mUnit comment ->
+    AuthoredBio flowRef direction amount mUnit comment _ ->
         resolveBio ctx flowRef direction amount mUnit comment
 
 {- | A technosphere input and a waste output differ only in the constructor

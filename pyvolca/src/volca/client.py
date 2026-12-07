@@ -1420,6 +1420,8 @@ class Client:
         """
         batch = [activities] if isinstance(activities, ActivityInput) else list(activities)
         self._require_wire(5, "create_activities", engine_hint="0.9.5")
+        if any(line.spread is not None for a in batch for line in [*a.inputs, *a.biosphere, *a.waste_outputs]):
+            self._require_wire(140, "create_activities(a line with a distribution)", engine_hint="0.21.0")
         target = self._db(db_name)
         return self._json(
             self._session.post(
@@ -1696,6 +1698,10 @@ class Client:
             self._require_wire(89, f"{feature}(set_wet_masses=)", engine_hint="0.16.1")
         if edit.set_suppliers:
             self._require_wire(108, f"{feature}(set_suppliers=)", engine_hint="0.17.0")
+        if any(a.spread is not None or a.remove_spread for a in edit.set_amounts) or any(
+            line.spread is not None for line in [*edit.add_inputs, *edit.add_biosphere, *edit.add_waste_outputs]
+        ):
+            self._require_wire(140, f"{feature}(a distribution set, added or removed)", engine_hint="0.21.0")
 
     # -- Changing a method collection of one's own -------------------------
 

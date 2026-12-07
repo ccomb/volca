@@ -35,6 +35,7 @@ import Database.Author (
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
+    SpreadEdit (..),
     resolveProcess,
  )
 import Database.Journal (
@@ -149,7 +150,7 @@ describeOp namer = \case
 
 describeEdit :: Namer -> EditLine -> Text
 describeEdit namer (EditLine edit _ before) = case edit of
-    SetAmount selector amount from -> selected selector <> ": amount " <> fromPrior before <> "set to " <> number amount <> typedBy from
+    SetAmount selector amount from spreadEdit -> selected selector <> ": amount " <> fromPrior before <> "set to " <> number amount <> typedBy from <> respread spreadEdit
     RemoveExchange selector -> selected selector <> ": removed" <> wasPrior before
     SetFormula selector (Just formula) -> selected selector <> ": formula set to " <> formula
     SetFormula selector Nothing -> selected selector <> ": formula removed"
@@ -182,6 +183,12 @@ authoredExchange namer = \case
     AuthoredWasteOutput{awProvider = provider, awAmount = amount} -> "waste output to " <> activityNamed namer provider <> ", " <> number amount
     AuthoredBio{abFlow = FlowById flowId, abAmount = amount} -> "flow " <> flowNamed namer flowId <> ", " <> number amount
     AuthoredBio{abFlow = FlowByName name _ _, abAmount = amount} -> "flow " <> quoted name <> ", " <> number amount
+
+respread :: SpreadEdit -> Text
+respread = \case
+    KeepSpread -> ""
+    ReplaceSpread _ -> ", with a new distribution"
+    RemoveSpread -> ", without its distribution"
 
 typedBy :: AmountFrom -> Text
 typedBy = \case

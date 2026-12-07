@@ -124,6 +124,7 @@ import Database.Author (
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
+    SpreadEdit (..),
     applyExchangeEdits,
     lineSelector,
     retextsAuthoredIdentity,
@@ -643,7 +644,7 @@ exchangeLanding p groups query change = case lineLook groups change of
     Lacks absence -> either notApplicable Lands $ case absence of
         AddLine after -> pure . (`AddExchange` FromCall) <$> addedLine (inDatabase p) change after
         RemoveLine line -> pure . RemoveExchange <$> selectorOf (inActivity p) line
-        SetLine line after -> sameUnit line after *> (pure . (\selector -> SetAmount selector (qtyAmount after) FromCall) <$> selectorOf (inActivity p) line)
+        SetLine line after -> sameUnit line after *> (pure . (\selector -> SetAmount selector (qtyAmount after) FromCall KeepSpread) <$> selectorOf (inActivity p) line)
         MoveLine line after -> do
             sel <- selectorOf (inActivity p) line
             provider <- producerNamed (inDatabase p) (lgFlowId line) after
@@ -706,13 +707,13 @@ addedLine db change quantity = case ecRole change of
 
 bioLine :: UUID -> BioDirection -> Quantity -> AuthoredExchange
 bioLine flowId direction quantity =
-    AuthoredBio{abFlow = FlowById flowId, abDirection = direction, abAmount = qtyAmount quantity, abUnit = Just (qtyUnit quantity), abComment = Nothing}
+    AuthoredBio{abFlow = FlowById flowId, abDirection = direction, abAmount = qtyAmount quantity, abUnit = Just (qtyUnit quantity), abComment = Nothing, abSpread = Nothing}
 
 -- | A line drawn from a supplier, or sent to a treatment, of this database.
 linkedLine :: LineRole -> Text -> Quantity -> Either Text AuthoredExchange
 linkedLine role provider quantity = case role of
-    TechLine Input -> Right AuthoredTechInput{atiProvider = provider, atiAmount = qtyAmount quantity, atiUnit = Just (qtyUnit quantity), atiComment = Nothing}
-    WasteLine WasteOutput -> Right AuthoredWasteOutput{awProvider = provider, awAmount = qtyAmount quantity, awUnit = Just (qtyUnit quantity), awComment = Nothing}
+    TechLine Input -> Right AuthoredTechInput{atiProvider = provider, atiAmount = qtyAmount quantity, atiUnit = Just (qtyUnit quantity), atiComment = Nothing, atiSpread = Nothing}
+    WasteLine WasteOutput -> Right AuthoredWasteOutput{awProvider = provider, awAmount = qtyAmount quantity, awUnit = Just (qtyUnit quantity), awComment = Nothing, awSpread = Nothing}
     other -> Left (unreachable other)
 
 -- | The activities of this database that make a flow.

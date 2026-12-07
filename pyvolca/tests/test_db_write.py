@@ -792,6 +792,46 @@ class TestEditExchanges:
             {"select": {"kind": "input", "provider": "c_d"}, "amount": 4.0}
         ]
 
+    def test_a_distribution_needs_wire_140(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=139)
+        with pytest.raises(VoLCAError, match="wire revision >= 140"):
+            client.edit_exchanges(
+                "a_b",
+                set_amounts=[SetAmount(ExchangeSelector.input_from("c_d"), 4.0, remove_spread=True)],
+            )
+        session.post.assert_not_called()
+
+    def test_a_distribution_travels_with_its_line(self, mocked_client):
+        client, session = mocked_client
+        lognormal = Uncertainty("lognormal", geometric_mean=4.0, geometric_sd=1.5)
+        _version_ok(session, wire=140)
+        _ok(session, {"removed": [], "amountsSet": [1, 1], "added": 1, "transient": True, "warnings": []})
+        client.edit_exchanges(
+            "a_b",
+            set_amounts=[
+                SetAmount(ExchangeSelector.input_from("c_d"), 4.0, spread=lognormal),
+                SetAmount(ExchangeSelector.input_from("e_f"), 2.0, remove_spread=True),
+            ],
+            add_inputs=[TechInput(provider="c_d", amount=4.0, spread=lognormal)],
+        )
+        body = session.post.call_args[1]["json"]
+        spread = {"distribution": "lognormal", "geometricMean": 4.0, "geometricSd": 1.5}
+        assert body["setAmounts"] == [
+            {"select": {"kind": "input", "provider": "c_d"}, "amount": 4.0, "spread": spread},
+            {"select": {"kind": "input", "provider": "e_f"}, "amount": 2.0, "removeSpread": True},
+        ]
+        assert body["addInputs"] == [{"provider": "c_d", "amount": 4.0, "spread": spread}]
+
+    def test_an_amount_set_cannot_both_give_and_remove_a_distribution(self):
+        with pytest.raises(ValueError, match="not both"):
+            SetAmount(
+                ExchangeSelector.input_from("c_d"),
+                4.0,
+                spread=Uncertainty("uniform", minimum=3.0, maximum=5.0),
+                remove_spread=True,
+            )
+
     def test_texts_travel_only_when_stated(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=56)

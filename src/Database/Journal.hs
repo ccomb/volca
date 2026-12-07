@@ -120,6 +120,7 @@ import Database.Author (
     ExchangeSelector (..),
     FlowRef (..),
     ResolvedInsert (..),
+    SpreadEdit (..),
     WithIdentity (..),
     applyExchangeEdits,
     unitsAdded,
@@ -651,8 +652,10 @@ editJSON (EditLine edit matched before) = object (("matched" .= matched) : prior
     fields = \case
         RemoveExchange selector ->
             ["edit" .= ("remove" :: Text), "select" .= selectorJSON selector]
-        SetAmount selector amount from ->
-            ["edit" .= ("set" :: Text), "select" .= selectorJSON selector, "amount" .= amount] <> ["typed" .= True | from == TypedByPerson]
+        SetAmount selector amount from spreadEdit ->
+            ["edit" .= ("set" :: Text), "select" .= selectorJSON selector, "amount" .= amount]
+                <> ["typed" .= True | from == TypedByPerson]
+                <> spreadEditPairs spreadEdit
         AddExchange authored from ->
             ["edit" .= ("add" :: Text), "exchange" .= exchangeJSON authored] <> ["typed" .= True | from == TypedByPerson]
         SetText (ActivityName name) ->
@@ -672,6 +675,18 @@ editJSON (EditLine edit matched before) = object (("matched" .= matched) : prior
         SetSupplier selector provider ->
             ["edit" .= ("supplier" :: Text), "select" .= selectorJSON selector, "provider" .= provider]
 
+-- | Absent, a set keeps the distribution: every set journaled before sets could say otherwise did.
+spreadEditPairs :: SpreadEdit -> [Pair]
+spreadEditPairs = \case
+    KeepSpread -> []
+    ReplaceSpread stated -> ["spread" .= stated]
+    RemoveSpread -> ["spread" .= Null]
+
+parseSpreadEdit :: Object -> Parser SpreadEdit
+parseSpreadEdit o
+    | KM.member "spread" o = maybe RemoveSpread ReplaceSpread <$> o .: "spread"
+    | otherwise = pure KeepSpread
+
 -- | The mark of an amount added or set, as a journal keeps it: absent on every line a person did not type.
 typedFrom :: Maybe Bool -> AmountFrom
 typedFrom = \case
@@ -687,7 +702,7 @@ parseEdit = withObject "exchange edit" $ \o -> do
     edit <-
         o .: "edit" >>= \case
             ("remove" :: Text) -> RemoveExchange <$> (o .: "select" >>= parseSelector)
-            "set" -> SetAmount <$> (o .: "select" >>= parseSelector) <*> o .: "amount" <*> (typedFrom <$> o .:? "typed")
+            "set" -> SetAmount <$> (o .: "select" >>= parseSelector) <*> o .: "amount" <*> (typedFrom <$> o .:? "typed") <*> parseSpreadEdit o
             "add" -> AddExchange <$> (o .: "exchange" >>= parseExchange) <*> (typedFrom <$> o .:? "typed")
             "name" -> SetText . ActivityName <$> o .: "value"
             "location" -> SetText . ActivityLocation <$> o .: "value"
@@ -835,28 +850,28 @@ exchangeJSON = object . exchangePairs
 
 exchangePairs :: AuthoredExchange -> [Pair]
 exchangePairs = \case
-    AuthoredTechInput provider amount unit comment ->
-        ["kind" .= ("input" :: Text), "provider" .= provider, "amount" .= amount] <> stated unit comment
-    AuthoredWasteOutput provider amount unit comment ->
-        ["kind" .= ("waste" :: Text), "provider" .= provider, "amount" .= amount] <> stated unit comment
-    AuthoredBio flow direction amount unit comment ->
+    AuthoredTechInput provider amount unit comment spread ->
+        ["kind" .= ("input" :: Text), "provider" .= provider, "amount" .= amount] <> stated unit comment spread
+    AuthoredWasteOutput provider amount unit comment spread ->
+        ["kind" .= ("waste" :: Text), "provider" .= provider, "amount" .= amount] <> stated unit comment spread
+    AuthoredBio flow direction amount unit comment spread ->
         [ "kind" .= ("biosphere" :: Text)
         , "flow" .= flowJSON flow
         , "direction" .= directionText direction
         , "amount" .= amount
         ]
-            <> stated unit comment
+            <> stated unit comment spread
   where
-    stated unit comment = optional "unit" unit <> optional "comment" comment
+    stated unit comment spread = optional "unit" unit <> optional "comment" comment <> maybe [] (\u -> ["spread" .= u]) spread
     optional key = maybe [] (\value -> [key .= (value :: Text)])
 
 parseExchange :: Value -> Parser AuthoredExchange
 parseExchange = withObject "exchange" $ \o ->
     o .: "kind" >>= \case
         ("input" :: Text) ->
-            AuthoredTechInput <$> o .: "provider" <*> o .: "amount" <*> o .:? "unit" <*> o .:? "comment"
+            AuthoredTechInput <$> o .: "provider" <*> o .: "amount" <*> o .:? "unit" <*> o .:? "comment" <*> o .:? "spread"
         "waste" ->
-            AuthoredWasteOutput <$> o .: "provider" <*> o .: "amount" <*> o .:? "unit" <*> o .:? "comment"
+            AuthoredWasteOutput <$> o .: "provider" <*> o .: "amount" <*> o .:? "unit" <*> o .:? "comment" <*> o .:? "spread"
         "biosphere" ->
             AuthoredBio
                 <$> (o .: "flow" >>= parseFlow)
@@ -864,6 +879,7 @@ parseExchange = withObject "exchange" $ \o ->
                 <*> o .: "amount"
                 <*> o .:? "unit"
                 <*> o .:? "comment"
+                <*> o .:? "spread"
         other -> fail ("unknown exchange kind: " <> T.unpack other)
 
 {- | A biosphere line names its flow by identifier, or in words. Words are
