@@ -2952,8 +2952,7 @@ none. ``unit`` is as the source spells it (wire revision 65).
 
 ### `Uncertainty`
 
-How a value may vary: the ``distribution`` and its own numbers. An input
-parameter's are its own; an exchange's ``spread`` is that of an amount of 1.
+How a value may vary: the ``distribution`` and its own numbers.
 
 ``lognormal`` gives ``geometric_mean`` and ``geometric_sd`` (a draw is the
 geometric mean times the geometric standard deviation raised to a standard
