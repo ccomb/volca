@@ -104,6 +104,16 @@ spec = do
                     ]
                         `shouldBe` []
 
+                -- The EF 3.1 method of the JRC writes land use without the
+                -- "Occupation, " or "Transformation, " prefix and has no
+                -- organic class: each name below otherwise reaches no factor.
+                it "bridges the land use names EcoSpold 1 sources write to the ones the JRC EF 3.1 method writes" $
+                    [ pair
+                    | pair@(written, jrc) <- ecospold1LandUseNames
+                    , isNothing (classOf jrc) || classOf written /= classOf jrc
+                    ]
+                        `shouldBe` []
+
                 -- The adapted EF 3.1 method writes fresh water only without a
                 -- region, and every region under the unspecified-origin name:
                 -- the class is what lets a regional fresh-water flow find its
@@ -258,6 +268,25 @@ ecoinvent2ResourceNames =
     , ("Aluminium, resource correction", "Aluminium")
     , ("Silver, 3.2ppm in sulfide, Ag 1.2ppm, Cu and Te, in crude ore", "Silver")
     , ("Water, unspecified, Europe", "Water, unspecified natural origin, RER")
+    ]
+
+{- | Land use name an EcoSpold 1 source writes, the JRC EF 3.1 name whose factor
+the adapted EF 3.1 method gives it.
+-}
+ecospold1LandUseNames :: [(Text, Text)]
+ecospold1LandUseNames =
+    [ ("Occupation, urban", "urban")
+    , ("Transformation, to traffic area", "to traffic area")
+    , ("Transformation, from traffic area", "from traffic area")
+    , ("Transformation, from agriculture, mosaic", "from agriculture, mosaic")
+    , ("Transformation, to agriculture, mosaic", "to agriculture, mosaic")
+    , ("Transformation, from forest, intensive, normal", "from forest, intensive")
+    , ("Occupation, tropical rain forest", "forest, natural")
+    , ("Occupation, annual crop, organic", "arable")
+    , ("Transformation, from arable, organic", "from arable")
+    , ("Transformation, to arable, organic", "to arable")
+    , ("Transformation, from arable, non-irrigated, diverse-intensive", "from arable, non-irrigated, intensive")
+    , ("Transformation, to permanent crop, fruit, extensive", "to permanent crops, non-irrigated, extensive")
     ]
 
 -- | Common pesticide name, the name the EF 3.1 methods characterize.

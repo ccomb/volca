@@ -941,6 +941,33 @@ natural gas,"Gas, natural"
 "Transformation, to permanent crop, fruit, intensive","to permanent crops, irrigated, intensive"
 "Transformation, to traffic area, road embankment","to traffic area, rail/road embankment"
 "Transformation, to unspecified, used","to unspecified, used"
+"Occupation, urban",urban,,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, from urban",from urban,,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, to urban",to urban,,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, from traffic area",from traffic area,,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, to traffic area",to traffic area,,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Occupation, agriculture, mosaic","agriculture, mosaic",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, from agriculture, mosaic","from agriculture, mosaic",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, to agriculture, mosaic","to agriculture, mosaic",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Occupation, forest, natural","forest, natural",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, from forest, natural","from forest, natural",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, to forest, natural","to forest, natural",,,the JRC EF 3.1 method writes land use without the prefix; the adapted EF 3.1 method gives both the same factor
+"Transformation, from forest, intensive, normal","from forest, intensive",,,the adapted EF 3.1 method gives both the same factor; the transformation to it is already bridged
+"Transformation, from forest, intensive, short-cycle","from forest, intensive",,,the adapted EF 3.1 method gives both the same factor; the transformation to it is already bridged
+"Occupation, tropical rain forest","forest, natural",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, to tropical rain forest","to forest, natural",,,the adapted EF 3.1 method gives both the same factor
+"Occupation, annual crop, organic",arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, from annual crop, organic",from arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, to annual crop, organic",to arable,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Occupation, pasture, man made, organic",pasture/meadow,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, from pasture, man made, organic",from pasture/meadow,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Transformation, to pasture, man made, organic",to pasture/meadow,,,the adapted EF 3.1 method gives both the same factor; EF 3.1 has no organic class
+"Occupation, annual crop, non-irrigated, diverse-intensive","arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, from annual crop, non-irrigated, diverse-intensive","from arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, to annual crop, non-irrigated, diverse-intensive","to arable, non-irrigated, intensive",,,the adapted EF 3.1 method gives both the same factor
+"Occupation, permanent crop, fruit, extensive","permanent crops, non-irrigated, extensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, from permanent crop, fruit, extensive","from permanent crops, non-irrigated, extensive",,,the adapted EF 3.1 method gives both the same factor
+"Transformation, to permanent crop, fruit, extensive","to permanent crops, non-irrigated, extensive",,,the adapted EF 3.1 method gives both the same factor
 "Particulates, < 2.5 um",particles (PM2.5)
 "Particulates, < 10 um",particles (PM10)
 "Particulates, > 2.5 um, and < 10um",particles (PM10)
