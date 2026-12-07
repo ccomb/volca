@@ -411,6 +411,7 @@ validateOne ctx a recorded =
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 productFlow =
                     TechnosphereFlow
@@ -1238,6 +1239,7 @@ resolveOne ctx ex = case ex of
                 , techShare = Nothing
                 , techClassification = M.empty
                 , techProperties = noProperties
+                , techSpread = Nothing
                 }
     AuthoredWasteOutput provider amount mUnit comment ->
         resolveLinked ctx provider amount mUnit (fmap (maybe NothingToAdopt AdoptWaste) . adoptWasteFlow ctx) $ \sup unitRef ->
@@ -1252,6 +1254,7 @@ resolveOne ctx ex = case ex of
                 , waComment = comment
                 , waPedigree = Nothing
                 , waFormula = Nothing
+                , waSpread = Nothing
                 }
     AuthoredBio flowRef direction amount mUnit comment ->
         resolveBio ctx flowRef direction amount mUnit comment
@@ -1457,6 +1460,7 @@ resolveBio ctx flowRef direction amount mUnit comment
                     , bioComment = comment
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 (maybe NothingToAdopt AdoptBio mNew)
                 warnings

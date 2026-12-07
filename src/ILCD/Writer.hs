@@ -152,7 +152,7 @@ import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
-import Types
+import Types hiding (Spread)
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -243,7 +243,7 @@ withAggregates aggregates db =
     one (key, aggregate) = do
         act <- maybe (Left ("No process " <> processRefText (uncurry ProcessRef key) <> " to aggregate in the database.")) Right (M.lookup key (sdbActivities db))
         let refused why = Left (activityName act <> ": " <> why)
-        (productId, remade) <- case [ (productId', \to unit -> TechnosphereExchange{techFlowId = to, techAmount = 1, techUnitId = unit, techRole = ReferenceProduct, techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techComment = Nothing, techPedigree = Nothing, techShare = Nothing, techClassification = classes, techProperties = properties, techFormula = Nothing})
+        (productId, remade) <- case [ (productId', \to unit -> TechnosphereExchange{techFlowId = to, techAmount = 1, techUnitId = unit, techRole = ReferenceProduct, techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techComment = Nothing, techPedigree = Nothing, techShare = Nothing, techClassification = classes, techProperties = properties, techFormula = Nothing, techSpread = Nothing})
                                     | TechnosphereExchange{techRole = ReferenceProduct, techFlowId = productId', techActivityLinkId = link, techSupplierClaim = claim, techLocation = location, techClassification = classes, techProperties = properties} <- exchanges act
                                     ] of
             ref : _ -> Right ref
@@ -279,6 +279,7 @@ withAggregates aggregates db =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
 
 --------------------------------------------------------------------------------

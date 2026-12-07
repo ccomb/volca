@@ -1205,6 +1205,7 @@ milkActivity name =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = co2Id
@@ -1215,6 +1216,7 @@ milkActivity name =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty

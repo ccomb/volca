@@ -250,6 +250,7 @@ line f unit amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 inUnit :: Text -> BiosphereFlow -> BiosphereFlow

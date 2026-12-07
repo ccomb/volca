@@ -98,7 +98,7 @@ oneProcess lines' =
             , activityLocation = "US"
             , activityLocationSource = LocationDeclared
             , activityUnit = "kg"
-            , activityLines = packExchanges (TechnosphereExchange made 1 kg ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing : lines')
+            , activityLines = packExchanges (TechnosphereExchange made 1 kg ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing : lines')
             , activityParameters = M.empty
             , activityNativeType = Nothing
             , activityNativeId = Nothing
@@ -108,7 +108,7 @@ oneProcess lines' =
             }
 
 bio :: UUID -> Double -> BioDirection -> Exchange
-bio flow amount dir = BiosphereExchange flow amount kg dir "" Nothing Nothing Nothing
+bio flow amount dir = BiosphereExchange flow amount kg dir "" Nothing Nothing Nothing Nothing
 
 warned :: SimpleDatabase -> [T.Text]
 warned sdb = either (error . T.unpack) (map noteLines . snd) (serializeOlcaPackage defaultUnitConfig M.empty sdb)
@@ -201,7 +201,7 @@ spec = describe "an openLCA package written from a database" $ do
 
     it "converts a line to its flow's unit" $ do
         let g = UUID.fromWords 9 0 0 9
-            sdb = (oneProcess [BiosphereExchange co2 1500 g Emission "" Nothing Nothing Nothing]){sdbUnits = M.fromList [(kg, Unit kg "kg" "kg" ""), (g, Unit g "g" "g" "")]}
+            sdb = (oneProcess [BiosphereExchange co2 1500 g Emission "" Nothing Nothing Nothing Nothing]){sdbUnits = M.fromList [(kg, Unit kg "kg" "kg" ""), (g, Unit g "g" "g" "")]}
             grams = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1.0\ng,mass,0.001\n")
         case serializeOlcaPackage grams M.empty sdb of
             Left why -> expectationFailure (T.unpack why)
@@ -216,7 +216,7 @@ spec = describe "an openLCA package written from a database" $ do
                     `shouldBe` [Just (Number 1.5)]
 
     it "writes location codes differing only by case as one, the most used" $ do
-        let sdb = oneProcess [BiosphereExchange co2 1 kg Emission "us" Nothing Nothing Nothing, BiosphereExchange ore 1 kg Resource "us" Nothing Nothing Nothing]
+        let sdb = oneProcess [BiosphereExchange co2 1 kg Emission "us" Nothing Nothing Nothing Nothing, BiosphereExchange ore 1 kg Resource "us" Nothing Nothing Nothing Nothing]
         [path | (path, _) <- written sdb, take 10 path == "locations/"] `shouldBe` ["locations/" <> UUID.toString (locationId "us") <> ".json"]
         back <- throughPackage sdb
         [activityLocation a | a <- M.elems (sdbActivities back)] `shouldBe` ["us"]
@@ -315,7 +315,7 @@ spec = describe "an openLCA package written from a database" $ do
     describe "refuses what it would carry wrong" $ do
         it "a line in a unit that does not convert to its flow's" $ do
             let m = UUID.fromWords 9 0 0 9
-                sdb = (oneProcess [BiosphereExchange co2 1 m Emission "" Nothing Nothing Nothing]){sdbUnits = M.fromList [(kg, Unit kg "kg" "kg" ""), (m, Unit m "m" "m" "")]}
+                sdb = (oneProcess [BiosphereExchange co2 1 m Emission "" Nothing Nothing Nothing Nothing]){sdbUnits = M.fromList [(kg, Unit kg "kg" "kg" ""), (m, Unit m "m" "m" "")]}
             refused sdb "maker · carbon dioxide"
         it "a sub-compartment holding '/'" $
             refused
@@ -323,7 +323,7 @@ spec = describe "an openLCA package written from a database" $ do
                 "containing '/'"
         it "a waste input to no treatment of the database" $
             refused
-                (oneProcess [WasteExchange co2 1 kg True Nothing ClaimByProduct "" Nothing Nothing Nothing]){sdbBioFlows = M.empty, sdbWasteFlows = M.singleton co2 (WasteFlow co2 "slag" kg M.empty Nothing Nothing)}
+                (oneProcess [WasteExchange co2 1 kg True Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing]){sdbBioFlows = M.empty, sdbWasteFlows = M.singleton co2 (WasteFlow co2 "slag" kg M.empty Nothing Nothing)}
                 "maker · slag"
         it "an amount that is not finite" $
             refused (oneProcess [bio co2 (1 / 0) Emission]) "not finite"
@@ -384,7 +384,7 @@ spec = describe "an openLCA package written from a database" $ do
 -- | A product row of a block, with the share its source declares and its price.
 productRow :: UUID -> Double -> TechRole -> Double -> Price -> Exchange
 productRow flow amount role share price =
-    TechnosphereExchange flow amount kg role Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare share Nothing Nothing))) M.empty noProperties{epPrice = Just price} Nothing
+    TechnosphereExchange flow amount kg role Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare share Nothing Nothing))) M.empty noProperties{epPrice = Just price} Nothing Nothing
 
 creamF, buyer, buttered :: UUID
 creamF = UUID.fromWords 9 0 0 10
@@ -400,7 +400,7 @@ dairy products =
         { sdbActivities =
             M.fromList
                 [ ((act, made), whole{activityLines = packExchanges (products <> [bio co2 10 Emission])})
-                , ((buyer, buttered), whole{activityName = "buyer", activityLines = packExchanges [TechnosphereExchange buttered 1 kg ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing, TechnosphereExchange creamF 1 kg Input (Just act) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing]})
+                , ((buyer, buttered), whole{activityName = "buyer", activityLines = packExchanges [TechnosphereExchange buttered 1 kg ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing, TechnosphereExchange creamF 1 kg Input (Just act) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing]})
                 ]
         , sdbTechFlows = M.fromList [(f, TechnosphereFlow f name kg M.empty Nothing Nothing) | (f, name) <- [(made, "cheese"), (creamF, "cream"), (buttered, "butter")]]
         }

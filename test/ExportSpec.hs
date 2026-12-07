@@ -324,8 +324,8 @@ buildFixture comp = do
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , BiosphereExchange co2U 0.5 unitU Emission "" Nothing Nothing Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , BiosphereExchange co2U 0.5 unitU Emission "" Nothing Nothing Nothing Nothing
                 ]
             )
             M.empty
@@ -369,6 +369,7 @@ techLine flow amount unit role claim loc formula =
         , techClassification = M.empty
         , techProperties = noProperties
         , techFormula = formula
+        , techSpread = Nothing
         }
 
 activityOf :: Text -> Text -> Text -> [Exchange] -> Activity

@@ -385,6 +385,7 @@ emits amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 blankActivity :: Text -> [Exchange] -> Activity
@@ -431,6 +432,7 @@ technosphere flow amount role supplier =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | Activity name -> the column it was given, read back out of the index the export wrote.

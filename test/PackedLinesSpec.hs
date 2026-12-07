@@ -28,14 +28,16 @@ newtype Lines = Lines [Exchange]
 instance Arbitrary Lines where
     arbitrary = Lines <$> listOf (frequency [(6, plain), (1, commented), (1, product')])
       where
-        plain = BiosphereExchange <$> flow <*> amount <*> unit <*> elements [Resource, Emission] <*> place <*> pure Nothing <*> pure Nothing <*> pure Nothing
+        plain = BiosphereExchange <$> flow <*> amount <*> unit <*> elements [Resource, Emission] <*> place <*> pure Nothing <*> pure Nothing <*> pure Nothing <*> spread
         commented = (\line -> line{bioComment = Just "measured on site"}) <$> plain
-        product' = (\f n u -> TechnosphereExchange f n u ReferenceProduct Nothing ClaimByProduct LocationNone Nothing Nothing Nothing M.empty noProperties Nothing) <$> flow <*> amount <*> unit
+        product' = (\f n u -> TechnosphereExchange f n u ReferenceProduct Nothing ClaimByProduct LocationNone Nothing Nothing Nothing M.empty noProperties Nothing Nothing) <$> flow <*> amount <*> unit
         flow = UUID.fromWords64 <$> arbitrary <*> arbitrary
         amount = choose (-1.0e6, 1.0e6) :: Gen Double
         -- Few units and places, so that lines share a shape as real ones do.
         unit = UUID.fromWords64 0 <$> elements [1, 2]
         place = elements [LocationGlobal, LocationNone, LocationCode "FR"]
+        -- A spread is a factor of the amount, so a few of them are shared as places are.
+        spread = elements (Nothing : map (either (const Nothing) Just . lognormalSpread) [1.5, 2])
 
 -- | The lines read from the bytes of packed lines, written part by part as their instance writes them.
 bytesOf :: [Exchange] -> [(Word64, Word64, Double, Word32)] -> [BioShape] -> [Bool] -> Either PeekException [Exchange]
@@ -60,7 +62,7 @@ spec = describe "the packed lines of an activity" $ do
         unpackWith exchangeFlowId (\flow _ _ -> flow) (pack xs) == map exchangeFlowId xs
 
     it "are refused from bytes whose row names a shape that is not there" $
-        bytesOf [] [(0, 0, 1, 5)] [BioShape UUID.nil Emission LocationGlobal] [True] `shouldSatisfy` isLeft
+        bytesOf [] [(0, 0, 1, 5)] [BioShape UUID.nil Emission LocationGlobal Nothing] [True] `shouldSatisfy` isLeft
 
     it "are refused from bytes that count more plain lines than rows" $
         bytesOf [] [] [] [True] `shouldSatisfy` isLeft
@@ -69,5 +71,5 @@ spec = describe "the packed lines of an activity" $ do
         bytesOf [] [] [] [False] `shouldSatisfy` isLeft
 
     it "are read from bytes that agree" $
-        bytesOf [] [(0, 7, 2, 0)] [BioShape UUID.nil Emission LocationGlobal] [True]
-            `shouldBe` Right [BiosphereExchange (UUID.fromWords64 0 7) 2 UUID.nil Emission LocationGlobal Nothing Nothing Nothing]
+        bytesOf [] [(0, 7, 2, 0)] [BioShape UUID.nil Emission LocationGlobal Nothing] [True]
+            `shouldBe` Right [BiosphereExchange (UUID.fromWords64 0 7) 2 UUID.nil Emission LocationGlobal Nothing Nothing Nothing Nothing]

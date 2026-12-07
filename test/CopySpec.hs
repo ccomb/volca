@@ -491,6 +491,7 @@ supplierDB offset products =
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                   act =
                     Activity

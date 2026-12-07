@@ -172,6 +172,7 @@ spec = do
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 bioExchange =
                     BiosphereExchange
@@ -183,6 +184,7 @@ spec = do
                         , bioComment = Nothing
                         , bioPedigree = Nothing
                         , bioFormula = Nothing
+                        , bioSpread = Nothing
                         }
                 activity =
                     Activity
@@ -264,6 +266,7 @@ spec = do
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 zeroBio =
                     BiosphereExchange
@@ -275,6 +278,7 @@ spec = do
                         , bioComment = Nothing
                         , bioPedigree = Nothing
                         , bioFormula = Nothing
+                        , bioSpread = Nothing
                         }
                 activity =
                     Activity
@@ -351,6 +355,7 @@ spec = do
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 tCO2 =
                     BiosphereExchange
@@ -362,6 +367,7 @@ spec = do
                         , bioComment = Nothing
                         , bioPedigree = Nothing
                         , bioFormula = Nothing
+                        , bioSpread = Nothing
                         }
                 treatment =
                     Activity
@@ -396,6 +402,7 @@ spec = do
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 pWaste =
                     WasteExchange
@@ -409,6 +416,7 @@ spec = do
                         , waComment = Nothing
                         , waPedigree = Nothing
                         , waFormula = Nothing
+                        , waSpread = Nothing
                         }
                 producer =
                     Activity

@@ -619,6 +619,7 @@ technosphere role amount u =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 mkActivity :: Text -> M.Map Text Text -> [Exchange] -> Activity

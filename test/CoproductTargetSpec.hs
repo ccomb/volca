@@ -264,6 +264,7 @@ elementaryLine direction flowId =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 elementaryFlow :: UUID -> Text -> BiosphereFlow
@@ -352,6 +353,7 @@ wasteOutput =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 techExchange :: UUID -> Double -> TechRole -> Maybe UUID -> Exchange
@@ -370,6 +372,7 @@ techExchange flowId amount role link =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 bareActivity :: Text -> [Exchange] -> Activity

@@ -319,6 +319,16 @@ uncertaintyOf what amount f = case fieldNum f "uncertainty type" of
     leftOut :: Text -> ([Text], Maybe Uncertainty)
     leftOut why = ([what <> ": its lognormal distribution is left out, " <> why], Nothing)
 
+{- | The spread an exchange row states, as factors of its amount, read before
+the amount is put in its reference unit: a factor follows the amount through
+that conversion. A distribution that does not read leaves the amount fixed and
+is said.
+-}
+rowSpreadOf :: Text -> Double -> M.Map Text CellValue -> ([Text], Maybe Spread)
+rowSpreadOf what amount f = case uncertaintyOf what amount f of
+    (warns, Nothing) -> (warns, Nothing)
+    (warns, Just stated) -> either (\why -> (warns ++ [what <> ": its amount stays fixed, " <> why], Nothing)) (\spread -> (warns, Just spread)) (spreadAround amount stated)
+
 {- | A worksheet is imported only when its first cell (A1) is a non-empty string
 that is not the sentinel @"skip"@ (matches @bw2io@'s @valid_first_cell@).
 -}
@@ -767,12 +777,13 @@ coproduct row is normalized the same way.
 -}
 productRowOut :: RowContext -> M.Map Text CellValue -> Bool -> M.Map Text CellValue -> RowOut
 productRowOut ctx@RowContext{rcUnits = cfg} meta isRef f =
-    RowOut (Just exch) [flow] [] [unit] (arWarnings reading)
+    RowOut (Just exch) [flow] [] [unit] (arWarnings reading ++ spreadWarns)
   where
     name = productName meta isRef f
     rawUnit = fromMaybe "" (fieldText f "unit" <|> metaText meta "unit")
     reading = rowAmount ctx name f
     rawAmount = fromMaybe 1 (arValue reading <|> metaNum meta "production amount")
+    (spreadWarns, spread) = rowSpreadOf ("activity '" <> rcActivity ctx <> "', product '" <> name <> "'") rawAmount f
     Measure{measureUnit = effUnit, measureAmount = effAmount, measureFormula = keptFormula} = inReferenceUnit cfg rawUnit rawAmount (arFormula reading)
     flowUUID = productFlowUUID MadeHere name
     unitUUID = generateUnitUUID effUnit
@@ -791,6 +802,7 @@ productRowOut ctx@RowContext{rcUnits = cfg} meta isRef f =
             , techShare = Nothing
             , techClassification = M.empty
             , techProperties = noProperties
+            , techSpread = spread
             }
     flow = TechnosphereFlow flowUUID name unitUUID M.empty Nothing Nothing
     unit = Unit unitUUID effUnit effUnit ""
@@ -828,13 +840,14 @@ technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere, rcAct
     | T.null name = emptyRowOut{roWarn = ["activity '" <> actName <> "': skipped technosphere row with no name"]}
     | isNothing (arValue reading) =
         emptyRowOut{roWarn = arWarnings reading ++ ["activity '" <> actName <> "', row '" <> name <> "': skipped, its amount cell holds no number"]}
-    | otherwise = RowOut (Just exch) [flow] [] [unit] (arWarnings reading)
+    | otherwise = RowOut (Just exch) [flow] [] [unit] (arWarnings reading ++ spreadWarns)
   where
     name = case (fieldText f "reference product", fieldText f "name", madeIn own f) of
         (Just stated, _, _) -> stated
         (Nothing, Just rowName, MadeHere) -> M.findWithDefault rowName rowName madeHere
         (Nothing, rowName, _) -> fromMaybe "" rowName
     reading = rowAmount ctx name f
+    (spreadWarns, spread) = rowSpreadOf ("activity '" <> actName <> "', row '" <> name <> "'") (fromMaybe 0 (arValue reading)) f
     Measure{measureUnit = unitName', measureAmount = amount, measureFormula = keptFormula} = inReferenceUnit cfg (fromMaybe "" (fieldText f "unit")) (fromMaybe 0 (arValue reading)) (arFormula reading)
     flowUUID = productFlowUUID (madeIn own f) name
     unitUUID = generateUnitUUID unitName'
@@ -853,6 +866,7 @@ technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere, rcAct
             , techShare = Nothing
             , techClassification = M.empty
             , techProperties = noProperties
+            , techSpread = spread
             }
     flow = TechnosphereFlow flowUUID name unitUUID M.empty Nothing Nothing
     unit = Unit unitUUID unitName' unitName' ""
@@ -881,10 +895,11 @@ compartment string as the SimaPro importer so LCIA characterization matches.
 biosphereRowOut :: RowContext -> M.Map Text CellValue -> RowOut
 biosphereRowOut ctx@RowContext{rcUnits = cfg, rcActivity = actName} f
     | T.null name = emptyRowOut{roWarn = ["activity '" <> actName <> "': skipped biosphere row with no name"]}
-    | otherwise = RowOut (Just exch) [] [flow] [unit] (arWarnings reading ++ mediumWarn)
+    | otherwise = RowOut (Just exch) [] [flow] [unit] (arWarnings reading ++ spreadWarns ++ mediumWarn)
   where
     name = fromMaybe "" (fieldText f "name")
     reading = rowAmount ctx name f
+    (spreadWarns, spread) = rowSpreadOf ("activity '" <> actName <> "', row '" <> name <> "'") (fromMaybe 0 (arValue reading)) f
     Measure{measureUnit = unitName', measureAmount = amount, measureFormula = keptFormula} = inReferenceUnit cfg (fromMaybe "" (fieldText f "unit")) (fromMaybe 0 (arValue reading)) (arFormula reading)
     (comp, sub) = splitCategories (fromMaybe "" (fieldText f "categories"))
     flowUUID = generateFlowUUID name (normalizeSimaProCompartment comp sub)
@@ -899,6 +914,7 @@ biosphereRowOut ctx@RowContext{rcUnits = cfg, rcActivity = actName} f
             , bioComment = fieldText f "comment"
             , bioPedigree = Nothing
             , bioFormula = keptFormula
+            , bioSpread = spread
             }
     flow =
         BiosphereFlow

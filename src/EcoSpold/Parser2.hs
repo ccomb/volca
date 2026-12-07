@@ -131,6 +131,7 @@ data IntermediateData = IntermediateData
     , idVariableName :: !Text -- variableName attribute (referencable from other formulas in the dataset)
     , idMathRel :: !Text -- mathematicalRelation attribute (formula defining the amount)
     , idProperties :: !ExchangeProperties -- <property> children, each per unit of the exchange amount
+    , idUncertainty :: !PendingParam -- what its own <uncertainty> states
     }
     deriving (Eq)
 
@@ -149,6 +150,7 @@ data ElementaryData = ElementaryData
     , edComment :: !(Maybe (Text, Text))
     , edVariableName :: !Text -- variableName attribute (referencable from other formulas in the dataset)
     , edMathRel :: !Text -- mathematicalRelation attribute (formula defining the amount)
+    , edUncertainty :: !PendingParam -- what its own <uncertainty> states
     }
     deriving (Eq)
 
@@ -174,13 +176,14 @@ data PendingParam = PendingParam
     , ppDistribution :: !Text -- the element under its @\<uncertainty\>@
     , ppSpread :: !(M.Map Text Double) -- that element's numeric attributes
     }
+    deriving (Eq)
 
 emptyPendingParam :: PendingParam
 emptyPendingParam = PendingParam "" Nothing "" "" "" "" "" M.empty
 
 -- | Note an attribute of the distribution an open @\<uncertainty\>@ states, if the element is one.
 spreadAttribute :: ParseState -> BS.ByteString -> BS.ByteString -> PendingParam -> PendingParam
-spreadAttribute st name value pending = case filter (\kind -> pathAt 0 kind st) ["lognormal", "normal", "triangular", "uniform"] of
+spreadAttribute st name value pending = case filter (\kind -> pathAt 0 kind st) ["lognormal", "normal", "triangular", "uniform", "beta", "gamma", "binomial", "undefined"] of
     kind : _ ->
         pending
             { ppDistribution = bsToText kind
@@ -193,16 +196,35 @@ every number: a lognormal's deviation is the exponential of the root of the
 underlying variance, the one widened by the pedigree matrix when there is one.
 -}
 distribution :: PendingParam -> Maybe Uncertainty
-distribution PendingParam{ppDistribution = kind, ppSpread = at} =
-    spreading =<< case kind of
-        "lognormal" -> Lognormal <$> (number "meanValue" <|> exp <$> number "mu") <*> (exp . sqrt <$> variance)
-        "normal" -> Normal <$> number "meanValue" <*> (sqrt <$> variance)
-        "triangular" -> Triangular <$> number "minValue" <*> number "mostLikelyValue" <*> number "maxValue"
-        "uniform" -> Uniform <$> number "minValue" <*> number "maxValue"
-        _ -> Nothing
+distribution = fromRight Nothing . statedDistribution
+
+{- | What an @\<uncertainty\>@ states: nothing, a distribution, or why it does
+not read, which a parameter's reading drops and an exchange's reports. The
+kinds VoLCA does not draw from (beta, gamma, binomial) are such a reason;
+@undefined@, which gives bounds and no shape, states nothing.
+-}
+statedDistribution :: PendingParam -> Either Text (Maybe Uncertainty)
+statedDistribution PendingParam{ppDistribution = kind, ppSpread = at} = case kind of
+    "" -> Right Nothing
+    "undefined" -> Right Nothing
+    "lognormal" -> stated (Lognormal <$> (number "meanValue" <|> exp <$> number "mu") <*> (exp . sqrt <$> variance))
+    "normal" -> stated (Normal <$> number "meanValue" <*> (sqrt <$> variance))
+    "triangular" -> stated (Triangular <$> number "minValue" <*> number "mostLikelyValue" <*> number "maxValue")
+    "uniform" -> stated (Uniform <$> number "minValue" <*> number "maxValue")
+    other -> Left ("a " <> other <> " distribution, which VoLCA does not draw from")
   where
     number = (`M.lookup` at)
     variance = number "varianceWithPedigreeUncertainty" <|> number "variance"
+    stated :: Maybe Uncertainty -> Either Text (Maybe Uncertainty)
+    stated = maybe (Left ("a " <> kind <> " distribution short of one of its numbers")) (Right . spreading)
+
+{- | The distribution an exchange's own @\<uncertainty\>@ states, as factors of
+its amount. One that does not read leaves the amount fixed, and says so.
+-}
+exchangeSpreadOf :: String -> Text -> Double -> PendingParam -> (Maybe Spread, [String])
+exchangeSpreadOf kind flowId amount pending = case statedDistribution pending >>= traverse (spreadAround amount) of
+    Right spread -> (spread, [])
+    Left reason -> (Nothing, ["[WARNING] Keeping a fixed amount on " ++ kind ++ " exchange with flow ID: " ++ T.unpack flowId ++ " - its distribution does not read: " ++ T.unpack reason])
 
 {- | The @\<property\>@ currently open, assembled from its attributes and its
 @\<name\>@ and @\<unitName\>@ children, which arrive in no fixed order and are
@@ -956,9 +978,9 @@ parseWithXeno conversions xmlContent = do
                 | isElement tagName "activityName" = InActivityName
                 | isElement tagName "shortname" && any (isElement "geography") (psPath cleanState) = InGeographyShortname
                 | isElement tagName "intermediateExchange" =
-                    InIntermediateExchange (IntermediateData "" Nothing "" "" "" Nothing "" M.empty Nothing M.empty "" "" noProperties)
+                    InIntermediateExchange (IntermediateData "" Nothing "" "" "" Nothing "" M.empty Nothing M.empty "" "" noProperties emptyPendingParam)
                 | isElement tagName "elementaryExchange" =
-                    InElementaryExchange (ElementaryData "" Nothing "" "" "" Nothing [] [] M.empty Nothing Nothing "" "")
+                    InElementaryExchange (ElementaryData "" Nothing "" "" "" Nothing [] [] M.empty Nothing Nothing "" "" emptyPendingParam)
                 | isElement tagName "text" && any (isElement "generalComment") (psPath cleanState) = InGeneralCommentText
                 -- Classification elements: don't switch context. Handled via psTextAccum + psPendingClassSystem.
                 -- Switching context here would destroy InIntermediateExchange when classifications appear inside exchanges.
@@ -1007,6 +1029,7 @@ parseWithXeno conversions xmlContent = do
                             | isElement name "activityLinkId" = idata{idActivityLinkId = bsToText value}
                             | isElement name "variableName" && not isInsideProperty = idata{idVariableName = bsToText value}
                             | isElement name "mathematicalRelation" && not isInsideProperty = idata{idMathRel = bsToText value}
+                            | pathAt 1 "uncertainty" state && pathAt 2 "intermediateExchange" state = idata{idUncertainty = spreadAttribute state name value (idUncertainty idata)}
                             | otherwise = idata
                      in onProperty (withLang state{psContext = InIntermediateExchange updated})
                 InElementaryExchange edata ->
@@ -1019,6 +1042,7 @@ parseWithXeno conversions xmlContent = do
                             | isElement name "casNumber" = edata{edCAS = nonEmptyCAS (bsToText value)}
                             | isElement name "variableName" && not isInsideProperty = edata{edVariableName = bsToText value}
                             | isElement name "mathematicalRelation" && not isInsideProperty = edata{edMathRel = bsToText value}
+                            | pathAt 1 "uncertainty" state && pathAt 2 "elementaryExchange" state = edata{edUncertainty = spreadAttribute state name value (edUncertainty edata)}
                             | otherwise = edata
                      in onProperty (withLang state{psContext = InElementaryExchange updated})
                 InGeneralCommentText -> withLang state
@@ -1098,9 +1122,11 @@ parseWithXeno conversions xmlContent = do
                             (flowUUID, flowWarn) = parseUUID (idFlowId idata)
                             (unitUUID, unitWarn) = parseUUID (idUnitId idata)
                             (linkUUID, linkWarn) = parseUUIDOrNil (idActivityLinkId idata)
+                            (spread, spreadWarn) = exchangeSpreadOf "intermediate" (idFlowId idata) amount (idUncertainty idata)
                             warns =
                                 catMaybes [flowWarn, unitWarn, linkWarn]
                                     ++ missingUnitWarning "intermediate" (idFlowId idata) (idUnitName idata)
+                                    ++ spreadWarn
                             techRoleFor
                                 | isReferenceProduct = ReferenceProduct
                                 | isInput = Input
@@ -1126,6 +1152,7 @@ parseWithXeno conversions xmlContent = do
                                       -- process's product, which that process carries.
                                       techClassification = if isInput then M.empty else M.delete "By-product classification" (idClassifications idata)
                                     , techProperties = idProperties idata
+                                    , techSpread = spread
                                     }
                             techFlow = TechnosphereFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) Nothing Nothing
                             wasteExchange =
@@ -1140,6 +1167,7 @@ parseWithXeno conversions xmlContent = do
                                     , waComment = snd <$> idComment idata
                                     , waPedigree = Nothing
                                     , waFormula = Nothing
+                                    , waSpread = spread
                                     }
                             wasteFlow = WasteFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) Nothing Nothing
                             -- A waste-classified flow normally routes to the waste axis. The one
@@ -1207,9 +1235,11 @@ parseWithXeno conversions xmlContent = do
                                 Just (Left got) -> Just (unknownMedium got)
                                 Just (Right _) -> Nothing
                                 Nothing -> Nothing
+                            (spread, spreadWarn) = exchangeSpreadOf "elementary" (edFlowId edata) amount (edUncertainty edata)
                             warns =
                                 catMaybes [flowWarn, unitWarn, mediumWarn]
                                     ++ missingUnitWarning "elementary" (edFlowId edata) (edUnitName edata)
+                                    ++ spreadWarn
                             resolvedFlowName = nonBlankOr (edFlowId edata) (edFlowName edata)
                             unit = mkUnit unitUUID (edUnitName edata)
                             bioExchange =
@@ -1222,6 +1252,7 @@ parseWithXeno conversions xmlContent = do
                                     , bioComment = snd <$> edComment edata
                                     , bioPedigree = Nothing
                                     , bioFormula = Nothing
+                                    , bioSpread = spread
                                     }
                             bioFlow = BiosphereFlow flowUUID resolvedFlowName unitUUID (edSynonyms edata) (edCAS edata) Nothing compartment
                             formula = FormulaAttributes (nonEmptyText (edVariableName edata)) (nonEmptyText (edMathRel edata))

@@ -509,6 +509,7 @@ mkRefExchangeAt loc =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
   where
     flowUUID = read "aaaaaaaa-0000-0000-0000-000000000001"

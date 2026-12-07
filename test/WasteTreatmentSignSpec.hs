@@ -106,6 +106,7 @@ techEx flow amt role link =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 co2Emission :: Double -> Exchange
@@ -119,6 +120,7 @@ co2Emission amt =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 wasteEx :: Bool -> Maybe UUID -> Double -> Exchange
@@ -134,6 +136,7 @@ wasteEx isInput link amt =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 {- | A treatment of waste W: reference of W (role + signed amount vary by

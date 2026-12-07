@@ -13,6 +13,7 @@ module Types (
     module Types,
     UUID,
     module Matrix.Triples,
+    module Spread,
 ) where
 
 import API.JsonOptions (Stripped (..))
@@ -21,6 +22,7 @@ import Control.DeepSeq (NFData)
 import Control.Monad (mfilter, (<=<), (>=>))
 import Crypto.Hash (SHA256 (..), hashWith)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, withText, (.!=), (.:), (.:?), (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair, Parser)
 import Data.Int (Int32)
 import qualified Data.IntSet as IS
@@ -47,6 +49,7 @@ import qualified Data.Vector.Unboxed as VU
 import GHC.Generics (Generic)
 import Matrix.Triples
 import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
+import Spread
 
 import Control.Lens ((&), (.~), (?~))
 import Data.Char (isDigit)
@@ -701,6 +704,7 @@ data Exchange
         , techClassification :: !(M.Map Text Text) -- What the source says of this product row (SimaPro "Category", EcoSpold2 CPC); carried onto the process whose reference it is; empty on inputs
         , techProperties :: !ExchangeProperties -- Properties the source states of this line, the material an allocation key other than the declared one is computed from
         , techFormula :: !(Maybe ExchangeFormula) -- What makes the amount follow the dataset's parameters; Nothing where nothing does
+        , techSpread :: !(Maybe Spread) -- How the amount may vary, as the source states it; Nothing where it states nothing
         }
     | BiosphereExchange
         { bioFlowId :: {-# UNPACK #-} !UUID -- Flow being exchanged
@@ -711,6 +715,7 @@ data Exchange
         , bioComment :: !(Maybe Text) -- Free-text per-exchange comment from source
         , bioPedigree :: !(Maybe Pedigree) -- LCA data-quality scores when available
         , bioFormula :: !(Maybe ExchangeFormula) -- As on a technosphere line
+        , bioSpread :: !(Maybe Spread) -- As on a technosphere line
         }
     | WasteExchange
         { waFlowId :: {-# UNPACK #-} !UUID -- Flow being exchanged (points at a WasteFlow)
@@ -728,15 +733,17 @@ data Exchange
         , waComment :: !(Maybe Text) -- Free-text per-exchange comment from source
         , waPedigree :: !(Maybe Pedigree) -- LCA data-quality scores when available
         , waFormula :: !(Maybe ExchangeFormula) -- As on a technosphere line
+        , waSpread :: !(Maybe Spread) -- As on a technosphere line
         }
     deriving (Eq, Show, Generic, NFData, Store)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped Exchange)
+    deriving (ToSchema) via (Stripped Exchange)
 
 {- | What a biosphere line says beside its flow and its amount, when it says
-no comment, no pedigree and no formula: its unit, its direction and its place.
-The lines of one process share a handful of these.
+no comment, no pedigree and no formula: its unit, its direction, its place and
+how its amount may vary, which is a factor of the amount and so repeats from
+line to line. The lines of one process share a handful of these.
 -}
-data BioShape = BioShape {-# UNPACK #-} !UUID !BioDirection !ExchangeLocation
+data BioShape = BioShape {-# UNPACK #-} !UUID !BioDirection !ExchangeLocation !(Maybe Spread)
     deriving (Eq, Ord, Show, Generic, NFData, Store)
 
 {- | A plain line is a biosphere line with no comment, no pedigree and no
@@ -745,9 +752,9 @@ formula, which is nearly every line of an aggregated inventory.
 instance Packable Exchange where
     type Shape Exchange = BioShape
     toPlain = \case
-        BiosphereExchange flow amount unit direction location Nothing Nothing Nothing -> Just (flow, amount, BioShape unit direction location)
+        BiosphereExchange flow amount unit direction location Nothing Nothing Nothing spread -> Just (flow, amount, BioShape unit direction location spread)
         _ -> Nothing
-    fromPlain flow amount (BioShape unit direction location) = BiosphereExchange flow amount unit direction location Nothing Nothing Nothing
+    fromPlain flow amount (BioShape unit direction location spread) = BiosphereExchange flow amount unit direction location Nothing Nothing Nothing spread
 
 -- | Helper functions for Exchange variants
 exchangeFlowId :: Exchange -> UUID
@@ -764,6 +771,17 @@ exchangeFormula :: Exchange -> Maybe ExchangeFormula
 exchangeFormula TechnosphereExchange{techFormula = f} = f
 exchangeFormula BiosphereExchange{bioFormula = f} = f
 exchangeFormula WasteExchange{waFormula = f} = f
+
+exchangeSpread :: Exchange -> Maybe Spread
+exchangeSpread TechnosphereExchange{techSpread = s} = s
+exchangeSpread BiosphereExchange{bioSpread = s} = s
+exchangeSpread WasteExchange{waSpread = s} = s
+
+withSpread :: Maybe Spread -> Exchange -> Exchange
+withSpread s ex = case ex of
+    TechnosphereExchange{} -> ex{techSpread = s}
+    BiosphereExchange{} -> ex{bioSpread = s}
+    WasteExchange{} -> ex{waSpread = s}
 
 withFormula :: Maybe ExchangeFormula -> Exchange -> Exchange
 withFormula f ex = case ex of
@@ -1447,6 +1465,39 @@ spreading u
         Triangular lo mode hi -> ([lo, mode, hi], lo <= mode && mode <= hi && lo < hi)
         Uniform lo hi -> ([lo, hi], lo < hi)
 
+{- | A distribution a source states in absolute numbers, as factors of the
+amount it spreads. A lognormal or a normal centred elsewhere than the amount is
+refused rather than recentred: on ecoinvent 3.12 none is, the sign aside. An
+amount of zero keeps a lognormal, which multiplies it, and no other: bounds
+stated in absolute numbers are no factor of zero.
+-}
+spreadAround :: Double -> Uncertainty -> Either Text Spread
+spreadAround amount = \case
+    Lognormal mean deviation -> centred mean *> lognormalSpread deviation
+    Normal mean deviation -> centred mean *> nonZero *> normalSpread (deviation / abs amount)
+    Triangular lowest likeliest highest -> nonZero *> triangularSpread (lowest / amount) (likeliest / amount) (highest / amount)
+    Uniform lowest highest -> nonZero *> uniformSpread (lowest / amount) (highest / amount)
+  where
+    centred :: Double -> Either Text ()
+    centred mean
+        | abs (abs mean - abs amount) <= 1e-6 * abs amount = Right ()
+        | otherwise = Left ("a distribution centred on " <> T.pack (show mean) <> ", where the amount is " <> T.pack (show amount))
+    nonZero :: Either Text ()
+    nonZero
+        | amount /= 0 = Right ()
+        | otherwise = Left "bounds stated in numbers around an amount of zero"
+
+-- | The spread of an amount, in the absolute numbers of 'Uncertainty'.
+uncertaintyAt :: Double -> Spread -> Uncertainty
+uncertaintyAt amount = \case
+    LognormalSpread deviation -> Lognormal amount deviation
+    NormalSpread share -> Normal amount (share * abs amount)
+    TriangularSpread lowest likeliest highest -> let (a, b) = ordered (lowest * amount) (highest * amount) in Triangular a (likeliest * amount) b
+    UniformSpread lowest highest -> uncurry Uniform (ordered (lowest * amount) (highest * amount))
+  where
+    ordered :: Double -> Double -> (Double, Double)
+    ordered a b = (min a b, max a b)
+
 {- | On the wire, a distribution named in @distribution@ with its own numbers:
 @geometricMean@ and @geometricSd@, @mean@ and @sd@, @minimum@, @mode@ and
 @maximum@, or @minimum@ and @maximum@.
@@ -1484,6 +1535,39 @@ instance ToSchema Uncertainty where
                         .~ InsOrdHashMap.fromList
                             (("distribution", Inline kinds) : [(field, number) | field <- ["geometricMean", "geometricSd", "mean", "sd", "minimum", "mode", "maximum"]])
                     & required .~ ["distribution"]
+
+{- | On the wire, a spread is the 'Uncertainty' of an amount of 1: its numbers
+are the factors a draw multiplies the amount by. One shape for every
+distribution the API states, its own numbers or an exchange's.
+-}
+
+{- | A spread alone has no amount to be written around: an exchange, the only
+thing that writes one, rewrites it around its own amount.
+-}
+instance ToJSON Spread where
+    toJSON = toJSON . uncertaintyAt 1
+
+instance FromJSON Spread where
+    parseJSON = either (fail . T.unpack) pure . spreadAround 1 <=< parseJSON
+
+instance ToSchema Spread where
+    declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy Uncertainty)
+
+{- | An exchange on the wire: its fields as 'Stripped' writes them, with its
+spread in the numbers of its amount, as a parameter's uncertainty is. A
+lognormal of deviation 1.5 on an amount of 4 says @geometricMean@ 4.
+-}
+instance ToJSON Exchange where
+    toJSON ex = case toJSON (Stripped ex) of
+        Object o -> Object (KM.insert "spread" (maybe Null (toJSON . uncertaintyAt (exchangeAmount ex)) (exchangeSpread ex)) o)
+        other -> other
+
+instance FromJSON Exchange where
+    parseJSON = withObject "Exchange" $ \o -> do
+        Stripped ex <- parseJSON (Object (KM.delete "spread" o))
+        stated <- o .:? "spread"
+        spread <- traverse (either (fail . T.unpack) pure . spreadAround (exchangeAmount ex)) stated
+        pure (withSpread spread ex)
 
 {- | Base LCA activity
 Note: ProcessId is the index in dbActivities vector, UUIDs stored in dbProcessIdTable

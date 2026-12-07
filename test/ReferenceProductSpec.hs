@@ -297,6 +297,7 @@ techLine flow amount role supplier =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 emission :: Double -> Exchange
@@ -310,6 +311,7 @@ emission amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 cheeseFlow :: TechnosphereFlow

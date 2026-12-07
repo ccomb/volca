@@ -98,6 +98,7 @@ technosphere role amount flowId =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 emission :: Double -> UUID -> Exchange
@@ -111,6 +112,7 @@ emission amount flowId =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 activity :: Text -> Text -> [Exchange] -> Activity

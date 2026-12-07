@@ -287,6 +287,7 @@ techInput fid amount =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 wasteInput :: UUID -> Double -> Exchange
@@ -302,6 +303,7 @@ wasteInput fid amount =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 dbConfigFor :: Text -> DatabaseConfig

@@ -424,6 +424,7 @@ prodExch =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 gasExch :: Exchange
@@ -442,6 +443,7 @@ gasExch =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 co2Exch :: Exchange
@@ -455,6 +457,7 @@ co2Exch =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 elecFlow :: TechnosphereFlow
@@ -526,6 +529,7 @@ specialAct =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , TechnosphereExchange
                     { techFlowId = tfId specialInputFlow
@@ -541,6 +545,7 @@ specialAct =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = bfId specialBio
@@ -551,6 +556,7 @@ specialAct =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 ]
         }
@@ -619,6 +625,7 @@ refInputAct =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         }
@@ -727,6 +734,7 @@ kgProduction flow role amount =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 coproductDb :: SimpleDatabase
@@ -825,6 +833,7 @@ gramRefDb =
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                     ]
             }
@@ -984,6 +993,7 @@ scrapExch =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 {- | 'wasteDb' but the waste exchange links to a producer (a non-nil activity

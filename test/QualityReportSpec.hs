@@ -148,6 +148,7 @@ techExchange fid amount role =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 reference :: UUID -> Exchange
@@ -176,6 +177,7 @@ mkBio uid fid amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 -- | A land-use exchange, measured in m².
@@ -196,6 +198,7 @@ wasteOut fid =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 {- | Database from activities keyed by (activity, product), with the standard

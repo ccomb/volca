@@ -613,6 +613,7 @@ wheatIn location amount =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 richEvents :: [JournalEvent]
@@ -911,6 +912,7 @@ depActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         }
@@ -980,6 +982,7 @@ supplierActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = co2Id
@@ -990,6 +993,7 @@ supplierActivity =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty

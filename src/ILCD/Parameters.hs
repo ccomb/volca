@@ -33,7 +33,7 @@ import Database.ExportFormulas (carryingDatabaseParameters, namedLinesAsParamete
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import qualified Expr
 import Numeric (showFFloat)
-import Types
+import Types hiding (Spread)
 
 {- | The database with each process holding the database's parameters it
 reads as its own, and each named line others read made a parameter: ILCD has
