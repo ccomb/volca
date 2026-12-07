@@ -43,6 +43,8 @@ import EcoSpold.Common (ParsedDataset (..))
 import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
 import qualified Matrix
+import PackedLines (pack)
+import TestHelpers (spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -619,6 +621,21 @@ inventoryByName db = do
 
 spec :: Spec
 spec = do
+    describe "a line's distribution" $ do
+        it "writes each line's distribution, which reads back around its amount" $ do
+            sdb <- fixtureDb
+            let spread = spreadEveryLine sdb
+            back <- either fail pure (roundTrip spread)
+            statedSpreads spread `shouldSatisfy` (not . null)
+            statedSpreads back `shouldBe` statedSpreads spread
+        it "is kept on lines merged into one when they share it, and dropped when they differ" $ do
+            sdb <- fixtureDb
+            let Right wide = lognormalSpread 2
+                Right narrow = lognormalSpread 1.2
+                twice spreads act = act{activityLines = pack $ concat [if exchangeIsProductOutput ex then [ex] else [withSpread s ex | s <- spreads] | ex <- exchanges act]}
+                spreadsOn spreads = [s | w <- writtenDatasets (canonicalWriterOptions exportDay) (sdb{sdbActivities = M.map (twice spreads) (sdbActivities sdb)}), (_, ex) <- w1Lines w, not (exchangeIsProductOutput ex), s <- [exchangeSpread ex]]
+            spreadsOn [Just wide, Just wide] `shouldSatisfy` (\spreads -> not (null spreads) && all (== Just wide) spreads)
+            spreadsOn [Just wide, Just narrow] `shouldSatisfy` (\spreads -> not (null spreads) && all (== Nothing) spreads)
     describe "the EcoSpold 1 schema" $ do
         it "accepts a dataset citing its release, its version as the schema spells one or not" $
             forM_ [("2.2", "2.2"), ("2026 v1", "0.0")] $ \(stated, written) -> do

@@ -59,6 +59,7 @@ import SimaPro.Writer (
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
+import TestHelpers (spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -406,6 +407,12 @@ serBytes db =
 
 spec :: Spec
 spec = describe "SimaPro.Writer round-trip" $ do
+    it "writes each line's distribution, which reads back around its amount" $ do
+        sdb <- loadBytes fixtureCSV
+        let spread = spreadEveryLine sdb
+        back <- loadBytes =<< serBytes spread
+        statedSpreads spread `shouldSatisfy` (not . null)
+        statedSpreads back `shouldBe` statedSpreads spread
     describe "the subcompartment of an elementary flow" $ do
         let compartments = either error id (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
             respelt place = inSimaProWords compartments (emissionDb (Just (Compartment Air (Just place))))

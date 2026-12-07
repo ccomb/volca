@@ -563,6 +563,7 @@ renderTechnosphere env lf ex =
             , ilLink = statedLink ex
             , ilClassification = Nothing
             , ilComment = techComment ex
+            , ilSpread = exchangeSpread ex
             , ilFormula = lf
             , ilProperties = techProperties ex
             }
@@ -598,6 +599,7 @@ renderWaste env lf ex =
             , ilLink = statedLink ex
             , ilClassification = Just ("By-product classification", "Waste")
             , ilComment = waComment ex
+            , ilSpread = exchangeSpread ex
             , ilFormula = lf
             , ilProperties = noProperties
             }
@@ -614,6 +616,7 @@ renderBiosphere env lf ex =
     [openTag]
         ++ nameLine 8 (reBioFlow env flowId >>= justName)
         ++ unitNameLine 8 (reUnitName env (bioUnitId ex))
+        ++ uncertaintyLines (uncertaintyAt (bioAmount ex) <$> exchangeSpread ex)
         ++ compartmentBlock (reBioFlow env flowId >>= bfCompartment)
         ++ [groupLine]
         ++ synonymLines 8 (reBioSyns env flowId)
@@ -665,6 +668,8 @@ data IntermediateLine = IntermediateLine
     , ilClassification :: !(Maybe (Text, Text))
     -- ^ The classification system and value tagging a waste line.
     , ilComment :: !(Maybe Text)
+    , ilSpread :: !(Maybe Spread)
+    -- ^ In factors of the amount, written in the numbers of 'ilAmount'.
     , ilFormula :: !LineFormula
     , ilProperties :: !ExchangeProperties
     }
@@ -679,6 +684,7 @@ intermediateExchange line =
     [openTag]
         ++ nameLine 8 (ilName line)
         ++ unitNameLine 8 (ilUnitName line)
+        ++ uncertaintyLines (uncertaintyAt (ilAmount line) <$> ilSpread line)
         ++ [ilGroup line]
         ++ classificationBlock (ilClassification line)
         ++ synonymLines 8 (ilSynonyms line)

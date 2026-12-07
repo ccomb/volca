@@ -462,6 +462,7 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
         , NoteKind Changed "datasets declare shares adding up to other than 100 %, written scaled to 100 %:" (\w -> let total = sum (map dsPercent (declared w)) in naming (byShares w && abs (total - 100) > 0.01) (nameOf w <> " (" <> T.pack (show total) <> " %)"))
         , NoteKind Changed "datasets have a share formula, which the format has no place for, and are written at the share's value:" (\w -> naming (byShares w && any (isJust . dsFormula) (declared w)) (nameOf w))
         , NoteKind Changed "datasets state one flow on several lines, written as one line of their total, the comment of the first kept:" (\w -> naming (length (w1Lines w) < length (exchanges (w1Activity w))) (nameOf w))
+        , NoteKind Changed "datasets state one flow on several lines of different distributions, written as one line of fixed amount:" (\w -> naming (w1SpreadsDropped w) (nameOf w))
         , NoteKind Refused "datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (tooLong w))
         , NoteKind Refused "datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (overLong w))
         , NoteKind Changed "datasets carry a CAS number the schema refuses, which is left out:" (\w -> listed w (refusedCAS w))
@@ -921,6 +922,8 @@ data Written1 = Written1
     -- ^ Its @referenceFunction@ name, which a reader tells it by with its place
     , w1Activity :: !Activity
     , w1Lines :: ![(Int, Exchange)]
+    , w1SpreadsDropped :: !Bool
+    -- ^ Lines of one flow merged into one, though their distributions differ, so the line states none
     , w1Division :: !Division1
     , w1Keys :: ![Allocation1]
     }
@@ -938,6 +941,7 @@ written1 res num (key, act) =
         , w1Name = referenceFunctionName res key act
         , w1Activity = act
         , w1Lines = numbered
+        , w1SpreadsDropped = dropped
         , w1Division = division
         , w1Keys = case division of
             Keyed _ shares -> keysOf shares numbered
@@ -945,7 +949,7 @@ written1 res num (key, act) =
             Unkeyed _ -> []
         }
   where
-    numbered = mergeRepeated [(exchangeNumber res key num ex, ex) | ex <- exchanges act]
+    (numbered, dropped) = mergeRepeated [(exchangeNumber res key num ex, ex) | ex <- exchanges act]
     division = divisionOf (rUnitConfig res) (rUnits res) act
 
 -- | Where a line goes among the lines of its dataset.
@@ -972,11 +976,16 @@ data LineShape = LineShape
     deriving (Eq, Ord)
 
 {- | Lines of one number and one shape merged into the first of them, carrying
-their total. A product line is never merged: two of them are refused.
+their total. A product line is never merged: two of them are refused. The
+merged line keeps the distribution its lines share, in factors of the amount,
+and states none when they differ, which the second component says.
 -}
-mergeRepeated :: [(Int, Exchange)] -> [(Int, Exchange)]
-mergeRepeated numbered = [(n, total shape ex) | (shape, (n, ex)) <- nubOrdOn fst shaped]
+mergeRepeated :: [(Int, Exchange)] -> ([(Int, Exchange)], Bool)
+mergeRepeated numbered = ([(n, total shape ex) | (shape, (n, ex)) <- firsts], any (uneven . spreadsOf . fst) firsts)
   where
+    firsts :: [(Shape, (Int, Exchange))]
+    firsts = nubOrdOn fst shaped
+
     shaped :: [(Shape, (Int, Exchange))]
     shaped = [(shapeOf i line, line) | (i, line) <- zip [0 ..] numbered]
 
@@ -995,13 +1004,24 @@ mergeRepeated numbered = [(n, total shape ex) | (shape, (n, ex)) <- nubOrdOn fst
                     , lsSupplier = supplierOf ex
                     }
 
-    together :: M.Map Shape (NonEmpty Double)
-    together = groupInOrder [(shape, exchangeAmount ex) | (shape, (_, ex)) <- shaped]
+    together :: M.Map Shape (NonEmpty Exchange)
+    together = groupInOrder [(shape, ex) | (shape, (_, ex)) <- shaped]
 
     total :: Shape -> Exchange -> Exchange
     total shape ex = case M.lookup shape together of
-        Just amounts@(_ :| _ : _) -> withAmount (sum amounts) ex
+        Just merged@(_ :| _ : _) -> withSpread (shared (spreadsOf shape)) (withAmount (sum (fmap exchangeAmount merged)) ex)
         _ -> ex
+
+    spreadsOf :: Shape -> [Maybe Spread]
+    spreadsOf shape = maybe [] (map exchangeSpread . NE.toList) (M.lookup shape together)
+
+    shared :: [Maybe Spread] -> Maybe Spread
+    shared spreads = case nubOrd spreads of
+        [one] -> one
+        _ -> Nothing
+
+    uneven :: [Maybe Spread] -> Bool
+    uneven spreads = length (nubOrd spreads) > 1
 
     roleOf :: Exchange -> Maybe TechRole
     roleOf = \case
@@ -1348,6 +1368,7 @@ exchangeAttrs res number key ex =
         <> attr (unitNameFor (rUnits res) (exchangeUnitId ex))
         <> " meanValue="
         <> attr (formatAmount (writtenAmount ex))
+        <> (if writtenAmount ex == 0 then "" else foldMap (spreadAttrs . uncertaintyAt (writtenAmount ex)) (exchangeSpread ex))
         <> maybe "" (\c -> " CASNumber=" <> attr c) cas
         <> maybe "" (\c -> " generalComment=" <> attr c) (exchangeComment ex)
   where
@@ -1361,6 +1382,19 @@ exchangeAttrs res number key ex =
     maker
         | exchangeIsReference ex || isCoproduct ex = Just key
         | otherwise = suppliedBy ex
+
+{- | A distribution in the attributes the reader reads: the lognormal's
+@standardDeviation95@ the squared geometric deviation, the normal's twice the
+deviation.
+-}
+spreadAttrs :: Uncertainty -> Text
+spreadAttrs = \case
+    Lognormal _ g -> typed "1" [("standardDeviation95", g * g)]
+    Normal _ sd -> typed "2" [("standardDeviation95", 2 * sd)]
+    Triangular lo likely hi -> typed "3" [("minValue", lo), ("maxValue", hi), ("mostLikelyValue", likely)]
+    Uniform lo hi -> typed "4" [("minValue", lo), ("maxValue", hi)]
+  where
+    typed kind numbers = " uncertaintyType=" <> attr kind <> T.concat [" " <> k <> "=" <> attr (formatAmount v) | (k, v) <- numbers]
 
 {- | The name a line is written under: its dataset's for a reference exchange,
 its supplier's for a bought input ('datasetNames'), its flow's otherwise. An

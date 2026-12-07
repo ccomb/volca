@@ -46,7 +46,7 @@ import Matrix (computeInventoryMatrix)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (modelDividingBy)
+import TestHelpers (modelDividingBy, spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -460,6 +460,11 @@ modelSpec = describe "the model a dataset carries" $ do
 spec :: Spec
 spec = describe "EcoSpold2 writer round-trip" $ do
     modelSpec
+    it "writes each line's distribution, which reads back around its amount" $ do
+        let spread = spreadEveryLine fixtureSimple
+        back <- roundTrip spread
+        statedSpreads spread `shouldSatisfy` (not . null)
+        statedSpreads back `shouldBe` statedSpreads spread
     -- (a) Idempotence modulo volatile metadata.
     it "is idempotent modulo volatile metadata: write . parse . write == write" $ do
         sdb <- loadFixtureSimple

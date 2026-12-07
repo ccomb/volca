@@ -1,0 +1,1 @@
+- The EcoSpold 1, EcoSpold 2 and SimaPro exports write the distribution each exchange states for its amount, so another tool can run its own Monte Carlo on an exported database. EcoSpold 1 lines of one flow merged into one keep the distribution they share, and state none when they differ, which the export notes say.
