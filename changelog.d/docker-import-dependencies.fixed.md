@@ -1,0 +1,1 @@
+- The Docker image builds from source again: it now takes the dependency choices of the engine's own build, so it no longer asks for the BZip2 headers that the zip library wants unless told not to.
