@@ -527,7 +527,7 @@ spreadNumbers u = if all (\(_, v) -> not (isNaN v || isInfinite v)) numbers then
         Triangular low likely high -> ("triangular", [("minValue", low), ("mostLikelyValue", likely), ("maxValue", high)])
         Uniform low high -> ("uniform", [("minValue", low), ("maxValue", high)])
 
--- | A spread as an @\<uncertainty\>@ element, none when 'spreadNumbers' gives none: the warnings name it.
+-- | A spread as an @\<uncertainty\>@ element, none when 'spreadNumbers' gives none: the warnings name such a parameter.
 uncertaintyLines :: Maybe Uncertainty -> [Text]
 uncertaintyLines spread = case spreadNumbers =<< spread of
     Nothing -> []
@@ -563,6 +563,7 @@ renderTechnosphere env lf ex =
             , ilLink = statedLink ex
             , ilClassification = Nothing
             , ilComment = techComment ex
+            , ilSpread = exchangeSpread ex
             , ilFormula = lf
             , ilProperties = techProperties ex
             }
@@ -598,6 +599,7 @@ renderWaste env lf ex =
             , ilLink = statedLink ex
             , ilClassification = Just ("By-product classification", "Waste")
             , ilComment = waComment ex
+            , ilSpread = exchangeSpread ex
             , ilFormula = lf
             , ilProperties = noProperties
             }
@@ -614,6 +616,7 @@ renderBiosphere env lf ex =
     [openTag]
         ++ nameLine 8 (reBioFlow env flowId >>= justName)
         ++ unitNameLine 8 (reUnitName env (bioUnitId ex))
+        ++ uncertaintyLines (spreadAt (bioAmount ex) (exchangeSpread ex))
         ++ compartmentBlock (reBioFlow env flowId >>= bfCompartment)
         ++ [groupLine]
         ++ synonymLines 8 (reBioSyns env flowId)
@@ -665,6 +668,8 @@ data IntermediateLine = IntermediateLine
     , ilClassification :: !(Maybe (Text, Text))
     -- ^ The classification system and value tagging a waste line.
     , ilComment :: !(Maybe Text)
+    , ilSpread :: !(Maybe Spread)
+    -- ^ In factors of the amount, written in the numbers of 'ilAmount'.
     , ilFormula :: !LineFormula
     , ilProperties :: !ExchangeProperties
     }
@@ -679,6 +684,7 @@ intermediateExchange line =
     [openTag]
         ++ nameLine 8 (ilName line)
         ++ unitNameLine 8 (ilUnitName line)
+        ++ uncertaintyLines (spreadAt (ilAmount line) (ilSpread line))
         ++ [ilGroup line]
         ++ classificationBlock (ilClassification line)
         ++ synonymLines 8 (ilSynonyms line)

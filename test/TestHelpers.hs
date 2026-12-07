@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module TestHelpers (
@@ -21,6 +22,8 @@ module TestHelpers (
     install,
     shippedGeographies,
     membersOnly,
+    spreadEveryLine,
+    statedSpreads,
 
     -- * Hand-built databases
     kgUnit,
@@ -43,6 +46,7 @@ import Control.Exception (bracket)
 import Control.Monad (zipWithM_)
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (fromRight)
+import Data.List (sortOn)
 import qualified Data.Map as M
 import qualified Data.Map.Strict as MS
 import qualified Data.Set as S
@@ -56,6 +60,7 @@ import Database.Loader (loadDatabase)
 import Database.Manager (hierarchyFromGeographies)
 import qualified Database.Manager as DM
 import Geographies (shippedTable)
+import PackedLines (pack)
 import qualified SharedSolver as SS
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
@@ -368,3 +373,29 @@ drained :: Headers hs StreamedContent -> IO (Headers hs BL.ByteString)
 drained answer = (<$ answer) <$> runConduit (source .| sinkLazy)
   where
     StreamedContent source = getResponse answer
+
+{- | Every line but a product a distribution of its own, the four kinds in
+turn, for a writer to write and its reader to read back.
+-}
+spreadEveryLine :: SimpleDatabase -> SimpleDatabase
+spreadEveryLine sdb = sdb{sdbActivities = M.map spreadLines (sdbActivities sdb)}
+  where
+    spreadLines act = act{activityLines = pack (zipWith spreadOne (cycle kinds) (exchanges act))}
+    spreadOne spread ex
+        | exchangeIsProductOutput ex || isAvoided ex || exchangeAmount ex == 0 = ex
+        | otherwise = withSpread (Just spread) ex
+    isAvoided = \case
+        TechnosphereExchange{techRole = AvoidedProduct} -> True
+        _ -> False
+    kinds = map (fromRight (error "spread")) [lognormalSpread 1.5, normalSpread 0.1, triangularSpread 0.5 1 2, uniformSpread 0.8 1.2]
+
+-- | The distributions of a database's lines, in the numbers of their amounts, rounded past a writer's noise, in order.
+statedSpreads :: SimpleDatabase -> [Uncertainty]
+statedSpreads sdb = sortOn show [rounded (uncertaintyAt (exchangeAmount ex) s) | act <- M.elems (sdbActivities sdb), ex <- exchanges act, Just s <- [exchangeSpread ex]]
+  where
+    rounded = \case
+        Lognormal m g -> Lognormal (r m) (r g)
+        Normal m d -> Normal (r m) (r d)
+        Triangular a b c -> Triangular (r a) (r b) (r c)
+        Uniform a b -> Uniform (r a) (r b)
+    r x = fromIntegral (round (x * 1e9) :: Integer) / 1e9

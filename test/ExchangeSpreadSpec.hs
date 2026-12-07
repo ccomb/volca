@@ -44,6 +44,12 @@ spec = do
         it "refuses bounds stated around an amount of zero" $
             spreadAround 0 (Uniform (-1) 1) `shouldSatisfy` isLeft
 
+    describe "a spread as a writer writes it" $
+        it "is none on an amount of 0, where every draw is 0" $ do
+            let Right spread = normalSpread 0.1
+            spreadAt 0 (Just spread) `shouldBe` Nothing
+            spreadAt 2 (Just spread) `shouldBe` Just (Normal 2 0.2)
+
     describe "an exchange whose amount is scaled, as an allocation or a copy scales it" $
         it "keeps its spread, which then spreads the scaled amount" $ do
             let Right spread = triangularSpread 0.5 1 2

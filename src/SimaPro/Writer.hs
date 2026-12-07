@@ -97,6 +97,7 @@ module SimaPro.Writer (
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import Data.Either (lefts)
 import Data.Indexing (groupInOrder)
@@ -636,6 +637,7 @@ data Line = Line
     , lAmount :: !Double
     , lFormula :: !(Maybe Text) -- As SimaPro writes it, in place of the amount
     , lComment :: !Text
+    , lSpread :: !(Maybe Spread) -- in factors of 'lAmount'
     }
 
 -- | Deterministic ordering key for a section's lines.
@@ -787,6 +789,7 @@ techInputLine cats maker TechnosphereExchange{..} = case techRole of
                 , lAmount = techAmount
                 , lFormula = Nothing
                 , lComment = renderComment techPedigree techComment
+                , lSpread = techSpread
                 }
 techInputLine _ _ BiosphereExchange{} = Nothing
 techInputLine _ _ WasteExchange{} = Nothing
@@ -805,6 +808,7 @@ bioLine cats BiosphereExchange{..} =
                     , lAmount = bioAmount
                     , lFormula = Nothing
                     , lComment = renderComment bioPedigree bioComment
+                    , lSpread = bioSpread
                     }
 bioLine _ TechnosphereExchange{} = Nothing
 bioLine _ WasteExchange{} = Nothing
@@ -828,6 +832,7 @@ wasteLine cats maker WasteExchange{..} =
                     , lAmount = waAmount
                     , lFormula = Nothing
                     , lComment = renderComment waPedigree waComment
+                    , lSpread = waSpread
                     }
 wasteLine _ _ TechnosphereExchange{} = Nothing
 wasteLine _ _ BiosphereExchange{} = Nothing
@@ -986,25 +991,34 @@ section :: Text -> (Line -> Text) -> [Line] -> [Text]
 section _ _ [] = []
 section header render ls = header : map render (sortOn lineKey ls)
 
-{- | Render a technosphere input row: name;unit;amount;Undefined;0;0;0;comment
-The parser skips three distribution columns after the uncertainty type
-(parseTechRow: name:unit:amount:unc:_:_:_:rest), so the comment/pedigree must
-sit in the eighth column or it lands in a placeholder and is dropped on parse-back.
+{- | Render a technosphere input row: name;unit;amount, its distribution in four
+columns ('spreadCells'), then the comment, in the eighth column the parser
+reads it from (parseTechRow: name:unit:amount:kind:deviation:low:high:rest).
 -}
 techRowText :: Line -> Text
-techRowText Line{..} =
-    row [lName, lUnit, amountCell lAmount lFormula, "Undefined", "0", "0", "0", lComment]
+techRowText l@Line{..} =
+    row ([lName, lUnit, amountCell lAmount lFormula] <> spreadCells (lineSpread l) <> [lComment])
 
-{- | Render a biosphere/waste row: name;compartment;unit;amount;Undefined;;;;;;comment
-The parser skips three distribution columns after the uncertainty type
-(parseBioRow: name:compartment:unit:amount:unc:_:_:_:rest), so the
-comment/pedigree must land past the eighth column or it is dropped on
-parse-back. Pad with five empty distribution columns to mirror the parser's
-expected layout.
+{- | Render a biosphere/waste row: name;compartment;unit;amount, its
+distribution in four columns, left empty when it states none, two empty
+columns as SimaPro writes them, then the comment (parseBioRow: name:compartment:unit:amount:kind:deviation:low:high:rest).
 -}
 bioRowText :: Line -> Text
-bioRowText Line{..} =
-    row [lName, lCompartment, lUnit, amountCell lAmount lFormula, "Undefined", "", "", "", "", "", lComment]
+bioRowText l@Line{..} =
+    row ([lName, lCompartment, lUnit, amountCell lAmount lFormula] <> maybe ["Undefined", "", "", ""] (spreadCells . Just) (lineSpread l) <> ["", "", lComment])
+
+-- | A line's distribution in the numbers of its amount; none on an amount of 0, where every draw is 0.
+lineSpread :: Line -> Maybe Uncertainty
+lineSpread Line{..} = spreadAt lAmount (mfilter (not . offAmount) lSpread)
+
+{- | A triangle whose likeliest value is not the amount: SimaPro has no column
+for it and reads the row's amount there, so such a line is written at a fixed
+amount ('simaProWarnings').
+-}
+offAmount :: Spread -> Bool
+offAmount = \case
+    TriangularSpread _ likely _ -> not (Expr.agrees likely 1)
+    _ -> False
 
 {- | Serialize a single activity to a @Process … End@ block (list of lines,
 without trailing terminator). Flow/unit names are resolved through the
@@ -1344,7 +1358,18 @@ simaProWarnings db exported =
         <> [ itemized Changed (T.pack (show (length offCentre)) <> " parameters spread around another value than their own, which SimaPro reads centred on the value:") offCentre
            | not (null offCentre)
            ]
+        <> [ itemized Changed (T.pack (show (length spreadless)) <> " processes write lines at a fixed amount, though they state a distribution: a product row has no column for one, and a triangle has none for a likeliest value other than the amount:") spreadless
+           | not (null spreadless)
+           ]
   where
+    spreadless =
+        [ activityName act
+        | act <- M.elems (sdbActivities db)
+        , any lostSpread (exchanges act)
+        ]
+    lostSpread ex = case exchangeSpread ex of
+        Just spread | exchangeAmount ex /= 0 -> exchangeIsProductOutput ex || isAvoidedProduct ex || offAmount spread
+        _ -> False
     offCentre =
         [ place <> " · " <> name
         | (place, params) <- ("the database", sdbParameters db) : [(activityName act, activityParameters act) | act <- M.elems (sdbActivities db)]
@@ -1385,14 +1410,19 @@ parameterRows parameters =
     described :: Parameter -> Text
     described = encodeNewlines . parameterDescription
 
-    spreadCells :: Maybe Uncertainty -> [Text]
-    spreadCells = \case
-        Nothing -> ["Undefined", "0", "0", "0"]
-        Just (Lognormal _ g) -> ["Lognormal", formatAmount (significant (g * g)), "0", "0"]
-        Just (Normal _ sd) -> ["Normal", formatAmount (2 * sd), "0", "0"]
-        Just (Triangular lo _ hi) -> ["Triangle", "0", formatAmount lo, formatAmount hi]
-        Just (Uniform lo hi) -> ["Uniform", "0", formatAmount lo, formatAmount hi]
-
+{- | A distribution in the four columns 'SimaPro.Parser.spread' reads: the
+lognormal's cell the squared geometric deviation, the normal's twice the
+deviation. A triangle's likeliest value is the row's amount, which it has no
+column for.
+-}
+spreadCells :: Maybe Uncertainty -> [Text]
+spreadCells = \case
+    Nothing -> ["Undefined", "0", "0", "0"]
+    Just (Lognormal _ g) -> ["Lognormal", formatAmount (significant (g * g)), "0", "0"]
+    Just (Normal _ sd) -> ["Normal", formatAmount (2 * sd), "0", "0"]
+    Just (Triangular lo _ hi) -> ["Triangle", "0", formatAmount lo, formatAmount hi]
+    Just (Uniform lo hi) -> ["Uniform", "0", formatAmount lo, formatAmount hi]
+  where
     -- The square of a deviation read as a square root carries noise in its last digit.
     significant :: Double -> Double
     significant x = fromMaybe x (readMaybe (showEFloat (Just 14) x ""))

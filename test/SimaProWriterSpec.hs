@@ -45,6 +45,7 @@ import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import Method.Types (buildCompartmentMapFromCSV)
+import PackedLines (pack)
 import SimaPro.Parser (SimaProFile (..), parseSimaProCSV)
 import SimaPro.Writer (
     WriterConfig (..),
@@ -59,6 +60,7 @@ import SimaPro.Writer (
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
+import TestHelpers (spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -406,6 +408,22 @@ serBytes db =
 
 spec :: Spec
 spec = describe "SimaPro.Writer round-trip" $ do
+    it "writes each line's distribution, which reads back around its amount" $ do
+        sdb <- loadBytes fixtureCSV
+        let spread = spreadEveryLine sdb
+        back <- loadBytes =<< serBytes spread
+        statedSpreads spread `shouldSatisfy` (not . null)
+        statedSpreads back `shouldBe` statedSpreads spread
+    it "writes at a fixed amount a line whose triangle peaks off its amount, which SimaPro has no column for, and says so" $ do
+        let Right offPeak = triangularSpread 0.2 0.4 2.4
+            spreadOut act = act{activityLines = pack [if exchangeIsProductOutput ex then ex else withSpread (Just offPeak) ex | ex <- exchanges act]}
+            db = (emissionDb (Just (Compartment Air Nothing))){sdbActivities = M.map spreadOut (sdbActivities (emissionDb (Just (Compartment Air Nothing))))}
+        case serializeSimaProCSVWithWarnings defaultWriterConfig db of
+            Left err -> expectationFailure (T.unpack err)
+            Right (out, notes) -> do
+                filter (T.isInfixOf "a triangle has none for a likeliest value" . enSentence) notes `shouldSatisfy` (not . null)
+                back <- loadBytes out
+                statedSpreads back `shouldBe` []
     describe "the subcompartment of an elementary flow" $ do
         let compartments = either error id (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
             respelt place = inSimaProWords compartments (emissionDb (Just (Compartment Air (Just place))))
