@@ -1450,6 +1450,23 @@ data Uncertainty
       Uniform !Double !Double
     deriving (Eq, Show, Generic, NFData, Store)
 
+{- | What an exchange's source states, as factors of its amount: none when its
+numbers are what a source leaves in the cells of a spread nobody filled in (a
+deviation of 0 or 1, bounds of 0), otherwise the spread, or why its numbers do
+not spread the amount (a triangle whose amount lies outside its bounds, a
+lognormal centred elsewhere), which the reader then names.
+-}
+statedAround :: Double -> Uncertainty -> Either Text (Maybe Spread)
+statedAround amount stated
+    | unfilled = Right Nothing
+    | otherwise = Just <$> spreadAround amount stated
+  where
+    unfilled = case stated of
+        Lognormal _ g -> g == 0 || g == 1
+        Normal _ s -> s == 0
+        Triangular lo _ hi -> lo == 0 && hi == 0
+        Uniform lo hi -> lo == 0 && hi == 0
+
 {- | The distribution, when its numbers spread a value: finite, a deviation
 other than none, bounds on either side of the most likely value. A source
 leaves zeros in the cells of a spread nobody filled in.
@@ -1555,12 +1572,17 @@ instance ToSchema Spread where
 
 {- | An exchange on the wire: its fields as 'Stripped' writes them, with its
 spread in the numbers of its amount, as a parameter's uncertainty is. A
-lognormal of deviation 1.5 on an amount of 4 says @geometricMean@ 4.
+lognormal of deviation 1.5 on an amount of 4 says @geometricMean@ 4. On an
+amount of 0 the spread has no numbers of its own (every draw is 0), so it is
+written as none, though the exchange keeps it for a formula that moves the
+amount off 0.
 -}
 instance ToJSON Exchange where
     toJSON ex = case toJSON (Stripped ex) of
-        Object o -> Object (KM.insert "spread" (maybe Null (toJSON . uncertaintyAt (exchangeAmount ex)) (exchangeSpread ex)) o)
+        Object o -> Object (KM.insert "spread" (maybe Null (toJSON . uncertaintyAt amount) (mfilter (const (amount /= 0)) (exchangeSpread ex))) o)
         other -> other
+      where
+        amount = exchangeAmount ex
 
 instance FromJSON Exchange where
     parseJSON = withObject "Exchange" $ \o -> do

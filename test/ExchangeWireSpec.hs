@@ -60,6 +60,10 @@ spec = describe "the wire shape of an exchange" $ do
             keyOf "spread" (toJSON bioEx) `shouldBe` Just Null
         it "reads back around the amount it is written beside" $
             decode (encode spreadEx) `shouldBe` Just spreadEx
+        it "is none on an amount of 0, where every draw is 0, and the line still reads back" $ do
+            let zero = spreadEx{bioAmount = 0}
+            keyOf "spread" (toJSON zero) `shouldBe` Just Null
+            decode (encode zero) `shouldBe` Just zero{bioSpread = Nothing}
 
 -- | The value an object gives a key, when it is an object and gives it one.
 keyOf :: Key -> Value -> Maybe Value

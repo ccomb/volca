@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Parser for the Brightway Excel (@.xlsx@) inventory interchange format.
 
@@ -295,16 +296,21 @@ deviation; 3 normal; 4 uniform; 5 triangular, whose @loc@ is the most likely
 value. 0 and 1 state no spread. A lognormal whose @loc@ is not the logarithm
 of the amount is left out and said: its @loc@ is then most likely the amount
 itself. So is a distribution missing a cell it needs, and one of a type the
-engine has no shape for.
+engine has no shape for. A parameter keeps the distribution only when its
+numbers spread its value.
 -}
 uncertaintyOf :: Text -> Double -> M.Map Text CellValue -> ([Text], Maybe Uncertainty)
-uncertaintyOf what amount f = case fieldNum f "uncertainty type" of
+uncertaintyOf what amount = fmap (spreading =<<) . statedUncertainty what amount
+
+-- | The distribution a row's columns state, as written: 'uncertaintyOf' before it checks the numbers spread anything.
+statedUncertainty :: Text -> Double -> M.Map Text CellValue -> ([Text], Maybe Uncertainty)
+statedUncertainty what amount f = case fieldNum f "uncertainty type" of
     Nothing -> ([], Nothing)
     Just 0 -> ([], Nothing)
     Just 1 -> ([], Nothing)
     Just 2 -> case (fieldNum f "loc", fieldNum f "scale") of
         (Just loc, Just scale)
-            | Expr.agrees (exp loc) (abs amount) -> ([], spreading (Lognormal (signum amount * exp loc) (exp scale)))
+            | Expr.agrees (exp loc) (abs amount) -> ([], Just (Lognormal (signum amount * exp loc) (exp scale)))
             | otherwise -> leftOut ("its loc " <> T.pack (show loc) <> " is not the logarithm of its amount " <> T.pack (show amount))
         _ -> incomplete "lognormal"
     Just 3 -> stated "normal" (Normal <$> fieldNum f "loc" <*> fieldNum f "scale")
@@ -313,7 +319,7 @@ uncertaintyOf what amount f = case fieldNum f "uncertainty type" of
     Just other -> ([what <> ": its uncertainty type " <> T.pack (show (round other :: Integer)) <> " is left out, the engine has no such distribution"], Nothing)
   where
     stated :: Text -> Maybe Uncertainty -> ([Text], Maybe Uncertainty)
-    stated name = maybe (incomplete name) (\u -> ([], spreading u))
+    stated name = maybe (incomplete name) (\u -> ([], Just u))
     incomplete :: Text -> ([Text], Maybe Uncertainty)
     incomplete name = ([what <> ": its " <> name <> " distribution is left out, a cell it needs is empty"], Nothing)
     leftOut :: Text -> ([Text], Maybe Uncertainty)
@@ -325,9 +331,9 @@ that conversion. A distribution that does not read leaves the amount fixed and
 is said.
 -}
 rowSpreadOf :: Text -> Double -> M.Map Text CellValue -> ([Text], Maybe Spread)
-rowSpreadOf what amount f = case uncertaintyOf what amount f of
+rowSpreadOf what amount f = case statedUncertainty what amount f of
     (warns, Nothing) -> (warns, Nothing)
-    (warns, Just stated) -> either (\why -> (warns ++ [what <> ": its amount stays fixed, " <> why], Nothing)) (\spread -> (warns, Just spread)) (spreadAround amount stated)
+    (warns, Just stated) -> either (\why -> (warns ++ [what <> ": its amount stays fixed, " <> why], Nothing)) (warns,) (statedAround amount stated)
 
 {- | A worksheet is imported only when its first cell (A1) is a non-empty string
 that is not the sentinel @"skip"@ (matches @bw2io@'s @valid_first_cell@).

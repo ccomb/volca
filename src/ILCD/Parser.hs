@@ -30,7 +30,7 @@ import Builtin (BuiltinTable (..), builtinContent)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
-import Control.DeepSeq (NFData, force)
+import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
 import Control.Monad (foldM, forM_, unless, void)
 import Control.Monad.IO.Class (liftIO)
@@ -192,19 +192,19 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> (erLeftOut (iprEdition raw), rpRenamed (readParameters raw), iprSpreadsUnread raw, keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> ProcessRead (erLeftOut (iprEdition raw)) (rpRenamed (readParameters raw)) (iprSpreadsUnread raw) (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
     processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
-    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning [leftOut | (leftOut, _, _, _) <- M.elems processes])
-    liftIO $ case sum [unread | (_, _, unread, _) <- M.elems processes] of
+    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
+    liftIO $ case sum (map prSpreadsUnread (M.elems processes)) of
         0 -> pure ()
         unread -> reportProgress Warning $ printf "%d exchanges state a distribution, which is not read from ILCD yet: their amounts stay fixed" unread
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
     -- Step 5: Build ActivityMap
-    let activityMap = buildActivityMap (M.map (\(_, _, _, keyed) -> keyed) processes)
+    let activityMap = buildActivityMap (M.map prKeyed processes)
         -- The names a model's values must be looked up under, as each process's parameters were read.
-        renamed = M.map (\(_, names, _, _) -> names) processes
+        renamed = M.map prRenamed processes
 
     literature <- ExceptT $ parseSources (dir </> "sources")
     models <- liftIO $ readModels (dir </> "lifecyclemodels")
@@ -1148,6 +1148,17 @@ parseProcessFilesParallel built files = do
 --------------------------------------------------------------------------------
 -- Build ActivityMap from raw processes
 --------------------------------------------------------------------------------
+
+-- | What one process file gives the load, kept by its UUID until the superseded files are gone.
+data ProcessRead = ProcessRead
+    { prLeftOut :: ![Text] -- what the file left out of its edition
+    , prRenamed :: !(M.Map Text Text) -- its parameters renamed to VoLCA's
+    , prSpreadsUnread :: !Int -- its exchanges that state a distribution, which is not read from ILCD yet
+    , prKeyed :: ![((UUID, UUID), Activity)]
+    }
+
+instance NFData ProcessRead where
+    rnf (ProcessRead leftOut renamed unread keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf keyed
 
 -- | The activity map of a directory, out of what each of its processes gave.
 buildActivityMap :: M.Map UUID [((UUID, UUID), Activity)] -> ActivityMap

@@ -302,7 +302,8 @@ data ParseState = ParseState
     row cannot be told apart from a flow the dataset really put at zero, and
     every score drawn from it would undercount without saying so.
     -}
-    , psUnreadableSpreads :: !(M.Map Text Text)
+    , psUnreadableSpreads :: ![(Text, Text)] -- exchange name and reason, reversed
+
     {- ^ The exchanges of this dataset whose distribution does not read, and
     why. The exchange is kept, with a fixed amount: an uncertainty analysis
     leaves it out of what it draws, and says so rather than letting a narrow
@@ -334,7 +335,7 @@ initialParseState =
         , psDocs = emptyDatasetDocs
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
-        , psUnreadableSpreads = M.empty
+        , psUnreadableSpreads = []
         , psCompletedActivities = []
         }
 
@@ -496,7 +497,10 @@ reason, for the dataset's warnings.
 -}
 statedSpread :: Double -> M.Map Text Text -> Either Text (Maybe Spread)
 statedSpread amount attributes = case M.lookup "uncertaintyType" attributes of
-    Nothing -> Right Nothing
+    -- The schema makes a lognormal the kind of a deviation stated with no type.
+    Nothing
+        | M.member "standardDeviation95" attributes -> stated (Lognormal amount . sqrt <$> number "standardDeviation95")
+        | otherwise -> Right Nothing
     Just "0" -> Right Nothing
     Just "1" -> stated (Lognormal amount . sqrt <$> number "standardDeviation95")
     Just "2" -> stated (Normal amount . (/ 2) <$> number "standardDeviation95")
@@ -512,7 +516,7 @@ statedSpread amount attributes = case M.lookup "uncertaintyType" attributes of
     likeliest :: Either Text Double
     likeliest = maybe (Right amount) (const (number "mostLikelyValue")) (M.lookup "mostLikelyValue" attributes)
     stated :: Either Text Uncertainty -> Either Text (Maybe Spread)
-    stated written = written >>= maybe (Right Nothing) (fmap Just . spreadAround amount) . spreading
+    stated written = written >>= statedAround amount
 
 -- | End of an opening tag: nothing to do for this format.
 onEndOpen :: ParseState -> BS.ByteString -> ParseState
@@ -674,7 +678,7 @@ closeExchange state = case psContext state of
     InExchange edata
         | Just amount <- exMeanValue edata -> case statedSpread amount (exSpread edata) of
             Right spread -> accumulateExchange edata (spreadBy spread (buildExchange (psLocation state) amount edata)) state
-            Left reason -> accumulateExchange edata (buildExchange (psLocation state) amount edata) state{psUnreadableSpreads = M.insert (exName edata) reason (psUnreadableSpreads state)}
+            Left reason -> accumulateExchange edata (buildExchange (psLocation state) amount edata) state{psUnreadableSpreads = (exName edata, reason) : psUnreadableSpreads state}
         | otherwise ->
             (popElement state)
                 { psUnreadableAmounts = S.insert (exName edata) (psUnreadableAmounts state)
@@ -789,7 +793,7 @@ resetDataset state =
         , psDocs = emptyDatasetDocs
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
-        , psUnreadableSpreads = M.empty
+        , psUnreadableSpreads = []
         }
 
 {- | The category an elementary exchange was filed under, when that word names
@@ -1065,14 +1069,14 @@ unreadableAmountsSeen st
 -- | The exchanges whose distribution did not read, said once for the dataset.
 unreadableSpreadsSeen :: ParseState -> [Text]
 unreadableSpreadsSeen st
-    | M.null spreads = []
+    | null spreads = []
     | otherwise =
         [ datasetPrefix st
             <> "exchanges whose distribution does not read keep a fixed amount: "
-            <> T.intercalate "; " ["\"" <> name <> "\", " <> reason | (name, reason) <- M.toList spreads]
+            <> T.intercalate "; " ["\"" <> name <> "\", " <> reason | (name, reason) <- reverse spreads]
         ]
   where
-    spreads :: M.Map Text Text
+    spreads :: [(Text, Text)]
     spreads = psUnreadableSpreads st
 
 {- | The edition a dataset states: the years its period starts and ends in,

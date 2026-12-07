@@ -6,7 +6,7 @@ module EcoSpold.Parser2 (streamParseActivityAndFlowsFromFile, parseUnitConversio
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Control.Monad (mfilter)
+import Control.Monad (mfilter, (<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
@@ -196,7 +196,7 @@ every number: a lognormal's deviation is the exponential of the root of the
 underlying variance, the one widened by the pedigree matrix when there is one.
 -}
 distribution :: PendingParam -> Maybe Uncertainty
-distribution = fromRight Nothing . statedDistribution
+distribution = spreading <=< fromRight Nothing . statedDistribution
 
 {- | What an @\<uncertainty\>@ states: nothing, a distribution, or why it does
 not read, which a parameter's reading drops and an exchange's reports. The
@@ -216,13 +216,13 @@ statedDistribution PendingParam{ppDistribution = kind, ppSpread = at} = case kin
     number = (`M.lookup` at)
     variance = number "varianceWithPedigreeUncertainty" <|> number "variance"
     stated :: Maybe Uncertainty -> Either Text (Maybe Uncertainty)
-    stated = maybe (Left ("a " <> kind <> " distribution short of one of its numbers")) (Right . spreading)
+    stated = maybe (Left ("a " <> kind <> " distribution short of one of its numbers")) (Right . Just)
 
 {- | The distribution an exchange's own @\<uncertainty\>@ states, as factors of
 its amount. One that does not read leaves the amount fixed, and says so.
 -}
 exchangeSpreadOf :: String -> Text -> Double -> PendingParam -> (Maybe Spread, [String])
-exchangeSpreadOf kind flowId amount pending = case statedDistribution pending >>= traverse (spreadAround amount) of
+exchangeSpreadOf kind flowId amount pending = case statedDistribution pending >>= maybe (Right Nothing) (statedAround amount) of
     Right spread -> (spread, [])
     Left reason -> (Nothing, ["[WARNING] Keeping a fixed amount on " ++ kind ++ " exchange with flow ID: " ++ T.unpack flowId ++ " - its distribution does not read: " ++ T.unpack reason])
 

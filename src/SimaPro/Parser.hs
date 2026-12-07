@@ -67,7 +67,7 @@ import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force, ($!!))
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_, mfilter)
+import Control.Monad (foldM, forM_, mfilter, (<=<))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
@@ -348,7 +348,7 @@ data ParseAcc = ParseAcc
     , paFallbacks :: ![(Text, Text, Double)] -- reversed, as the activities are
     , paDateNotes :: ![DateNote] -- reversed
     , paNameOnlyBlocks :: ![Text] -- blocks with no Process line, by 'blockLabel', reversed
-    , paUnreadableSpreads :: ![(Text, Text, Text)] -- rows whose distribution does not read, reversed
+    , paUnreadableSpreads :: ![UnreadableSpread] -- reversed
     , paLineNum :: !Int
     , paDbInputParams :: ![ParamRow]
     , paDbCalcParams :: ![ParamRow]
@@ -460,7 +460,7 @@ data WorkerResult = WorkerResult
     , wrFallbacks :: ![(Text, Text, Double)]
     , wrDateNotes :: ![DateNote]
     , wrNameOnlyBlocks :: ![Text]
-    , wrUnreadableSpreads :: ![(Text, Text, Text)]
+    , wrUnreadableSpreads :: ![UnreadableSpread]
     }
     deriving (Generic)
 
@@ -678,7 +678,7 @@ lognormal's cell is the squared geometric standard deviation, the normal's
 twice the standard deviation.
 -}
 spread :: Double -> [Text] -> Maybe Uncertainty
-spread value = fromRight Nothing . statedSpread value
+spread value = spreading <=< fromRight Nothing . statedSpread value
 
 {- | What a row's distribution cells state around its value: nothing (no
 cells, @Undefined@, or numbers that spread nothing), a distribution, or why
@@ -700,18 +700,29 @@ statedSpread value cells = case cells of
     number :: Text -> Either Text Double
     number cell = maybe (Left ("\"" <> cell <> "\" is not a number")) Right (readAmount cell)
     stated :: Either Text Uncertainty -> Either Text (Maybe Uncertainty)
-    stated = fmap spreading
+    stated = fmap Just
 
 -- | The distribution an exchange row's cells state, as factors of its amount in the row's own unit.
 rowSpread :: Double -> [Text] -> Either Text (Maybe Spread)
-rowSpread amount cells = statedSpread amount cells >>= traverse (spreadAround amount)
+rowSpread amount cells = statedSpread amount cells >>= maybe (Right Nothing) (statedAround amount)
 
 {- | The exchange rows of a block whose distribution does not read, by block,
 row and reason. Each keeps a fixed amount.
 -}
-unreadableSpreads :: GlobalParams -> ProcessBlock -> [(Text, Text, Text)]
+
+-- | An exchange row whose distribution does not read, which keeps a fixed amount.
+data UnreadableSpread = UnreadableSpread
+    { usProcess :: !Text -- the block, by 'blockLabel'
+    , usRow :: !Text
+    , usReason :: !Text
+    }
+    deriving (Generic)
+
+instance NFData UnreadableSpread
+
+unreadableSpreads :: GlobalParams -> ProcessBlock -> [UnreadableSpread]
 unreadableSpreads gp pb@ProcessBlock{..} =
-    [ (blockLabel pb, name, reason)
+    [ UnreadableSpread (blockLabel pb) name reason
     | (name, raw, amount, cells) <- rows
     , Left reason <- [rowSpread (resolveAmount env raw amount) cells]
     ]
@@ -2471,7 +2482,7 @@ parseSimaProCSV unitCfg path = do
     -- One line per file: a file can hold thousands of such rows.
     case concatMap wrUnreadableSpreads results of
         [] -> pure ()
-        spreads@((process, row, reason) : _) ->
+        spreads@(UnreadableSpread{usProcess = process, usRow = row, usReason = reason} : _) ->
             reportProgress Warning $
                 printf
                     "%d exchange rows state a distribution that does not read, and keep a fixed amount; the first, '%s' in '%s': %s"

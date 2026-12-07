@@ -62,6 +62,14 @@ spec = do
             es1Spread "uncertaintyType=\"3\" minValue=\"3\" maxValue=\"6\"" `shouldBe` Right (Just (Triangular 3 4 6))
         it "reads a uniform" $
             es1Spread "uncertaintyType=\"4\" minValue=\"3\" maxValue=\"5\"" `shouldBe` Right (Just (Uniform 3 5))
+        it "reads a deviation stated with no type as a lognormal, the schema's default" $
+            es1Spread "standardDeviation95=\"2.25\"" `shouldBe` Right (Just (Lognormal 4 1.5))
+        it "says why a triangular whose amount lies outside its bounds does not read" $
+            case ES1.parseWithXeno (es1Xml "uncertaintyType=\"3\" minValue=\"5\" maxValue=\"6\"") of
+                Left err -> expectationFailure err
+                Right parsed -> do
+                    map exchangeSpread (exchanges (pdActivity parsed)) `shouldBe` [Nothing, Nothing]
+                    pdWarnings parsed `shouldSatisfy` any ("fixed amount" `T.isInfixOf`)
         it "states none for type 0, or for a deviation an exporter left at 1" $ do
             es1Spread "uncertaintyType=\"0\"" `shouldBe` Right Nothing
             es1Spread "uncertaintyType=\"1\" standardDeviation95=\"1\"" `shouldBe` Right Nothing
@@ -91,6 +99,8 @@ spec = do
             fmap (fmap (uncertaintyAt 4)) (rowSpread 4 ["Triangle", "0", "3", "6"]) `shouldBe` Right (Just (Triangular 3 4 6))
         it "states none for Undefined" $
             rowSpread 4 ["Undefined", "0", "0", "0"] `shouldBe` Right Nothing
+        it "says why a triangle whose amount lies outside its bounds does not read" $
+            rowSpread 5 ["Triangle", "0", "6", "8"] `shouldSatisfy` isLeft
         it "says why a distribution of no known kind does not read" $
             rowSpread 4 ["Pareto", "1", "0", "0"] `shouldSatisfy` isLeft
 
