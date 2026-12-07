@@ -23,6 +23,7 @@ module TestHelpers (
     shippedGeographies,
     membersOnly,
     spreadEveryLine,
+    spreadEveryLineWith,
     statedSpreads,
 
     -- * Hand-built databases
@@ -378,7 +379,11 @@ drained answer = (<$ answer) <$> runConduit (source .| sinkLazy)
 turn, for a writer to write and its reader to read back.
 -}
 spreadEveryLine :: SimpleDatabase -> SimpleDatabase
-spreadEveryLine sdb = sdb{sdbActivities = M.map spreadLines (sdbActivities sdb)}
+spreadEveryLine = spreadEveryLineWith (map (fromRight (error "spread")) [lognormalSpread 1.5, normalSpread 0.1, triangularSpread 0.5 1 2, uniformSpread 0.8 1.2])
+
+-- | Every line but a product one of these distributions, in turn.
+spreadEveryLineWith :: [Spread] -> SimpleDatabase -> SimpleDatabase
+spreadEveryLineWith kinds sdb = sdb{sdbActivities = M.map spreadLines (sdbActivities sdb)}
   where
     spreadLines act = act{activityLines = pack (zipWith spreadOne (cycle kinds) (exchanges act))}
     spreadOne spread ex
@@ -387,7 +392,6 @@ spreadEveryLine sdb = sdb{sdbActivities = M.map spreadLines (sdbActivities sdb)}
     isAvoided = \case
         TechnosphereExchange{techRole = AvoidedProduct} -> True
         _ -> False
-    kinds = map (fromRight (error "spread")) [lognormalSpread 1.5, normalSpread 0.1, triangularSpread 0.5 1 2, uniformSpread 0.8 1.2]
 
 -- | The distributions of a database's lines, in the numbers of their amounts, rounded past a writer's noise, in order.
 statedSpreads :: SimpleDatabase -> [Uncertainty]

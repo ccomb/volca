@@ -29,7 +29,7 @@ module OlcaSchema.Parser (
 import Control.DeepSeq (NFData, force)
 import Control.Monad (guard)
 import Data.Bifunctor (first)
-import Data.Either (partitionEithers, rights)
+import Data.Either (fromRight, partitionEithers, rights)
 import qualified Data.IntSet as IS
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -70,6 +70,8 @@ data Notice
       Unplaced !Text
     | -- | Something the package states that this reader does not read yet.
       NotRead !P.Unread
+    | -- | A line whose distribution does not read, which keeps a fixed amount, and why.
+      SpreadUnread !Text
     | -- | A parameter set a product system ships, not kept as a scenario, and why.
       ScenarioLeftOut !Text
     | -- | A parameter set's value for a parameter the engine does not read, such as an impact category's.
@@ -496,16 +498,25 @@ toReference pkg flow unit stated = do
     guard (factor /= 0)
     pure (P.ueFactor entry / factor)
 
+{- | A line's distribution, in factors of the amount the file stores, which
+then spread the amount its formula computes; or why it does not read.
+-}
+lineSpread :: P.RawExchange -> Either Text (Maybe Spread)
+lineSpread raw = P.rxSpread raw >>= maybe (Right Nothing) (statedAround (P.rxAmount raw))
+
+-- | What the lines of a process say the load must know: a formula that does not give the stored amount, a distribution that does not read.
 formulaNotices :: P.Process -> [Line] -> [Notice]
 formulaNotices p = concatMap notice
   where
     notice :: Line -> [Notice]
-    notice ln = case lnOutcome ln of
-        NoFormula -> []
-        Agrees -> []
-        -- The computed amount is shown converted, the stored one as the file states it.
-        Diverges stored -> [Divergent (named ln <> ": computes " <> tshow (lnAmount ln) <> " in the flow's reference unit, the file stores " <> tshow stored)]
-        Refused why -> [Unevaluable (named ln <> ": " <> why)]
+    notice ln =
+        case lnOutcome ln of
+            NoFormula -> []
+            Agrees -> []
+            -- The computed amount is shown converted, the stored one as the file states it.
+            Diverges stored -> [Divergent (named ln <> ": computes " <> tshow (lnAmount ln) <> " in the flow's reference unit, the file stores " <> tshow stored)]
+            Refused why -> [Unevaluable (named ln <> ": " <> why)]
+            <> either (\why -> [SpreadUnread (named ln <> ": " <> why)]) (const []) (lineSpread (lnRaw ln))
 
     named :: Line -> Text
     named ln = P.prName p <> " · " <> P.flName (lnFlow ln)
@@ -769,6 +780,9 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
     amount :: Double
     amount = lnAmount ln
 
+    spread :: Maybe Spread
+    spread = fromRight Nothing (lineSpread raw)
+
     -- The line's amount and formula, times the sign the engine gives the line.
     signed :: Double -> Double
     signed sign = sign * amount
@@ -799,7 +813,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , bioComment = P.rxDescription raw
             , bioPedigree = Nothing
             , bioFormula = formula sign
-            , bioSpread = Nothing
+            , bioSpread = spread
             }
       where
         sign :: Double
@@ -827,7 +841,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , techShare = share
             , techClassification = M.empty
             , techProperties = noProperties
-            , techSpread = Nothing
+            , techSpread = spread
             }
 
     made :: Double -> Exchange
@@ -857,7 +871,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , waComment = P.rxDescription raw
             , waPedigree = Nothing
             , waFormula = formula sign
-            , waSpread = Nothing
+            , waSpread = spread
             }
         , suNotices supplier
         )
@@ -900,7 +914,7 @@ describeNotices notices =
         Tied what -> ("inputs had several producers; the first by identifier was linked:", Just what)
         CutOff what -> ("inputs have no producer in the package and stay cut off:", Just what)
         Unplaced what -> ("elementary flows have no compartment the engine knows:", Just what)
-        NotRead P.Uncertainty -> ("uncertainty distributions are not read yet", Nothing)
+        SpreadUnread what -> ("lines state a distribution that does not read, and keep a fixed amount:", Just what)
         NotRead P.DataQuality -> ("data quality entries are not read yet", Nothing)
         NotRead P.SocialAspects -> ("processes with social aspects: those are not read yet", Nothing)
         NotRead P.Costs -> ("lines with a cost: costs are not read yet", Nothing)

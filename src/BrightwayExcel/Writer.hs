@@ -505,9 +505,10 @@ parameterTable params =
                     WrittenValue v u -> (CNum v, CEmpty, fromMaybe noSpread (spreadCells v =<< u))
                     WrittenFormula f -> (maybe CEmpty CNum (storedValue p), CText f, noSpread)
           ]
-  where
-    noSpread :: [Cell]
-    noSpread = replicate 5 CEmpty
+
+-- | The five spread columns of a row that states no distribution.
+noSpread :: [Cell]
+noSpread = replicate 5 CEmpty
 
 {- | A spread as the columns @uncertainty type@, @loc@, @scale@, @minimum@ and
 @maximum@ state it, the inverse of 'BrightwayExcel.Parser.uncertaintyOf'. None
@@ -541,7 +542,7 @@ exchangeHeader :: [Cell]
 exchangeHeader =
     map
         CText
-        ["name", "amount", "reference product", "location", "unit", "categories", "type", "comment", "database", "CAS number", "formula"]
+        ["name", "amount", "reference product", "location", "unit", "categories", "type", "comment", "database", "CAS number", "formula", "uncertainty type", "loc", "scale", "minimum", "maximum"]
 
 {- | One activity block: the @Activity@ row, metadata key/value rows, the
 @Exchanges@ header, then one row per exchange in canonical order. The metadata
@@ -681,7 +682,7 @@ exchangeRow cfg db act maker formula = \case
                     NoLink -> asStated
             blockOf a = (activityName a, CText name, activityLocation a, wcDatabaseName cfg)
             asStated = (namedSupplier claim name, statedProduct claim name, locationCode loc, wcDatabaseName cfg)
-        Just
+        Just $
             [ CText supplier
             , CNum (amt * perLine)
             , product'
@@ -694,10 +695,11 @@ exchangeRow cfg db act maker formula = \case
             , CEmpty
             , formulaCell formula
             ]
+                ++ lineSpread (amt * perLine) ex
     ex@BiosphereExchange{bioAmount = amt, bioLocation = loc} -> do
         flow <- M.lookup (exchangeFlowId ex) (sdbBioFlows db)
         unit <- unitNameOf (exchangeUnitId ex) db
-        Just
+        Just $
             [ CText (bfName flow)
             , CNum amt
             , CEmpty
@@ -710,6 +712,7 @@ exchangeRow cfg db act maker formula = \case
             , maybe CEmpty CText (bfCAS flow >>= nonEmptyCAS)
             , formulaCell formula
             ]
+                ++ lineSpread amt ex
     ex@WasteExchange{waAmount = amt, waLocation = loc} -> do
         name <- flowNameOf db ex
         unit <- unitNameOf (exchangeUnitId ex) db
@@ -725,7 +728,7 @@ exchangeRow cfg db act maker formula = \case
                 _ -> (name, 1, locationCode loc, wcDatabaseName cfg)
             amount = amt * turned
             formula' = if turned < 0 then (\f -> "-(" <> f <> ")") <$> formula else formula
-        Just
+        Just $
             [ CText supplier
             , CNum amount
             , CText name
@@ -738,10 +741,13 @@ exchangeRow cfg db act maker formula = \case
             , CEmpty
             , formulaCell formula'
             ]
+                ++ lineSpread amount ex
   where
     locCell l = if T.null l then CEmpty else CText l
     commentCell = maybe CEmpty CText
     formulaCell = maybe CEmpty CText
+    -- A line's distribution around the amount its row states; none on an amount of 0, where every draw is 0.
+    lineSpread written ex = fromMaybe noSpread (spreadCells written =<< spreadAt written (exchangeSpread ex))
 
 {- | The @name@ column: the supplier activity where the source named one, and
 the flow name where it designated by the product row instead.

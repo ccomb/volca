@@ -63,6 +63,7 @@ import ILCD.Writer (
     sharedActivityUUIDs,
     splitWarnings,
     writeILCDArchive,
+    writeILCDArchiveWithNotes,
     writeILCDDatabase,
  )
 import Matrix (computeInventoryMatrix)
@@ -74,6 +75,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Process (proc, readCreateProcessWithExitCode)
 import qualified System.Process as P
 import Test.Hspec
+import TestHelpers (spreadEveryLineWith, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -458,6 +460,32 @@ inventoryByName db target = do
 
 spec :: Spec
 spec = describe "ILCD.Writer round-trip" $ do
+    describe "a line's distribution" $ do
+        it "is written in ILCD's fields, which the schema accepts, and reads back around its amount" $ do
+            db <- loadFixture
+            let kinds = map (either (error . T.unpack) id) [lognormalSpread 1.5, uniformSpread 0.8 1.2, triangularSpread 0.8 1 1.2]
+                spread = spreadEveryLineWith kinds db
+            schemaErrors (ilcdFiles defaultWriteOptions spread) >>= (`shouldBe` "")
+            back <- roundTrip spread
+            statedSpreads spread `shouldSatisfy` (not . null)
+            statedSpreads back `shouldBe` statedSpreads spread
+        it "is written with a lognormal's squared deviation rounded to the field's three decimals, which the export notes say" $ do
+            db <- loadFixture
+            let spread = spreadEveryLineWith [either (error . T.unpack) id (lognormalSpread 1.03)] db
+                deviations sdb = [g | act <- M.elems (sdbActivities sdb), ex <- exchanges act, Just s <- [exchangeSpread ex], Lognormal _ g <- [uncertaintyAt 1 s]]
+            back <- roundTrip spread
+            deviations back `shouldSatisfy` (\gs -> not (null gs) && all (\g -> abs (g - sqrt 1.061) < 1e-12) gs)
+            case writeILCDArchiveWithNotes defaultWriteOptions spread of
+                Left err -> expectationFailure (T.unpack err)
+                Right (_, notes) -> filter (T.isInfixOf "rounded to the three decimals" . enSentence) notes `shouldSatisfy` (not . null)
+        it "is left out where ILCD's fields cannot state it, a normal, and the export notes say so" $ do
+            db <- loadFixture
+            let spread = spreadEveryLineWith [either (error . T.unpack) id (normalSpread 0.1)] db
+            back <- roundTrip spread
+            statedSpreads back `shouldBe` []
+            case writeILCDArchiveWithNotes defaultWriteOptions spread of
+                Left err -> expectationFailure (T.unpack err)
+                Right (_, notes) -> filter (T.isInfixOf "without their distribution" . enSentence) notes `shouldSatisfy` (not . null)
     it "(pure) formatDouble emits fixed-point (never scientific) doubles" $ do
         formatDouble 1.0 `shouldBe` "1.0"
         formatDouble 2.5 `shouldBe` "2.5"

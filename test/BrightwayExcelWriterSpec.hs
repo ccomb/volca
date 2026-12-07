@@ -57,6 +57,7 @@ import SimaPro.Parser (generateActivityUUID, generateFlowUUID, generateUnitUUID)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
+import TestHelpers (spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
@@ -111,6 +112,11 @@ spec = describe "BrightwayExcel.Writer" $ do
                                    ]
 
     describe "round-trip" $ do
+        it "writes each line's distribution, which reads back around its amount" $ do
+            let spread = spreadEveryLine fixtureDb
+            parsed <- withWritten spread (parseBrightwayExcel defaultUnitConfig)
+            statedSpreads spread `shouldSatisfy` (not . null)
+            fmap (statedSpreads . rebuild) parsed `shouldBe` Right (statedSpreads spread)
         it "(b) parse (write D) is structurally equal to D" $
             withWritten fixtureDb $ \path -> do
                 parseBrightwayExcel defaultUnitConfig path >>= \case
@@ -326,7 +332,7 @@ spec = describe "BrightwayExcel.Writer" $ do
             let row = boughtRow (energyDb ReferenceProduct)
             fmap (!! 4) row `shouldBe` Just (CText "MJ")
             fmap (!! 1) row `shouldBe` Just (CNum (2 * 3.6))
-            fmap last row `shouldBe` Just (CText "x * 3.6")
+            fmap (!! 10) row `shouldBe` Just (CText "x * 3.6")
         it "states its maker's location, its own being blank" $
             fmap (!! 3) (boughtRow (energyDb ReferenceProduct)) `shouldBe` Just (CText "FI")
         it "is converted to the unit of a coproduct of a block kept whole" $

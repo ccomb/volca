@@ -151,8 +151,9 @@ import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
-import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
+import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, roundedSpreadOf, spreadOf)
 import Types hiding (Spread)
+import qualified Types (Spread)
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -1041,8 +1042,14 @@ mergedRepeats act
         withRemarks
             (nubOrd (mapMaybe exchangeComment (NE.toList group)))
             (case map exchangePedigree (NE.toList group) of p : ps | all (== p) ps -> p; _ -> Nothing)
-            (withFormula formula (withAmount (sum (fmap exchangeAmount group)) (NE.head group)))
+            (withSpread spread (withFormula formula (withAmount (sum (fmap exchangeAmount group)) (NE.head group))))
       where
+        -- The distribution its lines share, in factors of the amount; none when they differ.
+        spread :: Maybe Types.Spread
+        spread = case map exchangeSpread (NE.toList group) of
+            first' : others | all (== first') others -> first'
+            _ -> Nothing
+
         formula :: Maybe ExchangeFormula
         formula
             | all (isNothing . exchangeFormula) group = Nothing
@@ -1084,8 +1091,26 @@ ilcdFormulas db = exported{exProcesses = M.map short (exProcesses exported), exF
 
 -- | What the export says of the formulas it wrote as values, and of the spreads it could not write.
 parameterNotes :: Exported -> SimpleDatabase -> [ExportNote]
-parameterNotes formulas db = formulaWarnings formulas <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+parameterNotes formulas db =
+    formulaWarnings formulas
+        <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+        <> [itemized Changed (T.pack (show (length linesSpreadless)) <> " processes write lines without their distribution, which ILCD's fields cannot state (a normal, a triangle off the middle of its bounds, a squared deviation of 100 or more), at a fixed amount:") linesSpreadless | not (null linesSpreadless)]
+        <> [itemized Changed (T.pack (show (length linesRounded)) <> " processes write a lognormal's squared deviation rounded to the three decimals ILCD's field keeps:") linesRounded | not (null linesRounded)]
   where
+    linesRounded :: [Text]
+    linesRounded =
+        [ activityName act
+        | act <- M.elems (sdbActivities db)
+        , any (\ex -> isJust (exchangeILCDSpread Nothing ex) && isNothing (spreadOf (exchangeAmount ex) =<< spreadAt (exchangeAmount ex) (exchangeSpread ex))) (exchanges act)
+        ]
+
+    linesSpreadless :: [Text]
+    linesSpreadless =
+        [ activityName act
+        | act <- M.elems (sdbActivities db)
+        , any (\ex -> isJust (exchangeSpread ex) && exchangeAmount ex /= 0 && isNothing (exchangeILCDSpread Nothing ex)) (exchanges act)
+        ]
+
     spreadless :: [Text]
     spreadless =
         [ activityName act <> " · " <> name
@@ -1354,6 +1379,7 @@ exchangeXML variable share i ex =
         ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
            , elem' "resultingAmount" amount
            ]
+        ++ foldMap spreadXML (exchangeILCDSpread variable ex)
         ++ foldMap (\p -> ["      <allocations>", attrOnly "allocation" [("internalReferenceToCoProduct", T.pack (show i)), ("allocatedFraction", formatDouble (schemaPercent p))], "      </allocations>"]) share
         ++ shown
         ++ extensionBlock (kept ++ [attrElem "volca:allocatedFraction" [("xmlns:volca", extensionNamespace)] (formatDouble p) | Just p <- [share], schemaPercent p /= p])
@@ -1362,6 +1388,16 @@ exchangeXML variable share i ex =
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
     CommentLines{clShown = shown, clKept = kept} = commentBlock (exchangeComment ex)
+
+{- | An exchange's distribution as ILCD's fields write it, around its mean
+amount as written: the amount, or 1 for an amount a parameter multiplies.
+None when the fields cannot state it ('roundedSpreadOf'), or on an amount
+of 0, where every draw is 0.
+-}
+exchangeILCDSpread :: Maybe Text -> Exchange -> Maybe Spread
+exchangeILCDSpread variable ex = roundedSpreadOf mean =<< spreadAt mean (exchangeSpread ex)
+  where
+    mean = maybe (exchangeAmount ex) (const 1) variable
 
 {- | The impact scores of an aggregated dataset, each referring to its
 method by the method's own identifier.
@@ -1393,17 +1429,22 @@ parametersBlock params
         [attrOnlyOpen "variableParameter" [("name", name)]]
             ++ ( case w of
                     WrittenFormula text -> elem' "formula" text : maybe [] (\v -> [elem' "meanValue" (formatDouble v)]) (storedValue p)
-                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] spreadXML (spreadOf v =<< u)
+                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] (spreadXMLOf "Value") (spreadOf v =<< u)
                )
             ++ [attrElem "comment" [("xml:lang", "en")] (parameterDescription p) | not (T.null (parameterDescription p))]
             ++ ["        </variableParameter>"]
 
-    spreadXML :: Spread -> [Text]
-    spreadXML sp =
-        maybe [] (\v -> [elem' "minimumValue" (formatDouble v)]) (spMinimum sp)
-            ++ maybe [] (\v -> [elem' "maximumValue" (formatDouble v)]) (spMaximum sp)
-            ++ [elem' "uncertaintyDistributionType" (spDistribution sp)]
-            ++ maybe [] (\d -> [elem' "relativeStandardDeviation95In" d]) (spDeviation sp)
+-- | An exchange's spread in the elements of its own: @minimumAmount@, @maximumAmount@…
+spreadXML :: Spread -> [Text]
+spreadXML = spreadXMLOf "Amount"
+
+-- | A spread in ILCD's elements, their bounds named for a parameter's value or an exchange's amount.
+spreadXMLOf :: Text -> Spread -> [Text]
+spreadXMLOf bound sp =
+    maybe [] (\v -> [elem' ("minimum" <> bound) (formatDouble v)]) (spMinimum sp)
+        ++ maybe [] (\v -> [elem' ("maximum" <> bound) (formatDouble v)]) (spMaximum sp)
+        ++ [elem' "uncertaintyDistributionType" (spDistribution sp)]
+        ++ maybe [] (\d -> [elem' "relativeStandardDeviation95In" d]) (spDeviation sp)
 
 {- | Per-exchange @<location>@, which the parser reads back into the exchange's
 location field. Omitted when empty – the common case, since ILCD geography lives

@@ -9,6 +9,7 @@ module OlcaSchemaWriterSpec (spec) where
 import Control.Monad (forM_)
 import Data.Aeson (Value (..), decodeStrict)
 import qualified Data.Aeson.KeyMap as KM
+import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
@@ -16,8 +17,11 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.ExportNote (noteLines)
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (spreadEveryLine, statedSpreads)
 
 import Database (buildDatabaseWithMatrices)
 import ILCD.Writer (ilcdProcessUUID, sharedActivityUUIDs)
@@ -33,6 +37,14 @@ import UnitConversion (buildFromCSV, defaultUnitConfig)
 fixture :: IO SimpleDatabase
 fixture = withSystemTempDirectory "olca-package" $ \dir -> do
     writePackage dir
+    pkg <- readPackage dir >>= either (fail . T.unpack) pure
+    builtDatabase <$> either (fail . T.unpack) pure (buildDatabase defaultUnitConfig ReadDeclared pkg)
+
+-- | A database written as a package, then read back as the engine reads one.
+reread :: SimpleDatabase -> IO SimpleDatabase
+reread sdb = withSystemTempDirectory "olca-reread" $ \dir -> do
+    files <- either (fail . T.unpack) (pure . fst) (serializeOlcaPackage defaultUnitConfig M.empty sdb)
+    forM_ files $ \(path, bytes) -> createDirectoryIfMissing True (takeDirectory (dir </> path)) >> BS.writeFile (dir </> path) bytes
     pkg <- readPackage dir >>= either (fail . T.unpack) pure
     builtDatabase <$> either (fail . T.unpack) pure (buildDatabase defaultUnitConfig ReadDeclared pkg)
 
@@ -151,6 +163,11 @@ refused sdb because = case serializeOlcaPackage defaultUnitConfig M.empty sdb of
 
 spec :: Spec
 spec = describe "an openLCA package written from a database" $ do
+    it "writes each line's distribution, which reads back around its amount" $ do
+        spread <- spreadEveryLine <$> fixture
+        back <- reread spread
+        statedSpreads spread `shouldSatisfy` (not . null)
+        statedSpreads back `shouldBe` statedSpreads spread
     it "reads back into the same inventories" $ do
         original <- fixture
         back <- throughPackage original

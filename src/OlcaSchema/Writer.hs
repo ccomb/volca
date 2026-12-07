@@ -192,6 +192,8 @@ data Line = Line
     , lnProvider :: !(Maybe UUID)
     , lnLocation :: !Text
     , lnComment :: !(Maybe Text)
+    , lnSpread :: !(Maybe Spread)
+    -- ^ In factors of the amount
     }
 
 -- | A process as written: its identifier, the activity, its lines, and how its products are weighed.
@@ -305,7 +307,7 @@ lineOf cx act ex = do
     conversion <- maybe (Left (OtherUnit named)) Right (inUnitOf flow)
     let amount = conversion * exchangeAmount ex
         -- The line written with the stored amount in the flow's unit, times a sign.
-        line input sign = Line{lnFlow = flow, lnAmount = sign * amount, lnFactor = sign * conversion, lnInput = input, lnReference = False, lnAvoided = False, lnProvider = provider, lnLocation = place cx (exchangeLocation ex), lnComment = exchangeComment ex}
+        line input sign = Line{lnFlow = flow, lnAmount = sign * amount, lnFactor = sign * conversion, lnInput = input, lnReference = False, lnAvoided = False, lnProvider = provider, lnLocation = place cx (exchangeLocation ex), lnComment = exchangeComment ex, lnSpread = exchangeSpread ex}
         -- A line sent to a treatment, by the demand it puts on it: written as the waste output openLCA reads it as.
         sent sign = pure (line False (sign * treatmentSign))
         sideOf :: Bool -> Double
@@ -829,6 +831,7 @@ exchangeDoc cx internalId (formula, ln) =
             <> maybe mempty (\p -> pair "defaultProvider" (pairs ("@type" .= ("Process" :: Text) <> "@id" .= UUID.toText p))) (lnProvider ln)
             <> locationRef (lnLocation ln)
             <> maybe mempty (nonEmpty "description") (lnComment ln)
+            <> foldMap (pair "uncertainty" . uncertaintyDoc) (spreadAt (lnAmount ln) (lnSpread ln))
   where
     flow = lnFlow ln
     unitRefs = case M.lookup (ofUnit flow) (sdbUnits (cxDb cx)) of
