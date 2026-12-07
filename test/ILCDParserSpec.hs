@@ -88,6 +88,7 @@ activityWithRefExchange fid =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty
@@ -126,6 +127,7 @@ activityWithInputExchange fid =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty

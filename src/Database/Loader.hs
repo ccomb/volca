@@ -733,6 +733,8 @@ History of manual bumps:
      process keeps its description, technology and time period.
 - 100: an ILCD package's life cycle models link the inputs they connect and
      are kept as product systems, with their parameter values as a scenario.
+- 101: Exchange gained the spread its source states (techSpread, bioSpread,
+     waSpread), and a plain biosphere line keeps it in its shape.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -740,7 +742,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 100
+     in hi `xor` lo `xor` 101
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

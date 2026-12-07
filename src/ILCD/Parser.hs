@@ -30,7 +30,7 @@ import Builtin (BuiltinTable (..), builtinContent)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
-import Control.DeepSeq (NFData, force)
+import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
 import Control.Monad (foldM, forM_, unless, void)
 import Control.Monad.IO.Class (liftIO)
@@ -71,7 +71,7 @@ import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
-import Types
+import Types hiding (Spread)
 
 -- | Raw parsed ILCD process (before conversion to VoLCA types)
 data ILCDProcessRaw = ILCDProcessRaw
@@ -89,6 +89,7 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprDescription :: ![Text] -- the general comment of its dataSetInformation, by paragraphs
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
+    , iprSpreadsUnread :: !Int -- the exchanges that state a distribution, which is not read from ILCD yet
     }
 
 -- | One @<variableParameter>@, as its fields state it.
@@ -191,16 +192,19 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> (erLeftOut (iprEdition raw), rpRenamed (readParameters raw), keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> ProcessRead (erLeftOut (iprEdition raw)) (rpRenamed (readParameters raw)) (iprSpreadsUnread raw) (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
     processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
-    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning [leftOut | (leftOut, _, _) <- M.elems processes])
+    liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
+    liftIO $ case sum (map prSpreadsUnread (M.elems processes)) of
+        0 -> pure ()
+        unread -> reportProgress Warning $ printf "%d exchanges state a distribution, which is not read from ILCD yet: their amounts stay fixed" unread
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
     -- Step 5: Build ActivityMap
-    let activityMap = buildActivityMap (M.map (\(_, _, keyed) -> keyed) processes)
+    let activityMap = buildActivityMap (M.map prKeyed processes)
         -- The names a model's values must be looked up under, as each process's parameters were read.
-        renamed = M.map (\(_, names, _) -> names) processes
+        renamed = M.map prRenamed processes
 
     literature <- ExceptT $ parseSources (dir </> "sources")
     models <- liftIO $ readModels (dir </> "lifecyclemodels")
@@ -673,6 +677,7 @@ data ProcState = ProcState
     , psRefFlowIdx :: !Int
     , psExchanges :: ![ILCDExchangeRaw]
     , psInExchange :: !Bool
+    , psSpreadsUnread :: !Int -- the exchanges so far that state a distribution
     , psExInternalId :: !Int
     , psExFlowRef :: !Text
     , psExDirection :: !(Maybe ILCDDirection)
@@ -758,6 +763,7 @@ parseProcessXML bytes =
             , psRefFlowIdx = 0
             , psExchanges = []
             , psInExchange = False
+            , psSpreadsUnread = 0
             , psExInternalId = -1
             , psExFlowRef = ""
             , psExDirection = Nothing
@@ -889,6 +895,8 @@ parseProcessXML bytes =
             s{psExFullText = Just (KeptWhole (accum s)), psTextAccum = []}
         | tag == "volca:allocatedFraction" && psInExchange s =
             s{psExExactShare = readAmount (accum s), psTextAccum = []}
+        | isElement tag "uncertaintyDistributionType" && psInExchange s =
+            s{psSpreadsUnread = psSpreadsUnread s + fromEnum (accum s `notElem` ["", "undefined"]), psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
@@ -1044,6 +1052,7 @@ parseProcessXML bytes =
                         , iprLastRevised = fromRight Nothing revisedAt <|> fromRight Nothing enteredAt
                         , iprUnreadDates = lefts [void revisedAt, void enteredAt]
                         , iprStaleComments = reverse (psStaleComments s)
+                        , iprSpreadsUnread = psSpreadsUnread s
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
@@ -1139,6 +1148,17 @@ parseProcessFilesParallel built files = do
 --------------------------------------------------------------------------------
 -- Build ActivityMap from raw processes
 --------------------------------------------------------------------------------
+
+-- | What one process file gives the load, kept by its UUID until the superseded files are gone.
+data ProcessRead = ProcessRead
+    { prLeftOut :: ![Text] -- what the file left out of its edition
+    , prRenamed :: !(M.Map Text Text) -- its parameters renamed to VoLCA's
+    , prSpreadsUnread :: !Int -- its exchanges that state a distribution, which is not read from ILCD yet
+    , prKeyed :: ![((UUID, UUID), Activity)]
+    }
+
+instance NFData ProcessRead where
+    rnf (ProcessRead leftOut renamed unread keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf keyed
 
 -- | The activity map of a directory, out of what each of its processes gave.
 buildActivityMap :: M.Map UUID [((UUID, UUID), Activity)] -> ActivityMap
@@ -1449,6 +1469,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                     , techShare = declaredShareOf techRoleFor raw
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
             elementary direction =
                 BiosphereExchange
@@ -1460,6 +1481,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                     , bioComment = ierComment raw
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
          in case flowClass of
                 BioClass -> elementary (if isInput then Resource else Emission)
@@ -1480,6 +1502,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                             , waComment = ierComment raw
                             , waPedigree = Nothing
                             , waFormula = Nothing
+                            , waSpread = Nothing
                             }
                 TechClass -> technosphere
 

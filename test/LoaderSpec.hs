@@ -143,6 +143,7 @@ refExchange fid =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 inputExchange :: UUID.UUID -> Text -> Exchange
@@ -161,6 +162,7 @@ inputExchange fid loc =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 actUUID2, missingActUUID :: UUID.UUID
@@ -917,6 +919,7 @@ spec = do
                         , bioComment = Nothing
                         , bioPedigree = Nothing
                         , bioFormula = Nothing
+                        , bioSpread = Nothing
                         }
                 (fixed, summary) = fixExchangeLinkByName defaultUnitConfig M.empty idx flows "act" bioEx
             -- BiosphereExchange is returned unchanged: verify it is still biosphere
@@ -1279,6 +1282,7 @@ spec = do
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
         it "returns the reference output amount for a normal producer" $ do
             let act = minimalActivity "producer" "GLO" [withRole ReferenceProduct 3.0 prodUUID]

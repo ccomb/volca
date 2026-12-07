@@ -58,6 +58,7 @@ mkRefOutput fid =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 mkFlow :: UUID -> Text -> TechnosphereFlow

@@ -89,6 +89,7 @@ refExchange fid =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | A technosphere input for @prodId@ linked to producer activity @actId@.
@@ -110,6 +111,7 @@ linkedInput actId prodId =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 {- | A loaded database has no UI picker; only its name/path matter to the setup

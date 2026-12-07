@@ -570,6 +570,7 @@ buys supplier flow amount =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | An input that names no supplier: one the loader linked to another database, or nothing.
@@ -622,6 +623,7 @@ bioLine direction flow unit amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 -- | One process of a test database, located in France and producing one kilogram unless a case says otherwise.
@@ -700,6 +702,7 @@ entry key r =
             , techShare = Nothing
             , techClassification = M.empty
             , techProperties = noProperties
+            , techSpread = Nothing
             }
 
 {- | The default unit table, which measures no energy nor volume, plus the units

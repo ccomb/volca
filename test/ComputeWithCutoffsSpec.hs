@@ -99,6 +99,7 @@ emits amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 linkedTo :: UUID -> UUID -> Double -> Exchange

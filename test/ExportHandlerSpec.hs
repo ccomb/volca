@@ -400,7 +400,7 @@ linked :: UUID.UUID -> Exchange -> Exchange
 linked supplier ex = ex{techActivityLinkId = Just supplier, techSupplierClaim = ClaimById supplier}
 
 emitting :: Double -> Exchange
-emitting amount = BiosphereExchange{bioFlowId = carbon, bioAmount = amount, bioUnitId = kgUnit, bioDirection = Emission, bioLocation = "", bioComment = Nothing, bioPedigree = Nothing, bioFormula = Nothing}
+emitting amount = BiosphereExchange{bioFlowId = carbon, bioAmount = amount, bioUnitId = kgUnit, bioDirection = Emission, bioLocation = "", bioComment = Nothing, bioPedigree = Nothing, bioFormula = Nothing, bioSpread = Nothing}
 
 -- | The box, which displaces half a kilogram of a credit another process makes.
 boxWithCredit :: SimpleDatabase -> SimpleDatabase

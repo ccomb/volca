@@ -25,7 +25,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Either (fromRight, lefts, rights)
 import qualified Data.IntMap.Strict as IM
-import Data.List (intercalate)
+import Data.List (find, intercalate)
 import qualified Data.Map as M
 import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import qualified Data.Set as S
@@ -210,12 +210,13 @@ data ExchangeData = ExchangeData
     , exFormula :: !Text -- Chemical formula (optional)
     , exInfrastructure :: !Bool -- Infrastructure process flag
     , exComment :: !Text -- Free-text comment from `generalComment` attribute
+    , exSpread :: !(M.Map Text Text) -- The attributes that state its distribution, as written
     }
     deriving (Eq)
 
 -- | Initial exchange data
 emptyExchangeData :: ExchangeData
-emptyExchangeData = ExchangeData 0 "" "" "" "" "" Nothing Nothing Nothing "" "" False ""
+emptyExchangeData = ExchangeData 0 "" "" "" "" "" Nothing Nothing Nothing "" "" False "" M.empty
 
 {- | One @\<source\>@ of the dataset's own bibliography. EcoSpold1 numbers them
 within the dataset, and @dataGeneratorAndPublication\@referenceToPublishedSource@
@@ -301,6 +302,13 @@ data ParseState = ParseState
     row cannot be told apart from a flow the dataset really put at zero, and
     every score drawn from it would undercount without saying so.
     -}
+    , psUnreadableSpreads :: ![(Text, Text)] -- exchange name and reason, reversed
+
+    {- ^ The exchanges of this dataset whose distribution does not read, and
+    why. The exchange is kept, with a fixed amount: an uncertainty analysis
+    leaves it out of what it draws, and says so rather than letting a narrow
+    interval pass for a sure result.
+    -}
     , psCompletedActivities :: ![Either String ParsedDataset]
     }
 
@@ -327,6 +335,7 @@ initialParseState =
         , psDocs = emptyDatasetDocs
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
+        , psUnreadableSpreads = []
         , psCompletedActivities = []
         }
 
@@ -471,7 +480,43 @@ setExchangeAttr name value e
     | isElement name "formula" = e{exFormula = bsToText value}
     | isElement name "infrastructureProcess" = e{exInfrastructure = bsToText value == "true"}
     | isElement name "generalComment" = e{exComment = bsToText value}
+    | Just key <- find (isElement name) spreadAttributes = e{exSpread = M.insert (bsToText key) (bsToText value) (exSpread e)}
     | otherwise = e
+
+-- | The attributes of an exchange that state its distribution.
+spreadAttributes :: [BS.ByteString]
+spreadAttributes = ["uncertaintyType", "standardDeviation95", "minValue", "maxValue", "mostLikelyValue"]
+
+{- | The distribution an exchange states, as factors of its amount. EcoSpold 1
+numbers the kinds: 1 a lognormal whose @standardDeviation95@ is the square of
+the geometric standard deviation, 2 a normal whose @standardDeviation95@ is
+twice the standard deviation, 3 a triangular, 4 a uniform; 0 or nothing states
+none. A distribution whose numbers spread nothing, zeros an exporter left in
+the cells, states none either. One the reader cannot make sense of is the
+reason, for the dataset's warnings.
+-}
+statedSpread :: Double -> M.Map Text Text -> Either Text (Maybe Spread)
+statedSpread amount attributes = case M.lookup "uncertaintyType" attributes of
+    -- The schema makes a lognormal the kind of a deviation stated with no type.
+    Nothing
+        | M.member "standardDeviation95" attributes -> stated (Lognormal amount . sqrt <$> number "standardDeviation95")
+        | otherwise -> Right Nothing
+    Just "0" -> Right Nothing
+    Just "1" -> stated (Lognormal amount . sqrt <$> number "standardDeviation95")
+    Just "2" -> stated (Normal amount . (/ 2) <$> number "standardDeviation95")
+    Just "3" -> stated (Triangular <$> number "minValue" <*> likeliest <*> number "maxValue")
+    Just "4" -> stated (Uniform <$> number "minValue" <*> number "maxValue")
+    Just other -> Left ("uncertaintyType " <> other <> " names no distribution")
+  where
+    number :: Text -> Either Text Double
+    number key = case M.lookup key attributes of
+        Nothing -> Left ("no " <> key)
+        Just written -> maybe (Left (key <> " \"" <> written <> "\" is not a number")) Right (readAmount written)
+    -- A triangular that states no likeliest value has its amount for one.
+    likeliest :: Either Text Double
+    likeliest = maybe (Right amount) (const (number "mostLikelyValue")) (M.lookup "mostLikelyValue" attributes)
+    stated :: Either Text Uncertainty -> Either Text (Maybe Spread)
+    stated written = written >>= statedAround amount
 
 -- | End of an opening tag: nothing to do for this format.
 onEndOpen :: ParseState -> BS.ByteString -> ParseState
@@ -631,8 +676,9 @@ record the supplier link for technosphere inputs.
 closeExchange :: ParseState -> ParseState
 closeExchange state = case psContext state of
     InExchange edata
-        | Just amount <- exMeanValue edata ->
-            accumulateExchange edata (buildExchange (psLocation state) amount edata) state
+        | Just amount <- exMeanValue edata -> case statedSpread amount (exSpread edata) of
+            Right spread -> accumulateExchange edata (spreadBy spread (buildExchange (psLocation state) amount edata)) state
+            Left reason -> accumulateExchange edata (buildExchange (psLocation state) amount edata) state{psUnreadableSpreads = (exName edata, reason) : psUnreadableSpreads state}
         | otherwise ->
             (popElement state)
                 { psUnreadableAmounts = S.insert (exName edata) (psUnreadableAmounts state)
@@ -747,6 +793,7 @@ resetDataset state =
         , psDocs = emptyDatasetDocs
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
+        , psUnreadableSpreads = []
         }
 
 {- | The category an elementary exchange was filed under, when that word names
@@ -768,6 +815,9 @@ data BuiltExchange = BuiltExchange
     , beFlow :: !ParsedFlow
     , beUnit :: !Unit
     }
+
+spreadBy :: Maybe Spread -> BuiltExchange -> BuiltExchange
+spreadBy spread built = built{beExchange = withSpread spread (beExchange built)}
 
 {- | Build exchange, flow, and unit from exchange data.
 @activityLoc@ is the activity's location, used as a biosphere fallback.
@@ -842,6 +892,7 @@ buildExchange activityLoc amount edata
             , bioComment = nonEmptyText (exComment edata)
             , bioPedigree = Nothing
             , bioFormula = Nothing
+            , bioSpread = Nothing
             }
 
     techFlow = TechnosphereFlow flowId (exName edata) unitId M.empty cas Nothing
@@ -860,6 +911,7 @@ buildExchange activityLoc amount edata
             , techShare = Nothing
             , techClassification = M.empty
             , techProperties = noProperties
+            , techSpread = Nothing
             }
 
 {- | One bibliographic line for a @\<source\>@. ecoinvent files put the
@@ -1014,6 +1066,19 @@ unreadableAmountsSeen st
     named "" = "no name"
     named t = "\"" <> t <> "\""
 
+-- | The exchanges whose distribution did not read, said once for the dataset.
+unreadableSpreadsSeen :: ParseState -> [Text]
+unreadableSpreadsSeen st
+    | null spreads = []
+    | otherwise =
+        [ datasetPrefix st
+            <> "exchanges whose distribution does not read keep a fixed amount: "
+            <> T.intercalate "; " ["\"" <> name <> "\", " <> reason | (name, reason) <- reverse spreads]
+        ]
+  where
+    spreads :: [(Text, Text)]
+    spreads = psUnreadableSpreads st
+
 {- | The edition a dataset states: the years its period starts and ends in,
 and its version. A period the VoLCA writer dated itself, by the creation or
 by the export, is not the source's, and gives no year.
@@ -1105,6 +1170,7 @@ buildResult st =
                     placeholdersUsed st
                         ++ unplacedMediaSeen st
                         ++ unreadableAmountsSeen st
+                        ++ unreadableSpreadsSeen st
                         ++ [datasetPrefix st <> "timestamp: " <> reason | Left reason <- [created]]
                         ++ oddOutputsSeen st
                         ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, \"" <> nameOf ex <> "\", as its reference"

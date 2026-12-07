@@ -49,6 +49,22 @@ spec = describe "the wire shape of an exchange" $ do
         map (decode . encode) [ShareByLine, ShareDeclared (DeclaredShare 80 (Just "f") (Just Price))]
             `shouldBe` map Just [ShareByLine, ShareDeclared (DeclaredShare 80 (Just "f") (Just Price))]
 
+    describe "its spread" $ do
+        let Right wide = lognormalSpread 1.5
+            spreadEx = bioEx{bioAmount = 4, bioSpread = Just wide}
+        it "is declared on all three lines" $
+            declaring "spread" `shouldBe` ["TechnosphereExchange", "BiosphereExchange", "WasteExchange"]
+        it "is written in the numbers of the amount, as a parameter's uncertainty is" $
+            keyOf "spread" (toJSON spreadEx) `shouldBe` Just (toJSON (Lognormal 4 1.5))
+        it "is null when the source states none" $
+            keyOf "spread" (toJSON bioEx) `shouldBe` Just Null
+        it "reads back around the amount it is written beside" $
+            decode (encode spreadEx) `shouldBe` Just spreadEx
+        it "is none on an amount of 0, where every draw is 0, and the line still reads back" $ do
+            let zero = spreadEx{bioAmount = 0}
+            keyOf "spread" (toJSON zero) `shouldBe` Just Null
+            decode (encode zero) `shouldBe` Just zero{bioSpread = Nothing}
+
 -- | The value an object gives a key, when it is an object and gives it one.
 keyOf :: Key -> Value -> Maybe Value
 keyOf k (Object o) = KM.lookup k o
@@ -83,6 +99,7 @@ techEx =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 bioEx :: Exchange
@@ -96,4 +113,5 @@ bioEx =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }

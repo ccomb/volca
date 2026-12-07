@@ -546,7 +546,7 @@ spec = describe "ILCD.Writer round-trip" $ do
     describe "the declarations" $ do
         it "leave out a line's location the Environmental Footprint does not take, keep one it takes, and count the process" $ do
             d <- declared supportingDeclarations
-            let located loc = oneActivityDb (M.singleton fEmitU fEmission) [BiosphereExchange fEmitU 2.0 fUnitU Emission loc Nothing Nothing Nothing, refProductEx]
+            let located loc = oneActivityDb (M.singleton fEmitU fEmission) [BiosphereExchange fEmitU 2.0 fUnitU Emission loc Nothing Nothing Nothing Nothing, refProductEx]
                 locations opts db = [T.isInfixOf "<location>" xml | xml <- processTexts (ilcdFiles opts db)]
                 declaring = defaultWriteOptions{woDeclarations = Just d}
             map (locations declaring . located) ["RER", "CH"] `shouldBe` [[False], [True]]
@@ -684,8 +684,8 @@ spec = describe "ILCD.Writer round-trip" $ do
         let sdb =
                 oneActivityDb
                     (M.singleton fEmitU fEmission)
-                    [ TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                    , BiosphereExchange fEmitU 3.3e-20 fUnitU Emission "" Nothing Nothing Nothing
+                    [ TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                    , BiosphereExchange fEmitU 3.3e-20 fUnitU Emission "" Nothing Nothing Nothing Nothing
                     ]
         db' <- roundTrip sdb
         [ bioAmount ex
@@ -704,8 +704,8 @@ spec = describe "ILCD.Writer round-trip" $ do
             db =
                 oneActivityDb
                     (M.fromList [(fEmitU, fEmission), (fResU, stranded)])
-                    [ TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                    , BiosphereExchange fEmitU 0.5 fUnitU Emission "" Nothing Nothing Nothing
+                    [ TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                    , BiosphereExchange fEmitU 0.5 fUnitU Emission "" Nothing Nothing Nothing Nothing
                     ]
         checkILCDExportable db `shouldBe` Right ()
         flowPaths (ilcdFiles defaultWriteOptions db)
@@ -1083,8 +1083,8 @@ spec = describe "ILCD.Writer round-trip" $ do
             [bioDirection ex | act <- M.elems (sdbActivities db'), ex@BiosphereExchange{} <- exchanges act] `shouldBe` [Emission]
 
         it "refuses a final waste taken in, or filed under a subcompartment" $ do
-            let taken = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)})) [BiosphereExchange fEmitU 1.0 fUnitU Resource "" Nothing Nothing Nothing, refProductEx])
-                filed = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste (Just "landfill"))})) [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing, refProductEx])
+            let taken = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)})) [BiosphereExchange fEmitU 1.0 fUnitU Resource "" Nothing Nothing Nothing Nothing, refProductEx])
+                filed = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste (Just "landfill"))})) [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing Nothing, refProductEx])
             checkILCDExportable taken `shouldSatisfy` isLeft
             checkILCDExportable filed `shouldSatisfy` isLeft
 
@@ -1111,7 +1111,7 @@ spec = describe "ILCD.Writer round-trip" $ do
             let db =
                     oneActivityDb
                         (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)}))
-                        [BiosphereExchange fEmitU (1 / 0) fUnitU Emission "" Nothing Nothing Nothing, refProductEx]
+                        [BiosphereExchange fEmitU (1 / 0) fUnitU Emission "" Nothing Nothing Nothing Nothing, refProductEx]
             case checkILCDExportable db of
                 Left msg -> do
                     msg `shouldSatisfy` T.isInfixOf "waste"
@@ -1206,7 +1206,7 @@ multiOutputDb =
             "GLO"
             LocationDeclared
             "kg"
-            (packExchanges [TechnosphereExchange prod 1.0 moUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])
+            (packExchanges [TechnosphereExchange prod 1.0 moUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing])
             M.empty
             Nothing
             Nothing
@@ -1365,7 +1365,7 @@ dairyDb milk cream =
                         [ refProductEx{techAmount = 10, techShare = shareOf milk}
                         , refProductEx{techFlowId = creamU, techAmount = 2, techRole = Coproduct, techShare = shareOf cream}
                         , refProductEx{techFlowId = elecU, techAmount = 5, techRole = Input}
-                        , BiosphereExchange fEmitU 3 fUnitU Emission "" Nothing Nothing Nothing
+                        , BiosphereExchange fEmitU 3 fUnitU Emission "" Nothing Nothing Nothing Nothing
                         ]
                 }
         [] -> error "oneActivityDb holds one activity"
@@ -1393,7 +1393,7 @@ isCoproductLine = \case
     WasteExchange{} -> False
 
 refProductEx :: Exchange
-refProductEx = TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+refProductEx = TechnosphereExchange fProdU 1.0 fUnitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 {- | The reference product sits at index 2, after an air emission with a
 subcompartment and a natural-resource input. One exchange carries a non-empty
@@ -1404,8 +1404,8 @@ richDb :: SimpleDatabase
 richDb =
     oneActivityDb
         (M.fromList [(fEmitU, fEmission), (fResU, fResource)])
-        [ BiosphereExchange fEmitU 2.0 fUnitU Emission "RER" (Just specialText) Nothing Nothing
-        , BiosphereExchange fResU 3.0 fUnitU Resource "" Nothing Nothing Nothing
+        [ BiosphereExchange fEmitU 2.0 fUnitU Emission "RER" (Just specialText) Nothing Nothing Nothing
+        , BiosphereExchange fResU 3.0 fUnitU Resource "" Nothing Nothing Nothing Nothing
         , refProductEx
         ]
 
@@ -1414,7 +1414,7 @@ commentedDb :: Text -> SimpleDatabase
 commentedDb c =
     oneActivityDb
         (M.singleton fEmitU fEmission)
-        [BiosphereExchange fEmitU 2.0 fUnitU Emission "" (Just c) Nothing Nothing, refProductEx]
+        [BiosphereExchange fEmitU 2.0 fUnitU Emission "" (Just c) Nothing Nothing Nothing, refProductEx]
 
 -- | A text of words, the length given.
 longText :: Int -> Text
@@ -1443,14 +1443,14 @@ bioMediumDb :: Medium -> SimpleDatabase
 bioMediumDb medium =
     oneActivityDb
         (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment medium Nothing)}))
-        [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing, refProductEx]
+        [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing Nothing, refProductEx]
 
 -- | An activity with no exchange marked as reference (preserve-no-reference path).
 noRefDb :: SimpleDatabase
 noRefDb =
     oneActivityDb
         (M.singleton fEmitU fEmission)
-        [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing]
+        [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing Nothing]
 
 {- | One activity whose single biosphere amount is the given value. Used with a
 non-finite or subnormal amount that 'checkILCDExportable' must reject because it
@@ -1460,4 +1460,4 @@ nonFiniteDb :: Double -> SimpleDatabase
 nonFiniteDb amt =
     oneActivityDb
         (M.singleton fEmitU fEmission)
-        [BiosphereExchange fEmitU amt fUnitU Emission "" Nothing Nothing Nothing]
+        [BiosphereExchange fEmitU amt fUnitU Emission "" Nothing Nothing Nothing Nothing]

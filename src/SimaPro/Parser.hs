@@ -23,6 +23,7 @@ module SimaPro.Parser (
     ParamRow (..),
     emptyProcessBlock,
     fallbackAmounts,
+    rowSpread,
     buildParamEnv,
     StatedDate (..),
     DateNote (..),
@@ -66,13 +67,14 @@ import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force, ($!!))
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_, mfilter)
+import Control.Monad (foldM, forM_, mfilter, (<=<))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlpha, isAlphaNum, isDigit, toLower)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Csv as Csv
+import Data.Either (fromRight)
 import Data.Functor ((<&>))
 import Data.List (dropWhileEnd, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -163,7 +165,7 @@ data TechExchangeRow = TechExchangeRow
     , terUnit :: !Text
     , terAmount :: !Double
     , terAmountRaw :: !Text
-    , terUncertainty :: !Text
+    , terSpread :: ![Text] -- the distribution's cells: its kind, deviation, lowest and highest value
     , terComment :: !Text
     }
     deriving (Show, Eq, Generic)
@@ -177,7 +179,7 @@ data BioExchangeRow = BioExchangeRow
     , berUnit :: !Text
     , berAmount :: !Double
     , berAmountRaw :: !Text
-    , berUncertainty :: !Text
+    , berSpread :: ![Text] -- as on a technosphere row
     , berComment :: !Text
     }
     deriving (Show, Eq, Generic)
@@ -346,6 +348,7 @@ data ParseAcc = ParseAcc
     , paFallbacks :: ![(Text, Text, Double)] -- reversed, as the activities are
     , paDateNotes :: ![DateNote] -- reversed
     , paNameOnlyBlocks :: ![Text] -- blocks with no Process line, by 'blockLabel', reversed
+    , paUnreadableSpreads :: ![UnreadableSpread] -- reversed
     , paLineNum :: !Int
     , paDbInputParams :: ![ParamRow]
     , paDbCalcParams :: ![ParamRow]
@@ -457,6 +460,7 @@ data WorkerResult = WorkerResult
     , wrFallbacks :: ![(Text, Text, Double)]
     , wrDateNotes :: ![DateNote]
     , wrNameOnlyBlocks :: ![Text]
+    , wrUnreadableSpreads :: ![UnreadableSpread]
     }
     deriving (Generic)
 
@@ -674,14 +678,59 @@ lognormal's cell is the squared geometric standard deviation, the normal's
 twice the standard deviation.
 -}
 spread :: Double -> [Text] -> Maybe Uncertainty
-spread value (kind : deviation : low : high : _) =
-    spreading =<< case kind of
-        "Lognormal" -> Lognormal value . sqrt <$> readAmount deviation
-        "Normal" -> Normal value . (/ 2) <$> readAmount deviation
-        "Triangle" -> Triangular <$> readAmount low <*> pure value <*> readAmount high
-        "Uniform" -> Uniform <$> readAmount low <*> readAmount high
-        _ -> Nothing
-spread _ _ = Nothing
+spread value = spreading <=< fromRight Nothing . statedSpread value
+
+{- | What a row's distribution cells state around its value: nothing (no
+cells, @Undefined@, or numbers that spread nothing), a distribution, or why
+the cells do not read, which a parameter drops and an exchange reports.
+-}
+statedSpread :: Double -> [Text] -> Either Text (Maybe Uncertainty)
+statedSpread value cells = case cells of
+    [] -> Right Nothing
+    "" : _ -> Right Nothing
+    "Undefined" : _ -> Right Nothing
+    kind : deviation : low : high : _ -> case kind of
+        "Lognormal" -> stated (Lognormal value . sqrt <$> number deviation)
+        "Normal" -> stated (Normal value . (/ 2) <$> number deviation)
+        "Triangle" -> stated (Triangular <$> number low <*> pure value <*> number high)
+        "Uniform" -> stated (Uniform <$> number low <*> number high)
+        _ -> Left ("a distribution called \"" <> kind <> "\"")
+    kind : _ -> Left ("a " <> kind <> " distribution short of its cells")
+  where
+    number :: Text -> Either Text Double
+    number cell = maybe (Left ("\"" <> cell <> "\" is not a number")) Right (readAmount cell)
+    stated :: Either Text Uncertainty -> Either Text (Maybe Uncertainty)
+    stated = fmap Just
+
+-- | The distribution an exchange row's cells state, as factors of its amount in the row's own unit.
+rowSpread :: Double -> [Text] -> Either Text (Maybe Spread)
+rowSpread amount cells = statedSpread amount cells >>= maybe (Right Nothing) (statedAround amount)
+
+{- | The exchange rows of a block whose distribution does not read, by block,
+row and reason. Each keeps a fixed amount.
+-}
+
+-- | An exchange row whose distribution does not read, which keeps a fixed amount.
+data UnreadableSpread = UnreadableSpread
+    { usProcess :: !Text -- the block, by 'blockLabel'
+    , usRow :: !Text
+    , usReason :: !Text
+    }
+    deriving (Generic)
+
+instance NFData UnreadableSpread
+
+unreadableSpreads :: GlobalParams -> ProcessBlock -> [UnreadableSpread]
+unreadableSpreads gp pb@ProcessBlock{..} =
+    [ UnreadableSpread (blockLabel pb) name reason
+    | (name, raw, amount, cells) <- rows
+    , Left reason <- [rowSpread (resolveAmount env raw amount) cells]
+    ]
+  where
+    env = fst (blockParamEnv gp pb)
+    rows =
+        map (\r -> (terName r, terAmountRaw r, terAmount r, terSpread r)) (pbMaterials ++ pbElectricity ++ pbWasteToTreatment)
+            ++ map (\r -> (berName r, berAmountRaw r, berAmount r, berSpread r)) (pbResources ++ pbEmissionsAir ++ pbEmissionsWater ++ pbEmissionsSoil ++ pbFinalWaste ++ pbNonMaterial)
 
 -- | Which of the two parameter tables a line is in.
 data ParamKind = InputParam | CalculatedParam
@@ -792,14 +841,14 @@ parseTechRow cfg line =
     let fields = splitCSV (spDelimiter cfg) line
         norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
      in case fields of
-            (name : unit : amount : unc : _ : _ : _ : rest) ->
+            (name : unit : amount : kind : deviation : lowest : highest : rest) ->
                 Just
                     TechExchangeRow
                         { terName = decodeBS (stripBytes name)
                         , terUnit = decodeBS (stripBytes unit)
                         , terAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , terAmountRaw = norm amount
-                        , terUncertainty = decodeBS (stripBytes unc)
+                        , terSpread = map norm [kind, deviation, lowest, highest]
                         , terComment = joinComment rest
                         }
             (name : unit : amount : rest) ->
@@ -809,7 +858,7 @@ parseTechRow cfg line =
                         , terUnit = decodeBS (stripBytes unit)
                         , terAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , terAmountRaw = norm amount
-                        , terUncertainty = ""
+                        , terSpread = []
                         , terComment = joinComment rest
                         }
             _ -> Nothing
@@ -820,7 +869,7 @@ parseBioRow cfg line =
     let fields = splitCSV (spDelimiter cfg) line
         norm = Expr.normalizeExpr (spDecimal cfg) . decodeBS . stripBytes
      in case fields of
-            (name : compartment : unit : amount : unc : _ : _ : _ : rest) ->
+            (name : compartment : unit : amount : kind : deviation : lowest : highest : rest) ->
                 Just
                     BioExchangeRow
                         { berName = decodeBS (stripBytes name)
@@ -828,7 +877,7 @@ parseBioRow cfg line =
                         , berUnit = decodeBS (stripBytes unit)
                         , berAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , berAmountRaw = norm amount
-                        , berUncertainty = decodeBS (stripBytes unc)
+                        , berSpread = map norm [kind, deviation, lowest, highest]
                         , berComment = joinComment rest
                         }
             (name : compartment : unit : amount : rest) ->
@@ -839,7 +888,7 @@ parseBioRow cfg line =
                         , berUnit = decodeBS (stripBytes unit)
                         , berAmount = parseAmount (spDecimal cfg) (stripBytes amount)
                         , berAmountRaw = norm amount
-                        , berUncertainty = ""
+                        , berSpread = []
                         , berComment = joinComment rest
                         }
             _ -> Nothing
@@ -1048,6 +1097,7 @@ absorbBlock unitCfg gp block acc = case processBlockToActivity unitCfg gp block 
                 { paFallbacks = foldl' (flip (:)) (paFallbacks acc) $!! fallbackAmounts gp block
                 , paDateNotes = maybe (paDateNotes acc) (: paDateNotes acc) $!! dateNote block
                 , paNameOnlyBlocks = (++ paNameOnlyBlocks acc) $!! [blockLabel block | pbOpening block == ProcessNameOnly]
+                , paUnreadableSpreads = foldl' (flip (:)) (paUnreadableSpreads acc) $!! unreadableSpreads gp block
                 }
 
     -- A date the block states is the normal case and says nothing; a blank one
@@ -1833,6 +1883,7 @@ productToExchange unitCfg env role ProductRow{..} =
                 , techShare = share
                 , techClassification = M.fromList [("Category", prCategory) | not (T.null prCategory)]
                 , techProperties = noProperties
+                , techSpread = Nothing
                 }
         -- A product row states its share of the block; an avoided product row
         -- has the same columns but names a substitution, not a share of anything.
@@ -1921,7 +1972,8 @@ techRowToExchange unitCfg env TechExchangeRow{..} =
     let reading = extractLocation terName
         cleanName = productNamed terName
         location = foldMap locatedLocation reading
-        (effUnitName, resolvedAmount) = canonicalRow unitCfg terUnit (resolveAmount env terAmountRaw terAmount)
+        rowAmount = resolveAmount env terAmountRaw terAmount
+        (effUnitName, resolvedAmount) = canonicalRow unitCfg terUnit rowAmount
         flowUUID = generateFlowUUID cleanName ""
         unitUUID = generateUnitUUID effUnitName
         (pedigree, cleanedComment) = parsePedigreePrefix terComment
@@ -1940,6 +1992,7 @@ techRowToExchange unitCfg env TechExchangeRow{..} =
                 , techShare = Nothing
                 , techClassification = M.empty
                 , techProperties = noProperties
+                , techSpread = fromRight Nothing (rowSpread rowAmount terSpread)
                 }
         flow =
             TechnosphereFlow
@@ -1977,7 +2030,8 @@ bioRowToExchange unitCfg env isInput compartment BioExchangeRow{..} =
         -- 'Method.ParserSimaPro' agree on the hash, regardless of sub-
         -- compartment case or the SimaPro CF placeholder '(unspecified)'
         -- (which inventory rows leave blank in the same medium).
-        (effUnitName, amount) = canonicalRow unitCfg berUnit (resolveAmount env berAmountRaw berAmount)
+        rowAmount = resolveAmount env berAmountRaw berAmount
+        (effUnitName, amount) = canonicalRow unitCfg berUnit rowAmount
         flowUUID = generateFlowUUID cleanName (normalizeSimaProCompartment (mediumText compartment) berCompartment)
         unitUUID = generateUnitUUID effUnitName
         subcomp = if T.null berCompartment then Nothing else Just berCompartment
@@ -1992,6 +2046,7 @@ bioRowToExchange unitCfg env isInput compartment BioExchangeRow{..} =
                 , bioComment = cleanedComment
                 , bioPedigree = pedigree
                 , bioFormula = rowFormula env (canonicalFactor unitCfg berUnit) berAmountRaw amount
+                , bioSpread = fromRight Nothing (rowSpread rowAmount berSpread)
                 }
         flow =
             BiosphereFlow
@@ -2219,6 +2274,7 @@ emptyParseAcc cfg sink =
         , paFallbacks = []
         , paDateNotes = []
         , paNameOnlyBlocks = []
+        , paUnreadableSpreads = []
         , paLineNum = 0
         , paDbInputParams = []
         , paDbCalcParams = []
@@ -2266,6 +2322,7 @@ parseWorkerRange cfg unitCfg gp range =
         , wrFallbacks = reverse (paFallbacks finalAcc)
         , wrDateNotes = reverse (paDateNotes finalAcc)
         , wrNameOnlyBlocks = reverse (paNameOnlyBlocks finalAcc)
+        , wrUnreadableSpreads = reverse (paUnreadableSpreads finalAcc)
         }
   where
     finalAcc :: ParseAcc
@@ -2422,6 +2479,17 @@ parseSimaProCSV unitCfg path = do
                 (T.unpack name)
                 fallback
     mapM_ (reportProgress Warning . T.unpack) (dateWarnings (concatMap wrDateNotes results))
+    -- One line per file: a file can hold thousands of such rows.
+    case concatMap wrUnreadableSpreads results of
+        [] -> pure ()
+        spreads@(UnreadableSpread{usProcess = process, usRow = row, usReason = reason} : _) ->
+            reportProgress Warning $
+                printf
+                    "%d exchange rows state a distribution that does not read, and keep a fixed amount; the first, '%s' in '%s': %s"
+                    (length spreads)
+                    (T.unpack row)
+                    (T.unpack process)
+                    (T.unpack reason)
     forM_ (concatMap wrNameOnlyBlocks results) $ \name ->
         reportProgress Warning $
             printf "process '%s' has no Process line above its Process name; read as a process" (T.unpack name)

@@ -143,6 +143,7 @@ supplierDB offset =
                 , techShare = Nothing
                 , techClassification = M.empty
                 , techProperties = noProperties
+                , techSpread = Nothing
                 }
         act =
             Activity
@@ -218,6 +219,7 @@ consumerDB offset n =
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 unlinkedInput =
                     TechnosphereExchange
@@ -234,6 +236,7 @@ consumerDB offset n =
                         , techShare = Nothing
                         , techClassification = M.empty
                         , techProperties = noProperties
+                        , techSpread = Nothing
                         }
                 act =
                     Activity

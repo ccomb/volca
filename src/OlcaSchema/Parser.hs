@@ -799,6 +799,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , bioComment = P.rxDescription raw
             , bioPedigree = Nothing
             , bioFormula = formula sign
+            , bioSpread = Nothing
             }
       where
         sign :: Double
@@ -826,6 +827,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , techShare = share
             , techClassification = M.empty
             , techProperties = noProperties
+            , techSpread = Nothing
             }
 
     made :: Double -> Exchange
@@ -855,6 +857,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , waComment = P.rxDescription raw
             , waPedigree = Nothing
             , waFormula = formula sign
+            , waSpread = Nothing
             }
         , suNotices supplier
         )

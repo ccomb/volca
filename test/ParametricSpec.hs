@@ -957,6 +957,7 @@ line product' amount role =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 emission :: Text -> Double -> Exchange
@@ -970,6 +971,7 @@ emission formula amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = formulaOf formula
+        , bioSpread = Nothing
         }
 
 named :: Text -> Text -> Maybe ExchangeFormula

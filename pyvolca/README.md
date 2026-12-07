@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 138** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 139** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2952,7 +2952,7 @@ none. ``unit`` is as the source spells it (wire revision 65).
 
 ### `Uncertainty`
 
-How an input parameter may vary: the ``distribution`` and its own numbers.
+How a value may vary: the ``distribution`` and its own numbers.
 
 ``lognormal`` gives ``geometric_mean`` and ``geometric_sd`` (a draw is the
 geometric mean times the geometric standard deviation raised to a standard
@@ -3220,6 +3220,7 @@ recorded no compartment. Everything else restates as
 | `formula` | `ExchangeFormula \| None` | None |
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 | `is_biosphere` | `bool` | True |
 | `is_waste` | `bool` | False |
 
@@ -5164,6 +5165,7 @@ is the answer, this is what was asked (wire revision 23).
 | `formula` | `ExchangeFormula \| None` | None |
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 | `is_biosphere` | `bool` | False |
 | `is_waste` | `bool` | False |
 
@@ -5242,6 +5244,7 @@ treatment it names was not loaded.
 | `formula` | `ExchangeFormula \| None` | None |
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 | `is_biosphere` | `bool` | False |
 | `is_waste` | `bool` | True |
 

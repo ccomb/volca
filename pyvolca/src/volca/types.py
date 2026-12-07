@@ -1767,6 +1767,10 @@ class TechnosphereExchange:
     """What :meth:`Client.edit_exchanges` reaches this line by (wire revision
     76); None on the product side, which no edit reaches, and where the engine
     does not say it."""
+    spread: "Uncertainty | None" = None
+    """How the amount may vary, as the source states it, in the numbers of
+    ``amount`` (wire revision 139). None where the source states none, or where
+    the engine does not say it."""
 
     is_biosphere: bool = False  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -1804,6 +1808,7 @@ class TechnosphereExchange:
             formula=ExchangeFormula.from_json(inner.get("formula")),
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
+            spread=Uncertainty.from_json(inner.get("spread")),
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )
 
@@ -1861,6 +1866,10 @@ class BiosphereExchange:
     """What :meth:`Client.edit_exchanges` reaches this line by (wire revision
     76); None on the product side, which no edit reaches, and where the engine
     does not say it."""
+    spread: "Uncertainty | None" = None
+    """How the amount may vary, as the source states it, in the numbers of
+    ``amount`` (wire revision 139). None where the source states none, or where
+    the engine does not say it."""
 
     is_biosphere: bool = True  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -1897,6 +1906,7 @@ class BiosphereExchange:
             formula=ExchangeFormula.from_json(inner.get("formula")),
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
+            spread=Uncertainty.from_json(inner.get("spread")),
         )
 
 
@@ -1950,6 +1960,10 @@ class WasteExchange:
     """What :meth:`Client.edit_exchanges` reaches this line by (wire revision
     76); None on the product side, which no edit reaches, and where the engine
     does not say it."""
+    spread: "Uncertainty | None" = None
+    """How the amount may vary, as the source states it, in the numbers of
+    ``amount`` (wire revision 139). None where the source states none, or where
+    the engine does not say it."""
 
     is_biosphere: bool = False
     is_waste: bool = True
@@ -1979,6 +1993,7 @@ class WasteExchange:
             formula=ExchangeFormula.from_json(inner.get("formula")),
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
+            spread=Uncertainty.from_json(inner.get("spread")),
             role=WasteRole(raw_role) if raw_role else None,
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )
@@ -2143,7 +2158,7 @@ class WithheldExchanges:
 
 @dataclass(frozen=True)
 class Uncertainty:
-    """How an input parameter may vary: the ``distribution`` and its own numbers.
+    """How a value may vary: the ``distribution`` and its own numbers.
 
     ``lognormal`` gives ``geometric_mean`` and ``geometric_sd`` (a draw is the
     geometric mean times the geometric standard deviation raised to a standard

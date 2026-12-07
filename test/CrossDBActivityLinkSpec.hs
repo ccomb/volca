@@ -100,6 +100,7 @@ refEx fid =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | An input for @flowId@, linked to producer activity @linkId@ (nil = unlinked).
@@ -124,6 +125,7 @@ inputEx flowId linkId =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 mkDB :: [((UUID.UUID, UUID.UUID), Activity)] -> [TechnosphereFlow] -> SimpleDatabase

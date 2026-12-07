@@ -123,6 +123,7 @@ referenceOf offset =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 dependency :: Database

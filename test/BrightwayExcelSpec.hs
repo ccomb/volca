@@ -17,7 +17,7 @@ import Control.Monad ((>=>))
 import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust, listToMaybe, mapMaybe)
+import Data.Maybe (isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -44,9 +44,12 @@ import Types (
     TechRole (..),
     TechnosphereFlow (..),
     Uncertainty (..),
+    exchangeAmount,
     exchangeFlowId,
     exchangeIsReference,
+    exchangeSpread,
     exchanges,
+    uncertaintyAt,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
@@ -193,6 +196,16 @@ spec = describe "BrightwayExcel.Parser" $ do
         it "says nothing when the formula column is there but empty" $ do
             (_, warnings) <- readSheet (formulaSheet CE CE)
             filter (T.isInfixOf "formula") warnings `shouldBe` []
+
+    describe "an exchange row stating a distribution" $ do
+        it "keeps it as factors of the amount" $ do
+            (acts, _) <- readSheet spreadSheet
+            [(exchangeAmount ex, uncertaintyAt 1 <$> exchangeSpread ex) | act <- acts, ex <- exchanges act, not (exchangeIsReference ex)]
+                `shouldBe` [(4, Just (Lognormal 1 1.5)), (2, Just (Triangular 0.5 1 1.5)), (2, Nothing)]
+        it "leaves the amount fixed, and says so, when the distribution does not read" $ do
+            (acts, warns) <- readSheet spreadSheet
+            [ex | act <- acts, ex@BiosphereExchange{} <- exchanges act, isNothing (exchangeSpread ex)] `shouldSatisfy` ((== 1) . length)
+            warns `shouldSatisfy` any (T.isInfixOf "row 'Methane, fossil': its lognormal distribution is left out")
 
     describe "a workbook with parameters" $ do
         it "keeps its project and database parameters, a database one replacing nothing it does not name" $
@@ -465,6 +478,24 @@ withFixture = withWorkbook fixtureBytes
 
 fixtureBytes :: BL.ByteString
 fixtureBytes = buildWorkbook [("data", sheet1Rows), ("reordered", sheet2Rows)]
+
+{- | One activity whose lines state distributions: a lognormal, a triangular,
+and a lognormal whose @loc@ is not the logarithm of the amount.
+-}
+spreadSheet :: [[Cell]]
+spreadSheet =
+    [ [CT "Activity", CT "Widget manufacturing"]
+    , [CT "production amount", CN 1]
+    , [CT "reference product", CT "widget"]
+    , [CT "location", CT "GLO"]
+    , [CT "unit", CT "kilogram"]
+    , [CT "Exchanges"]
+    , [CT "name", CT "amount", CT "reference product", CT "location", CT "unit", CT "categories", CT "type", CT "uncertainty type", CT "loc", CT "scale", CT "minimum", CT "maximum"]
+    , [CT "Widget manufacturing", CN 1, CT "widget", CT "GLO", CT "kilogram", CE, CT "production", CE, CE, CE, CE, CE]
+    , [CT "Carbon dioxide, fossil", CN 4, CE, CT "GLO", CT "kilogram", CT "air", CT "biosphere", CN 2, CN (log 4), CN (log 1.5), CE, CE]
+    , [CT "Steel production", CN 2, CT "steel", CT "GLO", CT "kilogram", CE, CT "technosphere", CN 5, CN 2, CE, CN 1, CN 3]
+    , [CT "Methane, fossil", CN 2, CE, CT "GLO", CT "kilogram", CT "air", CT "biosphere", CN 2, CN 2, CN (log 1.5), CE, CE]
+    ]
 
 {- | A worksheet whose block states one metadata key twice, with two values.
 A workbook can do that, and nothing in it says which value was meant.

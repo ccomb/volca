@@ -195,6 +195,7 @@ techInput fid unitId location =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 stubConfig :: DatabaseConfig

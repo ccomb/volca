@@ -990,8 +990,8 @@ emissionDb comp =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , BiosphereExchange bioU 0.5 unitU Emission "" Nothing Nothing Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , BiosphereExchange bioU 0.5 unitU Emission "" Nothing Nothing Nothing Nothing
                 ]
             )
             M.empty
@@ -1019,7 +1019,7 @@ casDb flows =
         }
   where
     bio = [BiosphereFlow (testUUID (0xd0 + i)) name (testUUID 0x01) M.empty cas Nothing comp | (i, (name, comp, cas)) <- zip [0 ..] flows]
-    exchange f = BiosphereExchange (bfId f) 0.5 (testUUID 0x01) (direction f) "" Nothing Nothing Nothing
+    exchange f = BiosphereExchange (bfId f) 0.5 (testUUID 0x01) (direction f) "" Nothing Nothing Nothing Nothing
     direction f
         | fmap compartmentName (bfCompartment f) == Just NaturalResource = Resource
         | otherwise = Emission
@@ -1058,8 +1058,8 @@ wasteDb mTreatment =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , WasteExchange wasteU 0.3 unitU False mTreatment ClaimByProduct "" Nothing Nothing Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , WasteExchange wasteU 0.3 unitU False mTreatment ClaimByProduct "" Nothing Nothing Nothing Nothing
                 ]
             )
             M.empty
@@ -1087,7 +1087,7 @@ activityOf name location unit lines' = Activity name [] [] M.empty M.empty locat
 
 -- | A product row, or an input bought from this supplier.
 lineOf :: UUID -> Double -> UUID -> TechRole -> Maybe UUID -> Exchange
-lineOf flow amount unit role supplier = TechnosphereExchange flow amount unit role supplier ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+lineOf flow amount unit role supplier = TechnosphereExchange flow amount unit role supplier ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 -- | A database of these activities, making and buying these products in these units.
 databaseOf :: [((UUID, UUID), Activity)] -> [TechnosphereFlow] -> [Unit] -> SimpleDatabase
@@ -1201,7 +1201,7 @@ twoTreatmentsDb =
             "CH"
             LocationDeclared
             "kg"
-            (packExchanges [TechnosphereExchange wasteU (-1.0) unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])
+            (packExchanges [TechnosphereExchange wasteU (-1.0) unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing])
             M.empty
             Nothing
             Nothing
@@ -1298,9 +1298,9 @@ designationDb =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , TechnosphereExchange elecU 2.0 unitU Input (Just marketU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , TechnosphereExchange ureaU 3.0 unitU Input Nothing ClaimByProduct "RER" Nothing Nothing Nothing M.empty noProperties Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , TechnosphereExchange elecU 2.0 unitU Input (Just marketU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , TechnosphereExchange ureaU 3.0 unitU Input Nothing ClaimByProduct "RER" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
                 ]
             )
             M.empty
@@ -1319,7 +1319,7 @@ designationDb =
             "IN"
             LocationDeclared
             "kg"
-            (packExchanges [TechnosphereExchange elecU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])
+            (packExchanges [TechnosphereExchange elecU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing])
             M.empty
             Nothing
             Nothing
@@ -1370,8 +1370,8 @@ allocationDb =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare 50 Nothing Nothing))) M.empty noProperties Nothing
-                , TechnosphereExchange matU 10.0 unitU Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare 50 Nothing Nothing))) M.empty noProperties Nothing Nothing
+                , TechnosphereExchange matU 10.0 unitU Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
                 ]
             )
             M.empty
@@ -1419,8 +1419,8 @@ zeroAllocationDb =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare 0 Nothing Nothing))) M.empty noProperties Nothing
-                , TechnosphereExchange matU 0.0 unitU Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing (Just (ShareDeclared (DeclaredShare 0 Nothing Nothing))) M.empty noProperties Nothing Nothing
+                , TechnosphereExchange matU 0.0 unitU Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
                 ]
             )
             M.empty
@@ -1471,8 +1471,8 @@ commentDb ped cmt =
             LocationDeclared
             "kg"
             ( packExchanges
-                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-                , TechnosphereExchange matU 2.0 unitU Input Nothing ClaimByProduct "" cmt ped Nothing M.empty noProperties Nothing
+                [ TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+                , TechnosphereExchange matU 2.0 unitU Input Nothing ClaimByProduct "" cmt ped Nothing M.empty noProperties Nothing Nothing
                 ]
             )
             M.empty
@@ -1513,7 +1513,7 @@ namedDb name =
             "GLO"
             LocationDeclared
             "kg"
-            (packExchanges [TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])
+            (packExchanges [TechnosphereExchange prodU 1.0 unitU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing])
             M.empty
             Nothing
             Nothing
@@ -1534,23 +1534,23 @@ gUnit = testUUID 0x53
 
 -- | A valid reference product output for the catalog above.
 refProd :: Exchange
-refProd = TechnosphereExchange gProd 1.0 gUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+refProd = TechnosphereExchange gProd 1.0 gUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 -- | A second reference product (on the material flow), an invalid second head.
 refProd2 :: Exchange
-refProd2 = TechnosphereExchange gMat 1.0 gUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+refProd2 = TechnosphereExchange gMat 1.0 gUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 -- | A plain material input (no reference product in the activity).
 matInput :: Exchange
-matInput = TechnosphereExchange gMat 2.0 gUnit Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+matInput = TechnosphereExchange gMat 2.0 gUnit Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 -- | An emission carrying a non-finite (+Infinity) amount.
 bioInf :: Exchange
-bioInf = BiosphereExchange gBio (1 / 0) gUnit Emission "" Nothing Nothing Nothing
+bioInf = BiosphereExchange gBio (1 / 0) gUnit Emission "" Nothing Nothing Nothing Nothing
 
 -- | A material input referencing a unit UUID absent from the unit registry.
 matMissingUnit :: Exchange
-matMissingUnit = TechnosphereExchange gMat 2.0 (testUUID 0xbad) Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+matMissingUnit = TechnosphereExchange gMat 2.0 (testUUID 0xbad) Input Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 {- | A one-activity database whose exchanges are supplied verbatim, against a
 fixed catalog (a reference product flow, a material flow, an emission flow, and

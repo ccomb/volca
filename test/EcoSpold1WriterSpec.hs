@@ -223,7 +223,7 @@ soloDb name prodU extra techs bios wastes =
         , sdbReferenceConvention = SignedReferences
         }
   where
-    ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     act = Activity name [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (ref : extra)) M.empty Nothing Nothing Nothing noDates noEdition
 
 -- | Empty database: no activities, no flows.
@@ -257,10 +257,10 @@ linkedDb link =
     supU = supplierLink
     conU = read "33333333-0000-4000-8000-000000000001"
     mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
-    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     supplier = mkAct "aaa supplier" supU []
     -- The consumer's input consumes the supplier's product and links to it.
-    consumer = mkAct "bbb consumer" conU [TechnosphereExchange supU 2.0 kgUnit Input (Just link) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing]
+    consumer = mkAct "bbb consumer" conU [TechnosphereExchange supU 2.0 kgUnit Input (Just link) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing]
 
 isBio :: Exchange -> Bool
 isBio = \case
@@ -272,7 +272,7 @@ selfBuyingDb :: SimpleDatabase
 selfBuyingDb = db{sdbActivities = M.adjust buysItself (supplierLink, supplierLink) (sdbActivities db)}
   where
     db = linkedDb supplierLink
-    buysItself a = a{activityLines = packExchanges (exchanges a ++ [TechnosphereExchange supplierLink 0.1 kgUnit Input (Just supplierLink) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing])}
+    buysItself a = a{activityLines = packExchanges (exchanges a ++ [TechnosphereExchange supplierLink 0.1 kgUnit Input (Just supplierLink) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing])}
 
 -- | Whether each input of a tenth, the one 'selfBuyingDb' adds, is bought from its own dataset's activity.
 fromItself :: SimpleDatabase -> [Bool]
@@ -336,8 +336,8 @@ coproductDb =
     prodBU = read "44444444-0000-4000-8000-00000000000b"
     conU = read "33333333-0000-4000-8000-000000000001"
     mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
-    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-    inputOnA = TechnosphereExchange prodAU 2.0 kgUnit Input (Just supU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+    inputOnA = TechnosphereExchange prodAU 2.0 kgUnit Input (Just supU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 {- | Two activities at one place, each making biogas beside a digestate of its
 own, and two engines each buying the biogas of one of them, as two digestions
@@ -380,8 +380,8 @@ twinsDb =
     engineC = read "88888888-0000-4000-8000-00000000000c"
     engineD = read "88888888-0000-4000-8000-00000000000d"
     mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
-    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-    buying supplier = TechnosphereExchange biogasU 2.0 kgUnit Input (Just supplier) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+    buying supplier = TechnosphereExchange biogasU 2.0 kgUnit Input (Just supplier) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 {- | Tap water made by two datasets, in Italy and in the Netherlands, and a
 consumer buying the Italian one through a link while stating no location, as an
@@ -418,8 +418,8 @@ tapWaterDb nlWaterU =
     nlU = read "66666666-0000-4000-8000-0000000000bb"
     conU = read "33333333-0000-4000-8000-000000000001"
     mkAct nm loc prodU exs = Activity nm [] [] M.empty M.empty loc LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
-    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
-    input = TechnosphereExchange waterU 0.07 kgUnit Input (Just itU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
+    input = TechnosphereExchange waterU 0.07 kgUnit Input (Just itU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 tapWaterU :: UUID
 tapWaterU = read "55555555-0000-4000-8000-000000000001"
@@ -1065,7 +1065,7 @@ spec = do
         it "writes an unlinked waste output as an elementary flow of medium waste" $ do
             let prodU = read "55555555-0000-4000-8000-000000000001" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a0" :: UUID
-                wasteEx = WasteExchange wasteU 0.3 kgUnit False Nothing ClaimByProduct "" Nothing Nothing Nothing
+                wasteEx = WasteExchange wasteU 0.3 kgUnit False Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing
                 wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             case roundTrip sdb of
@@ -1081,7 +1081,7 @@ spec = do
         it "writes a waste input as a technosphere input" $ do
             let prodU = read "55555555-0000-4000-8000-000000000002" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a1" :: UUID
-                wasteEx = WasteExchange wasteU 0.3 kgUnit True Nothing ClaimByProduct "" Nothing Nothing Nothing
+                wasteEx = WasteExchange wasteU 0.3 kgUnit True Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing
                 wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             case roundTrip sdb of
@@ -1098,7 +1098,7 @@ spec = do
             let prodU = read "55555555-0000-4000-8000-000000000003" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a2" :: UUID
                 treatU = read "55555555-0000-4000-8000-0000000000b2" :: UUID
-                wasteEx = WasteExchange wasteU 0.3 kgUnit False (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing
+                wasteEx = WasteExchange wasteU 0.3 kgUnit False (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing Nothing
                 wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
@@ -1109,7 +1109,7 @@ spec = do
             let prodU = read "55555555-0000-4000-8000-000000000004" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a3" :: UUID
                 treatU = read "55555555-0000-4000-8000-0000000000b3" :: UUID
-                wasteEx = WasteExchange wasteU 0.3 kgUnit True (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing
+                wasteEx = WasteExchange wasteU 0.3 kgUnit True (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing Nothing
                 wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
@@ -1118,7 +1118,7 @@ spec = do
         it "rejects an Infinity exchange amount rather than exporting it as 0.0" $ do
             let prodU = read "66666666-0000-4000-8000-000000000001" :: UUID
                 bioU = read "66666666-0000-4000-8000-0000000000c0" :: UUID
-                bioEx = BiosphereExchange bioU (1 / 0) kgUnit Emission "" Nothing Nothing Nothing
+                bioEx = BiosphereExchange bioU (1 / 0) kgUnit Emission "" Nothing Nothing Nothing Nothing
                 bios = M.singleton bioU (BiosphereFlow bioU "Carbon dioxide" kgUnit M.empty Nothing Nothing Nothing)
                 sdb = soloDb "leaky process" prodU [bioEx] M.empty bios M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
@@ -1129,7 +1129,7 @@ spec = do
             -- would re-parse it as a reference product (input → output flip).
             let prodU = read "77777777-0000-4000-8000-000000000001" :: UUID
                 refInU = read "77777777-0000-4000-8000-0000000000a0" :: UUID
-                refInEx = TechnosphereExchange refInU 1.0 kgUnit ReferenceInput Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+                refInEx = TechnosphereExchange refInU 1.0 kgUnit ReferenceInput Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
                 techs = M.singleton refInU (TechnosphereFlow refInU "waste to treat" kgUnit M.empty Nothing Nothing)
                 sdb = soloDb "treatment process" prodU [refInEx] techs M.empty M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
@@ -1140,7 +1140,7 @@ spec = do
             -- showFFloatTrim keeps it value-identical across the round-trip.
             let prodU = read "88888888-0000-4000-8000-000000000001" :: UUID
                 bioU = read "88888888-0000-4000-8000-0000000000c0" :: UUID
-                bioEx = BiosphereExchange bioU 3.3e-20 kgUnit Emission "" Nothing Nothing Nothing
+                bioEx = BiosphereExchange bioU 3.3e-20 kgUnit Emission "" Nothing Nothing Nothing Nothing
                 bios = M.singleton bioU (BiosphereFlow bioU "dioxin" kgUnit M.empty Nothing Nothing Nothing)
                 sdb = soloDb "trace emitter" prodU [bioEx] M.empty bios M.empty
             case roundTrip sdb of
@@ -1156,7 +1156,7 @@ spec = do
             -- representable and the guard must not reject it.
             let prodU = read "aaaa0000-0000-4000-8000-000000000001" :: UUID
                 bioU = read "aaaa0000-0000-4000-8000-0000000000c0" :: UUID
-                bioEx = BiosphereExchange bioU 5e-324 kgUnit Emission "" Nothing Nothing Nothing
+                bioEx = BiosphereExchange bioU 5e-324 kgUnit Emission "" Nothing Nothing Nothing Nothing
                 bios = M.singleton bioU (BiosphereFlow bioU "trace" kgUnit M.empty Nothing Nothing Nothing)
                 sdb = soloDb "subnormal emitter" prodU [bioEx] M.empty bios M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isRight
@@ -1167,7 +1167,7 @@ spec = do
             -- does not round-trip: the joined text survives, but the parser reads
             -- it back as one element. This pins that documented behaviour.
             let prodU = read "cccc0000-0000-4000-8000-000000000001" :: UUID
-                ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+                ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
                 act =
                     Activity
                         "documented process"

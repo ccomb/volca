@@ -589,6 +589,7 @@ tech fid amount role =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 bio :: Double -> Exchange
@@ -602,6 +603,7 @@ bio amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
 
 activity :: [Exchange] -> Activity

@@ -1056,6 +1056,7 @@ importedActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , TechnosphereExchange
                     { techFlowId = coproductId
@@ -1071,6 +1072,7 @@ importedActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , TechnosphereExchange
                     { techFlowId = supplierProdId
@@ -1086,6 +1088,7 @@ importedActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = co2Id
@@ -1096,6 +1099,7 @@ importedActivity =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = co2Id
@@ -1106,6 +1110,7 @@ importedActivity =
                     , bioComment = Just "second compartment"
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 , WasteExchange
                     { waFlowId = usedOilId
@@ -1118,6 +1123,7 @@ importedActivity =
                     , waComment = Nothing
                     , waPedigree = Nothing
                     , waFormula = Nothing
+                    , waSpread = Nothing
                     }
                 , WasteExchange
                     { waFlowId = usedOilId
@@ -1130,6 +1136,7 @@ importedActivity =
                     , waComment = Nothing
                     , waPedigree = Nothing
                     , waFormula = Nothing
+                    , waSpread = Nothing
                     }
                 ]
         , activityParameters = M.singleton "yield" (Parameter (CalculatedParameter "0.9 * 0.94" (Just 0.846)) Nothing "")
@@ -1157,6 +1164,7 @@ unlinkedMilk location amount =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | Used oil sent to no treatment named.
@@ -1173,6 +1181,7 @@ unlinkedOil =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 -- ---------------------------------------------------------------------------
@@ -1377,6 +1386,7 @@ treatmentWithHeat =
                             , techShare = Nothing
                             , techClassification = M.empty
                             , techProperties = noProperties
+                            , techSpread = Nothing
                             }
                        ]
         }
@@ -1411,6 +1421,7 @@ treatmentActivity =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty
@@ -1448,6 +1459,7 @@ supplierActivityAt actId prodId =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 , BiosphereExchange
                     { bioFlowId = co2Id
@@ -1458,6 +1470,7 @@ supplierActivityAt actId prodId =
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
+                    , bioSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty

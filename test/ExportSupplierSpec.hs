@@ -269,7 +269,7 @@ farmsOnly db = db{sdbActivities = M.filterWithKey (\(act, _) _ -> act `elem` [fa
 avoiding :: SimpleDatabase -> SimpleDatabase
 avoiding db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a ++ [avoided])}) (ginBU, fibreBU) (sdbActivities db)}
   where
-    avoided = TechnosphereExchange seedU 0.5 kgU AvoidedProduct (Just farmAU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+    avoided = TechnosphereExchange seedU 0.5 kgU AvoidedProduct (Just farmAU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 renamed :: Text -> Text -> SimpleDatabase -> SimpleDatabase
 renamed from to db = db{sdbActivities = M.map (\a -> if activityName a == from then a{activityName = to} else a) (sdbActivities db)}
@@ -296,10 +296,10 @@ activity name location exs =
     Activity name [] [] M.empty M.empty location LocationDeclared "kg" (packExchanges exs) M.empty Nothing Nothing Nothing noDates noEdition
 
 reference :: UUID -> Exchange
-reference flow = TechnosphereExchange flow 1.0 kgU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+reference flow = TechnosphereExchange flow 1.0 kgU ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 input :: UUID -> Maybe UUID -> Exchange
-input flow link = TechnosphereExchange flow 2.0 kgU Input link ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing
+input flow link = TechnosphereExchange flow 2.0 kgU Input link ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
 testUUID :: Word32 -> UUID
 testUUID n = UUID.fromWords n 0x4000 0x8000 1

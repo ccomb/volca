@@ -123,6 +123,7 @@ targetActivity name loc unit flowUUID =
                     , techShare = Nothing
                     , techClassification = M.empty
                     , techProperties = noProperties
+                    , techSpread = Nothing
                     }
                 ]
         , activityParameters = M.empty

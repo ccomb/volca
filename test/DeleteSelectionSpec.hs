@@ -795,6 +795,7 @@ refOut actUUID prodUUID =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 -- | An input exchange linking to a supplier's @(supplierActUUID, supplierProdUUID)@.
@@ -814,6 +815,7 @@ inputFrom supplierActUUID supplierProdUUID =
         , techShare = Nothing
         , techClassification = M.empty
         , techProperties = noProperties
+        , techSpread = Nothing
         }
 
 {- | A waste output linking to a treatment activity's
@@ -833,6 +835,7 @@ wasteOut treatmentActUUID treatmentProdUUID =
         , waComment = Nothing
         , waPedigree = Nothing
         , waFormula = Nothing
+        , waSpread = Nothing
         }
 
 mkActivity :: Text -> Text -> M.Map Text Text -> [Exchange] -> Activity
@@ -1257,4 +1260,5 @@ emits flow amount =
         , bioComment = Nothing
         , bioPedigree = Nothing
         , bioFormula = Nothing
+        , bioSpread = Nothing
         }
