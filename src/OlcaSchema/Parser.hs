@@ -371,7 +371,7 @@ data Outcome = NoFormula | Agrees | Diverges !Double | Refused !Text
 
 readProcess :: Context -> P.Process -> Either [Unreadable] ReadProcess
 readProcess cx p = case partitionEithers (zipWith (readLine cx p env) [0 ..] (P.prExchanges p)) of
-    ([], lines') -> Right (assemble cx p env (envNotices <> formulaNotices p lines') (oneLinePerProduct lines'))
+    ([], lines') -> Right (assemble cx p env (envNotices <> formulaNotices p lines' <> mergeNotices p lines') (oneLinePerProduct lines'))
     (failures, _) -> Left failures
   where
     env :: M.Map Text Double
@@ -427,17 +427,15 @@ byName qs = M.fromList [(T.toLower (P.paName q), q) | q <- qs]
 
 {- | A product a process lists on several lines is one output of their sum,
 on the first of them, as openLCA adds them up; it is the reference if any
-of them is. ponytail: a causal factor naming a dropped line's internal id
+of them is. It keeps the distribution its lines share, and none when they
+differ ('mergeNotices'). ponytail: a causal factor naming a dropped line's internal id
 becomes a stray factor; redirect it to the kept line if a package shows one.
 -}
 oneLinePerProduct :: [Line] -> [Line]
 oneLinePerProduct lines' = zipWith renumbered [0 ..] [merged ln | ln <- lines', not (isProduct ln) || isFirst ln]
   where
-    isProduct :: Line -> Bool
-    isProduct ln = offers (P.flType (lnFlow ln)) (P.rxSide (lnRaw ln))
-
     byFlow :: M.Map UUID (NE.NonEmpty Line)
-    byFlow = groupInOrder [(P.flId (lnFlow ln), ln) | ln <- lines', isProduct ln]
+    byFlow = productLines lines'
 
     isFirst :: Line -> Bool
     isFirst ln = (lnAt . NE.head <$> M.lookup (P.flId (lnFlow ln)) byFlow) == Just (lnAt ln)
@@ -448,8 +446,29 @@ oneLinePerProduct lines' = zipWith renumbered [0 ..] [merged ln | ln <- lines', 
 
     merged :: Line -> Line
     merged ln = case M.lookup (P.flId (lnFlow ln)) byFlow of
-        Just same | isProduct ln, length same > 1 -> ln{lnAmount = sum (lnAmount <$> same), lnFormula = Nothing, lnRaw = (lnRaw ln){P.rxReference = any (P.rxReference . lnRaw) same}}
+        Just same | isProduct ln, length same > 1 -> ln{lnAmount = sum (lnAmount <$> same), lnFormula = Nothing, lnRaw = (lnRaw ln){P.rxReference = any (P.rxReference . lnRaw) same, P.rxSpread = if spreadsDiffer same then Right Nothing else P.rxSpread (lnRaw ln)}}
         _ -> ln
+
+isProduct :: Line -> Bool
+isProduct ln = offers (P.flType (lnFlow ln)) (P.rxSide (lnRaw ln))
+
+-- | The lines of each product a process lists, in their order.
+productLines :: [Line] -> M.Map UUID (NE.NonEmpty Line)
+productLines lines' = groupInOrder [(P.flId (lnFlow ln), ln) | ln <- lines', isProduct ln]
+
+-- | Whether lines added into one state different distributions, in factors of their amounts.
+spreadsDiffer :: NE.NonEmpty Line -> Bool
+spreadsDiffer (first' NE.:| others) = any ((/= spreadOfLine first') . spreadOfLine) others
+  where
+    spreadOfLine = fromRight Nothing . lineSpread . lnRaw
+
+-- | Each product whose lines, added into one, state different distributions: the sum is read at a fixed amount.
+mergeNotices :: P.Process -> [Line] -> [Notice]
+mergeNotices p lines' =
+    [ SpreadUnread (P.prName p <> " · " <> P.flName (lnFlow (NE.head same)) <> ": lines of different distributions, added into one")
+    | same <- M.elems (productLines lines')
+    , spreadsDiffer same
+    ]
 
 readLine :: Context -> P.Process -> M.Map Text Double -> Int -> P.RawExchange -> Either Unreadable Line
 readLine cx p env at raw = do

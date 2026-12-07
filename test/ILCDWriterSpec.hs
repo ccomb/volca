@@ -469,15 +469,12 @@ spec = describe "ILCD.Writer round-trip" $ do
             back <- roundTrip spread
             statedSpreads spread `shouldSatisfy` (not . null)
             statedSpreads back `shouldBe` statedSpreads spread
-        it "is written with a lognormal's squared deviation rounded to the field's three decimals, which the export notes say" $ do
+        it "is written with a lognormal's squared deviation rounded to the field's three decimals" $ do
             db <- loadFixture
             let spread = spreadEveryLineWith [either (error . T.unpack) id (lognormalSpread 1.03)] db
                 deviations sdb = [g | act <- M.elems (sdbActivities sdb), ex <- exchanges act, Just s <- [exchangeSpread ex], Lognormal _ g <- [uncertaintyAt 1 s]]
             back <- roundTrip spread
             deviations back `shouldSatisfy` (\gs -> not (null gs) && all (\g -> abs (g - sqrt 1.061) < 1e-12) gs)
-            case writeILCDArchiveWithNotes defaultWriteOptions spread of
-                Left err -> expectationFailure (T.unpack err)
-                Right (_, notes) -> filter (T.isInfixOf "rounded to the three decimals" . enSentence) notes `shouldSatisfy` (not . null)
         it "is left out where ILCD's fields cannot state it, a normal, and the export notes say so" $ do
             db <- loadFixture
             let spread = spreadEveryLineWith [either (error . T.unpack) id (normalSpread 0.1)] db
@@ -786,6 +783,23 @@ spec = describe "ILCD.Writer round-trip" $ do
             notes `shouldBe` filter ((/= Refused) . enLevel) notes
             map (BS.isInfixOf "<parameter name=\"u\">2.0</parameter>") model `shouldBe` [True]
             schemaErrors [(path, bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path] >>= (`shouldBe` "")
+
+        it "say which processes merge lines of different distributions at a fixed amount" $ do
+            db <- withParameters <$> loadFixture
+            let (opts, _) = modelled db db
+                lognormal = either (error . T.unpack) id (lognormalSpread 1.5)
+                uniform = either (error . T.unpack) id (uniformSpread 0.8 1.2)
+                -- Two lines bought of the other maker of the fixture's one product.
+                (buyer, seller) = case M.keys (sdbActivities db) of
+                    first' : (other, _) : _ -> (first', other)
+                    _ -> error "the fixture holds fewer than two processes"
+                bought spread ex = withSpread (Just spread) ex{techRole = Input, techActivityLinkId = Just seller, techAmount = 1}
+                twice act = case filter exchangeIsReference (exchanges act) of
+                    reference@TechnosphereExchange{} : _ -> act{activityLines = packExchanges (exchanges act <> [bought lognormal reference, bought uniform reference])}
+                    _ -> error "the buyer has no product reference"
+                repeated = db{sdbActivities = M.adjust twice buyer (sdbActivities db)}
+            (_, notes) <- either (fail . T.unpack) pure (packaged opts repeated)
+            map enSentence notes `shouldSatisfy` any (T.isInfixOf "lines of different distributions")
 
         it "refuse a life cycle model whose scenario moves an amount its written process cannot follow" $ do
             db <- withParameters <$> loadFixture

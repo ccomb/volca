@@ -19,7 +19,6 @@ module ILCD.Parameters (
     ilcdNames,
     Spread (..),
     spreadOf,
-    roundedSpreadOf,
     uncertaintyOf,
     statedUncertainty,
 ) where
@@ -181,8 +180,9 @@ data Spread = Spread
 
 {- | A value's spread as ILCD's fields write it, when they can: uniform, a
 triangle peaking halfway between its bounds as ILCD's does, or lognormal
-around the value itself, when its geometric deviation squared holds in the
-three decimals the field keeps. A normal spread is not written: the field
+around the value itself, its geometric deviation squared rounded to the
+three decimals the field keeps, which moves the deviation by less than
+0.03 %, and below 100. A normal spread is not written: the field
 states twice its deviation, and whether relative to the value or not, the
 schema leaves open.
 -}
@@ -195,29 +195,11 @@ spreadOf value = \case
         | Expr.agrees mean value
         , gsd * gsd < 100
         , let written = threeDecimals (gsd * gsd)
-        , fmap sqrt (readAmount written) `agreesWith` gsd ->
+        , maybe False (> 1) (readAmount written) ->
             Just (Spread "log-normal" Nothing Nothing (Just written))
     Triangular{} -> Nothing
     Lognormal{} -> Nothing
     Normal{} -> Nothing
-  where
-    agreesWith :: Maybe Double -> Double -> Bool
-    agreesWith read' x = maybe False (`Expr.agrees` x) read'
-
-{- | An exchange's spread as ILCD's fields write it: 'spreadOf', and a
-lognormal whose squared deviation the field keeps only to three decimals
-written rounded, which moves the deviation by less than 0.03 %.
--}
-roundedSpreadOf :: Double -> Uncertainty -> Maybe Spread
-roundedSpreadOf value u = case (spreadOf value u, u) of
-    (Just exact, _) -> Just exact
-    (Nothing, Lognormal mean gsd)
-        | Expr.agrees mean value
-        , gsd * gsd < 100
-        , let written = threeDecimals (gsd * gsd)
-        , maybe False (> 1) (readAmount written) ->
-            Just (Spread "log-normal" Nothing Nothing (Just written))
-    (Nothing, _) -> Nothing
 
 -- | A number with at most three decimals, trailing zeros left out.
 threeDecimals :: Double -> Text

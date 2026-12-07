@@ -24,10 +24,10 @@ unit                  kilogram
 Parameters
 name   amount   formula ...
 Exchanges
-name   amount   reference product   location   unit   categories   type           comment  database  formula
+name   amount   reference product   location   unit   categories   type           comment  database  formula   uncertainty type  loc  scale  minimum  maximum
 ...    1        <product>           GLO        kg                  production              <db>
 ...    0.5      <supplier product>  RoW        kg                  technosphere            <db>      2 * loss
-Water  1.6e-4                       GLO        m3     air           biosphere               <db>
+Water  1.6e-4                       GLO        m3     air           biosphere               <db>                2                 ...  ...
 
 @
 
@@ -660,8 +660,8 @@ bought from an activity of the workbook names that activity and the location
 of its block, as Brightway links them. Any other row names the
 workbook, with @name@ carrying the supplier activity where the source named
 one and repeating the flow name where it did not; a supplier named with no
-product leaves @reference product@ empty. The last column is the line's
-formula, if it has one.
+product leaves @reference product@ empty. Then come the line's formula, if
+it has one, and its distribution, if it states one.
 -}
 exchangeRow :: WriterConfig -> SimpleDatabase -> Activity -> Maker -> Maybe Text -> Exchange -> Maybe [Cell]
 exchangeRow cfg db act maker formula = \case
