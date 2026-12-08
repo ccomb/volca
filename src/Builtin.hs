@@ -14,6 +14,7 @@ module Builtin (
     builtinGeographies,
     builtinChemSynonyms,
     builtinSimaProSubcompartments,
+    builtinOpenLcaUnits,
     BuiltinMethod (..),
     builtinMethods,
     builtinMethodName,
@@ -68,6 +69,10 @@ builtinChemSynonyms = decode L.chemSynonymsCsv
 -- | SimaPro's word for each canonical place, as @data/simapro_subcompartments.csv@ writes it.
 builtinSimaProSubcompartments :: BL.ByteString
 builtinSimaProSubcompartments = decode L.simaProSubcompartmentsCsv
+
+-- | openLCA's reference unit groups, properties and units, one row per unit.
+builtinOpenLcaUnits :: BL.ByteString
+builtinOpenLcaUnits = decode L.openLcaUnitsCsv
 
 -- | The method collections the binary carries, each a columnar method CSV.
 data BuiltinMethod = BuiltinPlainIndicators

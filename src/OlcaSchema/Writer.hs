@@ -80,6 +80,7 @@ import qualified Database.ExportFormulas as EF
 import qualified Expr
 import ILCD.Writer (exportedFlows, ilcdProcessUUID, sharedActivityUUIDs, splitWarnings)
 import OlcaSchema.Parser (shippedScenarios)
+import OlcaSchema.ReferenceUnits (ReferenceGroup (..), ReferenceUnit (..), referenceUnitFor, shippedReferenceUnits)
 import Parametric (shareFormulas)
 import Types
 import UnitConversion (UnitConfig, convertUnit)
@@ -111,6 +112,8 @@ data Context = Context
     -- ^ The location codes written.
     , cxFormulas :: EF.Exported
     -- ^ The parameters and formulas written, which read the lines' factors back from this context.
+    , cxReference :: !(M.Map UUID (ReferenceGroup, ReferenceUnit))
+    -- ^ Each unit of the database openLCA holds under its reference identifiers, by the engine's unit.
     }
 
 data OutType = OutProduct | OutWaste | OutElementary !(Maybe Compartment)
@@ -126,11 +129,12 @@ data OutFlow = OutFlow
 context :: UnitConfig -> SimpleDatabase -> Context
 context units db = cx
   where
-    cx = Context{cxDb = db, cxFlows = flows, cxShared = sharedActivityUUIDs db, cxUnits = units, cxPlaces = places, cxLocations = written, cxFormulas = EF.exportFormulas Expr.OpenLca factorOf db}
+    cx = Context{cxDb = db, cxFlows = flows, cxShared = sharedActivityUUIDs db, cxUnits = units, cxPlaces = places, cxLocations = written, cxFormulas = EF.exportFormulas Expr.OpenLca factorOf db, cxReference = reference}
     -- A line refused here refuses the export, so its factor is never written.
     factorOf :: (UUID, UUID) -> Exchange -> EF.Scaled
     factorOf key ex = EF.Times (either (const 1) lnFactor (maybe (Left (NoFlow "")) (\act -> lineOf cx act ex) (M.lookup key (sdbActivities db))))
     uses = locationUses db
+    reference = M.mapMaybe (referenceUnitFor units shippedReferenceUnits . unitName) (sdbUnits db)
     written = S.toList (S.fromList [M.findWithDefault code code places | code <- M.keys uses])
     places =
         M.fromList
@@ -442,14 +446,17 @@ warnings cx processes = splitWarnings (cxDb cx) <> EF.formulaWarnings (cxFormula
 documents :: Context -> [Written] -> [(FilePath, BS.ByteString)]
 documents cx written =
     ("openlca.json", encode (pairs ("schemaVersion" .= (2 :: Int))))
-        : [("unit_groups/" <> uuidPath (groupId u), encode (unitGroupDoc u)) | u <- units]
-            <> [("flow_properties/" <> uuidPath (propertyId u), encode (propertyDoc u)) | u <- units]
+        : [("unit_groups/" <> uuidPath (groupId u), encode (unitGroupDoc u)) | u <- minted']
+            <> [("flow_properties/" <> uuidPath (propertyId u), encode (propertyDoc u)) | u <- minted']
+            <> [("unit_groups/" <> uuidPath (rgId g), encode (referenceGroupDoc g)) | g <- groups]
+            <> [("flow_properties/" <> uuidPath (rgProperty g), encode (referencePropertyDoc g)) | g <- groups]
             <> [("flows/" <> uuidPath (ofId f), encode (flowDoc cx f)) | f <- M.elems (cxFlows cx)]
             <> [("locations/" <> uuidPath (locationId c), encode (locationDoc c)) | c <- cxLocations cx]
             <> [("processes/" <> uuidPath (wrId w), encode (processDoc cx w)) | w <- written]
             <> [("parameters/" <> uuidPath (parameterId Global name), encode (parameterDoc Global (name, p))) | (name, p) <- M.toList (EF.exDatabase (cxFormulas cx))]
   where
-    units = M.elems (sdbUnits (cxDb cx))
+    minted' = [u | u <- M.elems (sdbUnits (cxDb cx)), M.notMember (unitId u) (cxReference cx)]
+    groups = M.elems (M.fromList [(rgId g, g) | (g, _) <- M.elems (cxReference cx)])
     uuidPath u = UUID.toString u <> ".json"
 
 -- | Where a parameter is defined: the database, or one process.
@@ -620,7 +627,7 @@ productSystems cx saved written =
 
         targetUnit :: OutFlow -> Series
         targetUnit flow = case M.lookup (ofUnit flow) (sdbUnits (cxDb cx)) of
-            Just u -> pair "targetUnit" (ref "Unit" (unitId u) (unitName u)) <> pair "targetFlowProperty" (ref "FlowProperty" (propertyId u) (unitName u))
+            Just u -> pair "targetUnit" (writtenUnit cx u) <> pair "targetFlowProperty" (writtenProperty cx u)
             Nothing -> mempty
 
     processRef :: Written -> Encoding
@@ -723,6 +730,44 @@ groupId, propertyId :: Unit -> UUID
 groupId = minted "unit-group" . unitId
 propertyId = minted "flow-property" . unitId
 
+-- | A unit as written: openLCA's own where it holds one, else the one this package mints.
+writtenUnit :: Context -> Unit -> Encoding
+writtenUnit cx u = case M.lookup (unitId u) (cxReference cx) of
+    Just (_, r) -> ref "Unit" (ruId r) (ruName r)
+    Nothing -> ref "Unit" (unitId u) (unitName u)
+
+-- | The flow property a unit measures, as written: its openLCA group's, else the one this package mints.
+writtenProperty :: Context -> Unit -> Encoding
+writtenProperty cx u = case M.lookup (unitId u) (cxReference cx) of
+    Just (g, _) -> ref "FlowProperty" (rgProperty g) (rgPropertyName g)
+    Nothing -> ref "FlowProperty" (propertyId u) (unitName u)
+
+referenceGroupDoc :: ReferenceGroup -> Encoding
+referenceGroupDoc g =
+    pairs $
+        "@type" .= ("UnitGroup" :: Text)
+            <> "@id" .= UUID.toText (rgId g)
+            <> "name" .= rgName g
+            <> pair "defaultFlowProperty" (ref "FlowProperty" (rgProperty g) (rgPropertyName g))
+            <> pair "units" (list id (unitDoc True (rgReference g) : map (unitDoc False) (rgOthers g)))
+  where
+    unitDoc isRef r =
+        pairs $
+            "@type" .= ("Unit" :: Text)
+                <> "@id" .= UUID.toText (ruId r)
+                <> "name" .= ruName r
+                <> "conversionFactor" .= ruFactor r
+                <> (if isRef then "isRefUnit" .= True else mempty)
+
+referencePropertyDoc :: ReferenceGroup -> Encoding
+referencePropertyDoc g =
+    pairs $
+        "@type" .= ("FlowProperty" :: Text)
+            <> "@id" .= UUID.toText (rgProperty g)
+            <> "name" .= rgPropertyName g
+            <> "flowPropertyType" .= ("PHYSICAL_QUANTITY" :: Text)
+            <> pair "unitGroup" (ref "UnitGroup" (rgId g) (rgName g))
+
 ref :: Text -> UUID -> Text -> Encoding
 ref kind u name = pairs ("@type" .= kind <> "@id" .= UUID.toText u <> "name" .= name)
 
@@ -770,12 +815,9 @@ flowDoc cx f =
     factor u =
         pairs $
             "@type" .= ("FlowPropertyFactor" :: Text)
-                <> pair "flowProperty" (unitRef "FlowProperty" propertyId u)
+                <> pair "flowProperty" (maybe (ref "FlowProperty" u "") (writtenProperty cx) (M.lookup u (sdbUnits (cxDb cx))))
                 <> "conversionFactor" .= (1 :: Double)
                 <> "isRefFlowProperty" .= True
-    unitRef kind toId u = case M.lookup u (sdbUnits (cxDb cx)) of
-        Just unit -> ref kind (toId unit) (unitName unit)
-        Nothing -> ref kind u ""
 
 locationDoc :: Text -> Encoding
 locationDoc code =
@@ -831,9 +873,9 @@ exchangeDoc cx internalId (formula, ln) =
             <> maybe mempty (nonEmpty "description") (lnComment ln)
   where
     flow = lnFlow ln
-    unitRefs = case M.lookup (ofUnit flow) (sdbUnits (cxDb cx)) of
-        Just u -> pair "unit" (ref "Unit" (unitId u) (unitName u)) <> pair "flowProperty" (ref "FlowProperty" (propertyId u) (unitName u))
-        Nothing -> pair "unit" (ref "Unit" (ofUnit flow) "")
+    {- The unit alone: openLCA finds it among the units of the flow's reference
+    property, whichever property a database that already holds the flow gave it. -}
+    unitRefs = pair "unit" (maybe (ref "Unit" (ofUnit flow) "") (writtenUnit cx) (M.lookup (ofUnit flow) (sdbUnits (cxDb cx))))
     -- openLCA leaves a boolean out when it is false.
     flag key on = if on then key .= True else mempty
 

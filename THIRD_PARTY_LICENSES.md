@@ -31,6 +31,18 @@ from the system and not distributed with the binary. The compiler's runtime
 code linked on Linux, libgcc, is under the GCC Runtime Library Exception,
 which sets no condition on the binary.
 
+## Data
+
+| Data | File | License | Text |
+|---|---|---|---|
+| openLCA reference units, by GreenDelta GmbH | `data/openlca_units.csv` | CC-BY-SA-4.0 | [CC-BY-SA-4.0.txt](licenses/CC-BY-SA-4.0.txt) |
+
+The engine writes openLCA packages with the unit groups, flow properties and
+units every openLCA database holds, under their identifiers. The file joins
+the three tables of the openLCA reference data
+(<https://github.com/GreenDelta/data>, folder `refdata`, commit `8c1b799a`)
+into one row per unit, and is distributed under the same license.
+
 ## Haskell direct dependencies
 
 The following table covers the direct `build-depends` of `volca.cabal`'s

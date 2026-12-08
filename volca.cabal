@@ -177,6 +177,7 @@ library
                      , ILCD.Parser
                      , OlcaSchema.Package
                      , OlcaSchema.Parser
+                     , OlcaSchema.ReferenceUnits
                      , OlcaSchema.Writer
                      , ILCD.Writer
                      , Database.Crate
@@ -512,6 +513,7 @@ test-suite lca-tests
                      , LicenceSpec
                      , TermsSpec
                      , ExportSpec
+                     , ReferenceUnitsSpec
                      , ExportNoteSpec
                      , ExportHandlerSpec
                      , CrateSpec

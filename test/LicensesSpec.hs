@@ -31,6 +31,9 @@ spec = describe "/api/v1/licenses payload" $ do
     it "names GMP under the LGPL on every platform" $
         licenseOf "GMP (GNU MP)" `shouldBe` Just (String "LGPL-3.0-or-later")
 
+    it "names the openLCA reference units under their own license" $
+        licenseOf "openLCA reference units (data)" `shouldBe` Just (String "CC-BY-SA-4.0")
+
     it "names musl only where the binary is built on it" $
         isJust (licenseOf "musl") `shouldBe` (os == "linux")
 

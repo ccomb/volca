@@ -67,6 +67,7 @@ nativeLibraries =
     , NativeLibrary "libffi" "MIT" "Copyright (c) 1996-2025 Anthony Green, Red Hat, Inc and others." "https://sourceware.org/libffi/" [linux]
     , NativeLibrary "ncurses" "X11" "Copyright 2018-2024 Thomas E. Dickey, Copyright 1998-2018 Free Software Foundation, Inc." "https://invisible-island.net/ncurses/" [linux]
     , NativeLibrary "MinGW-w64 runtime" "ZPL-2.1 and others" "Copyright (c) 2009-2013 by the mingw-w64 project" "https://www.mingw-w64.org/" [windows]
+    , NativeLibrary "openLCA reference units (data)" "CC-BY-SA-4.0" "GreenDelta GmbH" "https://github.com/GreenDelta/data" everywhere
     ]
   where
     -- macOS loads zlib, libffi and ncurses from the system: they are not distributed.
