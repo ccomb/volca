@@ -48,7 +48,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (AllocatedActivity, AllocationRefusal, allocatedActivity, asAllocated, describeRefusal, producerKeyBy)
-import Draw (Factor (..), Iteration, LineKey (..), Seed, drawFactor, drawKey, factorValue, lineKeyAt)
+import Draw (DrawnLine, Factor (..), Iteration, IterationHash, LineKey (..), Seed, drawFactor, drawKey, drawnLineAt, drawnLineKey, factorValue, iterationHash)
 import Types
 import UnitConversion (UnitConfig, convertUnit, missingConversion, unitKey)
 
@@ -363,7 +363,7 @@ data UncertainCell = UncertainCell
     , ucColumn :: !ProcessId
     , ucValue :: !Double
     , ucSpread :: !Spread
-    , ucLine :: !LineKey
+    , ucLine :: !DrawnLine
     }
     deriving (Eq, Show)
 
@@ -371,14 +371,14 @@ data UncertainCell = UncertainCell
 data UncertainLink = UncertainLink
     { ulLink :: !Int
     , ulSpread :: !Spread
-    , ulLine :: !LineKey
+    , ulLine :: !DrawnLine
     }
     deriving (Eq, Show)
 
 -- | Every line of a database whose amount a run draws, where it enters the matrices.
 data UncertainIndex = UncertainIndex
-    { uiTechnosphere :: ![UncertainCell]
-    , uiBiosphere :: ![UncertainCell]
+    { uiTechnosphere :: !(V.Vector UncertainCell)
+    , uiBiosphere :: !(V.Vector UncertainCell)
     , uiLinks :: ![UncertainLink]
     , uiNoColumn :: ![NoColumn]
     }
@@ -394,10 +394,12 @@ data NoColumn = NoColumn
     }
     deriving (Eq, Show)
 
--- | What one iteration adds beside the loaded entries, and how many of its draws were cut at zero.
+{- | What one iteration adds beside the loaded entries, and the lines whose
+draw it cut at zero: a line counted once, however many cells its shares enter.
+-}
 data DrawnCells = DrawnCells
-    { dcAdded :: ![SparseTriple]
-    , dcCutAtZero :: !Int
+    { dcAdded :: !(VU.Vector SparseTriple)
+    , dcCutAtZero :: !(S.Set LineKey)
     }
     deriving (Eq, Show)
 
@@ -411,8 +413,8 @@ an amount of zero.
 uncertainIndex :: UnitConfig -> Database -> UncertainIndex
 uncertainIndex unitConfig db =
     UncertainIndex
-        { uiTechnosphere = concat [mapMaybe (cell j act (divisor j act)) (technosphereLines rows) | (j, act, Right rows) <- columns]
-        , uiBiosphere = concat [mapMaybe (cell j act (divisor j act)) (biosphereLines rows) | (j, act, Right rows) <- columns]
+        { uiTechnosphere = V.fromList (concat [mapMaybe (cell j act (divisor j act)) (technosphereLines rows) | (j, act, Right rows) <- columns])
+        , uiBiosphere = V.fromList (concat [mapMaybe (cell j act (divisor j act)) (biosphereLines rows) | (j, act, Right rows) <- columns])
         , uiLinks = mapMaybe linked (zip [0 ..] (dbCrossDBLinks db))
         , uiNoColumn = [NoColumn j why | (j, _, Left why) <- columns]
         }
@@ -438,9 +440,9 @@ uncertainIndex unitConfig db =
     cell :: ProcessId -> Activity -> Double -> LineRow Int32 -> Maybe UncertainCell
     cell j act columnDivisor line = do
         spread <- exchangeSpread (lineExchange line)
-        key <- lineKeyAt (activityOf j) (exchanges act) (linePosition line)
+        drawn <- drawnLineAt (activityOf j) (exchanges act) (linePosition line)
         let value = exchangeAmount (lineExchange line) * lineFactor line / columnDivisor
-        if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread key)
+        if value == 0 then Nothing else Just $! UncertainCell (lineRow line) j value spread drawn
 
     linked :: (Int, CrossDBLink) -> Maybe UncertainLink
     linked (n, link) = do
@@ -448,20 +450,28 @@ uncertainIndex unitConfig db =
         pid <- findProcessId db (cdlConsumerActUUID link) (cdlConsumerProdUUID link)
         let lines' = exchanges (dbActivities db V.! fromIntegral pid)
         spread <- exchangeSpread =<< listToMaybe (drop position lines')
-        key <- lineKeyAt (cdlConsumerActUUID link) lines' position
-        Just (UncertainLink n spread key)
+        drawn <- drawnLineAt (cdlConsumerActUUID link) lines' position
+        Just $! UncertainLink n spread drawn
 
 {- | What one iteration adds to the cells of the lines it draws, as entries to
-add beside the loaded ones, which the solver sums with them; and how many
-draws were cut at zero.
+add beside the loaded ones, which the solver sums with them; and the lines
+whose draw it cut at zero.
 -}
-drawnCells :: Seed -> Iteration -> [UncertainCell] -> DrawnCells
-drawnCells seed iteration = foldr step (DrawnCells [] 0)
+drawnCells :: Seed -> Iteration -> V.Vector UncertainCell -> DrawnCells
+drawnCells seed iteration cells =
+    DrawnCells
+        { dcAdded = VU.convert (V.zipWith added cells factors)
+        , dcCutAtZero = S.fromList [drawnLineKey (ucLine c) | (c, CutAtZero) <- V.toList (V.zip cells factors)]
+        }
   where
-    step :: UncertainCell -> DrawnCells -> DrawnCells
-    step c (DrawnCells added cut) =
-        let factor = drawFactor (drawKey seed iteration (ucLine c)) (ucSpread c)
-         in DrawnCells (SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1)) : added) (if factor == CutAtZero then cut + 1 else cut)
+    factors :: V.Vector Factor
+    factors = V.map (\c -> drawFactor (drawKey ofIteration (ucLine c)) (ucSpread c)) cells
+
+    ofIteration :: IterationHash
+    ofIteration = iterationHash seed iteration
+
+    added :: UncertainCell -> Factor -> SparseTriple
+    added c factor = SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1))
 
 {- | What the columns of these processes change in M = I − A from one
 database to the other: each column with the entries it adds to M, by row,
