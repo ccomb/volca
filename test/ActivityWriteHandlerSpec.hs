@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Tests for the endpoints that change a database's activities
@@ -32,7 +33,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchive)
-import Database.Author (authoredActivityUUID, authoredProductUUID)
+import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
 
 import API.MCP (callTool, noRequestId)
 import API.Types (
@@ -51,6 +52,7 @@ import API.Types (
     SetSupplierAPI (..),
     SetWetMassAPI (..),
     TechInputAPI (..),
+    toExchangeEdits,
  )
 import App.Env (AppEnv (..), runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
@@ -84,6 +86,7 @@ import Types (
     TechRole (..),
     TechnosphereFlow (..),
     UUID,
+    Uncertainty (..),
     Unit (..),
     exchanges,
     noDates,
@@ -97,6 +100,15 @@ import Usage (anonymous)
 
 spec :: Spec
 spec = do
+    describe "an amount set on the wire" $
+        it "replaces the distribution with spread, removes it with removeSpread, and refuses both" $ do
+            let lognormal = Lognormal 3 1.5
+                set spread removing = toExchangeEdits noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3, saSpread = spread, saRemoveSpread = removing}]}
+                spreadOf = fmap (map (\case SetAmount _ _ _ edit -> Just edit; _ -> Nothing))
+            spreadOf (set Nothing Nothing) `shouldBe` Right [Just KeepSpread]
+            spreadOf (set (Just lognormal) Nothing) `shouldBe` Right [Just (ReplaceSpread lognormal)]
+            spreadOf (set Nothing (Just True)) `shouldBe` Right [Just RemoveSpread]
+            spreadOf (set (Just lognormal) (Just True)) `shouldBe` Left ["an amount set gives a distribution or removes it, not both"]
     writingSpec
     editingSpec
     documentingSpec
@@ -119,7 +131,7 @@ writingSpec = describe "writing activities over HTTP" $ do
             let broken =
                     cheese
                         { aiProductUnit = "furlong"
-                        , aiInputs = [TechInputAPI{tiProvider = "nope", tiAmount = 1, tiUnit = Nothing, tiComment = Nothing}]
+                        , aiInputs = [TechInputAPI{tiProvider = "nope", tiAmount = 1, tiUnit = Nothing, tiComment = Nothing, tiSpread = Nothing}]
                         }
             res <- create env "authored" [broken]
             case res of
@@ -278,11 +290,11 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
 
     it "reports each part of an edit separately" $
         withWritableDb $ \env -> do
-            let addMilk = TechInputAPI{tiProvider = supplierPid, tiAmount = 2, tiUnit = Nothing, tiComment = Nothing}
+            let addMilk = TechInputAPI{tiProvider = supplierPid, tiAmount = 2, tiUnit = Nothing, tiComment = Nothing, tiSpread = Nothing}
             res <-
                 edit env "authored" supplierPid $
                     noEdits
-                        { eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3}]
+                        { eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3, saSpread = Nothing, saRemoveSpread = Nothing}]
                         , eerAddInputs = [addMilk]
                         }
             case res of
@@ -441,7 +453,7 @@ refusedWith needle = either ((needle `isInfixOf`) . bodyOf) (const False)
 
 documentingSpec :: Spec
 documentingSpec = describe "documenting the changes made to a database" $ do
-    let setCo2 amount note = noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = amount}], eerNote = note}
+    let setCo2 amount note = noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = amount, saSpread = Nothing, saRemoveSpread = Nothing}], eerNote = note}
         history env = fmap (map (\h -> (dheNote h, dheDetails h))) <$> runHandler (runApp env (databaseHistoryHandler "authored"))
         modification env = do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
@@ -470,7 +482,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
         let camplone = either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha"))
             cited = object ["document" .= ("Camplone 2025" :: Text), "page" .= (7 :: Int), "passage" .= ("63 kg N/ha" :: Text)]
             recorded env = fmap (map (\h -> (dheVia h, dheSource h))) <$> runHandler (runApp env (databaseHistoryHandler "authored"))
-            setAmounts = toJSON [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3}]
+            setAmounts = toJSON [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3, saSpread = Nothing, saRemoveSpread = Nothing}]
             call env name args = callTool anonymous (aeDbManager env) [] Nothing Nothing noRequestId name (KM.fromList (("database", String "authored") : args))
             mcpEdit env args = call env "edit_exchanges" ([("process_id", String supplierPid), ("set_amounts", setAmounts)] <> args)
             refused = isInfixOf "\"isError\":true"
@@ -558,7 +570,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
 
     it "reads each edit of a batch against the amounts the edits before it left" $
         withWritableDb $ \env -> do
-            void (edit env "authored" supplierPid noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3}, SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 4}]})
+            void (edit env "authored" supplierPid noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3, saSpread = Nothing, saRemoveSpread = Nothing}, SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 4, saSpread = Nothing, saRemoveSpread = Nothing}]})
             history env
                 `shouldReturn` Right [(Nothing, ["Flow \"Carbon dioxide\": amount from 1.2 set to 3.0", "Flow \"Carbon dioxide\": amount from 3.0 set to 4.0"])]
 
@@ -661,7 +673,7 @@ cheese =
         , aiProductName = "cheese"
         , aiProductAmount = 1
         , aiProductUnit = "kg"
-        , aiInputs = [TechInputAPI{tiProvider = supplierPid, tiAmount = 8, tiUnit = Nothing, tiComment = Nothing}]
+        , aiInputs = [TechInputAPI{tiProvider = supplierPid, tiAmount = 8, tiUnit = Nothing, tiComment = Nothing, tiSpread = Nothing}]
         , aiBiosphere = []
         , aiWasteOutputs = []
         }
@@ -677,6 +689,7 @@ emission =
         , beAmount = 0.5
         , beUnit = Just "kg"
         , beComment = Nothing
+        , beSpread = Nothing
         }
 
 {- | The identity the engine will mint for an activity input, the same

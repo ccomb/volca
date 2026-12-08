@@ -146,6 +146,14 @@ spec = do
                     Just (String m) -> m `shouldSatisfy` T.isInfixOf "cheese, at dairy (FR)"
                     other -> expectationFailure ("no message: " <> show other)
 
+        it "asks for the amount of a line whose distribution is stated, and judges the distribution against the typed one" $
+            withCheese $ \env -> do
+                let spread = "spread" .= object ["distribution" .= ("lognormal" :: Text), "geometricMean" .= (4 :: Double), "geometricSd" .= (1.5 :: Double)]
+                asked <- call env showsForms "edit_exchanges" (addMilk [spread])
+                at ["resultType"] (result asked) `shouldBe` Just (String "input_required")
+                typedFour <- call env (typed "accept" [("add_inputs-0", Number 4)]) "edit_exchanges" (addMilk [spread])
+                isError typedFour `shouldBe` False
+
         it "adds the line with the typed amount, and the history says the person typed it" $
             withCheese $ \env -> do
                 r <- call env (typed "accept" [("add_inputs-0", Number 0.42)]) "edit_exchanges" (addMilk [])

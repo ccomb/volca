@@ -39,7 +39,7 @@ import Test.Hspec
 
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -632,7 +632,7 @@ spec = describe "persisting an edit" $ do
                 keys <- processKeysOf manager "bafu-like"
                 co2 <- co2Of manager
                 before <- emissionsBy manager "bafu-like"
-                let missing = SetAmount (SelectBiosphere (mkUUID 999)) 5 FromCall
+                let missing = SetAmount (SelectBiosphere (mkUUID 999)) 5 FromCall KeepSpread
                     requests = case setCo2 co2 keys of
                         first' :| (second' : rest) -> first' :| ((fst second', [missing]) : rest)
                         whole -> whole
@@ -646,7 +646,7 @@ spec = describe "persisting an edit" $ do
                 keys <- processKeysOf manager "bafu-like"
                 co2 <- co2Of manager
                 let twice = head' keys
-                outcome <- editActivities manager "bafu-like" noOrigin nothingStated ((twice, [SetAmount (SelectBiosphere co2) 1 FromCall]) :| [(twice, [SetAmount (SelectBiosphere co2) 2 FromCall])])
+                outcome <- editActivities manager "bafu-like" noOrigin nothingStated ((twice, [SetAmount (SelectBiosphere co2) 1 FromCall KeepSpread]) :| [(twice, [SetAmount (SelectBiosphere co2) 2 FromCall KeepSpread])])
                 void (first refusalMessage outcome) `shouldSatisfy` failsWith "more than once"
                 readJournal home `shouldReturn` Right []
 
@@ -886,7 +886,7 @@ porridge milled =
         , aaProductName = "porridge"
         , aaProductAmount = 1
         , aaProductUnit = "kg"
-        , aaExchanges = [AuthoredLine (AuthoredTechInput milled 0.5 Nothing Nothing) FromCall]
+        , aaExchanges = [AuthoredLine (AuthoredTechInput milled 0.5 Nothing Nothing Nothing) FromCall]
         }
 
 bakery :: [Text]
@@ -1021,7 +1021,7 @@ co2Of manager = do
 
 -- | Set the emission of each process to its rank: 1, 2, 3.
 setCo2 :: UUID -> [Text] -> NonEmpty (Text, [ExchangeEdit])
-setCo2 co2 keys = case zipWith (\key amount -> (key, [SetAmount (SelectBiosphere co2) amount FromCall])) keys [1 ..] of
+setCo2 co2 keys = case zipWith (\key amount -> (key, [SetAmount (SelectBiosphere co2) amount FromCall KeepSpread])) keys [1 ..] of
     request : rest -> request :| rest
     [] -> ("the fixture has no processes", []) :| []
 

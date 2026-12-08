@@ -1420,6 +1420,7 @@ class Client:
         """
         batch = [activities] if isinstance(activities, ActivityInput) else list(activities)
         self._require_wire(5, "create_activities", engine_hint="0.9.5")
+        self._require_spread_wire(batch, "create_activities")
         target = self._db(db_name)
         return self._json(
             self._session.post(
@@ -1456,6 +1457,7 @@ class Client:
         kept beside the reason. Needs wire revision 111.
         """
         self._require_wire(5, "replace_activity", engine_hint="0.9.5")
+        self._require_spread_wire([activity], "replace_activity")
         target = self._db(db_name)
         return self._json(
             self._session.put(
@@ -1680,6 +1682,11 @@ class Client:
             )
         )
 
+    def _require_spread_wire(self, activities: "list[ActivityInput]", method: str) -> None:
+        """An engine below wire 140 ignores a line's distribution and answers success."""
+        if any(line.spread is not None for a in activities for line in [*a.inputs, *a.biosphere, *a.waste_outputs]):
+            self._require_wire(140, f"{method}(a line with a distribution)", engine_hint="0.21.0")
+
     def _require_edit_wire(self, edit: ActivityEdit, feature: str) -> None:
         """Refuse, before sending it, an edit the engine is too old to make."""
         if edit.name is not None or edit.location is not None or edit.description is not None:
@@ -1696,6 +1703,10 @@ class Client:
             self._require_wire(89, f"{feature}(set_wet_masses=)", engine_hint="0.16.1")
         if edit.set_suppliers:
             self._require_wire(108, f"{feature}(set_suppliers=)", engine_hint="0.17.0")
+        if any(a.spread is not None or a.remove_spread for a in edit.set_amounts) or any(
+            line.spread is not None for line in [*edit.add_inputs, *edit.add_biosphere, *edit.add_waste_outputs]
+        ):
+            self._require_wire(140, f"{feature}(a distribution set, added or removed)", engine_hint="0.21.0")
 
     # -- Changing a method collection of one's own -------------------------
 

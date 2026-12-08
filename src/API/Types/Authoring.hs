@@ -33,6 +33,7 @@ import Database.Author (
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
+    SpreadEdit (..),
  )
 import GHC.Generics
 import Types (
@@ -73,6 +74,8 @@ data TechInputAPI = TechInputAPI
     , tiAmount :: Double
     , tiUnit :: Maybe Text
     , tiComment :: Maybe Text
+    , tiSpread :: Maybe Uncertainty
+    -- ^ The distribution of the amount, in the numbers of the amount as stated
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped TechInputAPI)
@@ -97,6 +100,7 @@ data BioExchangeAPI = BioExchangeAPI
     , beAmount :: Double
     , beUnit :: Maybe Text
     , beComment :: Maybe Text
+    , beSpread :: Maybe Uncertainty
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped BioExchangeAPI)
@@ -110,6 +114,7 @@ data WasteOutputAPI = WasteOutputAPI
     , woAmount :: Double
     , woUnit :: Maybe Text
     , woComment :: Maybe Text
+    , woSpread :: Maybe Uncertainty
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped WasteOutputAPI)
@@ -187,10 +192,16 @@ data ExchangeSelectorAPI = ExchangeSelectorAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ExchangeSelectorAPI)
 
--- | The lines to restate, and the amount to restate them to.
+{- | The lines to restate, and the amount to restate them to. A line keeps its
+distribution, which then spreads the new amount by the same factors, unless
+@spread@ gives another one, in the numbers of the new amount, or
+@removeSpread@ takes it away.
+-}
 data SetAmountAPI = SetAmountAPI
     { saSelect :: ExchangeSelectorAPI
     , saAmount :: Double
+    , saSpread :: Maybe Uncertainty
+    , saRemoveSpread :: Maybe Bool
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetAmountAPI)
@@ -496,6 +507,7 @@ toTechInput ti =
         , atiAmount = tiAmount ti
         , atiUnit = tiUnit ti
         , atiComment = tiComment ti
+        , atiSpread = tiSpread ti
         }
 
 toWasteOutput :: WasteOutputAPI -> AuthoredExchange
@@ -505,6 +517,7 @@ toWasteOutput wo =
         , awAmount = woAmount wo
         , awUnit = woUnit wo
         , awComment = woComment wo
+        , awSpread = woSpread wo
         }
 
 -- | One bad line can be bad both ways at once; both complaints travel.
@@ -518,6 +531,7 @@ toBio be = case (bioFlowRef be, bioDirection (beDirection be)) of
                 , abAmount = beAmount be
                 , abUnit = beUnit be
                 , abComment = beComment be
+                , abSpread = beSpread be
                 }
     (flow, direction) -> Left (leftList flow <> leftList direction)
   where
@@ -594,7 +608,12 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
             , ActivityLocation <$> maybeToList (eerSetLocation req)
             , ActivityDescription <$> maybeToList (eerSetDescription req)
             ]
-    toSetAmount i sa = (\selector -> SetAmount selector (saAmount sa) (amountFrom SetAmounts i)) <$> toSelector (saSelect sa)
+    toSetAmount i sa = SetAmount <$> toSelector (saSelect sa) <*> pure (saAmount sa) <*> pure (amountFrom SetAmounts i) <*> spreadEdit sa
+    spreadEdit sa = case (saSpread sa, saRemoveSpread sa) of
+        (Just _, Just True) -> Left ["an amount set gives a distribution or removes it, not both"]
+        (Just given, _) -> Right (ReplaceSpread given)
+        (Nothing, Just True) -> Right RemoveSpread
+        (Nothing, _) -> Right KeepSpread
     toSetFormula sf = flip SetFormula (sfFormula sf) <$> toSelector (sfSelect sf)
     toSetSupplier ss = flip SetSupplier (ssProvider ss) <$> toSelector (ssSelect ss)
     toSetProperty prop named value = case UUID.fromText named of

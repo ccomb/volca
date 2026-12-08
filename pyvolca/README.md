@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 139** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 140** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -3160,6 +3160,7 @@ the flow's own unit.
 | `sub_compartment` | `str \| None` | None |
 | `unit` | `str \| None` | None |
 | `comment` | `str \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 
 #### Methods
 
@@ -3167,13 +3168,13 @@ the flow's own unit.
 
 Retired name of `from_id`. Still works, and says so.
 
-##### `BioExchange.from_id(flow: str, direction: BioDirection | str, amount: float, *, unit: str | None = None, comment: str | None = None) -> BioExchange`
+##### `BioExchange.from_id(flow: str, direction: BioDirection | str, amount: float, *, unit: str | None = None, comment: str | None = None, spread: Uncertainty | None = None) -> BioExchange`
 
 An exchange on a flow the database already declares, by its identifier.
 
 `Client.search_flows` is where identifiers come from.
 
-##### `BioExchange.from_name(name: str, compartment: str, direction: BioDirection | str, amount: float, unit: str, *, sub_compartment: str | None = None, comment: str | None = None) -> BioExchange`
+##### `BioExchange.from_name(name: str, compartment: str, direction: BioDirection | str, amount: float, unit: str, *, sub_compartment: str | None = None, comment: str | None = None, spread: Uncertainty | None = None) -> BioExchange`
 
 An exchange on the flow this name, compartment and unit address.
 
@@ -4860,10 +4861,16 @@ refused with its position.
 
 The lines to restate, and what to restate them to.
 
+A line keeps its distribution, which then spreads the new amount by the
+same factors, unless ``spread`` gives another one, in the numbers of the
+new amount, or ``remove_spread`` takes it away.
+
 | Field | Type | Default |
 |-------|------|---------|
 | `select` | `ExchangeSelector` | _required_ |
 | `amount` | `float` | _required_ |
+| `spread` | `Uncertainty \| None` | None |
+| `remove_spread` | `bool` | False |
 
 ### `SetFormula`
 
@@ -5133,7 +5140,8 @@ One product an activity consumes, named by the process that supplies it.
 activity UUID when that activity has a single product), the same address
 every read endpoint hands out. The flow follows from the supplier, so it is
 never stated separately. ``unit`` defaults to the supplier's own reference
-unit; another one is fine as long as it converts.
+unit; another one is fine as long as it converts. ``spread`` is how the
+amount varies, in the numbers of the amount as stated.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -5141,6 +5149,7 @@ unit; another one is fine as long as it converts.
 | `amount` | `float` | _required_ |
 | `unit` | `str \| None` | None |
 | `comment` | `str \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 
 ### `TechnosphereExchange`
 
@@ -5262,7 +5271,7 @@ via `TechnosphereExchange`.
 One residue an activity hands to a treatment process.
 
 ``provider`` names that treatment process, exactly as a `TechInput`
-names its producer.
+names its producer. ``spread`` is how the amount varies, in its own numbers.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -5270,6 +5279,7 @@ names its producer.
 | `amount` | `float` | _required_ |
 | `unit` | `str \| None` | None |
 | `comment` | `str \| None` | None |
+| `spread` | `Uncertainty \| None` | None |
 
 ## Functions
 

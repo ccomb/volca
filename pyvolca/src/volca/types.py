@@ -3499,13 +3499,15 @@ class TechInput:
     activity UUID when that activity has a single product), the same address
     every read endpoint hands out. The flow follows from the supplier, so it is
     never stated separately. ``unit`` defaults to the supplier's own reference
-    unit; another one is fine as long as it converts.
+    unit; another one is fine as long as it converts. ``spread`` is how the
+    amount varies, in the numbers of the amount as stated.
     """
 
     provider: str
     amount: float
     unit: str | None = None
     comment: str | None = None
+    spread: Uncertainty | None = None
 
     def to_wire(self) -> dict:
         return _drop_none(
@@ -3514,6 +3516,7 @@ class TechInput:
                 "amount": self.amount,
                 "unit": self.unit,
                 "comment": self.comment,
+                "spread": self.spread.to_wire() if self.spread else None,
             }
         )
 
@@ -3541,6 +3544,7 @@ class BioExchange:
     sub_compartment: str | None = None
     unit: str | None = None
     comment: str | None = None
+    spread: Uncertainty | None = None
 
     def __post_init__(self) -> None:
         if (self.flow is None) == (self.name is None):
@@ -3569,6 +3573,7 @@ class BioExchange:
         *,
         unit: str | None = None,
         comment: str | None = None,
+        spread: Uncertainty | None = None,
     ) -> "BioExchange":
         """An exchange on a flow the database already declares, by its identifier.
 
@@ -3580,6 +3585,7 @@ class BioExchange:
             flow=flow,
             unit=unit,
             comment=comment,
+            spread=spread,
         )
 
     @classmethod
@@ -3593,6 +3599,7 @@ class BioExchange:
         *,
         sub_compartment: str | None = None,
         comment: str | None = None,
+        spread: Uncertainty | None = None,
     ) -> "BioExchange":
         """An exchange on the flow this name, compartment and unit address.
 
@@ -3618,6 +3625,7 @@ class BioExchange:
             sub_compartment=sub_compartment,
             unit=unit,
             comment=comment,
+            spread=spread,
         )
 
     @classmethod
@@ -3674,6 +3682,7 @@ class BioExchange:
                 "amount": self.amount,
                 "unit": self.unit,
                 "comment": self.comment,
+                "spread": self.spread.to_wire() if self.spread else None,
             }
         )
 
@@ -3683,13 +3692,14 @@ class WasteOutput:
     """One residue an activity hands to a treatment process.
 
     ``provider`` names that treatment process, exactly as a :class:`TechInput`
-    names its producer.
+    names its producer. ``spread`` is how the amount varies, in its own numbers.
     """
 
     provider: str
     amount: float
     unit: str | None = None
     comment: str | None = None
+    spread: Uncertainty | None = None
 
     def to_wire(self) -> dict:
         return _drop_none(
@@ -3698,6 +3708,7 @@ class WasteOutput:
                 "amount": self.amount,
                 "unit": self.unit,
                 "comment": self.comment,
+                "spread": self.spread.to_wire() if self.spread else None,
             }
         )
 
@@ -3826,13 +3837,31 @@ class ExchangeSelector:
 
 @dataclass(frozen=True)
 class SetAmount:
-    """The lines to restate, and what to restate them to."""
+    """The lines to restate, and what to restate them to.
+
+    A line keeps its distribution, which then spreads the new amount by the
+    same factors, unless ``spread`` gives another one, in the numbers of the
+    new amount, or ``remove_spread`` takes it away.
+    """
 
     select: ExchangeSelector
     amount: float
+    spread: Uncertainty | None = None
+    remove_spread: bool = False
+
+    def __post_init__(self) -> None:
+        if self.spread is not None and self.remove_spread:
+            raise ValueError("an amount set gives a distribution or removes it, not both")
 
     def to_wire(self) -> dict:
-        return {"select": self.select.to_wire(), "amount": self.amount}
+        return _drop_none(
+            {
+                "select": self.select.to_wire(),
+                "amount": self.amount,
+                "spread": self.spread.to_wire() if self.spread else None,
+                "removeSpread": True if self.remove_spread else None,
+            }
+        )
 
 
 @dataclass(frozen=True)
