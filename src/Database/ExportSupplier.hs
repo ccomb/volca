@@ -45,6 +45,7 @@ import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Data.Indexing (groupInOrder)
 import Database.Allocation (producerKeyOf, productsMade)
 import Database.CrossLinking (IndexedDatabase (..), SupplierEntry (..), findSupplierByActivityProduct, normalizeText)
+import OlcaSchema.ProductKey (OpenLcaProduct)
 import Types
 
 -- | A supplier in another database, as a writer names it.
@@ -66,6 +67,8 @@ data Elsewhere = Elsewhere
     them: a format that names an activity and a place alone cannot tell the
     supplier from them.
     -}
+    , elOpenLcaProduct :: !(Maybe OpenLcaProduct)
+    -- ^ The supplier's product as openLCA identifies it, for a database that came from openLCA.
     }
     deriving (Eq, Show)
 
@@ -101,7 +104,7 @@ dependenciesOf indexed db = do
     elsewhere :: ((UUID, UUID, Int), CrossDBLink) -> Either Text ((UUID, UUID, Int), Elsewhere)
     elsewhere (key@(act, prod, _), l) =
         case findSupplierByActivityProduct (maybe [] pure (M.lookup source indexed)) supplier of
-            ((e, _) : _) -> Right (key, Elsewhere source (seActivityName e) (seLocation e) (seRefSign e) (twinsOf e) (seUnit e) (namesakesOf e))
+            ((e, _) : _) -> Right (key, Elsewhere source (seActivityName e) (seLocation e) (seRefSign e) (twinsOf e) (seUnit e) (namesakesOf e) (seOpenLcaProduct e))
             [] -> Left (refusal act prod ("its supplier in " <> source <> " is not loaded"))
       where
         source = cdlSourceDatabase l

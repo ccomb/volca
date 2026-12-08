@@ -24,6 +24,7 @@ module Database.Export (
     bytesOf,
     extentOf,
     namedAfterLinks,
+    ProductIdentity (..),
     MethodExportFormat (..),
     parseMethodExportFormat,
     serializeMethodCollection,
@@ -37,6 +38,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -62,6 +64,7 @@ import qualified Method.WriterCSV as MWC
 import qualified Method.WriterILCD as MWI
 import qualified Method.WriterOlcaSchema as MWO
 import qualified Method.WriterSimaPro as MW
+import OlcaSchema.ProductKey (OpenLcaProduct (..))
 import qualified OlcaSchema.Writer as OLCA
 import SimaPro.Parser (generateUnitUUID)
 import qualified SimaPro.Writer as SP
@@ -275,10 +278,44 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
         , kept > 0
         ]
     (linked, linkWarnings) = case dependencies of
-        Right deps -> map changed <$> namedAfterLinks units (referenceConventionOf fmt) deps (dbCrossDBLinks db) (toSimpleDatabase db)
+        Right deps -> (<> openLcaProductNotes identity deps) . map changed <$> namedAfterLinks units (referenceConventionOf fmt) identity deps (dbCrossDBLinks db) (toSimpleDatabase db)
         Left _ -> (toSimpleDatabase db, [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
+    identity = if fmt == OpenLcaPackage then AsOpenLca else AsTheEngine
     -- The EcoSpold 1 writer writes no parameter: what it writes as values is said.
     valuesOnlyWith own = fmap (,own <> valuesOnly sdb)
+
+{- | The identifier a line bought from a dependency names its product by: the
+engine's, or the one openLCA gives it, under which alone an openLCA package
+links the line to a supplier openLCA imported.
+-}
+data ProductIdentity = AsTheEngine | AsOpenLca
+
+productIdOf :: ProductIdentity -> UUID -> Maybe OpenLcaProduct -> UUID
+productIdOf AsOpenLca _ (Just (Proven key)) = key
+productIdOf AsOpenLca _ (Just (Assumed key)) = key
+productIdOf _ own _ = own
+
+{- | What naming the bought products as openLCA does leaves open: a product
+whose key rests on its database's spelling, a supplier of a file of several
+products, which keeps the engine's identifier, and a treatment openLCA may hold
+as a waste, which the line buys as a product.
+-}
+openLcaProductNotes :: ProductIdentity -> Dependencies -> [ExportNote]
+openLcaProductNotes AsTheEngine _ = []
+openLcaProductNotes AsOpenLca (Dependencies deps) =
+    [ note
+    | (kept, note) <-
+        [ (assumed, itemized Changed (T.pack (show (length assumed)) <> " suppliers name their product as openLCA would under the spelling of their database, their own identifier proving none:") assumed)
+        , (unkeyed, itemized Unlinked (T.pack (show (length unkeyed)) <> " suppliers make one of several products of one file, which openLCA identifies by one of them, and keep the engine's identifier: their lines may not link in openLCA:") unkeyed)
+        , (keyed, changed "The inputs bought from a database that came from openLCA name their product as openLCA does. One bought from a treatment is written as a bought product: where the openLCA database holds that treatment's product as a waste, the line links to no provider.")
+        ]
+    , not (null kept)
+    ]
+  where
+    suppliers = S.toList (S.fromList [(elOpenLcaProduct e, elActivity e <> " {" <> elLocation e <> "}") | e <- M.elems deps])
+    assumed = [named | (Just (Assumed _), named) <- suppliers]
+    unkeyed = [named | (Just Unkeyed, named) <- suppliers]
+    keyed = [named | (Just _, named) <- suppliers]
 
 {- | Each input a dependency supplies, written under that supplier's product
 and identity rather than under the name its source gave it.
@@ -303,8 +340,8 @@ the database does: SimaPro's +3 kg sent to it is EcoSpold 2's -3 kg. A line a
 relink mapping turned (its @direction@ column) is written turned. A turned
 line's formula is dropped and said too.
 -}
-namedAfterLinks :: UnitConfig -> ReferenceConvention -> Dependencies -> [CrossDBLink] -> SimpleDatabase -> (SimpleDatabase, [Text])
-namedAfterLinks units target (Dependencies deps) links sdb0 = foldl' answer (sdb0, []) links
+namedAfterLinks :: UnitConfig -> ReferenceConvention -> ProductIdentity -> Dependencies -> [CrossDBLink] -> SimpleDatabase -> (SimpleDatabase, [Text])
+namedAfterLinks units target identity (Dependencies deps) links sdb0 = foldl' answer (sdb0, []) links
   where
     answer :: (SimpleDatabase, [Text]) -> CrossDBLink -> (SimpleDatabase, [Text])
     answer (sdb, said) link = fromMaybe (sdb, said) $ do
@@ -322,7 +359,7 @@ namedAfterLinks units target (Dependencies deps) links sdb0 = foldl' answer (sdb
             -- The consumer's own unit: the supplier's lives in another database's table.
             supplied =
                 consumerFlow
-                    { tfId = cdlSupplierProdUUID link
+                    { tfId = productIdOf identity (cdlSupplierProdUUID link) (elOpenLcaProduct supplier)
                     , tfName = cdlFlowName link
                     , tfUnitId = if bridged then unitId linkUnit else tfUnitId consumerFlow
                     , tfSynonyms = M.empty

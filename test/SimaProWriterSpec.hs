@@ -734,7 +734,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
 
     it "refuses a supplier of a dependency the file's own product row would name" $
         serializeSimaProCSV
-            defaultWriterConfig{wcDependencies = Dependencies (M.singleton (testUUID 0x30, testUUID 0xa2, 1) (Elsewhere "background" "market for electricity, medium voltage" "IN" PositiveReference [] "" []))}
+            defaultWriterConfig{wcDependencies = Dependencies (M.singleton (testUUID 0x30, testUUID 0xa2, 1) (Elsewhere "background" "market for electricity, medium voltage" "IN" PositiveReference [] "" [] Nothing))}
             (unlinkedElectricity designationDb)
             `shouldSatisfy` either ("the file makes" `T.isInfixOf`) (const False)
 

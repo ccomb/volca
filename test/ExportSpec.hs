@@ -24,11 +24,12 @@ import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day, fromGregorian)
 import qualified Data.UUID as UUID
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
+import OlcaSchema.ProductKey (OpenLcaProduct (..))
 import Test.Hspec
 
 import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
 import qualified Database as DB
-import Database.Export (Beyond (..), Exported (..), ExportedAs (..), MethodExportFormat (..), bytesOf, namedAfterLinks, serializeDatabase, serializeMethodCollection)
+import Database.Export (Beyond (..), Exported (..), ExportedAs (..), MethodExportFormat (..), ProductIdentity (..), bytesOf, namedAfterLinks, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
 import Database.FlowRenaming (Decision (..), RenamingTables (..), ReportRow (..), renameContext)
 import Database.FlowTarget (FlowTarget (..), Subcompartments (..), flowTargetFromSimaPro, simaProFlowId)
@@ -158,53 +159,61 @@ spec = describe "Database.Export dispatcher" $ do
 
     describe "an input linked to another database" $ do
         it "is written under the supplier's product and pointed at it, in the unit it was written in" $ do
-            let (sdb, said) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid)]) [linkAt 1 gridAct 1 "MJ"] spinning
+            let (sdb, said) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid)]) [linkAt 1 gridAct 1 "MJ"] spinning
             (\ex -> (techFlowId ex, techActivityLinkId ex, techAmount ex, techUnitId ex)) (lineAt 1 sdb)
                 `shouldBe` (gridProd, Just gridAct, 33.336, mjU)
             fmap (\f -> (tfName f, tfUnitId f)) (M.lookup gridProd (sdbTechFlows sdb)) `shouldBe` Just ("Electricity, medium voltage, at grid", mjU)
             said `shouldBe` []
 
+        it "names the product as openLCA does for an openLCA package, the supplier's database having come from openLCA" $ do
+            let key = UUID.fromWords 7 7 7 7
+                named identity known = techFlowId (lineAt 1 (fst (namedAfterLinks energyUnits SignedReferences identity (suppliers [(1, grid{elOpenLcaProduct = known})]) [linkAt 1 gridAct 1 "MJ"] spinning)))
+            named AsOpenLca (Just (Proven key)) `shouldBe` key
+            named AsOpenLca (Just (Assumed key)) `shouldBe` key
+            named AsOpenLca (Just Unkeyed) `shouldBe` gridProd
+            named AsTheEngine (Just (Proven key)) `shouldBe` gridProd
+
         it "is written in the unit its supplier makes the product in, where the table converts to it" $ do
-            let (sdb, said) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid{elUnit = "kWh"})]) [linkAt 1 gridAct 1 "MJ"] spinning
+            let (sdb, said) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid{elUnit = "kWh"})]) [linkAt 1 gridAct 1 "MJ"] spinning
             (\ex -> (round (techAmount ex * 1e6) :: Integer, techUnitId ex)) (lineAt 1 sdb) `shouldBe` (9260000, kwhU)
             fmap tfUnitId (M.lookup gridProd (sdbTechFlows sdb)) `shouldBe` Just kwhU
             said `shouldBe` []
 
         it "is written in its supplier's spelling of a unit the table converts at 1" $ do
             let spellings = either (error . T.unpack) id (buildFromCSV (BLC.pack "name,dimension,factor\nkg,mass,1.0\nMJ,energy,1.0\nmegajoule,energy,1.0\n"))
-                (sdb, _) = namedAfterLinks spellings SignedReferences (suppliers [(1, grid{elUnit = "megajoule"})]) [linkAt 1 gridAct 1 "MJ"] spinning
+                (sdb, _) = namedAfterLinks spellings SignedReferences AsTheEngine (suppliers [(1, grid{elUnit = "megajoule"})]) [linkAt 1 gridAct 1 "MJ"] spinning
                 line = lineAt 1 sdb
             (techAmount line, unitName <$> M.lookup (techUnitId line) (sdbUnits sdb)) `shouldBe` (33.336, Just "megajoule")
 
         it "is written in the link's unit when a relink bridged two measures, and says its formula is dropped" $ do
-            let (sdb, said) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid)]) [linkAt 1 gridAct 0.5 "kg"] spinning
+            let (sdb, said) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid)]) [linkAt 1 gridAct 0.5 "kg"] spinning
             (\ex -> (techAmount ex, techUnitId ex, isNothing (techFormula ex))) (lineAt 1 sdb) `shouldBe` (16.668, kgU, True)
             said `shouldSatisfy` any (T.isInfixOf "formula")
 
         it "is written converted when a relink row stated a ratio between units the table reads as one" $ do
             -- 0.599 MJ of cold per MJ of heat: the link asks 1 / 0.599 MJ of the supplier per MJ written.
-            let (sdb, said) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid)]) [linkAt 1 gridAct (1 / 0.599) "MJ"] spinning
+            let (sdb, said) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid)]) [linkAt 1 gridAct (1 / 0.599) "MJ"] spinning
             (\ex -> (round (techAmount ex * 1e6) :: Integer, techUnitId ex, isNothing (techFormula ex))) (lineAt 1 sdb) `shouldBe` (55652755, mjU, True)
             said `shouldSatisfy` any (T.isInfixOf "formula")
 
         it "changes sign, and says its formula is dropped, when the format reads a line sent to a treatment the other way" $ do
             let treatment = grid{elReferenceSign = NegativeReference}
-                (positive, said) = namedAfterLinks energyUnits PositiveReferences (suppliers [(1, treatment)]) [linkAt 1 gridAct 1 "MJ"] spinning
-                (signed, _) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, treatment)]) [linkAt 1 gridAct 1 "MJ"] spinning
+                (positive, said) = namedAfterLinks energyUnits PositiveReferences AsTheEngine (suppliers [(1, treatment)]) [linkAt 1 gridAct 1 "MJ"] spinning
+                (signed, _) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, treatment)]) [linkAt 1 gridAct 1 "MJ"] spinning
             (\ex -> (techAmount ex, isNothing (techFormula ex))) (lineAt 1 positive) `shouldBe` (-33.336, True)
             said `shouldSatisfy` any (T.isInfixOf "opposite sign")
             techAmount (lineAt 1 signed) `shouldBe` 33.336
 
         it "is written turned, and says its formula is dropped, when a relink mapping turned it" $ do
             -- A mapping row's direction: the link asks the supplier for -1 per unit written.
-            let (signed, said) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid)]) [linkAt 1 gridAct (-1) "MJ"] spinning
-                (positive, _) = namedAfterLinks energyUnits PositiveReferences (suppliers [(1, grid)]) [linkAt 1 gridAct (-1) "MJ"] spinning
+            let (signed, said) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid)]) [linkAt 1 gridAct (-1) "MJ"] spinning
+                (positive, _) = namedAfterLinks energyUnits PositiveReferences AsTheEngine (suppliers [(1, grid)]) [linkAt 1 gridAct (-1) "MJ"] spinning
             (\ex -> (techAmount ex, isNothing (techFormula ex))) (lineAt 1 signed) `shouldBe` (-33.336, True)
             said `shouldSatisfy` any (T.isInfixOf "opposite sign")
             techAmount (lineAt 1 positive) `shouldBe` (-33.336)
 
         it "takes the supplier of its own link when two lines of one product have two" $ do
-            let (sdb, _) = namedAfterLinks energyUnits SignedReferences (suppliers [(1, grid), (2, grid)]) [linkAt 1 gridAct 1 "MJ", linkAt 2 otherAct 1 "MJ"] spinning
+            let (sdb, _) = namedAfterLinks energyUnits SignedReferences AsTheEngine (suppliers [(1, grid), (2, grid)]) [linkAt 1 gridAct 1 "MJ", linkAt 2 otherAct 1 "MJ"] spinning
             fmap techActivityLinkId (lookupLine 1 sdb) `shouldBe` Just (Just gridAct)
             fmap techActivityLinkId (lookupLine 2 sdb) `shouldBe` Just (Just otherAct)
 
@@ -416,7 +425,7 @@ marketLines :: SimpleDatabase -> [(Double, UUID.UUID)]
 marketLines db = [(exchangeAmount ex, exchangeUnitId ex) | act <- M.elems (sdbActivities db), ex <- exchanges act, exchangeFlowId ex == marketFlow]
 
 grid :: Elsewhere
-grid = Elsewhere{elDatabase = "grid", elActivity = "Electricity, medium voltage, at grid", elLocation = "RER", elReferenceSign = PositiveReference, elTwins = [], elUnit = "", elNamesakes = []}
+grid = Elsewhere{elDatabase = "grid", elActivity = "Electricity, medium voltage, at grid", elLocation = "RER", elReferenceSign = PositiveReference, elTwins = [], elUnit = "", elNamesakes = [], elOpenLcaProduct = Nothing}
 
 -- | The grid as a loaded database states it: making its product in kWh.
 gridInKwh :: Elsewhere

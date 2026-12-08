@@ -103,6 +103,7 @@ import Data.UUID (UUID)
 
 import qualified Data.Vector as V
 import Method.Types (Location (..))
+import OlcaSchema.ProductKey (OpenLcaProduct, productKeys)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
 import Types (
     Activity (..),
@@ -183,6 +184,11 @@ data SupplierEntry = SupplierEntry
     solve drives the treatment in its waste-removing direction regardless of
     which reference convention the supplier database uses; so does an input
     from a database whose treatments are positive ('PositiveReferences').
+    -}
+    , seOpenLcaProduct :: !(Maybe OpenLcaProduct)
+    {- ^ The identifier openLCA gives the product, for a database that came
+    from openLCA ('productKeys'): an openLCA package links a line to the
+    supplier only under it.
     -}
     }
 
@@ -523,7 +529,8 @@ This should be called once when a database is loaded
 -}
 buildIndexedDatabase :: Text -> SynonymDB -> SimpleDatabase -> IndexedDatabase
 buildIndexedDatabase dbName synDB db =
-    let entries = buildSupplierEntries db
+    let keys = productKeys (M.toList (sdbActivities db))
+        entries = supplierEntriesKeyed keys db
         -- Index by normalized product name, and by nothing else: a prefix of
         -- a product name is a different product.
         byName =
@@ -541,7 +548,7 @@ buildIndexedDatabase dbName synDB db =
                 | (prodName, entry) <- entries
                 , Just groupId <- [lookupSynonymGroup synDB (normalizeName prodName)]
                 ]
-        wasteEntries = buildWasteTreatmentEntries db
+        wasteEntries = buildWasteTreatmentEntries keys db
         wasteByUUID = M.fromListWith (++) [(uuid, [entry]) | (uuid, _, entry) <- wasteEntries]
         wasteByName = M.fromListWith (++) [(normalizeText name, [entry]) | (_, name, entry) <- wasteEntries, not (T.null (normalizeText name))]
         byActProd = indexByActivityProduct entries
@@ -586,8 +593,12 @@ production processes are always technosphere outputs, so the supplier flow
 lives in `sdbTechFlows`.
 -}
 buildSupplierEntries :: SimpleDatabase -> [(Text, SupplierEntry)]
-buildSupplierEntries db =
-    [ (tfName flow, productEntry act actUUID prodUUID loc (tfName flow))
+buildSupplierEntries db = supplierEntriesKeyed (productKeys (M.toList (sdbActivities db))) db
+
+-- | 'buildSupplierEntries', given the openLCA product keys of the database.
+supplierEntriesKeyed :: M.Map (UUID, UUID) OpenLcaProduct -> SimpleDatabase -> [(Text, SupplierEntry)]
+supplierEntriesKeyed keys db =
+    [ (tfName flow, productEntry keys act actUUID prodUUID loc (tfName flow))
     | ((actUUID, prodUUID), act) <- M.toList (sdbActivities db)
     , ex <- nonPlainExchanges act
     , exchangeIsReference ex
@@ -599,8 +610,8 @@ buildSupplierEntries db =
 builders so the field order is stated once: four of the fields are 'Text' and a
 positional constructor is one transposition away from a wrong answer.
 -}
-productEntry :: Activity -> UUID -> UUID -> Text -> Text -> SupplierEntry
-productEntry act actUUID prodUUID loc prodName =
+productEntry :: M.Map (UUID, UUID) OpenLcaProduct -> Activity -> UUID -> UUID -> Text -> Text -> SupplierEntry
+productEntry keys act actUUID prodUUID loc prodName =
     SupplierEntry
         { seActivityUUID = actUUID
         , seProductUUID = prodUUID
@@ -609,13 +620,14 @@ productEntry act actUUID prodUUID loc prodName =
         , seProductName = prodName
         , seActivityName = activityName act
         , seRefSign = referenceSignOf (activityNormFactor act (actUUID, prodUUID))
+        , seOpenLcaProduct = M.lookup (actUUID, prodUUID) keys
         }
 
 {- | A supplier entry for a waste-treatment activity, whose reference product is
 the waste flow it removes and whose sign says which direction that is.
 -}
-treatmentEntry :: Activity -> UUID -> UUID -> Text -> SupplierEntry
-treatmentEntry act actUUID prodUUID wasteName =
+treatmentEntry :: M.Map (UUID, UUID) OpenLcaProduct -> Activity -> UUID -> UUID -> Text -> SupplierEntry
+treatmentEntry keys act actUUID prodUUID wasteName =
     SupplierEntry
         { seActivityUUID = actUUID
         , seProductUUID = prodUUID
@@ -624,6 +636,7 @@ treatmentEntry act actUUID prodUUID wasteName =
         , seProductName = wasteName
         , seActivityName = activityName act
         , seRefSign = referenceSignOf (activityNormFactor act (actUUID, prodUUID))
+        , seOpenLcaProduct = M.lookup (actUUID, prodUUID) keys
         }
 
 {- | Treatment-activity entries from a SimpleDatabase: an activity is a waste
@@ -631,9 +644,9 @@ treatment supplier iff its reference exchange's flow is in 'sdbWasteFlows'
 (the dataset author declared a waste flow as the activity's reference
 product). One tuple per (waste flow UUID, waste flow name, entry).
 -}
-buildWasteTreatmentEntries :: SimpleDatabase -> [(UUID, Text, SupplierEntry)]
-buildWasteTreatmentEntries db =
-    [ (wfId flow, wfName flow, treatmentEntry act actUUID prodUUID (wfName flow))
+buildWasteTreatmentEntries :: M.Map (UUID, UUID) OpenLcaProduct -> SimpleDatabase -> [(UUID, Text, SupplierEntry)]
+buildWasteTreatmentEntries keys db =
+    [ (wfId flow, wfName flow, treatmentEntry keys act actUUID prodUUID (wfName flow))
     | ((actUUID, prodUUID), act) <- M.toList (sdbActivities db)
     , ex <- nonPlainExchanges act
     , exchangeIsReference ex
@@ -645,7 +658,8 @@ This is the preferred method as it works with cached databases
 -}
 buildIndexedDatabaseFromDB :: Text -> SynonymDB -> Database -> IndexedDatabase
 buildIndexedDatabaseFromDB dbName synDB db =
-    let entries = buildSupplierEntriesFromDB db
+    let keys = productKeys [(key, act) | (pid, key) <- zip ([0 ..] :: [Int]) (V.toList (dbProcessIdTable db)), Just act <- [getActivity db (fromIntegral pid)]]
+        entries = buildSupplierEntriesFromDB keys db
         -- Index by normalized product name, and by nothing else: a prefix of
         -- a product name is a different product.
         byName =
@@ -663,7 +677,7 @@ buildIndexedDatabaseFromDB dbName synDB db =
                 | (prodName, entry) <- entries
                 , Just groupId <- [lookupSynonymGroup synDB (normalizeName prodName)]
                 ]
-        wasteEntries = buildWasteTreatmentEntriesFromDB db
+        wasteEntries = buildWasteTreatmentEntriesFromDB keys db
         wasteByUUID = M.fromListWith (++) [(uuid, [entry]) | (uuid, _, entry) <- wasteEntries]
         wasteByName = M.fromListWith (++) [(normalizeText name, [entry]) | (_, name, entry) <- wasteEntries, not (T.null (normalizeText name))]
         byActProd = indexByActivityProduct entries
@@ -681,9 +695,9 @@ buildIndexedDatabaseFromDB dbName synDB db =
 {- | Build supplier entries from a full Database. Same invariant as
 'buildSupplierEntries' above: reference exchanges are technosphere.
 -}
-buildSupplierEntriesFromDB :: Database -> [(Text, SupplierEntry)]
-buildSupplierEntriesFromDB db =
-    [ (tfName flow, productEntry act actUUID prodUUID loc (tfName flow))
+buildSupplierEntriesFromDB :: M.Map (UUID, UUID) OpenLcaProduct -> Database -> [(Text, SupplierEntry)]
+buildSupplierEntriesFromDB keys db =
+    [ (tfName flow, productEntry keys act actUUID prodUUID loc (tfName flow))
     | (pid, (actUUID, prodUUID)) <- zip ([0 ..] :: [Int]) (V.toList (dbProcessIdTable db))
     , Just act <- [getActivity db (fromIntegral pid)]
     , ex <- nonPlainExchanges act
@@ -711,9 +725,9 @@ supplierLocations act ex =
             else [actLoc]
 
 -- | Treatment-activity entries from a full Database. Mirrors 'buildWasteTreatmentEntries'.
-buildWasteTreatmentEntriesFromDB :: Database -> [(UUID, Text, SupplierEntry)]
-buildWasteTreatmentEntriesFromDB db =
-    [ (wfId flow, wfName flow, treatmentEntry act actUUID prodUUID (wfName flow))
+buildWasteTreatmentEntriesFromDB :: M.Map (UUID, UUID) OpenLcaProduct -> Database -> [(UUID, Text, SupplierEntry)]
+buildWasteTreatmentEntriesFromDB keys db =
+    [ (wfId flow, wfName flow, treatmentEntry keys act actUUID prodUUID (wfName flow))
     | (pid, (actUUID, prodUUID)) <- zip ([0 ..] :: [Int]) (V.toList (dbProcessIdTable db))
     , Just act <- [getActivity db (fromIntegral pid)]
     , ex <- nonPlainExchanges act

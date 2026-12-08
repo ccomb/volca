@@ -34,6 +34,7 @@ spec = describe "Cross-DB waste-treatment matching" $ do
                 , seProductName = nm
                 , seActivityName = "treatment of " <> nm
                 , seRefSign = PositiveReference
+                , seOpenLcaProduct = Nothing
                 }
 
         idbWith :: Text -> [(UUID.UUID, SupplierEntry)] -> [(Text, SupplierEntry)] -> IndexedDatabase

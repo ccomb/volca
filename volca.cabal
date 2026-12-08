@@ -181,6 +181,7 @@ library
                      , ILCD.Parser
                      , OlcaSchema.Package
                      , OlcaSchema.Parser
+                     , OlcaSchema.ProductKey
                      , OlcaSchema.ReferenceUnits
                      , OlcaSchema.Writer
                      , ILCD.Writer
@@ -520,6 +521,7 @@ test-suite lca-tests
                      , LicenceSpec
                      , TermsSpec
                      , ExportSpec
+                     , ProductKeySpec
                      , ReferenceUnitsSpec
                      , ExportNoteSpec
                      , ExportHandlerSpec
