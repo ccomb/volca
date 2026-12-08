@@ -1,0 +1,106 @@
+module DrawSpec (spec) where
+
+import qualified Data.Map as M
+import qualified Data.Set as S
+import qualified Data.UUID as UUID
+import qualified Data.Vector.Unboxed as VU
+import Database.Allocation (Allocating (..), allocateAll)
+import Database.Loader (indexActivities, loadDatabase)
+import Database.MatrixBuild (UncertainCell (..), UncertainIndex (..), drawnCells, uncertainIndex)
+import Draw (Factor (..), LineKey (..), drawFactor, drawKey, factorValue)
+import Test.Hspec
+import TestHelpers (buildFromSimple, spreadEveryLineWith)
+import Types
+import UnitConversion (defaultUnitConfig)
+
+spread :: Either a Spread -> Spread
+spread = either (error "a spread the test states") id
+
+-- | The factors of the first n iterations of one line.
+factors :: Int -> Spread -> [Double]
+factors n s = [factorValue (drawFactor (drawKey 7 i line) s) | i <- [0 .. fromIntegral n - 1]]
+  where
+    line = LineKey (UUID.fromWords64 1 2) 3
+
+mean :: [Double] -> Double
+mean xs = sum xs / fromIntegral (length xs)
+
+deviation :: [Double] -> Double
+deviation xs = sqrt (mean [(x - m) ^ (2 :: Int) | x <- xs])
+  where
+    m = mean xs
+
+-- | A database of the samples whose every line, but its products, states this spread.
+spreadSample :: [Spread] -> IO Database
+spreadSample kinds = loadDatabase defaultUnitConfig "test-data/SAMPLE.min3" >>= either (fail . show) (buildFromSimple . spreadEveryLineWith kinds)
+
+spec :: Spec
+spec = do
+    describe "a draw" $ do
+        it "is the same for the same seed, iteration and line, and moves with each of them" $ do
+            let line = LineKey (UUID.fromWords64 1 2) 3
+                at seed iteration l = drawFactor (drawKey seed iteration l) (spread (lognormalSpread 1.5))
+            at 7 0 line `shouldBe` at 7 0 line
+            at 8 0 line `shouldNotBe` at 7 0 line
+            at 7 1 line `shouldNotBe` at 7 0 line
+            at 7 0 line{lkPosition = 4} `shouldNotBe` at 7 0 line
+
+        it "draws a lognormal of geometric deviation 1.5 around the amount" $ do
+            let logs = map log (factors 100000 (spread (lognormalSpread 1.5)))
+            abs (mean logs) `shouldSatisfy` (< 0.005)
+            abs (deviation logs / log 1.5 - 1) `shouldSatisfy` (< 0.01)
+
+        it "draws a normal of a tenth of the amount, a triangle and a uniform at their means" $ do
+            let normal = factors 100000 (spread (normalSpread 0.1))
+                triangle = factors 100000 (spread (triangularSpread 0.5 1 2))
+                uniform = factors 100000 (spread (uniformSpread 0.8 1.2))
+            abs (mean normal - 1) `shouldSatisfy` (< 0.002)
+            abs (deviation normal - 0.1) `shouldSatisfy` (< 0.002)
+            abs (mean triangle - 3.5 / 3) `shouldSatisfy` (< 0.005)
+            (minimum triangle, maximum triangle) `shouldSatisfy` (\(lo, hi) -> lo >= 0.5 && hi <= 2)
+            abs (mean uniform - 1) `shouldSatisfy` (< 0.002)
+            (minimum uniform, maximum uniform) `shouldSatisfy` (\(lo, hi) -> lo >= 0.8 && hi <= 1.2)
+
+        it "cuts at zero a factor that would turn the exchange round" $ do
+            let draws = [drawFactor (drawKey 7 i (LineKey UUID.nil 0)) (spread (normalSpread 2)) | i <- [0 .. 999]]
+            length (filter (== CutAtZero) draws) `shouldSatisfy` (> 100)
+            all ((>= 0) . factorValue) draws `shouldBe` True
+
+    describe "the uncertain index" $ do
+        it "holds every off-diagonal entry of A and every entry of B once, at its value, when every line states a distribution" $ do
+            db <- spreadSample [spread (lognormalSpread 1.5)]
+            let index = uncertainIndex defaultUnitConfig db
+                summed triples = M.fromListWith (+) [((i, j), v) | SparseTriple i j v <- VU.toList triples]
+            M.fromListWith (+) [((ucRow c, ucColumn c), ucValue c) | c <- uiTechnosphere index] `shouldBe` summed (dbTechnosphereTriples db)
+            M.fromListWith (+) [((ucRow c, ucColumn c), ucValue c) | c <- uiBiosphere index] `shouldBe` summed (dbBiosphereTriples db)
+
+        it "names the shares of one line allocated between coproducts by one key, so they draw together" $ do
+            db <- loadDatabase defaultUnitConfig "test-data/SAMPLE.multiproduct" >>= either (fail . show) (buildFromSimple . sharedEqually . spreadEveryLineWith [spread (lognormalSpread 1.5)])
+            let byLine = M.fromListWith (<>) [(ucLine c, [(ucRow c, ucColumn c)]) | c <- uiBiosphere (uncertainIndex defaultUnitConfig db)]
+            M.filter ((> 1) . length) byLine `shouldSatisfy` (not . M.null)
+            -- One key, one exchange: every share sits on the row of the same flow, in a column of its own.
+            M.filter (\cells -> S.size (S.fromList (map fst cells)) /= 1 || S.size (S.fromList (map snd cells)) /= length cells) byLine `shouldBe` M.empty
+
+        it "is empty for a database whose lines state no distribution, so every draw is the amount" $ do
+            db <- loadSampleWithout
+            let index = uncertainIndex defaultUnitConfig db
+            (uiTechnosphere index, uiBiosphere index, uiLinks index) `shouldBe` ([], [], [])
+            drawnCells 7 0 (uiTechnosphere index) `shouldBe` ([], 0)
+
+        it "adds to each cell its value times the factor drawn less one" $ do
+            db <- spreadSample [spread (uniformSpread 0.8 1.2)]
+            let cells = uiTechnosphere (uncertainIndex defaultUnitConfig db)
+                (added, cut) = drawnCells 7 3 cells
+                factorOf c = factorValue (drawFactor (drawKey 7 3 (ucLine c)) (ucSpread c))
+            cut `shouldBe` 0
+            added `shouldBe` [(ucRow c, ucColumn c, ucValue c * (factorOf c - 1)) | c <- cells]
+  where
+    -- Every block divides its lines equally between its products, then is allocated as a load would.
+    sharedEqually sdb = sdb{sdbActivities = fst (indexActivities (allocateAll (Allocating Declared defaultUnitConfig (sdbUnits sdb)) (map shared (M.elems (sdbActivities sdb)))))}
+    shared act =
+        let products = length (filter exchangeIsProductOutput (exchanges act))
+            share ex@TechnosphereExchange{}
+                | exchangeIsProductOutput ex = ex{techShare = Just (ShareDeclared (DeclaredShare (100 / fromIntegral products) Nothing Nothing))}
+            share ex = ex
+         in act{activityLines = packExchanges (map share (exchanges act))}
+    loadSampleWithout = loadDatabase defaultUnitConfig "test-data/SAMPLE.min3" >>= either (fail . show) buildFromSimple
