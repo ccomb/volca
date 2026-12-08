@@ -1,5 +1,4 @@
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 {- | The identifier openLCA gives the product of an EcoSpold 1 process it
 imported.
@@ -15,7 +14,8 @@ Some builders name a process after its location (@… at grid {NG}@), the key
 hashing that name.
 
 A database none of whose processes is its own key did not come from openLCA,
-and gets no key: a product key there would name nothing.
+and gets no key: a product key there would name nothing. The caller hands only
+processes read from EcoSpold 1.
 -}
 module OlcaSchema.ProductKey (
     OpenLcaProduct (..),
@@ -29,13 +29,14 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Data.Word (Word8)
+import EcoSpold.Common (writtenLocation)
 import Numeric (readHex)
 import Types (Activity (..))
 
@@ -70,9 +71,10 @@ data Spelling = Spelling !NameForm !Infrastructure
     deriving (Eq, Ord, Show)
 
 {- | Whether a database came from openLCA, and then how its processes name
-themselves. The product key exists only under 'FromOpenLca'.
+themselves: one way, or both ways as many times each, which leaves a process
+its identifier does not prove with no spelling to take.
 -}
-data Lineage = NotFromOpenLca | FromOpenLca !NameForm
+data Lineage = NotFromOpenLca | FromOpenLca !NameForm | SpelledBothWays
 
 -- | The product of a process of a database that came from openLCA, as openLCA identifies it.
 data OpenLcaProduct
@@ -90,34 +92,41 @@ product)@. None for a database that did not come from openLCA.
 productKeys :: [((UUID, UUID), Activity)] -> M.Map (UUID, UUID) OpenLcaProduct
 productKeys processes = case lineage of
     NotFromOpenLca -> M.empty
-    FromOpenLca form ->
-        M.fromList
-            [ (key, made)
-            | (key@(act, _), activity) <- processes
-            , let made
-                    | M.lookup act products /= Just 1 = Unkeyed
-                    | Just s <- M.lookup act proven = Proven (productKey s activity)
-                    | otherwise = Assumed (productKey (Spelling form NotInfrastructure) activity)
-            ]
+    FromOpenLca form -> M.fromList [(key, keyed (Just form) key activity) | (key, activity) <- processes]
+    SpelledBothWays -> M.fromList [(key, keyed Nothing key activity) | (key, activity) <- processes]
   where
+    keyed :: Maybe NameForm -> (UUID, UUID) -> Activity -> OpenLcaProduct
+    keyed form key@(act, _) activity
+        | M.lookup act products /= Just 1 = Unkeyed
+        | Just s <- M.lookup key proven = Proven (productKey s activity)
+        | Just f <- form = Assumed (productKey (Spelling f NotInfrastructure) activity)
+        | otherwise = Unkeyed
     products :: M.Map UUID Int
     products = M.fromListWith (+) [(act, 1) | ((act, _), _) <- processes]
-    proven :: M.Map UUID Spelling
-    proven = M.fromList (mapMaybe (\((act, _), activity) -> (act,) <$> provenSpelling act activity) processes)
+    proven :: M.Map (UUID, UUID) Spelling
+    proven =
+        M.fromList
+            [ (key, s)
+            | (key@(act, _), activity) <- processes
+            , M.lookup act products == Just 1
+            , Just s <- [provenSpelling act activity]
+            ]
     lineage :: Lineage
-    lineage = case M.toList (M.fromListWith (+) [(form, 1 :: Int) | Spelling form _ <- M.elems proven]) of
-        [] -> NotFromOpenLca
-        counted -> FromOpenLca (fst (foldr1 (\a b -> if snd a >= snd b then a else b) counted))
+    lineage = case (count Plain, count Suffixed) of
+        (0, 0) -> NotFromOpenLca
+        (plain, suffixed) -> case compare plain suffixed of
+            GT -> FromOpenLca Plain
+            LT -> FromOpenLca Suffixed
+            EQ -> SpelledBothWays
+    count :: NameForm -> Int
+    count form = length [() | Spelling f _ <- M.elems proven, f == form]
 
 -- | The spelling under which a process's identifier is its own key, if any.
 provenSpelling :: UUID -> Activity -> Maybe Spelling
-provenSpelling act activity
-    -- Only EcoSpold 1 states a category: the processes of other formats are spared the hashing.
-    | M.notMember "Category" (activityClassification activity) = Nothing
-    | otherwise =
-        find
-            (\s -> any (\kind -> openLcaKey (fields s activity <> [kind]) == act) ["U", "S"])
-            [Spelling form infra | form <- [Suffixed, Plain], infra <- [NotInfrastructure, IsInfrastructure]]
+provenSpelling act activity =
+    find
+        (\s -> any (\kind -> openLcaKey (fields s activity <> [kind]) == act) ["U", "S"])
+        [Spelling form infra | form <- [Suffixed, Plain], infra <- [NotInfrastructure, IsInfrastructure]]
 
 productKey :: Spelling -> Activity -> UUID
 productKey s activity = openLcaKey (fields s activity)
@@ -135,7 +144,8 @@ fields (Spelling form infra) activity =
         IsInfrastructure -> "true"
     ]
   where
-    location = activityLocation activity
+    -- The code the file wrote, which the reader turned into the place it stands for.
+    location = writtenLocation (activityLocation activity)
     named :: NameForm -> Text
     named Plain = activityName activity
     named Suffixed = activityName activity <> " {" <> location <> "}"

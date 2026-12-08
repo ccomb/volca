@@ -48,5 +48,19 @@ spec = do
             productKeys [((uuid "00000000-0000-4000-8000-000000000002", UUID.nil), grid)] `shouldBe` M.empty
 
         it "keys no product of a file of several, whose identifier openLCA keyed for one" $ do
-            let second = UUID.fromWords 0 0 0 1
-            M.elems (productKeys [((gridFile, UUID.nil), grid), ((gridFile, second), grid)]) `shouldBe` [Unkeyed, Unkeyed]
+            let several = uuid "00000000-0000-4000-8000-000000000003"
+            M.delete (gridFile, UUID.nil) (productKeys [((gridFile, UUID.nil), grid), ((several, UUID.nil), grid), ((several, UUID.fromWords 0 0 0 1), grid)])
+                `shouldBe` M.fromList [((several, UUID.nil), Unkeyed), ((several, UUID.fromWords 0 0 0 1), Unkeyed)]
+
+        it "keys no unproven process where as many processes prove each spelling" $ do
+            let plainGrid = grid{activityName = "Electricity, high voltage"}
+                plainFile = openLcaKey ["electricity", "production mix", "Electricity, high voltage", "kWh", "NG", "false", "U"]
+                other = uuid "00000000-0000-4000-8000-000000000004"
+            M.lookup (other, UUID.nil) (productKeys [((gridFile, UUID.nil), grid), ((plainFile, UUID.nil), plainGrid), ((other, UUID.nil), grid{activityName = "Heat"})])
+                `shouldBe` Just Unkeyed
+
+        it "hashes the location code the file wrote, not the place the reader made of it" $ do
+            let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Electricity, at grid"}
+                europeFile = openLcaKey ["electricity", "production mix", "Electricity, at grid {RER-CH}", "kWh", "RER-CH", "false", "U"]
+            M.lookup (europeFile, UUID.nil) (productKeys [((europeFile, UUID.nil), europe)])
+                `shouldBe` Just (Proven (openLcaKey ["electricity", "production mix", "Electricity, at grid {RER-CH}", "kWh", "RER-CH", "false"]))

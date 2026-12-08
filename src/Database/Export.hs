@@ -280,7 +280,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     (linked, linkWarnings) = case dependencies of
         Right deps -> (<> openLcaProductNotes identity deps) . map changed <$> namedAfterLinks units (referenceConventionOf fmt) identity deps (dbCrossDBLinks db) (toSimpleDatabase db)
         Left _ -> (toSimpleDatabase db, [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
-    identity = if fmt == OpenLcaPackage then AsOpenLca else AsTheEngine
+    identity = productIdentityOf fmt
     -- The EcoSpold 1 writer writes no parameter: what it writes as values is said.
     valuesOnlyWith own = fmap (,own <> valuesOnly sdb)
 
@@ -290,10 +290,25 @@ links the line to a supplier openLCA imported.
 -}
 data ProductIdentity = AsTheEngine | AsOpenLca
 
+productIdentityOf :: DatabaseFormat -> ProductIdentity
+productIdentityOf = \case
+    OpenLcaPackage -> AsOpenLca
+    SimaProCSV -> AsTheEngine
+    EcoSpold1 -> AsTheEngine
+    EcoSpold2 -> AsTheEngine
+    ILCDProcess -> AsTheEngine
+    OpenLcaImpactCategory -> AsTheEngine
+    BrightwayExcel -> AsTheEngine
+    ColumnarCSV -> AsTheEngine
+    UnknownFormat -> AsTheEngine
+
 productIdOf :: ProductIdentity -> UUID -> Maybe OpenLcaProduct -> UUID
-productIdOf AsOpenLca _ (Just (Proven key)) = key
-productIdOf AsOpenLca _ (Just (Assumed key)) = key
-productIdOf _ own _ = own
+productIdOf AsTheEngine own _ = own
+productIdOf AsOpenLca own known = maybe own keyOf known
+  where
+    keyOf (Proven key) = key
+    keyOf (Assumed key) = key
+    keyOf Unkeyed = own
 
 {- | What naming the bought products as openLCA does leaves open: a product
 whose key rests on its database's spelling, a supplier of a file of several
@@ -315,7 +330,7 @@ openLcaProductNotes AsOpenLca (Dependencies deps) =
     suppliers = S.toList (S.fromList [(elOpenLcaProduct e, elActivity e <> " {" <> elLocation e <> "}") | e <- M.elems deps])
     assumed = [named | (Just (Assumed _), named) <- suppliers]
     unkeyed = [named | (Just Unkeyed, named) <- suppliers]
-    keyed = [named | (Just _, named) <- suppliers]
+    keyed = [named | (Just made, named) <- suppliers, made /= Unkeyed]
 
 {- | Each input a dependency supplies, written under that supplier's product
 and identity rather than under the name its source gave it.

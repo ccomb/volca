@@ -368,6 +368,7 @@ import Types (
     deduplicateUnresolved,
     enrichBioFlowCAS,
     flowClosure,
+    getActivity,
     granted,
     initializeRuntimeFields,
     licenceUsage,
@@ -396,7 +397,7 @@ import API.Types (BasisDatabase (..), BasisMethods (..), DepLoadResult (..), Par
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
 import Database.Author (editingContext)
-import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold)
+import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
@@ -417,6 +418,7 @@ import Method.ParserCSV (parseMethodCSVBytes, stripBOM)
 import Method.ParserSimaPro (isSimaProMethodCSV, parseSimaProMethodCSVBytes)
 import qualified Method.Patch
 import Method.SimaProScoring (SimaProMethodFile (..), simaProCollection)
+import OlcaSchema.ProductKey (productKeys)
 import SynonymDB.Extract (SynonymCandidate (..), extractFromEcoSpold2, extractFromILCDFlows, synonymCandidate)
 import qualified Version
 
@@ -4404,7 +4406,24 @@ publishLoaded :: DatabaseManager -> Text -> LoadedDatabase -> STM ()
 publishLoaded manager dbName loaded = do
     synonymDB <- mergedSynonyms manager
     modifyTVar' (dmLoadedDbs manager) (M.insert dbName loaded)
-    modifyTVar' (dmIndexedDbs manager) (M.insert dbName (buildIndexedDatabaseFromDB dbName synonymDB (ldDatabase loaded)))
+    modifyTVar' (dmIndexedDbs manager) (M.insert dbName (indexOf dbName synonymDB loaded))
+
+{- | The index cross-database linking reads a loaded database through. One read
+from EcoSpold 1 is also indexed under the products openLCA made of its
+processes, if it came from openLCA: an openLCA package built on it names them so.
+-}
+indexOf :: Text -> SynonymDB -> LoadedDatabase -> IndexedDatabase
+indexOf dbName synonymDB loaded
+    | dcFormat (ldConfig loaded) == Just Upload.EcoSpold1 = keyedAsOpenLca (productKeys processes) built
+    | otherwise = built
+  where
+    db = ldDatabase loaded
+    built = buildIndexedDatabaseFromDB dbName synonymDB db
+    processes =
+        [ (key, act)
+        | (pid, key) <- zip [0 ..] (V.toList (dbProcessIdTable db))
+        , Just act <- [getActivity db pid]
+        ]
 
 {- | Install a database a relink changed, beside the index already published
 with it. A relink rewrites the links to other databases, the dependencies and
@@ -6397,7 +6416,7 @@ reindexLoaded manager = do
     indexes <- atomically $ do
         synonymDB <- mergedSynonyms manager
         loaded <- readTVar (dmLoadedDbs manager)
-        let unbuilt = ML.mapWithKey (\name ld -> buildIndexedDatabaseFromDB name synonymDB (ldDatabase ld)) loaded
+        let unbuilt = ML.mapWithKey (`indexOf` synonymDB) loaded
         modifyTVar' (dmIndexedDbs manager) (ML.union unbuilt)
         pure unbuilt
     mapM_ Control.Exception.evaluate indexes

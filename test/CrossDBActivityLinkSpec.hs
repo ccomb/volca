@@ -25,9 +25,11 @@ import Database.CrossLinking (
     defaultLinkingThreshold,
     emptyAliasMap,
     findSupplierByActivityProduct,
+    keyedAsOpenLca,
     locationHierarchy,
  )
 import Database.Loader (collectStagedDanglingProductNames, findAllCrossDBLinks)
+import OlcaSchema.ProductKey (OpenLcaProduct (..))
 import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import Types
@@ -199,6 +201,14 @@ spec = do
                 -- and also offered by a dependency, to prove internal wins
                 bg = indexBg (mkDB [((supAct, supProd), supplier)] [mkFlow supProd "widget"])
             cdlLinks (runLinks fg [bg]) `shouldBe` []
+
+        it "links an input naming the product openLCA made of the supplier by exact identity" $ do
+            let consumer = mkActivity "consumer" "GLO" [refEx cProd, inputEx supProd2 (Just supAct)]
+                fg = mkDB [((cAct, cProd), consumer)] [mkFlow cProd "consumer-product", mkFlow supProd2 "widget"]
+                bg = keyedAsOpenLca (M.singleton (supAct, supProd) (Proven supProd2)) (indexBg (mkDB [((supAct, supProd), mkActivity "widget" "GLO" [refEx supProd])] [mkFlow supProd "widget"]))
+                stats = runLinks fg [bg]
+            map (\l -> (cdlSupplierActUUID l, cdlSupplierProdUUID l)) (cdlLinks stats) `shouldBe` [(supAct, supProd)]
+            cdlAttributeFallbacks stats `shouldBe` []
 
         it "falls back to attribute matching and flags a cross-version stitch" $ do
             -- Consumer references a release whose activity UUID (oldAct) the
