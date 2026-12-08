@@ -736,6 +736,8 @@ History of manual bumps:
 - 101: Exchange gained the spread its source states (techSpread, bioSpread,
      waSpread), and a plain biosphere line keeps it in its shape.
 - 102: the ILCD and openLCA readers keep the spread each exchange states.
+- 103: the ILCD reader places a flow filed under "Final waste flows" as a final
+  waste, as openLCA files the final wastes of SimaPro.
      Nothing changes type, so a cache written just before would load with
      every such exchange at a fixed amount.
 - 103: a reader moves onto the amount a distribution stated for another one

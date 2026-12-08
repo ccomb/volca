@@ -32,9 +32,10 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (SomeException, catch, evaluate)
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
+import Data.Maybe (listToMaybe)
 import Data.Store (Store, decodeEx, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -150,10 +151,11 @@ data CachedFlows = CachedFlows
 The name carries the shape of what is inside it. A cache written before the
 directory read learnt to arbitrate between two files holds a flow that was
 picked by the machine's core count, and it must not be read back as though the
-arbitration had happened.
+arbitration had happened; one written before final wastes were read holds them
+without a compartment.
 -}
 flowCacheFile :: FilePath -> FilePath
-flowCacheFile dir = dir </> ".volca.flows.v2.cache.zst"
+flowCacheFile dir = dir </> ".volca.flows.v3.cache.zst"
 
 -- | Load flow info from cache if valid (file exists and is newer than directory)
 loadFlowCache :: FilePath -> FilePath -> IO (Maybe CachedFlows)
@@ -187,16 +189,17 @@ loadFlowCache cacheFile dir = do
                 )
                 (\(_ :: SomeException) -> return Nothing)
 
--- | Remove a cache left by a version that wrote a different shape.
+-- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    catch
-        ( do
-            let old = dir </> ".volca.flows.cache.zst"
-            stale <- doesFileExist old
-            when stale (removeFile old)
-        )
-        (\(_ :: SomeException) -> return ())
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst"] $ \name ->
+        catch
+            ( do
+                let old = dir </> name
+                stale <- doesFileExist old
+                when stale (removeFile old)
+            )
+            (\(_ :: SomeException) -> return ())
 
 -- | Save parsed flow info to cache
 saveFlowCache :: FilePath -> CachedFlows -> IO ()
@@ -370,9 +373,15 @@ parseFlowXML bytes =
 Level 0: "Emissions" or "Resources"
 Level 1: "Emissions to air" → medium = "air"
 Level 2: "Emissions to air, indoor" → subcompartment = "indoor"
+
+A final waste is filed as openLCA files the final wastes of SimaPro: level 0
+"Final waste flows", level 1 its subcompartment, kept as written.
 -}
 parseCompartment :: [Text] -> Maybe Compartment
 parseCompartment [] = Nothing
+parseCompartment (firstCat : rest)
+    | T.toLower (T.strip firstCat) == "final waste flows" =
+        Just (Compartment "waste" (maybe "" T.strip (listToMaybe rest)) "")
 parseCompartment cats@(firstCat : _) =
     let
         -- Level 1 typically contains medium: "Emissions to air", "Emissions to water", etc.

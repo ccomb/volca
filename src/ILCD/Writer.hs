@@ -418,14 +418,17 @@ dataset UUID, but 'ilcdProcessUUID' hands each @(activity, product)@ entry a
 distinct one, so each product becomes its own process dataset.
 
 * /Media this classification cannot name./ 'compartmentBlock' emits
-  @"Emissions to <medium>"@ for any non-resource medium but noise, but the
-  parser's @extractMedium@ only inverts the air\/water\/soil\/natural-resource
-  phrasings, and noise's own @"Immaterial emission"@.
+  @"Emissions to <medium>"@ for any non-resource medium but noise and waste,
+  but the parser's @extractMedium@ only inverts the
+  air\/water\/soil\/natural-resource phrasings, noise's own
+  @"Immaterial emission"@ and waste's @"Final waste flows"@.
   A flow of any other medium ('InventoryIndicator', 'Economic', 'Social')
   re-imports under a different compartment, silently shifting LCIA scores.
-  'Waste' is the exception: it is written as a waste flow, which the parser
-  reads back as this elementary flow when an LCI result gives it out, and
-  only then.
+
+* /A final waste whose file is a waste flow./ A final waste is an elementary
+  flow under @"Final waste flows"@, as openLCA writes one, except when its
+  identifier is also a waste: the one file is then a waste flow, which the
+  parser reads back as a final waste only when an LCI result gives it out.
 
 * /Empty classification levels./ 'classificationBlock' joins levels with @"/"@
   and the parser splits on it, dropping empty parts. A value with an empty level
@@ -449,7 +452,7 @@ checkILCDExportable db =
         violations -> Left (T.intercalate "\n\n" violations)
   where
     -- The media the parser's @extractMedium@ inverts back.
-    canonicalMedia = [Air, Water, Soil, NaturalResource, Immaterial]
+    canonicalMedia = [Air, Water, Soil, NaturalResource, Immaterial, Waste]
     checkMedia =
         case [f | (BioKind f, _) <- exportedFlows db, notInvertible f] of
             [] -> Right ()
@@ -462,20 +465,21 @@ checkILCDExportable db =
                         <> "): compartment medium \""
                         <> bfCompartmentName f
                         <> "\" is not one the ILCD parser can read back; "
-                        <> "only air, water, soil, natural resource and immaterial emission round-trip."
+                        <> "only air, water, soil, natural resource, immaterial emission and waste round-trip."
     notInvertible f = case bfCompartment f of
         Nothing -> False
-        Just (Compartment Waste _) -> False
         Just c -> compartmentName c `notElem` canonicalMedia
 
-    -- A final waste flow is written as a waste flow an LCI result gives out,
-    -- which is what the parser reads back as one. Anywhere else it would come
-    -- back a waste sent to treatment, or without its subcompartment.
+    -- A final waste whose identifier is also a waste has one file, a waste
+    -- flow, which the parser reads back as a final waste only when an LCI
+    -- result gives it out. Anywhere else it would come back a waste sent to
+    -- treatment, or without its subcompartment.
     checkFinalWaste :: Either Text ()
     checkFinalWaste =
         case [ (activityName act, bfName f, why)
              | (_, act) <- M.toList (sdbActivities db)
              , BiosphereExchange{bioFlowId = fid, bioDirection = direction} <- exchanges act
+             , M.member fid (sdbWasteFlows db)
              , Just f <- [M.lookup fid (sdbBioFlows db)]
              , Just (Compartment Waste sub) <- [bfCompartment f]
              , why <- take 1 (finalWasteRefusals act direction sub)
@@ -1855,7 +1859,7 @@ flowXML fk unitRef =
     , attrElem "baseName" [("xml:lang", "en")] (flowKindName fk)
     , "      </name>"
     ]
-        ++ compartmentBlock (if finalWaste fk then Nothing else flowKindCompartment fk)
+        ++ compartmentBlock (flowKindCompartment fk)
         ++ casBlock (flowKindCAS fk)
         ++ [ "    </dataSetInformation>"
            , "    <quantitativeReference>"
@@ -1878,8 +1882,8 @@ flowXML fk unitRef =
 
 {- | One flow dataset per identifier. A flow in two tables (a treatment's
 reference is its product and a waste for the processes giving it out, a final
-waste is elementary and a waste) is written as a waste flow, which the parser
-reads back as both.
+waste an LCI result gives out is elementary and a waste) is written as a waste
+flow, which the parser reads back as both.
 -}
 oneFilePerFlow :: [(FlowKind, UUID)] -> [(FlowKind, UUID)]
 oneFilePerFlow flows = M.elems (M.fromListWith (\_ first -> first) [(flowKindId (fst f), f) | f <- sortOn (rank . fst) flows])
@@ -1887,23 +1891,12 @@ oneFilePerFlow flows = M.elems (M.fromListWith (\_ first -> first) [(flowKindId 
     rank :: FlowKind -> Int
     rank = \case
         WasteKind _ -> 0
-        fk@(BioKind _) | finalWaste fk -> 1
-        TechKind _ -> 2
-        BioKind _ -> 3
-
-{- | An elementary flow of medium Waste, which ILCD writes as a waste flow: the
-parser reads one an LCI result gives out back as this elementary flow.
--}
-finalWaste :: FlowKind -> Bool
-finalWaste = \case
-    BioKind f -> fmap compartmentName (bfCompartment f) == Just Waste
-    TechKind _ -> False
-    WasteKind _ -> False
+        TechKind _ -> 1
+        BioKind _ -> 2
 
 -- | @typeOfDataSet@ string mirroring 'ILCD.Parser.classifyFlowType'.
 flowTypeText :: FlowKind -> Text
 flowTypeText (TechKind _) = "Product flow"
-flowTypeText fk@(BioKind _) | finalWaste fk = "Waste flow"
 flowTypeText (BioKind _) = "Elementary flow"
 flowTypeText (WasteKind _) = "Waste flow"
 
@@ -1932,9 +1925,20 @@ schemaCAS cas = case T.splitOn "-" cas of
 {- | Emit the biosphere @elementaryFlowCategorization@. We reverse the parser's
 'parseCompartment': level 0 is "Emissions"/"Resources", level 1 names the
 medium, level 2 (when a sub-compartment exists) is "<medium-phrase>, <sub>".
+A final waste is filed as openLCA files the final wastes of SimaPro: level 0
+"Final waste flows", level 1 its sub-compartment, when it has one.
 -}
 compartmentBlock :: Maybe Compartment -> [Text]
 compartmentBlock Nothing = []
+compartmentBlock (Just (Compartment Waste sub)) =
+    [ "      <classificationInformation>"
+    , "        <common:elementaryFlowCategorization>"
+    , attrElem "common:category" [("level", "0")] "Final waste flows"
+    ]
+        ++ [attrElem "common:category" [("level", "1")] s | Just s <- [sub], not (T.null s)]
+        ++ [ "        </common:elementaryFlowCategorization>"
+           , "      </classificationInformation>"
+           ]
 compartmentBlock (Just (Compartment medium sub)) =
     [ "      <classificationInformation>"
     , "        <common:elementaryFlowCategorization>"

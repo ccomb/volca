@@ -506,7 +506,7 @@ packagePath uri
 {- | One line per medium the flow files name that this engine cannot place.
 
 An ILCD category tree is open: 'Method.FlowResolver.parseCompartment' lowercases
-whatever level 1 holds when it recognises none of its four phrasings, and
+whatever level 1 holds when it recognises none of its phrasings, and
 'placed' places it only where the compartment table the binary carries does, as
 land use. A flow placed neither way loads without a compartment, which costs it
 every characterization factor, so the word that did it is named rather than
