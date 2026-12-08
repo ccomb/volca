@@ -1,3 +1,5 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module DrawSpec (spec) where
 
 import qualified Data.Map as M
@@ -8,7 +10,7 @@ import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (Allocating (..), allocateAll)
 import Database.Loader (indexActivities, loadDatabase)
 import Database.MatrixBuild (DrawnCells (..), NoColumn (..), UncertainCell (..), UncertainIndex (..), drawnCells, uncertainIndex)
-import Draw (Factor (..), Iteration (..), LineKey (..), Seed (..), drawFactor, drawKey, factorValue, iterationHash, lineHash, lineKeyAt)
+import Draw (Factor (..), Iteration (..), LineKey (..), Seed (..), drawFactor, drawKey, drawnLine, drawnLineAt, drawnLineKey, factorValue, iterationHash)
 import Test.Hspec
 import TestHelpers (buildFromSimple, reference, spreadEveryLineWith, techInput)
 import Types
@@ -19,9 +21,9 @@ spread = either (error "a spread the test states") id
 
 -- | The factors of the first n iterations of one line.
 factors :: Int -> Spread -> [Double]
-factors n s = [factorValue (drawFactor (drawKey (iterationHash (Seed 7) (Iteration i)) (lineHash line)) s) | i <- [0 .. fromIntegral n - 1]]
+factors n s = [factorValue (drawFactor (drawKey (iterationHash (Seed 7) (Iteration i)) (drawnLine line)) s) | i <- [0 .. fromIntegral n - 1]]
   where
-    line = LineKey (UUID.fromWords64 1 2) (UUID.fromWords64 3 4) 0
+    line = LineKey (UUID.fromWords64 1 2) (UUID.fromWords64 3 4) "" 0
 
 mean :: [Double] -> Double
 mean xs = sum xs / fromIntegral (length xs)
@@ -39,13 +41,14 @@ spec :: Spec
 spec = do
     describe "a draw" $ do
         it "is the same for the same seed, iteration and line, and moves with each of them" $ do
-            let line = LineKey (UUID.fromWords64 1 2) (UUID.fromWords64 3 4) 0
-                at seed iteration l = drawFactor (drawKey (iterationHash (Seed seed) (Iteration iteration)) (lineHash l)) (spread (lognormalSpread 1.5))
+            let line = LineKey (UUID.fromWords64 1 2) (UUID.fromWords64 3 4) "" 0
+                at seed iteration l = drawFactor (drawKey (iterationHash (Seed seed) (Iteration iteration)) (drawnLine l)) (spread (lognormalSpread 1.5))
             at 7 0 line `shouldBe` at 7 0 line
             at 8 0 line `shouldNotBe` at 7 0 line
             at 7 1 line `shouldNotBe` at 7 0 line
             at 7 0 line{lkRank = 1} `shouldNotBe` at 7 0 line
             at 7 0 line{lkFlow = UUID.fromWords64 3 5} `shouldNotBe` at 7 0 line
+            at 7 0 line{lkSupplier = "id:other"} `shouldNotBe` at 7 0 line
 
         it "draws a lognormal of geometric deviation 1.5 around the amount" $ do
             let logs = map log (factors 100000 (spread (lognormalSpread 1.5)))
@@ -64,20 +67,30 @@ spec = do
             (minimum uniform, maximum uniform) `shouldSatisfy` (\(lo, hi) -> lo >= 0.8 && hi <= 1.2)
 
         it "cuts at zero a factor that would turn the exchange round" $ do
-            let draws = [drawFactor (drawKey (iterationHash (Seed 7) (Iteration i)) (lineHash (LineKey UUID.nil UUID.nil 0))) (spread (normalSpread 2)) | i <- [0 .. 999]]
+            let draws = [drawFactor (drawKey (iterationHash (Seed 7) (Iteration i)) (drawnLine (LineKey UUID.nil UUID.nil "" 0))) (spread (normalSpread 2)) | i <- [0 .. 999]]
             length (filter (== CutAtZero) draws) `shouldSatisfy` (> 100)
             all ((>= 0) . factorValue) draws `shouldBe` True
 
-    describe "a line's key" $
+    describe "a line's key" $ do
         it "names one line the same in each process of an activity read one file per product, whatever else each file lists" $ do
             let [p1, p2, x, y, z] = map (UUID.fromWords64 0) [1, 2, 3, 4, 5]
                 activity = UUID.fromWords64 9 9
                 -- Each file keeps its own product where it put it; the second lists a line the first does not, and buys y twice.
                 ofP1 = [reference p1, techInput x 1, techInput y 2]
                 ofP2 = [techInput z 3, techInput x 1, reference p2, techInput y 2, techInput y 4]
-                keys rows = [lineKeyAt activity rows i | i <- [0 .. length rows - 1]]
-            keys ofP1 `shouldBe` [Nothing, Just (LineKey activity x 0), Just (LineKey activity y 0)]
-            keys ofP2 `shouldBe` [Just (LineKey activity z 0), Just (LineKey activity x 0), Nothing, Just (LineKey activity y 0), Just (LineKey activity y 1)]
+                keys rows = [drawnLineKey <$> drawnLineAt activity rows i | i <- [0 .. length rows - 1]]
+                bought = "product@FR"
+            keys ofP1 `shouldBe` [Nothing, Just (LineKey activity x bought 0), Just (LineKey activity y bought 0)]
+            keys ofP2 `shouldBe` [Just (LineKey activity z bought 0), Just (LineKey activity x bought 0), Nothing, Just (LineKey activity y bought 0), Just (LineKey activity y bought 1)]
+
+        it "tells apart two lines of one product bought from two suppliers, when a file lists only the second" $ do
+            let [p1, p2, y, a, b] = map (UUID.fromWords64 0) [1, 2, 3, 4, 5]
+                activity = UUID.fromWords64 9 9
+                from supplier = (techInput y 1){techSupplierClaim = ClaimById supplier}
+                keys rows = [drawnLineKey <$> drawnLineAt activity rows i | i <- [0 .. length rows - 1]]
+                fromB = Just (LineKey activity y ("id:" <> UUID.toText b <> "@FR") 0)
+            keys [reference p1, from a, from b] `shouldBe` [Nothing, Just (LineKey activity y ("id:" <> UUID.toText a <> "@FR") 0), fromB]
+            keys [reference p2, from b] `shouldBe` [Nothing, fromB]
 
     describe "the uncertain index" $ do
         it "holds every off-diagonal entry of A and every entry of B once, at its value, when every line states a distribution" $ do
@@ -89,7 +102,7 @@ spec = do
 
         it "names the shares of one line allocated between coproducts by one key, so they draw together" $ do
             db <- loadDatabase defaultUnitConfig "test-data/SAMPLE.multiproduct" >>= either (fail . show) (buildFromSimple . sharedEqually . spreadEveryLineWith [spread (lognormalSpread 1.5)])
-            let byLine = M.fromListWith (<>) [(ucLine c, [(ucRow c, ucColumn c)]) | c <- V.toList (uiBiosphere (uncertainIndex defaultUnitConfig db))]
+            let byLine = M.fromListWith (<>) [(drawnLineKey (ucLine c), [(ucRow c, ucColumn c)]) | c <- V.toList (uiBiosphere (uncertainIndex defaultUnitConfig db))]
             M.filter ((> 1) . length) byLine `shouldSatisfy` (not . M.null)
             -- One key, one exchange: every share sits on the row of the same flow, in a column of its own.
             M.filter (\cells -> S.size (S.fromList (map fst cells)) /= 1 || S.size (S.fromList (map snd cells)) /= length cells) byLine `shouldBe` M.empty
@@ -106,11 +119,18 @@ spec = do
             (uiTechnosphere index, uiBiosphere index, uiLinks index, uiNoColumn index) `shouldBe` (V.empty, V.empty, [], [])
             drawnCells (Seed 7) (Iteration 0) (uiTechnosphere index) `shouldBe` DrawnCells VU.empty S.empty
 
+        it "counts a line cut at zero once, however many cells its shares enter" $ do
+            let line = drawnLine (LineKey UUID.nil UUID.nil "" 0)
+                shares = V.fromList [UncertainCell 0 j 1 (spread (normalSpread 3)) line | j <- [0, 1]]
+                cuts = [dcCutAtZero drawn | i <- [0 .. 99], let drawn = drawnCells (Seed 7) (Iteration i) shares, VU.any (\(SparseTriple _ _ v) -> v == -1) (dcAdded drawn)]
+            cuts `shouldSatisfy` (not . null)
+            all ((== 1) . S.size) cuts `shouldBe` True
+
         it "adds to each cell its value times the factor drawn less one" $ do
             db <- spreadSample [spread (uniformSpread 0.8 1.2)]
             let cells = uiTechnosphere (uncertainIndex defaultUnitConfig db)
                 DrawnCells added cut = drawnCells (Seed 7) (Iteration 3) cells
-                factorOf c = factorValue (drawFactor (drawKey (iterationHash (Seed 7) (Iteration 3)) (lineHash (ucLine c))) (ucSpread c))
+                factorOf c = factorValue (drawFactor (drawKey (iterationHash (Seed 7) (Iteration 3)) (ucLine c)) (ucSpread c))
             cut `shouldBe` S.empty
             VU.toList added `shouldBe` [SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorOf c - 1)) | c <- V.toList cells]
   where

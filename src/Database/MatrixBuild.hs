@@ -48,7 +48,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (AllocatedActivity, AllocationRefusal, allocatedActivity, asAllocated, describeRefusal, producerKeyBy)
-import Draw (Factor (..), Iteration, IterationHash, LineHash, LineKey (..), Seed, drawFactor, drawKey, factorValue, iterationHash, lineHash, lineKeyAt)
+import Draw (DrawnLine, Factor (..), Iteration, IterationHash, LineKey (..), Seed, drawFactor, drawKey, drawnLineAt, drawnLineKey, factorValue, iterationHash)
 import Types
 import UnitConversion (UnitConfig, convertUnit, missingConversion, unitKey)
 
@@ -363,8 +363,7 @@ data UncertainCell = UncertainCell
     , ucColumn :: !ProcessId
     , ucValue :: !Double
     , ucSpread :: !Spread
-    , ucLine :: !LineKey
-    , ucHash :: !LineHash
+    , ucLine :: !DrawnLine
     }
     deriving (Eq, Show)
 
@@ -372,8 +371,7 @@ data UncertainCell = UncertainCell
 data UncertainLink = UncertainLink
     { ulLink :: !Int
     , ulSpread :: !Spread
-    , ulLine :: !LineKey
-    , ulHash :: !LineHash
+    , ulLine :: !DrawnLine
     }
     deriving (Eq, Show)
 
@@ -442,9 +440,9 @@ uncertainIndex unitConfig db =
     cell :: ProcessId -> Activity -> Double -> LineRow Int32 -> Maybe UncertainCell
     cell j act columnDivisor line = do
         spread <- exchangeSpread (lineExchange line)
-        key <- lineKeyAt (activityOf j) (exchanges act) (linePosition line)
+        drawn <- drawnLineAt (activityOf j) (exchanges act) (linePosition line)
         let value = exchangeAmount (lineExchange line) * lineFactor line / columnDivisor
-        if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread key (lineHash key))
+        if value == 0 then Nothing else Just $! UncertainCell (lineRow line) j value spread drawn
 
     linked :: (Int, CrossDBLink) -> Maybe UncertainLink
     linked (n, link) = do
@@ -452,22 +450,22 @@ uncertainIndex unitConfig db =
         pid <- findProcessId db (cdlConsumerActUUID link) (cdlConsumerProdUUID link)
         let lines' = exchanges (dbActivities db V.! fromIntegral pid)
         spread <- exchangeSpread =<< listToMaybe (drop position lines')
-        key <- lineKeyAt (cdlConsumerActUUID link) lines' position
-        Just (UncertainLink n spread key (lineHash key))
+        drawn <- drawnLineAt (cdlConsumerActUUID link) lines' position
+        Just $! UncertainLink n spread drawn
 
 {- | What one iteration adds to the cells of the lines it draws, as entries to
-add beside the loaded ones, which the solver sums with them; and how many
-draws were cut at zero.
+add beside the loaded ones, which the solver sums with them; and the lines
+whose draw it cut at zero.
 -}
 drawnCells :: Seed -> Iteration -> V.Vector UncertainCell -> DrawnCells
 drawnCells seed iteration cells =
     DrawnCells
-        { dcAdded = VU.generate (V.length cells) (\i -> added (cells V.! i) (factors V.! i))
-        , dcCutAtZero = S.fromList [ucLine c | (c, CutAtZero) <- zip (V.toList cells) (V.toList factors)]
+        { dcAdded = VU.convert (V.zipWith added cells factors)
+        , dcCutAtZero = S.fromList [drawnLineKey (ucLine c) | (c, CutAtZero) <- V.toList (V.zip cells factors)]
         }
   where
     factors :: V.Vector Factor
-    factors = V.map (\c -> drawFactor (drawKey ofIteration (ucHash c)) (ucSpread c)) cells
+    factors = V.map (\c -> drawFactor (drawKey ofIteration (ucLine c)) (ucSpread c)) cells
 
     ofIteration :: IterationHash
     ofIteration = iterationHash seed iteration
