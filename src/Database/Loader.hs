@@ -738,6 +738,10 @@ History of manual bumps:
 - 102: the ILCD and openLCA readers keep the spread each exchange states.
      Nothing changes type, so a cache written just before would load with
      every such exchange at a fixed amount.
+- 103: a reader moves onto the amount a distribution stated for another one
+     (a part of a line split among suppliers, an amount a formula
+     recomputes), which it used to leave fixed or, for bounds, spread around
+     the wrong value. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -745,7 +749,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 102
+     in hi `xor` lo `xor` 103
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

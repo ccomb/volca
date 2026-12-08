@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module ExchangeSpreadSpec (spec) where
@@ -43,6 +44,31 @@ spec = do
             spreadAround 0 (Lognormal 0 1.5) `shouldSatisfy` either (const False) (const True)
         it "refuses bounds stated around an amount of zero" $
             spreadAround 0 (Uniform (-1) 1) `shouldSatisfy` isLeft
+
+    describe "a source's distribution stated for another amount than the line's" $ do
+        let around amount stated = fmap (fmap (uncertaintyAt amount)) (statedAround amount stated)
+        it "moves a lognormal onto the amount, keeping its geometric deviation" $
+            -- A part of 6.17e-6 of a line of 2.92e-3 split among suppliers, which keeps the line's distribution.
+            around 6.17e-6 (Lognormal 2.92e-3 1.28) `shouldBe` Right (Just (Lognormal 6.17e-6 1.28))
+        it "moves a normal onto the amount, keeping the ratio of its deviation to its mean" $
+            around (-1) (Normal 4 0.4) `shouldBe` Right (Just (Normal (-1) 0.1))
+        it "keeps a normal stated for another amount on an amount of zero, which it spreads by its ratio" $
+            fmap (fmap (uncertaintyAt 2)) (statedAround 0 (Normal 5 1)) `shouldSatisfy` closeTo (Normal 2 0.4)
+        it "moves a triangle onto the amount through its mean, the bounds out of the amount or not" $ do
+            around 2 (Triangular 25 30 35) `shouldSatisfy` closeTo (Triangular (5 / 3) 2 (7 / 3))
+            -- A part of a split line that still lies within the whole line's bounds.
+            around 1.9e-3 (Triangular 1.46e-3 2.92e-3 4.38e-3) `shouldSatisfy` closeTo (Triangular 0.95e-3 1.9e-3 2.85e-3)
+        it "keeps a triangle stated for the amount, as its likeliest value or as its mean" $ do
+            around 1 (Triangular 0.6 1 1.5) `shouldBe` Right (Just (Triangular 0.6 1 1.5))
+            around 1 (Triangular 0.6 0.9 1.5) `shouldSatisfy` closeTo (Triangular 0.6 0.9 1.5)
+        it "moves uniform bounds that leave the amount out through their middle, and keeps those that hold it" $ do
+            around 1 (Uniform 0.06 0.08) `shouldSatisfy` closeTo (Uniform (6 / 7) (8 / 7))
+            around 1 (Uniform 0.9 1.5) `shouldBe` Right (Just (Uniform 0.9 1.5))
+        it "refuses a distribution centred on 0 stated for another amount" $
+            around 1 (Normal 0 0.4) `shouldSatisfy` isLeft
+        it "refuses, from an author, a distribution stated for another amount, bounds included" $ do
+            spreadAround 5 (Uniform 6 8) `shouldSatisfy` isLeft
+            spreadAround 1 (Triangular 0.8 0.9 1.5) `shouldSatisfy` isLeft
 
     describe "a spread as a writer writes it" $
         it "is none on an amount of 0, where every draw is 0" $ do
@@ -109,6 +135,20 @@ spec = do
             rowSpread 5 ["Triangle", "0", "6", "8"] `shouldSatisfy` isLeft
         it "says why a distribution of no known kind does not read" $
             rowSpread 4 ["Pareto", "1", "0", "0"] `shouldSatisfy` isLeft
+
+-- | A distribution with the same shape and numbers equal to rounding.
+closeTo :: Uncertainty -> Either T.Text (Maybe Uncertainty) -> Bool
+closeTo expected = \case
+    Right (Just got) -> shape got == shape expected && and (zipWith near (numbers got) (numbers expected))
+    _ -> False
+  where
+    near a b = abs (a - b) <= 1e-12 * max 1 (abs b)
+    shape = takeWhile (/= ' ') . show
+    numbers = \case
+        Lognormal m g -> [m, g]
+        Normal m s -> [m, s]
+        Triangular a m b -> [a, m, b]
+        Uniform a b -> [a, b]
 
 -- | The distribution of the emission of a one-line EcoSpold 1 dataset, of amount 4, in absolute numbers.
 es1Spread :: BS.ByteString -> Either String (Maybe Uncertainty)

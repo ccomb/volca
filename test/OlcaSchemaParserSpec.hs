@@ -166,14 +166,16 @@ spec = beforeAll loaded $ describe "an openLCA package read into a database" $ d
         b <- built (editing steelA uses pkg{pkGlobals = globals <> pkGlobals pkg})
         [what | Divergent what <- builtNotices b, "steel production" `T.isPrefixOf` what] `shouldBe` []
 
-    it "reads the distribution a line states around its amount, and names the one that does not spread it" $ \_ -> do
+    it "reads the distribution a line states, moved onto its amount, and names the one that does not spread it" $ \_ -> do
         pkg <- readFixture
         let spreading stated p = p{prExchanges = map (\x -> if rxFlow x == co2F then x{rxAmount = 2, rxFormula = Nothing, rxSpread = Right (Just stated)} else x) (prExchanges p)}
         centred <- built (editing steelA (spreading (Lognormal 2 1.5)) pkg)
         (spreadAt 2 . exchangeSpread =<< exchangeOf centred steelA steelF co2F) `shouldBe` Just (Lognormal 2 1.5)
         offCentre <- built (editing steelA (spreading (Lognormal 3 1.5)) pkg)
-        (exchangeSpread =<< exchangeOf offCentre steelA steelF co2F) `shouldBe` Nothing
-        [what | SpreadUnread what <- builtNotices offCentre] `shouldSatisfy` any ("steel production" `T.isPrefixOf`)
+        (spreadAt 2 . exchangeSpread =<< exchangeOf offCentre steelA steelF co2F) `shouldBe` Just (Lognormal 2 1.5)
+        outside <- built (editing steelA (spreading (Triangular 3 1 4)) pkg)
+        (exchangeSpread =<< exchangeOf outside steelA steelF co2F) `shouldBe` Nothing
+        [what | SpreadUnread what <- builtNotices outside] `shouldSatisfy` any ("steel production" `T.isPrefixOf`)
 
     it "keeps the parameter sets of the product systems as scenarios, named by system and set" $ \(b, _) ->
         fst (shippedScenarios (sdbProductSystems (builtDatabase b)))
