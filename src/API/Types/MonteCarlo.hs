@@ -119,7 +119,10 @@ instance ToJSON InvalidCode where
 instance ToSchema InvalidCode where
     declareNamedSchema = genericDeclareNamedSchema (defaultSchemaOptions{OpenApi.constructorTagModifier = constructorTagModifier codeOptions})
 
--- | Lines whose draw would have changed the sign of their amount, set to zero instead: counts that add up from slice to slice, invalid iterations included.
+{- | Lines of the processes the chains use whose draw would have changed the
+sign of their amount, set to zero instead: counts that add up from slice to
+slice, invalid iterations included.
+-}
 data CutsAtZero = CutsAtZero
     { czIterationsWithCut :: Int
     , czCuts :: Int
@@ -149,9 +152,9 @@ data MonteCarloProcess = MonteCarloProcess
 
 instance NFData MonteCarloProcess
 
-{- | The entries of A and B in the columns a process's deterministic chain
-scales in one database, and how many of them state a distribution. An entry is
-one line in one column, on both sides.
+{- | The exchanges of the processes a process's deterministic chain uses in one
+database, technosphere (bought from another database included) and biosphere
+apart, and how many of them state a distribution.
 -}
 data DatabaseCoverage = DatabaseCoverage
     { dcDatabase :: Text

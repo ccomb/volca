@@ -34,12 +34,12 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isAscii, isControl)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (partitionEithers)
+import Data.Either (lefts, partitionEithers)
 import Data.Foldable (asum)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
-import Data.List (find, intercalate, nub, partition, sortOn, transpose, (!?))
+import Data.List (find, intercalate, nub, partition, sortOn, transpose, zipWith4, (!?))
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
@@ -55,7 +55,6 @@ import qualified Data.UUID as UUID
 import qualified Data.Validation as V
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Data.Word (Word64)
 import Database
 import qualified Database.ComputedQuality as CQ
 import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIndex, chainRefusalSentence, checkedCutoffs, checkedSolution, refusalCount, reshaped)
@@ -66,7 +65,7 @@ import qualified Database.Manager as DM
 import Database.Quality (QualityOffender (..))
 import Database.Requirements (ReleaseSubstitution)
 import Database.SystemModel (Traced (..), tracedRule)
-import Draw (Iteration (..), Seed (..))
+import Draw (Iteration (..), LineKey (..), Seed (..))
 import EcoSpold.Common (acrossCapabilities)
 import qualified Expr
 import GHC.Conc (numCapabilities)
@@ -87,7 +86,7 @@ import Method.Scoring (ScoringRow (..), readingNotice, rowsOf)
 import Method.SimaProScoring (LegacyEntry, LegacyReading (..), legacyReading, legacyReadings, legacySet, legacySetNames)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringEvaluation (..), ScoringSet (..), computeFormulaScores)
 import qualified Method.Types as MT
-import MonteCarlo (Base, Coverage (..), IterationOutcome (..), Run (..), RunOutcome (..), Validity (..), baseDatabase, baseOf, coverageOf, runIterations, summaryOf)
+import MonteCarlo (Base, Coverage (..), IterationOutcome (..), Run (..), RunOutcome (..), Validity (..), baseDatabase, baseOf, coverageOf, largestExactInteger, runIterations, summaryOf)
 import qualified MonteCarlo
 import Numeric (showFFloat)
 import Parametric (Input (..), Moving (..), describeParameterRefusal)
@@ -1418,25 +1417,22 @@ batchImpactsH dbName collectionName methodParam topFlowsParam ltMode req = do
             , birReadingNotice = readingNotice (mcScoringSets collection)
             }
 
--- | The most iterations one Monte Carlo request runs: a slice holds a scoring slot for its whole length.
-maxMonteCarloIterations :: Int
-maxMonteCarloIterations = 1000
-
 -- | Why a Monte Carlo request cannot be run as written, if it cannot.
 monteCarloRefusal :: MC.MonteCarloRequest -> Maybe Text
 monteCarloRefusal req
-    | MC.mcqSeed req > 9007199254740991 = Just "The seed must be at most 9007199254740991 (2^53 - 1), the largest integer a browser reads exactly."
+    | MC.mcqSeed req > largestExactInteger = Just ("The seed must be at most " <> T.pack (show largestExactInteger) <> " (2^53 - 1), the largest integer a browser reads exactly.")
     | MC.mcqIterations req < 0 = Just "The number of iterations cannot be negative."
-    | MC.mcqIterations req > maxMonteCarloIterations =
-        Just ("This engine runs at most " <> T.pack (show maxMonteCarloIterations) <> " iterations in one request. Ask the others in slices: the same seed from the next firstIteration gives the same draws.")
-    | maxBound - fromMaybe 0 (MC.mcqFirstIteration req) < fromIntegral (MC.mcqIterations req) = Just "firstIteration plus iterations goes past the largest iteration number."
+    | MC.mcqIterations req > MonteCarlo.maxIterations =
+        Just ("This engine runs at most " <> T.pack (show MonteCarlo.maxIterations) <> " iterations in one request. Ask the others in slices: the same seed from the next firstIteration gives the same draws.")
+    | fromMaybe 0 (MC.mcqFirstIteration req) > largestExactInteger - fromIntegral (MC.mcqIterations req) =
+        Just ("The last iteration must be numbered at most " <> T.pack (show largestExactInteger) <> " (2^53 - 1), so that a browser reads every iteration number exactly.")
     | otherwise = Nothing
 
 -- | One iteration of a run, scored: a score per method for each process, or why the iteration is left out.
 data IterationScores = IterationScores
-    { isIteration :: !Word64
-    , isScores :: !(Either (MC.InvalidCode, Text) [[Double]])
+    { isScores :: !(Either MC.InvalidIteration [[Double]])
     , isCuts :: !Int
+    -- ^ Lines cut at zero in the columns the processes' chains scale
     }
     deriving (Generic)
 
@@ -1461,35 +1457,52 @@ monteCarloH dbName collectionName req = do
     let Resolved{rsTargets = targets, rsNotFound = notFound, rsUnscorable = unscorable, rsInvalid = invalid} = resolveTargets db (MC.mcqProcessIds req)
         methods = mcMethods collection
         firstIteration = fromMaybe 0 (MC.mcqFirstIteration req)
+        tablesOf :: Text -> Database -> Method -> IO MethodTables
+        tablesOf name = DM.mapMethodToTablesCached dbManager name collectionName
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
+    tables <- liftIO $ mapConcurrently (tablesOf dbName db) methods
     withScoringSlot dbManager $ do
-        tables <- liftIO $ traverse (DM.mapMethodToTablesCached dbManager dbName collectionName db) methods
         licences <- liftIO (Impact.licencesFor dbManager SeeDetailedScores)
+        basis <- liftIO (DM.databasesRead dbManager dbName >>= \names -> DM.scoreBasis dbManager names collectionName (DM.Asked [] []))
         solutions <- liftIO $ SharedSolver.computeInventoryMatrixBatchWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver (map btProcessId targets)
         checks <- liftIO $ zipWithM (checkedTarget dbManager licences) targets solutions
         let kept = [(target, checkedSol) | (target, Right checkedSol) <- zip targets checks]
-            scoresOfRun :: CheckedSolution -> IO (Either Text [Double])
-            scoresOfRun checkedSol = sequence <$> zipWithM (\method tbls -> Impact.scoreSolution dbManager collectionName method tbls checkedSol) methods tables
-        deterministic <- either scoringError pure . sequence =<< liftIO (traverse (scoresOfRun . snd) kept)
+            scoresWith :: (Text -> Database -> Method -> IO MethodTables) -> CheckedSolution -> IO (Either Text [Double])
+            scoresWith tablesOf' checkedSol = sequence <$> zipWithM (\method tbls -> Impact.scoreSolutionWith dbManager tablesOf' method tbls checkedSol) methods tables
+            chains = map (SharedSolver.csScalings . checkedSolution . snd) kept
+        deterministic <- either scoringError pure . sequence =<< liftIO (traverse (scoresWith tablesOf . snd) kept)
         root <- liftIO (baseOf unitCfg db solver)
-        let reachedNames = S.delete dbName (S.fromList [reachedName r | (_, checkedSol) <- kept, r <- NE.toList (SharedSolver.csScalings (checkedSolution checkedSol))])
+        let reachedNames = S.delete dbName (S.fromList [reachedName r | reached <- chains, r <- NE.toList reached])
         bases <- liftIO $ M.fromList . catMaybes <$> traverse (\name -> fmap (name,) <$> (traverse (uncurry (baseOf unitCfg)) =<< DM.mkDepSolverLookup dbManager name)) (S.toList reachedNames)
         let everyBase = M.insert dbName root bases
+        -- What the answer needs of the deterministic solutions, taken before the run so they are not held through it.
+        keptTargets <- liftIO $ traverse (evaluate . fst) kept
+        coverages <- liftIO $ evaluate (force (map (coverageIn everyBase) chains))
+        scaled <- liftIO $ evaluate (force (scaledActivities chains))
+        unscored <- liftIO $ evaluate (force (lefts checks))
         gapIndexes <- liftIO $ M.traverseWithKey (\name base -> DM.getGapIndex dbManager name (baseDatabase base)) everyBase
         let indexFor :: Text -> Database -> IO GapIndex
             indexFor name drawnDb = maybe (DM.getGapIndex dbManager name drawnDb) pure (M.lookup name gapIndexes)
             scored :: IterationOutcome -> IO IterationScores
             scored outcome = do
+                let Iteration n = ioIteration outcome
                 scores <- case ioValidity outcome of
                     NearlySingular name pivot -> pure (Left (MC.NearlySingular, "'" <> name <> "' divided by a pivot of " <> T.pack (show pivot)))
-                    Valid -> runExceptT (traverse (answerScores indexFor) (ioAnswers outcome))
-                let Iteration n = ioIteration outcome
-                pure IterationScores{isIteration = n, isScores = scores, isCuts = sum (map S.size (M.elems (ioCutAtZero outcome)))}
-            answerScores :: (Text -> Database -> IO GapIndex) -> Either Text SharedSolver.CrossDBSolution -> ExceptT (MC.InvalidCode, Text) IO [Double]
+                    Valid -> do
+                        held <- tablesOnce (ioAnswers outcome)
+                        runExceptT (traverse (answerScores held) (ioAnswers outcome))
+                pure IterationScores{isScores = first (uncurry (MC.InvalidIteration n)) scores, isCuts = cutsWithin scaled (ioCutAtZero outcome)}
+            -- One iteration reads each database drawn once: its tables, weighed again over a drawn biosphere, are read once too.
+            tablesOnce :: [Either Text SharedSolver.CrossDBSolution] -> IO (Text -> Database -> Method -> IO MethodTables)
+            tablesOnce answers = do
+                let drawn = M.fromList [(reachedName r, reachedDatabase r) | Right sol <- answers, r <- NE.toList (SharedSolver.csScalings sol)]
+                held <- M.fromList . concat <$> traverse (\(name, drawnDb) -> traverse (\method -> ((name, methodId method),) <$> tablesOf name drawnDb method) methods) (M.toList drawn)
+                pure (\name drawnDb method -> maybe (tablesOf name drawnDb method) pure (M.lookup (name, methodId method) held))
+            answerScores :: (Text -> Database -> Method -> IO MethodTables) -> Either Text SharedSolver.CrossDBSolution -> ExceptT (MC.InvalidCode, Text) IO [Double]
             answerScores _ (Left why) = throwE (MC.Unanswered, why)
-            answerScores indexOf (Right sol) = do
-                checkedSol <- withExceptT (\refusal -> (MC.Refused, chainRefusalSentence "a process of the request" refusal)) (ExceptT (Impact.checkUnder indexOf licences sol))
-                scores <- withExceptT (MC.Unanswered,) (ExceptT (scoresOfRun checkedSol))
+            answerScores held (Right sol) = do
+                checkedSol <- withExceptT (\refusal -> (MC.Refused, chainRefusalSentence "a process of the request" refusal)) (ExceptT (Impact.checkUnder indexFor licences sol))
+                scores <- withExceptT (MC.Unanswered,) (ExceptT (scoresWith held checkedSol))
                 if all (\x -> not (isNaN x || isInfinite x)) scores then pure scores else throwE (MC.NotFinite, "a drawn score is not a finite number")
             run =
                 Run
@@ -1499,26 +1512,14 @@ monteCarloH dbName collectionName req = do
                     , runRoot = root
                     , runBases = bases
                     , runDatabases = DM.mkDepSolverLookup dbManager
-                    , runDemands = map (btProcessId . fst) kept
+                    , runDemands = map btProcessId keptTargets
                     , runSeed = Seed (MC.mcqSeed req)
                     }
-            iterations = if null kept then [] else [Iteration (firstIteration + fromIntegral k) | k <- [0 .. MC.mcqIterations req - 1]]
+            iterations = if null keptTargets then [] else [Iteration (firstIteration + fromIntegral k) | k <- [0 .. MC.mcqIterations req - 1]]
         outcome <- liftIO (runIterations run scored iterations)
-        basis <- liftIO (DM.databasesRead dbManager dbName >>= \names -> DM.scoreBasis dbManager names collectionName (DM.Asked [] []))
         let rows = roIterations outcome
             valid = [byProcess | IterationScores{isScores = Right byProcess} <- rows]
-            perProcess = if null valid then map (const []) kept else transpose valid
-            processOf :: (BatchTarget, CheckedSolution) -> [Double] -> [[Double]] -> MC.MonteCarloProcess
-            processOf (target, checkedSol) loaded draws =
-                MC.MonteCarloProcess
-                    { MC.mpProcessId = btRequestedId target
-                    , MC.mpActivityName = activityName (btActivity target)
-                    , MC.mpProductName = maybe "" Service.rpName (Service.referenceProductOf (dbTechFlows db) (dbUnits db) (btActivity target))
-                    , MC.mpDeterministic = loaded
-                    , MC.mpCoverage = coverageIn everyBase (SharedSolver.csScalings (checkedSolution checkedSol))
-                    , MC.mpSummary = if null draws then Nothing else traverse (fmap sampleSummary . summaryOf) (transpose draws)
-                    , MC.mpDraws = if fromMaybe False (MC.mcqDraws req) then Just draws else Nothing
-                    }
+            perProcess = if null valid then map (const []) keptTargets else transpose valid
         pure
             MC.MonteCarloResponse
                 { MC.mcrSeed = MC.mcqSeed req
@@ -1526,20 +1527,20 @@ monteCarloH dbName collectionName req = do
                 , MC.mcrIterations = length iterations
                 , MC.mcrBasis = basis
                 , MC.mcrMethods = [MC.MonteCarloMethod (methodId m) (methodName m) (methodUnit m) | m <- methods]
-                , MC.mcrInvalidIterations = [MC.InvalidIteration n code detail | IterationScores{isIteration = n, isScores = Left (code, detail)} <- rows]
+                , MC.mcrInvalidIterations = [why | IterationScores{isScores = Left why} <- rows]
                 , MC.mcrCutsAtZero = MC.CutsAtZero{MC.czIterationsWithCut = length (filter ((> 0) . isCuts) rows), MC.czCuts = sum (map isCuts rows)}
-                , MC.mcrProcesses = zipWith3 processOf kept deterministic perProcess
+                , MC.mcrProcesses = zipWith4 (monteCarloProcess db (fromMaybe False (MC.mcqDraws req))) keptTargets deterministic coverages perProcess
                 , MC.mcrNotFound = notFound
                 , MC.mcrInvalid = invalid
                 , MC.mcrUnscorable = unscorable
-                , MC.mcrUnsolvable = [u | Left (Left u) <- checks]
-                , MC.mcrRefused = [r | Left (Right r) <- checks]
+                , MC.mcrUnsolvable = [u | Unsolved u <- unscored]
+                , MC.mcrRefused = [r | Refused r <- unscored]
                 }
   where
-    checkedTarget :: DatabaseManager -> Impact.Licences -> BatchTarget -> Either Text SharedSolver.CrossDBSolution -> IO (Either (Either UnsolvableEntry RefusedEntry) CheckedSolution)
-    checkedTarget _ _ target (Left why) = pure (Left (Left (UnsolvableEntry (btRequestedId target) Nothing why)))
+    checkedTarget :: DatabaseManager -> Impact.Licences -> BatchTarget -> Either Text SharedSolver.CrossDBSolution -> IO (Either Unscored CheckedSolution)
+    checkedTarget _ _ target (Left why) = pure (Left (Unsolved (UnsolvableEntry (btRequestedId target) Nothing why)))
     checkedTarget dbManager licences target (Right sol) =
-        first (Right . refusedOf target) <$> Impact.checkUnder (DM.getGapIndex dbManager) licences sol
+        first (Refused . refusedOf target) <$> Impact.checkUnder (DM.getGapIndex dbManager) licences sol
 
     refusedOf :: BatchTarget -> ChainRefusal -> RefusedEntry
     refusedOf target refusal =
@@ -1563,8 +1564,35 @@ monteCarloH dbName collectionName req = do
         summed :: M.Map Text (U.Vector Double)
         summed = M.fromListWith (U.zipWith (+)) [(reachedName r, reachedScaling r) | r <- NE.toList reached]
 
+-- | One process of a Monte Carlo answer, from its deterministic scores, its coverage and its valid draws.
+monteCarloProcess :: Database -> Bool -> BatchTarget -> [Double] -> [MC.DatabaseCoverage] -> [[Double]] -> MC.MonteCarloProcess
+monteCarloProcess db withDraws target loaded coverage draws =
+    MC.MonteCarloProcess
+        { MC.mpProcessId = btRequestedId target
+        , MC.mpActivityName = activityName (btActivity target)
+        , MC.mpProductName = maybe "" Service.rpName (Service.referenceProductOf (dbTechFlows db) (dbUnits db) (btActivity target))
+        , MC.mpDeterministic = loaded
+        , MC.mpCoverage = coverage
+        , MC.mpSummary = if null draws then Nothing else traverse (fmap sampleSummary . summaryOf) (transpose draws)
+        , MC.mpDraws = if withDraws then Just draws else Nothing
+        }
+  where
     sampleSummary :: MonteCarlo.Summary -> MC.SampleSummary
     sampleSummary sm = MC.SampleSummary (MonteCarlo.smMean sm) (MonteCarlo.smSd sm) (MonteCarlo.smMedian sm) (MonteCarlo.smPercentile2_5 sm) (MonteCarlo.smPercentile97_5 sm)
+
+-- | The activities each database's columns scale in one of these chains, by the name the database is loaded under.
+scaledActivities :: [NE.NonEmpty Reached] -> M.Map Text (S.Set UUID)
+scaledActivities chains =
+    M.fromListWith
+        S.union
+        [ (reachedName r, S.fromList [fst (dbProcessIdTable (reachedDatabase r) V.! j) | (j, x) <- zip [0 ..] (U.toList (reachedScaling r)), x /= 0])
+        | reached <- chains
+        , r <- NE.toList reached
+        ]
+
+-- | The lines cut at zero in one iteration that belong to those activities.
+cutsWithin :: M.Map Text (S.Set UUID) -> M.Map Text (S.Set LineKey) -> Int
+cutsWithin scaled cuts = sum [S.size (S.filter ((`S.member` activities) . lkActivity) keys) | (name, keys) <- M.toList cuts, let activities = M.findWithDefault S.empty name scaled]
 
 {- | Computed quality checks over the whole catalogue: score every entry of a
 loaded database against one method collection – one solve per entry on the

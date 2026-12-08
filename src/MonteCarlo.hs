@@ -33,6 +33,8 @@ module MonteCarlo (
     coverageOf,
     Summary (..),
     summaryOf,
+    maxIterations,
+    largestExactInteger,
 ) where
 
 import Control.Concurrent.Async (mapConcurrently)
@@ -48,6 +50,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import Data.Word (Word64)
 import Database.MatrixBuild (DrawnCells (..), NoColumn, UncertainCell (..), UncertainIndex (..), UncertainLink (..), drawnCells, uncertainIndex)
 import Draw (Factor (..), Iteration, LineKey, Seed, drawFactor, drawKey, drawnLineKey, factorValue, iterationHash)
 import Matrix.Sparse (Extent (..))
@@ -229,9 +232,10 @@ memo cells key compute = mask $ \restore -> do
             cell <- newEmptyMVar
             pure (M.insert key cell known, (True, cell))
 
-{- | How much of a process's chain in one database a run draws: the entries of
-A and of B in the columns its deterministic solve scales, and how many of them
-state a distribution. An entry is one line of one column, on both sides.
+{- | How much of a process's chain in one database a run draws: the lines of
+the columns its deterministic solve scales, and how many of them state a
+distribution. On the technosphere side, the lines bought from another
+database count too. An entry is one line of one column, on both sides.
 -}
 data Coverage = Coverage
     { covTechnosphereDrawn :: !Int
@@ -245,8 +249,8 @@ data Coverage = Coverage
 coverageOf :: Base -> VU.Vector Double -> Coverage
 coverageOf base scaling =
     Coverage
-        { covTechnosphereDrawn = V.length (V.filter (scaled . ucColumn) (uiTechnosphere index))
-        , covTechnosphereEntries = VU.length (VU.filter (\(SparseTriple _ j _) -> scaled j) (dbTechnosphereTriples db))
+        { covTechnosphereDrawn = V.length (V.filter (scaled . ucColumn) (uiTechnosphere index)) + length (filter (linkScaled . ulLink) (uiLinks index))
+        , covTechnosphereEntries = VU.length (VU.filter (\(SparseTriple _ j _) -> scaled j) (dbTechnosphereTriples db)) + V.length (V.filter consumerScaled links)
         , covBiosphereDrawn = V.length (V.filter (scaled . ucColumn) (uiBiosphere index))
         , covBiosphereEntries = VU.length (VU.filter (\(SparseTriple _ j _) -> scaled j) (dbBiosphereTriples db))
         }
@@ -257,6 +261,12 @@ coverageOf base scaling =
     db = baseDatabase base
     scaled :: ProcessId -> Bool
     scaled j = maybe False (/= 0) (scaling VU.!? fromIntegral j)
+    links :: V.Vector CrossDBLink
+    links = V.fromList (dbCrossDBLinks db)
+    consumerScaled :: CrossDBLink -> Bool
+    consumerScaled link = maybe False scaled (findProcessId db (cdlConsumerActUUID link) (cdlConsumerProdUUID link))
+    linkScaled :: Int -> Bool
+    linkScaled n = maybe False consumerScaled (links V.!? n)
 
 {- | The statistics of a sample, as numpy, pandas and R compute them by
 default: a percentile interpolated linearly between the two values around
@@ -297,3 +307,11 @@ summaryOf xs =
             lo = floor h
             hi = min (n - 1) (lo + 1)
          in sorted VU.! lo + (h - fromIntegral lo) * (sorted VU.! hi - sorted VU.! lo)
+
+-- | The most iterations one request runs: a slice holds a scoring slot for its whole length.
+maxIterations :: Int
+maxIterations = 1000
+
+-- | 2^53 - 1, the largest integer a browser reads exactly: the largest seed and iteration number a request takes.
+largestExactInteger :: Word64
+largestExactInteger = 9007199254740991

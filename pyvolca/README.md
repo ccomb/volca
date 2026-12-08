@@ -1919,9 +1919,10 @@ the deterministic score, the coverage, and the statistics of the valid
 iterations; with ``draws=True``, each valid iteration's scores too.
 
 ``seed`` (at most 2**53 - 1) and the iteration numbers fix the draws:
-the same call gives the same result on the same engine and data. At
-most 1000 iterations a call; ask a longer run in slices, the next one
-starting at ``first_iteration`` where the previous stopped.
+the same call gives the same result on the same engine and data. The
+engine caps the iterations of one call and says its cap when refusing;
+ask a longer run in slices, the next one starting at
+``first_iteration`` where the previous stopped.
 ``iterations=0`` gives the deterministic scores and the coverage alone.
 
 ##### `Client.save_scenario(name: str, parameters: Sequence[ParameterValue], *, db_name: str | None = None) -> list[Scenario]`
@@ -3130,10 +3131,11 @@ slice, invalid iterations included.
 
 ### `DatabaseCoverage`
 
-In one database, the entries of A and B in the columns a process's
-deterministic chain scales, and how many of them state a distribution. An
-entry is one line in one column, on both sides; zero drawn entries
-everywhere means the process has no uncertainty to show.
+In one database, the exchanges of the processes a process's
+deterministic chain uses, technosphere (bought from another database
+included) and biosphere apart, and how many of them state a distribution.
+Zero drawn exchanges everywhere means the process has no uncertainty to
+show.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -3172,11 +3174,11 @@ A method of a Monte Carlo run: every list of scores follows the order of
 
 ### `MonteCarloProcess`
 
-One process of a Monte Carlo run: its ``deterministic`` score per method,
-its ``coverage`` per database its chain reaches (its own first), the
-``summary`` of each method over the valid iterations (``None`` when none
-is valid), and, when asked, its ``draws``: one row per valid iteration, in
-their order, one score per method.
+One process of a Monte Carlo run: its ``deterministic`` score per impact
+category, its ``coverage`` per database its chain reaches (its own first),
+the ``summary`` of each category over the valid iterations (``None`` when
+none is valid), and, when asked, its ``draws``: one row per valid
+iteration, in their order, one score per category.
 
 | Field | Type | Default |
 |-------|------|---------|

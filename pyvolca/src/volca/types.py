@@ -937,10 +937,11 @@ class CutsAtZero:
 
 @dataclass
 class DatabaseCoverage:
-    """In one database, the entries of A and B in the columns a process's
-    deterministic chain scales, and how many of them state a distribution. An
-    entry is one line in one column, on both sides; zero drawn entries
-    everywhere means the process has no uncertainty to show."""
+    """In one database, the exchanges of the processes a process's
+    deterministic chain uses, technosphere (bought from another database
+    included) and biosphere apart, and how many of them state a distribution.
+    Zero drawn exchanges everywhere means the process has no uncertainty to
+    show."""
 
     database: str
     technosphere_drawn: int
@@ -979,11 +980,11 @@ class SampleSummary:
 
 @dataclass
 class MonteCarloProcess:
-    """One process of a Monte Carlo run: its ``deterministic`` score per method,
-    its ``coverage`` per database its chain reaches (its own first), the
-    ``summary`` of each method over the valid iterations (``None`` when none
-    is valid), and, when asked, its ``draws``: one row per valid iteration, in
-    their order, one score per method."""
+    """One process of a Monte Carlo run: its ``deterministic`` score per impact
+    category, its ``coverage`` per database its chain reaches (its own first),
+    the ``summary`` of each category over the valid iterations (``None`` when
+    none is valid), and, when asked, its ``draws``: one row per valid
+    iteration, in their order, one score per category."""
 
     process_id: str
     activity_name: str

@@ -44,6 +44,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Groups (maxGroups)
 import Impact.Substances (substancesNamed)
+import MonteCarlo (largestExactInteger, maxIterations)
 import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
 import Types (Permission (..))
@@ -1130,18 +1131,21 @@ description r = case r of
         \characterization factors stay fixed. Returns {seed, firstIteration, \
         \iterations, basis, methods, invalidIterations, cutsAtZero, processes, \
         \notFound, invalid, unscorable, unsolvable, refused}; each process has \
-        \'deterministic' (one score per method, in the order of 'methods'), \
-        \'summary' (mean, sd, median, percentile2_5, percentile97_5 per method, \
-        \as numpy, pandas and R compute them by default; sd divided by n - 1), \
-        \'coverage' (per database, entries of A and B its chain scales and how \
-        \many state a distribution: a process whose coverage is zero has no \
-        \uncertainty to show) and, when 'draws' is true, 'draws' (one row per \
-        \valid iteration, one score per method). Same seed, same processes, \
-        \same engine and data: same draws. Ask more iterations in slices \
-        \with the same seed and the next 'first_iteration'; the draws of two \
-        \requests with one seed are paired iteration by iteration, so the \
-        \share of iterations where one process scores lower than another \
-        \comes from the draws of both."
+        \'deterministic' (one score per impact category, in the order of \
+        \'methods'), 'summary' (mean, sd, median, percentile2_5, \
+        \percentile97_5 per impact category, as numpy, pandas and R compute \
+        \them by default; sd divided by n - 1), 'coverage' (per database, the \
+        \exchanges of the processes its chain uses, technosphere and \
+        \biosphere apart, and how many state a distribution: a process whose \
+        \coverage is zero has no uncertainty to show) and, when 'draws' is \
+        \true, 'draws' (one row per valid iteration, one score per impact \
+        \category). Same seed, same processes, same engine and data: same \
+        \draws. Ask more iterations in slices with the same seed and the next \
+        \'first_iteration'. The rows of 'draws' are the iterations from \
+        \firstIteration on, less those in 'invalidIterations': two requests \
+        \with one seed draw the same iteration alike, so pair their rows by \
+        \iteration number to get the share of iterations where one process \
+        \scores lower than another."
     ScoreActivities ->
         "LCA / ACV: rank N processes on one \
         \scoring set, one call. Columnar JSON \
@@ -1946,8 +1950,8 @@ params r = case r of
         [ pDatabase
         , pScoringCollection
         , Param "process_ids" "array" Required "Process IDs to run (activityUUID_productUUID), all on the same iterations."
-        , Param "seed" "integer" Required "The seed of the draws, at most 9007199254740991 (2^53 - 1). Quote it with the result: it reproduces the run."
-        , Param "iterations" "integer" Required "How many iterations, at most 1000 in one call; 0 gives the deterministic scores and the coverage without a run."
+        , Param "seed" "integer" Required ("The seed of the draws, at most " <> T.pack (show largestExactInteger) <> " (2^53 - 1). Quote it with the result: it reproduces the run.")
+        , Param "iterations" "integer" Required ("How many iterations, at most " <> T.pack (show maxIterations) <> " in one call; 0 gives the deterministic scores and the coverage without a run.")
         , Param "first_iteration" "integer" Optional "The number of the first iteration (default 0): a slice of a longer run starts where the previous one stopped."
         , Param "draws" "boolean" Optional "True: each valid iteration's scores come back, one row per iteration (default false)."
         ]

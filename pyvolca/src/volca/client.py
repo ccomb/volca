@@ -3573,9 +3573,10 @@ class Client:
         iterations; with ``draws=True``, each valid iteration's scores too.
 
         ``seed`` (at most 2**53 - 1) and the iteration numbers fix the draws:
-        the same call gives the same result on the same engine and data. At
-        most 1000 iterations a call; ask a longer run in slices, the next one
-        starting at ``first_iteration`` where the previous stopped.
+        the same call gives the same result on the same engine and data. The
+        engine caps the iterations of one call and says its cap when refusing;
+        ask a longer run in slices, the next one starting at
+        ``first_iteration`` where the previous stopped.
         ``iterations=0`` gives the deterministic scores and the coverage alone.
         """
         self._require_wire(141, "run_monte_carlo", engine_hint="0.21.0")

@@ -113,6 +113,13 @@ spec = describe "a Monte Carlo iteration" $ do
         answers `shouldSatisfy` closeTo expected
         loaded <- deterministic withAnswer
         answers `shouldNotSatisfy` closeTo (take 1 loaded)
+        linkedBase <- baseOf defaultUnitConfig withAnswer =<< mkSolverFromDb withAnswer "sample"
+        bareBase <- baseOf defaultUnitConfig consumer =<< mkSolverFromDb consumer "sample"
+        let ones = VU.replicate (fromIntegral (dbActivityCount consumer)) 1
+            technosphereOf c = (covTechnosphereDrawn c, covTechnosphereEntries c)
+            (drawnLinked, entriesLinked) = technosphereOf (coverageOf linkedBase ones)
+            (drawnBare, entriesBare) = technosphereOf (coverageOf bareBase ones)
+        (drawnLinked - drawnBare, entriesLinked - entriesBare) `shouldBe` (1, 1)
 
     describe "the summary of a sample" $ do
         -- numpy.percentile([3, 1, 4, 1, 5, 9, 2, 6], [2.5, 50, 97.5]) and pandas' std

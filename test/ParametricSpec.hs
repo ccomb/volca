@@ -18,7 +18,7 @@ takes bread in grams.
 module ParametricSpec (spec) where
 
 import API.MCP (callTool, noRequestId)
-import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, batchImpactsH, computedQualityReportH, monteCarloH, postReducedModel)
+import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, batchImpactsH, computedQualityReportH, cutsWithin, monteCarloH, postReducedModel)
 import API.Types (ActivityForAPI (..), BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), ComputedQualityReportAPI (..), ExchangeContribution (..), ExchangeWithUnit (..), FreeParameter (..), FunctionalUnit (..), LCIABatchResult (..), LCIAResult (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI (..), ParameterName (..), ParameterValue (..), QualityCheckAPI (..), QualityOffenderAPI (..), ReducedModel (..), ReducedModelRequest (..), Substitution (..), SubstitutionRequest (..), SubstitutionScope (..), UnsolvableEntry (..), toSelector)
 import qualified API.Types.MonteCarlo as MC
 import App.Env (AppEnv (..), AppM, runApp)
@@ -52,7 +52,7 @@ import Database.Loader (findAllCrossDBLinks)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), getGapIndex, initDatabaseManager, withSettings)
 import Database.MatrixBuild (technosphereChange, withActivities)
 import Database.Rebuild (rebuildFromActivities)
-import Draw (Iteration (..), Seed (..))
+import Draw (Iteration (..), LineKey (..), Seed (..))
 import qualified Expr
 import FlowContributionSpec (payloadOf)
 import Method.Mapping (LongTermMode (..))
@@ -105,6 +105,12 @@ spec = describe "a database at other values of its parameters" $ do
             all (isNothing . MC.mpSummary) (MC.mcrProcesses response) `shouldBe` True
             drawsOf response `shouldBe` [[]]
             [(MC.dcDatabase c, MC.dcBiosphereDrawn c > 0) | p <- MC.mcrProcesses response, c <- MC.mpCoverage p] `shouldBe` [("bakery", False), ("grid", True)]
+
+        it "counts only the cut lines of the activities the chains scale, in their own database" $ do
+            let used = UUID.fromWords 1 0 0 0
+                unused = UUID.fromWords 2 0 0 0
+                cut activity = LineKey activity co2 "" 0
+            cutsWithin (M.singleton "grid" (S.singleton used)) (M.fromList [("grid", S.fromList [cut used, cut unused]), ("bakery", S.singleton (cut used))]) `shouldBe` 1
 
         it "refuses a seed a browser would read rounded, and a field it does not know" $ do
             manager <- scoringManager

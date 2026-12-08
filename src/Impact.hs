@@ -37,6 +37,7 @@ located emissions with one world factor, or with none.
 -}
 module Impact (
     scoreSolution,
+    scoreSolutionWith,
     contributionsOf,
     processContributionsOf,
     withLongTermPolicy,
@@ -94,8 +95,7 @@ import Method.Types (Method (..))
 import Progress (ProgressLevel (..), reportProgress)
 import SharedSolver (Reached (..))
 import qualified SharedSolver
-import Types (BioFlowDB, Permission (..), ProcessId, includedSentence)
-import qualified Types
+import Types (BioFlowDB, Database, Permission (..), ProcessId, includedSentence)
 
 {- | Record the long-term emission policy on a solution: drop the delayed
 emissions from its inventory and say so, in one move.
@@ -168,11 +168,11 @@ iteration, and hands the indexes of the loaded databases, which a draw does
 not change, where the manager's cache would keep one per name and be
 overwritten at every iteration.
 -}
-checkUnder :: (Text -> Types.Database -> IO GapIndex) -> Licences -> SharedSolver.CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
+checkUnder :: (Text -> Database -> IO GapIndex) -> Licences -> SharedSolver.CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
 checkUnder indexFor licences sol = checkedOf indexFor (S.fromList (withheldNames (lcRefusing licences) sol) <> lcAmountsKept licences) sol
 
 -- | The solution across databases of a scaling vector of @db@, one perturbed by a sensitivity for one.
-solutionOfScaling :: DatabaseManager -> Types.Database -> Text -> Vector -> IO (Either Text SharedSolver.CrossDBSolution)
+solutionOfScaling :: DatabaseManager -> Database -> Text -> Vector -> IO (Either Text SharedSolver.CrossDBSolution)
 solutionOfScaling dbManager db dbName x = do
     unitCfg <- getMergedUnitConfig dbManager
     fromMaybe (Left "cross-DB propagation returned empty result") . listToMaybe
@@ -326,11 +326,24 @@ scoreSolution ::
     MethodTables ->
     CheckedSolution ->
     IO (Either Text Double)
-scoreSolution dbManager collection method tables checkedSol = do
+scoreSolution dbManager collection = scoreSolutionWith dbManager (\name db -> mapMethodToTablesCached dbManager name collection db)
+
+{- | 'scoreSolution', each database's tables read through the given function:
+a caller scoring many solutions of the same databases reads them once.
+-}
+scoreSolutionWith ::
+    DatabaseManager ->
+    -- | The tables of a method for a database, by the name it is loaded under
+    (Text -> Database -> Method -> IO MethodTables) ->
+    Method ->
+    MethodTables ->
+    CheckedSolution ->
+    IO (Either Text Double)
+scoreSolutionWith dbManager tablesOf method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
     (mFlows, mUnits) <- getMergedFlowMetadata dbManager
-    perDb <- perDatabaseTables dbManager collection method sol
+    perDb <- perDatabaseTables tablesOf method sol
     label method $
         if anyRegionalized perDb
             then traverse evaluate (sumRegionalizedLCIAScoreCrossDB unitCfg mUnits mFlows ltMode (dmLocationHierarchy dbManager) perDb)
@@ -360,7 +373,7 @@ contributionsOf dbManager collection method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
     (mFlows, mUnits) <- getMergedFlowMetadata dbManager
-    perDb <- perDatabaseTables dbManager collection method sol
+    perDb <- perDatabaseTables (\name db -> mapMethodToTablesCached dbManager name collection db) method sol
     label method $
         if anyRegionalized perDb
             then pure (regionalizedContributionsCrossDB unitCfg mUnits mFlows ltMode perDb)
@@ -405,7 +418,7 @@ processContributionsOf dbManager collection method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
     (mFlows, mUnits) <- getMergedFlowMetadata dbManager
-    perDb <- perDatabaseTables dbManager collection method sol
+    perDb <- perDatabaseTables (\name db -> mapMethodToTablesCached dbManager name collection db) method sol
     let ltMode = SharedSolver.csLongTerm sol
         regional (Participant name db sv dbTables) =
             M.mapKeys (name,)
@@ -444,14 +457,13 @@ warnUnknownFlowIds surface unknown =
 
 -- | Each database of the solution, with this method's tables built against it.
 perDatabaseTables ::
-    DatabaseManager ->
-    CollectionName ->
+    (Text -> Database -> Method -> IO MethodTables) ->
     Method ->
     SharedSolver.CrossDBSolution ->
     IO [Participant MethodTables]
-perDatabaseTables dbManager collection method sol =
+perDatabaseTables tablesOf method sol =
     forM (NE.toList (SharedSolver.csScalings sol)) $ \(Reached n d sv) -> do
-        tbls <- mapMethodToTablesCached dbManager n collection d method
+        tbls <- tablesOf n d method
         pure (Participant n d sv tbls)
 
 -- | Name the method in front of whatever went wrong, once for both paths.
