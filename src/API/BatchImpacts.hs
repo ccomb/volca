@@ -18,11 +18,13 @@ module API.BatchImpacts (
     runBatchImpacts,
     runComputedQuality,
     runReducedModel,
+    runMonteCarlo,
     translateError,
 ) where
 
-import API.Routes (PanelAsk, activityLCIABatchH, batchImpactsH, collectionNotLoadedPrefix, computedQualityReportH, databaseNotLoadedPrefix, postReducedModel)
+import API.Routes (PanelAsk, activityLCIABatchH, batchImpactsH, collectionNotLoadedPrefix, computedQualityReportH, databaseNotLoadedPrefix, monteCarloH, postReducedModel)
 import API.Types (BatchImpactsRequest (..), BatchImpactsResponse, ComputedQualityReportAPI, LCIABatchResult, ParameterName, ParameterValue, ReducedModel, ReducedModelRequest (..))
+import API.Types.MonteCarlo (MonteCarloRequest, MonteCarloResponse)
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (HostingConfig)
 import Control.Concurrent.STM (readTVarIO)
@@ -149,6 +151,10 @@ runReducedModel ::
     IO (Either BatchError ReducedModel)
 runReducedModel dbm hosting dbName pid coll excludeLongTerm names =
     runBare dbm hosting (postReducedModel dbName pid (CollectionName coll) (Just excludeLongTerm) ReducedModelRequest{rmqParameters = names})
+
+-- | Monte Carlo iterations of processes of one database, as the REST route runs them.
+runMonteCarlo :: DatabaseManager -> Maybe HostingConfig -> Text -> Text -> MonteCarloRequest -> IO (Either BatchError MonteCarloResponse)
+runMonteCarlo dbm hosting dbName coll req = runBare dbm hosting (monteCarloH dbName (CollectionName coll) req)
 
 {- | Run one handler outside the Servant stack: the bare environment every
 wrapper shares, then 'ServerError' translated back to a 'BatchError'.

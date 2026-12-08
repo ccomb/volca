@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 140** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 141** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1907,6 +1907,24 @@ Args:
 Returns:
     ``{name: matches}`` for every input name, in input order.
 
+##### `Client.run_monte_carlo(process_ids: list[str], *, seed: int, iterations: int, first_iteration: int = 0, draws: bool = False, collection: str | None = None) -> MonteCarloResult`
+
+How uncertain the scores of these processes are (Monte Carlo).
+
+Each iteration draws every exchange that states a distribution, in the
+database and in every database its chain reaches, then scores every
+category of the collection; exchanges without one and characterization
+factors stay fixed. Returns a `MonteCarloResult`: per process,
+the deterministic score, the coverage, and the statistics of the valid
+iterations; with ``draws=True``, each valid iteration's scores too.
+
+``seed`` (at most 2**53 - 1) and the iteration numbers fix the draws:
+the same call gives the same result on the same engine and data. The
+engine caps the iterations of one call and says its cap when refusing;
+ask a longer run in slices, the next one starting at
+``first_iteration`` where the previous stopped.
+``iterations=0`` gives the deterministic scores and the coverage alone.
+
 ##### `Client.save_scenario(name: str, parameters: Sequence[ParameterValue], *, db_name: str | None = None) -> list[Scenario]`
 
 Save parameter values under a name, replacing what that name held,
@@ -3098,6 +3116,123 @@ result to inspect, not a failure.
 | `refused` | `list[RefusedActivity]` | list() |
 | `basis` | `ScoreBasis \| None` | None |
 | `reading_notice` | `str \| None` | None |
+
+### `CutsAtZero`
+
+Lines whose draw would have changed the sign of their amount, set to zero
+instead: ``iterations_with_cut`` iterations cut at least one, ``cuts``
+counts each line once per iteration that cut it. Both add up from slice to
+slice, invalid iterations included.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `iterations_with_cut` | `int` | _required_ |
+| `cuts` | `int` | _required_ |
+
+### `DatabaseCoverage`
+
+In one database, the exchanges of the processes a process's
+deterministic chain uses, technosphere (bought from another database
+included) and biosphere apart, and how many of them state a distribution.
+Zero drawn exchanges everywhere means the process has no uncertainty to
+show.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `database` | `str` | _required_ |
+| `technosphere_drawn` | `int` | _required_ |
+| `technosphere_entries` | `int` | _required_ |
+| `biosphere_drawn` | `int` | _required_ |
+| `biosphere_entries` | `int` | _required_ |
+
+### `InvalidIteration`
+
+An iteration left out of the statistics, for every process of the run.
+
+``code`` is ``nearlySingular`` (a drawn factorisation divided by a pivot
+that lost more than six digits), ``notFinite`` (a drawn score is not a
+finite number), ``unanswered`` (a drawn chain has no solution) or
+``refused`` (a drawn chain reaches what the deterministic one did not, and
+a score refuses it).
+
+| Field | Type | Default |
+|-------|------|---------|
+| `iteration` | `int` | _required_ |
+| `code` | `str` | _required_ |
+| `detail` | `str` | _required_ |
+
+### `MonteCarloMethod`
+
+A method of a Monte Carlo run: every list of scores follows the order of
+`MonteCarloResult.methods`.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `method_id` | `str` | _required_ |
+| `name` | `str` | _required_ |
+| `unit` | `str` | _required_ |
+
+### `MonteCarloProcess`
+
+One process of a Monte Carlo run: its ``deterministic`` score per impact
+category, its ``coverage`` per database its chain reaches (its own first),
+the ``summary`` of each category over the valid iterations (``None`` when
+none is valid), and, when asked, its ``draws``: one row per valid
+iteration, in their order, one score per category.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `process_id` | `str` | _required_ |
+| `activity_name` | `str` | _required_ |
+| `product_name` | `str` | _required_ |
+| `deterministic` | `list[float]` | _required_ |
+| `coverage` | `list[DatabaseCoverage]` | _required_ |
+| `summary` | `list[SampleSummary] \| None` | None |
+| `draws` | `list[list[float]] \| None` | None |
+
+### `MonteCarloResult`
+
+Result of `Client.run_monte_carlo` (wire revision 141).
+
+The draws of an iteration depend on the seed, its number and the line
+alone: the iterations ``first_iteration`` to ``first_iteration +
+iterations - 1`` of a seed are the same whichever request asks them, so a
+longer run is asked in slices, and two runs with one seed are paired
+iteration by iteration. An iteration in ``invalid_iterations`` is left out
+for every process. ``not_found``, ``invalid``, ``unscorable``,
+``unsolvable`` and ``refused`` list the process ids left out, as
+`BatchScores` does.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `seed` | `int` | _required_ |
+| `first_iteration` | `int` | _required_ |
+| `iterations` | `int` | _required_ |
+| `basis` | `ScoreBasis` | _required_ |
+| `methods` | `list[MonteCarloMethod]` | _required_ |
+| `invalid_iterations` | `list[InvalidIteration]` | _required_ |
+| `cuts_at_zero` | `CutsAtZero` | _required_ |
+| `processes` | `list[MonteCarloProcess]` | _required_ |
+| `not_found` | `list[str]` | list() |
+| `invalid` | `list[str]` | list() |
+| `unscorable` | `list[str]` | list() |
+| `unsolvable` | `list[UnsolvableActivity]` | list() |
+| `refused` | `list[RefusedActivity]` | list() |
+
+### `SampleSummary`
+
+The statistics of the valid iterations' scores of one method, as numpy,
+pandas and R compute them by default: percentiles interpolated linearly,
+and the deviation of a sample, divided by n - 1 (numpy needs ``ddof=1``).
+``sd`` is ``None`` with a single valid iteration.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `mean` | `float` | _required_ |
+| `sd` | `float \| None` | _required_ |
+| `median` | `float` | _required_ |
+| `percentile2_5` | `float` | _required_ |
+| `percentile97_5` | `float` | _required_ |
 
 ### `RefusedActivity`
 

@@ -5,15 +5,16 @@ module MonteCarloSpec (spec) where
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Vector as V
+import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word64)
 import Database.Loader (loadDatabase)
-import Database.MatrixBuild (uncertainIndex, withActivities)
+import Database.MatrixBuild (uncertainIndex)
 import Draw (Iteration (..), Seed (..), drawFactor, drawKey, drawnLineAt, factorValue, iterationHash)
 import Matrix (Inventory)
-import MonteCarlo (DrawnBase (..), IterationOutcome (..), Run (..), RunOutcome (..), Validity (..), drawnDatabase, runIterations)
+import MonteCarlo (Coverage (..), DrawnBase (..), IterationOutcome (..), Run (..), RunOutcome (..), Summary (..), Validity (..), baseOf, coverageOf, drawnDatabase, runIterations, summaryOf)
 import SharedSolver (CrossDBSolution (..), DepSolverLookup, computeInventoryMatrixBatchWithDepsCached)
 import Test.Hspec
-import TestHelpers (buildFromSimple, linkDatabases, mkSolverFromDb, spreadEveryLineWith)
+import TestHelpers (buildFromSimple, drawnByHand, linkDatabases, mkSolverFromDb, spreadEveryLineWith)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -39,34 +40,22 @@ deterministic db = do
     solver <- mkSolverFromDb db "sample"
     map (either (Left . show) (Right . csInventory)) <$> computeInventoryMatrixBatchWithDepsCached defaultUnitConfig (const (pure Nothing)) db "sample" solver (pids db)
 
-{- | The database whose drawn lines have their amounts multiplied by their
-factors, its columns built again as a load builds them: what an iteration
-should answer, reached without the index.
--}
-scaledByHand :: Seed -> Iteration -> Database -> Database
-scaledByHand seed iteration db = either (error . show) id (withActivities defaultUnitConfig db (M.fromList [(j, scaled j act) | (j, act) <- zip (pids db) (V.toList (dbActivities db))]))
-  where
-    scaled j act = act{activityLines = packExchanges (zipWith (line j act) [0 ..] (exchanges act))}
-    line j act i ex = case (exchangeSpread ex, drawnLineAt (fst (dbProcessIdTable db V.! fromIntegral j)) (exchanges act) i) of
-        (Just s, Just drawn) -> withAmount (exchangeAmount ex * factorValue (drawFactor (drawKey (iterationHash seed iteration) drawn) s)) ex
-        _ -> ex
-
 answersOf :: IterationOutcome -> [Either String Inventory]
 answersOf = map (either (Left . show) (Right . csInventory)) . ioAnswers
 
 -- | A run of the root database alone or with its suppliers, each iteration summarised by its answers.
 iterationsOf :: Int -> DepSolverLookup -> Database -> [ProcessId] -> Seed -> [Word64] -> IO [[Either String Inventory]]
 iterationsOf workers others db demands seed its = do
-    solver <- mkSolverFromDb db "sample"
-    let run = Run{runUnits = defaultUnitConfig, runWorkers = workers, runRootName = "sample", runRoot = db, runRootSolver = solver, runDatabases = others, runDemands = demands, runSeed = seed}
-    roIterations <$> runIterations run answersOf (map Iteration its)
+    root <- baseOf defaultUnitConfig db =<< mkSolverFromDb db "sample"
+    let run = Run{runUnits = defaultUnitConfig, runWorkers = workers, runRootName = "sample", runRoot = root, runBases = M.empty, runDatabases = others, runDemands = demands, runSeed = seed}
+    roIterations <$> runIterations run (pure . answersOf) (map Iteration its)
 
 -- | Whether every iteration of a run is valid.
 validities :: Database -> Seed -> [Word64] -> IO [Bool]
 validities db seed its = do
-    solver <- mkSolverFromDb db "sample"
-    let run = Run{runUnits = defaultUnitConfig, runWorkers = 2, runRootName = "sample", runRoot = db, runRootSolver = solver, runDatabases = const (pure Nothing), runDemands = pids db, runSeed = seed}
-    roIterations <$> runIterations run ((== Valid) . ioValidity) (map Iteration its)
+    root <- baseOf defaultUnitConfig db =<< mkSolverFromDb db "sample"
+    let run = Run{runUnits = defaultUnitConfig, runWorkers = 2, runRootName = "sample", runRoot = root, runBases = M.empty, runDatabases = const (pure Nothing), runDemands = pids db, runSeed = seed}
+    roIterations <$> runIterations run (pure . (== Valid) . ioValidity) (map Iteration its)
 
 closeTo :: [Either String Inventory] -> [Either String Inventory] -> Bool
 closeTo xs ys = length xs == length ys && and (zipWith same xs ys)
@@ -80,7 +69,7 @@ spec = describe "a Monte Carlo iteration" $ do
     it "answers what a solve of the database gives, each drawn line's amount multiplied by its factor" $ do
         db <- sample kinds
         outcomes <- iterationsOf 4 (const (pure Nothing)) db (pids db) (Seed 11) [0 .. 7]
-        expected <- traverse (\n -> deterministic (scaledByHand (Seed 11) (Iteration n) db)) [0 .. 7]
+        expected <- traverse (\n -> deterministic (drawnByHand defaultUnitConfig (Seed 11) (Iteration n) db)) [0 .. 7]
         and (zipWith closeTo outcomes expected) `shouldBe` True
         validities db (Seed 11) [0 .. 7] `shouldReturn` replicate 8 True
         loaded <- deterministic db
@@ -116,7 +105,7 @@ spec = describe "a Monte Carlo iteration" $ do
         map cdlCoefficient (dbCrossDBLinks drawn) `shouldBe` [amount * factor]
         supplierSolver <- mkSolverFromDb supplier "supplier"
         let lookupSupplier name = pure (if name == "supplier" then Just (supplier, supplierSolver) else Nothing)
-            byHand = scaledByHand (Seed 2) (Iteration 1) withAnswer
+            byHand = drawnByHand defaultUnitConfig (Seed 2) (Iteration 1) withAnswer
         map cdlCoefficient (dbCrossDBLinks byHand) `shouldBe` [amount * factor]
         byHandSolver <- mkSolverFromDb byHand "sample"
         expected <- map (either (Left . show) (Right . csInventory)) <$> computeInventoryMatrixBatchWithDepsCached defaultUnitConfig lookupSupplier byHand "sample" byHandSolver [0]
@@ -124,3 +113,43 @@ spec = describe "a Monte Carlo iteration" $ do
         answers `shouldSatisfy` closeTo expected
         loaded <- deterministic withAnswer
         answers `shouldNotSatisfy` closeTo (take 1 loaded)
+        linkedBase <- baseOf defaultUnitConfig withAnswer =<< mkSolverFromDb withAnswer "sample"
+        bareBase <- baseOf defaultUnitConfig consumer =<< mkSolverFromDb consumer "sample"
+        let ones = VU.replicate (fromIntegral (dbActivityCount consumer)) 1
+            technosphereOf c = (covTechnosphereDrawn c, covTechnosphereEntries c)
+            (drawnLinked, entriesLinked) = technosphereOf (coverageOf linkedBase ones)
+            (drawnBare, entriesBare) = technosphereOf (coverageOf bareBase ones)
+        (drawnLinked - drawnBare, entriesLinked - entriesBare) `shouldBe` (1, 1)
+
+    describe "the summary of a sample" $ do
+        -- numpy.percentile([3, 1, 4, 1, 5, 9, 2, 6], [2.5, 50, 97.5]) and pandas' std
+        it "gives the percentiles numpy, pandas and R compute by default, and the deviation of a sample" $
+            summaryOf [3, 1, 4, 1, 5, 9, 2, 6]
+                `shouldSatisfy` maybe
+                    False
+                    ( \sm ->
+                        and
+                            [ near (smMean sm) 3.875
+                            , maybe False (near 2.748376) (smSd sm)
+                            , near (smMedian sm) 3.5
+                            , near (smPercentile2_5 sm) 1
+                            , near (smPercentile97_5 sm) 8.475
+                            ]
+                    )
+        it "gives no deviation for one value and no summary for none" $ do
+            fmap smSd (summaryOf [2]) `shouldBe` Just Nothing
+            summaryOf [] `shouldBe` Nothing
+
+    it "counts the entries a process's deterministic chain scales, and those that state a distribution" $ do
+        db <- sample kinds
+        root <- baseOf defaultUnitConfig db =<< mkSolverFromDb db "sample"
+        let everywhere = coverageOf root (VU.replicate (fromIntegral (dbActivityCount db)) 1)
+            nowhere = coverageOf root (VU.replicate (fromIntegral (dbActivityCount db)) 0)
+        covTechnosphereEntries everywhere `shouldBe` VU.length (dbTechnosphereTriples db)
+        covBiosphereEntries everywhere `shouldBe` VU.length (dbBiosphereTriples db)
+        covTechnosphereDrawn everywhere `shouldSatisfy` (\n -> n > 0 && n <= covTechnosphereEntries everywhere)
+        covBiosphereDrawn everywhere `shouldSatisfy` (> 0)
+        nowhere `shouldBe` Coverage 0 0 0 0
+  where
+    near :: Double -> Double -> Bool
+    near a b = abs (a - b) < 1e-5

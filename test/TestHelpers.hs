@@ -24,6 +24,8 @@ module TestHelpers (
     membersOnly,
     spreadEveryLine,
     spreadEveryLineWith,
+    spreadLinesWith,
+    drawnByHand,
     statedSpreads,
 
     -- * Hand-built databases
@@ -60,6 +62,8 @@ import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
 import Database.Loader (loadDatabase)
 import Database.Manager (hierarchyFromGeographies)
 import qualified Database.Manager as DM
+import Database.MatrixBuild (withActivities)
+import Draw (Iteration, Seed, drawFactor, drawKey, drawnLineAt, factorValue, iterationHash)
 import Geographies (shippedTable)
 import PackedLines (pack)
 import qualified SharedSolver as SS
@@ -67,7 +71,7 @@ import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Types
-import UnitConversion (UnitDef (..), defaultDimensionOrder, defaultUnitConfig, parseDimension)
+import UnitConversion (UnitConfig, UnitDef (..), defaultDimensionOrder, defaultUnitConfig, parseDimension)
 
 {- | A unit definition written the way the shipped table writes one: a dimension
 expression and a factor.
@@ -383,9 +387,12 @@ spreadEveryLine = spreadEveryLineWith (map (fromRight (error "spread")) [lognorm
 
 -- | Every line but a product one of these distributions, in turn.
 spreadEveryLineWith :: [Spread] -> SimpleDatabase -> SimpleDatabase
-spreadEveryLineWith kinds sdb = sdb{sdbActivities = M.map spreadLines (sdbActivities sdb)}
+spreadEveryLineWith kinds sdb = sdb{sdbActivities = M.map (spreadLinesWith kinds) (sdbActivities sdb)}
+
+-- | One activity's lines, but its products, avoided products and zero amounts, stating these spreads in turn.
+spreadLinesWith :: [Spread] -> Activity -> Activity
+spreadLinesWith kinds act = act{activityLines = pack (zipWith spreadOne (cycle kinds) (exchanges act))}
   where
-    spreadLines act = act{activityLines = pack (zipWith spreadOne (cycle kinds) (exchanges act))}
     spreadOne spread ex
         | exchangeIsProductOutput ex || isAvoided ex || exchangeAmount ex == 0 = ex
         | otherwise = withSpread (Just spread) ex
@@ -403,3 +410,17 @@ statedSpreads sdb = sortOn show [rounded (uncertaintyAt (exchangeAmount ex) s) |
         Triangular a b c -> Triangular (r a) (r b) (r c)
         Uniform a b -> Uniform (r a) (r b)
     r x = fromIntegral (round (x * 1e9) :: Integer) / 1e9
+
+{- | The database whose drawn lines have their amounts multiplied by their
+factors at one iteration, its columns built again as a load builds them: what
+a Monte Carlo iteration should answer, reached without its index.
+-}
+drawnByHand :: UnitConfig -> Seed -> Iteration -> Database -> Database
+drawnByHand unitConfig seed iteration db = either (error . show) id (withActivities unitConfig db (M.fromList [(j, scaled j act) | (j, act) <- zip [0 ..] (V.toList (dbActivities db))]))
+  where
+    scaled :: ProcessId -> Activity -> Activity
+    scaled j act = act{activityLines = pack (zipWith (lineAt j act) [0 ..] (exchanges act))}
+    lineAt :: ProcessId -> Activity -> Int -> Exchange -> Exchange
+    lineAt j act i ex = case (exchangeSpread ex, drawnLineAt (fst (dbProcessIdTable db V.! fromIntegral j)) (exchanges act) i) of
+        (Just s, Just drawn) -> withAmount (exchangeAmount ex * factorValue (drawFactor (drawKey (iterationHash seed iteration) drawn) s)) ex
+        _ -> ex

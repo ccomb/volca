@@ -39,8 +39,10 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 140
-"""The newest wire revision this pyvolca understands (revision 140 let a
+KNOWN_WIRE = 141
+"""The newest wire revision this pyvolca understands (revision 141 ran
+Monte Carlo iterations over the distributions of exchanges, which
+``run_monte_carlo()`` asks; revision 140 let a
 line added or created state a ``spread``, and an amount set keep, replace or
 remove the distribution of its lines, which ``TechInput``, ``BioExchange``,
 ``WasteOutput`` and ``SetAmount`` send; revision 139 gave an

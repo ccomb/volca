@@ -69,6 +69,7 @@ import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scor
 import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
 import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toParameterEdits, toScoringEdit)
+import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Channel (..), Origin (..))
@@ -1653,6 +1654,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.ProfileMethodCollection -> callProfileMethodCollection dbManager rid args
     R.ScoreActivity -> callScoreActivity dbManager mHosting mBaseUrl rid args
     R.ScoreActivities -> callScoreActivities dbManager mHosting mBaseUrl rid args
+    R.RunMonteCarlo -> callRunMonteCarlo dbManager mHosting rid args
     R.ListScoringSets -> callListScoringSets dbManager rid args
     R.GetGapReport -> callGetGapReport dbManager rid args
     R.GetQualityReport -> callGetQualityReport dbManager rid args
@@ -4230,6 +4232,28 @@ callScoreActivities dbManager mHosting mBaseUrl rid args =
         case res of
             Left e -> throwE (batchErrorMsg e)
             Right bir -> pure (toolSuccessJson rid (toColumnarBatch summaryOnly mBaseUrl dbName coll chosen bir))
+
+-- | Handler for the 'run_monte_carlo' MCP tool: the REST route's answer, as it is.
+callRunMonteCarlo :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
+callRunMonteCarlo dbManager mHosting rid args =
+    runTool rid $ do
+        dbName <- except (requireText "database" args)
+        pids <- except (parseArrayArg "process_ids" (Just "'process_ids' required (array of strings)") args :: Either Text [Text])
+        coll <- scoringCollection dbManager [] args
+        seed <- maybe (throwE "Missing required parameter: seed") pure (intArg "seed" args)
+        iterations <- maybe (throwE "Missing required parameter: iterations") pure (intArg "iterations" args)
+        when (seed < 0) (throwE "The seed cannot be negative.")
+        let request =
+                MonteCarloRequest
+                    { mcqProcessIds = pids
+                    , mcqSeed = fromIntegral seed
+                    , mcqFirstIteration = fromIntegral <$> mfilter (>= 0) (intArg "first_iteration" args)
+                    , mcqIterations = iterations
+                    , mcqDraws = boolArg "draws" args
+                    }
+        when (maybe False (< 0) (intArg "first_iteration" args)) (throwE "first_iteration cannot be negative.")
+        res <- liftIO (BI.runMonteCarlo dbManager mHosting dbName coll request)
+        either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
 
 {- | Handler for the 'list_scoring_sets' MCP tool.
 
