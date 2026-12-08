@@ -15,6 +15,8 @@ module SharedSolver (
 
     -- * Solver management
     createSharedSolver,
+    factorisedSolver,
+    trustedPivot,
     correctedFor,
 
     -- * Concurrent solving
@@ -152,6 +154,16 @@ createSharedSolver dbName techTriples activityCount = do
     factors <- newMVar Nothing
     pure (SharedSolver factors techTriples activityCount dbName Nothing)
 
+{- | The solver of a technosphere factorised here and now, with what its
+factorisation found, saying nothing: a Monte Carlo run makes one per database
+and iteration, thousands, where 'createSharedSolver' says each.
+-}
+factorisedSolver :: Text -> U.Vector SparseTriple -> Int -> IO (SharedSolver, Extent)
+factorisedSolver dbName techTriples activityCount = do
+    factors <- evaluate (force (factorize activityCount techTriples))
+    cell <- newMVar (Just factors)
+    pure (SharedSolver cell techTriples activityCount dbName Nothing, extent factors)
+
 -- | The factors, if a solve has computed them yet.
 getFactorization :: SharedSolver -> IO (Maybe Factors)
 getFactorization = readMVar . solverFactors
@@ -176,11 +188,12 @@ factorsOf solver = getFactorization solver >>= maybe (modifyMVar (solverFactors 
                 ++ (", " ++ show (factorEntries held + linkEntries held) ++ " entries kept, smallest pivot " ++ show (smallestPivot held))
         when (refusedProcesses held > 0) . reportProgress Warning $
             show (refusedProcesses held) ++ " activities of '" ++ T.unpack (solverDbName solver) ++ "' cannot be solved for: a demand whose supply chain reaches one of them is refused"
-        when (smallestPivot held < trusted) . reportProgress Warning $
+        when (smallestPivot held < trustedPivot) . reportProgress Warning $
             "'" ++ T.unpack (solverDbName solver) ++ "' is close to having no solution: the answers that pass through its smallest pivot have lost more than six digits"
-    -- A pivot starts from 1 or more: under this it has lost more than six of its sixteen digits.
-    trusted :: Double
-    trusted = 1e-6
+
+-- | A pivot starts from 1 or more: under this it has lost more than six of its sixteen digits.
+trustedPivot :: Double
+trustedPivot = 1e-6
 
 -- | One demand answered from the factors, the solver's correction carried in.
 answered :: SharedSolver -> Factors -> Demand -> Either Unsolvable Vector
