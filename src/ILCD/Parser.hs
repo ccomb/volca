@@ -67,11 +67,12 @@ import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distribu
 import qualified Expr
 import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent)
 import ILCD.LifeCycleModel (Connected (..), LineKey, ModelRaw, firstChoices, lineKeyOf, parseModelXML, productSystems)
-import ILCD.Parameters (Spread (..), ilcdNames, uncertaintyOf)
+import ILCD.Parameters (Spread (..), ilcdNames, statedUncertainty, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
 import Types hiding (Spread)
+import qualified Types (Spread)
 
 -- | Raw parsed ILCD process (before conversion to VoLCA types)
 data ILCDProcessRaw = ILCDProcessRaw
@@ -89,7 +90,7 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprDescription :: ![Text] -- the general comment of its dataSetInformation, by paragraphs
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
-    , iprSpreadsUnread :: !Int -- the exchanges that state a distribution, which is not read from ILCD yet
+    , iprSpreadsUnread :: ![(Int, Text)] -- the exchanges whose distribution does not read, by internal ID, and why
     }
 
 -- | One @<variableParameter>@, as its fields state it.
@@ -164,6 +165,7 @@ data ILCDExchangeRaw = ILCDExchangeRaw
     , ierVariable :: !(Maybe Text) -- <referenceToVariable>, the parameter the amount is
     , ierMean :: !(Maybe Double) -- <meanAmount>, what that parameter is multiplied by
     , ierStated :: !Bool -- whether <resultingAmount> is given; without it 'ierAmount' is the mean amount
+    , ierSpread :: !(Maybe Types.Spread) -- the distribution its fields state around its mean amount, in factors of it
     }
 
 {- | Parse an ILCD directory into a SimpleDatabase.
@@ -192,12 +194,13 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> ProcessRead (erLeftOut (iprEdition raw)) (rpRenamed (readParameters raw)) (iprSpreadsUnread raw) (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> ProcessRead (erLeftOut (iprEdition raw)) (rpRenamed (readParameters raw)) [iprName raw <> ", exchange " <> T.pack (show i) <> ": " <> why | (i, why) <- iprSpreadsUnread raw] (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
     processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
-    liftIO $ case sum (map prSpreadsUnread (M.elems processes)) of
-        0 -> pure ()
-        unread -> reportProgress Warning $ printf "%d exchanges state a distribution, which is not read from ILCD yet: their amounts stay fixed" unread
+    -- One line for the directory: a package can hold thousands of such exchanges.
+    liftIO $ case concatMap prSpreadsUnread (M.elems processes) of
+        [] -> pure ()
+        unread@(firstOne : _) -> reportProgress Warning $ printf "%d exchanges state a distribution that does not read, and keep a fixed amount; the first, %s" (length unread) (T.unpack firstOne)
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
@@ -670,6 +673,10 @@ pooled t pool = case M.lookup t pool of
     Just held -> (held, pool)
     Nothing -> (t, M.insert t t pool)
 
+-- | An exchange's distribution before its fields are read: none.
+unstated :: Spread
+unstated = Spread "" Nothing Nothing Nothing
+
 data ProcState = ProcState
     { psUUID :: !Text
     , psBaseName :: !Text
@@ -677,7 +684,8 @@ data ProcState = ProcState
     , psRefFlowIdx :: !Int
     , psExchanges :: ![ILCDExchangeRaw]
     , psInExchange :: !Bool
-    , psSpreadsUnread :: !Int -- the exchanges so far that state a distribution
+    , psSpreadsUnread :: ![(Int, Text)] -- the exchanges so far whose distribution does not read, reversed
+    , psExSpread :: !Spread -- the distribution the open exchange's fields state, as written
     , psExInternalId :: !Int
     , psExFlowRef :: !Text
     , psExDirection :: !(Maybe ILCDDirection)
@@ -763,7 +771,8 @@ parseProcessXML bytes =
             , psRefFlowIdx = 0
             , psExchanges = []
             , psInExchange = False
-            , psSpreadsUnread = 0
+            , psSpreadsUnread = []
+            , psExSpread = unstated
             , psExInternalId = -1
             , psExFlowRef = ""
             , psExDirection = Nothing
@@ -826,6 +835,7 @@ parseProcessXML bytes =
                 , psExVariable = Nothing
                 , psExMean = Nothing
                 , psExStated = False
+                , psExSpread = unstated
                 }
         | isElement tag "variableParameter" && not (psInExchange s) =
             s{psParameter = Just noParameter, psTextAccum = []}
@@ -896,7 +906,13 @@ parseProcessXML bytes =
         | tag == "volca:allocatedFraction" && psInExchange s =
             s{psExExactShare = readAmount (accum s), psTextAccum = []}
         | isElement tag "uncertaintyDistributionType" && psInExchange s =
-            s{psSpreadsUnread = psSpreadsUnread s + fromEnum (accum s `notElem` ["", "undefined"]), psTextAccum = []}
+            s{psExSpread = (psExSpread s){spDistribution = accum s}, psTextAccum = []}
+        | isElement tag "minimumAmount" && psInExchange s =
+            s{psExSpread = (psExSpread s){spMinimum = readAmount (accum s)}, psTextAccum = []}
+        | isElement tag "maximumAmount" && psInExchange s =
+            s{psExSpread = (psExSpread s){spMaximum = readAmount (accum s)}, psTextAccum = []}
+        | isElement tag "relativeStandardDeviation95In" && psInExchange s =
+            s{psExSpread = (psExSpread s){spDeviation = Just (accum s)}, psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
                 { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
@@ -982,9 +998,19 @@ parseProcessXML bytes =
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
                         , ierStated = psExStated s
+                        , ierSpread = fromRight Nothing spread
                         }
                 comment = wholeComment (snd <$> psExComment s) (psExFullText s)
-             in s{psInExchange = False, psExchanges = ex : psExchanges s, psStaleComments = [psExInternalId s | isLeft comment] ++ psStaleComments s, psTextAccum = []}
+                -- The bounds are amounts of the mean, which a parameter multiplies.
+                mean = Data.Maybe.fromMaybe (psExAmount s) (psExMean s)
+                spread = statedUncertainty mean (psExSpread s) >>= maybe (Right Nothing) (statedAround mean)
+             in s
+                    { psInExchange = False
+                    , psExchanges = ex : psExchanges s
+                    , psStaleComments = [psExInternalId s | isLeft comment] ++ psStaleComments s
+                    , psSpreadsUnread = either (\why -> ((psExInternalId s, why) :)) (const id) spread (psSpreadsUnread s)
+                    , psTextAccum = []
+                    }
         | otherwise = s{psTextAccum = []}
 
     -- \| The share an exchange declares for itself, and only when it is the
@@ -1052,7 +1078,7 @@ parseProcessXML bytes =
                         , iprLastRevised = fromRight Nothing revisedAt <|> fromRight Nothing enteredAt
                         , iprUnreadDates = lefts [void revisedAt, void enteredAt]
                         , iprStaleComments = reverse (psStaleComments s)
-                        , iprSpreadsUnread = psSpreadsUnread s
+                        , iprSpreadsUnread = reverse (psSpreadsUnread s)
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
@@ -1153,7 +1179,7 @@ parseProcessFilesParallel built files = do
 data ProcessRead = ProcessRead
     { prLeftOut :: ![Text] -- what the file left out of its edition
     , prRenamed :: !(M.Map Text Text) -- its parameters renamed to VoLCA's
-    , prSpreadsUnread :: !Int -- its exchanges that state a distribution, which is not read from ILCD yet
+    , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
 
@@ -1469,7 +1495,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                     , techShare = declaredShareOf techRoleFor raw
                     , techClassification = M.empty
                     , techProperties = noProperties
-                    , techSpread = Nothing
+                    , techSpread = ierSpread raw
                     }
             elementary direction =
                 BiosphereExchange
@@ -1481,7 +1507,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                     , bioComment = ierComment raw
                     , bioPedigree = Nothing
                     , bioFormula = Nothing
-                    , bioSpread = Nothing
+                    , bioSpread = ierSpread raw
                     }
          in case flowClass of
                 BioClass -> elementary (if isInput then Resource else Emission)
@@ -1502,7 +1528,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
                             , waComment = ierComment raw
                             , waPedigree = Nothing
                             , waFormula = Nothing
-                            , waSpread = Nothing
+                            , waSpread = ierSpread raw
                             }
                 TechClass -> technosphere
 

@@ -29,7 +29,7 @@ module OlcaSchema.Parser (
 import Control.DeepSeq (NFData, force)
 import Control.Monad (guard)
 import Data.Bifunctor (first)
-import Data.Either (partitionEithers, rights)
+import Data.Either (fromRight, partitionEithers, rights)
 import qualified Data.IntSet as IS
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -70,6 +70,8 @@ data Notice
       Unplaced !Text
     | -- | Something the package states that this reader does not read yet.
       NotRead !P.Unread
+    | -- | A line whose distribution does not read, which keeps a fixed amount, and why.
+      SpreadUnread !Text
     | -- | A parameter set a product system ships, not kept as a scenario, and why.
       ScenarioLeftOut !Text
     | -- | A parameter set's value for a parameter the engine does not read, such as an impact category's.
@@ -369,7 +371,7 @@ data Outcome = NoFormula | Agrees | Diverges !Double | Refused !Text
 
 readProcess :: Context -> P.Process -> Either [Unreadable] ReadProcess
 readProcess cx p = case partitionEithers (zipWith (readLine cx p env) [0 ..] (P.prExchanges p)) of
-    ([], lines') -> Right (assemble cx p env (envNotices <> formulaNotices p lines') (oneLinePerProduct lines'))
+    ([], lines') -> Right (assemble cx p env (envNotices <> formulaNotices p lines' <> mergeNotices p lines') (oneLinePerProduct lines'))
     (failures, _) -> Left failures
   where
     env :: M.Map Text Double
@@ -425,17 +427,15 @@ byName qs = M.fromList [(T.toLower (P.paName q), q) | q <- qs]
 
 {- | A product a process lists on several lines is one output of their sum,
 on the first of them, as openLCA adds them up; it is the reference if any
-of them is. ponytail: a causal factor naming a dropped line's internal id
+of them is. It keeps the distribution its lines share, and none when they
+differ ('mergeNotices'). ponytail: a causal factor naming a dropped line's internal id
 becomes a stray factor; redirect it to the kept line if a package shows one.
 -}
 oneLinePerProduct :: [Line] -> [Line]
 oneLinePerProduct lines' = zipWith renumbered [0 ..] [merged ln | ln <- lines', not (isProduct ln) || isFirst ln]
   where
-    isProduct :: Line -> Bool
-    isProduct ln = offers (P.flType (lnFlow ln)) (P.rxSide (lnRaw ln))
-
     byFlow :: M.Map UUID (NE.NonEmpty Line)
-    byFlow = groupInOrder [(P.flId (lnFlow ln), ln) | ln <- lines', isProduct ln]
+    byFlow = productLines lines'
 
     isFirst :: Line -> Bool
     isFirst ln = (lnAt . NE.head <$> M.lookup (P.flId (lnFlow ln)) byFlow) == Just (lnAt ln)
@@ -446,8 +446,29 @@ oneLinePerProduct lines' = zipWith renumbered [0 ..] [merged ln | ln <- lines', 
 
     merged :: Line -> Line
     merged ln = case M.lookup (P.flId (lnFlow ln)) byFlow of
-        Just same | isProduct ln, length same > 1 -> ln{lnAmount = sum (lnAmount <$> same), lnFormula = Nothing, lnRaw = (lnRaw ln){P.rxReference = any (P.rxReference . lnRaw) same}}
+        Just same | isProduct ln, length same > 1 -> ln{lnAmount = sum (lnAmount <$> same), lnFormula = Nothing, lnRaw = (lnRaw ln){P.rxReference = any (P.rxReference . lnRaw) same, P.rxSpread = if spreadsDiffer same then Right Nothing else P.rxSpread (lnRaw ln)}}
         _ -> ln
+
+isProduct :: Line -> Bool
+isProduct ln = offers (P.flType (lnFlow ln)) (P.rxSide (lnRaw ln))
+
+-- | The lines of each product a process lists, in their order.
+productLines :: [Line] -> M.Map UUID (NE.NonEmpty Line)
+productLines lines' = groupInOrder [(P.flId (lnFlow ln), ln) | ln <- lines', isProduct ln]
+
+-- | Whether lines added into one state different distributions, in factors of their amounts.
+spreadsDiffer :: NE.NonEmpty Line -> Bool
+spreadsDiffer (first' NE.:| others) = any ((/= spreadOfLine first') . spreadOfLine) others
+  where
+    spreadOfLine = fromRight Nothing . lineSpread . lnRaw
+
+-- | Each product whose lines, added into one, state different distributions: the sum is read at a fixed amount.
+mergeNotices :: P.Process -> [Line] -> [Notice]
+mergeNotices p lines' =
+    [ SpreadUnread (P.prName p <> " · " <> P.flName (lnFlow (NE.head same)) <> ": lines of different distributions, added into one")
+    | same <- M.elems (productLines lines')
+    , spreadsDiffer same
+    ]
 
 readLine :: Context -> P.Process -> M.Map Text Double -> Int -> P.RawExchange -> Either Unreadable Line
 readLine cx p env at raw = do
@@ -496,16 +517,25 @@ toReference pkg flow unit stated = do
     guard (factor /= 0)
     pure (P.ueFactor entry / factor)
 
+{- | A line's distribution, in factors of the amount the file stores, which
+then spread the amount its formula computes; or why it does not read.
+-}
+lineSpread :: P.RawExchange -> Either Text (Maybe Spread)
+lineSpread raw = P.rxSpread raw >>= maybe (Right Nothing) (statedAround (P.rxAmount raw))
+
+-- | What the lines of a process say the load must know: a formula that does not give the stored amount, a distribution that does not read.
 formulaNotices :: P.Process -> [Line] -> [Notice]
 formulaNotices p = concatMap notice
   where
     notice :: Line -> [Notice]
-    notice ln = case lnOutcome ln of
-        NoFormula -> []
-        Agrees -> []
-        -- The computed amount is shown converted, the stored one as the file states it.
-        Diverges stored -> [Divergent (named ln <> ": computes " <> tshow (lnAmount ln) <> " in the flow's reference unit, the file stores " <> tshow stored)]
-        Refused why -> [Unevaluable (named ln <> ": " <> why)]
+    notice ln =
+        case lnOutcome ln of
+            NoFormula -> []
+            Agrees -> []
+            -- The computed amount is shown converted, the stored one as the file states it.
+            Diverges stored -> [Divergent (named ln <> ": computes " <> tshow (lnAmount ln) <> " in the flow's reference unit, the file stores " <> tshow stored)]
+            Refused why -> [Unevaluable (named ln <> ": " <> why)]
+            <> either (\why -> [SpreadUnread (named ln <> ": " <> why)]) (const []) (lineSpread (lnRaw ln))
 
     named :: Line -> Text
     named ln = P.prName p <> " · " <> P.flName (lnFlow ln)
@@ -769,6 +799,9 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
     amount :: Double
     amount = lnAmount ln
 
+    spread :: Maybe Spread
+    spread = fromRight Nothing (lineSpread raw)
+
     -- The line's amount and formula, times the sign the engine gives the line.
     signed :: Double -> Double
     signed sign = sign * amount
@@ -799,7 +832,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , bioComment = P.rxDescription raw
             , bioPedigree = Nothing
             , bioFormula = formula sign
-            , bioSpread = Nothing
+            , bioSpread = spread
             }
       where
         sign :: Double
@@ -827,7 +860,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , techShare = share
             , techClassification = M.empty
             , techProperties = noProperties
-            , techSpread = Nothing
+            , techSpread = spread
             }
 
     made :: Double -> Exchange
@@ -857,7 +890,7 @@ engineExchange cx p shares ln = case (P.flType flow, P.rxSide raw) of
             , waComment = P.rxDescription raw
             , waPedigree = Nothing
             , waFormula = formula sign
-            , waSpread = Nothing
+            , waSpread = spread
             }
         , suNotices supplier
         )
@@ -900,7 +933,7 @@ describeNotices notices =
         Tied what -> ("inputs had several producers; the first by identifier was linked:", Just what)
         CutOff what -> ("inputs have no producer in the package and stay cut off:", Just what)
         Unplaced what -> ("elementary flows have no compartment the engine knows:", Just what)
-        NotRead P.Uncertainty -> ("uncertainty distributions are not read yet", Nothing)
+        SpreadUnread what -> ("lines state a distribution that does not read, and keep a fixed amount:", Just what)
         NotRead P.DataQuality -> ("data quality entries are not read yet", Nothing)
         NotRead P.SocialAspects -> ("processes with social aspects: those are not read yet", Nothing)
         NotRead P.Costs -> ("lines with a cost: costs are not read yet", Nothing)

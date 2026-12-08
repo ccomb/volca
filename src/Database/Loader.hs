@@ -735,6 +735,9 @@ History of manual bumps:
      are kept as product systems, with their parameter values as a scenario.
 - 101: Exchange gained the spread its source states (techSpread, bioSpread,
      waSpread), and a plain biosphere line keeps it in its shape.
+- 102: the ILCD and openLCA readers keep the spread each exchange states.
+     Nothing changes type, so a cache written just before would load with
+     every such exchange at a fixed amount.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -742,7 +745,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 101
+     in hi `xor` lo `xor` 102
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

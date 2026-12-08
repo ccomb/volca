@@ -153,6 +153,7 @@ import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaP
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import Types hiding (Spread)
+import qualified Types (Spread)
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -1006,11 +1007,18 @@ withRepeatsMerged (Dependencies suppliers) db =
     Shaped
         { shDatabase = db{sdbActivities = M.union (M.fromList [(key, act) | (key, (_, act, _)) <- changedActs]) (sdbActivities db)}
         , shDependencies = Dependencies (M.fromList [((a, p, maybe i (IM.findWithDefault i i) (M.lookup (a, p) moved)), e) | ((a, p, i), e) <- M.toList suppliers])
-        , shNotes = [itemized Changed (T.show (length changedActs) <> " processes write as one line their lines of one product from one supplier, which a life cycle model's connection cannot tell apart:") [name | (_, (name, _, _)) <- changedActs] | not (null changedActs)]
+        , shNotes =
+            [itemized Changed (T.show (length changedActs) <> " processes write as one line their lines of one product from one supplier, which a life cycle model's connection cannot tell apart:") [name | (_, (name, _, _)) <- changedActs] | not (null changedActs)]
+                <> [itemized Changed (T.show (length spreadsDropped) <> " processes merge lines of different distributions into one line at a fixed amount:") spreadsDropped | not (null spreadsDropped)]
         }
   where
     changedActs :: [((UUID, UUID), (Text, Activity, IM.IntMap Int))]
     changedActs = [(key, (activityName act, merged, positions)) | (key, act) <- M.toAscList (sdbActivities db), Just (merged, positions) <- [mergedRepeats act]]
+
+    spreadsDropped :: [Text]
+    spreadsDropped = [activityName act | act <- M.elems (sdbActivities db), any (differ . fmap (exchangeSpread . snd)) (repeatGroups act)]
+      where
+        differ (first' NE.:| others) = any (/= first') others
 
     moved :: M.Map (UUID, UUID) (IM.IntMap Int)
     moved = M.fromList [(key, positions) | (key, (_, _, positions)) <- changedActs]
@@ -1018,22 +1026,25 @@ withRepeatsMerged (Dependencies suppliers) db =
 {- | The activity with its repeated lines merged ('withRepeatsMerged'), and the
 position each of its lines takes; Nothing when it has none.
 -}
-mergedRepeats :: Activity -> Maybe (Activity, IM.IntMap Int)
-mergedRepeats act
-    | length groups == length written = Nothing
-    | otherwise = Just (act{activityLines = packExchanges (map (merged . fmap snd) groups)}, IM.fromList [(i, n) | (n, group) <- zip [0 ..] groups, (i, _) <- NE.toList group])
+
+{- | An activity's lines by position, those of one product from one supplier
+grouped together, each group where its first line was.
+-}
+repeatGroups :: Activity -> [NE.NonEmpty (Int, Exchange)]
+repeatGroups act = sortOn (fst . NE.head) (M.elems (groupInOrder [(repeatKey i ex, (i, ex)) | (i, ex) <- zip [0 :: Int ..] (exchanges act)]))
   where
-    written :: [Exchange]
-    written = exchanges act
-
-    -- The lines in their order, each group where its first line was.
-    groups :: [NE.NonEmpty (Int, Exchange)]
-    groups = sortOn (fst . NE.head) (M.elems (groupInOrder [(repeatKey i ex, (i, ex)) | (i, ex) <- zip [0 :: Int ..] written]))
-
     repeatKey :: Int -> Exchange -> Either Int Repeated
     repeatKey i ex = case exchangeActivityLinkId ex of
         Just supplier | not (exchangeIsReference ex), not (exchangeIsProductOutput ex), not (isBiosphereExchange ex) -> Right Repeated{rpFlow = exchangeFlowId ex, rpSide = if exchangeIsInput ex then AsInput else AsOutput, rpSupplier = supplier}
         _ -> Left i
+
+mergedRepeats :: Activity -> Maybe (Activity, IM.IntMap Int)
+mergedRepeats act
+    | length groups == length (exchanges act) = Nothing
+    | otherwise = Just (act{activityLines = packExchanges (map (merged . fmap snd) groups)}, IM.fromList [(i, n) | (n, group) <- zip [0 ..] groups, (i, _) <- NE.toList group])
+  where
+    groups :: [NE.NonEmpty (Int, Exchange)]
+    groups = repeatGroups act
 
     merged :: NE.NonEmpty Exchange -> Exchange
     merged (ex NE.:| []) = ex
@@ -1041,8 +1052,14 @@ mergedRepeats act
         withRemarks
             (nubOrd (mapMaybe exchangeComment (NE.toList group)))
             (case map exchangePedigree (NE.toList group) of p : ps | all (== p) ps -> p; _ -> Nothing)
-            (withFormula formula (withAmount (sum (fmap exchangeAmount group)) (NE.head group)))
+            (withSpread spread (withFormula formula (withAmount (sum (fmap exchangeAmount group)) (NE.head group))))
       where
+        -- The distribution its lines share, in factors of the amount; none when they differ.
+        spread :: Maybe Types.Spread
+        spread = case map exchangeSpread (NE.toList group) of
+            first' : others | all (== first') others -> first'
+            _ -> Nothing
+
         formula :: Maybe ExchangeFormula
         formula
             | all (isNothing . exchangeFormula) group = Nothing
@@ -1084,8 +1101,18 @@ ilcdFormulas db = exported{exProcesses = M.map short (exProcesses exported), exF
 
 -- | What the export says of the formulas it wrote as values, and of the spreads it could not write.
 parameterNotes :: Exported -> SimpleDatabase -> [ExportNote]
-parameterNotes formulas db = formulaWarnings formulas <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+parameterNotes formulas db =
+    formulaWarnings formulas
+        <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, which ILCD's fields cannot state:") spreadless | not (null spreadless)]
+        <> [itemized Changed (T.pack (show (length linesSpreadless)) <> " processes write lines without their distribution, which ILCD's fields cannot state (a normal, a triangle off the middle of its bounds, a squared deviation of 100 or more), at a fixed amount:") linesSpreadless | not (null linesSpreadless)]
   where
+    linesSpreadless :: [Text]
+    linesSpreadless =
+        [ activityName act
+        | act <- M.elems (sdbActivities db)
+        , any (\ex -> isJust (exchangeSpread ex) && exchangeAmount ex /= 0 && isNothing (exchangeILCDSpread Nothing ex)) (exchanges act)
+        ]
+
     spreadless :: [Text]
     spreadless =
         [ activityName act <> " · " <> name
@@ -1354,6 +1381,7 @@ exchangeXML variable share i ex =
         ++ [ elem' "meanAmount" (maybe amount (const "1.0") variable)
            , elem' "resultingAmount" amount
            ]
+        ++ foldMap spreadXML (exchangeILCDSpread variable ex)
         ++ foldMap (\p -> ["      <allocations>", attrOnly "allocation" [("internalReferenceToCoProduct", T.pack (show i)), ("allocatedFraction", formatDouble (schemaPercent p))], "      </allocations>"]) share
         ++ shown
         ++ extensionBlock (kept ++ [attrElem "volca:allocatedFraction" [("xmlns:volca", extensionNamespace)] (formatDouble p) | Just p <- [share], schemaPercent p /= p])
@@ -1362,6 +1390,16 @@ exchangeXML variable share i ex =
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
     CommentLines{clShown = shown, clKept = kept} = commentBlock (exchangeComment ex)
+
+{- | An exchange's distribution as ILCD's fields write it, around its mean
+amount as written: the amount, or 1 for an amount a parameter multiplies.
+None when the fields cannot state it ('spreadOf'), or on an amount
+of 0, where every draw is 0.
+-}
+exchangeILCDSpread :: Maybe Text -> Exchange -> Maybe Spread
+exchangeILCDSpread variable ex = spreadOf mean =<< spreadAt mean (exchangeSpread ex)
+  where
+    mean = maybe (exchangeAmount ex) (const 1) variable
 
 {- | The impact scores of an aggregated dataset, each referring to its
 method by the method's own identifier.
@@ -1393,17 +1431,22 @@ parametersBlock params
         [attrOnlyOpen "variableParameter" [("name", name)]]
             ++ ( case w of
                     WrittenFormula text -> elem' "formula" text : maybe [] (\v -> [elem' "meanValue" (formatDouble v)]) (storedValue p)
-                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] spreadXML (spreadOf v =<< u)
+                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] (spreadXMLOf "Value") (spreadOf v =<< u)
                )
             ++ [attrElem "comment" [("xml:lang", "en")] (parameterDescription p) | not (T.null (parameterDescription p))]
             ++ ["        </variableParameter>"]
 
-    spreadXML :: Spread -> [Text]
-    spreadXML sp =
-        maybe [] (\v -> [elem' "minimumValue" (formatDouble v)]) (spMinimum sp)
-            ++ maybe [] (\v -> [elem' "maximumValue" (formatDouble v)]) (spMaximum sp)
-            ++ [elem' "uncertaintyDistributionType" (spDistribution sp)]
-            ++ maybe [] (\d -> [elem' "relativeStandardDeviation95In" d]) (spDeviation sp)
+-- | An exchange's spread in the elements of its own: @minimumAmount@, @maximumAmount@…
+spreadXML :: Spread -> [Text]
+spreadXML = spreadXMLOf "Amount"
+
+-- | A spread in ILCD's elements, their bounds named for a parameter's value or an exchange's amount.
+spreadXMLOf :: Text -> Spread -> [Text]
+spreadXMLOf bound sp =
+    maybe [] (\v -> [elem' ("minimum" <> bound) (formatDouble v)]) (spMinimum sp)
+        ++ maybe [] (\v -> [elem' ("maximum" <> bound) (formatDouble v)]) (spMaximum sp)
+        ++ [elem' "uncertaintyDistributionType" (spDistribution sp)]
+        ++ maybe [] (\d -> [elem' "relativeStandardDeviation95In" d]) (spDeviation sp)
 
 {- | Per-exchange @<location>@, which the parser reads back into the exchange's
 location field. Omitted when empty – the common case, since ILCD geography lives

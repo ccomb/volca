@@ -109,7 +109,7 @@ data AllocationMethod = Physical | Economic | Causal | NoAllocation
     deriving (Eq, Show, Generic, NFData)
 
 -- | What openLCA records but this reader does not read yet, counted by the load.
-data Unread = Uncertainty | DataQuality | SocialAspects | Costs
+data Unread = DataQuality | SocialAspects | Costs
     deriving (Eq, Ord, Show, Generic, NFData)
 
 data Process = Process
@@ -148,6 +148,8 @@ data RawExchange = RawExchange
     , rxLocation :: !(Maybe UUID)
     , rxDescription :: !(Maybe Text)
     , rxUnread :: ![Unread]
+    , rxSpread :: !(Either Text (Maybe Uncertainty))
+    -- ^ The distribution it states, as written, or why it states none the engine reads
     }
     deriving (Generic, NFData)
 
@@ -319,23 +321,35 @@ instance FromJSON Parameter where
                     (True, _) -> InputValue value
                 }
 
--- | The distribution openLCA states, when it names one with all its numbers.
+-- | The distribution openLCA states, when it names one with all its numbers, and they spread a value.
 distribution :: A.Value -> A.Parser (Maybe Uncertainty)
-distribution = withObject "Uncertainty" $ \o -> do
-    let number k = o .:? k :: A.Parser (Maybe Double)
-    kind <- o .:? "distributionType" :: A.Parser (Maybe Text)
-    (>>= spreading) <$> case kind of
-        Just "LOG_NORMAL_DISTRIBUTION" -> liftA2 Lognormal <$> number "geomMean" <*> number "geomSd"
-        Just "NORMAL_DISTRIBUTION" -> liftA2 Normal <$> number "mean" <*> number "sd"
-        Just "TRIANGLE_DISTRIBUTION" -> (\a b c -> Triangular <$> a <*> b <*> c) <$> number "minimum" <*> number "mode" <*> number "maximum"
-        Just "UNIFORM_DISTRIBUTION" -> liftA2 Uniform <$> number "minimum" <*> number "maximum"
-        _ -> pure Nothing
+distribution = fmap (either (const Nothing) (>>= spreading)) . statedDistribution
+
+{- | The distribution openLCA states, as written: none for none, or why the
+engine reads none, a kind it has no shape for or a number missing.
+-}
+statedDistribution :: A.Value -> A.Parser (Either Text (Maybe Uncertainty))
+statedDistribution = \case
+    A.Object o -> do
+        let number k = o .:? k :: A.Parser (Maybe Double)
+            complete kind = maybe (Left ("a " <> kind <> " short of one of its numbers")) (Right . Just)
+        kind <- o .:? "distributionType" :: A.Parser (Maybe Text)
+        case kind of
+            Nothing -> pure (Right Nothing)
+            Just "NO_DISTRIBUTION" -> pure (Right Nothing)
+            Just "LOG_NORMAL_DISTRIBUTION" -> complete "lognormal" <$> (liftA2 Lognormal <$> number "geomMean" <*> number "geomSd")
+            Just "NORMAL_DISTRIBUTION" -> complete "normal" <$> (liftA2 Normal <$> number "mean" <*> number "sd")
+            Just "TRIANGLE_DISTRIBUTION" -> complete "triangle" <$> ((\a b c -> Triangular <$> a <*> b <*> c) <$> number "minimum" <*> number "mode" <*> number "maximum")
+            Just "UNIFORM_DISTRIBUTION" -> complete "uniform" <$> (liftA2 Uniform <$> number "minimum" <*> number "maximum")
+            Just other -> pure (Left ("a distribution of kind " <> other <> ", which the engine has no shape for"))
+    A.Null -> pure (Right Nothing)
+    _ -> pure (Left "an uncertainty that is not an object")
 
 instance FromJSON RawExchange where
     parseJSON = withObject "Exchange" $ \o -> do
         isInput <- o .:? "isInput" .!= False
         avoided <- o .:? "isAvoidedProduct" .!= False
-        uncertainty <- o .:? "uncertainty" :: A.Parser (Maybe A.Value)
+        spread <- o .:? "uncertainty" >>= maybe (pure (Right Nothing)) statedDistribution
         quality <- o .:? "dqEntry" :: A.Parser (Maybe Text)
         cost <- o .:? "costValue" :: A.Parser (Maybe Double)
         internalId <- o .: "internalId"
@@ -361,7 +375,8 @@ instance FromJSON RawExchange where
                 , rxProvider = provider
                 , rxLocation = location
                 , rxDescription = nonBlank description
-                , rxUnread = [Uncertainty | isJust uncertainty] <> [DataQuality | isJust (nonBlank quality)] <> [Costs | isJust cost]
+                , rxUnread = [DataQuality | isJust (nonBlank quality)] <> [Costs | isJust cost]
+                , rxSpread = spread
                 }
 
 instance FromJSON AllocationFactor where

@@ -20,10 +20,13 @@ module ILCD.Parameters (
     Spread (..),
     spreadOf,
     uncertaintyOf,
+    statedUncertainty,
 ) where
 
 import Amount (readAmount)
+import Control.Monad ((<=<))
 import Data.Char (isDigit)
+import Data.Either (fromRight)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
@@ -177,8 +180,9 @@ data Spread = Spread
 
 {- | A value's spread as ILCD's fields write it, when they can: uniform, a
 triangle peaking halfway between its bounds as ILCD's does, or lognormal
-around the value itself, when its geometric deviation squared holds in the
-three decimals the field keeps. A normal spread is not written: the field
+around the value itself, its geometric deviation squared rounded to the
+three decimals the field keeps, which moves the deviation by less than
+0.03 %, and below 100. A normal spread is not written: the field
 states twice its deviation, and whether relative to the value or not, the
 schema leaves open.
 -}
@@ -186,19 +190,16 @@ spreadOf :: Double -> Uncertainty -> Maybe Spread
 spreadOf value = \case
     Uniform lo hi -> Just (Spread "uniform" (Just lo) (Just hi) Nothing)
     Triangular lo mode hi
-        | mode == (lo + hi) / 2 -> Just (Spread "triangular" (Just lo) (Just hi) Nothing)
+        | Expr.agrees mode ((lo + hi) / 2) -> Just (Spread "triangular" (Just lo) (Just hi) Nothing)
     Lognormal mean gsd
         | Expr.agrees mean value
         , gsd * gsd < 100
         , let written = threeDecimals (gsd * gsd)
-        , fmap sqrt (readAmount written) `agreesWith` gsd ->
+        , maybe False (> 1) (readAmount written) ->
             Just (Spread "log-normal" Nothing Nothing (Just written))
     Triangular{} -> Nothing
     Lognormal{} -> Nothing
     Normal{} -> Nothing
-  where
-    agreesWith :: Maybe Double -> Double -> Bool
-    agreesWith read' x = maybe False (`Expr.agrees` x) read'
 
 -- | A number with at most three decimals, trailing zeros left out.
 threeDecimals :: Double -> Text
@@ -209,12 +210,24 @@ a normal spread, a distribution the schema does not name, a field missing,
 or numbers that spread nothing.
 -}
 uncertaintyOf :: Double -> Spread -> Maybe Uncertainty
-uncertaintyOf value s =
-    spreading =<< case (spDistribution s, spMinimum s, spMaximum s, readAmount =<< spDeviation s) of
-        ("uniform", Just lo, Just hi, _) -> Just (Uniform lo hi)
-        ("triangular", Just lo, Just hi, _) -> Just (Triangular lo ((lo + hi) / 2) hi)
-        ("log-normal", _, _, Just d) -> Just (Lognormal value (sqrt d))
-        _ -> Nothing
+uncertaintyOf value = spreading <=< fromRight Nothing . statedUncertainty value
+
+{- | The distribution ILCD's fields state around a value, as written, none
+for @undefined@, or why the engine reads none: a normal spread, whose
+deviation the schema leaves open to be relative to the value or not, a
+distribution the schema does not name, or a field missing.
+-}
+statedUncertainty :: Double -> Spread -> Either Text (Maybe Uncertainty)
+statedUncertainty value s = case (spDistribution s, spMinimum s, spMaximum s, readAmount =<< spDeviation s) of
+    ("", _, _, _) -> Right Nothing
+    ("undefined", _, _, _) -> Right Nothing
+    ("uniform", Just lo, Just hi, _) -> Right (Just (Uniform lo hi))
+    ("triangular", Just lo, Just hi, _) -> Right (Just (Triangular lo ((lo + hi) / 2) hi))
+    ("log-normal", _, _, Just d) -> Right (Just (Lognormal value (sqrt d)))
+    ("normal", _, _, _) -> Left "a normal distribution, whose deviation ILCD does not say is relative to the amount or not"
+    (kind, _, _, _)
+        | kind `elem` ["uniform", "triangular", "log-normal"] -> Left ("a " <> kind <> " distribution short of one of its numbers")
+        | otherwise -> Left ("a distribution of kind " <> kind <> ", which ILCD does not name")
 
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show

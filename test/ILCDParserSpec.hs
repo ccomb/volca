@@ -340,8 +340,41 @@ documentedProcess referenceYear validUntil version =
                \  <LCIAResults><LCIAResult><meanAmount>1</meanAmount><common:generalComment xml:lang=\"en\">A score's comment.</common:generalComment></LCIAResult></LCIAResults>\n\
                \</processDataSet>\n"
 
+-- | A process whose exchanges state these distributions around an amount of 2, the fields of each as written.
+spreadProcess :: [Text] -> BS.ByteString
+spreadProcess fields =
+    TE.encodeUtf8 $
+        "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">\n\
+        \  <processInformation><dataSetInformation><common:UUID>aaaaaaaa-0000-0000-0000-000000000020</common:UUID><name><baseName xml:lang=\"en\">Spread</baseName></name></dataSetInformation></processInformation>\n\
+        \  <exchanges>\n"
+            <> T.concat
+                [ "    <exchange dataSetInternalID=\""
+                    <> T.pack (show i)
+                    <> "\"><referenceToFlowDataSet refObjectId=\"aaaaaaaa-0000-0000-0000-000000000004\" type=\"flow data set\"/><exchangeDirection>Output</exchangeDirection><meanAmount>2</meanAmount>"
+                    <> stated
+                    <> "<resultingAmount>2</resultingAmount></exchange>\n"
+                | (i, stated) <- zip [0 :: Int ..] fields
+                ]
+            <> "  </exchanges>\n</processDataSet>\n"
+
 spec :: Spec
 spec = do
+    describe "the distribution of an exchange" $ do
+        let reading =
+                parseProcessXML
+                    ( spreadProcess
+                        [ "<uncertaintyDistributionType>log-normal</uncertaintyDistributionType><relativeStandardDeviation95In>2.25</relativeStandardDeviation95In>"
+                        , "<minimumAmount>1</minimumAmount><maximumAmount>3</maximumAmount><uncertaintyDistributionType>uniform</uncertaintyDistributionType>"
+                        , "<uncertaintyDistributionType>normal</uncertaintyDistributionType><relativeStandardDeviation95In>0.2</relativeStandardDeviation95In>"
+                        , "<minimumAmount>1</minimumAmount><uncertaintyDistributionType>uniform</uncertaintyDistributionType>"
+                        ]
+                    )
+        it "reads a lognormal and a uniform around the mean amount" $
+            fmap (map (spreadAt 2 . ierSpread) . iprExchanges) reading `shouldBe` Just [Just (Lognormal 2 1.5), Just (Uniform 1 3), Nothing, Nothing]
+
+        it "names each exchange whose distribution does not read, a normal or a uniform short of a bound" $
+            fmap (map fst . iprSpreadsUnread) reading `shouldBe` Just [2, 3]
+
     describe "the documentation of a process" $ do
         let reading = parseProcessXML (documentedProcess "2015" "2010" "01.02.003")
         it "reads the general comment of its dataset information, English first, by paragraphs, and no other comment" $
