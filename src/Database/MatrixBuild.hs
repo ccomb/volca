@@ -19,6 +19,13 @@ module Database.MatrixBuild (
     LineRow (..),
     LineRows (..),
     lineRows,
+    UncertainCell (..),
+    UncertainLink (..),
+    UncertainIndex (..),
+    NoColumn (..),
+    DrawnCells (..),
+    uncertainIndex,
+    drawnCells,
     technosphereChange,
     findProducer,
     wholeBlockSupplier,
@@ -33,7 +40,7 @@ import Data.Int (Int32)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, isJust, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -41,6 +48,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (AllocatedActivity, AllocationRefusal, allocatedActivity, asAllocated, describeRefusal, producerKeyBy)
+import Draw (Factor (..), Iteration, LineKey (..), Seed, drawFactor, drawKey, factorValue, lineKeyAt)
 import Types
 import UnitConversion (UnitConfig, convertUnit, missingConversion, unitKey)
 
@@ -344,6 +352,116 @@ lineRows unitConfig db = rowsOf
         techRows allocated (n, ex) =
             (\(triples, _) -> [LineRow n ex i v | SparseTriple i _ v <- triples])
                 <$> techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) supplierRefUnits (dbActivityCount db) 1 j (allocatedActivity allocated) (withAmount 1 ex)
+
+{- | A line whose amount a run draws, and what it puts in a cell: the row of
+A (a supplier) or of B (a flow), the consumer's column, and the value the
+load put there for it, its sign, unit conversion and the column's
+normalisation included. A cell several lines enter has one of these per line.
+-}
+data UncertainCell = UncertainCell
+    { ucRow :: !Int32
+    , ucColumn :: !ProcessId
+    , ucValue :: !Double
+    , ucSpread :: !Spread
+    , ucLine :: !LineKey
+    }
+    deriving (Eq, Show)
+
+-- | A link to another database whose consumer line states a distribution, by its place in 'dbCrossDBLinks'.
+data UncertainLink = UncertainLink
+    { ulLink :: !Int
+    , ulSpread :: !Spread
+    , ulLine :: !LineKey
+    }
+    deriving (Eq, Show)
+
+-- | Every line of a database whose amount a run draws, where it enters the matrices.
+data UncertainIndex = UncertainIndex
+    { uiTechnosphere :: ![UncertainCell]
+    , uiBiosphere :: ![UncertainCell]
+    , uiLinks :: ![UncertainLink]
+    , uiNoColumn :: ![NoColumn]
+    }
+    deriving (Eq, Show)
+
+{- | A process with a distribution that has no column, and why: the allocation
+gate refuses it, so the chain refuses it too, and a run says so rather than
+draw nothing for it in silence.
+-}
+data NoColumn = NoColumn
+    { ncProcess :: !ProcessId
+    , ncWhy :: !Text
+    }
+    deriving (Eq, Show)
+
+-- | What one iteration adds beside the loaded entries, and how many of its draws were cut at zero.
+data DrawnCells = DrawnCells
+    { dcAdded :: ![SparseTriple]
+    , dcCutAtZero :: !Int
+    }
+    deriving (Eq, Show)
+
+{- | The lines of a database that state a distribution, each where the load
+put it: what 'buildTechTriples', 'buildBioTriples' and the links between
+databases hold for them. A line no cell holds is left out: a reference
+product or a self-consumption, which divide the column rather than enter it
+and are not drawn; a line bought from a block kept whole, which has no cell;
+an amount of zero.
+-}
+uncertainIndex :: UnitConfig -> Database -> UncertainIndex
+uncertainIndex unitConfig db =
+    UncertainIndex
+        { uiTechnosphere = concat [mapMaybe (cell j act (divisor j act)) (technosphereLines rows) | (j, act, Right rows) <- columns]
+        , uiBiosphere = concat [mapMaybe (cell j act (divisor j act)) (biosphereLines rows) | (j, act, Right rows) <- columns]
+        , uiLinks = mapMaybe linked (zip [0 ..] (dbCrossDBLinks db))
+        , uiNoColumn = [NoColumn j why | (j, _, Left why) <- columns]
+        }
+  where
+    -- Applied to the database once: it builds tables of every process and flow.
+    rowsOf :: ProcessId -> Activity -> Either Text LineRows
+    rowsOf = lineRows unitConfig db
+
+    columns :: [(ProcessId, Activity, Either Text LineRows)]
+    columns =
+        [ (j, act, rowsOf j act)
+        | (j, act) <- zip [0 ..] (V.toList (dbActivities db))
+        , any (isJust . exchangeSpread) (exchanges act)
+        ]
+
+    activityOf :: ProcessId -> UUID
+    activityOf j = fst (dbProcessIdTable db V.! fromIntegral j)
+
+    -- What the load divides the column by.
+    divisor :: ProcessId -> Activity -> Double
+    divisor j act = safeDenom (activityNormFactor act (dbProcessIdTable db V.! fromIntegral j))
+
+    cell :: ProcessId -> Activity -> Double -> LineRow Int32 -> Maybe UncertainCell
+    cell j act columnDivisor line = do
+        spread <- exchangeSpread (lineExchange line)
+        key <- lineKeyAt (activityOf j) (exchanges act) (linePosition line)
+        let value = exchangeAmount (lineExchange line) * lineFactor line / columnDivisor
+        if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread key)
+
+    linked :: (Int, CrossDBLink) -> Maybe UncertainLink
+    linked (n, link) = do
+        AnsweredExchange{aePosition = position} <- cdlAnswers link
+        pid <- findProcessId db (cdlConsumerActUUID link) (cdlConsumerProdUUID link)
+        let lines' = exchanges (dbActivities db V.! fromIntegral pid)
+        spread <- exchangeSpread =<< listToMaybe (drop position lines')
+        key <- lineKeyAt (cdlConsumerActUUID link) lines' position
+        Just (UncertainLink n spread key)
+
+{- | What one iteration adds to the cells of the lines it draws, as entries to
+add beside the loaded ones, which the solver sums with them; and how many
+draws were cut at zero.
+-}
+drawnCells :: Seed -> Iteration -> [UncertainCell] -> DrawnCells
+drawnCells seed iteration = foldr step (DrawnCells [] 0)
+  where
+    step :: UncertainCell -> DrawnCells -> DrawnCells
+    step c (DrawnCells added cut) =
+        let factor = drawFactor (drawKey seed iteration (ucLine c)) (ucSpread c)
+         in DrawnCells (SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1)) : added) (if factor == CutAtZero then cut + 1 else cut)
 
 {- | What the columns of these processes change in M = I − A from one
 database to the other: each column with the entries it adds to M, by row,

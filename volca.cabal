@@ -162,6 +162,7 @@ library
                      , SimaPro.Substances
                      , SimaPro.Writer
                      , Spread
+                     , Draw
                      , BrightwayExcel.Parser
                      , Xlsx
                      , Method.ParserFactorTable
@@ -405,6 +406,7 @@ test-suite lca-tests
                      , EcoSpold1WriterSpec
                      , EcoSpold2Spec
                      , ExchangeSpreadSpec
+                     , DrawSpec
                      , EcoSpold2WriterSpec
                      , ExprSpec
                      , SimaProWriterSpec
