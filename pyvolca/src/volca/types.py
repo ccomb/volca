@@ -888,6 +888,171 @@ class RefusedActivity:
 
 
 @dataclass
+class MonteCarloMethod:
+    """A method of a Monte Carlo run: every list of scores follows the order of
+    :attr:`MonteCarloResult.methods`."""
+
+    method_id: str
+    name: str
+    unit: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "MonteCarloMethod":
+        return cls(method_id=d["methodId"], name=d["name"], unit=d["unit"])
+
+
+@dataclass
+class InvalidIteration:
+    """An iteration left out of the statistics, for every process of the run.
+
+    ``code`` is ``nearlySingular`` (a drawn factorisation divided by a pivot
+    that lost more than six digits), ``notFinite`` (a drawn score is not a
+    finite number), ``unanswered`` (a drawn chain has no solution) or
+    ``refused`` (a drawn chain reaches what the deterministic one did not, and
+    a score refuses it)."""
+
+    iteration: int
+    code: str
+    detail: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "InvalidIteration":
+        return cls(iteration=d["iteration"], code=d["code"], detail=d["detail"])
+
+
+@dataclass
+class CutsAtZero:
+    """Lines whose draw would have changed the sign of their amount, set to zero
+    instead: ``iterations_with_cut`` iterations cut at least one, ``cuts``
+    counts each line once per iteration that cut it. Both add up from slice to
+    slice, invalid iterations included."""
+
+    iterations_with_cut: int
+    cuts: int
+
+    @classmethod
+    def from_json(cls, d: dict) -> "CutsAtZero":
+        return cls(iterations_with_cut=d["iterationsWithCut"], cuts=d["cuts"])
+
+
+@dataclass
+class DatabaseCoverage:
+    """In one database, the entries of A and B in the columns a process's
+    deterministic chain scales, and how many of them state a distribution. An
+    entry is one line in one column, on both sides; zero drawn entries
+    everywhere means the process has no uncertainty to show."""
+
+    database: str
+    technosphere_drawn: int
+    technosphere_entries: int
+    biosphere_drawn: int
+    biosphere_entries: int
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DatabaseCoverage":
+        return cls(
+            database=d["database"],
+            technosphere_drawn=d["technosphereDrawn"],
+            technosphere_entries=d["technosphereEntries"],
+            biosphere_drawn=d["biosphereDrawn"],
+            biosphere_entries=d["biosphereEntries"],
+        )
+
+
+@dataclass
+class SampleSummary:
+    """The statistics of the valid iterations' scores of one method, as numpy,
+    pandas and R compute them by default: percentiles interpolated linearly,
+    and the deviation of a sample, divided by n - 1 (numpy needs ``ddof=1``).
+    ``sd`` is ``None`` with a single valid iteration."""
+
+    mean: float
+    sd: float | None
+    median: float
+    percentile2_5: float
+    percentile97_5: float
+
+    @classmethod
+    def from_json(cls, d: dict) -> "SampleSummary":
+        return cls(mean=d["mean"], sd=d.get("sd"), median=d["median"], percentile2_5=d["percentile2_5"], percentile97_5=d["percentile97_5"])
+
+
+@dataclass
+class MonteCarloProcess:
+    """One process of a Monte Carlo run: its ``deterministic`` score per method,
+    its ``coverage`` per database its chain reaches (its own first), the
+    ``summary`` of each method over the valid iterations (``None`` when none
+    is valid), and, when asked, its ``draws``: one row per valid iteration, in
+    their order, one score per method."""
+
+    process_id: str
+    activity_name: str
+    product_name: str
+    deterministic: list[float]
+    coverage: list[DatabaseCoverage]
+    summary: list[SampleSummary] | None = None
+    draws: list[list[float]] | None = None
+
+    @classmethod
+    def from_json(cls, d: dict) -> "MonteCarloProcess":
+        return cls(
+            process_id=d["processId"],
+            activity_name=d["activityName"],
+            product_name=d["productName"],
+            deterministic=d["deterministic"],
+            coverage=[DatabaseCoverage.from_json(c) for c in d["coverage"]],
+            summary=None if d.get("summary") is None else [SampleSummary.from_json(s) for s in d["summary"]],
+            draws=d.get("draws"),
+        )
+
+
+@dataclass
+class MonteCarloResult:
+    """Result of :meth:`Client.run_monte_carlo` (wire revision 141).
+
+    The draws of an iteration depend on the seed, its number and the line
+    alone: the iterations ``first_iteration`` to ``first_iteration +
+    iterations - 1`` of a seed are the same whichever request asks them, so a
+    longer run is asked in slices, and two runs with one seed are paired
+    iteration by iteration. An iteration in ``invalid_iterations`` is left out
+    for every process. ``not_found``, ``invalid``, ``unscorable``,
+    ``unsolvable`` and ``refused`` list the process ids left out, as
+    :class:`BatchScores` does."""
+
+    seed: int
+    first_iteration: int
+    iterations: int
+    basis: ScoreBasis
+    methods: list[MonteCarloMethod]
+    invalid_iterations: list[InvalidIteration]
+    cuts_at_zero: CutsAtZero
+    processes: list[MonteCarloProcess]
+    not_found: list[str] = field(default_factory=list)
+    invalid: list[str] = field(default_factory=list)
+    unscorable: list[str] = field(default_factory=list)
+    unsolvable: list[UnsolvableActivity] = field(default_factory=list)
+    refused: list[RefusedActivity] = field(default_factory=list)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "MonteCarloResult":
+        return cls(
+            seed=d["seed"],
+            first_iteration=d["firstIteration"],
+            iterations=d["iterations"],
+            basis=ScoreBasis.from_json(d["basis"]),
+            methods=[MonteCarloMethod.from_json(m) for m in d["methods"]],
+            invalid_iterations=[InvalidIteration.from_json(i) for i in d["invalidIterations"]],
+            cuts_at_zero=CutsAtZero.from_json(d["cutsAtZero"]),
+            processes=[MonteCarloProcess.from_json(p) for p in d["processes"]],
+            not_found=d["notFound"],
+            invalid=d["invalid"],
+            unscorable=d["unscorable"],
+            unsolvable=[UnsolvableActivity.from_json(u) for u in d["unsolvable"]],
+            refused=[RefusedActivity.from_json(r) for r in d["refused"]],
+        )
+
+
+@dataclass
 class BatchScores:
     """Result of :meth:`Client.score_activities` scoring many processes at once.
 

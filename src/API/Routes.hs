@@ -15,6 +15,7 @@ import qualified API.DatabaseHandlers as DBHandlers
 import qualified API.MethodEditHandlers as MethodEdit
 import qualified API.OpenApi
 import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
+import qualified API.Types.MonteCarlo as MC
 import App.Env (AppEnv (..), AppM, counted, countedEach, httpOrigin, runApp, withScoringSlot)
 import qualified Builtin
 import Config (DatabaseConfig (..))
@@ -38,7 +39,7 @@ import Data.Foldable (asum)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
-import Data.List (find, intercalate, nub, partition, sortOn, (!?))
+import Data.List (find, intercalate, nub, partition, sortOn, transpose, (!?))
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
@@ -54,9 +55,10 @@ import qualified Data.UUID as UUID
 import qualified Data.Validation as V
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import Data.Word (Word64)
 import Database
 import qualified Database.ComputedQuality as CQ
-import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution, refusalCount, reshaped)
+import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIndex, chainRefusalSentence, checkedCutoffs, checkedSolution, refusalCount, reshaped)
 import Database.Edit (authorContext, editExchanges)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), DatabaseSetupInfo (..), LoadedDatabase (..), getDatabase, getMergedUnitConfig)
@@ -64,8 +66,10 @@ import qualified Database.Manager as DM
 import Database.Quality (QualityOffender (..))
 import Database.Requirements (ReleaseSubstitution)
 import Database.SystemModel (Traced (..), tracedRule)
+import Draw (Iteration (..), Seed (..))
 import EcoSpold.Common (acrossCapabilities)
 import qualified Expr
+import GHC.Conc (numCapabilities)
 import GHC.Generics
 import qualified GHC.Stats
 import qualified Groups
@@ -83,6 +87,8 @@ import Method.Scoring (ScoringRow (..), readingNotice, rowsOf)
 import Method.SimaProScoring (LegacyEntry, LegacyReading (..), legacyReading, legacyReadings, legacySet, legacySetNames)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringEvaluation (..), ScoringSet (..), computeFormulaScores)
 import qualified Method.Types as MT
+import MonteCarlo (Base, Coverage (..), IterationOutcome (..), Run (..), RunOutcome (..), Validity (..), baseDatabase, baseOf, coverageOf, runIterations, summaryOf)
+import qualified MonteCarlo
 import Numeric (showFFloat)
 import Parametric (Input (..), Moving (..), describeParameterRefusal)
 import Progress (ProgressLevel (Info, Warning), getLogLines, reportProgress)
@@ -187,6 +193,7 @@ type LCAAPI =
                 :<|> "db" :> Capture "dbName" Text :> "score-units" :> ReqBody '[JSON] ScoreUnitsRequest :> Post '[JSON] ScoreUnits
                 :<|> "db" :> Capture "dbName" Text :> "impacts" :> Capture "collection" DM.CollectionName :> QueryParam "top-flows" Int :> QueryParam "exclude-long-term" Bool :> ReqBody '[JSON] BatchImpactsRequest :> Post '[JSON] BatchImpactsResponse
                 :<|> "db" :> Capture "dbName" Text :> "impacts" :> Capture "collection" DM.CollectionName :> Capture "methodId" Text :> QueryParam "top-flows" Int :> QueryParam "exclude-long-term" Bool :> ReqBody '[JSON] BatchImpactsRequest :> Post '[JSON] BatchImpactsResponse
+                :<|> "db" :> Capture "dbName" Text :> "monte-carlo" :> Capture "collection" DM.CollectionName :> ReqBody '[JSON] MC.MonteCarloRequest :> Post '[JSON] MC.MonteCarloResponse
                 -- Database management endpoints
                 :<|> "db" :> Get '[JSON] DatabaseListResponse
                 -- Load/Unload/Delete endpoints
@@ -1182,6 +1189,44 @@ data Unscored = Unsolved UnsolvableEntry | Refused RefusedEntry
 
 instance NFData Unscored
 
+-- | The process ids of a request: the processes they name, and those that name none, by why.
+data Resolved = Resolved
+    { rsTargets :: [BatchTarget]
+    , rsNotFound :: [Text]
+    , rsUnscorable :: [Text]
+    , rsInvalid :: [Text]
+    -- ^ Unusable as sent
+    }
+
+resolveTargets :: Database -> [Text] -> Resolved
+resolveTargets db pids =
+    Resolved
+        { rsTargets = [BatchTarget pidText pidNum act | (pidText, Right (pidNum, act)) <- resolved]
+        , rsNotFound = [pidText | (pidText, Left (Service.ActivityNotFound _)) <- resolved]
+        , rsUnscorable = [pidText | (pidText, Left (Service.NotScorable _)) <- resolved]
+        , -- An under-specified id is unusable as sent, like a malformed one, and
+          -- belongs in a bucket rather than in neither.
+          rsInvalid =
+            [ pidText
+            | (pidText, Left err) <- resolved
+            , case err of
+                Service.InvalidProcessId _ -> True
+                Service.AmbiguousActivity _ -> True
+                Service.InvalidUUID _ -> False
+                Service.ActivityNotFound _ -> False
+                Service.FlowNotFound _ -> False
+                Service.NotScorable _ -> False
+                Service.MatrixError _ -> False
+                Service.Withheld _ -> False
+                Service.ParameterRefused _ -> False
+                Service.NoSuchLine _ -> False
+                Service.ChainRefused _ -> False
+            ]
+        }
+  where
+    resolved :: [(Text, Either Service.ServiceError (ProcessId, Activity))]
+    resolved = [(pidText, Service.resolveScorable db pidText) | pidText <- pids]
+
 -- | One target of a batch: not scored and why, or its entry, whose building can still fail.
 type BatchRow = Either Unscored (Either Text BatchImpactsEntry)
 
@@ -1298,31 +1343,7 @@ batchImpactsH dbName collectionName methodParam topFlowsParam ltMode req = do
         Just methodText -> do
             method <- loadMethodInCollection collectionName methodText
             pure whole{mcMethods = [method], mcScoringSets = []}
-    let resolved =
-            [ (pidText, Service.resolveScorable db pidText)
-            | pidText <- birProcessIds req
-            ]
-        valid = [BatchTarget pidText pidNum act | (pidText, Right (pidNum, act)) <- resolved]
-        notFound = [pidText | (pidText, Left (Service.ActivityNotFound _)) <- resolved]
-        unscorable = [pidText | (pidText, Left (Service.NotScorable _)) <- resolved]
-        -- An under-specified id is unusable as sent, like a malformed one, and
-        -- belongs in a bucket rather than in neither.
-        invalid =
-            [ pidText
-            | (pidText, Left err) <- resolved
-            , case err of
-                Service.InvalidProcessId _ -> True
-                Service.AmbiguousActivity _ -> True
-                Service.InvalidUUID _ -> False
-                Service.ActivityNotFound _ -> False
-                Service.FlowNotFound _ -> False
-                Service.NotScorable _ -> False
-                Service.MatrixError _ -> False
-                Service.Withheld _ -> False
-                Service.ParameterRefused _ -> False
-                Service.NoSuchLine _ -> False
-                Service.ChainRefused _ -> False
-            ]
+    let Resolved{rsTargets = valid, rsNotFound = notFound, rsUnscorable = unscorable, rsInvalid = invalid} = resolveTargets db (birProcessIds req)
     t0 <- liftIO getCurrentTime
     ctxs <- liftIO $ mapConcurrently (prepMethodCtx dbManager dbName collectionName db) (mcMethods collection)
     let scope =
@@ -1396,6 +1417,154 @@ batchImpactsH dbName collectionName methodParam topFlowsParam ltMode req = do
             , birBasis = basis
             , birReadingNotice = readingNotice (mcScoringSets collection)
             }
+
+-- | The most iterations one Monte Carlo request runs: a slice holds a scoring slot for its whole length.
+maxMonteCarloIterations :: Int
+maxMonteCarloIterations = 1000
+
+-- | Why a Monte Carlo request cannot be run as written, if it cannot.
+monteCarloRefusal :: MC.MonteCarloRequest -> Maybe Text
+monteCarloRefusal req
+    | MC.mcqSeed req > 9007199254740991 = Just "The seed must be at most 9007199254740991 (2^53 - 1), the largest integer a browser reads exactly."
+    | MC.mcqIterations req < 0 = Just "The number of iterations cannot be negative."
+    | MC.mcqIterations req > maxMonteCarloIterations =
+        Just ("This engine runs at most " <> T.pack (show maxMonteCarloIterations) <> " iterations in one request. Ask the others in slices: the same seed from the next firstIteration gives the same draws.")
+    | maxBound - fromMaybe 0 (MC.mcqFirstIteration req) < fromIntegral (MC.mcqIterations req) = Just "firstIteration plus iterations goes past the largest iteration number."
+    | otherwise = Nothing
+
+-- | One iteration of a run, scored: a score per method for each process, or why the iteration is left out.
+data IterationScores = IterationScores
+    { isIteration :: !Word64
+    , isScores :: !(Either (MC.InvalidCode, Text) [[Double]])
+    , isCuts :: !Int
+    }
+    deriving (Generic)
+
+instance NFData IterationScores
+
+{- | Monte Carlo iterations of processes of one database, scored against every
+method of a collection. The processes a deterministic solve refuses, or has
+no answer for, are listed as a batch score lists them and left out of the
+run. Every iteration is drawn, solved and scored in its own slot, at most
+eight at a time.
+-}
+monteCarloH :: Text -> DM.CollectionName -> MC.MonteCarloRequest -> AppM MC.MonteCarloResponse
+monteCarloH dbName collectionName req = do
+    forM_ (monteCarloRefusal req) badRequest
+    hosting <- asks aeHostingConfig
+    forM_ (Config.scoringRefusal hosting (length (MC.mcqProcessIds req)) Nothing) $ \msg ->
+        throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 msg)}
+    dbManager <- asks aeDbManager
+    (db, solver) <- requireDatabaseByName dbName
+    loadedCollections <- liftIO $ readTVarIO (dmLoadedMethods dbManager)
+    collection <- maybe (throwError err404{errBody = collectionNotLoadedBody (DM.unCollectionName collectionName) (M.keys loadedCollections)}) pure (M.lookup (DM.unCollectionName collectionName) loadedCollections)
+    let Resolved{rsTargets = targets, rsNotFound = notFound, rsUnscorable = unscorable, rsInvalid = invalid} = resolveTargets db (MC.mcqProcessIds req)
+        methods = mcMethods collection
+        firstIteration = fromMaybe 0 (MC.mcqFirstIteration req)
+    unitCfg <- liftIO (getMergedUnitConfig dbManager)
+    withScoringSlot dbManager $ do
+        tables <- liftIO $ traverse (DM.mapMethodToTablesCached dbManager dbName collectionName db) methods
+        licences <- liftIO (Impact.licencesFor dbManager SeeDetailedScores)
+        solutions <- liftIO $ SharedSolver.computeInventoryMatrixBatchWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver (map btProcessId targets)
+        checks <- liftIO $ zipWithM (checkedTarget dbManager licences) targets solutions
+        let kept = [(target, checkedSol) | (target, Right checkedSol) <- zip targets checks]
+            scoresOfRun :: CheckedSolution -> IO (Either Text [Double])
+            scoresOfRun checkedSol = sequence <$> zipWithM (\method tbls -> Impact.scoreSolution dbManager collectionName method tbls checkedSol) methods tables
+        deterministic <- either scoringError pure . sequence =<< liftIO (traverse (scoresOfRun . snd) kept)
+        root <- liftIO (baseOf unitCfg db solver)
+        let reachedNames = S.delete dbName (S.fromList [reachedName r | (_, checkedSol) <- kept, r <- NE.toList (SharedSolver.csScalings (checkedSolution checkedSol))])
+        bases <- liftIO $ M.fromList . catMaybes <$> traverse (\name -> fmap (name,) <$> (traverse (uncurry (baseOf unitCfg)) =<< DM.mkDepSolverLookup dbManager name)) (S.toList reachedNames)
+        let everyBase = M.insert dbName root bases
+        gapIndexes <- liftIO $ M.traverseWithKey (\name base -> DM.getGapIndex dbManager name (baseDatabase base)) everyBase
+        let indexFor :: Text -> Database -> IO GapIndex
+            indexFor name drawnDb = maybe (DM.getGapIndex dbManager name drawnDb) pure (M.lookup name gapIndexes)
+            scored :: IterationOutcome -> IO IterationScores
+            scored outcome = do
+                scores <- case ioValidity outcome of
+                    NearlySingular name pivot -> pure (Left (MC.NearlySingular, "'" <> name <> "' divided by a pivot of " <> T.pack (show pivot)))
+                    Valid -> runExceptT (traverse (answerScores indexFor) (ioAnswers outcome))
+                let Iteration n = ioIteration outcome
+                pure IterationScores{isIteration = n, isScores = scores, isCuts = sum (map S.size (M.elems (ioCutAtZero outcome)))}
+            answerScores :: (Text -> Database -> IO GapIndex) -> Either Text SharedSolver.CrossDBSolution -> ExceptT (MC.InvalidCode, Text) IO [Double]
+            answerScores _ (Left why) = throwE (MC.Unanswered, why)
+            answerScores indexOf (Right sol) = do
+                checkedSol <- withExceptT (\refusal -> (MC.Refused, chainRefusalSentence "a process of the request" refusal)) (ExceptT (Impact.checkUnder indexOf licences sol))
+                scores <- withExceptT (MC.Unanswered,) (ExceptT (scoresOfRun checkedSol))
+                if all (\x -> not (isNaN x || isInfinite x)) scores then pure scores else throwE (MC.NotFinite, "a drawn score is not a finite number")
+            run =
+                Run
+                    { runUnits = unitCfg
+                    , runWorkers = min 8 numCapabilities
+                    , runRootName = dbName
+                    , runRoot = root
+                    , runBases = bases
+                    , runDatabases = DM.mkDepSolverLookup dbManager
+                    , runDemands = map (btProcessId . fst) kept
+                    , runSeed = Seed (MC.mcqSeed req)
+                    }
+            iterations = if null kept then [] else [Iteration (firstIteration + fromIntegral k) | k <- [0 .. MC.mcqIterations req - 1]]
+        outcome <- liftIO (runIterations run scored iterations)
+        basis <- liftIO (DM.databasesRead dbManager dbName >>= \names -> DM.scoreBasis dbManager names collectionName (DM.Asked [] []))
+        let rows = roIterations outcome
+            valid = [byProcess | IterationScores{isScores = Right byProcess} <- rows]
+            perProcess = if null valid then map (const []) kept else transpose valid
+            processOf :: (BatchTarget, CheckedSolution) -> [Double] -> [[Double]] -> MC.MonteCarloProcess
+            processOf (target, checkedSol) loaded draws =
+                MC.MonteCarloProcess
+                    { MC.mpProcessId = btRequestedId target
+                    , MC.mpActivityName = activityName (btActivity target)
+                    , MC.mpProductName = maybe "" Service.rpName (Service.referenceProductOf (dbTechFlows db) (dbUnits db) (btActivity target))
+                    , MC.mpDeterministic = loaded
+                    , MC.mpCoverage = coverageIn everyBase (SharedSolver.csScalings (checkedSolution checkedSol))
+                    , MC.mpSummary = if null draws then Nothing else traverse (fmap sampleSummary . summaryOf) (transpose draws)
+                    , MC.mpDraws = if fromMaybe False (MC.mcqDraws req) then Just draws else Nothing
+                    }
+        pure
+            MC.MonteCarloResponse
+                { MC.mcrSeed = MC.mcqSeed req
+                , MC.mcrFirstIteration = firstIteration
+                , MC.mcrIterations = length iterations
+                , MC.mcrBasis = basis
+                , MC.mcrMethods = [MC.MonteCarloMethod (methodId m) (methodName m) (methodUnit m) | m <- methods]
+                , MC.mcrInvalidIterations = [MC.InvalidIteration n code detail | IterationScores{isIteration = n, isScores = Left (code, detail)} <- rows]
+                , MC.mcrCutsAtZero = MC.CutsAtZero{MC.czIterationsWithCut = length (filter ((> 0) . isCuts) rows), MC.czCuts = sum (map isCuts rows)}
+                , MC.mcrProcesses = zipWith3 processOf kept deterministic perProcess
+                , MC.mcrNotFound = notFound
+                , MC.mcrInvalid = invalid
+                , MC.mcrUnscorable = unscorable
+                , MC.mcrUnsolvable = [u | Left (Left u) <- checks]
+                , MC.mcrRefused = [r | Left (Right r) <- checks]
+                }
+  where
+    checkedTarget :: DatabaseManager -> Impact.Licences -> BatchTarget -> Either Text SharedSolver.CrossDBSolution -> IO (Either (Either UnsolvableEntry RefusedEntry) CheckedSolution)
+    checkedTarget _ _ target (Left why) = pure (Left (Left (UnsolvableEntry (btRequestedId target) Nothing why)))
+    checkedTarget dbManager licences target (Right sol) =
+        first (Right . refusedOf target) <$> Impact.checkUnder (DM.getGapIndex dbManager) licences sol
+
+    refusedOf :: BatchTarget -> ChainRefusal -> RefusedEntry
+    refusedOf target refusal =
+        RefusedEntry
+            { reProcessId = btRequestedId target
+            , reParameterSet = Nothing
+            , reCount = refusalCount refusal
+            , reReason = chainRefusalSentence (activityName (btActivity target)) refusal
+            }
+
+    -- One entry per database, the root first, a database reached twice counted at its summed scaling.
+    coverageIn :: M.Map Text Base -> NE.NonEmpty Reached -> [MC.DatabaseCoverage]
+    coverageIn everyBase reached =
+        [ MC.DatabaseCoverage name (covTechnosphereDrawn c) (covTechnosphereEntries c) (covBiosphereDrawn c) (covBiosphereEntries c)
+        | name <- nubOrd (map reachedName (NE.toList reached))
+        , Just base <- [M.lookup name everyBase]
+        , Just scaling <- [M.lookup name summed]
+        , let c = coverageOf base scaling
+        ]
+      where
+        summed :: M.Map Text (U.Vector Double)
+        summed = M.fromListWith (U.zipWith (+)) [(reachedName r, reachedScaling r) | r <- NE.toList reached]
+
+    sampleSummary :: MonteCarlo.Summary -> MC.SampleSummary
+    sampleSummary sm = MC.SampleSummary (MonteCarlo.smMean sm) (MonteCarlo.smSd sm) (MonteCarlo.smMedian sm) (MonteCarlo.smPercentile2_5 sm) (MonteCarlo.smPercentile97_5 sm)
 
 {- | Computed quality checks over the whole catalogue: score every entry of a
 loaded database against one method collection – one solve per entry on the
@@ -1781,7 +1950,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 140: a line added or created takes a @spread@, and an amount set
+(revision 141: the Monte Carlo route, which draws the distributions of
+exchanges over a chain of databases and scores each iteration;
+revision 140: a line added or created takes a @spread@, and an amount set
 keeps, replaces (@spread@) or removes (@removeSpread@) the distribution of
 the lines it sets, which an engine of an older revision would ignore;
 revision 139: an exchange carries the @spread@ its source states, how its
@@ -2125,7 +2296,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 140
+currentWireVersion = 141
 
 getVersion :: AppM Value
 getVersion = do
@@ -4386,6 +4557,10 @@ scoreBatchUnder dbName collectionName methodParam topFlowsParam mExcludeLT =
     countedEach Scoring dbName (map (ProcessKey . bieProcessId) . birResults)
         . batchImpactsH dbName collectionName methodParam topFlowsParam (longTermModeFromExclude (fromMaybe False mExcludeLT))
 
+-- | A run counts one use for each process it answers, as a batch score does.
+postMonteCarlo :: Text -> DM.CollectionName -> MC.MonteCarloRequest -> AppM MC.MonteCarloResponse
+postMonteCarlo dbName collectionName = countedEach Scoring dbName (map (ProcessKey . MC.mpProcessId) . MC.mcrProcesses) . monteCarloH dbName collectionName
+
 -- ---------------------------------------------------------------------------
 -- Servant server
 -- ---------------------------------------------------------------------------
@@ -4453,6 +4628,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> postScoreUnits
             :<|> postImpactsBatch
             :<|> postMethodImpactsBatch
+            :<|> postMonteCarlo
             :<|> DBHandlers.getDatabases
             :<|> DBHandlers.loadDatabaseHandler
             :<|> DBHandlers.unloadDatabaseHandler

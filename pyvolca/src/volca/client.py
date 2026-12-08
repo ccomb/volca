@@ -68,6 +68,7 @@ from .types import (
     AggregateResult,
     AggregateScope,
     BatchScores,
+    MonteCarloResult,
     BioExchange,
     CharacterizationResult,
     ClassificationFilter,
@@ -3551,6 +3552,36 @@ class Client:
                 body=body,
             )
         )
+
+    def run_monte_carlo(
+        self,
+        process_ids: list[str],
+        *,
+        seed: int,
+        iterations: int,
+        first_iteration: int = 0,
+        draws: bool = False,
+        collection: str | None = None,
+    ) -> MonteCarloResult:
+        """How uncertain the scores of these processes are (Monte Carlo).
+
+        Each iteration draws every exchange that states a distribution, in the
+        database and in every database its chain reaches, then scores every
+        category of the collection; exchanges without one and characterization
+        factors stay fixed. Returns a :class:`MonteCarloResult`: per process,
+        the deterministic score, the coverage, and the statistics of the valid
+        iterations; with ``draws=True``, each valid iteration's scores too.
+
+        ``seed`` (at most 2**53 - 1) and the iteration numbers fix the draws:
+        the same call gives the same result on the same engine and data. At
+        most 1000 iterations a call; ask a longer run in slices, the next one
+        starting at ``first_iteration`` where the previous stopped.
+        ``iterations=0`` gives the deterministic scores and the coverage alone.
+        """
+        self._require_wire(141, "run_monte_carlo", engine_hint="0.21.0")
+        collection = self._resolve_collection(collection)
+        body: dict = {"processIds": process_ids, "seed": seed, "iterations": iterations, "firstIteration": first_iteration, "draws": draws}
+        return MonteCarloResult.from_json(self._call("run_monte_carlo", collection=collection, body=body))
 
     def score_table(
         self,

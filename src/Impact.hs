@@ -46,6 +46,9 @@ module Impact (
     partitionByLicence,
     licencedSolution,
     checkSolution,
+    Licences,
+    licencesFor,
+    checkUnder,
     solutionOfScaling,
     scoreParts,
     LicencedContributions (..),
@@ -70,7 +73,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 
-import Database.Cutoffs (ChainRefusal, CheckedSolution, checkedOf, checkedSolution, reshaped)
+import Database.Cutoffs (ChainRefusal, CheckedSolution, GapIndex, checkedOf, checkedSolution, reshaped)
 import Database.Manager (CollectionName, DatabaseManager (..), getGapIndex, getMergedFlowMetadata, getMergedUnitConfig, mapMethodToTablesCached, mkDepSolverLookup, refusingDatabases)
 import Matrix (Inventory, Vector, applyBiosphereMatrix)
 import Method.Mapping (
@@ -144,9 +147,29 @@ the unlinked waste a batch drops under that licence is.
 -}
 checkSolution :: DatabaseManager -> Permission -> SharedSolver.CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
 checkSolution dbManager permission sol = do
-    amountsKept <- refusingDatabases dbManager ReadInventory
-    withheld <- withheldDatabases dbManager permission sol
-    checkedOf (getGapIndex dbManager) (S.fromList withheld <> amountsKept) sol
+    licences <- licencesFor dbManager permission
+    checkUnder (getGapIndex dbManager) licences sol
+
+-- | The licences a check reads, read once by a caller that checks many solutions.
+data Licences = Licences
+    { lcAmountsKept :: S.Set Text
+    -- ^ The databases whose licence keeps the amounts of their exchanges
+    , lcRefusing :: S.Set Text
+    -- ^ The databases whose licence refuses the permission the check is for
+    }
+
+-- | The licences the engine serves, for one permission.
+licencesFor :: DatabaseManager -> Permission -> IO Licences
+licencesFor dbManager permission = Licences <$> refusingDatabases dbManager ReadInventory <*> refusingDatabases dbManager permission
+
+{- | 'checkSolution' under licences already read, each database's gap index
+from the function given: a Monte Carlo run checks a drawn solution at every
+iteration, and hands the indexes of the loaded databases, which a draw does
+not change, where the manager's cache would keep one per name and be
+overwritten at every iteration.
+-}
+checkUnder :: (Text -> Types.Database -> IO GapIndex) -> Licences -> SharedSolver.CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
+checkUnder indexFor licences sol = checkedOf indexFor (S.fromList (withheldNames (lcRefusing licences) sol) <> lcAmountsKept licences) sol
 
 -- | The solution across databases of a scaling vector of @db@, one perturbed by a sensitivity for one.
 solutionOfScaling :: DatabaseManager -> Types.Database -> Text -> Vector -> IO (Either Text SharedSolver.CrossDBSolution)

@@ -118,6 +118,7 @@ data Resource
     | ProfileMethodCollection
     | ScoreActivity
     | ScoreActivities
+    | RunMonteCarlo
     | ListScoringSets
     | GetGapReport
     | GetQualityReport
@@ -237,6 +238,7 @@ resourceMutates r = case r of
     ProfileMethodCollection -> False
     ScoreActivity -> False
     ScoreActivities -> False
+    RunMonteCarlo -> False
     ListScoringSets -> False
     GetGapReport -> False
     GetQualityReport -> False
@@ -312,6 +314,7 @@ resourceNeeds r = case r of
     GetImpacts -> Nothing
     ScoreActivity -> Nothing
     ScoreActivities -> Nothing
+    RunMonteCarlo -> Nothing
     -- Category scores of each process, which a score shows anyway.
     GetComputedQualityReport -> Nothing
     ListDatabases -> Nothing
@@ -375,6 +378,7 @@ resourceUsage r = case r of
     GetImpacts -> Just Scoring
     ScoreActivity -> Just Scoring
     ScoreActivities -> Just Scoring
+    RunMonteCarlo -> Just Scoring
     ComputeSensitivity -> Just Scoring
     GetReducedModel -> Just Scoring
     CheckFormula -> Nothing
@@ -507,6 +511,7 @@ apiPath r = case r of
     ProfileMethodCollection -> Just (GET, ["method-collections", "{collection}", "profile"])
     ScoreActivity -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "impacts", "{collection}"])
     ScoreActivities -> Just (POST, ["db", "{dbName}", "impacts", "{collection}"])
+    RunMonteCarlo -> Just (POST, ["db", "{dbName}", "monte-carlo", "{collection}"])
     ListScoringSets -> Just (GET, ["method-collections", "{collection}", "scoring-sets"])
     GetGapReport -> Just (GET, ["db", "{dbName}", "gap-report"])
     GetQualityReport -> Just (GET, ["db", "{dbName}", "quality-report"])
@@ -594,6 +599,7 @@ mcpName r = case r of
     ProfileMethodCollection -> "profile_method_collection"
     ScoreActivity -> "score_activity"
     ScoreActivities -> "score_activities"
+    RunMonteCarlo -> "run_monte_carlo"
     ListScoringSets -> "list_scoring_sets"
     GetGapReport -> "get_gap_report"
     GetQualityReport -> "get_quality_report"
@@ -1116,6 +1122,26 @@ description r = case r of
         \whether a modified copy; swaps and parameter values sent). Quote \
         \it with the number: scores compare only on the same basis."
             <> webUrlTip
+    RunMonteCarlo ->
+        "LCA / ACV: uncertainty of the scores of N processes (Monte Carlo): \
+        \each iteration draws every exchange that states a distribution, in \
+        \the database and in every database its chain reaches, then scores \
+        \every impact category. Exchanges without a distribution and \
+        \characterization factors stay fixed. Returns {seed, firstIteration, \
+        \iterations, basis, methods, invalidIterations, cutsAtZero, processes, \
+        \notFound, invalid, unscorable, unsolvable, refused}; each process has \
+        \'deterministic' (one score per method, in the order of 'methods'), \
+        \'summary' (mean, sd, median, percentile2_5, percentile97_5 per method, \
+        \as numpy, pandas and R compute them by default; sd divided by n - 1), \
+        \'coverage' (per database, entries of A and B its chain scales and how \
+        \many state a distribution: a process whose coverage is zero has no \
+        \uncertainty to show) and, when 'draws' is true, 'draws' (one row per \
+        \valid iteration, one score per method). Same seed, same processes, \
+        \same engine and data: same draws. Ask more iterations in slices \
+        \with the same seed and the next 'first_iteration'; the draws of two \
+        \requests with one seed are paired iteration by iteration, so the \
+        \share of iterations where one process scores lower than another \
+        \comes from the draws of both."
     ScoreActivities ->
         "LCA / ACV: rank N processes on one \
         \scoring set, one call. Columnar JSON \
@@ -1915,6 +1941,15 @@ params r = case r of
         , pScoringSetsFilter
         , Param "exchange_contributions" "boolean" Optional "True: each impact category's result lists what each of the process's lines adds ('exchangeContributions': position as get_activity numbers exchanges, contribution, share), largest first, summing to the score. Scoring-set scores not split. Not with 'substitutions'. Empty when the licence keeps detail or inventory to itself. Default false."
         , Param "top_flows" "integer" Optional "How many top contributing flows each impact category lists in 'topContributors' (default 5, or this engine's limit when lower). 0 leaves them out, for an answer a fraction of the size when get_contributing_flows gives the flows."
+        ]
+    RunMonteCarlo ->
+        [ pDatabase
+        , pScoringCollection
+        , Param "process_ids" "array" Required "Process IDs to run (activityUUID_productUUID), all on the same iterations."
+        , Param "seed" "integer" Required "The seed of the draws, at most 9007199254740991 (2^53 - 1). Quote it with the result: it reproduces the run."
+        , Param "iterations" "integer" Required "How many iterations, at most 1000 in one call; 0 gives the deterministic scores and the coverage without a run."
+        , Param "first_iteration" "integer" Optional "The number of the first iteration (default 0): a slice of a longer run starts where the previous one stopped."
+        , Param "draws" "boolean" Optional "True: each valid iteration's scores come back, one row per iteration (default false)."
         ]
     ScoreActivities ->
         [ pDatabase

@@ -18,8 +18,9 @@ takes bread in grams.
 module ParametricSpec (spec) where
 
 import API.MCP (callTool, noRequestId)
-import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, batchImpactsH, computedQualityReportH, postReducedModel)
+import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, batchImpactsH, computedQualityReportH, monteCarloH, postReducedModel)
 import API.Types (ActivityForAPI (..), BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), ComputedQualityReportAPI (..), ExchangeContribution (..), ExchangeWithUnit (..), FreeParameter (..), FunctionalUnit (..), LCIABatchResult (..), LCIAResult (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI (..), ParameterName (..), ParameterValue (..), QualityCheckAPI (..), QualityOffenderAPI (..), ReducedModel (..), ReducedModelRequest (..), Substitution (..), SubstitutionRequest (..), SubstitutionScope (..), UnsolvableEntry (..), toSelector)
+import qualified API.Types.MonteCarlo as MC
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (defaultConfig)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
@@ -51,6 +52,7 @@ import Database.Loader (findAllCrossDBLinks)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), getGapIndex, initDatabaseManager, withSettings)
 import Database.MatrixBuild (technosphereChange, withActivities)
 import Database.Rebuild (rebuildFromActivities)
+import Draw (Iteration (..), Seed (..))
 import qualified Expr
 import FlowContributionSpec (payloadOf)
 import Method.Mapping (LongTermMode (..))
@@ -64,13 +66,52 @@ import SynonymDB (emptySynonymDB)
 import System.Mem.StableName (makeStableName)
 import qualified TOML
 import Test.Hspec
-import TestHelpers (install, mkDepLookupFromMap, mkSolverFromDb, withinTolerance)
+import TestHelpers (drawnByHand, install, mkDepLookupFromMap, mkSolverFromDb, spreadLinesWith, withinTolerance)
 import Types
 import UnitConversion (UnitConfig, UnitDef (..), defaultDimensionOrder, defaultUnitConfig, mergeUnitConfigs, mkUnitConfig)
 import Usage (anonymous)
 
 spec :: Spec
 spec = describe "a database at other values of its parameters" $ do
+    describe "a Monte Carlo run" $ do
+        let asked iterations firstIteration = MC.MonteCarloRequest [processIdText (aBread, pBread)] 3 (Just firstIteration) iterations (Just True)
+            run manager req = answer manager (monteCarloH "bakery" (CollectionName "model") req)
+            drawsOf = map (fromMaybe [] . MC.mpDraws) . MC.mcrProcesses
+            byMethod :: MC.MonteCarloResponse -> [Double] -> M.Map UUID.UUID Double
+            byMethod response = M.fromList . zip (map MC.mmMethodId (MC.mcrMethods response))
+            batchScores manager = do
+                batch <- answer manager (batchImpactsH "bakery" (CollectionName "model") Nothing Nothing IncludeLongTerm (BatchImpactsRequest [processIdText (aBread, pBread)] []))
+                pure (M.fromList [(lrMethodId r, lrScore r) | entry <- birResults batch, r <- lbrResults (bieImpacts entry)])
+            near a b = M.keys a == M.keys b && and (M.intersectionWith (\x y -> abs (x - y) <= 1e-9 * max 1 (abs y)) a b)
+
+        it "scores each iteration as a batch scores the grid drawn by hand, its located factor included" $ do
+            (bakery, grid) <- drawnDatabases
+            response <- (`run` asked 4 0) =<< scoringManagerWith bakery grid
+            expected <- traverse (\n -> batchScores =<< scoringManagerWith bakery (drawnByHand bakeryUnits (Seed 3) (Iteration n) grid)) [0 .. 3]
+            map (map (byMethod response)) (drawsOf response) `shouldSatisfy` (\[draws] -> length draws == 4 && and (zipWith near draws expected))
+            loaded <- batchScores =<< scoringManagerWith bakery grid
+            map (byMethod response . MC.mpDeterministic) (MC.mcrProcesses response) `shouldSatisfy` (\[d] -> near d loaded)
+            any (near loaded) (concatMap (map (byMethod response)) (drawsOf response)) `shouldBe` False
+
+        it "gives in two slices the draws it gives at once" $ do
+            manager <- uncurry scoringManagerWith =<< drawnDatabases
+            whole <- run manager (asked 6 0)
+            halves <- (<>) <$> (concat . drawsOf <$> run manager (asked 3 0)) <*> (concat . drawsOf <$> run manager (asked 3 3))
+            concat (drawsOf whole) `shouldBe` halves
+
+        it "gives the deterministic scores and the coverage alone for no iteration" $ do
+            manager <- uncurry scoringManagerWith =<< drawnDatabases
+            response <- run manager (asked 0 0)
+            all (isNothing . MC.mpSummary) (MC.mcrProcesses response) `shouldBe` True
+            drawsOf response `shouldBe` [[]]
+            [(MC.dcDatabase c, MC.dcBiosphereDrawn c > 0) | p <- MC.mcrProcesses response, c <- MC.mpCoverage p] `shouldBe` [("bakery", False), ("grid", True)]
+
+        it "refuses a seed a browser would read rounded, and a field it does not know" $ do
+            manager <- scoringManager
+            refused <- runHandler (runApp (envOf manager) (monteCarloH "bakery" (CollectionName "model") (asked 1 0){MC.mcqSeed = 2 ^ (53 :: Int)}))
+            either errHTTPCode (const 200) refused `shouldBe` 400
+            isNothing (decode "{\"processIds\": [], \"seed\": 1, \"iterations\": 1, \"draw\": true}" :: Maybe MC.MonteCarloRequest) `shouldBe` True
+
     it "is the database itself when nothing is set, or nothing set moves an amount" $ do
         (bakery, _) <- databases
         M.null <$> instantiate bakery [] `shouldBe` Right True
@@ -699,8 +740,18 @@ solve a b = backward (forward (zipWith (\row x -> row <> [x]) a b))
 
 -- | A manager holding the bakery and its grid, and a collection scoring their carbon dioxide.
 scoringManager :: IO DatabaseManager
-scoringManager = do
-    (bakery, grid) <- databases
+scoringManager = uncurry scoringManagerWith =<< databases
+
+-- | The bakery and the grid with every line of its electricity stating a distribution.
+drawnDatabases :: IO (Database, Database)
+drawnDatabases = do
+    (bakery, _) <- databases
+    grid <- build "grid" techFlows (M.map (spreadLinesWith [either (error "a spread the test states") id (lognormalSpread 1.4)]) gridActivities) M.empty
+    pure (bakery, grid)
+
+-- | 'scoringManager' holding these two.
+scoringManagerWith :: Database -> Database -> IO DatabaseManager
+scoringManagerWith bakery grid = do
     manager <- bakeryManager
     install manager "grid" grid
     install manager "bakery" bakery
@@ -803,7 +854,7 @@ co2Of bakery grid name = do
 -- | The bakery, linked to the grid the way a load links it, and the grid.
 databases :: IO (Database, Database)
 databases = do
-    grid <- build "grid" techFlows (M.fromList [((aFR, pElectricity), electricity "FR" 1), ((aDE, pElectricity), electricity "DE" 10)]) M.empty
+    grid <- build "grid" techFlows gridActivities M.empty
     bakery <- build "bakery" techFlows bakeryActivities bakeryParameters
     let context =
             LinkingContext
@@ -817,6 +868,10 @@ databases = do
                 }
         links = cdlLinks (findAllCrossDBLinks context (toSimpleDatabase bakery))
     pure (bakery{dbCrossDBLinks = links}, grid)
+
+-- | Electricity in France and in Germany, the second ten times as carbonated.
+gridActivities :: M.Map (UUID, UUID) Activity
+gridActivities = M.fromList [((aFR, pElectricity), electricity "FR" 1), ((aDE, pElectricity), electricity "DE" 10)]
 
 build :: Text -> M.Map UUID TechnosphereFlow -> M.Map (UUID, UUID) Activity -> M.Map Text Parameter -> IO Database
 build name flows acts parameters =
