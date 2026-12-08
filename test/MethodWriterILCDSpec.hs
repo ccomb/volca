@@ -156,6 +156,8 @@ spec = describe "Method.WriterILCD" $ do
                 , Compartment "natural resource" "in ground" ""
                 , Compartment "land occupation" "" ""
                 , Compartment "land transformation" "" ""
+                , Compartment "waste" "" ""
+                , Compartment "waste" "Landfill" ""
                 ]
 
         it "folds the qualifier into the subcompartment" $ do

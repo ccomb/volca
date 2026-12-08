@@ -320,7 +320,9 @@ compartmentBlock (Just c) =
 {- | ILCD category levels whose 'Method.FlowResolver.parseCompartment' inverse
 is the projected compartment. Level 0/1 name the medium, level 2 (when a
 subcompartment exists) carries it. @air@/@water@/@soil@ use the "Emissions to …"
-phrasing, @natural resource@ uses "Resources", any other medium is emitted
+phrasing, @natural resource@ uses "Resources", @waste@ is filed as openLCA files
+the final wastes of SimaPro ("Final waste flows", then the subcompartment as
+written), any other medium is emitted
 verbatim (and reads back lower-cased) – 'checkIlcdMethodExportable' refuses a
 medium whose inverse would not match.
 -}
@@ -330,6 +332,8 @@ compartmentCategories c =
         Compartment medium sub _
             | medium == "natural resource" ->
                 ["Resources", "Resources"] ++ ["Resources " <> sub | not (T.null sub)]
+            | medium == "waste" ->
+                "Final waste flows" : [sub | not (T.null sub)]
             | medium `elem` ["air", "water", "soil"] ->
                 ["Emissions", "Emissions to " <> medium]
                     ++ ["Emissions to " <> medium <> ", " <> sub | not (T.null sub)]
