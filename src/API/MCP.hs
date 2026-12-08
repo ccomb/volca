@@ -64,7 +64,7 @@ import qualified API.BatchImpacts as BI
 import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, gapReportToAPI, loadQuotaRefusal, parametersReportToAPI, qualityReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
-import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsDiagramQuery, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
+import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
@@ -3852,7 +3852,7 @@ callGetGroupSubstances dbManager mBaseUrl rid args =
     runTool rid $ do
         req <- loadLcaRequest dbManager TakeTheDefault args
         (attribution, specs) <- except (groupsArgs args)
-        let link = (<> groupPagePath groupsDiagramQuery req attribution specs) <$> groupsPageBase mBaseUrl args
+        let link = (<> groupPagePath groupsQuery req attribution specs) <$> groupsPageBase mBaseUrl args
         result <- liftIO (groupSubstancesOf dbManager (lcaGroupRoot req args) (lrMethod req) (GroupsRequest attribution specs))
         either (throwE . groupFailureText) (pure . toolSuccessJson rid . addWebUrlMaybe link . toJSON) result
 
