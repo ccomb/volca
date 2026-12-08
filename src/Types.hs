@@ -1453,19 +1453,50 @@ data Uncertainty
 {- | What an exchange's source states, as factors of its amount: none when its
 numbers are what a source leaves in the cells of a spread nobody filled in (a
 deviation of 0 or 1, bounds of 0), otherwise the spread, or why its numbers do
-not spread the amount (a triangle whose amount lies outside its bounds, a
-lognormal centred elsewhere), which the reader then names.
+not spread the amount (bounds around a likeliest value they leave out), which
+the reader then names.
+
+A source may state a distribution for another amount than the line's: a line
+split among several suppliers keeps on each part the distribution of the
+whole, and an amount a formula recomputes keeps the distribution of the value
+first written. 'ontoAmount' moves it onto the amount first.
 -}
 statedAround :: Double -> Uncertainty -> Either Text (Maybe Spread)
 statedAround amount stated
     | unfilled = Right Nothing
-    | otherwise = Just <$> spreadAround amount stated
+    | otherwise = Just <$> (spreadAround amount <=< ontoAmount amount) stated
   where
     unfilled = case stated of
         Lognormal _ g -> g == 0 || g == 1
         Normal _ s -> s == 0
         Triangular lo _ hi -> lo == 0 && hi == 0
         Uniform lo hi -> lo == 0 && hi == 0
+
+{- | A distribution moved onto the amount through its own centre, spreading it
+as far in proportion as it spread the value it was stated for: a lognormal
+keeps its geometric deviation, a normal the ratio of its deviation to its mean,
+and bounds that leave the amount out are scaled by the ratio of the amount to
+their likeliest value, or to their middle for a uniform. Bounds that hold the
+amount are kept as stated, so a likeliest value apart from the amount keeps
+its place. A centre of zero gives no ratio.
+-}
+ontoAmount :: Double -> Uncertainty -> Either Text Uncertainty
+ontoAmount amount = \case
+    Lognormal _ deviation -> Right (Lognormal amount deviation)
+    Normal mean deviation -> (\k -> Normal amount (k * deviation)) <$> ratio (abs amount) (abs mean)
+    Triangular lowest likeliest highest
+        | holds lowest highest -> Right (Triangular lowest likeliest highest)
+        | otherwise -> (\k -> Triangular (k * lowest) (k * likeliest) (k * highest)) <$> ratio amount likeliest
+    Uniform lowest highest
+        | holds lowest highest -> Right (Uniform lowest highest)
+        | otherwise -> (\k -> Uniform (k * lowest) (k * highest)) <$> ratio amount ((lowest + highest) / 2)
+  where
+    holds :: Double -> Double -> Bool
+    holds a b = min a b <= amount && amount <= max a b
+    ratio :: Double -> Double -> Either Text Double
+    ratio to centre
+        | centre /= 0 = Right (to / centre)
+        | otherwise = Left ("a distribution centred on 0, which gives no ratio to the amount " <> T.pack (show amount))
 
 {- | The distribution, when its numbers spread a value: finite, a deviation
 other than none, bounds on either side of the most likely value. A source
@@ -1484,9 +1515,10 @@ spreading u
 
 {- | A distribution a source states in absolute numbers, as factors of the
 amount it spreads. A lognormal or a normal centred elsewhere than the amount is
-refused rather than recentred: on ecoinvent 3.12 none is, the sign aside. An
-amount of zero keeps a lognormal, which multiplies it, and no other: bounds
-stated in absolute numbers are no factor of zero.
+refused, the sign aside: an author states a distribution around the amount,
+and a reader moves a source's onto it first ('statedAround'). An amount of
+zero keeps a lognormal, which multiplies it, and no other: bounds stated in
+absolute numbers are no factor of zero.
 -}
 spreadAround :: Double -> Uncertainty -> Either Text Spread
 spreadAround amount = \case
