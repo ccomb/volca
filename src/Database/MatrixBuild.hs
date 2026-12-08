@@ -22,6 +22,8 @@ module Database.MatrixBuild (
     UncertainCell (..),
     UncertainLink (..),
     UncertainIndex (..),
+    NoColumn (..),
+    DrawnCells (..),
     uncertainIndex,
     drawnCells,
     technosphereChange,
@@ -378,11 +380,24 @@ data UncertainIndex = UncertainIndex
     { uiTechnosphere :: ![UncertainCell]
     , uiBiosphere :: ![UncertainCell]
     , uiLinks :: ![UncertainLink]
-    , uiNoColumn :: ![(ProcessId, Text)]
-    {- ^ Processes with a distribution that have no column, and why: the
-    allocation gate refuses them, so the chain refuses them too, and a run
-    says so rather than draw nothing for them in silence.
-    -}
+    , uiNoColumn :: ![NoColumn]
+    }
+    deriving (Eq, Show)
+
+{- | A process with a distribution that has no column, and why: the allocation
+gate refuses it, so the chain refuses it too, and a run says so rather than
+draw nothing for it in silence.
+-}
+data NoColumn = NoColumn
+    { ncProcess :: !ProcessId
+    , ncWhy :: !Text
+    }
+    deriving (Eq, Show)
+
+-- | What one iteration adds beside the loaded entries, and how many of its draws were cut at zero.
+data DrawnCells = DrawnCells
+    { dcAdded :: ![SparseTriple]
+    , dcCutAtZero :: !Int
     }
     deriving (Eq, Show)
 
@@ -396,10 +411,10 @@ an amount of zero.
 uncertainIndex :: UnitConfig -> Database -> UncertainIndex
 uncertainIndex unitConfig db =
     UncertainIndex
-        { uiTechnosphere = concat [mapMaybe (cell j act) (technosphereLines rows) | (j, act, Right rows) <- columns]
-        , uiBiosphere = concat [mapMaybe (cell j act) (biosphereLines rows) | (j, act, Right rows) <- columns]
+        { uiTechnosphere = concat [mapMaybe (cell j act (divisor j act)) (technosphereLines rows) | (j, act, Right rows) <- columns]
+        , uiBiosphere = concat [mapMaybe (cell j act (divisor j act)) (biosphereLines rows) | (j, act, Right rows) <- columns]
         , uiLinks = mapMaybe linked (zip [0 ..] (dbCrossDBLinks db))
-        , uiNoColumn = [(j, why) | (j, _, Left why) <- columns]
+        , uiNoColumn = [NoColumn j why | (j, _, Left why) <- columns]
         }
   where
     -- Applied to the database once: it builds tables of every process and flow.
@@ -416,12 +431,15 @@ uncertainIndex unitConfig db =
     activityOf :: ProcessId -> UUID
     activityOf j = fst (dbProcessIdTable db V.! fromIntegral j)
 
-    cell :: ProcessId -> Activity -> LineRow Int32 -> Maybe UncertainCell
-    cell j act line = do
+    -- What the load divides the column by.
+    divisor :: ProcessId -> Activity -> Double
+    divisor j act = safeDenom (activityNormFactor act (dbProcessIdTable db V.! fromIntegral j))
+
+    cell :: ProcessId -> Activity -> Double -> LineRow Int32 -> Maybe UncertainCell
+    cell j act columnDivisor line = do
         spread <- exchangeSpread (lineExchange line)
         key <- lineKeyAt (activityOf j) (exchanges act) (linePosition line)
-        let value = exchangeAmount (lineExchange line) * lineFactor line / divisor
-            divisor = safeDenom (activityNormFactor act (dbProcessIdTable db V.! fromIntegral j))
+        let value = exchangeAmount (lineExchange line) * lineFactor line / columnDivisor
         if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread key)
 
     linked :: (Int, CrossDBLink) -> Maybe UncertainLink
@@ -437,13 +455,13 @@ uncertainIndex unitConfig db =
 add beside the loaded ones, which the solver sums with them; and how many
 draws were cut at zero.
 -}
-drawnCells :: Seed -> Iteration -> [UncertainCell] -> ([SparseTriple], Int)
-drawnCells seed iteration = foldr step ([], 0)
+drawnCells :: Seed -> Iteration -> [UncertainCell] -> DrawnCells
+drawnCells seed iteration = foldr step (DrawnCells [] 0)
   where
-    step :: UncertainCell -> ([SparseTriple], Int) -> ([SparseTriple], Int)
-    step c (added, cut) =
+    step :: UncertainCell -> DrawnCells -> DrawnCells
+    step c (DrawnCells added cut) =
         let factor = drawFactor (drawKey seed iteration (ucLine c)) (ucSpread c)
-         in (SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1)) : added, if factor == CutAtZero then cut + 1 else cut)
+         in DrawnCells (SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1)) : added) (if factor == CutAtZero then cut + 1 else cut)
 
 {- | What the columns of these processes change in M = I − A from one
 database to the other: each column with the entries it adds to M, by row,

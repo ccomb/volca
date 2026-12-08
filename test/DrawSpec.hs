@@ -6,7 +6,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (Allocating (..), allocateAll)
 import Database.Loader (indexActivities, loadDatabase)
-import Database.MatrixBuild (UncertainCell (..), UncertainIndex (..), drawnCells, uncertainIndex)
+import Database.MatrixBuild (DrawnCells (..), NoColumn (..), UncertainCell (..), UncertainIndex (..), drawnCells, uncertainIndex)
 import Draw (Factor (..), Iteration (..), LineKey (..), Seed (..), drawFactor, drawKey, factorValue, lineKeyAt)
 import Test.Hspec
 import TestHelpers (buildFromSimple, reference, spreadEveryLineWith, techInput)
@@ -95,19 +95,19 @@ spec = do
         it "names the processes with a distribution that the allocation gate leaves without a column" $ do
             db <- loadDatabase defaultUnitConfig "test-data/SAMPLE.multiproduct" >>= either (fail . show) (buildFromSimple . spreadEveryLineWith [spread (lognormalSpread 1.5)])
             let index = uncertainIndex defaultUnitConfig db
-            map fst (uiNoColumn index) `shouldBe` [0, 1, 2]
+            map ncProcess (uiNoColumn index) `shouldBe` [0, 1, 2]
             (uiTechnosphere index, uiBiosphere index) `shouldBe` ([], [])
 
         it "is empty for a database whose lines state no distribution, so every draw is the amount" $ do
             db <- loadSampleWithout
             let index = uncertainIndex defaultUnitConfig db
             (uiTechnosphere index, uiBiosphere index, uiLinks index, uiNoColumn index) `shouldBe` ([], [], [], [])
-            drawnCells (Seed 7) (Iteration 0) (uiTechnosphere index) `shouldBe` ([], 0)
+            drawnCells (Seed 7) (Iteration 0) (uiTechnosphere index) `shouldBe` DrawnCells [] 0
 
         it "adds to each cell its value times the factor drawn less one" $ do
             db <- spreadSample [spread (uniformSpread 0.8 1.2)]
             let cells = uiTechnosphere (uncertainIndex defaultUnitConfig db)
-                (added, cut) = drawnCells (Seed 7) (Iteration 3) cells
+                DrawnCells added cut = drawnCells (Seed 7) (Iteration 3) cells
                 factorOf c = factorValue (drawFactor (drawKey (Seed 7) (Iteration 3) (ucLine c)) (ucSpread c))
             cut `shouldBe` 0
             added `shouldBe` [SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorOf c - 1)) | c <- cells]
