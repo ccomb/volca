@@ -4,14 +4,14 @@ module MonteCarloSpec (spec) where
 
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
-import qualified Data.Set as S
 import qualified Data.Vector as V
+import Data.Word (Word64)
 import Database.Loader (loadDatabase)
 import Database.MatrixBuild (uncertainIndex, withActivities)
 import Draw (Iteration (..), Seed (..), drawFactor, drawKey, drawnLineAt, factorValue, iterationHash)
 import Matrix (Inventory)
-import MonteCarlo (DrawnBase (..), IterationOutcome (..), Validity (..), drawnDatabase, runIterations)
-import SharedSolver (CrossDBSolution (..), computeInventoryMatrixBatchWithDepsCached)
+import MonteCarlo (DrawnBase (..), IterationOutcome (..), Run (..), RunOutcome (..), Validity (..), drawnDatabase, runIterations)
+import SharedSolver (CrossDBSolution (..), DepSolverLookup, computeInventoryMatrixBatchWithDepsCached)
 import Test.Hspec
 import TestHelpers (buildFromSimple, linkDatabases, mkSolverFromDb, spreadEveryLineWith)
 import Types
@@ -54,6 +54,20 @@ scaledByHand seed iteration db = either (error . show) id (withActivities defaul
 answersOf :: IterationOutcome -> [Either String Inventory]
 answersOf = map (either (Left . show) (Right . csInventory)) . ioAnswers
 
+-- | A run of the root database alone or with its suppliers, each iteration summarised by its answers.
+iterationsOf :: Int -> DepSolverLookup -> Database -> [ProcessId] -> Seed -> [Word64] -> IO [[Either String Inventory]]
+iterationsOf workers others db demands seed its = do
+    solver <- mkSolverFromDb db "sample"
+    let run = Run{runUnits = defaultUnitConfig, runWorkers = workers, runRootName = "sample", runRoot = db, runRootSolver = solver, runDatabases = others, runDemands = demands, runSeed = seed}
+    roIterations <$> runIterations run answersOf (map Iteration its)
+
+-- | Whether every iteration of a run is valid.
+validities :: Database -> Seed -> [Word64] -> IO [Bool]
+validities db seed its = do
+    solver <- mkSolverFromDb db "sample"
+    let run = Run{runUnits = defaultUnitConfig, runWorkers = 2, runRootName = "sample", runRoot = db, runRootSolver = solver, runDatabases = const (pure Nothing), runDemands = pids db, runSeed = seed}
+    roIterations <$> runIterations run ((== Valid) . ioValidity) (map Iteration its)
+
 closeTo :: [Either String Inventory] -> [Either String Inventory] -> Bool
 closeTo xs ys = length xs == length ys && and (zipWith same xs ys)
   where
@@ -65,22 +79,22 @@ spec :: Spec
 spec = describe "a Monte Carlo iteration" $ do
     it "answers what a solve of the database gives, each drawn line's amount multiplied by its factor" $ do
         db <- sample kinds
-        outcomes <- runIterations defaultUnitConfig 4 (const (pure Nothing)) "sample" db (pids db) (Seed 11) (map Iteration [0 .. 7])
-        expected <- traverse (\o -> deterministic (scaledByHand (Seed 11) (ioIteration o) db)) outcomes
-        and (zipWith closeTo (map answersOf outcomes) expected) `shouldBe` True
-        map ioValidity outcomes `shouldBe` replicate 8 Valid
+        outcomes <- iterationsOf 4 (const (pure Nothing)) db (pids db) (Seed 11) [0 .. 7]
+        expected <- traverse (\n -> deterministic (scaledByHand (Seed 11) (Iteration n) db)) [0 .. 7]
+        and (zipWith closeTo outcomes expected) `shouldBe` True
+        validities db (Seed 11) [0 .. 7] `shouldReturn` replicate 8 True
         loaded <- deterministic db
-        all (closeTo loaded . answersOf) outcomes `shouldBe` False
+        all (closeTo loaded) outcomes `shouldBe` False
 
     it "answers the deterministic solve at every iteration when no line states a distribution" $ do
         db <- sample []
-        outcomes <- runIterations defaultUnitConfig 2 (const (pure Nothing)) "sample" db (pids db) (Seed 3) (map Iteration [0 .. 3])
+        outcomes <- iterationsOf 2 (const (pure Nothing)) db (pids db) (Seed 3) [0 .. 3]
         expected <- deterministic db
-        all (closeTo expected . answersOf) outcomes `shouldBe` True
+        all (closeTo expected) outcomes `shouldBe` True
 
     it "gives each iteration the same answer whatever the workers, the order and the slices" $ do
         db <- sample kinds
-        let run workers its = map answersOf <$> runIterations defaultUnitConfig workers (const (pure Nothing)) "sample" db (pids db) (Seed 5) (map Iteration its)
+        let run workers = iterationsOf workers (const (pure Nothing)) db (pids db) (Seed 5)
         whole <- run 1 [0 .. 9]
         halves <- (<>) <$> run 4 [0 .. 4] <*> run 3 [5 .. 9]
         backwards <- reverse <$> run 8 (reverse [0 .. 9])
@@ -90,17 +104,23 @@ spec = describe "a Monte Carlo iteration" $ do
     it "asks a supplier in another database for the drawn amount of the line its link answers" $ do
         consumer <- sample kinds
         supplier <- sample []
-        let linked = linkDatabases consumer supplier "supplier" 0.1
-            lineAt = head [i | (i, ex) <- zip [0 ..] (exchanges (V.head (dbActivities consumer))), isJust (exchangeSpread ex), not (exchangeIsProductOutput ex)]
+        let act = V.head (dbActivities consumer)
+            lineAt = head [i | (i, ex) <- zip [0 ..] (exchanges act), isJust (exchangeSpread ex), not (exchangeIsProductOutput ex)]
+            amount = exchangeAmount (exchanges act !! lineAt)
+            linked = linkDatabases consumer supplier "supplier" amount
             withAnswer = linked{dbCrossDBLinks = [(head (dbCrossDBLinks linked)){cdlAnswers = Just (AnsweredExchange lineAt 1)}]}
             DrawnBase drawn _ = drawnDatabase (Seed 2) (Iteration 1) (uncertainIndex defaultUnitConfig withAnswer) withAnswer
-            act = V.head (dbActivities consumer)
             Just drawnLine = drawnLineAt (fst (dbProcessIdTable consumer V.! 0)) (exchanges act) lineAt
             Just lineSpread = exchangeSpread (exchanges act !! lineAt)
             factor = factorValue (drawFactor (drawKey (iterationHash (Seed 2) (Iteration 1)) drawnLine) lineSpread)
-        map cdlCoefficient (dbCrossDBLinks drawn) `shouldBe` [0.1 * factor]
+        map cdlCoefficient (dbCrossDBLinks drawn) `shouldBe` [amount * factor]
         supplierSolver <- mkSolverFromDb supplier "supplier"
         let lookupSupplier name = pure (if name == "supplier" then Just (supplier, supplierSolver) else Nothing)
-        [outcome] <- runIterations defaultUnitConfig 1 lookupSupplier "sample" withAnswer [0] (Seed 2) [Iteration 1]
-        map (fmap (length . csScalings)) (ioAnswers outcome) `shouldBe` [Right 2]
-        M.keysSet (ioCutAtZero outcome) `shouldSatisfy` (`S.isSubsetOf` S.fromList ["sample", "supplier"])
+            byHand = scaledByHand (Seed 2) (Iteration 1) withAnswer
+        map cdlCoefficient (dbCrossDBLinks byHand) `shouldBe` [amount * factor]
+        byHandSolver <- mkSolverFromDb byHand "sample"
+        expected <- map (either (Left . show) (Right . csInventory)) <$> computeInventoryMatrixBatchWithDepsCached defaultUnitConfig lookupSupplier byHand "sample" byHandSolver [0]
+        [answers] <- iterationsOf 1 lookupSupplier withAnswer [0] (Seed 2) [1]
+        answers `shouldSatisfy` closeTo expected
+        loaded <- deterministic withAnswer
+        answers `shouldNotSatisfy` closeTo (take 1 loaded)

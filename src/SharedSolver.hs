@@ -16,6 +16,7 @@ module SharedSolver (
     -- * Solver management
     createSharedSolver,
     factorisedSolver,
+    Factorised (..),
     trustedPivot,
     correctedFor,
 
@@ -158,11 +159,17 @@ createSharedSolver dbName techTriples activityCount = do
 factorisation found, saying nothing: a Monte Carlo run makes one per database
 and iteration, thousands, where 'createSharedSolver' says each.
 -}
-factorisedSolver :: Text -> U.Vector SparseTriple -> Int -> IO (SharedSolver, Extent)
+factorisedSolver :: Text -> U.Vector SparseTriple -> Int -> IO Factorised
 factorisedSolver dbName techTriples activityCount = do
     factors <- evaluate (force (factorize activityCount techTriples))
     cell <- newMVar (Just factors)
-    pure (SharedSolver cell techTriples activityCount dbName Nothing, extent factors)
+    pure (Factorised (SharedSolver cell techTriples activityCount dbName Nothing) (extent factors))
+
+-- | A solver whose factors are already computed, and what computing them found.
+data Factorised = Factorised
+    { factorisedFor :: !SharedSolver
+    , factorisedExtent :: !Extent
+    }
 
 -- | The factors, if a solve has computed them yet.
 getFactorization :: SharedSolver -> IO (Maybe Factors)

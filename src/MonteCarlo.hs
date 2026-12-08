@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 
 {- | Monte Carlo iterations over a chain of databases.
 
@@ -12,26 +13,36 @@ drawn databases in place of the loaded ones.
 
 An iteration's answers depend on its seed and number alone, never on the
 other iterations, the order they run in or the number of cores.
+
+What does not depend on the draw is not checked here: a demand whose chain
+reaches a process the allocation gate refused is refused by the door a
+deterministic request goes through, once, before a run starts.
 -}
 module MonteCarlo (
     DrawnBase (..),
     drawnDatabase,
+    Run (..),
     Validity (..),
     IterationOutcome (..),
+    RunOutcome (..),
     runIterations,
 ) where
 
-import Control.Concurrent.Async (Async, async, mapConcurrently, wait)
-import Control.Concurrent.MVar (MVar, modifyMVar, newMVar, readMVar)
+import Control.Concurrent.Async (mapConcurrently)
+import Control.Concurrent.MVar (MVar, modifyMVar, newEmptyMVar, newMVar, putMVar, readMVar)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (bracket_)
+import Control.DeepSeq (NFData, force)
+import Control.Exception (SomeException, bracket_, evaluate, mask, throwIO, try)
+import Control.Monad ((<=<))
+import Data.Either (fromRight)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
-import Database.MatrixBuild (DrawnCells (..), UncertainIndex (..), UncertainLink (..), drawnCells, uncertainIndex)
+import qualified Data.Vector as V
+import Database.MatrixBuild (DrawnCells (..), NoColumn, UncertainIndex (..), UncertainLink (..), drawnCells, uncertainIndex)
 import Draw (Factor (..), Iteration, LineKey, Seed, drawFactor, drawKey, drawnLineKey, factorValue, iterationHash)
 import Matrix.Sparse (Extent (..))
-import SharedSolver (CrossDBSolution (..), DepSolverLookup, SharedSolver, computeInventoryMatrixBatchWithDepsCached, factorisedSolver, trustedPivot)
+import SharedSolver (CrossDBSolution (..), DepSolverLookup, Factorised (..), SharedSolver, computeInventoryMatrixBatchWithDepsCached, factorisedSolver, trustedPivot)
 import Types
 import UnitConversion (UnitConfig)
 
@@ -44,15 +55,16 @@ data DrawnBase = DrawnBase
 {- | The database with every line its index lists drawn: the loaded entries of
 A and B kept, each drawn line's change added beside its own, which the
 factorisation and the biosphere sum with it; and each link answering a drawn
-line asking its supplier for that line's drawn amount.
+line asking its supplier for that line's drawn amount. A matrix with no drawn
+line is kept as it was loaded, so what was computed from it still serves.
 -}
 drawnDatabase :: Seed -> Iteration -> UncertainIndex -> Database -> DrawnBase
 drawnDatabase seed iteration index db =
     DrawnBase
         { dbDrawn =
             db
-                { dbTechnosphereTriples = dbTechnosphereTriples db <> dcAdded technosphere
-                , dbBiosphere = byColumn (dbBiosphereTriples db <> dcAdded biosphere)
+                { dbTechnosphereTriples = if V.null (uiTechnosphere index) then dbTechnosphereTriples db else dbTechnosphereTriples db <> dcAdded technosphere
+                , dbBiosphere = if V.null (uiBiosphere index) then dbBiosphere db else byColumn (dbBiosphereTriples db <> dcAdded biosphere)
                 , dbCrossDBLinks = zipWith drawnLink [0 ..] (dbCrossDBLinks db)
                 }
         , dbCutAtZero = dcCutAtZero technosphere <> dcCutAtZero biosphere <> S.fromList [drawnLineKey (ulLine l) | (l, CutAtZero) <- M.elems linkFactors]
@@ -67,6 +79,20 @@ drawnDatabase seed iteration index db =
 
     drawnLink :: Int -> CrossDBLink -> CrossDBLink
     drawnLink n link = maybe link (\(_, factor) -> link{cdlCoefficient = cdlCoefficient link * factorValue factor}) (M.lookup n linkFactors)
+
+-- | What a run draws: the processes of a root database, and where to find the databases they reach.
+data Run = Run
+    { runUnits :: !UnitConfig
+    , runWorkers :: !Int
+    -- ^ How many iterations run at a time, each holding its own drawn copies and factors
+    , runRootName :: !Text
+    , runRoot :: !Database
+    , runRootSolver :: !SharedSolver
+    , runDatabases :: !DepSolverLookup
+    -- ^ The other databases, read once per run: a database reloaded meanwhile does not enter it
+    , runDemands :: ![ProcessId]
+    , runSeed :: !Seed
+    }
 
 {- | Whether an iteration's answers can be read. The solver answers on a loop
 close to singular, through a pivot that has lost most of its digits: such an
@@ -87,54 +113,81 @@ data IterationOutcome = IterationOutcome
     -- ^ The lines cut at zero, by database, only those that cut any.
     }
 
--- | A database drawn and factorised for one iteration.
-data Solved = Solved
-    { sBase :: !DrawnBase
-    , sSolver :: !SharedSolver
-    , sExtent :: !Extent
+-- | The summaries of a run's iterations, in their order, and what no draw could reach.
+data RunOutcome a = RunOutcome
+    { roIterations :: ![a]
+    , roNoColumn :: !(M.Map Text [NoColumn])
+    -- ^ By database reached, the processes whose lines no draw moves, only those that have any.
     }
 
-{- | Run these iterations of the processes of the root database, at most
-@workers@ at a time. Each database's index is built once for the whole run.
+-- | A database as the run read it, with its index.
+data Base = Base
+    { baseDatabase :: !Database
+    , baseSolver :: !SharedSolver
+    , baseIndex :: !UncertainIndex
+    }
+
+-- | A database at one iteration: its drawn copy, its solver, and its pivot when it was factorised again.
+data Drawn = Drawn
+    { drawnBase :: !DrawnBase
+    , drawnSolver :: !SharedSolver
+    , drawnPivot :: !(Maybe Double)
+    }
+
+{- | Run these iterations, at most 'runWorkers' at a time. Each iteration is
+summarised, and the summary computed, before its place goes to the next: a
+run holds the drawn copies and factors of that many iterations, and of the
+summaries the rest. Each database is read, and its index built, once.
 -}
-runIterations :: UnitConfig -> Int -> DepSolverLookup -> Text -> Database -> [ProcessId] -> Seed -> [Iteration] -> IO [IterationOutcome]
-runIterations unitConfig workers depLookup rootName rootDb pids seed iterations = do
-    indexes <- newMVar M.empty
-    slots <- newQSem (max 1 workers)
-    mapConcurrently (bracket_ (waitQSem slots) (signalQSem slots) . runOne indexes) iterations
+runIterations :: (NFData a) => Run -> (IterationOutcome -> a) -> [Iteration] -> IO (RunOutcome a)
+runIterations run summarise iterations = do
+    bases <- newMVar M.empty
+    slots <- newQSem (max 1 (runWorkers run))
+    summaries <- mapConcurrently (bracket_ (waitQSem slots) (signalQSem slots) . (evaluate . force . summarise <=< iterationOf bases)) iterations
+    read' <- M.map (fromRight Nothing) <$> (traverse readMVar =<< readMVar bases)
+    pure
+        RunOutcome
+            { roIterations = summaries
+            , roNoColumn = M.filter (not . null) (M.mapMaybe (fmap (uiNoColumn . baseIndex)) read')
+            }
   where
-    runOne :: MVar (M.Map Text UncertainIndex) -> Iteration -> IO IterationOutcome
-    runOne indexes iteration = do
+    baseOf :: MVar (M.Map Text (MVar (Either SomeException (Maybe Base)))) -> Text -> IO (Maybe Base)
+    baseOf bases name = memo bases name $ do
+        found <- if name == runRootName run then pure (Just (runRoot run, runRootSolver run)) else runDatabases run name
+        traverse (\(db, solver) -> evaluate (Base db solver (uncertainIndex (runUnits run) db))) found
+
+    iterationOf :: MVar (M.Map Text (MVar (Either SomeException (Maybe Base)))) -> Iteration -> IO IterationOutcome
+    iterationOf bases iteration = do
         drawn <- newMVar M.empty
-        let solvedFor :: Text -> Database -> IO Solved
-            solvedFor name db = memo drawn name (solve iteration name db =<< indexOf indexes name db)
+        let drawnOf :: Text -> IO (Maybe Drawn)
+            drawnOf name = memo drawn name (traverse (drawBase iteration name) =<< baseOf bases name)
             lookupDrawn :: DepSolverLookup
-            lookupDrawn name = depLookup name >>= traverse (\(db, _) -> (\s -> (dbDrawn (sBase s), sSolver s)) <$> solvedFor name db)
-        root <- solvedFor rootName rootDb
-        answers <- computeInventoryMatrixBatchWithDepsCached unitConfig lookupDrawn (dbDrawn (sBase root)) rootName (sSolver root) pids
-        reached <- traverse wait =<< readMVar drawn
+            lookupDrawn name = fmap (\d -> (dbDrawn (drawnBase d), drawnSolver d)) <$> drawnOf name
+        root <- maybe (throwIO (userError "the root database of a run is always found")) pure =<< drawnOf (runRootName run)
+        answers <- computeInventoryMatrixBatchWithDepsCached (runUnits run) lookupDrawn (dbDrawn (drawnBase root)) (runRootName run) (drawnSolver root) (runDemands run)
+        found <- M.mapMaybe (fromRight Nothing) <$> (traverse readMVar =<< readMVar drawn)
         pure
             IterationOutcome
                 { ioIteration = iteration
-                , ioValidity = validity reached
+                , ioValidity = validity found
                 , ioAnswers = map (>>= finite) answers
-                , ioCutAtZero = M.filter (not . S.null) (M.map (dbCutAtZero . sBase) reached)
+                , ioCutAtZero = M.filter (not . S.null) (M.map (dbCutAtZero . drawnBase) found)
                 }
 
-    solve :: Iteration -> Text -> Database -> UncertainIndex -> IO Solved
-    solve iteration name db index = do
-        let base = drawnDatabase seed iteration index db
-            drawnDb = dbDrawn base
-        (solver, held) <- factorisedSolver name (dbTechnosphereTriples drawnDb) (fromIntegral (dbActivityCount drawnDb))
-        pure (Solved base solver held)
+    drawBase :: Iteration -> Text -> Base -> IO Drawn
+    drawBase iteration name base
+        | V.null (uiTechnosphere (baseIndex base)) = pure (Drawn drawnOne (baseSolver base) Nothing)
+        | otherwise = do
+            Factorised solver held <- factorisedSolver name (dbTechnosphereTriples drawnDb) (fromIntegral (dbActivityCount drawnDb))
+            pure (Drawn drawnOne solver (Just (smallestPivot held)))
+      where
+        drawnOne :: DrawnBase
+        drawnOne = drawnDatabase (runSeed run) iteration (baseIndex base) (baseDatabase base)
+        drawnDb :: Database
+        drawnDb = dbDrawn drawnOne
 
-    indexOf :: MVar (M.Map Text UncertainIndex) -> Text -> Database -> IO UncertainIndex
-    indexOf indexes name db = modifyMVar indexes $ \known -> case M.lookup name known of
-        Just index -> pure (known, index)
-        Nothing -> let index = uncertainIndex unitConfig db in index `seq` pure (M.insert name index known, index)
-
-    validity :: M.Map Text Solved -> Validity
-    validity reached = case [(name, smallestPivot (sExtent s)) | (name, s) <- M.toList reached, smallestPivot (sExtent s) < trustedPivot] of
+    validity :: M.Map Text Drawn -> Validity
+    validity reached = case [(name, pivot) | (name, Drawn{drawnPivot = Just pivot}) <- M.toList reached, pivot < trustedPivot] of
         (name, pivot) : _ -> NearlySingular name pivot
         [] -> Valid
 
@@ -143,13 +196,24 @@ runIterations unitConfig workers depLookup rootName rootDb pids seed iterations 
         | all (\v -> not (isNaN v || isInfinite v)) (csInventory solution) = Right solution
         | otherwise = Left "the drawn inventory is not finite"
 
-{- | What a key maps to, computed by the first to ask, the others waiting for
-it: two demands of one iteration reaching one database draw and factorise it
-once.
+{- | What a key maps to, computed by the first to ask, on its own thread, the
+others waiting for it: two demands of one iteration reaching one database
+draw and factorise it once. A computation that fails, or is cancelled, hands
+its exception to whoever waits.
 -}
-memo :: MVar (M.Map Text (Async a)) -> Text -> IO a -> IO a
-memo cells key compute = wait =<< modifyMVar cells (\known -> maybe (fresh known) (\cell -> pure (known, cell)) (M.lookup key known))
+memo :: forall v. MVar (M.Map Text (MVar (Either SomeException v))) -> Text -> IO v -> IO v
+memo cells key compute = mask $ \restore -> do
+    (mine, cell) <- modifyMVar cells claimed
+    if mine
+        then do
+            result <- try (restore compute)
+            putMVar cell result
+            either throwIO pure result
+        else either throwIO pure =<< restore (readMVar cell)
   where
-    fresh known = do
-        cell <- async compute
-        pure (M.insert key cell known, cell)
+    claimed :: M.Map Text (MVar (Either SomeException v)) -> IO (M.Map Text (MVar (Either SomeException v)), (Bool, MVar (Either SomeException v)))
+    claimed known = case M.lookup key known of
+        Just cell -> pure (known, (False, cell))
+        Nothing -> do
+            cell <- newEmptyMVar
+            pure (M.insert key cell known, (True, cell))
