@@ -32,7 +32,7 @@ spec = describe "/api/v1/licenses payload" $ do
         licenseOf "GMP (GNU MP)" `shouldBe` Just (String "LGPL-3.0-or-later")
 
     it "names the openLCA reference units under their own license" $
-        licenseOf "openLCA reference units (data)" `shouldBe` Just (String "CC-BY-SA-4.0")
+        licenseOf "openLCA reference units" `shouldBe` Just (String "CC-BY-SA-4.0")
 
     it "names musl only where the binary is built on it" $
         isJust (licenseOf "musl") `shouldBe` (os == "linux")

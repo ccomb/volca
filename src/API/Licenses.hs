@@ -45,29 +45,29 @@ licensesValue =
                 , "copyright" .= ("Copyright (c) 2024-present Christophe Combelles and contributors" :: Text)
                 , "homepage" .= ("https://www.volca.run/" :: Text)
                 ]
-        , "components" .= map component (filter ((os `elem`) . nativePlatforms) nativeLibraries)
+        , "components" .= map component (filter ((os `elem`) . bundledPlatforms) bundledComponents)
         , "haskell_dependencies_url" .= ("https://github.com/ccomb/volca/blob/main/THIRD_PARTY_LICENSES.md" :: Text)
         ]
 
--- | A C library linked into the binary, on the platforms named as 'os' names them.
-data NativeLibrary = NativeLibrary
-    { nativeName :: Text
-    , nativeLicense :: Text
-    , nativeCopyright :: Text
-    , nativeHomepage :: Text
-    , nativePlatforms :: [String]
+-- | A C library linked into the binary, or a data file it carries, on the platforms named as 'os' names them.
+data Bundled = Bundled
+    { bundledName :: Text
+    , bundledLicense :: Text
+    , bundledCopyright :: Text
+    , bundledHomepage :: Text
+    , bundledPlatforms :: [String]
     }
 
-nativeLibraries :: [NativeLibrary]
-nativeLibraries =
-    [ NativeLibrary "GMP (GNU MP)" "LGPL-3.0-or-later" "Copyright 1991-2023 Free Software Foundation, Inc." "https://gmplib.org/" everywhere
-    , NativeLibrary "Zstandard" "BSD-3-Clause" "Copyright (c) Meta Platforms, Inc. and affiliates." "https://facebook.github.io/zstd/" everywhere
-    , NativeLibrary "zlib" "Zlib" "Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler" "https://zlib.net/" [linux, windows]
-    , NativeLibrary "musl" "MIT" "Copyright (c) 2005-2020 Rich Felker, et al." "https://musl.libc.org/" [linux]
-    , NativeLibrary "libffi" "MIT" "Copyright (c) 1996-2025 Anthony Green, Red Hat, Inc and others." "https://sourceware.org/libffi/" [linux]
-    , NativeLibrary "ncurses" "X11" "Copyright 2018-2024 Thomas E. Dickey, Copyright 1998-2018 Free Software Foundation, Inc." "https://invisible-island.net/ncurses/" [linux]
-    , NativeLibrary "MinGW-w64 runtime" "ZPL-2.1 and others" "Copyright (c) 2009-2013 by the mingw-w64 project" "https://www.mingw-w64.org/" [windows]
-    , NativeLibrary "openLCA reference units (data)" "CC-BY-SA-4.0" "GreenDelta GmbH" "https://github.com/GreenDelta/data" everywhere
+bundledComponents :: [Bundled]
+bundledComponents =
+    [ Bundled "GMP (GNU MP)" "LGPL-3.0-or-later" "Copyright 1991-2023 Free Software Foundation, Inc." "https://gmplib.org/" everywhere
+    , Bundled "Zstandard" "BSD-3-Clause" "Copyright (c) Meta Platforms, Inc. and affiliates." "https://facebook.github.io/zstd/" everywhere
+    , Bundled "zlib" "Zlib" "Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler" "https://zlib.net/" [linux, windows]
+    , Bundled "musl" "MIT" "Copyright (c) 2005-2020 Rich Felker, et al." "https://musl.libc.org/" [linux]
+    , Bundled "libffi" "MIT" "Copyright (c) 1996-2025 Anthony Green, Red Hat, Inc and others." "https://sourceware.org/libffi/" [linux]
+    , Bundled "ncurses" "X11" "Copyright 2018-2024 Thomas E. Dickey, Copyright 1998-2018 Free Software Foundation, Inc." "https://invisible-island.net/ncurses/" [linux]
+    , Bundled "MinGW-w64 runtime" "ZPL-2.1 and others" "Copyright (c) 2009-2013 by the mingw-w64 project" "https://www.mingw-w64.org/" [windows]
+    , Bundled "openLCA reference units" "CC-BY-SA-4.0" "GreenDelta GmbH" "https://github.com/GreenDelta/data" everywhere
     ]
   where
     -- macOS loads zlib, libffi and ncurses from the system: they are not distributed.
@@ -76,13 +76,13 @@ nativeLibraries =
     windows = "mingw32"
 
 -- | The shape clients decode, which keeps a version and a source field it leaves empty.
-component :: NativeLibrary -> Value
+component :: Bundled -> Value
 component library =
     object
-        [ "name" .= nativeName library
+        [ "name" .= bundledName library
         , "version" .= (Nothing :: Maybe Text)
-        , "license" .= nativeLicense library
-        , "copyright" .= nativeCopyright library
-        , "homepage" .= nativeHomepage library
+        , "license" .= bundledLicense library
+        , "copyright" .= bundledCopyright library
+        , "homepage" .= bundledHomepage library
         , "source" .= (Nothing :: Maybe Text)
         ]
