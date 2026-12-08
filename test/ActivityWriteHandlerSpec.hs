@@ -1,4 +1,5 @@
 {-# LANGUAGE DataKinds #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Tests for the endpoints that change a database's activities
@@ -32,7 +33,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchive)
-import Database.Author (authoredActivityUUID, authoredProductUUID)
+import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
 
 import API.MCP (callTool, noRequestId)
 import API.Types (
@@ -51,6 +52,7 @@ import API.Types (
     SetSupplierAPI (..),
     SetWetMassAPI (..),
     TechInputAPI (..),
+    toExchangeEdits,
  )
 import App.Env (AppEnv (..), runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
@@ -84,6 +86,7 @@ import Types (
     TechRole (..),
     TechnosphereFlow (..),
     UUID,
+    Uncertainty (..),
     Unit (..),
     exchanges,
     noDates,
@@ -97,6 +100,15 @@ import Usage (anonymous)
 
 spec :: Spec
 spec = do
+    describe "an amount set on the wire" $
+        it "replaces the distribution with spread, removes it with removeSpread, and refuses both" $ do
+            let lognormal = Lognormal 3 1.5
+                set spread removing = toExchangeEdits noEdits{eerSetAmounts = [SetAmountAPI{saSelect = bioSelector co2Id, saAmount = 3, saSpread = spread, saRemoveSpread = removing}]}
+                spreadOf = fmap (map (\case SetAmount _ _ _ edit -> Just edit; _ -> Nothing))
+            spreadOf (set Nothing Nothing) `shouldBe` Right [Just KeepSpread]
+            spreadOf (set (Just lognormal) Nothing) `shouldBe` Right [Just (ReplaceSpread lognormal)]
+            spreadOf (set Nothing (Just True)) `shouldBe` Right [Just RemoveSpread]
+            spreadOf (set (Just lognormal) (Just True)) `shouldBe` Left ["an amount set gives a distribution or removes it, not both"]
     writingSpec
     editingSpec
     documentingSpec

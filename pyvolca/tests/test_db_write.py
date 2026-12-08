@@ -705,6 +705,14 @@ class TestReplaceActivity:
             client.replace_activity("a_b", _cheese())
         session.put.assert_not_called()
 
+    def test_a_line_with_a_distribution_needs_wire_140(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=139)
+        lognormal = Uncertainty("lognormal", geometric_mean=8.0, geometric_sd=1.5)
+        with pytest.raises(VoLCAError, match="wire revision >= 140"):
+            client.replace_activity("a_b", _cheese(inputs=[TechInput(provider="act_prod", amount=8.0, spread=lognormal)]))
+        session.put.assert_not_called()
+
 
 class TestAuthoringInputTypes:
     def test_a_biosphere_line_must_name_its_flow_exactly_one_way(self):

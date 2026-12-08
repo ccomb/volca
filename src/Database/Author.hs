@@ -861,7 +861,7 @@ applyOneEdit ctx act edit = case edit of
         Left err -> Left [err]
         Right (matched, isSelected) -> Right (changed (filter (not . isSelected) current) matched)
     SetAmount sel amount _ spreadEdit -> case respread amount spreadEdit of
-        Left why -> onSelected (amountCheck amount <> [why]) (selectFrom sel current) id
+        Left why -> onSelected (amountCheck amount <> [describeSelector sel <> ": " <> why]) (selectFrom sel current) id
         Right spreadOf -> onSelected (amountCheck amount) (selectFrom sel current) (\ex -> withSpread (spreadOf (exchangeSpread ex)) (withAmount amount ex))
     SetFormula sel formula -> onSelected (foldMap formulaProblems formula) (selectFrom sel current) (reformulated formula)
     SetProperty prop flow value -> onSelected (foldMap (propertyCheck (acUnitConfig ctx) prop) value) (selectProduct flow current) (withProperty prop value)

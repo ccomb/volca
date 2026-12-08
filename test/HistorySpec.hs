@@ -12,7 +12,7 @@ import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange
 import Database.History
 import Database.Journal (Change (..), EditLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
 import TestHelpers (modelDividingBy)
-import Types (AllocationProperty (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..))
+import Types (AllocationProperty (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
 
 bread :: AuthoredActivity
 bread =
@@ -72,6 +72,15 @@ spec = describe "Database.History" $ do
     it "marks an amount set that the person typed" $
         map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Edited "a_b" [EditLine (SetAmount (SelectBiosphere flowId) 3 TypedByPerson KeepSpread) 1 (Prior [1.2])]))])
             `shouldBe` [["Flow " <> UUID.toText flowId <> ": amount from 1.2 set to 3.0 (typed by the user)"]]
+
+    it "says when an amount set replaces or removes the line's distribution" $ do
+        let set spreadEdit = EditLine (SetAmount (SelectBiosphere flowId) 3 FromCall spreadEdit) 1 (Prior [1.2])
+        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Edited "a_b" [set (ReplaceSpread (Uniform 2 4)), set RemoveSpread]))])
+            `shouldBe` [
+                           [ "Flow " <> UUID.toText flowId <> ": amount from 1.2 set to 3.0, with a new distribution"
+                           , "Flow " <> UUID.toText flowId <> ": amount from 1.2 set to 3.0, without its distribution"
+                           ]
+                       ]
 
     it "lists the lines of a created process whose amount the person typed, and only those" $ do
         let flour = AuthoredLine (AuthoredTechInput "c_d" 0.42 Nothing Nothing Nothing) TypedByPerson

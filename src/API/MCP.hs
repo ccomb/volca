@@ -782,7 +782,7 @@ paramsToSchema ps =
                 .= object
                     [ "select" .= selectorItemSchema
                     , "amount" .= nullableNumberField "New amount for every line the selector names. Left out (or null) when you do not know it: the user is asked for it."
-                    , "spread" .= distributionField "How the new amount varies, in its own numbers. Left out, a line keeps its distribution, scaled to the new amount"
+                    , "spread" .= distributionField "A distribution to replace the line's, around the new amount and in its numbers (left out, the line keeps its own, scaled to the new amount)"
                     , "removeSpread" .= object ["type" .= ("boolean" :: Text), "description" .= ("true: the lines lose their distribution" :: Text)]
                     ]
             , "required" .= (["select"] :: [Text])
@@ -1369,11 +1369,15 @@ missingAmounts shape args =
 
 -- | The call with these amounts written where it left them out.
 fillAmounts :: CallShape -> M.Map Place Double -> KeyMap Value -> KeyMap Value
-fillAmounts shape amounts args = M.foldrWithKey fill args amounts
+fillAmounts shape = fillLines shape . M.map (KM.insert "amount" . toJSON)
+
+-- | Change the lines at these places of a call.
+fillLines :: CallShape -> M.Map Place (KeyMap Value -> KeyMap Value) -> KeyMap Value -> KeyMap Value
+fillLines shape changes args = M.foldrWithKey fill args changes
   where
-    fill :: Place -> Double -> KeyMap Value -> KeyMap Value
+    fill :: Place -> (KeyMap Value -> KeyMap Value) -> KeyMap Value -> KeyMap Value
     -- A place of a list this call does not have names no line of it.
-    fill (Place n list i) amount = maybe id (atEdit n . adjustAt (atIndex i (KM.insert "amount" (toJSON amount)))) (lookup list (amountLists shape))
+    fill (Place n list i) change = maybe id (atEdit n . adjustAt (atIndex i change)) (lookup list (amountLists shape))
     atEdit :: Maybe Int -> (KeyMap Value -> KeyMap Value) -> KeyMap Value -> KeyMap Value
     atEdit n f = case (n, elementsKey shape) of
         (Nothing, Nothing) -> f
@@ -1416,8 +1420,9 @@ missingOf dbManager shape args places = runExceptT $ do
     ctx <- ExceptT (first refusalMessage <$> judge)
     pure (fmap (named ctx elements) places)
   where
+    -- A line's distribution is judged against the amount the person types, not against this 1.
     ones :: KeyMap Value
-    ones = fillAmounts shape (M.fromList [(p, 1) | p <- NE.toList places]) args
+    ones = fillLines shape (M.fromList [(p, KM.delete "spread" . KM.insert "amount" (toJSON (1 :: Double))) | p <- NE.toList places]) args
     {- Read and translated as the tool does, so what it would refuse is refused
     before the form, in the same words: each element with the title of its
     process and its lines, and the judgement of the whole call. -}

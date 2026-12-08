@@ -1420,8 +1420,7 @@ class Client:
         """
         batch = [activities] if isinstance(activities, ActivityInput) else list(activities)
         self._require_wire(5, "create_activities", engine_hint="0.9.5")
-        if any(line.spread is not None for a in batch for line in [*a.inputs, *a.biosphere, *a.waste_outputs]):
-            self._require_wire(140, "create_activities(a line with a distribution)", engine_hint="0.21.0")
+        self._require_spread_wire(batch, "create_activities")
         target = self._db(db_name)
         return self._json(
             self._session.post(
@@ -1458,6 +1457,7 @@ class Client:
         kept beside the reason. Needs wire revision 111.
         """
         self._require_wire(5, "replace_activity", engine_hint="0.9.5")
+        self._require_spread_wire([activity], "replace_activity")
         target = self._db(db_name)
         return self._json(
             self._session.put(
@@ -1681,6 +1681,11 @@ class Client:
                 json={**body, **self._stated(note, source, "supply_missing_product")},
             )
         )
+
+    def _require_spread_wire(self, activities: "list[ActivityInput]", method: str) -> None:
+        """An engine below wire 140 ignores a line's distribution and answers success."""
+        if any(line.spread is not None for a in activities for line in [*a.inputs, *a.biosphere, *a.waste_outputs]):
+            self._require_wire(140, f"{method}(a line with a distribution)", engine_hint="0.21.0")
 
     def _require_edit_wire(self, edit: ActivityEdit, feature: str) -> None:
         """Refuse, before sending it, an edit the engine is too old to make."""
