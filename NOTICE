@@ -19,3 +19,13 @@ folder, and the C libraries the binary is linked with:
   MinGW-w64 runtime – ZPL 2.1 and others (Windows)
 
 Their license texts are in the licenses/ folder.
+
+==============================================================================
+This product includes third-party data.
+
+data/openlca_units.csv is adapted from the openLCA reference data (unit
+groups, flow properties and units) by GreenDelta GmbH,
+https://github.com/GreenDelta/data, licensed under the Creative Commons
+Attribution-ShareAlike 4.0 International license (licenses/CC-BY-SA-4.0.txt).
+The three tables are joined into one row per unit. The file is distributed
+under the same license.

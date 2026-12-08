@@ -72,6 +72,9 @@ spec = describe "Builtin" $ do
     it "carries SimaPro's subcompartments byte for byte" $
         BL.readFile "data/simapro_subcompartments.csv" >>= (builtinSimaProSubcompartments `shouldBe`)
 
+    it "carries openLCA's reference units byte for byte" $
+        BL.readFile "data/openlca_units.csv" >>= (builtinOpenLcaUnits `shouldBe`)
+
     it "reports the version data/VERSION states" $ do
         v <- TIO.readFile "data/VERSION"
         builtinDataVersion `shouldBe` DataVersion (T.strip v)
