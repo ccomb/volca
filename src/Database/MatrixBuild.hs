@@ -38,16 +38,15 @@ import Data.Int (Int32)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
-import Data.Word (Word64)
 import Database.Allocation (AllocatedActivity, AllocationRefusal, allocatedActivity, asAllocated, describeRefusal, producerKeyBy)
-import Draw (Factor (..), LineKey (..), drawFactor, drawKey)
+import Draw (Factor (..), Iteration, LineKey (..), Seed, drawFactor, drawKey, factorValue, lineKeyAt)
 import Types
 import UnitConversion (UnitConfig, convertUnit, missingConversion, unitKey)
 
@@ -357,8 +356,8 @@ A (a supplier) or of B (a flow), the consumer's column, and the value the
 load put there for it, its sign, unit conversion and the column's
 normalisation included. A cell several lines enter has one of these per line.
 -}
-data UncertainCell row = UncertainCell
-    { ucRow :: !row
+data UncertainCell = UncertainCell
+    { ucRow :: !Int32
     , ucColumn :: !ProcessId
     , ucValue :: !Double
     , ucSpread :: !Spread
@@ -376,9 +375,14 @@ data UncertainLink = UncertainLink
 
 -- | Every line of a database whose amount a run draws, where it enters the matrices.
 data UncertainIndex = UncertainIndex
-    { uiTechnosphere :: ![UncertainCell ProcessId]
-    , uiBiosphere :: ![UncertainCell Int32]
+    { uiTechnosphere :: ![UncertainCell]
+    , uiBiosphere :: ![UncertainCell]
     , uiLinks :: ![UncertainLink]
+    , uiNoColumn :: ![(ProcessId, Text)]
+    {- ^ Processes with a distribution that have no column, and why: the
+    allocation gate refuses them, so the chain refuses them too, and a run
+    says so rather than draw nothing for them in silence.
+    -}
     }
     deriving (Eq, Show)
 
@@ -386,65 +390,60 @@ data UncertainIndex = UncertainIndex
 put it: what 'buildTechTriples', 'buildBioTriples' and the links between
 databases hold for them. A line no cell holds is left out: a reference
 product or a self-consumption, which divide the column rather than enter it
-and are not drawn; a line bought from a block kept whole, which the chain
-reaches another way; an amount of zero; a process the allocation gate
-refuses, which has no column.
+and are not drawn; a line bought from a block kept whole, which has no cell;
+an amount of zero.
 -}
 uncertainIndex :: UnitConfig -> Database -> UncertainIndex
 uncertainIndex unitConfig db =
     UncertainIndex
-        { uiTechnosphere = concat [technosphere j act rows | (j, act, rows) <- columns]
-        , uiBiosphere = concat [biosphere j act rows | (j, act, rows) <- columns]
+        { uiTechnosphere = concat [mapMaybe (cell j act) (technosphereLines rows) | (j, act, Right rows) <- columns]
+        , uiBiosphere = concat [mapMaybe (cell j act) (biosphereLines rows) | (j, act, Right rows) <- columns]
         , uiLinks = mapMaybe linked (zip [0 ..] (dbCrossDBLinks db))
+        , uiNoColumn = [(j, why) | (j, _, Left why) <- columns]
         }
   where
-    columns :: [(ProcessId, Activity, LineRows)]
+    -- Applied to the database once: it builds tables of every process and flow.
+    rowsOf :: ProcessId -> Activity -> Either Text LineRows
+    rowsOf = lineRows unitConfig db
+
+    columns :: [(ProcessId, Activity, Either Text LineRows)]
     columns =
-        [ (j, act, rows)
+        [ (j, act, rowsOf j act)
         | (j, act) <- zip [0 ..] (V.toList (dbActivities db))
         , any (isJust . exchangeSpread) (exchanges act)
-        , Right rows <- [lineRows unitConfig db j act]
         ]
 
-    keyOf :: ProcessId -> Int -> LineKey
-    keyOf j = LineKey (fst (dbProcessIdTable db V.! fromIntegral j))
+    activityOf :: ProcessId -> UUID
+    activityOf j = fst (dbProcessIdTable db V.! fromIntegral j)
 
-    divisor :: ProcessId -> Activity -> Double
-    divisor j act = safeDenom (activityNormFactor act (dbProcessIdTable db V.! fromIntegral j))
-
-    cell :: ProcessId -> Activity -> LineRow row -> Maybe (UncertainCell row)
+    cell :: ProcessId -> Activity -> LineRow Int32 -> Maybe UncertainCell
     cell j act line = do
         spread <- exchangeSpread (lineExchange line)
-        let value = exchangeAmount (lineExchange line) * lineFactor line / divisor j act
-        if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread (keyOf j (linePosition line)))
-
-    technosphere :: ProcessId -> Activity -> LineRows -> [UncertainCell ProcessId]
-    technosphere j act rows = mapMaybe (cell j act) (filter (isNothing . boughtWhole . lineExchange) (technosphereLines rows))
-
-    biosphere :: ProcessId -> Activity -> LineRows -> [UncertainCell Int32]
-    biosphere j act rows = mapMaybe (cell j act) (biosphereLines rows)
-
-    boughtWhole :: Exchange -> Maybe ProcessId
-    boughtWhole = wholeBlockSupplier ((dbActivities db V.!) . fromIntegral) (dbProcessIdLookup db)
+        key <- lineKeyAt (activityOf j) (exchanges act) (linePosition line)
+        let value = exchangeAmount (lineExchange line) * lineFactor line / divisor
+            divisor = safeDenom (activityNormFactor act (dbProcessIdTable db V.! fromIntegral j))
+        if value == 0 then Nothing else Just (UncertainCell (lineRow line) j value spread key)
 
     linked :: (Int, CrossDBLink) -> Maybe UncertainLink
     linked (n, link) = do
         AnsweredExchange{aePosition = position} <- cdlAnswers link
         pid <- findProcessId db (cdlConsumerActUUID link) (cdlConsumerProdUUID link)
-        ex <- listToMaybe (drop position (exchanges (dbActivities db V.! fromIntegral pid)))
-        spread <- exchangeSpread ex
-        Just (UncertainLink n spread (LineKey (cdlConsumerActUUID link) position))
+        let lines' = exchanges (dbActivities db V.! fromIntegral pid)
+        spread <- exchangeSpread =<< listToMaybe (drop position lines')
+        key <- lineKeyAt (cdlConsumerActUUID link) lines' position
+        Just (UncertainLink n spread key)
 
 {- | What one iteration adds to the cells of the lines it draws, as entries to
 add beside the loaded ones, which the solver sums with them; and how many
 draws were cut at zero.
 -}
-drawnCells :: Word64 -> Word64 -> [UncertainCell row] -> ([(row, ProcessId, Double)], Int)
+drawnCells :: Seed -> Iteration -> [UncertainCell] -> ([SparseTriple], Int)
 drawnCells seed iteration = foldr step ([], 0)
   where
-    step c (added, cut) = case drawFactor (drawKey seed iteration (ucLine c)) (ucSpread c) of
-        Factor f -> ((ucRow c, ucColumn c, ucValue c * (f - 1)) : added, cut)
-        CutAtZero -> ((ucRow c, ucColumn c, negate (ucValue c)) : added, cut + 1)
+    step :: UncertainCell -> ([SparseTriple], Int) -> ([SparseTriple], Int)
+    step c (added, cut) =
+        let factor = drawFactor (drawKey seed iteration (ucLine c)) (ucSpread c)
+         in (SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorValue factor - 1)) : added, if factor == CutAtZero then cut + 1 else cut)
 
 {- | What the columns of these processes change in M = I − A from one
 database to the other: each column with the entries it adds to M, by row,

@@ -7,9 +7,9 @@ import qualified Data.Vector.Unboxed as VU
 import Database.Allocation (Allocating (..), allocateAll)
 import Database.Loader (indexActivities, loadDatabase)
 import Database.MatrixBuild (UncertainCell (..), UncertainIndex (..), drawnCells, uncertainIndex)
-import Draw (Factor (..), LineKey (..), drawFactor, drawKey, factorValue)
+import Draw (Factor (..), Iteration (..), LineKey (..), Seed (..), drawFactor, drawKey, factorValue, lineKeyAt)
 import Test.Hspec
-import TestHelpers (buildFromSimple, spreadEveryLineWith)
+import TestHelpers (buildFromSimple, reference, spreadEveryLineWith, techInput)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -18,7 +18,7 @@ spread = either (error "a spread the test states") id
 
 -- | The factors of the first n iterations of one line.
 factors :: Int -> Spread -> [Double]
-factors n s = [factorValue (drawFactor (drawKey 7 i line) s) | i <- [0 .. fromIntegral n - 1]]
+factors n s = [factorValue (drawFactor (drawKey (Seed 7) (Iteration i) line) s) | i <- [0 .. fromIntegral n - 1]]
   where
     line = LineKey (UUID.fromWords64 1 2) 3
 
@@ -39,7 +39,7 @@ spec = do
     describe "a draw" $ do
         it "is the same for the same seed, iteration and line, and moves with each of them" $ do
             let line = LineKey (UUID.fromWords64 1 2) 3
-                at seed iteration l = drawFactor (drawKey seed iteration l) (spread (lognormalSpread 1.5))
+                at seed iteration l = drawFactor (drawKey (Seed seed) (Iteration iteration) l) (spread (lognormalSpread 1.5))
             at 7 0 line `shouldBe` at 7 0 line
             at 8 0 line `shouldNotBe` at 7 0 line
             at 7 1 line `shouldNotBe` at 7 0 line
@@ -62,9 +62,20 @@ spec = do
             (minimum uniform, maximum uniform) `shouldSatisfy` (\(lo, hi) -> lo >= 0.8 && hi <= 1.2)
 
         it "cuts at zero a factor that would turn the exchange round" $ do
-            let draws = [drawFactor (drawKey 7 i (LineKey UUID.nil 0)) (spread (normalSpread 2)) | i <- [0 .. 999]]
+            let draws = [drawFactor (drawKey (Seed 7) (Iteration i) (LineKey UUID.nil 0)) (spread (normalSpread 2)) | i <- [0 .. 999]]
             length (filter (== CutAtZero) draws) `shouldSatisfy` (> 100)
             all ((>= 0) . factorValue) draws `shouldBe` True
+
+    describe "a line's key" $
+        it "names one line the same in each process of an activity read one file per product, whatever the place of its product" $ do
+            let [p1, p2, x, y] = map (UUID.fromWords64 0) [1, 2, 3, 4]
+                activity = UUID.fromWords64 9 9
+                -- The file of each product keeps its own product where the file put it, the other dropped at zero.
+                ofP1 = [reference p1, techInput x 1, techInput y 2]
+                ofP2 = [techInput x 1, reference p2, techInput y 2]
+                keys rows = [lineKeyAt activity rows i | i <- [0 .. length rows - 1]]
+            keys ofP1 `shouldBe` [Nothing, Just (LineKey activity 0), Just (LineKey activity 1)]
+            keys ofP2 `shouldBe` [Just (LineKey activity 0), Nothing, Just (LineKey activity 1)]
 
     describe "the uncertain index" $ do
         it "holds every off-diagonal entry of A and every entry of B once, at its value, when every line states a distribution" $ do
@@ -81,19 +92,25 @@ spec = do
             -- One key, one exchange: every share sits on the row of the same flow, in a column of its own.
             M.filter (\cells -> S.size (S.fromList (map fst cells)) /= 1 || S.size (S.fromList (map snd cells)) /= length cells) byLine `shouldBe` M.empty
 
+        it "names the processes with a distribution that the allocation gate leaves without a column" $ do
+            db <- loadDatabase defaultUnitConfig "test-data/SAMPLE.multiproduct" >>= either (fail . show) (buildFromSimple . spreadEveryLineWith [spread (lognormalSpread 1.5)])
+            let index = uncertainIndex defaultUnitConfig db
+            map fst (uiNoColumn index) `shouldBe` [0, 1, 2]
+            (uiTechnosphere index, uiBiosphere index) `shouldBe` ([], [])
+
         it "is empty for a database whose lines state no distribution, so every draw is the amount" $ do
             db <- loadSampleWithout
             let index = uncertainIndex defaultUnitConfig db
-            (uiTechnosphere index, uiBiosphere index, uiLinks index) `shouldBe` ([], [], [])
-            drawnCells 7 0 (uiTechnosphere index) `shouldBe` ([], 0)
+            (uiTechnosphere index, uiBiosphere index, uiLinks index, uiNoColumn index) `shouldBe` ([], [], [], [])
+            drawnCells (Seed 7) (Iteration 0) (uiTechnosphere index) `shouldBe` ([], 0)
 
         it "adds to each cell its value times the factor drawn less one" $ do
             db <- spreadSample [spread (uniformSpread 0.8 1.2)]
             let cells = uiTechnosphere (uncertainIndex defaultUnitConfig db)
-                (added, cut) = drawnCells 7 3 cells
-                factorOf c = factorValue (drawFactor (drawKey 7 3 (ucLine c)) (ucSpread c))
+                (added, cut) = drawnCells (Seed 7) (Iteration 3) cells
+                factorOf c = factorValue (drawFactor (drawKey (Seed 7) (Iteration 3) (ucLine c)) (ucSpread c))
             cut `shouldBe` 0
-            added `shouldBe` [(ucRow c, ucColumn c, ucValue c * (factorOf c - 1)) | c <- cells]
+            added `shouldBe` [SparseTriple (ucRow c) (ucColumn c) (ucValue c * (factorOf c - 1)) | c <- cells]
   where
     -- Every block divides its lines equally between its products, then is allocated as a load would.
     sharedEqually sdb = sdb{sdbActivities = fst (indexActivities (allocateAll (Allocating Declared defaultUnitConfig (sdbUnits sdb)) (map shared (M.elems (sdbActivities sdb)))))}
