@@ -745,6 +745,10 @@ History of manual bumps:
 - 104: an exchange patch may change a line's spread (ExchangePatch's xpOp
      became xpChange), and the patches a database was built with are stored
      with it.
+- 105: the ILCD reader places a flow filed as openLCA files the elementary
+     flows of SimaPro, under the SimaPro section then the subcompartment
+     ("Emissions to air" / "high. pop.", "Final waste flows"), which it left
+     without a compartment. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -752,7 +756,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 104
+     in hi `xor` lo `xor` 105
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
