@@ -58,13 +58,12 @@ import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, toLower)
+import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import GHC.Generics (Generic)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.Environment (lookupEnv)
@@ -95,7 +94,7 @@ data DatabaseFormat
     | BrightwayExcel -- Brightway Excel (.xlsx) inventory format
     | ColumnarCSV -- A method table: one row per flow, one column per impact category
     | UnknownFormat -- Could not detect format
-    deriving (Show, Eq, Generic)
+    deriving (Show, Eq, Bounded, Enum, Generic)
 
 instance ToJSON DatabaseFormat where
     toJSON EcoSpold2 = A.String "EcoSpold 2"
@@ -981,96 +980,94 @@ listDirectoryRecursive d = do
             else return [path]
     return $ concat results
 
--- | Detect database format from extracted files or a single file
+{- | Detect database format from extracted files or a single file.
+
+The one detector: what a source is announced as and what it is loaded as both
+come from here. Datasets and workbooks are found at any depth, since a package
+or a zipped folder puts them one level down; EcoSpold 1 and CSV files only at
+the top level, which is all the loader reads of them. Each of those two is
+recognised by its content, so a lookup table beside EcoSpold 1 datasets, or a
+notes file beside a SimaPro export, does not decide the format.
+-}
 detectDatabaseFormat :: FilePath -> IO DatabaseFormat
 detectDatabaseFormat path = do
     isFile <- doesFileExist path
     isDir <- doesDirectoryExist path
-
     if isFile
-        then do
-            let ext = map toLower (takeExtension path)
-            case ext of
-                ".spold" -> return EcoSpold2
-                ".xlsx" -> return BrightwayExcel
-                ".xml" -> do
-                    isEcoSpold1 <- checkForEcoSpold1 [path]
-                    return $ if isEcoSpold1 then EcoSpold1 else UnknownFormat
-                ".csv" -> do
-                    isSimaPro <- checkForSimaProCSV [path]
-                    return $ if isSimaPro then SimaProCSV else UnknownFormat
-                ".json" -> do
-                    isOlca <- isOlcaJsonFile path
-                    return $ if isOlca then OpenLcaImpactCategory else UnknownFormat
-                _ -> return UnknownFormat
+        then fileFormat (map toLower (takeExtension path))
         else
             if isDir
-                then do
-                    -- An openLCA package has a processes/ folder too; its openlca.json is what tells it from ILCD.
-                    isPackage <- OlcaPackage.isOlcaPackage path
-                    hasProcesses <- doesDirectoryExist (path </> "processes")
-                    if isPackage
-                        then return OpenLcaPackage
-                        else
-                            if hasProcesses
-                                then return ILCDProcess
-                                else do
-                                    fs <- filter (/= path </> supplierMappingFile) <$> listDirectoryRecursive path
-                                    let extensions = map (map toLower . takeExtension) fs
-                                    let hasSpold = ".spold" `elem` extensions
-                                        hasXlsx = ".xlsx" `elem` extensions
-                                        hasXml = ".xml" `elem` extensions
-                                        hasCsv = ".csv" `elem` extensions
-                                        jsonFiles = [f | f <- fs, map toLower (takeExtension f) == ".json"]
-                                    if hasSpold
-                                        then return EcoSpold2
-                                        else
-                                            if hasXlsx
-                                                then return BrightwayExcel
-                                                else
-                                                    if hasXml
-                                                        then do
-                                                            isEcoSpold1 <- checkForEcoSpold1 fs
-                                                            return $ if isEcoSpold1 then EcoSpold1 else UnknownFormat
-                                                        else
-                                                            if hasCsv
-                                                                then do
-                                                                    isSimaPro <- checkForSimaProCSV fs
-                                                                    return $ if isSimaPro then SimaProCSV else UnknownFormat
-                                                                else case jsonFiles of
-                                                                    [] -> return UnknownFormat
-                                                                    (j : _) -> do
-                                                                        isOlca <- isOlcaJsonFile j
-                                                                        return $ if isOlca then OpenLcaImpactCategory else UnknownFormat
+                then maybe filesFormat pure =<< firstMatch layoutProbes
                 else return UnknownFormat
+  where
+    fileFormat :: String -> IO DatabaseFormat
+    fileFormat ext = case ext of
+        ".spold" -> return EcoSpold2
+        ".xlsx" -> return BrightwayExcel
+        ".xml" -> orUnknown EcoSpold1 (checkForEcoSpold1 [path])
+        ".csv" -> orUnknown SimaProCSV (checkForSimaProCSV [path])
+        ".json" -> orUnknown OpenLcaImpactCategory (isOlcaJsonFile path)
+        _ -> return UnknownFormat
 
--- | Check if XML files are EcoSpold1 format
+    orUnknown :: DatabaseFormat -> IO Bool -> IO DatabaseFormat
+    orUnknown fmt probe = (\b -> if b then fmt else UnknownFormat) <$> probe
+
+    layoutProbes :: [(DatabaseFormat, IO Bool)]
+    layoutProbes =
+        [ -- An openLCA package has a processes/ folder too; its openlca.json is what tells it from ILCD.
+          (OpenLcaPackage, OlcaPackage.isOlcaPackage path)
+        , (ILCDProcess, doesDirectoryExist (path </> "processes"))
+        ]
+
+    filesFormat :: IO DatabaseFormat
+    filesFormat = do
+        deep <- filter (/= path </> supplierMappingFile) <$> listDirectoryRecursive path
+        top <- map (path </>) <$> sourceEntries path
+        let withExt ext = filter ((== ext) . map toLower . takeExtension)
+            hasDeep ext = pure (not (null (withExt ext deep)))
+        fromMaybe UnknownFormat
+            <$> firstMatch
+                [ -- .spold beats a CSV or a workbook at the package root: an EcoSpold package may ship either beside its datasets.
+                  (EcoSpold2, hasDeep ".spold")
+                , (BrightwayExcel, hasDeep ".xlsx")
+                , (EcoSpold1, checkForEcoSpold1 top)
+                , (SimaProCSV, checkForSimaProCSV top)
+                , (OpenLcaImpactCategory, anyM isOlcaJsonFile (withExt ".json" deep))
+                ]
+
+    firstMatch :: [(DatabaseFormat, IO Bool)] -> IO (Maybe DatabaseFormat)
+    firstMatch [] = return Nothing
+    firstMatch ((fmt, probe) : rest) = probe >>= \b -> if b then return (Just fmt) else firstMatch rest
+
+{- | Whether any of the XML files is EcoSpold 1. Any, not the first: the order
+a directory lists its files in is not fixed, and a notes file beside the
+datasets must not decide the answer.
+-}
 checkForEcoSpold1 :: [FilePath] -> IO Bool
-checkForEcoSpold1 fs = do
-    let xmlFiles = filter (\f -> ".xml" `isSuffixOf` map toLower f) fs
-    case xmlFiles of
-        [] -> return False
-        (f : _) -> do
-            result <- try $ TIO.readFile f
-            case result of
-                Left (_ :: SomeException) -> return False
-                Right c ->
-                    return $ T.isInfixOf "EcoSpold01" c || T.isInfixOf "ecoSpold" c
+checkForEcoSpold1 = anyM (fileReads isEcoSpold1) . withSuffix ".xml"
+  where
+    -- Bytes, as the parser reads them: EcoSpold 1 files are often Latin-1.
+    isEcoSpold1 :: BS.ByteString -> Bool
+    isEcoSpold1 c = BS.isInfixOf "EcoSpold01" c || BS.isInfixOf "ecoSpold" c
 
-{- | Check if CSV files are SimaPro format
+{- | Whether any of the CSV files is a SimaPro export: its first line, past the
+blank lines the parser skips too, is a @{...}@ header.
 Uses ByteString to avoid UTF-8 encoding issues (SimaPro files often use Latin1)
 -}
 checkForSimaProCSV :: [FilePath] -> IO Bool
-checkForSimaProCSV fs = do
-    let csvFiles = filter (\f -> ".csv" `isSuffixOf` map toLower f) fs
-    case csvFiles of
-        [] -> return False
-        (f : _) -> do
-            result <- try $ BS.readFile f
-            case result of
-                Left (_ :: SomeException) -> return False
-                Right c ->
-                    return $ BS.isPrefixOf "{" c
+checkForSimaProCSV = anyM (fileReads (BS.isPrefixOf "{" . BS8.dropWhile isSpace)) . withSuffix ".csv"
+
+-- | The files whose (lowercased) name ends with the suffix.
+withSuffix :: String -> [FilePath] -> [FilePath]
+withSuffix suffix = filter ((suffix `isSuffixOf`) . map toLower)
+
+{- | Whether the head of a file passes the test; a file that cannot be read
+does not. Only the head: the checks try every candidate, and a database or a
+method table runs to tens of megabytes, while the marker they look for (the
+root element, the header line) sits at its start.
+-}
+fileReads :: (BS.ByteString -> Bool) -> FilePath -> IO Bool
+fileReads test f = either (\(_ :: SomeException) -> False) test <$> try (withFile f ReadMode (`BS.hGetSome` 65536))
 
 -- | Convert name to URL-safe slug
 slugify :: Text -> Text

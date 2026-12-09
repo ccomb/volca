@@ -2,6 +2,7 @@
 
 module DetectFormatSpec (spec) where
 
+import qualified Data.ByteString as BS
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -9,14 +10,14 @@ import Test.Hspec
 
 import qualified Data.Map.Strict as M
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import Database.Manager (DirectoryFormat (..), detectDirectoryFormat)
+import Database.Manager (narrowToDataFile)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
 import Types (SimpleDatabase (..))
 import UnitConversion (defaultUnitConfig)
 
 spec :: Spec
-spec = describe "detectDirectoryFormat" $ do
+spec = describe "detectDatabaseFormat" $ do
     it "detects EcoSpold2 when .spold datasets sit in a subdirectory beside a root CSV" $
         -- Native ecoinvent layout: datasets/*.spold plus a top-level
         -- FilenameToActivityLookup.csv that must not mask the .spold files
@@ -25,12 +26,12 @@ spec = describe "detectDirectoryFormat" $ do
             createDirectoryIfMissing True (dir </> "datasets")
             writeFile (dir </> "datasets" </> "a_b.spold") "<x/>"
             writeFile (dir </> "FilenameToActivityLookup.csv") "Filename;ActivityName\n"
-            detectDirectoryFormat dir `shouldReturn` FormatSpold
+            detectDatabaseFormat dir `shouldReturn` EcoSpold2
 
     it "still detects SimaPro CSV for a directory of only CSV files" $
         withSystemTempDirectory "csv-detect" $ \dir -> do
             writeFile (dir </> "export.csv") "{ SimaPro\n"
-            detectDirectoryFormat dir `shouldReturn` FormatCSV
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
 
     -- The detector knew four formats while the loader read five, so an
     -- uploaded workbook extracted into a directory came back "No supported
@@ -38,13 +39,13 @@ spec = describe "detectDirectoryFormat" $ do
     it "detects a Brightway workbook sitting in a directory" $
         withSystemTempDirectory "xlsx-detect" $ \dir -> do
             writeFile (dir </> "inventory.xlsx") "PK\003\004"
-            detectDirectoryFormat dir `shouldReturn` FormatExcel
+            detectDatabaseFormat dir `shouldReturn` BrightwayExcel
 
     it "detects a workbook handed over as the path itself" $
         withSystemTempDirectory "xlsx-file-detect" $ \dir -> do
             let file = dir </> "inventory.xlsx"
             writeFile file "PK\003\004"
-            detectDirectoryFormat file `shouldReturn` FormatExcel
+            detectDatabaseFormat file `shouldReturn` BrightwayExcel
 
     -- .spold beats a workbook the same way it beats a CSV: an EcoSpold package
     -- may ship a spreadsheet beside its datasets.
@@ -53,7 +54,7 @@ spec = describe "detectDirectoryFormat" $ do
             createDirectoryIfMissing True (dir </> "datasets")
             writeFile (dir </> "datasets" </> "a_b.spold") "<x/>"
             writeFile (dir </> "summary.xlsx") "PK\003\004"
-            detectDirectoryFormat dir `shouldReturn` FormatSpold
+            detectDatabaseFormat dir `shouldReturn` EcoSpold2
 
     -- Zipping a folder puts the workbook one level down, which is how an
     -- upload usually arrives. The .spold probe has always been recursive for
@@ -62,16 +63,14 @@ spec = describe "detectDirectoryFormat" $ do
         withSystemTempDirectory "xlsx-nested" $ \dir -> do
             createDirectoryIfMissing True (dir </> "myinventory")
             writeFile (dir </> "myinventory" </> "inventory.xlsx") "PK\003\004"
-            detectDirectoryFormat dir `shouldReturn` FormatExcel
+            detectDatabaseFormat dir `shouldReturn` BrightwayExcel
 
-    -- Database.Upload.detectDatabaseFormat ranks .xlsx ahead of .csv. If this
-    -- ranked them the other way an upload would be announced as a workbook and
-    -- parsed as SimaPro CSV, yielding an empty database and no warning.
-    it "prefers a workbook to a CSV sitting beside it, as the upload check does" $
+    -- A sheet exported beside its workbook as CSV must not mask the workbook.
+    it "prefers a workbook to a CSV sitting beside it" $
         withSystemTempDirectory "xlsx-vs-csv" $ \dir -> do
             writeFile (dir </> "inventory.xlsx") "PK\003\004"
             writeFile (dir </> "units.csv") "name;unit\n"
-            detectDirectoryFormat dir `shouldReturn` FormatExcel
+            detectDatabaseFormat dir `shouldReturn` BrightwayExcel
 
     -- The home of an upload whose files sit at the root of its archive is also
     -- its data directory, and the mapping a relink keeps there is a CSV.
@@ -79,7 +78,7 @@ spec = describe "detectDirectoryFormat" $ do
         withSystemTempDirectory "mapping-beside-xml" $ \dir -> do
             writeFile (dir </> "process.xml") "<ecoSpold/>"
             writeFile (dir </> "relink.csv") "source_name,target_name\n"
-            detectDirectoryFormat dir `shouldReturn` FormatXML
+            detectDatabaseFormat dir `shouldReturn` EcoSpold1
 
     it "still announces a SimaPro export that has such a mapping beside it" $
         withSystemTempDirectory "mapping-beside-csv" $ \dir -> do
@@ -87,22 +86,77 @@ spec = describe "detectDirectoryFormat" $ do
             writeFile (dir </> "relink.csv") "source_name,target_name\n"
             detectDatabaseFormat dir `shouldReturn` SimaProCSV
 
+    -- A source used to be announced by one detector and loaded by another,
+    -- which probed .csv ahead of .xml and never read a file: the first
+    -- directory below was announced as EcoSpold 1 and parsed as SimaPro CSV,
+    -- the second loaded as SimaPro CSV and was announced as no format at all.
+    describe "a directory holding both .xml and .csv files" $ do
+        it "is EcoSpold 1 when its XML is, whatever CSV sits beside it" $
+            withSystemTempDirectory "xml-beside-csv" $ \dir -> do
+                writeFile (dir </> "process.xml") "<ecoSpold/>"
+                writeFile (dir </> "lookup.csv") "Filename;ActivityName\n"
+                detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+        it "is SimaPro CSV when its CSV is and its XML is no EcoSpold" $
+            withSystemTempDirectory "csv-beside-xml" $ \dir -> do
+                writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+                writeFile (dir </> "notes.xml") "<notes/>"
+                detectDatabaseFormat dir `shouldReturn` SimaProCSV
+
+        -- Two databases in one folder: the EcoSpold 1 files are the folder's
+        -- datasets, which is what the loader reads of a directory.
+        it "is EcoSpold 1 when both its XML and its CSV are databases" $
+            withSystemTempDirectory "xml-and-csv" $ \dir -> do
+                writeFile (dir </> "process.xml") "<ecoSpold/>"
+                writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+                detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+    it "is EcoSpold 1 whichever XML file the directory lists first" $
+        withSystemTempDirectory "notes-beside-xml" $ \dir -> do
+            mapM_ (\name -> writeFile (dir </> name) "<notes/>") ["a.xml", "m.xml", "z.xml"]
+            writeFile (dir </> "process.xml") "<ecoSpold/>"
+            detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+    -- The folder is shown as SimaPro CSV because one of its CSV files is; the
+    -- loader must be handed that file, not whichever the folder lists first.
+    -- Tables written before and after the export, so that it is listed first
+    -- neither in creation order nor in its reverse.
+    it "hands the loader the SimaPro export, not a table beside it" $
+        withSystemTempDirectory "export-beside-tables" $ \dir -> do
+            let tables from = mapM_ (\n -> writeFile (dir </> ("table" <> show n <> ".csv")) "Filename;ActivityName\n") [from .. from + 9 :: Int]
+            tables 1
+            writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+            tables 11
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
+            narrowToDataFile SimaProCSV dir `shouldReturn` Right (dir </> "export.csv")
+
+    -- The SimaPro parser skips blank lines before the header; so does the check.
+    it "recognises a SimaPro export that starts with a blank line" $
+        withSystemTempDirectory "blank-first-line" $ \dir -> do
+            writeFile (dir </> "export.csv") "\r\n{SimaPro 9.5}\n"
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
+
+    -- The EcoSpold 1 parser reads bytes; a check that decodes the file as text
+    -- under the locale would refuse a Latin-1 dataset the parser reads.
+    it "recognises an EcoSpold 1 file written in Latin-1" $
+        withSystemTempDirectory "latin1-xml" $ \dir -> do
+            BS.writeFile (dir </> "process.xml") "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><ecoSpold><name>caf\233</name></ecoSpold>"
+            detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
     it "recognises none of them for a directory holding none of them" $
         withSystemTempDirectory "unknown-detect" $ \dir -> do
             writeFile (dir </> "notes.txt") "nothing to load here\n"
-            detectDirectoryFormat dir `shouldReturn` FormatUnknown
+            detectDatabaseFormat dir `shouldReturn` UnknownFormat
 
     describe "an openLCA package" $ do
         it "is not taken for ILCD, though both have a processes folder" $
             withSystemTempDirectory "olca" $ \dir -> do
                 writePackage dir
-                detectDirectoryFormat dir `shouldReturn` FormatOpenLca
                 detectDatabaseFormat dir `shouldReturn` OpenLcaPackage
 
         it "still leaves a processes folder without openlca.json to ILCD" $
             withSystemTempDirectory "ilcd" $ \dir -> do
                 createDirectoryIfMissing True (dir </> "processes")
-                detectDirectoryFormat dir `shouldReturn` FormatILCD
                 detectDatabaseFormat dir `shouldReturn` ILCDProcess
 
         it "loads through the loader, as the configuration names it" $

@@ -1,0 +1,1 @@
+- A database directory is now loaded as the format it is shown as. A folder of EcoSpold 1 files with an unrelated CSV beside it was loaded as SimaPro CSV, and a SimaPro export with an unrelated XML file beside it was shown with no format; an EcoSpold 1 file written in Latin-1 is also recognised.
