@@ -1135,6 +1135,21 @@ spec = describe "ILCD.Writer round-trip" $ do
             map bfCompartment (M.elems (sdbBioFlows db')) `shouldBe` [Just (Compartment Waste Nothing)]
             [bioDirection ex | act <- M.elems (sdbActivities db'), ex@BiosphereExchange{} <- exchanges act] `shouldBe` [Emission]
 
+        it "places a flow filed as openLCA files SimaPro's, under the section then the subcompartment" $ do
+            -- The written categorization swapped for the one openLCA writes.
+            let filed level0 level1 = T.concat ["<common:elementaryFlowCategorization><common:category level=\"0\">", level0, "</common:category><common:category level=\"1\">", level1, "</common:category></common:elementaryFlowCategorization>"]
+                asOpenLca block (path, bytes)
+                    | "flows/" `isPrefixOf` path =
+                        let (before, rest) = T.breakOn "<common:elementaryFlowCategorization>" (TE.decodeUtf8 bytes)
+                            (_, after) = T.breakOn "</common:elementaryFlowCategorization>" rest
+                         in (path, if T.null rest then bytes else TE.encodeUtf8 (before <> block <> T.drop (T.length "</common:elementaryFlowCategorization>") after))
+                    | otherwise = (path, bytes)
+                readAs block = parsedFrom (map (asOpenLca block) (ilcdFiles defaultWriteOptions (bioMediumDb Air)))
+            air <- readAs (filed "Emissions to air" "high. pop.")
+            map bfCompartment (M.elems (sdbBioFlows air)) `shouldBe` [Just (Compartment Air (Just "high. pop."))]
+            resource <- readAs (filed "Resources" "in ground")
+            map bfCompartment (M.elems (sdbBioFlows resource)) `shouldBe` [Just (Compartment NaturalResource (Just "in ground"))]
+
         it "refuses a final waste that is also a waste, anywhere but given out by an LCI result" $ do
             -- Its one file is then a waste flow, which reads back as a final
             -- waste only when an LCI result gives it out.

@@ -55,7 +55,7 @@ import SubstanceRegistry (normalizeCAS)
 
 -- The on-disk flow cache below serializes a 'UUID', whose 'Store' instance is
 -- an orphan living in "Types". Imported for the instance alone.
-import Types ()
+import Types (mediumText, parseMedium)
 
 -- | Enrichment data extracted from an ILCD flow XML
 data ILCDFlowInfo = ILCDFlowInfo
@@ -151,8 +151,8 @@ data CachedFlows = CachedFlows
 The name carries the shape of what is inside it. A cache written before the
 directory read learnt to arbitrate between two files holds a flow that was
 picked by the machine's core count, and it must not be read back as though the
-arbitration had happened; one written before final wastes were read holds them
-without a compartment.
+arbitration had happened; one written before the categories openLCA writes for
+SimaPro's flows were read holds those flows without a compartment.
 -}
 flowCacheFile :: FilePath -> FilePath
 flowCacheFile dir = dir </> ".volca.flows.v3.cache.zst"
@@ -374,14 +374,21 @@ Level 0: "Emissions" or "Resources"
 Level 1: "Emissions to air" → medium = "air"
 Level 2: "Emissions to air, indoor" → subcompartment = "indoor"
 
-A final waste is filed as openLCA files the final wastes of SimaPro: level 0
-"Final waste flows", level 1 its subcompartment, kept as written.
+openLCA files the elementary flows of a SimaPro database under the SimaPro
+section, then the subcompartment: level 0 "Emissions to air", "Resources" or
+"Final waste flows", level 1 "high. pop.", "in ground" or "unspecified". When
+level 0 names the medium and level 1 does not, level 1 is the subcompartment,
+kept as written. Only "Resources" opens both forms, and level 1 tells them
+apart: "Resources from ground" names the medium again, "in ground" does not.
 -}
 parseCompartment :: [Text] -> Maybe Compartment
 parseCompartment [] = Nothing
 parseCompartment (firstCat : rest)
-    | T.toLower (T.strip firstCat) == "final waste flows" =
-        Just (Compartment "waste" (maybe "" T.strip (listToMaybe rest)) "")
+    | Right medium <- parseMedium firstCat
+    , not (any namesMedium (take 1 rest)) =
+        Just (Compartment (mediumText medium) (maybe "" T.strip (listToMaybe rest)) "")
+  where
+    namesMedium lvl = any (`T.isPrefixOf` T.strip lvl) ["Emissions to ", "Resources", "Immaterial emission"]
 parseCompartment cats@(firstCat : _) =
     let
         -- Level 1 typically contains medium: "Emissions to air", "Emissions to water", etc.
