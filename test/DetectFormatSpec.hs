@@ -10,6 +10,7 @@ import Test.Hspec
 
 import qualified Data.Map.Strict as M
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Manager (narrowToDataFile)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
 import Types (SimpleDatabase (..))
@@ -115,6 +116,19 @@ spec = describe "detectDatabaseFormat" $ do
             mapM_ (\name -> writeFile (dir </> name) "<notes/>") ["a.xml", "m.xml", "z.xml"]
             writeFile (dir </> "process.xml") "<ecoSpold/>"
             detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+    -- The folder is shown as SimaPro CSV because one of its CSV files is; the
+    -- loader must be handed that file, not whichever the folder lists first.
+    -- Tables written before and after the export, so that it is listed first
+    -- neither in creation order nor in its reverse.
+    it "hands the loader the SimaPro export, not a table beside it" $
+        withSystemTempDirectory "export-beside-tables" $ \dir -> do
+            let tables from = mapM_ (\n -> writeFile (dir </> ("table" <> show n <> ".csv")) "Filename;ActivityName\n") [from .. from + 9 :: Int]
+            tables 1
+            writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+            tables 11
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
+            narrowToDataFile SimaProCSV dir `shouldReturn` Right (dir </> "export.csv")
 
     -- The SimaPro parser skips blank lines before the header; so does the check.
     it "recognises a SimaPro export that starts with a blank line" $

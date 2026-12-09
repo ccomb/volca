@@ -27,6 +27,7 @@ module Database.Manager (
 
     -- * Format detection
     resolveDataPath,
+    narrowToDataFile,
     withExtracted,
 
     -- * Re-exports
@@ -2781,10 +2782,12 @@ findFilesWithExtension ext path = do
     filterM doesFileExist candidates
 
 {- | The path to hand the loader: the file itself when the source already is
-one, otherwise the single file of this format inside the directory.
+one, otherwise the single file of this format inside the directory. A file is
+of this format when the detector says so of it alone, so the file loaded is
+the one that made the directory pass for that format, not a table beside it.
 
-A refusal names the extension it looked for rather than saying "no CSV", so a
-workbook source that holds no workbook does not report a missing CSV.
+A refusal names the format and extension it looked for rather than saying "no
+CSV", so a workbook source that holds no workbook does not report a missing CSV.
 -}
 narrowToDataFile :: Upload.DatabaseFormat -> FilePath -> IO (Either Text FilePath)
 narrowToDataFile fmt path = case dataFileExtension fmt of
@@ -2794,9 +2797,9 @@ narrowToDataFile fmt path = case dataFileExtension fmt of
             if isFile
                 then pure (Right path)
                 else do
-                    found <- findFilesWithExtension ext path
+                    found <- filterM (fmap (== fmt) . Upload.detectDatabaseFormat) =<< findFilesWithExtension ext path
                     case found of
-                        [] -> pure $ Left ("No " <> T.pack ext <> " files found in: " <> T.pack path)
+                        [] -> pure $ Left ("No " <> Upload.formatDisplayText fmt <> " (" <> T.pack ext <> ") file found in: " <> T.pack path)
                         [f] -> pure (Right f)
                         (f : rest) -> do
                             -- listDirectory is unordered, so which one this is
