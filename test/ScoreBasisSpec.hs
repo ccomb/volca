@@ -13,7 +13,7 @@ import Database.Manager (BasisSources (..), basisOf, journalsCarried)
 import Method.Journal (MethodOp (..), changesScores)
 import Method.Types (ScoringSet (..), ScoringSetOrigin (..))
 import Test.Hspec
-import Types (AllocationProperty (..), ExchangePatch (..), ExchangePatchMatch (..), FileReading (..), GeographyPolicy (..), Licence (..), PatchOp (..), Reading (..), Release (..), SystemModel (..))
+import Types (AllocationProperty (..), ExchangePatch (..), ExchangePatchMatch (..), FileReading (..), GeographyPolicy (..), Licence (..), PatchChange (..), PatchOp (..), Reading (..), Release (..), SystemModel (..))
 
 database :: Text -> DatabaseConfig
 database name =
@@ -121,7 +121,7 @@ spec = describe "what a score rests on" $ do
         map dcName (toList (journalsCarried (M.delete "farm-parent" configs) child)) `shouldBe` ["farm-child"]
 
     it "says a database whose configuration adjusts its amounts is patched" $ do
-        let zeroed = ExchangePatch{xpDescription = Nothing, xpMatch = ExchangePatchMatch Nothing Nothing Nothing (Just "Diesel") Nothing, xpOp = SetValueTo 0}
+        let zeroed = ExchangePatch{xpDescription = Nothing, xpMatch = ExchangePatchMatch Nothing Nothing Nothing (Just "Diesel") Nothing, xpChange = ChangeAmount (SetValueTo 0) Nothing}
             patched = M.insert "farm" declared{dcPatches = [zeroed]} configs
         map bdPatched (fst (basisOf (BasisSources patched S.empty M.empty False) ["farm"] "methods")) `shouldBe` [True]
 

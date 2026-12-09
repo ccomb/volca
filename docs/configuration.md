@@ -103,8 +103,9 @@ licence = "CC-BY-4.0"          # the licence it is published under, by SPDX iden
 # locationAliases = { "FR" = "France" }   # per-database location renames
 
 # Optional patches adjust the amounts a database states, at load time.
-# Selector fields combine with AND; at least one is required. Exactly one of
-# `scale` (multiply) or `set-value` (replace) per patch. A patch reaches the
+# Selector fields combine with AND; at least one is required. At most one of
+# `scale` (multiply) or `set-value` (replace) per patch, and a `spread` (below)
+# when it has neither. A patch reaches the
 # inputs, the emissions, the waste sent to treatment and the avoided products
 # of a process, never the rows saying what it makes. A `set-value` is in the
 # unit the engine records the row in (a SimaPro row written in g is recorded
@@ -116,6 +117,14 @@ licence = "CC-BY-4.0"          # the licence it is published under, by SPDX iden
 #   match = { product-name-contains = "trellis", flow-name-contains = "creosote" }
 #   # other selectors: activity-name-contains, location (exact), flow-name (exact)
 #   set-value = 0.0
+#
+# A patch may also give the matched lines a distribution for Monte Carlo, as
+# factors of their amount, with or without `scale` or `set-value`; a line's
+# distribution is kept relative to its amount, so one left alone follows it:
+#   spread = { distribution = "lognormal", geometric-sd = 1.2 }
+#   # normal: sd (a share of the amount); triangular: minimum, mode, maximum
+#   # (1 their mode or their mean); uniform: minimum, maximum (around 1);
+#   # distribution = "none" takes the lines' distribution away
 
 [[methods]]
 name = "EF-3.1"

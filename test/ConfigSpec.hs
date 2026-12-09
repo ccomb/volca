@@ -55,7 +55,7 @@ import TOML (getArrayOf, getFieldWith)
 import qualified TOML
 import Test.Hspec
 import TestHelpers (membersOnly)
-import Types (ClassificationFilter (..), ClassificationMatch (..), Licence (..), PatchOp (..), Permission (Download), Release (..), StandardLicence (..), granted, licenceFingerprint)
+import Types (ClassificationFilter (..), ClassificationMatch (..), ExchangePatch (..), Licence (..), PatchChange (..), PatchOp (..), Permission (Download), Release (..), SpreadPatch (..), StandardLicence (..), granted, licenceFingerprint, lognormalSpread, normalSpread)
 
 serverOn :: Text -> ServerConfig
 serverOn host =
@@ -485,6 +485,29 @@ spec = do
                     , "match = { flow-name-contains = \"" <> selector <> "\" }"
                     , "set-value = 0.0"
                     ]
+
+        let withChange change =
+                fmap (map xpChange . dcPatches) . decodeDatabase . T.unlines $
+                    ["name = \"src\"", "path = \"src.csv\"", "[[patches]]", "match = { flow-name = \"Diesel\" }"] <> change
+
+        it "gives the matched lines a spread stated as factors of their amount" $
+            withChange ["spread = { distribution = \"lognormal\", geometric-sd = 1.2 }"]
+                `shouldBe` Right [ChangeSpread (SetSpread (either (error . T.unpack) id (lognormalSpread 1.2)))]
+
+        it "changes an amount and its spread together, or takes the spread away" $ do
+            withChange ["scale = 0.5", "spread = { distribution = \"normal\", sd = 0.1 }"]
+                `shouldBe` Right [ChangeAmount (ScaleBy 0.5) (Just (SetSpread (either (error . T.unpack) id (normalSpread 0.1))))]
+            withChange ["spread = { distribution = \"none\" }"] `shouldBe` Right [ChangeSpread DropSpread]
+            withChange ["set-value = 2.0"] `shouldBe` Right [ChangeAmount (SetValueTo 2) Nothing]
+
+        it "refuses a patch that changes nothing, and a spread stated for another amount" $ do
+            withChange [] `shouldSatisfy` isLeft
+            withChange ["spread = { distribution = \"uniform\", minimum = 1.2, maximum = 1.5 }"] `shouldSatisfy` isLeft
+            withChange ["spread = { distribution = \"pareto\" }"] `shouldSatisfy` isLeft
+
+        it "refuses a field the distribution does not take, rather than drop it" $ do
+            withChange ["spread = { distribution = \"uniform\", minimum = 0.8, mode = 1.0, maximum = 1.2 }"] `shouldSatisfy` isLeft
+            withChange ["spread = { distribution = \"none\", geometric-sd = 1.2 }"] `shouldSatisfy` isLeft
 
         it "rejects a blank part of a name, which every name contains" $
             case decodeDatabase (patched " ") of
