@@ -2693,7 +2693,7 @@ loadDatabaseFromConfigWithCrossDB ::
     UnitConversion.UnitConfig ->
     CachePolicy ->
     [IndexedDatabase] -> -- Pre-built indexes from other databases for cross-DB linking
-    M.Map Location [Location] -> -- Location hierarchy (empty = use built-in)
+    M.Map Location [Location] -> -- Location hierarchy (empty = no hierarchy)
     IO (Either Text (LoadedDatabase, LoadSource))
 loadDatabaseFromConfigWithCrossDB dbConfig synonymDB unitConfig cachePolicy otherIndexes locationHier = do
     let sourcePath = dcPath dbConfig
@@ -2899,7 +2899,7 @@ data RawLoad = RawLoad
     , rlOtherIndexes :: ![IndexedDatabase]
     -- ^ Pre-built indexes of the databases this one may link against.
     , rlLocationHierarchy :: !(M.Map Location [Location])
-    -- ^ Empty means the built-in hierarchy.
+    -- ^ Empty means no hierarchy: nothing falls back to the built-in one.
     , rlGeographyPolicy :: !GeographyPolicy
     }
 
