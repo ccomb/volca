@@ -245,6 +245,7 @@ import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Author (RestatedLine (..))
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
+import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (chainRefusalSentence)
 import Database.Edit (
     DeleteOutcome (..),
@@ -1155,7 +1156,7 @@ exportDatabaseHandler dbName req = do
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
-    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req)) (ldDatabase ld))
+    Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req) (maybe M.empty idbOpenLcaProducts (M.lookup dbName indexed))) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
             (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))

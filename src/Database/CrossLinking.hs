@@ -104,7 +104,7 @@ import Data.UUID (UUID)
 
 import qualified Data.Vector as V
 import Method.Types (Location (..))
-import OlcaSchema.ProductKey (OpenLcaProduct (..))
+import OlcaSchema.ProductKey (OpenLcaProduct, openLcaId)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
 import Types (
     Activity (..),
@@ -579,13 +579,9 @@ keyedAsOpenLca products idb =
         M.fromList
             [ (ProcessRef act key, e)
             | ((act, prod), made) <- M.toList products
-            , Just key <- [keyOf made]
+            , Just key <- [openLcaId made]
             , Just e <- [M.lookup (ProcessRef act prod) (idbByActivityProduct idb)]
             ]
-    keyOf :: OpenLcaProduct -> Maybe UUID
-    keyOf (Proven key) = Just key
-    keyOf (Assumed key) = Just key
-    keyOf Unkeyed = Nothing
 
 {- | Index supplier entries by their @(activityUUID, productUUID)@ identity.
 Each location variant is a distinct activity with its own activity UUID, so

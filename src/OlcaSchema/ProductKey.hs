@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | The identifier openLCA gives the product of an EcoSpold 1 process it
@@ -19,6 +20,7 @@ processes read from EcoSpold 1.
 -}
 module OlcaSchema.ProductKey (
     OpenLcaProduct (..),
+    openLcaId,
     openLcaKey,
     productKeys,
 ) where
@@ -38,7 +40,7 @@ import qualified Data.UUID as UUID
 import Data.Word (Word8)
 import EcoSpold.Common (writtenLocation)
 import Numeric (readHex)
-import Types (Activity (..))
+import Types (Activity (..), infrastructureClassification)
 
 {- | openLCA's identifier for what these fields name: a version 3 UUID of their
 bytes, each trimmed, joined by @/@ and lowercased, with no namespace.
@@ -66,8 +68,16 @@ data NameForm = Plain | Suffixed
 data Infrastructure = NotInfrastructure | IsInfrastructure
     deriving (Eq, Ord, Show)
 
+{- | How a process's location enters its key: as the reader made it, or as the
+code that place stands for (@RER-CH@ for « Europe without Switzerland »). The
+reader turns either spelling of the file into the place, so only the process's
+identifier tells which one openLCA hashed.
+-}
+data Place = AsRead | AsCode
+    deriving (Eq, Ord, Show)
+
 -- | How openLCA spelled a process when it keyed it.
-data Spelling = Spelling !NameForm !Infrastructure
+data Spelling = Spelling !NameForm !Infrastructure !Place
     deriving (Eq, Ord, Show)
 
 {- | Whether a database came from openLCA, and then how its processes name
@@ -86,6 +96,13 @@ data OpenLcaProduct
       Unkeyed
     deriving (Eq, Ord, Show)
 
+-- | The identifier openLCA gives the product, if it gives one this side can work out.
+openLcaId :: OpenLcaProduct -> Maybe UUID
+openLcaId = \case
+    Proven key -> Just key
+    Assumed key -> Just key
+    Unkeyed -> Nothing
+
 {- | The openLCA product of each process of a database, by @(activity,
 product)@. None for a database that did not come from openLCA.
 -}
@@ -99,7 +116,7 @@ productKeys processes = case lineage of
     keyed form key@(act, _) activity
         | M.lookup act products /= Just 1 = Unkeyed
         | Just s <- M.lookup key proven = Proven (productKey s activity)
-        | Just f <- form = Assumed (productKey (Spelling f NotInfrastructure) activity)
+        | Just f <- form = Assumed (productKey (Spelling f (statedInfrastructure activity) AsRead) activity)
         | otherwise = Unkeyed
     products :: M.Map UUID Int
     products = M.fromListWith (+) [(act, 1) | ((act, _), _) <- processes]
@@ -119,21 +136,27 @@ productKeys processes = case lineage of
             LT -> FromOpenLca Suffixed
             EQ -> SpelledBothWays
     count :: NameForm -> Int
-    count form = length [() | Spelling f _ <- M.elems proven, f == form]
+    count form = length [() | Spelling f _ _ <- M.elems proven, f == form]
 
 -- | The spelling under which a process's identifier is its own key, if any.
 provenSpelling :: UUID -> Activity -> Maybe Spelling
 provenSpelling act activity =
     find
         (\s -> any (\kind -> openLcaKey (fields s activity <> [kind]) == act) ["U", "S"])
-        [Spelling form infra | form <- [Suffixed, Plain], infra <- [NotInfrastructure, IsInfrastructure]]
+        [Spelling form infra place | form <- [Suffixed, Plain], infra <- [NotInfrastructure, IsInfrastructure], place <- [AsRead, AsCode]]
+
+-- | The infrastructure flag the process's file states.
+statedInfrastructure :: Activity -> Infrastructure
+statedInfrastructure activity
+    | M.lookup infrastructureClassification (activityClassification activity) == Just "true" = IsInfrastructure
+    | otherwise = NotInfrastructure
 
 productKey :: Spelling -> Activity -> UUID
 productKey s activity = openLcaKey (fields s activity)
 
 -- | The fields openLCA keys a product by: category, subcategory, name, unit, location, infrastructure.
 fields :: Spelling -> Activity -> [Text]
-fields (Spelling form infra) activity =
+fields (Spelling form infra place) activity =
     [ M.findWithDefault "" "Category" (activityClassification activity)
     , M.findWithDefault "" "SubCategory" (activityClassification activity)
     , named form
@@ -144,8 +167,9 @@ fields (Spelling form infra) activity =
         IsInfrastructure -> "true"
     ]
   where
-    -- The code the file wrote, which the reader turned into the place it stands for.
-    location = writtenLocation (activityLocation activity)
+    location = case place of
+        AsRead -> activityLocation activity
+        AsCode -> writtenLocation (activityLocation activity)
     named :: NameForm -> Text
     named Plain = activityName activity
     named Suffixed = activityName activity <> " {" <> location <> "}"

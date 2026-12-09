@@ -274,6 +274,7 @@ data ParseState = ParseState
     , psActivityName :: !(Maybe Text)
     , psActivityCategory :: !Text
     , psActivitySubCategory :: !Text
+    , psInfrastructure :: !Bool -- the reference function states an infrastructure process
     , psLocation :: !(Maybe Text)
     , psRefUnit :: !(Maybe Text)
     , psDescription :: ![Text]
@@ -320,6 +321,7 @@ initialParseState =
         , psActivityName = Nothing
         , psActivityCategory = ""
         , psActivitySubCategory = ""
+        , psInfrastructure = False
         , psLocation = Nothing
         , psRefUnit = Nothing
         , psDescription = []
@@ -453,6 +455,8 @@ setRefFunctionAttr name value st
     | isElement name "unit" = st{psRefUnit = Just (bsToText value)}
     | isElement name "category" = st{psActivityCategory = bsToText value}
     | isElement name "subCategory" = st{psActivitySubCategory = bsToText value}
+    -- Read as openLCA reads it, which keys the process by it.
+    | isElement name "infrastructureProcess" = st{psInfrastructure = value == "true" || value == "1"}
     | isElement name "generalComment"
     , not (BS.null value) =
         st{psDescription = bsToText value : psDescription st}
@@ -779,6 +783,7 @@ resetDataset state =
         , psActivityName = Nothing
         , psActivityCategory = ""
         , psActivitySubCategory = ""
+        , psInfrastructure = False
         , psLocation = Nothing
         , psRefUnit = Nothing
         , psDescription = []
@@ -1134,7 +1139,10 @@ buildResult st =
             M.fromList $
                 filter
                     (not . T.null . snd)
-                    [("Category", psActivityCategory st), ("SubCategory", psActivitySubCategory st)]
+                    [ ("Category", psActivityCategory st)
+                    , ("SubCategory", psActivitySubCategory st)
+                    , (infrastructureClassification, if psInfrastructure st then "true" else "")
+                    ]
         activity =
             Activity
                 { activityName = name

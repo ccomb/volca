@@ -752,6 +752,8 @@ History of manual bumps:
      staged relink, as it already did at a relink of a loaded database,
      instead of falling back to the built-in one. Nothing changes type, so a
      cache written just before would keep links only that fallback made.
+- 107: the EcoSpold 1 reader keeps the infrastructure flag of a process's
+     reference function, as a classification. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -759,7 +761,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 106
+     in hi `xor` lo `xor` 107
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -984,6 +984,13 @@ linkedWaste ex = isWasteExchange ex && isJust (exchangeActivityLinkId ex)
 Net output = sum of reference outputs minus self-loop consumption; falls back
 to reference inputs (treatment processes) or 1.0 when nothing else applies.
 -}
+
+{- | The classification an EcoSpold 1 process is filed under when its file
+states it an infrastructure process, as @true@.
+-}
+infrastructureClassification :: Text
+infrastructureClassification = "Infrastructure process"
+
 activityNormFactor :: Activity -> (UUID, UUID) -> Double
 activityNormFactor act key
     | abs netOutput > epsilon = netOutput
