@@ -229,6 +229,7 @@ spec = do
                 , ("'Final waste flows' as openLCA files SimaPro's → medium=waste", ["Final waste flows", "unspecified"], Just ("waste", "unspecified"))
                 , ("'Final waste flows' alone → medium=waste", ["Final waste flows"], Just ("waste", ""))
                 , ("a final waste keeps its subcompartment as written", ["Final waste flows", "Landfill"], Just ("waste", "Landfill"))
+                , ("a final waste under a subcompartment that starts like a medium stays a final waste", ["Final waste flows", "Resources recovered"], Just ("waste", "Resources recovered"))
                 , ("SimaPro's air section as openLCA files it → medium=air", ["Emissions to air", "high. pop."], Just ("air", "high. pop."))
                 , ("SimaPro's resources as openLCA files them → medium=natural resource", ["Resources", "in ground"], Just ("natural resource", "in ground"))
                 , ("noise as openLCA files SimaPro's → medium=immaterial emission", ["Non material emissions", "unspecified"], Just ("immaterial emission", "unspecified"))

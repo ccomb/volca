@@ -54,8 +54,8 @@ import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (normalizeCAS)
 
 -- The on-disk flow cache below serializes a 'UUID', whose 'Store' instance is
--- an orphan living in "Types". Imported for the instance alone.
-import Types (mediumText, parseMedium)
+-- an orphan living in "Types", imported along with the media.
+import Types (Medium (NaturalResource), mediumText, parseMedium)
 
 -- | Enrichment data extracted from an ILCD flow XML
 data ILCDFlowInfo = ILCDFlowInfo
@@ -380,15 +380,15 @@ section, then the subcompartment: level 0 "Emissions to air", "Resources" or
 level 0 names the medium and level 1 does not, level 1 is the subcompartment,
 kept as written. Only "Resources" opens both forms, and level 1 tells them
 apart: "Resources from ground" names the medium again, "in ground" does not.
+Under any other level 0, level 1 is the subcompartment whatever it reads, so a
+final waste filed under "Resources recovered" stays a final waste.
 -}
 parseCompartment :: [Text] -> Maybe Compartment
 parseCompartment [] = Nothing
 parseCompartment (firstCat : rest)
     | Right medium <- parseMedium firstCat
-    , not (any namesMedium (take 1 rest)) =
+    , not (medium == NaturalResource && any (("Resources" `T.isPrefixOf`) . T.strip) (take 1 rest)) =
         Just (Compartment (mediumText medium) (maybe "" T.strip (listToMaybe rest)) "")
-  where
-    namesMedium lvl = any (`T.isPrefixOf` T.strip lvl) ["Emissions to ", "Resources", "Immaterial emission"]
 parseCompartment cats@(firstCat : _) =
     let
         -- Level 1 typically contains medium: "Emissions to air", "Emissions to water", etc.

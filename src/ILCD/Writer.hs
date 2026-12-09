@@ -419,7 +419,7 @@ distinct one, so each product becomes its own process dataset.
 
 * /Media this classification cannot name./ 'compartmentBlock' emits
   @"Emissions to <medium>"@ for any non-resource medium but noise and waste,
-  but the parser's @extractMedium@ only inverts the
+  but 'Method.FlowResolver.parseCompartment' only inverts the
   air\/water\/soil\/natural-resource phrasings, noise's own
   @"Immaterial emission"@ and waste's @"Final waste flows"@.
   A flow of any other medium ('InventoryIndicator', 'Economic', 'Social')
@@ -451,7 +451,7 @@ checkILCDExportable db =
         [] -> Right ()
         violations -> Left (T.intercalate "\n\n" violations)
   where
-    -- The media the parser's @extractMedium@ inverts back.
+    -- The media 'Method.FlowResolver.parseCompartment' inverts back.
     canonicalMedia = [Air, Water, Soil, NaturalResource, Immaterial, Waste]
     checkMedia =
         case [f | (BioKind f, _) <- exportedFlows db, notInvertible f] of
