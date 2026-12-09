@@ -42,6 +42,7 @@ import Database.Author (
     authoredProductUUID,
     editingContext,
     lineSelector,
+    nameAdded,
     nameChosen,
     validateAuthored,
     withStatedUnits,
@@ -263,6 +264,41 @@ spec = do
                         link `shouldBe` treatActId
                         unit `shouldBe` kgUnitId
                     other -> expectationFailure ("expected one waste output, got " <> show (length other))
+
+            describe "the unit a supplier's lines are stated in" $ do
+                -- A supplier that produces is judged on its produced unit even
+                -- when a reference input in another unit is listed first.
+                let inputFirst = withSupplierLines (oilInMetres :) fixtureDb
+                    -- With no reference at all there is no unit to borrow or convert into.
+                    noReference = withSupplierLines (map unreferenced) fixtureDb
+
+                it "defaults an input to the produced unit, not a reference input listed before it" $ do
+                    r <- resolveOrFail inputFirst baseActivity{aaExchanges = fromCall [techInput supplierPid 2 Nothing]}
+                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (riActivity r), exchangeAmount ex == 2]
+                        `shouldBe` [kgUnitId]
+
+                it "converts into the produced unit, not a reference input listed before it" $
+                    refusalOf
+                        inputFirst
+                        "cannot convert \"m\" into the supplier's \"kg\""
+                        (baseActivity{aaExchanges = fromCall [techInput supplierPid 1 (Just "m")]})
+
+                it "refuses an input with no unit to a supplier with no reference" $
+                    refusalOf
+                        noReference
+                        "unknown unit \"\""
+                        (baseActivity{aaExchanges = fromCall [techInput supplierPid 1 Nothing]})
+
+                it "takes any stated unit for a supplier with no reference" $ do
+                    r <- resolveOrFail noReference baseActivity{aaExchanges = fromCall [techInput supplierPid 2 (Just "m")]}
+                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (riActivity r), exchangeAmount ex == 2]
+                        `shouldBe` [metreUnitId]
+
+                it "labels an added line with the supplier's default unit" $ do
+                    nameAdded (contextOf fixtureDb) (techInput supplierPid 1 Nothing) `shouldBe` "milk production (FR), kg"
+                    nameAdded (contextOf fixtureDb) (wasteOut treatPid 1 Nothing) `shouldBe` "waste oil incineration (FR), kg"
+                    nameAdded (contextOf inputFirst) (techInput supplierPid 1 Nothing) `shouldBe` "milk production (FR), kg"
+                    nameAdded (contextOf noReference) (techInput supplierPid 1 Nothing) `shouldBe` "milk production (FR)"
 
             it "leaves a dependency's supplier for cross-database relinking" $ do
                 -- A supplier in another database has no process id here; the link
@@ -882,6 +918,39 @@ resolveOrFail db authored = case validateAuthored (contextOf db) [authored] of
 
 contextOf :: Database -> AuthorContext
 contextOf db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = defaultUnitConfig}
+
+-- | The fixture with the milk supplier's lines rewritten, every index left as built.
+withSupplierLines :: ([Exchange] -> [Exchange]) -> Database -> Database
+withSupplierLines f db = db{dbActivities = V.map rewrite (dbActivities db)}
+  where
+    rewrite act
+        | activityName act == "milk production" = act{activityLines = packExchanges (f (exchanges act))}
+        | otherwise = act
+
+-- | A reference input stated in metres, the shape a treatment's would have.
+oilInMetres :: Exchange
+oilInMetres =
+    TechnosphereExchange
+        { techFlowId = usedOilId
+        , techAmount = 1.0
+        , techUnitId = metreUnitId
+        , techRole = ReferenceInput
+        , techActivityLinkId = Nothing
+        , techSupplierClaim = ClaimByProduct
+        , techLocation = ""
+        , techComment = Nothing
+        , techPedigree = Nothing
+        , techFormula = Nothing
+        , techShare = Nothing
+        , techClassification = M.empty
+        , techProperties = noProperties
+        , techSpread = Nothing
+        }
+
+-- | A line kept, with its reference role taken away.
+unreferenced :: Exchange -> Exchange
+unreferenced ex@TechnosphereExchange{techRole = ReferenceProduct} = ex{techRole = Coproduct}
+unreferenced ex = ex
 
 -- | A unit table holding three spellings of the kilogram, each a row of its own.
 withSpellings :: (UnitConfig -> Expectation) -> Expectation
