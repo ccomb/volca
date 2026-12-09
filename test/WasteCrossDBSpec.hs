@@ -46,6 +46,7 @@ spec = describe "Cross-DB waste-treatment matching" $ do
                 , idbWasteTreatmentByCanonicalName = M.fromListWith (++) [(n, [e]) | (n, e) <- nameEntries]
                 , idbByActivityAndProductName = M.empty
                 , idbByActivityProduct = M.empty
+                , idbOpenLcaProducts = M.empty
                 }
 
         ctxWith :: [IndexedDatabase] -> LinkingContext
@@ -107,6 +108,7 @@ spec = describe "Cross-DB waste-treatment matching" $ do
                     , idbWasteTreatmentByCanonicalName = M.empty
                     , idbByActivityAndProductName = M.empty
                     , idbByActivityProduct = M.empty
+                    , idbOpenLcaProducts = M.empty
                     }
             ctx = ctxWith [ecoinventMulti]
         expectNoMatch (findWasteTreatmentAcrossDatabases ctx wasteUUID "Organic carbon")

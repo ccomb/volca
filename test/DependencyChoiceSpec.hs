@@ -52,6 +52,7 @@ indexedWith name n =
         , idbWasteTreatmentByCanonicalName = M.empty
         , idbByActivityAndProductName = M.empty
         , idbByActivityProduct = M.empty
+        , idbOpenLcaProducts = M.empty
         }
   where
     keys :: [Text]

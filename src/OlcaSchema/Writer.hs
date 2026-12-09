@@ -51,11 +51,9 @@ module OlcaSchema.Writer (
     locationId,
 ) where
 
-import Crypto.Hash (Digest, MD5, hash)
 import Data.Aeson (KeyValue ((.=)))
 import Data.Aeson.Encoding (Encoding, Series, encodingToLazyByteString, list, pair, pairs)
 import qualified Data.Aeson.Key as K
-import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Containers.ListUtils (nubOrd)
@@ -72,7 +70,6 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import Numeric (readHex)
 
 import qualified Data.IntMap.Strict as IM
 import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
@@ -80,6 +77,7 @@ import qualified Database.ExportFormulas as EF
 import qualified Expr
 import ILCD.Writer (exportedFlows, ilcdProcessUUID, sharedActivityUUIDs, splitWarnings)
 import OlcaSchema.Parser (shippedScenarios)
+import OlcaSchema.ProductKey (openLcaKey)
 import OlcaSchema.ReferenceUnits (PropertyKind (..), ReferenceGroup (..), ReferenceUnit (..), WrittenUnit (..), referenceUnitFor, shippedReferenceUnits)
 import Parametric (shareFormulas)
 import Types
@@ -267,22 +265,9 @@ locationUses db =
 place :: Context -> Text -> Text
 place cx code = M.findWithDefault code code (cxPlaces cx)
 
-{- | openLCA's identifier for a location: a version 3 UUID of the lowercased
-code's bytes alone, with no namespace before them.
--}
+-- | openLCA's identifier for a location, keyed by its code alone.
 locationId :: Text -> UUID
-locationId code = fromMaybe UUID.nil (UUID.fromByteString (BL.fromStrict (BS.pack (versioned (hexBytes (show digest))))))
-  where
-    digest :: Digest MD5
-    digest = hash (TE.encodeUtf8 (T.toLower code))
-    hexBytes hex = case hex of
-        a : b : rest -> [v | (v, "") <- readHex [a, b]] <> hexBytes rest
-        _ -> []
-    versioned bytes = [setBits i b | (i, b) <- zip [0 :: Int ..] bytes]
-    setBits i b
-        | i == 6 = (b .&. 0x0f) .|. 0x30
-        | i == 8 = (b .&. 0x3f) .|. 0x80
-        | otherwise = b
+locationId code = openLcaKey [code]
 
 -- | A process's lines, or why some cannot be written.
 processLines :: Context -> (UUID, UUID) -> Activity -> Either [Refusal] Written

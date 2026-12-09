@@ -38,6 +38,7 @@ module CrossDBRegionalLCIAFixture (
     kgUnit,
     kgUnitConfig,
     testFlow,
+    mkActivity,
 
     -- * Bundled fixture
     RegionalFixture (..),

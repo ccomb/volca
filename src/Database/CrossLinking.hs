@@ -58,6 +58,7 @@ module Database.CrossLinking (
     -- * Index Building
     buildIndexedDatabase,
     buildIndexedDatabaseFromDB,
+    keyedAsOpenLca,
     buildSupplierEntries,
     supplierLocations,
 
@@ -103,6 +104,7 @@ import Data.UUID (UUID)
 
 import qualified Data.Vector as V
 import Method.Types (Location (..))
+import OlcaSchema.ProductKey (OpenLcaProduct (..))
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
 import Types (
     Activity (..),
@@ -156,6 +158,10 @@ data IndexedDatabase = IndexedDatabase
     supplier's @(activityUUID, referenceProductUUID)@ key, so this resolves a
     partial import's background references with no name/location guessing. One
     supplier per key (location variants of the same activity coincide here).
+    -}
+    , idbOpenLcaProducts :: !(M.Map (UUID, UUID) OpenLcaProduct)
+    {- ^ Each process's product as openLCA identifies it, for a database that
+    came from openLCA ('keyedAsOpenLca'); empty for any other.
     -}
     }
 
@@ -554,7 +560,32 @@ buildIndexedDatabase dbName synDB db =
             , idbWasteTreatmentByCanonicalName = wasteByName
             , idbByActivityAndProductName = byActAndProdName
             , idbByActivityProduct = byActProd
+            , idbOpenLcaProducts = M.empty
             }
+
+{- | An index whose database came from openLCA, given each process's product as
+openLCA identifies it. A line of an openLCA package names its supplier and
+that product, so the identity index answers under it too.
+-}
+keyedAsOpenLca :: M.Map (UUID, UUID) OpenLcaProduct -> IndexedDatabase -> IndexedDatabase
+keyedAsOpenLca products idb =
+    idb
+        { idbOpenLcaProducts = products
+        , idbByActivityProduct = M.union (idbByActivityProduct idb) aliases
+        }
+  where
+    aliases :: M.Map ProcessRef SupplierEntry
+    aliases =
+        M.fromList
+            [ (ProcessRef act key, e)
+            | ((act, prod), made) <- M.toList products
+            , Just key <- [keyOf made]
+            , Just e <- [M.lookup (ProcessRef act prod) (idbByActivityProduct idb)]
+            ]
+    keyOf :: OpenLcaProduct -> Maybe UUID
+    keyOf (Proven key) = Just key
+    keyOf (Assumed key) = Just key
+    keyOf Unkeyed = Nothing
 
 {- | Index supplier entries by their @(activityUUID, productUUID)@ identity.
 Each location variant is a distinct activity with its own activity UUID, so
@@ -676,6 +707,7 @@ buildIndexedDatabaseFromDB dbName synDB db =
             , idbWasteTreatmentByCanonicalName = wasteByName
             , idbByActivityAndProductName = byActAndProdName
             , idbByActivityProduct = byActProd
+            , idbOpenLcaProducts = M.empty
             }
 
 {- | Build supplier entries from a full Database. Same invariant as
