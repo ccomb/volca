@@ -142,7 +142,10 @@ means a sea or long-term emission to count for nothing writes that line.
 This is how a score reads factors; comparing two method collections pairs
 their lines by a reading of its own.
 The same places decide which database flow a method line is matched to: the
-flow that reads it first, and none when no flow reads it. A line whose name
+flow that reads it first, and none when no flow reads it. The factors listed
+for a flow (`get_characterization`) and the coverage report keep only the
+pairs in which the flow reads the line, so neither names a factor the score
+never applies. A line whose name
 ends in `*` and that is written at `unspecified` selects the flows filed at
 `unspecified`, not those of every subcompartment. It also selects only the
 flows its prefix names: the other names the registry gives them are not

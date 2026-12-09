@@ -259,6 +259,24 @@ spec = do
             fmap bfId (findFlowByNameComp (Placing cmap mempty) byName "zinc" (Just comp)) `shouldBe` Just fidForest
             fmap bfId (findFlowByNameComp (Placing cmap speaksForest) byName "zinc" (Just comp)) `shouldBe` Nothing
 
+    describe "readMappings" $ do
+        -- The expansions by name attach a line to every flow of its name;
+        -- only the pairs in which the flow reads the line are listed.
+        let riverLine = mkCFComp "river water" "natural resource" "in water" 42.95
+            peatLine = mkCFComp "peat" "natural resource" "in ground" 1.0
+            kept mappings = [(mcfFlowName cf, bfId f) | (cf, Just (Resolution f _)) <- readMappings mempty mappings]
+        it "keeps the line for the flow filed where it is written" $ do
+            let inWater = mkFlow (uuidFromInt 1) "Water, river" NaturalResource (Just "in water")
+            kept [(riverLine, Just (Resolution inWater BySynonym))] `shouldBe` [("river water", uuidFromInt 1)]
+        it "drops it for a flow of the same name that states no subcompartment" $ do
+            let noSub = mkFlow (uuidFromInt 2) "Water, river" NaturalResource Nothing
+            kept [(riverLine, Just (Resolution noSub BySynonym))] `shouldBe` []
+        it "drops a line written in ground for a flow filed as biotic" $ do
+            let biotic = mkFlow (uuidFromInt 3) "Energy, from peat" NaturalResource (Just "biotic")
+            kept [(peatLine, Just (Resolution biotic BySynonym))] `shouldBe` []
+        it "keeps an unmatched line" $
+            length (readMappings mempty [(riverLine, Nothing)]) `shouldBe` 1
+
     describe "spreadLocatedRows" $ do
         it "hands a located row to every flow of its flow's name and medium, an unlocated one to none" $ do
             fidRoot <- nextRandom

@@ -38,6 +38,8 @@ module Method.Mapping (
     withSynonymNames,
     SubReading (..),
     subReadings,
+    readsLine,
+    readMappings,
     foldSub,
     EnergyPrice (..),
     energyPriceOf,
@@ -1656,8 +1658,39 @@ energyPriceOf cmap mappings = case priced of
         , Just (Just NaturalResource, _) <- [cfMediumSub cmap cf]
         ]
 
+{- | The rank at which a flow reads a line's subcompartment, among the places
+'placesFor' lets it read; Nothing when it may not read there. Both sides go
+through 'normalizeCompartment', so a compartments.csv rule that rewrites a
+subcompartment can't desynchronise this from the broadcast tables and the
+'lookupCascadeCF' read path, and both are case-folded.
+-}
+readsLine :: Placing -> MatchStrategy -> MethodCF -> BiosphereFlow -> Maybe SubReading
+readsLine (Placing cmap vocabulary) strategy cf flow =
+    listToMaybe [r | (r, s) <- placesFor (Just strategy) (ifAbsentInForce cmap vocabulary) flowMed flowSub, foldSub s == foldSub cfSub]
+  where
+    cfSub :: Subcompartment
+    cfSub = maybe mediumWide snd (cfMediumSub cmap cf)
+    (flowMed, flowSub) = flowMediumSub cmap flow
+
+{- | The mappings with every line a flow would not read taken out of them.
+
+The expansions by name ('expandSynonymMappings', 'spreadLocatedRows',
+'projectRegionalFlows') attach a line to every flow bearing its name, at any
+subcompartment, and the tables keep only the pairs where the flow reads the
+line. What lists the factors a flow reads must keep the same pairs, or it shows
+a factor the score never applies: a "river water" line written "in water"
+attached to a `Water, river` that states no subcompartment. An unmatched line
+stays as it is.
+-}
+readMappings :: Placing -> [(MethodCF, Maybe Resolution)] -> [(MethodCF, Maybe Resolution)]
+readMappings placing = filter read'
+  where
+    read' :: (MethodCF, Maybe Resolution) -> Bool
+    read' (_, Nothing) = True
+    read' (cf, Just (Resolution flow strategy)) = isJust (readsLine placing strategy cf flow)
+
 buildMethodTables :: Placing -> UnitConfig -> EnergyDensityMap -> [(MethodCF, Maybe Resolution)] -> MethodTables
-buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings =
+buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities mappings =
     MethodTables
         { mtUuidCF =
             -- Non-regionalized rows only, like the name tables below: a
@@ -1786,7 +1819,7 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
                     preferRegional
                     [ ((bfId flow, Location loc), (m, cfOf cf))
                     | (cf, Just (Resolution flow strategy)) <- mappings
-                    , Just m <- [cfSubcompMatchesFlow strategy cf flow]
+                    , Just m <- [readsLine placing strategy cf flow]
                     , Just loc <- [mcfConsumerLocation cf]
                     ]
         , mtIfAbsent = ifAbsent
@@ -1881,18 +1914,6 @@ buildMethodTables (Placing cmap vocabulary) unitConfig energyDensities mappings 
 
     ifAbsent :: M.Map (MediumKey, Subcompartment) Subcompartment
     ifAbsent = ifAbsentInForce cmap vocabulary
-
-    -- The rank at which a flow reads a CF's subcompartment, among the
-    -- places 'subReadings' lets it read; Nothing when it may not read there.
-    -- Both sides go through 'normalizeCompartment', so a compartments.csv
-    -- rule that rewrites a subcomp can't desynchronise this from the
-    -- broadcast tables and the 'lookupCascadeCF' read path, and both are
-    -- case-folded, as this match always was.
-    cfSubcompMatchesFlow :: MatchStrategy -> MethodCF -> BiosphereFlow -> Maybe SubReading
-    cfSubcompMatchesFlow strategy cf flow =
-        let cfSub = maybe mediumWide snd (cfMediumSub cmap cf)
-            (flowMed, flowSub) = flowMediumSub cmap flow
-         in listToMaybe [r | (r, s) <- placesFor (Just strategy) ifAbsent flowMed flowSub, foldSub s == foldSub cfSub]
 
     -- Rank two CFs competing for one (flow, location) key. 'mtRegionalizedCF'
     -- is the only table where CFs at several subcompartments land on one key;

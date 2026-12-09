@@ -4441,7 +4441,7 @@ getCharacterization dbName methodIdText flowFilter limitParam mCollection = do
     (collectionName, method) <- loadMethodByUUID mCollection methodIdText
     let lim = fromMaybe 50 limitParam
         queryLower = fmap T.toLower flowFilter
-    mappings <- liftIO $ DM.effectiveMethodMappings dbManager dbName collectionName db method
+    mappings <- liftIO $ DM.readMethodMappings dbManager dbName collectionName db method
     let matched =
             [ (cf, f, strat)
             | (cf, Just (Resolution f strat)) <- mappings
