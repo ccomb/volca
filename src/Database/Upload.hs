@@ -60,7 +60,7 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
-import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -1032,7 +1032,7 @@ detectDatabaseFormat path = do
                 , (BrightwayExcel, hasDeep ".xlsx")
                 , (EcoSpold1, checkForEcoSpold1 top)
                 , (SimaProCSV, checkForSimaProCSV top)
-                , (OpenLcaImpactCategory, maybe (pure False) isOlcaJsonFile (listToMaybe (withExt ".json" deep)))
+                , (OpenLcaImpactCategory, anyM isOlcaJsonFile (withExt ".json" deep))
                 ]
 
     firstMatch :: [(DatabaseFormat, IO Bool)] -> IO (Maybe DatabaseFormat)
