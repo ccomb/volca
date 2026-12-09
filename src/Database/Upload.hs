@@ -58,7 +58,7 @@ import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAlphaNum, toLower)
+import Data.Char (isAlphaNum, isSpace, toLower)
 import Data.List (isPrefixOf, isSuffixOf, sort, sortOn)
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe)
 import Data.Ord (Down (..))
@@ -1039,34 +1039,31 @@ detectDatabaseFormat path = do
     firstMatch [] = return Nothing
     firstMatch ((fmt, probe) : rest) = probe >>= \b -> if b then return (Just fmt) else firstMatch rest
 
--- | Check if XML files are EcoSpold1 format
+{- | Whether any of the XML files is EcoSpold 1. Any, not the first: the order
+a directory lists its files in is not fixed, and a notes file beside the
+datasets must not decide the answer.
+-}
 checkForEcoSpold1 :: [FilePath] -> IO Bool
-checkForEcoSpold1 fs = do
-    let xmlFiles = filter (\f -> ".xml" `isSuffixOf` map toLower f) fs
-    case xmlFiles of
-        [] -> return False
-        (f : _) -> do
-            -- Bytes, as the parser reads them: EcoSpold 1 files are often Latin-1.
-            result <- try $ BS.readFile f
-            case result of
-                Left (_ :: SomeException) -> return False
-                Right c ->
-                    return $ BS.isInfixOf "EcoSpold01" c || BS.isInfixOf "ecoSpold" c
+checkForEcoSpold1 = anyM (fileReads isEcoSpold1) . withSuffix ".xml"
+  where
+    -- Bytes, as the parser reads them: EcoSpold 1 files are often Latin-1.
+    isEcoSpold1 :: BS.ByteString -> Bool
+    isEcoSpold1 c = BS.isInfixOf "EcoSpold01" c || BS.isInfixOf "ecoSpold" c
 
-{- | Check if CSV files are SimaPro format
+{- | Whether any of the CSV files is a SimaPro export: its first line, past the
+blank lines the parser skips too, is a @{...}@ header.
 Uses ByteString to avoid UTF-8 encoding issues (SimaPro files often use Latin1)
 -}
 checkForSimaProCSV :: [FilePath] -> IO Bool
-checkForSimaProCSV fs = do
-    let csvFiles = filter (\f -> ".csv" `isSuffixOf` map toLower f) fs
-    case csvFiles of
-        [] -> return False
-        (f : _) -> do
-            result <- try $ BS.readFile f
-            case result of
-                Left (_ :: SomeException) -> return False
-                Right c ->
-                    return $ BS.isPrefixOf "{" c
+checkForSimaProCSV = anyM (fileReads (BS.isPrefixOf "{" . BS8.dropWhile isSpace)) . withSuffix ".csv"
+
+-- | The files whose (lowercased) name ends with the suffix.
+withSuffix :: String -> [FilePath] -> [FilePath]
+withSuffix suffix = filter ((suffix `isSuffixOf`) . map toLower)
+
+-- | Whether a file's bytes pass the test; a file that cannot be read does not.
+fileReads :: (BS.ByteString -> Bool) -> FilePath -> IO Bool
+fileReads test f = either (\(_ :: SomeException) -> False) test <$> try (BS.readFile f)
 
 -- | Convert name to URL-safe slug
 slugify :: Text -> Text

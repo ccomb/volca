@@ -102,6 +102,26 @@ spec = describe "detectDatabaseFormat" $ do
                 writeFile (dir </> "notes.xml") "<notes/>"
                 detectDatabaseFormat dir `shouldReturn` SimaProCSV
 
+        -- Two databases in one folder: the EcoSpold 1 files are the folder's
+        -- datasets, which is what the loader reads of a directory.
+        it "is EcoSpold 1 when both its XML and its CSV are databases" $
+            withSystemTempDirectory "xml-and-csv" $ \dir -> do
+                writeFile (dir </> "process.xml") "<ecoSpold/>"
+                writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+                detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+    it "is EcoSpold 1 whichever XML file the directory lists first" $
+        withSystemTempDirectory "notes-beside-xml" $ \dir -> do
+            mapM_ (\name -> writeFile (dir </> name) "<notes/>") ["a.xml", "m.xml", "z.xml"]
+            writeFile (dir </> "process.xml") "<ecoSpold/>"
+            detectDatabaseFormat dir `shouldReturn` EcoSpold1
+
+    -- The SimaPro parser skips blank lines before the header; so does the check.
+    it "recognises a SimaPro export that starts with a blank line" $
+        withSystemTempDirectory "blank-first-line" $ \dir -> do
+            writeFile (dir </> "export.csv") "\r\n{SimaPro 9.5}\n"
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
+
     -- The EcoSpold 1 parser reads bytes; a check that decodes the file as text
     -- under the locale would refuse a Latin-1 dataset the parser reads.
     it "recognises an EcoSpold 1 file written in Latin-1" $
