@@ -1061,9 +1061,13 @@ checkForSimaProCSV = anyM (fileReads (BS.isPrefixOf "{" . BS8.dropWhile isSpace)
 withSuffix :: String -> [FilePath] -> [FilePath]
 withSuffix suffix = filter ((suffix `isSuffixOf`) . map toLower)
 
--- | Whether a file's bytes pass the test; a file that cannot be read does not.
+{- | Whether the head of a file passes the test; a file that cannot be read
+does not. Only the head: the checks try every candidate, and a database or a
+method table runs to tens of megabytes, while the marker they look for (the
+root element, the header line) sits at its start.
+-}
 fileReads :: (BS.ByteString -> Bool) -> FilePath -> IO Bool
-fileReads test f = either (\(_ :: SomeException) -> False) test <$> try (BS.readFile f)
+fileReads test f = either (\(_ :: SomeException) -> False) test <$> try (withFile f ReadMode (`BS.hGetSome` 65536))
 
 -- | Convert name to URL-safe slug
 slugify :: Text -> Text
