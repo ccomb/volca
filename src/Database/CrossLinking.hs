@@ -1318,10 +1318,11 @@ placelessLocations = map Location ["GLO", "RoW", "Unspecified"]
 {- | Location hierarchy for common LCA regions
 Maps a location code to its parent regions
 
-The floor, not the table: a configuration that names no geographies file gets
-this. Every shipped configuration points at @data/geographies.csv@, which is
-where a location belongs – it covers the whole ecoinvent vocabulary, this
-covers the handful of regions needed to start up without it.
+No linking path reaches for this table: a run links with the hierarchy it was
+given, the one the binary carries from @data/geographies.csv@ or the file its
+configuration names, and with none when that file cannot be read. This one
+covers a handful of regions, enough for a test to link against without
+reading that file.
 -}
 locationHierarchy :: M.Map Location [Location]
 locationHierarchy = M.mapKeysMonotonic Location (M.map (map Location) rawLocationHierarchy)

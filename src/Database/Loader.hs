@@ -175,7 +175,6 @@ import Database.CrossLinking (
     findSupplierInIndexedDBs,
     findWasteTreatmentAcrossDatabases,
     findWasteTreatmentByActivity,
-    locationHierarchy,
     normalizeUnicode,
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
@@ -2377,7 +2376,7 @@ fixActivityLinksWithCrossDB indexedDbs synonymDB unitConfig locationHier policy 
                         , lcSynonymDB = synonymDB
                         , lcUnitConfig = unitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = if M.null locationHier then locationHierarchy else locationHier
+                        , lcLocationHierarchy = locationHier
                         , lcGeographyPolicy = policy
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -2489,7 +2488,7 @@ relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases
                 , lcSynonymDB = synonymDB
                 , lcUnitConfig = unitConfig
                 , lcThreshold = defaultLinkingThreshold
-                , lcLocationHierarchy = if M.null locationHier then locationHierarchy else locationHier
+                , lcLocationHierarchy = locationHier
                 , lcGeographyPolicy = policy
                 , lcSupplierAliases = aliases
                 }
