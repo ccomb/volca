@@ -923,6 +923,7 @@ contextOf db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = defaultUnitC
 withSupplierLines :: ([Exchange] -> [Exchange]) -> Database -> Database
 withSupplierLines f db = db{dbActivities = V.map rewrite (dbActivities db)}
   where
+    rewrite :: Activity -> Activity
     rewrite act
         | activityName act == "milk production" = act{activityLines = packExchanges (f (exchanges act))}
         | otherwise = act

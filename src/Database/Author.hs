@@ -1564,8 +1564,8 @@ data SupplierUnit
 {- | Read from the unit name of the provider's first produced reference, and
 else that of its first reference either way: the produced one wins even when a
 reference input is listed before it. An empty name counts as no unit, so a
-producer whose unit row has an empty name reads as the reference after it, or
-as none.
+producer whose unit row has an empty name reads as a reference input listed
+before it, or else as none.
 -}
 supplierUnitOf :: Database -> Activity -> SupplierUnit
 supplierUnitOf db act
@@ -1573,6 +1573,7 @@ supplierUnitOf db act
     | not (T.null anyRef) = TreatedIn anyRef
     | otherwise = NoReferenceUnit
   where
+    produced, anyRef :: Text
     produced = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
     anyRef = refUnitOf db act exchangeIsReference
 
