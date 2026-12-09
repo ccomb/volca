@@ -1336,11 +1336,10 @@ resolveLinked ctx provider amount mUnit adopt build =
 
 -- | The unit a line from this supplier is stated in when it names none: what the supplier produces, or else its reference either way.
 defaultUnit :: Supplier -> Text
-defaultUnit sup =
-    case (supProducedUnit sup, supAnyRefUnit sup) of
-        ("", "") -> ""
-        ("", other) -> other
-        (produced, _) -> produced
+defaultUnit sup = case supUnit sup of
+    ProducedIn unit -> unit
+    TreatedIn unit -> unit
+    NoReferenceUnit -> ""
 
 {- | Judge the unit an amount is stated in against what the matrix will do
 with it. A provider with a produced reference output gets the conversion
@@ -1350,19 +1349,20 @@ converts into a reference input – a mismatched unit would land as a wrong raw
 number, not as a conversion.
 -}
 unitError :: AuthorContext -> Supplier -> Text -> Maybe Text
-unitError ctx sup stated
-    | T.null (supProducedUnit sup)
-    , not (T.null (supAnyRefUnit sup))
-    , unitKey (acUnitConfig ctx) stated /= unitKey (acUnitConfig ctx) (supAnyRefUnit sup) =
-        Just $
-            "the supplier's reference is stated in \""
-                <> supAnyRefUnit sup
-                <> "\" but the exchange states \""
-                <> stated
-                <> "\"; amounts to a supplier with no produced output are not converted, so restate it in \""
-                <> supAnyRefUnit sup
-                <> "\""
-    | otherwise = conversionError ctx stated (supProducedUnit sup)
+unitError ctx sup stated = case supUnit sup of
+    ProducedIn unit -> conversionError ctx stated unit
+    TreatedIn unit
+        | unitKey (acUnitConfig ctx) stated /= unitKey (acUnitConfig ctx) unit ->
+            Just $
+                "the supplier's reference is stated in \""
+                    <> unit
+                    <> "\" but the exchange states \""
+                    <> stated
+                    <> "\"; amounts to a supplier with no produced output are not converted, so restate it in \""
+                    <> unit
+                    <> "\""
+        | otherwise -> Nothing
+    NoReferenceUnit -> Nothing
 
 {- | The unit a value must be stated in before it can enter the technosphere
 matrix. Mirrors 'Database.MatrixBuild.techTriple' exactly – same emptiness
@@ -1541,19 +1541,36 @@ in a dependency resolves the same way through cross-database relinking.
 -}
 data Supplier = Supplier
     { supKey :: ProcessRef
-    , supProducedUnit :: Text
-    {- ^ unit of the produced reference output, @""@ for a treatment process
-    that has only a reference input. Mirrors
-    'Database.MatrixBuild.buildSupplierRefUnits', which is what the matrix
-    converts into.
-    -}
-    , supAnyRefUnit :: Text
-    {- ^ unit of the first reference exchange either way, used only to default
-    an omitted unit – a treatment provider has no produced unit to borrow.
-    -}
+    , supUnit :: SupplierUnit
+    -- ^ the unit a line from this provider meets in the matrix, if any.
     , supHome :: SupplierHome
     -- ^ which database the provider was found in, and what has to be copied out of it.
     }
+
+{- | The unit a line from a provider meets in the matrix. Mirrors
+'Database.MatrixBuild.buildSupplierRefUnits': the matrix converts an amount
+into a produced reference output, and never into a reference input.
+-}
+data SupplierUnit
+    = -- | the unit of the produced reference output, which a line is converted into
+      ProducedIn Text
+    | {- | the unit of a treatment's reference input, its only reference: a line
+      must be stated in it, since nothing converts into it
+      -}
+      TreatedIn Text
+    | -- | no reference with a named unit: nothing to default to or convert into
+      NoReferenceUnit
+
+{- | Read from the unit name of the first produced reference and that of the
+first reference either way. The produced one wins even when a reference input
+is listed before it. An empty name counts as no unit, so a producer whose unit
+row has an empty name reads as the reference after it, or as none.
+-}
+readSupplierUnit :: Text -> Text -> SupplierUnit
+readSupplierUnit produced anyRef
+    | not (T.null produced) = ProducedIn produced
+    | not (T.null anyRef) = TreatedIn anyRef
+    | otherwise = NoReferenceUnit
 
 {- | Where a resolved provider lives, and what a foreign one obliges the edited
 database to adopt.
@@ -1587,8 +1604,10 @@ resolveSupplier ctx provider =
         pure
             Supplier
                 { supKey = uncurry ProcessRef key
-                , supProducedUnit = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
-                , supAnyRefUnit = refUnitOf db act exchangeIsReference
+                , supUnit =
+                    readSupplierUnit
+                        (refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e)))
+                        (refUnitOf db act exchangeIsReference)
                 , supHome = case home of
                     OwnDatabase -> OwnDatabase
                     Dependency _ -> Dependency (declaredFlow db (snd key))
