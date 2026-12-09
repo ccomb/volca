@@ -1,0 +1,1 @@
+- A flow written into a database in the first seconds after it was created or loaded now reads its factor at once. It used to read none through a synonym or the region its name ends in until the database was loaded again: `Water, river, TR` took the world factor of water use instead of Turkey's, and `Energy, from peat` counted nothing in fossil resource use.

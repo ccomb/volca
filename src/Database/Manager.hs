@@ -960,6 +960,13 @@ Scoring reads the merged inventory of the whole cross-database solve, so a
 mapping cascade built on the root's own flows alone leaves every dependency
 flow to the coarse rungs (no synonym bridge, no proxy edge, no regional
 projection) and the score changes without anything reporting a gap.
+
+The root's flows are those of the version loaded under its name, not of
+@db@: the entry is kept under that name and served to every later caller. A
+caller still holding the version before an edit, as the load-time warm-up
+does, would otherwise cache the flows the edit replaced, and the flows the
+edit wrote would read no factor through a synonym or their region until the
+next load.
 -}
 getFlowClosure :: DatabaseManager -> Text -> Database -> IO FlowClosure
 getFlowClosure manager dbName db = atomically $ do
@@ -972,7 +979,8 @@ getFlowClosure manager dbName db = atomically $ do
             -- 'dmLoadedDbs' and the closure is rebuilt rather than cached
             -- against flows that no longer exist.
             loaded <- readTVar (dmLoadedDbs manager)
-            let !closure = flowClosure db (dependencyClosure loaded dbName)
+            let current = maybe db ldDatabase (M.lookup dbName loaded)
+                !closure = flowClosure current (dependencyClosure loaded dbName)
             modifyTVar' (dmFlowClosureCache manager) (M.insert dbName closure)
             pure closure
 
@@ -1351,16 +1359,22 @@ sequential rather than 'mapMethodSetToTablesCached''s concurrent fan-out: the
 heavy regional builds (e.g. AWARE water use) thrash the GC when run in parallel,
 so serial warming is both lower-peak-memory and faster wall-clock here. A
 failure is logged, not fatal: the on-demand path rebuilds and surfaces it.
+
+Each method is built from the version loaded when its turn comes. The warm-up
+lasts tens of seconds, and an edit landing meanwhile clears the tables: built
+from the version the load handed over, the methods still to come would be
+cached under the name from flows the edit replaced.
 -}
-warmMethodTables :: DatabaseManager -> Text -> Database -> IO ()
-warmMethodTables manager dbName db = void $ forkIO $ withLogScope dbName $ do
+warmMethodTables :: DatabaseManager -> Text -> IO ()
+warmMethodTables manager dbName = void $ forkIO $ withLogScope dbName $ do
     collections <- readTVarIO (dmLoadedMethods manager)
     let methods = [(collName, m) | (collName, mc) <- M.toList collections, m <- mcMethods mc]
     t0 <- getCurrentTime
     reportProgress Info $
         "[warm] " <> T.unpack dbName <> ": warming " <> show (length methods) <> " method table(s) in background…"
     forM_ methods $ \(collName, method) -> do
-        r <- try (void (mapMethodToTablesCached manager dbName (CollectionName collName) db method))
+        let warm loaded = void (mapMethodToTablesCached manager dbName (CollectionName collName) (ldDatabase loaded) method)
+        r <- try (mapM_ warm =<< getDatabase manager dbName)
         case r of
             Right () -> pure ()
             Left (e :: SomeException) ->
@@ -4014,7 +4028,7 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
                 depResults2 <- autoLoadDeps manager (dbDependsOn (ldDatabase loaded))
                 -- Warm the method-table cache off the request path so the first
                 -- score doesn't pay the (regional) build cost on demand.
-                warmMethodTables manager dbName (ldDatabase loaded)
+                warmMethodTables manager dbName
                 return (Right (loaded, depResults1 ++ depResults2))
 
 {- | Stage an uploaded database (parse + cross-DB link, no matrices yet)

@@ -202,6 +202,20 @@ spec = do
                 atomically (putTMVar slot (Right []))
                 wait waiting >>= (`shouldBe` 0) . length
 
+        it "maps the flows an edit wrote, even matched from the version before it" $ do
+            -- The load-time warm-up holds the version it was handed. An edit
+            -- that writes a flow publishes a new version and clears the
+            -- caches; a match the warm-up starts after that must not cache
+            -- the closure of the version without the flow.
+            (manager, before) <- setup []
+            let edited = withOwnFlows [methane] before
+                method = mkMethod "Climate change" [namedCF "Methane" 29.8]
+            install manager "root" edited
+            DM.clearMethodMappingCacheForDb manager "root"
+            _ <- DM.mapMethodToFlowsCached manager "root" collection before method
+            mappings <- DM.mapMethodToFlowsCached manager "root" collection edited method
+            reachedFlows mappings `shouldBe` [bfId methane]
+
         it "drops a dependent's cached mapping when the dependency changes" $ do
             (manager, root) <- setup []
             _ <-
