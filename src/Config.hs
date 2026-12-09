@@ -86,7 +86,7 @@ module Config (
 
 import Builtin (BuiltinMethod (..), BuiltinTable (..), DataVersion (..), builtinDataVersion, builtinMethodDescription, builtinMethodName, builtinMethods, builtinName)
 import Control.Applicative ((<|>))
-import Control.Monad (forM_, mfilter, unless, when)
+import Control.Monad (filterM, forM_, mfilter, unless, when)
 import Data.Indexing (repeated)
 import Data.List (find, isPrefixOf, isSuffixOf, nub, (\\))
 import Data.List.NonEmpty (NonEmpty)
@@ -926,14 +926,23 @@ its mean), or @minimum@ and @maximum@ (uniform, holding the amount).
 spreadPatchDecoder :: Decoder SpreadPatch
 spreadPatchDecoder = do
     kind <- getField "distribution" :: Decoder Text
-    stated <- case kind of
-        "none" -> pure Nothing
-        "lognormal" -> Just . Lognormal 1 <$> getField "geometric-sd"
-        "normal" -> Just . Normal 1 <$> getField "sd"
-        "triangular" -> fmap Just (Triangular <$> getField "minimum" <*> getField "mode" <*> getField "maximum")
-        "uniform" -> fmap Just (Uniform <$> getField "minimum" <*> getField "maximum")
+    (fields, stated) <- case kind of
+        "none" -> pure ([], pure Nothing)
+        "lognormal" -> pure (["geometric-sd"], Just . Lognormal 1 <$> getField "geometric-sd")
+        "normal" -> pure (["sd"], Just . Normal 1 <$> getField "sd")
+        "triangular" -> pure (["minimum", "mode", "maximum"], fmap Just (Triangular <$> getField "minimum" <*> getField "mode" <*> getField "maximum"))
+        "uniform" -> pure (["minimum", "maximum"], fmap Just (Uniform <$> getField "minimum" <*> getField "maximum"))
         other -> fail ("spread: expected a distribution of none|lognormal|normal|triangular|uniform, got: " <> T.unpack other)
-    maybe (pure DropSpread) (either (fail . T.unpack . ("spread: " <>)) (pure . SetSpread) . spreadAround 1) stated
+    -- A field the distribution does not take is refused rather than dropped:
+    -- a "mode" on a uniform spread says the author meant another shape.
+    stray <- filterM (fmap isJust . (getFieldOpt :: Text -> Decoder (Maybe Value))) (filter (`notElem` fields) spreadFields)
+    unless (null stray) $
+        fail ("spread: a " <> T.unpack kind <> " distribution takes no " <> T.unpack (T.intercalate ", " stray))
+    stated >>= maybe (pure DropSpread) (either (fail . T.unpack . ("spread: " <>)) (pure . SetSpread) . spreadAround 1)
+
+-- | Every field a @spread@ may carry, past its @distribution@.
+spreadFields :: [Text]
+spreadFields = ["geometric-sd", "sd", "minimum", "mode", "maximum"]
 
 exchangePatchMatchDecoder :: Decoder ExchangePatchMatch
 exchangePatchMatchDecoder = do
@@ -1219,7 +1228,7 @@ configKeys =
         keys $
             map plain ["description", "scale", "set-value"]
                 <> [ ("match", keys (map plain ["activity-name-contains", "product-name-contains", "location", "flow-name", "flow-name-contains"]))
-                   , ("spread", keys (map plain ["distribution", "geometric-sd", "sd", "minimum", "mode", "maximum"]))
+                   , ("spread", keys (map plain ("distribution" : spreadFields)))
                    ]
 
 {- | Every key a shape names by name, dotted: what a document has to spell out

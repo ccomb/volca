@@ -505,6 +505,10 @@ spec = do
             withChange ["spread = { distribution = \"uniform\", minimum = 1.2, maximum = 1.5 }"] `shouldSatisfy` isLeft
             withChange ["spread = { distribution = \"pareto\" }"] `shouldSatisfy` isLeft
 
+        it "refuses a field the distribution does not take, rather than drop it" $ do
+            withChange ["spread = { distribution = \"uniform\", minimum = 0.8, mode = 1.0, maximum = 1.2 }"] `shouldSatisfy` isLeft
+            withChange ["spread = { distribution = \"none\", geometric-sd = 1.2 }"] `shouldSatisfy` isLeft
+
         it "rejects a blank part of a name, which every name contains" $
             case decodeDatabase (patched " ") of
                 Left _ -> pure ()

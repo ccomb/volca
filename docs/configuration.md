@@ -103,8 +103,9 @@ licence = "CC-BY-4.0"          # the licence it is published under, by SPDX iden
 # locationAliases = { "FR" = "France" }   # per-database location renames
 
 # Optional patches adjust the amounts a database states, at load time.
-# Selector fields combine with AND; at least one is required. Exactly one of
-# `scale` (multiply) or `set-value` (replace) per patch. A patch reaches the
+# Selector fields combine with AND; at least one is required. At most one of
+# `scale` (multiply) or `set-value` (replace) per patch, and a `spread` (below)
+# when it has neither. A patch reaches the
 # inputs, the emissions, the waste sent to treatment and the avoided products
 # of a process, never the rows saying what it makes. A `set-value` is in the
 # unit the engine records the row in (a SimaPro row written in g is recorded
