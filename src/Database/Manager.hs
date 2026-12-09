@@ -166,6 +166,7 @@ module Database.Manager (
     mapMethodToFlowsCached,
     collectionVocabulary,
     effectiveMethodMappings,
+    readMethodMappings,
     mapMethodToTablesCached,
     mapMethodSetToTablesCached,
     mapMethodToIndexCached,
@@ -283,6 +284,7 @@ import Method.Mapping (
     mtRegionalActivityWeights,
     mtRegionalizedCF,
     projectRegionalFlows,
+    readMappings,
     reweigh,
     spreadLocatedRows,
     withSynonymNames,
@@ -1114,10 +1116,11 @@ cacheIfCurrent manager (CollectionName name) methods write = do
     replacedIn :: [Method] -> Method -> Bool
     replacedIn held method = any (\h -> methodId h == methodId method && h /= method) held
 
-{- | The mappings scoring actually uses: the cached cascade result expanded
-with the database's synonym fan-out and the configured substance edges.
-Diagnostics (flow-mapping endpoints, coverage audits) must read THIS rather
-than the raw cascade, or they under-report what the score tables contain.
+{- | The mappings the score tables are built from: the cached cascade result
+expanded with the database's synonym fan-out and the configured substance
+edges. The expansions attach a line to flows that do not read it, which the
+tables leave out; a diagnostic that lists what a flow reads takes
+'readMethodMappings' instead.
 
 Uses the database's frozen-at-load-time synonym DB, which holds the curated
 registry plus any source the user had explicitly activated at load time
@@ -1139,6 +1142,19 @@ effectiveMethodMappings manager dbName collection db method = do
                 projectRegionalFlows synDB (clByUUID closure) $
                     expandSynonymMappings synDB (clByName closure) $
                         spreadLocatedRows (clByName closure) mappings
+
+{- | The pairs of 'effectiveMethodMappings' in which the flow reads the line,
+by the placing the score tables are built with: what the factor listing and
+the coverage report show, so that neither names a factor the score never
+applies.
+-}
+readMethodMappings :: DatabaseManager -> Text -> CollectionName -> Database -> Method -> IO [(MethodCF, Maybe Resolution)]
+readMethodMappings manager dbName collection db method = do
+    expanded <- effectiveMethodMappings manager dbName collection db method
+    cmap <- getMergedCompartmentMap manager
+    vocabulary <- collectionVocabulary manager collection cmap method
+    let placing = Placing cmap (withSynonymNames (fromMaybe emptySynonymDB (dbSynonymDB db)) vocabulary)
+    pure (readMappings placing expanded)
 
 -- | Cached prepared CF tables: built once per (db, method), reused across inventories.
 mapMethodToTablesCached :: DatabaseManager -> Text -> CollectionName -> Database -> Method -> IO MethodTables
@@ -4620,7 +4636,7 @@ databaseCoverageReport manager dbName mCollection = do
     collectionBridgesFor db (collName, mc) = do
         let methods = mcMethods mc
         tables <- mapM (mapMethodToTablesCached manager dbName (CollectionName collName) db) methods
-        mappings <- mapM (effectiveMethodMappings manager dbName (CollectionName collName) db) methods
+        mappings <- mapM (readMethodMappings manager dbName (CollectionName collName) db) methods
         let characterized = S.size (S.unions (map (\t -> characterizedFlowIds (dbUnits db) t (dbBioFlows db)) tables))
             total = fromIntegral (dbBiosphereCount db)
         pure (Coverage.collectionBridges collName total characterized mappings)

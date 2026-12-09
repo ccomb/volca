@@ -3458,7 +3458,7 @@ callGetCharacterization dbManager rid args = runTool rid $ do
         lim = fromMaybe 20 (intArg "limit" args)
         flowQ = textArg "flow" args
         queryLower = fmap T.toLower flowQ
-    mappings <- liftIO $ DM.mapMethodToFlowsCached dbManager dbName collection db method
+    mappings <- liftIO $ DM.readMethodMappings dbManager dbName collection db method
     let matched =
             [ (cf, f, strat)
             | (cf, Just (Resolution f strat)) <- mappings
