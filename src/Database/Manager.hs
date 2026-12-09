@@ -24,10 +24,8 @@ module Database.Manager (
     DependencyStatus (..),
     MethodCollectionStatus (..),
     RefDataStatus (..),
-    DirectoryFormat (..),
 
     -- * Format detection
-    detectDirectoryFormat,
     resolveDataPath,
     withExtracted,
 
@@ -403,7 +401,7 @@ import Database.History (Carried (..))
 import qualified Database.Journal as Journal
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases)
-import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory, listDirectoryRecursive)
+import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
 import ILCD.Common (Indexed (..))
@@ -2736,111 +2734,42 @@ loadDatabaseFromConfigWithCrossDB dbConfig synonymDB unitConfig cachePolicy othe
                     , source
                     )
 
--- | Detected format of a database directory
-
-{- | What shape of source a path holds, as far as picking the thing to hand
-the loader goes. The distinction that matters is whether the loader wants one
-file (a CSV export, a workbook) or the directory itself (an EcoSpold package,
-an ILCD tree); 'dataFileExtension' is where that is decided.
--}
-data DirectoryFormat = FormatSpold | FormatXML | FormatCSV | FormatExcel | FormatOpenLca | FormatILCD | FormatUnknown
-    deriving (Show, Eq, Bounded, Enum)
-
 {- | The extension whose file inside a source directory the loader is handed,
-for the formats that name one file rather than a tree. 'Nothing' means hand
-over the directory.
-
-The file branch of 'detectDirectoryFormat' keeps its own extension literals;
-these two lists are not tied together, only the constructor set is.
+for the formats that name one file rather than a tree (a CSV export, a
+workbook). 'Nothing' means hand over the directory.
 -}
-dataFileExtension :: DirectoryFormat -> Maybe String
+dataFileExtension :: Upload.DatabaseFormat -> Maybe String
 dataFileExtension fmt = case fmt of
-    FormatCSV -> Just ".csv"
-    FormatExcel -> Just ".xlsx"
-    FormatSpold -> Nothing
-    FormatXML -> Nothing
-    FormatOpenLca -> Nothing
-    FormatILCD -> Nothing
-    FormatUnknown -> Nothing
+    Upload.SimaProCSV -> Just ".csv"
+    Upload.BrightwayExcel -> Just ".xlsx"
+    Upload.EcoSpold1 -> Nothing
+    Upload.EcoSpold2 -> Nothing
+    Upload.ILCDProcess -> Nothing
+    Upload.OpenLcaPackage -> Nothing
+    Upload.OpenLcaImpactCategory -> Nothing
+    Upload.ColumnarCSV -> Nothing
+    Upload.UnknownFormat -> Nothing
 
 {- | How a refusal names what it would have accepted. Derived from the
-detector rather than written out, so a format added there cannot go missing
+format type rather than written out, so a format added there cannot go missing
 from the sentence a user reads.
 -}
 supportedSourceFormats :: Text
 supportedSourceFormats =
     T.intercalate ", " (mapMaybe label [minBound .. maxBound])
   where
-    label :: DirectoryFormat -> Maybe Text
+    label :: Upload.DatabaseFormat -> Maybe Text
     label f = case f of
-        FormatSpold -> Just "EcoSpold v2 (.spold)"
-        FormatXML -> Just "EcoSpold v1 (.xml)"
-        FormatCSV -> Just "SimaPro CSV (.csv)"
-        FormatExcel -> Just "Brightway Excel (.xlsx)"
-        FormatOpenLca -> Just "openLCA package (openlca.json)"
-        FormatILCD -> Just "ILCD"
-        FormatUnknown -> Nothing
-
--- | Detect the format of files in a directory
-detectDirectoryFormat :: FilePath -> IO DirectoryFormat
-detectDirectoryFormat path = do
-    isFile <- doesFileExist path
-    if isFile
-        then return (fileFormat (map toLower (takeExtension path)))
-        else do
-            isDir <- doesDirectoryExist path
-            if isDir then directoryFormat else return FormatUnknown
-  where
-    fileFormat :: String -> DirectoryFormat
-    fileFormat ext = case ext of
-        ".csv" -> FormatCSV
-        ".xlsx" -> FormatExcel
-        ".spold" -> FormatSpold
-        ".xml" -> FormatXML
-        _ -> FormatUnknown
-
-    directoryFormat :: IO DirectoryFormat
-    directoryFormat =
-        firstMatch
-            [ -- Ahead of ILCD: an openLCA package has a processes/ folder too.
-              (FormatOpenLca, doesFileExist (path </> "openlca.json"))
-            , (FormatILCD, doesDirectoryExist (path </> "processes"))
-            , -- EcoSpold packages keep their datasets in a subdirectory (e.g.
-              -- ecoinvent's datasets/*.spold), so probe for .spold recursively.
-              -- Otherwise a sibling FilenameToActivityLookup.csv at the package
-              -- root masks them and the database misdetects as SimaPro CSV,
-              -- silently loading zero activities.
-              (FormatSpold, containsExtensionDeep ".spold" path)
-            , -- A workbook is probed the same way and for the same reason:
-              -- zipping a folder puts it one level down, and a sheet exported
-              -- beside it as CSV would otherwise mask it. Ahead of .csv, which
-              -- is the order 'Database.Upload.detectDatabaseFormat' uses - the
-              -- two must agree or a source is announced as one format and
-              -- parsed as another.
-              (FormatExcel, containsExtensionDeep ".xlsx" path)
-            , (FormatCSV, hasTopLevelExtension ".csv")
-            , (FormatXML, hasTopLevelExtension ".xml")
-            ]
-
-    -- One listing per probe rather than one shared listing: the two that reach
-    -- here are the last two, and both are cheap next to the recursive walks above.
-    hasTopLevelExtension :: String -> IO Bool
-    hasTopLevelExtension ext =
-        elem ext . map (map toLower . takeExtension) <$> Upload.sourceEntries path
-
-    -- No fallback guess: a directory matching no probe stays FormatUnknown.
-    firstMatch :: [(DirectoryFormat, IO Bool)] -> IO DirectoryFormat
-    firstMatch [] = return FormatUnknown
-    firstMatch ((fmt, probe) : rest) = probe >>= \b -> if b then return fmt else firstMatch rest
-
-{- | Recursively test whether the directory tree rooted at @path@ contains at
-least one file with the given (lowercased) extension. Lets dataset files in a
-subdirectory drive format detection even when an unrelated file sits at the
-package root (e.g. ecoinvent's datasets/*.spold beside a root CSV).
--}
-containsExtensionDeep :: String -> FilePath -> IO Bool
-containsExtensionDeep ext =
-    fmap (any ((== ext) . map toLower . takeExtension)) . listDirectoryRecursive
+        Upload.EcoSpold2 -> Just "EcoSpold v2 (.spold)"
+        Upload.EcoSpold1 -> Just "EcoSpold v1 (.xml)"
+        Upload.SimaProCSV -> Just "SimaPro CSV (.csv)"
+        Upload.BrightwayExcel -> Just "Brightway Excel (.xlsx)"
+        Upload.OpenLcaPackage -> Just "openLCA package (openlca.json)"
+        Upload.ILCDProcess -> Just "ILCD"
+        -- Methods, not databases.
+        Upload.OpenLcaImpactCategory -> Nothing
+        Upload.ColumnarCSV -> Nothing
+        Upload.UnknownFormat -> Nothing
 
 -- | Files in a directory carrying the given (lowercased) extension.
 findFilesWithExtension :: String -> FilePath -> IO [FilePath]
@@ -2857,7 +2786,7 @@ one, otherwise the single file of this format inside the directory.
 A refusal names the extension it looked for rather than saying "no CSV", so a
 workbook source that holds no workbook does not report a missing CSV.
 -}
-narrowToDataFile :: DirectoryFormat -> FilePath -> IO (Either Text FilePath)
+narrowToDataFile :: Upload.DatabaseFormat -> FilePath -> IO (Either Text FilePath)
 narrowToDataFile fmt path = case dataFileExtension fmt of
     Nothing -> pure (Right path)
     Just ext ->
@@ -2941,25 +2870,30 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
         if not isFile && not isDir
             then return $ Left $ "Source path does not exist: " <> T.pack rlSourcePath
             else do
-                format <- detectDirectoryFormat path
+                format <- Upload.detectDatabaseFormat path
                 case format of
                     -- A CSV export and a workbook each name one file, where the
                     -- other formats name a directory; the parsing itself, and
                     -- the pass over the dependencies, are Loader's business for
                     -- all of them alike.
-                    FormatCSV -> narrowToDataFile format path >>= either (pure . Left) loadStructured
-                    FormatExcel -> narrowToDataFile format path >>= either (pure . Left) loadStructured
-                    FormatUnknown ->
-                        return $
-                            Left $
-                                "No supported database files found in: "
-                                    <> T.pack path
-                                    <> ". Supported formats: "
-                                    <> supportedSourceFormats
-                    FormatSpold -> loadStructured path
-                    FormatXML -> loadStructured path
-                    FormatOpenLca -> loadStructured path
-                    FormatILCD -> loadStructured path
+                    Upload.SimaProCSV -> narrowToDataFile format path >>= either (pure . Left) loadStructured
+                    Upload.BrightwayExcel -> narrowToDataFile format path >>= either (pure . Left) loadStructured
+                    Upload.EcoSpold2 -> loadStructured path
+                    Upload.EcoSpold1 -> loadStructured path
+                    Upload.OpenLcaPackage -> loadStructured path
+                    Upload.ILCDProcess -> loadStructured path
+                    Upload.OpenLcaImpactCategory -> noDatabase path
+                    Upload.ColumnarCSV -> noDatabase path
+                    Upload.UnknownFormat -> noDatabase path
+
+    noDatabase :: FilePath -> IO (Either Text (Database, LoadSource))
+    noDatabase path =
+        return $
+            Left $
+                "No supported database files found in: "
+                    <> T.pack path
+                    <> ". Supported formats: "
+                    <> supportedSourceFormats
 
     loadStructured :: FilePath -> IO (Either Text (Database, LoadSource))
     loadStructured path = do
@@ -4146,7 +4080,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         rather than the directory holding it. Either way the loader gets a
         path: a source that holds no file of its own format is left to produce
         the error it produces anyway. -}
-        format <- liftIO $ detectDirectoryFormat path
+        format <- liftIO $ Upload.detectDatabaseFormat path
         loadPath <- liftIO $ fromRight path <$> narrowToDataFile format path
         synonymDB <- liftIO $ getMergedSynonymDB manager
         let unitConfig = biUnitConfig inputs
@@ -5006,16 +4940,8 @@ discoverCandidatePaths dbConfig = do
         format <- Upload.detectDatabaseFormat dir
         count <- Upload.countDataFilesIn dir
         let rel = makeRelativePath uploadRoot dir
-            label = case format of
-                Upload.EcoSpold2 -> "EcoSpold 2"
-                Upload.EcoSpold1 -> "EcoSpold 1"
-                Upload.SimaProCSV -> "SimaPro CSV"
-                Upload.ILCDProcess -> "ILCD"
-                Upload.OpenLcaImpactCategory -> "openLCA JSON-LD"
-                Upload.OpenLcaPackage -> "openLCA package"
-                Upload.BrightwayExcel -> "Brightway Excel"
-                Upload.ColumnarCSV -> "Columnar CSV"
-                Upload.UnknownFormat -> "Unknown"
+            -- The candidate list has always said "Unknown" where the stored format says "".
+            label = fromMaybe "Unknown" (detectedFormatLabel format)
         return PathCandidate{pcPath = T.pack rel, pcFormat = label, pcFileCount = count}
   where
     -- Simple relative path: strip upload root prefix
