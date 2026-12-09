@@ -157,7 +157,7 @@ writing it or reading someone else's.
 - Never write hand-maintained counts, versions, or enumerations the code already knows – state the naming rule and point at the source of truth (`versions.env`, `API.Resources`, `volca dump-mcp-tools`, `volca dump-config-schema`).
 
 ### Commits & PRs
-- NEVER use `git add -A` – always add specific files explicitly.
+- Add files by name, never `git add -A`.
 - **Keep commit messages tight**: explain *why* the change was made and any non-obvious technical choices; don't restate the diff. Subject line + a few short paragraphs max.
 - **Atomic commits – one subject per commit.** If the message needs "and also", split it.
 - One PR = one subject.
