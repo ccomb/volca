@@ -744,6 +744,10 @@ History of manual bumps:
 - 104: an exchange patch may change a line's spread (ExchangePatch's xpOp
      became xpChange), and the patches a database was built with are stored
      with it.
+- 105: an empty location hierarchy links with no hierarchy at load and at a
+     staged relink, as it already did at a relink of a loaded database,
+     instead of falling back to the built-in one. Nothing changes type, so a
+     cache written just before would keep links only that fallback made.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -751,7 +755,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 104
+     in hi `xor` lo `xor` 105
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -2241,7 +2245,7 @@ loadDatabaseWithCrossDBLinking ::
     [IndexedDatabase] ->
     -- | Synonym database for name matching
     SynonymDB ->
-    -- | Location hierarchy (empty = use built-in)
+    -- | Location hierarchy (empty = no hierarchy)
     M.Map Location [Location] ->
     -- | Geography policy for this database
     GeographyPolicy ->
@@ -2369,21 +2373,9 @@ fixActivityLinksWithCrossDB indexedDbs synonymDB unitConfig locationHier policy 
                         (T.unpack (idbName idb))
                         (M.size (idbByProductName idb))
 
-            -- Build the linking context with pre-built indexes
-            let linkingCtx =
-                    LinkingContext
-                        { lcIndexedDatabases = indexedDbs
-                        , lcSynonymDB = synonymDB
-                        , lcUnitConfig = unitConfig
-                        , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHier
-                        , lcGeographyPolicy = policy
-                        , lcSupplierAliases = emptyAliasMap
-                        }
-
-            -- Process all activities to find cross-DB links
+            -- The same linking a later relink runs, so the two cannot drift apart.
             reportProgress Info "Finding cross-database suppliers..."
-            let !stats' = findAllCrossDBLinks linkingCtx db
+            let !stats' = relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy emptyAliasMap db
 
             -- Report statistics
             reportCrossDBLinkingStats db stats'
