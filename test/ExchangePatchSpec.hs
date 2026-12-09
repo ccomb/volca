@@ -22,9 +22,11 @@ import Types (
     ExchangePatchMatch (..),
     FileReading (..),
     LocationSource (..),
+    PatchChange (..),
     PatchOp (..),
     ReferenceConvention (..),
     SimpleDatabase (..),
+    SpreadPatch (..),
     SupplierClaim (..),
     TechRole (..),
     TechnosphereFlow (..),
@@ -33,7 +35,9 @@ import Types (
     exchangeFlowId,
     exchangeFormula,
     exchangeIsReference,
+    exchangeSpread,
     exchanges,
+    lognormalSpread,
     noDates,
     noDocumentation,
     noEdition,
@@ -42,6 +46,7 @@ import Types (
     scaleExchange,
     toSimpleDatabase,
     withAmount,
+    withSpread,
  )
 import UnitConversion (defaultUnitConfig)
 
@@ -194,7 +199,7 @@ emptyMatch =
         }
 
 patchOf :: ExchangePatchMatch -> ExchangePatch
-patchOf selector = ExchangePatch{xpDescription = Nothing, xpMatch = selector, xpOp = SetValueTo 0}
+patchOf selector = ExchangePatch{xpDescription = Nothing, xpMatch = selector, xpChange = ChangeAmount (SetValueTo 0) Nothing}
 
 -- | Every (flow id, amount) the database states, process by process, in fixture order.
 amounts :: SimpleDatabase -> [(UUID, Double)]
@@ -269,9 +274,25 @@ spec = do
             amounts patched `shouldBe` amounts fixture
 
         it "scales rather than replaces where the patch says so" $ do
-            let patch = (patchOf emptyMatch{xpmLocation = Just "FR", xpmFlowName = Just "Pyrene"}){xpOp = ScaleBy 0.6}
+            let patch = (patchOf emptyMatch{xpmLocation = Just "FR", xpmFlowName = Just "Pyrene"}){xpChange = ChangeAmount (ScaleBy 0.6) Nothing}
                 (patched, _) = applyExchangePatches [patch] fixture
             lookup pyreneId (reverse (amounts patched)) `shouldBe` Just 0.3
+
+    describe "the distribution of a patched line" $ do
+        let Right wide = lognormalSpread 1.5
+            Right narrow = lognormalSpread 1.1
+            pyreneFR = emptyMatch{xpmLocation = Just "FR", xpmFlowName = Just "Pyrene"}
+            spreads change = [(exchangeFlowId ex, exchangeSpread ex) | act <- M.elems (sdbActivities (fst (applyExchangePatches [(patchOf pyreneFR){xpChange = change}] spread))), ex <- exchanges act, not (exchangeIsReference ex)]
+            spread = fixture{sdbActivities = M.map (\act -> act{activityLines = packExchanges (map (withSpread (Just wide)) (exchanges act))}) (sdbActivities fixture)}
+        it "gives the matched line the spread the patch states, and leaves the others theirs" $
+            spreads (ChangeSpread (SetSpread narrow))
+                `shouldBe` [(creosoteId, Just wide), (pyreneId, Just wide), (dioxideId, Just wide), (pyreneId, Just narrow)]
+        it "takes the matched line's spread away" $
+            lookup pyreneId (reverse (spreads (ChangeSpread DropSpread))) `shouldBe` Just Nothing
+        it "keeps the line's spread, relative to its amount, when the patch changes the amount alone" $
+            lookup pyreneId (reverse (spreads (ChangeAmount (ScaleBy 0.6) Nothing))) `shouldBe` Just (Just wide)
+        it "changes the amount and the spread together" $
+            lookup pyreneId (reverse (spreads (ChangeAmount (SetValueTo 2) (Just (SetSpread narrow))))) `shouldBe` Just (Just narrow)
 
     describe "the formula of a patched line" $ do
         let named = (emission 4 dioxideId){bioFormula = Just (ExchangeFormula (Just "co2") "2 * a")}
@@ -288,7 +309,7 @@ spec = do
                     ExchangePatch
                         { xpDescription = Nothing
                         , xpMatch = emptyMatch{xpmActivityNameContains = Just "market for product A", xpmFlowName = Just "product B"}
-                        , xpOp = ScaleBy 0.5
+                        , xpChange = ChangeAmount (ScaleBy 0.5) Nothing
                         }
                 built :: SimpleDatabase -> BuildInputs -> IO Database
                 built sdb inputs = either (fail . T.unpack) pure =<< buildDatabaseWithMatrices inputs sdb

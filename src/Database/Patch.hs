@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Declarative, idempotent adjustments to the amounts a database states,
@@ -29,12 +30,14 @@ import Types (
     Exchange (..),
     ExchangePatch (..),
     ExchangePatchMatch (..),
+    PatchChange (..),
     PatchOp (..),
     SimpleDatabase (..),
+    SpreadPatch (..),
     TechnosphereFlow (..),
     UUID,
     WasteFlow (..),
-    describePatchOp,
+    describePatchChange,
     exchangeFlowId,
     exchangeIsProductOutput,
     exchangeIsReference,
@@ -42,6 +45,7 @@ import Types (
     packExchanges,
     scaleExchange,
     withAmount,
+    withSpread,
  )
 
 -- | What a selector reads of the process an exchange belongs to.
@@ -107,13 +111,24 @@ patchExchange :: M.Map UUID Text -> ExchangePatch -> ProcessNames -> Exchange ->
 patchExchange names patch process exchange
     | exchangeIsReference exchange || exchangeIsProductOutput exchange = (exchange, False)
     | exchangeMatches (xpMatch patch) process (M.lookup (exchangeFlowId exchange) names) =
-        (patchedBy (xpOp patch) exchange, True)
+        (patchedBy (xpChange patch) exchange, True)
     | otherwise = (exchange, False)
 
--- | A scale keeps the formula true by scaling it too; a set value replaces what gave the amount.
-patchedBy :: PatchOp -> Exchange -> Exchange
-patchedBy (ScaleBy factor) = scaleExchange factor
-patchedBy (SetValueTo value) = withAmount value
+{- | A scale keeps the formula true by scaling it too; a set value replaces
+what gave the amount. A distribution left as it is follows the new amount,
+being relative to it.
+-}
+patchedBy :: PatchChange -> Exchange -> Exchange
+patchedBy = \case
+    ChangeAmount op spread -> maybe id respread spread . amountBy op
+    ChangeSpread spread -> respread spread
+  where
+    amountBy :: PatchOp -> Exchange -> Exchange
+    amountBy (ScaleBy factor) = scaleExchange factor
+    amountBy (SetValueTo value) = withAmount value
+    respread :: SpreadPatch -> Exchange -> Exchange
+    respread (SetSpread spread) = withSpread (Just spread)
+    respread DropSpread = withSpread Nothing
 
 {- | Does this exchange match the selector? Every field the selector sets must
 match (conjunction); an unset field imposes no constraint. The flow name is
@@ -138,7 +153,7 @@ given, else a rendering of the selector and operation.
 describeExchangePatch :: ExchangePatch -> Text
 describeExchangePatch patch = case xpDescription patch of
     Just description -> description
-    Nothing -> describeMatch (xpMatch patch) <> " " <> describePatchOp (xpOp patch)
+    Nothing -> describeMatch (xpMatch patch) <> " " <> describePatchChange (xpChange patch)
 
 describeMatch :: ExchangePatchMatch -> Text
 describeMatch selector =

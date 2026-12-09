@@ -116,6 +116,14 @@ licence = "CC-BY-4.0"          # the licence it is published under, by SPDX iden
 #   match = { product-name-contains = "trellis", flow-name-contains = "creosote" }
 #   # other selectors: activity-name-contains, location (exact), flow-name (exact)
 #   set-value = 0.0
+#
+# A patch may also give the matched lines a distribution for Monte Carlo, as
+# factors of their amount, with or without `scale` or `set-value`; a line's
+# distribution is kept relative to its amount, so one left alone follows it:
+#   spread = { distribution = "lognormal", geometric-sd = 1.2 }
+#   # normal: sd (a share of the amount); triangular: minimum, mode, maximum
+#   # (1 their mode or their mean); uniform: minimum, maximum (around 1);
+#   # distribution = "none" takes the lines' distribution away
 
 [[methods]]
 name = "EF-3.1"

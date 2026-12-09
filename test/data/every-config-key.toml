@@ -56,6 +56,15 @@ set-value = 0.0
 [[databases.patches]]
 match = { flow-name = "Other" }
 scale = 0.5
+spread = { distribution = "lognormal", geometric-sd = 1.2 }
+
+[[databases.patches]]
+match = { flow-name = "Third" }
+spread = { distribution = "triangular", minimum = 0.8, mode = 1.0, maximum = 1.2 }
+
+[[databases.patches]]
+match = { flow-name = "Fourth" }
+spread = { distribution = "normal", sd = 0.1 }
 
 [[databases]]
 name = "own"

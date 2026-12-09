@@ -108,7 +108,7 @@ import System.Environment (lookupEnv)
 import System.FilePath (isAbsolute, normalise, takeDirectory, takeFileName, (</>))
 import TOML (DecodeTOML (..), Decoder, TOMLError, Table, Value (..), decode, decodeFile, getArrayOf, getField, getFieldWith)
 import qualified TOML
-import Types (AddedAt, ClassificationFilter (..), ClassificationMatch (..), ClassificationMode (..), ExchangePatch (..), ExchangePatchMatch (..), FileReading (..), GeographyPolicy (..), Licence, LicenceKeys (..), PatchOp (..), Reading (..), Release (..), Requirement, licenceFromKeys, parseFileReading, readClassificationMode)
+import Types (AddedAt, ClassificationFilter (..), ClassificationMatch (..), ClassificationMode (..), ExchangePatch (..), ExchangePatchMatch (..), FileReading (..), GeographyPolicy (..), Licence, LicenceKeys (..), PatchChange (..), PatchOp (..), Reading (..), Release (..), Requirement, SpreadPatch (..), Uncertainty (..), licenceFromKeys, parseFileReading, readClassificationMode, spreadAround)
 
 -- | A single classification filter entry (system + value)
 data ClassificationEntry = ClassificationEntry
@@ -909,8 +909,31 @@ exchangePatchDecoder :: Decoder ExchangePatch
 exchangePatchDecoder = do
     xpDescription <- getFieldOpt "description"
     xpMatch <- getFieldWith exchangePatchMatchDecoder "match"
-    xpOp <- patchOpDecoder
+    op <- optionalPatchOp
+    spread <- getFieldOptWith spreadPatchDecoder "spread"
+    xpChange <- case (op, spread) of
+        (Just amount, _) -> pure (ChangeAmount amount spread)
+        (Nothing, Just alone) -> pure (ChangeSpread alone)
+        (Nothing, Nothing) -> fail "patch: one of 'scale' or 'set-value', or a 'spread', is required, none was set"
     pure ExchangePatch{..}
+
+{- | A patch's @spread@, as factors of the amount: @distribution@ names the
+shape, then @geometric-sd@ (lognormal), @sd@ (normal, as a share of the
+amount), @minimum@, @mode@ and @maximum@ (triangular, the amount its mode or
+its mean), or @minimum@ and @maximum@ (uniform, holding the amount).
+@distribution = "none"@ takes the line's distribution away.
+-}
+spreadPatchDecoder :: Decoder SpreadPatch
+spreadPatchDecoder = do
+    kind <- getField "distribution" :: Decoder Text
+    stated <- case kind of
+        "none" -> pure Nothing
+        "lognormal" -> Just . Lognormal 1 <$> getField "geometric-sd"
+        "normal" -> Just . Normal 1 <$> getField "sd"
+        "triangular" -> fmap Just (Triangular <$> getField "minimum" <*> getField "mode" <*> getField "maximum")
+        "uniform" -> fmap Just (Uniform <$> getField "minimum" <*> getField "maximum")
+        other -> fail ("spread: expected a distribution of none|lognormal|normal|triangular|uniform, got: " <> T.unpack other)
+    maybe (pure DropSpread) (either (fail . T.unpack . ("spread: " <>)) (pure . SetSpread) . spreadAround 1) stated
 
 exchangePatchMatchDecoder :: Decoder ExchangePatchMatch
 exchangePatchMatchDecoder = do
@@ -939,13 +962,17 @@ substringSelector key = getFieldOpt key >>= traverse nonBlank
 from the same decoder is what keeps the two patch kinds saying the same thing.
 -}
 patchOpDecoder :: Decoder PatchOp
-patchOpDecoder = do
+patchOpDecoder = optionalPatchOp >>= maybe (fail "patch: exactly one of 'scale' or 'set-value' is required, neither was set") pure
+
+-- | A patch's @scale@ or @set-value@, if it states one; both is refused.
+optionalPatchOp :: Decoder (Maybe PatchOp)
+optionalPatchOp = do
     mScale <- getFieldOpt "scale"
     mSetValue <- getFieldOpt "set-value"
     case (mScale, mSetValue) of
-        (Just s, Nothing) -> pure (ScaleBy s)
-        (Nothing, Just v) -> pure (SetValueTo v)
-        (Nothing, Nothing) -> fail "patch: exactly one of 'scale' or 'set-value' is required, neither was set"
+        (Just s, Nothing) -> pure (Just (ScaleBy s))
+        (Nothing, Just v) -> pure (Just (SetValueTo v))
+        (Nothing, Nothing) -> pure Nothing
         (Just _, Just _) -> fail "patch: exactly one of 'scale' or 'set-value' is required, both were set"
 
 instance DecodeTOML ScoringSetConfig where
@@ -1191,7 +1218,9 @@ configKeys =
     exchangePatch =
         keys $
             map plain ["description", "scale", "set-value"]
-                <> [("match", keys (map plain ["activity-name-contains", "product-name-contains", "location", "flow-name", "flow-name-contains"]))]
+                <> [ ("match", keys (map plain ["activity-name-contains", "product-name-contains", "location", "flow-name", "flow-name-contains"]))
+                   , ("spread", keys (map plain ["distribution", "geometric-sd", "sd", "minimum", "mode", "maximum"]))
+                   ]
 
 {- | Every key a shape names by name, dotted: what a document has to spell out
 to exercise the whole of it.

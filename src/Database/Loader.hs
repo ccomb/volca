@@ -742,6 +742,9 @@ History of manual bumps:
      (a part of a line split among suppliers, an amount a formula
      recomputes), which it used to leave fixed or, for bounds, spread around
      the wrong value. Nothing changes type.
+- 104: an exchange patch may change a line's spread (ExchangePatch's xpOp
+     became xpChange), and the patches a database was built with are stored
+     with it.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -749,7 +752,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 103
+     in hi `xor` lo `xor` 104
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

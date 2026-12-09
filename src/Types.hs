@@ -2178,6 +2178,37 @@ describePatchOp :: PatchOp -> Text
 describePatchOp (ScaleBy s) = "(scale ×" <> T.pack (show s) <> ")"
 describePatchOp (SetValueTo v) = "(set-value " <> T.pack (show v) <> ")"
 
+{- | What a patch does to the distribution of the lines it matched: give them
+one, as factors of their amount, or take theirs away.
+-}
+data SpreadPatch
+    = -- | The same spread on every matched line (TOML: @spread = { distribution = "lognormal", geometric-sd = 1.2 }@).
+      SetSpread !Spread
+    | -- | No spread: the amount stays fixed (TOML: @spread = { distribution = "none" }@).
+      DropSpread
+    deriving (Eq, Show, Generic, NFData, Store)
+
+{- | What an exchange patch changes: the amount, with its distribution left
+as it is or changed too, or the distribution alone. A patch that changes
+nothing has no value of this type. A distribution is kept relative to the
+amount, so one left as it is follows a scaled or replaced amount.
+-}
+data PatchChange
+    = ChangeAmount !PatchOp !(Maybe SpreadPatch)
+    | ChangeSpread !SpreadPatch
+    deriving (Eq, Show, Generic, NFData, Store)
+
+-- | How a patch's change reads in a log line.
+describePatchChange :: PatchChange -> Text
+describePatchChange = \case
+    ChangeAmount op spread -> describePatchOp op <> maybe "" ((" " <>) . describeSpreadPatch) spread
+    ChangeSpread spread -> describeSpreadPatch spread
+  where
+    describeSpreadPatch :: SpreadPatch -> Text
+    describeSpreadPatch = \case
+        SetSpread spread -> "(spread " <> T.pack (show (uncertaintyAt 1 spread)) <> " of the amount)"
+        DropSpread -> "(no spread)"
+
 {- | Selector picking which exchanges an 'ExchangePatch' touches. Every field
 set must match (conjunction); a selector with no field set is rejected by the
 decoder, since a patch crossing every exchange of a database is a mistake
@@ -2217,13 +2248,14 @@ wrote it: the SimaPro and Brightway Excel readers bring every row to the
 reference unit of its dimension (a row written in grams is recorded in
 kilograms), and a multi-output block is already divided into its processes. A
 @scale@ reads the same either way; a @set-value@ is stated in the recorded
-unit, and lands whole on every one of those processes.
+unit, and lands whole on every one of those processes. A @spread@ is stated
+as factors of the amount, so it reads the same either way too.
 -}
 data ExchangePatch = ExchangePatch
     { xpDescription :: !(Maybe Text)
     -- ^ Free-text note on why this patch exists, surfaced in load logs.
     , xpMatch :: !ExchangePatchMatch
-    , xpOp :: !PatchOp
+    , xpChange :: !PatchChange
     }
     deriving (Eq, Show, Generic, NFData, Store)
 
