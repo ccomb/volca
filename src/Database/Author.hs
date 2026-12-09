@@ -1561,16 +1561,20 @@ data SupplierUnit
     | -- | no reference with a named unit: nothing to default to or convert into
       NoReferenceUnit
 
-{- | Read from the unit name of the first produced reference and that of the
-first reference either way. The produced one wins even when a reference input
-is listed before it. An empty name counts as no unit, so a producer whose unit
-row has an empty name reads as the reference after it, or as none.
+{- | Read from the unit name of the provider's first produced reference, and
+else that of its first reference either way: the produced one wins even when a
+reference input is listed before it. An empty name counts as no unit, so a
+producer whose unit row has an empty name reads as the reference after it, or
+as none.
 -}
-readSupplierUnit :: Text -> Text -> SupplierUnit
-readSupplierUnit produced anyRef
+supplierUnitOf :: Database -> Activity -> SupplierUnit
+supplierUnitOf db act
     | not (T.null produced) = ProducedIn produced
     | not (T.null anyRef) = TreatedIn anyRef
     | otherwise = NoReferenceUnit
+  where
+    produced = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
+    anyRef = refUnitOf db act exchangeIsReference
 
 {- | Where a resolved provider lives, and what a foreign one obliges the edited
 database to adopt.
@@ -1604,10 +1608,7 @@ resolveSupplier ctx provider =
         pure
             Supplier
                 { supKey = uncurry ProcessRef key
-                , supUnit =
-                    readSupplierUnit
-                        (refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e)))
-                        (refUnitOf db act exchangeIsReference)
+                , supUnit = supplierUnitOf db act
                 , supHome = case home of
                     OwnDatabase -> OwnDatabase
                     Dependency _ -> Dependency (declaredFlow db (snd key))
