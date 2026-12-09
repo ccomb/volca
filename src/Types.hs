@@ -166,7 +166,8 @@ mediumText = \case
 ignored; @raw@, @resource@ and @resources@ are the three ways the formats name
 'NaturalResource', and a file that states the direction as well as the medium
 (@emissions to air@, or @emission to air@ as openLCA writes it) names the same
-three emission media as the bare words do.
+three emission media as the bare words do. @final waste flows@ is SimaPro's
+section for 'Waste', which openLCA keeps as a category.
 
 'Left' names the string it could not place, so an unknown medium is reported
 rather than turned into a flow that quietly belongs nowhere.
@@ -189,6 +190,7 @@ parseMedium raw = case T.toLower (T.strip raw) of
     "inventory indicator" -> Right InventoryIndicator
     "economic" -> Right Economic
     "waste" -> Right Waste
+    "final waste flows" -> Right Waste
     "social" -> Right Social
     "immaterial emission" -> Right Immaterial
     "immaterial emissions" -> Right Immaterial

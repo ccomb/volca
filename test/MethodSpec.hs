@@ -226,6 +226,14 @@ spec = do
                 , ("'Emissions to sea water' → medium=water", ["Emissions", "Emissions to sea water"], Just ("water", ""))
                 , ("level 2 air subcompartment", ["Emissions", "Emissions to air", "Emissions to air, urban air close to ground"], Just ("air", "urban air close to ground"))
                 , ("level 2 water subcompartment", ["Emissions", "Emissions to water", "Emissions to water, river"], Just ("water", "river"))
+                , ("'Final waste flows' as openLCA files SimaPro's → medium=waste", ["Final waste flows", "unspecified"], Just ("waste", "unspecified"))
+                , ("'Final waste flows' alone → medium=waste", ["Final waste flows"], Just ("waste", ""))
+                , ("a final waste keeps its subcompartment as written", ["Final waste flows", "Landfill"], Just ("waste", "Landfill"))
+                , ("a final waste under a subcompartment that starts like a medium stays a final waste", ["Final waste flows", "Resources recovered"], Just ("waste", "Resources recovered"))
+                , ("SimaPro's air section as openLCA files it → medium=air", ["Emissions to air", "high. pop."], Just ("air", "high. pop."))
+                , ("SimaPro's resources as openLCA files them → medium=natural resource", ["Resources", "in ground"], Just ("natural resource", "in ground"))
+                , ("noise as openLCA files SimaPro's → medium=immaterial emission", ["Non material emissions", "unspecified"], Just ("immaterial emission", "unspecified"))
+                , ("'Resources' then a level naming the medium again keeps the reference reading", ["Resources", "Resources from ground", "Resources in ground"], Just ("natural resource", "in ground"))
                 ]
         mapM_
             ( \(label, input, expected) ->

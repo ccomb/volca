@@ -26,6 +26,7 @@ module ILCDWriterSpec (spec, schemaErrors, primaryDeclarations, supportingDeclar
 
 import Codec.Archive.Zip (ZipOption (OptDestination), extractFilesFromArchive, toArchive)
 import Control.Exception (IOException, try)
+import Control.Monad (forM_)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -1115,7 +1116,17 @@ spec = describe "ILCD.Writer round-trip" $ do
             refIdxs `shouldBe` [2]
 
         it "rejects a medium the ILCD classification cannot name" $
-            checkILCDExportable (bioMediumDb Waste) `shouldSatisfy` isLeft
+            checkILCDExportable (bioMediumDb Economic) `shouldSatisfy` isLeft
+
+        it "writes a unit process's final waste as an elementary flow filed under Final waste flows, which comes back as it went" $ do
+            let finalWaste sub direction = oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste sub)})) [BiosphereExchange fEmitU 1.0 fUnitU direction "" Nothing Nothing Nothing Nothing, refProductEx]
+            forM_ [(Nothing, Emission), (Just "landfill", Emission), (Nothing, Resource)] $ \(sub, direction) -> do
+                let db = finalWaste sub direction
+                checkILCDExportable db `shouldBe` Right ()
+                schemaErrors (ilcdFiles defaultWriteOptions db) >>= (`shouldBe` "")
+                db' <- roundTrip db
+                map bfCompartment (M.elems (sdbBioFlows db')) `shouldBe` [Just (Compartment Waste sub)]
+                [bioDirection ex | act <- M.elems (sdbActivities db'), ex@BiosphereExchange{} <- exchanges act] `shouldBe` [direction]
 
         it "writes the final waste an LCI result gives out, which comes back as it went" $ do
             let db = asLciResult (bioMediumDb Waste)
@@ -1124,11 +1135,30 @@ spec = describe "ILCD.Writer round-trip" $ do
             map bfCompartment (M.elems (sdbBioFlows db')) `shouldBe` [Just (Compartment Waste Nothing)]
             [bioDirection ex | act <- M.elems (sdbActivities db'), ex@BiosphereExchange{} <- exchanges act] `shouldBe` [Emission]
 
-        it "refuses a final waste taken in, or filed under a subcompartment" $ do
-            let taken = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)})) [BiosphereExchange fEmitU 1.0 fUnitU Resource "" Nothing Nothing Nothing Nothing, refProductEx])
-                filed = asLciResult (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste (Just "landfill"))})) [BiosphereExchange fEmitU 1.0 fUnitU Emission "" Nothing Nothing Nothing Nothing, refProductEx])
-            checkILCDExportable taken `shouldSatisfy` isLeft
-            checkILCDExportable filed `shouldSatisfy` isLeft
+        it "places a flow filed as openLCA files SimaPro's, under the section then the subcompartment" $ do
+            -- The written categorization swapped for the one openLCA writes.
+            let filed level0 level1 = T.concat ["<common:elementaryFlowCategorization><common:category level=\"0\">", level0, "</common:category><common:category level=\"1\">", level1, "</common:category></common:elementaryFlowCategorization>"]
+                asOpenLca block (path, bytes)
+                    | "flows/" `isPrefixOf` path =
+                        let (before, rest) = T.breakOn "<common:elementaryFlowCategorization>" (TE.decodeUtf8 bytes)
+                            (_, after) = T.breakOn "</common:elementaryFlowCategorization>" rest
+                         in (path, if T.null rest then bytes else TE.encodeUtf8 (before <> block <> T.drop (T.length "</common:elementaryFlowCategorization>") after))
+                    | otherwise = (path, bytes)
+                readAs block = parsedFrom (map (asOpenLca block) (ilcdFiles defaultWriteOptions (bioMediumDb Air)))
+            air <- readAs (filed "Emissions to air" "high. pop.")
+            map bfCompartment (M.elems (sdbBioFlows air)) `shouldBe` [Just (Compartment Air (Just "high. pop."))]
+            resource <- readAs (filed "Resources" "in ground")
+            map bfCompartment (M.elems (sdbBioFlows resource)) `shouldBe` [Just (Compartment NaturalResource (Just "in ground"))]
+
+        it "refuses a final waste that is also a waste, anywhere but given out by an LCI result" $ do
+            -- Its one file is then a waste flow, which reads back as a final
+            -- waste only when an LCI result gives it out.
+            let alsoWaste db = db{sdbWasteFlows = M.singleton fEmitU (WasteFlow fEmitU "waste" fUnitU M.empty Nothing Nothing)}
+                finalWaste sub direction = alsoWaste (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste sub)})) [BiosphereExchange fEmitU 1.0 fUnitU direction "" Nothing Nothing Nothing Nothing, refProductEx])
+            checkILCDExportable (finalWaste Nothing Emission) `shouldSatisfy` isLeft
+            checkILCDExportable (asLciResult (finalWaste Nothing Resource)) `shouldSatisfy` isLeft
+            checkILCDExportable (asLciResult (finalWaste (Just "landfill") Emission)) `shouldSatisfy` isLeft
+            checkILCDExportable (asLciResult (finalWaste Nothing Emission)) `shouldBe` Right ()
 
         it "writes one flow file for a flow that is a product and a waste" $ do
             let db = (bioMediumDb Air){sdbWasteFlows = M.singleton fProdU (WasteFlow fProdU "waste product" fUnitU M.empty Nothing Nothing)}
@@ -1152,11 +1182,11 @@ spec = describe "ILCD.Writer round-trip" $ do
             -- report must carry both.
             let db =
                     oneActivityDb
-                        (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste Nothing)}))
+                        (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Economic Nothing)}))
                         [BiosphereExchange fEmitU (1 / 0) fUnitU Emission "" Nothing Nothing Nothing Nothing, refProductEx]
             case checkILCDExportable db of
                 Left msg -> do
-                    msg `shouldSatisfy` T.isInfixOf "waste"
+                    msg `shouldSatisfy` T.isInfixOf "economic"
                     msg `shouldSatisfy` T.isInfixOf "non-finite"
                 Right () -> expectationFailure "expected violations"
 
@@ -1478,8 +1508,8 @@ asLciResult db = db{sdbActivities = M.map (\a -> a{activityNativeType = Just (IL
 
 {- | One activity with a single biosphere emission under the given medium.
 A medium the ILCD classification has no place for ('Economic',
-'InventoryIndicator', and 'Waste' outside an LCI result) is what
-'checkILCDExportable' must reject; the four the classification names pass.
+'InventoryIndicator', 'Social') is what 'checkILCDExportable' must reject; the
+media the classification names pass, waste under "Final waste flows".
 -}
 bioMediumDb :: Medium -> SimpleDatabase
 bioMediumDb medium =

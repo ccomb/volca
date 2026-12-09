@@ -744,7 +744,11 @@ History of manual bumps:
 - 104: an exchange patch may change a line's spread (ExchangePatch's xpOp
      became xpChange), and the patches a database was built with are stored
      with it.
-- 105: an empty location hierarchy links with no hierarchy at load and at a
+- 105: the ILCD reader places a flow filed as openLCA files the elementary
+     flows of SimaPro, under the SimaPro section then the subcompartment
+     ("Emissions to air" / "high. pop.", "Final waste flows"), which it left
+     without a compartment. Nothing changes type.
+- 106: an empty location hierarchy links with no hierarchy at load and at a
      staged relink, as it already did at a relink of a loaded database,
      instead of falling back to the built-in one. Nothing changes type, so a
      cache written just before would keep links only that fallback made.
@@ -755,7 +759,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 105
+     in hi `xor` lo `xor` 106
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
