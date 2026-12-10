@@ -3,8 +3,8 @@
 
 {- | The dependencies the engine keeps for a database, apart from what its
 configuration says: those clicked on its setup page, and those it found by
-linking against the databases loaded beside it. They live in one file of the
-data directory, written whole at every change: the entries of the databases
+linking against the databases loaded beside it. They live in one file beside
+the uploads, written whole at every change: the entries of the databases
 the engine holds from memory, those of any other database as they were, since
 an engine started on another configuration from the same directory may hold
 it.
@@ -25,6 +25,7 @@ module Database.DependencyChoices (
 ) where
 
 import Control.Exception (IOException, try)
+import Control.Monad (filterM, when)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
@@ -32,13 +33,14 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
-import System.Directory (createDirectoryIfMissing, doesFileExist, renameFile)
-import System.FilePath ((</>))
+import System.Directory (createDirectoryIfMissing, doesFileExist, removeFile, renameFile)
+import System.FilePath (takeDirectory, (</>))
 import TOML (DecodeTOML (..), Decoder, getArrayOf, getFieldWith)
 import qualified TOML
 
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..))
 import Database.UploadedDatabase (getDataDir)
+import Progress (ProgressLevel (..), reportProgress)
 
 -- | Who settled the dependencies the engine keeps for a database.
 data Keeper = ByClick | ByLinking
@@ -191,20 +193,35 @@ renderKept kept =
 decodeKept :: Text -> Either Text (Map Text Kept)
 decodeKept = either (Left . T.pack . show) Right . TOML.decode
 
--- | Where the engine keeps the file.
+{- | Where the engine keeps the file: among the uploads, the part of the data
+directory a host keeps between two starts. Kept beside the databases it
+speaks of, it outlives a machine that only keeps those.
+-}
 choicesFile :: IO FilePath
-choicesFile = (</> "dependencies.toml") <$> getDataDir
+choicesFile = (</> "uploads" </> "dependencies.toml") <$> getDataDir
+
+-- | Where an earlier engine kept the file: read while the new one is absent, removed by the change that moves it.
+formerChoicesFile :: IO FilePath
+formerChoicesFile = (</> "dependencies.toml") <$> getDataDir
 
 {- | What the file holds, none when it is absent. One that does not read is
-said, and nothing in it is kept: the next change writes it again.
+said, and nothing in it is kept: the next change writes it again. This
+engine's file comes before an earlier engine's; when both are there, the
+earlier one is left as it is, unread, and said.
 -}
 readKept :: IO (Either Text (Map Text Kept))
 readKept = do
     path <- choicesFile
-    present <- doesFileExist path
-    if not present
-        then pure (Right M.empty)
-        else either (\e -> Left (T.pack (path <> ": " <> show (e :: IOException)))) (either (Left . ((T.pack path <> ": ") <>)) Right . decodeKept) <$> try (TIO.readFile path)
+    former <- formerChoicesFile
+    filterM doesFileExist [path, former] >>= \case
+        [] -> pure (Right M.empty)
+        [found] -> readFrom found
+        found : _ -> do
+            reportProgress Warning (former <> " is left from an earlier release and not read: " <> path <> " holds the dependencies kept")
+            readFrom found
+  where
+    readFrom :: FilePath -> IO (Either Text (Map Text Kept))
+    readFrom path = either (\e -> Left (T.pack (path <> ": " <> show (e :: IOException)))) (either (Left . ((T.pack path <> ": ") <>)) Right . decodeKept) <$> try (TIO.readFile path)
 
 {- | Write the file again after a change ('keptAfter'). Written beside and then
 renamed, so a reader never meets half of it. A file that does not read is
@@ -214,12 +231,21 @@ entries it holds lost.
 writeKept :: [Text] -> [DatabaseConfig] -> IO (Either Text ())
 writeKept forgotten configs = do
     path <- choicesFile
-    dir <- getDataDir
+    former <- formerChoicesFile
+    -- Asked before the write: only a move leaves the earlier file holding nothing the new one lacks.
+    moving <- not <$> doesFileExist path
     readKept >>= \case
         Left err -> pure (Left err)
         Right before -> do
             result <- try $ do
-                createDirectoryIfMissing True dir
+                createDirectoryIfMissing True (takeDirectory path)
                 TIO.writeFile (path <> ".tmp") (renderKept (keptAfter forgotten configs before))
                 renameFile (path <> ".tmp") path
-            pure $ either (\e -> Left (T.pack (path <> ": " <> show (e :: IOException)))) Right result
+            case result of
+                Left e -> pure (Left (T.pack (path <> ": " <> show (e :: IOException))))
+                Right () -> Right () <$ when moving (removeMoved former)
+  where
+    -- The change is written by now: a file that stays is said, never taken for a failed write.
+    removeMoved :: FilePath -> IO ()
+    removeMoved former =
+        doesFileExist former >>= (`when` (try (removeFile former) >>= either (\e -> reportProgress Warning (former <> " could not be removed after its move: " <> show (e :: IOException))) pure))

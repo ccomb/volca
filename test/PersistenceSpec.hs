@@ -26,13 +26,14 @@ import Data.Either (isRight)
 import Data.JournalFile (noOrigin)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -266,12 +267,36 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \dataRoot manager -> do
                 relinkDatabaseWithMapping manager "bakery" "mill" barleyIsMilled >>= (`shouldSatisfy` isRight)
                 writeUpload dataRoot "bakery" [] bakery
-                removeFile (dataRoot </> "dependencies.toml")
+                removeFile (dataRoot </> "uploads" </> "dependencies.toml")
                 restarted <- initDatabaseManager defaultConfig UseCache
                 mustLoad restarted "bakery"
                 keptFor "bakery" `shouldReturn` Just (Kept ByLinking ["mill"])
                 M.member "mill" <$> readTVarIO (dmLoadedDbs restarted) `shouldReturn` True
                 suppliersOf restarted "bakery" `shouldReturn` Set.singleton "mill"
+
+        it "reads the file an earlier engine kept at the root of the data directory, and moves it at the first change" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                relinkDatabaseWithMapping manager "bakery" "mill" barleyIsMilled >>= (`shouldSatisfy` isRight)
+                let kept = dataRoot </> "uploads" </> "dependencies.toml"
+                    former = dataRoot </> "dependencies.toml"
+                before <- keptFor "bakery"
+                before `shouldSatisfy` isJust
+                renameFile kept former
+                keptFor "bakery" `shouldReturn` before
+                relinkDatabaseWithMapping manager "bakery" "mill" allMilled >>= (`shouldSatisfy` isRight)
+                doesFileExist former `shouldReturn` False
+                keptFor "bakery" `shouldReturn` before
+
+        it "reads its own file when an earlier engine's is there too, and leaves that one as it is" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                relinkDatabaseWithMapping manager "bakery" "mill" barleyIsMilled >>= (`shouldSatisfy` isRight)
+                let former = dataRoot </> "dependencies.toml"
+                before <- keptFor "bakery"
+                before `shouldSatisfy` isJust
+                TIO.writeFile former ""
+                keptFor "bakery" `shouldReturn` before
+                relinkDatabaseWithMapping manager "bakery" "mill" allMilled >>= (`shouldSatisfy` isRight)
+                doesFileExist former `shouldReturn` True
 
         it "loads alone once its dependency is removed and unloaded, at this load and the next" $
             -- The list's Load, not the setup page's: the setup page will not
