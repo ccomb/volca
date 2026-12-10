@@ -753,7 +753,7 @@ spec = do
     describe "invalid CAS number check" $ do
         it "flags a flow whose CAS check digit does not confirm the number" $ do
             let check = qrInvalidCas (qualityReport "testdb" (casDbWith (Just "7439-92-2")))
-            details check `shouldBe` ["CAS number \"7439-92-2\" is not a valid CAS registry number"]
+            details check `shouldBe` ["CAS number \"7439-92-2\" is not a CAS registry number: its check digit should be 1"]
             map qoProductName (qcOffenders check) `shouldBe` [Just "mercury"]
             severities check `shouldBe` [WarningSev]
             processIds check `shouldBe` [pidOf actA prodA]
@@ -766,6 +766,14 @@ spec = do
 
         it "flags a CAS that is not three dash-separated numbers" $
             length (qcOffenders (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "not-a-cas"))))) `shouldBe` 1
+
+        it "flags a CAS written as 0, which is an error and not a missing number" $
+            details (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "0"))))
+                `shouldBe` ["CAS number \"0\" is not a CAS registry number: one is written digits-two digits-check digit, as 7446-09-5"]
+
+        it "says how it read a zero-padded CAS whose check digit disagrees" $
+            details (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "007439-92-2"))))
+                `shouldBe` ["CAS number \"007439-92-2\" is not a CAS registry number: read as 7439-92-2, its check digit should be 1"]
 
         it "is not applicable to a database whose flows carry no CAS" $ do
             let check = qrInvalidCas (qualityReport "testdb" (casDbWith Nothing))

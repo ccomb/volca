@@ -10,6 +10,8 @@ import Test.Hspec
 
 import SubstanceRegistry (
     CASNumber (..),
+    Cas (..),
+    CasDefect (..),
     ClassResult (..),
     ConversionFactor (..),
     FlowUUID (..),
@@ -26,6 +28,7 @@ import SubstanceRegistry (
     nonEmptyCAS,
     normalizeCAS,
     parseSubstanceEdges,
+    readCas,
  )
 
 -- | Normalize the result to a set of sets, so assertions are order-independent.
@@ -68,6 +71,16 @@ normCas = T.unpack . normalizeCAS . T.pack
 
 nonEmptyCas :: String -> Maybe String
 nonEmptyCas = fmap T.unpack . nonEmptyCAS . T.pack
+
+-- readCas asserted on String, for the same reason.
+readAs :: String -> Cas
+readAs = readCas . T.pack
+
+valid :: String -> Cas
+valid = CasValid . CASNumber . T.pack
+
+invalid :: String -> CasDefect -> Cas
+invalid = CasInvalid . T.pack
 
 spec :: Spec
 spec = do
@@ -114,6 +127,35 @@ spec = do
         -- of the same substance and never bridged.
         it "keeps the group segment padded, so a method CAS meets a flow CAS" $
             nonEmptyCas "50-00-0" `shouldBe` Just "50-00-0"
+
+    describe "readCas" $ do
+        it "takes a CAS registry number whose check digit confirms it" $
+            readAs "7446-09-5" `shouldBe` valid "7446-09-5"
+
+        it "reads the zero-padded, blank and typographic-dash spellings to the canonical one" $
+            map readAs ["007446-09-5", " 7446 - 09 - 5 ", "7446\x2013\&09\x2013\&5"]
+                `shouldBe` replicate 3 (valid "7446-09-5")
+
+        it "says nothing for an empty or blank field" $
+            map readAs ["", "   "] `shouldBe` [CasAbsent, CasAbsent]
+
+        it "takes 0 for an error, not for a missing number" $
+            readAs "0" `shouldBe` invalid "0" NotACasShape
+
+        it "refuses a check digit that disagrees, saying which one the digits call for" $
+            readAs "7446-09-6" `shouldBe` invalid "7446-09-6" (WrongCheckDigit (T.pack "7446-09-6") 5)
+
+        it "refuses a number without hyphens, even one its check digit would confirm" $
+            map readAs ["7446095", "2025884"]
+                `shouldBe` [invalid "7446095" NotACasShape, invalid "2025884" NotACasShape]
+
+        it "refuses a registry longer than seven digits, or segments of the wrong width" $
+            map readAs ["12345678-90-1", "7446-9-5", "7446-09-55", "not-a-cas"]
+                `shouldBe` [ invalid "12345678-90-1" NotACasShape
+                           , invalid "7446-9-5" NotACasShape
+                           , invalid "7446-09-55" NotACasShape
+                           , invalid "not-a-cas" NotACasShape
+                           ]
 
     describe "equivalenceClasses" $ do
         it "takes the transitive closure of chained pairs (A=B, B=C ⟹ {A,B,C})" $
