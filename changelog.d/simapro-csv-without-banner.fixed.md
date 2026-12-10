@@ -1,0 +1,1 @@
+- A SimaPro CSV export whose header lines were cut away, so that it starts on its first `Process` block, is shown as SimaPro CSV, where it was shown with no format, and still loads now that the same check decides both.

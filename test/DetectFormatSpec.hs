@@ -136,6 +136,19 @@ spec = describe "detectDatabaseFormat" $ do
             writeFile (dir </> "export.csv") "\r\n{SimaPro 9.5}\n"
             detectDatabaseFormat dir `shouldReturn` SimaProCSV
 
+    -- An export whose header lines were cut away still opens on a process
+    -- block, which the parser reads; a table that merely names a process
+    -- in its first cell is not one.
+    it "recognises a SimaPro export that starts on its first process block" $
+        withSystemTempDirectory "no-header" $ \dir -> do
+            writeFile (dir </> "export.csv") "Process\r\n\r\nCategory type\r\nmaterial\r\n"
+            detectDatabaseFormat dir `shouldReturn` SimaProCSV
+
+    it "does not take a table whose first cell is Process for a SimaPro export" $
+        withSystemTempDirectory "process-table" $ \dir -> do
+            writeFile (dir </> "steps.csv") "Process;Duration\nmixing;3\n"
+            detectDatabaseFormat dir `shouldReturn` UnknownFormat
+
     -- The EcoSpold 1 parser reads bytes; a check that decodes the file as text
     -- under the locale would refuse a Latin-1 dataset the parser reads.
     it "recognises an EcoSpold 1 file written in Latin-1" $
