@@ -17,6 +17,7 @@ emit a silent empty file.
 module Database.Export (
     serializeDatabase,
     ExportedAs (..),
+    ownProductsAsOpenLca,
     Beyond (..),
     AggregatedDatasets (..),
     Exported (..),
@@ -64,7 +65,7 @@ import qualified Method.WriterCSV as MWC
 import qualified Method.WriterILCD as MWI
 import qualified Method.WriterOlcaSchema as MWO
 import qualified Method.WriterSimaPro as MW
-import OlcaSchema.ProductKey (OpenLcaProduct (..))
+import OlcaSchema.ProductKey (OpenLcaProduct (..), openLcaId)
 import qualified OlcaSchema.Writer as OLCA
 import SimaPro.Parser (generateUnitUUID)
 import qualified SimaPro.Writer as SP
@@ -82,6 +83,8 @@ import Types (
     SimpleDatabase (..),
     TechnosphereFlow (..),
     Unit (..),
+    WasteFlow (..),
+    exchangeIsReference,
     exchangeUnitId,
     exchanges,
     findProcessId,
@@ -107,6 +110,10 @@ data ExportedAs = ExportedAs
     , eaLicence :: !Licence
     , eaBeyond :: !Beyond
     , eaDeclarations :: !(Maybe Declarations)
+    , eaOpenLcaProducts :: !(M.Map (UUID, UUID) OpenLcaProduct)
+    {- ^ The product openLCA made of each of its processes, for a database that
+    came from openLCA; empty for any other.
+    -}
     }
 
 {- | What an export does beyond writing the database: name its elementary
@@ -198,7 +205,7 @@ name of the one target flow it is the same as ('renameElementaryFlows'), and
 the report on every flow comes back beside the bytes.
 -}
 serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [ScenarioValue] -> Either Text Dependencies -> ExportedAs -> Database -> Either Text Exported
-serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations} db
+serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations, eaOpenLcaProducts = openLcaProducts} db
     | isJust (byAggregates beyond), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
     | isJust declarations, fmt /= ILCDProcess = Left "Declarations are written by the ILCD export only."
     | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
@@ -221,7 +228,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             Left "openLCA JSON-LD export is not supported"
         ColumnarCSV ->
             Left "a columnar CSV holds a method collection, not a database"
-        OpenLcaPackage -> OLCA.serializeOlcaPackage units saved sdb >>= \(files, said) -> (,said) . Whole <$> zipFiles files
+        OpenLcaPackage -> OLCA.serializeOlcaPackage units saved (ownProductsAsOpenLca openLcaProducts sdb) >>= \(files, said) -> (,ownProductNote openLcaProducts <> said) . Whole <$> zipFiles files
         UnknownFormat ->
             Left "cannot export to an unknown format"
   where
@@ -304,11 +311,57 @@ productIdentityOf = \case
 
 productIdOf :: ProductIdentity -> UUID -> Maybe OpenLcaProduct -> UUID
 productIdOf AsTheEngine own _ = own
-productIdOf AsOpenLca own known = maybe own keyOf known
+productIdOf AsOpenLca own known = fromMaybe own (openLcaId =<< known)
+
+{- | A database that came from openLCA, its products renamed as openLCA
+identifies them: each process's reference, and each line one of its processes
+supplies. Its processes already carry openLCA's identifiers, so the package
+then names what the database openLCA holds names, and a line bought from either
+links to the other. A line no process supplies keeps its product.
+-}
+ownProductsAsOpenLca :: M.Map (UUID, UUID) OpenLcaProduct -> SimpleDatabase -> SimpleDatabase
+ownProductsAsOpenLca made sdb
+    | M.null keyed = sdb
+    | otherwise =
+        sdb
+            { sdbActivities = M.fromList [(rekey key, act{activityLines = packExchanges (map (line key) (exchanges act))}) | (key, act) <- M.toList (sdbActivities sdb)]
+            , sdbTechFlows = M.union (sdbTechFlows sdb) (M.fromList [(new, f{tfId = new}) | ((_, prod), new) <- M.toList keyed, Just f <- [M.lookup prod (sdbTechFlows sdb)]])
+            , sdbWasteFlows = M.union (sdbWasteFlows sdb) (M.fromList [(new, f{wfId = new}) | ((_, prod), new) <- M.toList keyed, Just f <- [M.lookup prod (sdbWasteFlows sdb)]])
+            }
   where
-    keyOf (Proven key) = key
-    keyOf (Assumed key) = key
-    keyOf Unkeyed = own
+    keyed :: M.Map (UUID, UUID) UUID
+    keyed = M.mapMaybe openLcaId made
+    rekey :: (UUID, UUID) -> (UUID, UUID)
+    rekey key@(act, _) = maybe key (act,) (M.lookup key keyed)
+    line :: (UUID, UUID) -> Exchange -> Exchange
+    line (act, prod) ex = case ex of
+        TechnosphereExchange{techFlowId = flow, techActivityLinkId = link}
+            | flow == prod, exchangeIsReference ex -> ex{techFlowId = snd (rekey (act, prod))}
+            | Just supplier <- link -> ex{techFlowId = snd (rekey (supplier, flow))}
+            | otherwise -> ex
+        WasteExchange{waFlowId = flow, waActivityLinkId = link}
+            | Just supplier <- link -> ex{waFlowId = snd (rekey (supplier, flow))}
+            | otherwise -> ex
+        BiosphereExchange{} -> ex
+
+-- | What renaming the database's own products as openLCA does rests on.
+ownProductNote :: M.Map (UUID, UUID) OpenLcaProduct -> [ExportNote]
+ownProductNote made =
+    [ changed
+        ( "The database came from openLCA: its products are written as openLCA identifies them, "
+            <> T.pack (show assumed)
+            <> " of them under the spelling most of its processes prove, their own identifier proving none."
+        )
+    | not (M.null made)
+    , let assumed = length [() | Assumed _ <- M.elems made]
+    ]
+        <> [ changed
+                ( T.pack (show unkeyed)
+                    <> " products are made by a file of several, which openLCA identifies by one of them, and keep the engine's identifier: beside the openLCA database, they are added rather than merged."
+                )
+           | let unkeyed = length [() | Unkeyed <- M.elems made]
+           , unkeyed > 0
+           ]
 
 {- | What naming the bought products as openLCA does leaves open: a product
 whose key rests on its database's spelling, a supplier of a file of several

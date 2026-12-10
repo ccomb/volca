@@ -11,7 +11,7 @@ import Test.Hspec
 
 import CrossDBRegionalLCIAFixture (mkActivity)
 import OlcaSchema.ProductKey
-import Types (Activity (..))
+import Types (Activity (..), infrastructureClassification)
 
 -- A process of a database built in openLCA, which names it after its location.
 grid :: Activity
@@ -44,6 +44,13 @@ spec = do
             M.lookup (otherFile, UUID.nil) (productKeys [((gridFile, UUID.nil), grid), ((otherFile, UUID.nil), other)])
                 `shouldBe` Just (Assumed (openLcaKey ["electricity", "production mix", "Electricity, low voltage, at grid {CH}", "kWh", "CH", "false"]))
 
+        it "keys an unproven process its file states infrastructure as infrastructure" $ do
+            let roller = (classified "construction processes" "building equipment\\machinery" (mkActivity 0 "CH")){activityName = "Vibratory roller", activityUnit = "hr"}
+                infra = roller{activityClassification = M.insert infrastructureClassification "true" (activityClassification roller)}
+                rollerFile = uuid "00000000-0000-4000-8000-000000000005"
+            M.lookup (rollerFile, UUID.nil) (productKeys [((gridFile, UUID.nil), grid), ((rollerFile, UUID.nil), infra)])
+                `shouldBe` Just (Assumed (openLcaKey ["construction processes", "building equipment\\machinery", "Vibratory roller {CH}", "hr", "CH", "true"]))
+
         it "keys nothing in a database none of whose processes is its own key" $
             productKeys [((uuid "00000000-0000-4000-8000-000000000002", UUID.nil), grid)] `shouldBe` M.empty
 
@@ -58,6 +65,20 @@ spec = do
                 other = uuid "00000000-0000-4000-8000-000000000004"
             M.lookup (other, UUID.nil) (productKeys [((gridFile, UUID.nil), grid), ((plainFile, UUID.nil), plainGrid), ((other, UUID.nil), grid{activityName = "Heat"})])
                 `shouldBe` Just Unkeyed
+
+        it "hashes the place as the file wrote it, where its identifier says so" $ do
+            let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Natural gas, at long-distance pipeline"}
+                europeFile = openLcaKey ["electricity", "production mix", "Natural gas, at long-distance pipeline {Europe without Switzerland}", "kWh", "Europe without Switzerland", "false", "U"]
+            M.lookup (europeFile, UUID.nil) (productKeys [((europeFile, UUID.nil), europe)])
+                `shouldBe` Just (Proven (openLcaKey ["electricity", "production mix", "Natural gas, at long-distance pipeline {Europe without Switzerland}", "kWh", "Europe without Switzerland", "false"]))
+
+        it "hashes the place of an unproven process as its database's processes there prove it" $ do
+            let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Electricity, at grid"}
+                europeFile = openLcaKey ["electricity", "production mix", "Electricity, at grid {RER-CH}", "kWh", "RER-CH", "false", "U"]
+                heat = europe{activityName = "Heat"}
+                heatFile = uuid "00000000-0000-4000-8000-000000000006"
+            M.lookup (heatFile, UUID.nil) (productKeys [((europeFile, UUID.nil), europe), ((heatFile, UUID.nil), heat)])
+                `shouldBe` Just (Assumed (openLcaKey ["electricity", "production mix", "Heat {RER-CH}", "kWh", "RER-CH", "false"]))
 
         it "hashes the location code the file wrote, not the place the reader made of it" $ do
             let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Electricity, at grid"}
