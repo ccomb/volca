@@ -1051,11 +1051,16 @@ checkForEcoSpold1 = anyM (fileReads isEcoSpold1) . withSuffix ".xml"
     isEcoSpold1 c = BS.isInfixOf "EcoSpold01" c || BS.isInfixOf "ecoSpold" c
 
 {- | Whether any of the CSV files is a SimaPro export: its first line, past the
-blank lines the parser skips too, is a @{...}@ header.
+blank lines the parser skips too, is a @{...}@ header, or the @Process@ that
+opens a process block when the header lines were cut away, which the parser
+reads all the same.
 Uses ByteString to avoid UTF-8 encoding issues (SimaPro files often use Latin1)
 -}
 checkForSimaProCSV :: [FilePath] -> IO Bool
-checkForSimaProCSV = anyM (fileReads (BS.isPrefixOf "{" . BS8.dropWhile isSpace)) . withSuffix ".csv"
+checkForSimaProCSV = anyM (fileReads (opensExport . BS8.dropWhile isSpace)) . withSuffix ".csv"
+  where
+    opensExport :: BS.ByteString -> Bool
+    opensExport bytes = "{" `BS.isPrefixOf` bytes || BS8.strip (BS8.takeWhile (/= '\n') bytes) == "Process"
 
 -- | The files whose (lowercased) name ends with the suffix.
 withSuffix :: String -> [FilePath] -> [FilePath]

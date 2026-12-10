@@ -1,0 +1,1 @@
+A SimaPro CSV export whose header lines were cut away, so that it starts on its first `Process` block, loads again: it was refused as "No supported database files found" since the format check began reading the file's first line.
