@@ -87,6 +87,12 @@ namelessXml =
         , "</ecoSpold>"
         ]
 
+-- | A line of 'minimalXml', its reference function stating the infrastructure flag given.
+withInfrastructure :: BC.ByteString -> BC.ByteString -> BC.ByteString
+withInfrastructure stated line
+    | "        <referenceFunction " `BC.isPrefixOf` line = "        <referenceFunction infrastructureProcess=\"" <> stated <> "\" " <> BC.drop 27 line
+    | otherwise = line
+
 -- | 'minimalXml' with the @number@ attribute taken off its dataset element.
 unnumberedXml :: BC.ByteString
 unnumberedXml = BC.unlines (map withoutNumber (BC.lines minimalXml))
@@ -775,6 +781,12 @@ spec = do
             case parseWithXeno minimalXml of
                 Left err -> expectationFailure $ "Parse failed: " ++ err
                 Right ParsedDataset{pdActivity = act} -> activityLocation act `shouldBe` "DE"
+
+        it "files a process its reference function states infrastructure, as openLCA reads the flag" $
+            forM_ [("true", Just "true"), ("1", Just "true"), ("True", Nothing), ("false", Nothing)] $ \(stated, filed) ->
+                case parseWithXeno (BC.unlines (map (withInfrastructure stated) (BC.lines minimalXml))) of
+                    Left err -> expectationFailure $ "Parse failed: " ++ err
+                    Right ParsedDataset{pdActivity = act} -> M.lookup infrastructureClassification (activityClassification act) `shouldBe` filed
 
         it "parses activity unit from referenceFunction" $
             case parseWithXeno minimalXml of

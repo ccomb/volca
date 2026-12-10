@@ -1258,7 +1258,9 @@ refFunctionAttrs name act amount =
         <> attr name
         <> " localName="
         <> attr name
-        <> " infrastructureProcess=\"false\" amount="
+        <> " infrastructureProcess="
+        <> attr (if M.lookup infrastructureClassification (activityClassification act) == Just "true" then "true" else "false")
+        <> " amount="
         <> attr (formatAmount amount)
         <> " category="
         <> attr category

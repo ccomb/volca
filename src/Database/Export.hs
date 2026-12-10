@@ -81,9 +81,10 @@ import Types (
     Release,
     ScenarioValue,
     SimpleDatabase (..),
-    TechRole (..),
     TechnosphereFlow (..),
     Unit (..),
+    WasteFlow (..),
+    exchangeIsReference,
     exchangeUnitId,
     exchanges,
     findProcessId,
@@ -325,6 +326,7 @@ ownProductsAsOpenLca made sdb
         sdb
             { sdbActivities = M.fromList [(rekey key, act{activityLines = packExchanges (map (line key) (exchanges act))}) | (key, act) <- M.toList (sdbActivities sdb)]
             , sdbTechFlows = M.union (sdbTechFlows sdb) (M.fromList [(new, f{tfId = new}) | ((_, prod), new) <- M.toList keyed, Just f <- [M.lookup prod (sdbTechFlows sdb)]])
+            , sdbWasteFlows = M.union (sdbWasteFlows sdb) (M.fromList [(new, f{wfId = new}) | ((_, prod), new) <- M.toList keyed, Just f <- [M.lookup prod (sdbWasteFlows sdb)]])
             }
   where
     keyed :: M.Map (UUID, UUID) UUID
@@ -333,17 +335,14 @@ ownProductsAsOpenLca made sdb
     rekey key@(act, _) = maybe key (act,) (M.lookup key keyed)
     line :: (UUID, UUID) -> Exchange -> Exchange
     line (act, prod) ex = case ex of
-        TechnosphereExchange{techFlowId = flow, techRole = role, techActivityLinkId = link}
-            | flow == prod, isReference role -> ex{techFlowId = snd (rekey (act, prod))}
+        TechnosphereExchange{techFlowId = flow, techActivityLinkId = link}
+            | flow == prod, exchangeIsReference ex -> ex{techFlowId = snd (rekey (act, prod))}
             | Just supplier <- link -> ex{techFlowId = snd (rekey (supplier, flow))}
-        _ -> ex
-    isReference :: TechRole -> Bool
-    isReference = \case
-        ReferenceProduct -> True
-        ReferenceInput -> True
-        Coproduct -> False
-        AvoidedProduct -> False
-        Input -> False
+            | otherwise -> ex
+        WasteExchange{waFlowId = flow, waActivityLinkId = link}
+            | Just supplier <- link -> ex{waFlowId = snd (rekey (supplier, flow))}
+            | otherwise -> ex
+        BiosphereExchange{} -> ex
 
 -- | What renaming the database's own products as openLCA does rests on.
 ownProductNote :: M.Map (UUID, UUID) OpenLcaProduct -> [ExportNote]
@@ -351,11 +350,18 @@ ownProductNote made =
     [ changed
         ( "The database came from openLCA: its products are written as openLCA identifies them, "
             <> T.pack (show assumed)
-            <> " of them under the spelling of the database, their process's identifier proving none."
+            <> " of them under the spelling most of its processes prove, their own identifier proving none."
         )
     | not (M.null made)
     , let assumed = length [() | Assumed _ <- M.elems made]
     ]
+        <> [ changed
+                ( T.pack (show unkeyed)
+                    <> " products are made by a file of several, which openLCA identifies by one of them, and keep the engine's identifier: beside the openLCA database, they are added rather than merged."
+                )
+           | let unkeyed = length [() | Unkeyed <- M.elems made]
+           , unkeyed > 0
+           ]
 
 {- | What naming the bought products as openLCA does leaves open: a product
 whose key rests on its database's spelling, a supplier of a file of several

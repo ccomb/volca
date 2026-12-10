@@ -90,7 +90,9 @@ data Lineage = NotFromOpenLca | FromOpenLca !NameForm | SpelledBothWays
 data OpenLcaProduct
     = -- | under the spelling the process's own identifier proves
       Proven !UUID
-    | -- | under the database's spelling, the process's identifier proving none
+    | {- | under the name and place its database's processes prove most, and the
+      infrastructure flag its file states, the process's identifier proving none
+      -}
       Assumed !UUID
     | -- | none: a file of several products, whose identifier openLCA keyed for one of them
       Unkeyed
@@ -116,7 +118,7 @@ productKeys processes = case lineage of
     keyed form key@(act, _) activity
         | M.lookup act products /= Just 1 = Unkeyed
         | Just s <- M.lookup key proven = Proven (productKey s activity)
-        | Just f <- form = Assumed (productKey (Spelling f (statedInfrastructure activity) AsRead) activity)
+        | Just f <- form = Assumed (productKey (Spelling f (statedInfrastructure activity) place) activity)
         | otherwise = Unkeyed
     products :: M.Map UUID Int
     products = M.fromListWith (+) [(act, 1) | ((act, _), _) <- processes]
@@ -137,6 +139,22 @@ productKeys processes = case lineage of
             EQ -> SpelledBothWays
     count :: NameForm -> Int
     count form = length [() | Spelling f _ _ <- M.elems proven, f == form]
+    {- How the database's processes at a place that has a code prove it hashed:
+    elsewhere both spellings are one. With no such process, or as many each
+    way, the place as read, which is how a file that writes no code spells it. -}
+    place :: Place
+    place
+        | told AsCode > told AsRead = AsCode
+        | otherwise = AsRead
+    told :: Place -> Int
+    told p =
+        length
+            [ ()
+            | (key, Spelling _ _ q) <- M.toList proven
+            , q == p
+            , Just activity <- [lookup key processes]
+            , writtenLocation (activityLocation activity) /= activityLocation activity
+            ]
 
 -- | The spelling under which a process's identifier is its own key, if any.
 provenSpelling :: UUID -> Activity -> Maybe Spelling

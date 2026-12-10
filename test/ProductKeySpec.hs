@@ -72,6 +72,14 @@ spec = do
             M.lookup (europeFile, UUID.nil) (productKeys [((europeFile, UUID.nil), europe)])
                 `shouldBe` Just (Proven (openLcaKey ["electricity", "production mix", "Natural gas, at long-distance pipeline {Europe without Switzerland}", "kWh", "Europe without Switzerland", "false"]))
 
+        it "hashes the place of an unproven process as its database's processes there prove it" $ do
+            let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Electricity, at grid"}
+                europeFile = openLcaKey ["electricity", "production mix", "Electricity, at grid {RER-CH}", "kWh", "RER-CH", "false", "U"]
+                heat = europe{activityName = "Heat"}
+                heatFile = uuid "00000000-0000-4000-8000-000000000006"
+            M.lookup (heatFile, UUID.nil) (productKeys [((europeFile, UUID.nil), europe), ((heatFile, UUID.nil), heat)])
+                `shouldBe` Just (Assumed (openLcaKey ["electricity", "production mix", "Heat {RER-CH}", "kWh", "RER-CH", "false"]))
+
         it "hashes the location code the file wrote, not the place the reader made of it" $ do
             let europe = grid{activityLocation = "Europe without Switzerland", activityName = "Electricity, at grid"}
                 europeFile = openLcaKey ["electricity", "production mix", "Electricity, at grid {RER-CH}", "kWh", "RER-CH", "false", "U"]
