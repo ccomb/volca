@@ -25,7 +25,7 @@ module Database.DependencyChoices (
 ) where
 
 import Control.Exception (IOException, try)
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
@@ -40,6 +40,7 @@ import qualified TOML
 
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..))
 import Database.UploadedDatabase (getDataDir)
+import Progress (ProgressLevel (..), reportProgress)
 
 -- | Who settled the dependencies the engine keeps for a database.
 data Keeper = ByClick | ByLinking
@@ -199,30 +200,28 @@ speaks of, it outlives a machine that only keeps those.
 choicesFile :: IO FilePath
 choicesFile = (</> "uploads" </> "dependencies.toml") <$> getDataDir
 
--- | Where an earlier engine kept the file: read while the new one is absent, removed by the first change.
+-- | Where an earlier engine kept the file: read while the new one is absent, removed by the change that moves it.
 formerChoicesFile :: IO FilePath
 formerChoicesFile = (</> "dependencies.toml") <$> getDataDir
 
 {- | What the file holds, none when it is absent. One that does not read is
-said, and nothing in it is kept: the next change writes it again.
+said, and nothing in it is kept: the next change writes it again. This
+engine's file comes before an earlier engine's; when both are there, the
+earlier one is left as it is, unread, and said.
 -}
 readKept :: IO (Either Text (Map Text Kept))
 readKept = do
     path <- choicesFile
     former <- formerChoicesFile
-    present <- doesFileExist path
-    formerPresent <- doesFileExist former
-    maybe (pure (Right M.empty)) readFrom (whichFile (path, present) (former, formerPresent))
+    filterM doesFileExist [path, former] >>= \case
+        [] -> pure (Right M.empty)
+        [found] -> readFrom found
+        found : _ -> do
+            reportProgress Warning (former <> " is left from an earlier release and not read: " <> path <> " holds the dependencies kept")
+            readFrom found
   where
     readFrom :: FilePath -> IO (Either Text (Map Text Kept))
     readFrom path = either (\e -> Left (T.pack (path <> ": " <> show (e :: IOException)))) (either (Left . ((T.pack path <> ": ") <>)) Right . decodeKept) <$> try (TIO.readFile path)
-
--- | The file to read: the one of this engine when there is one, else an earlier engine's, else none.
-whichFile :: (FilePath, Bool) -> (FilePath, Bool) -> Maybe FilePath
-whichFile (path, present) (former, formerPresent)
-    | present = Just path
-    | formerPresent = Just former
-    | otherwise = Nothing
 
 {- | Write the file again after a change ('keptAfter'). Written beside and then
 renamed, so a reader never meets half of it. A file that does not read is
@@ -233,6 +232,8 @@ writeKept :: [Text] -> [DatabaseConfig] -> IO (Either Text ())
 writeKept forgotten configs = do
     path <- choicesFile
     former <- formerChoicesFile
+    -- Asked before the write: only a move leaves the earlier file holding nothing the new one lacks.
+    moving <- not <$> doesFileExist path
     readKept >>= \case
         Left err -> pure (Left err)
         Right before -> do
@@ -240,6 +241,11 @@ writeKept forgotten configs = do
                 createDirectoryIfMissing True (takeDirectory path)
                 TIO.writeFile (path <> ".tmp") (renderKept (keptAfter forgotten configs before))
                 renameFile (path <> ".tmp") path
-                -- Its entries are in the new file now; left behind, it would come back if the new one were lost.
-                doesFileExist former >>= (`when` removeFile former)
-            pure $ either (\e -> Left (T.pack (path <> ": " <> show (e :: IOException)))) Right result
+            case result of
+                Left e -> pure (Left (T.pack (path <> ": " <> show (e :: IOException))))
+                Right () -> Right () <$ when moving (removeMoved former)
+  where
+    -- The change is written by now: a file that stays is said, never taken for a failed write.
+    removeMoved :: FilePath -> IO ()
+    removeMoved former =
+        doesFileExist former >>= (`when` (try (removeFile former) >>= either (\e -> reportProgress Warning (former <> " could not be removed after its move: " <> show (e :: IOException))) pure))

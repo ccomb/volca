@@ -287,6 +287,17 @@ spec = describe "persisting an edit" $ do
                 doesFileExist former `shouldReturn` False
                 keptFor "bakery" `shouldReturn` before
 
+        it "reads its own file when an earlier engine's is there too, and leaves that one as it is" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                relinkDatabaseWithMapping manager "bakery" "mill" barleyIsMilled >>= (`shouldSatisfy` isRight)
+                let former = dataRoot </> "dependencies.toml"
+                before <- keptFor "bakery"
+                before `shouldSatisfy` isJust
+                TIO.writeFile former ""
+                keptFor "bakery" `shouldReturn` before
+                relinkDatabaseWithMapping manager "bakery" "mill" allMilled >>= (`shouldSatisfy` isRight)
+                doesFileExist former `shouldReturn` True
+
         it "loads alone once its dependency is removed and unloaded, at this load and the next" $
             -- The list's Load, not the setup page's: the setup page will not
             -- load a database with inputs left unresolved.
