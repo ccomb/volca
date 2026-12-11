@@ -681,8 +681,8 @@ closeExchange :: ParseState -> ParseState
 closeExchange state = case psContext state of
     InExchange edata
         | Just amount <- exMeanValue edata -> case statedSpread amount (exSpread edata) of
-            Right spread -> accumulateExchange edata (spreadBy spread (buildExchange (psLocation state) amount edata)) state
-            Left reason -> accumulateExchange edata (buildExchange (psLocation state) amount edata) state{psUnreadableSpreads = (exName edata, reason) : psUnreadableSpreads state}
+            Right spread -> accumulateExchange edata (spreadBy spread (buildExchange amount edata)) state
+            Left reason -> accumulateExchange edata (buildExchange amount edata) state{psUnreadableSpreads = (exName edata, reason) : psUnreadableSpreads state}
         | otherwise ->
             (popElement state)
                 { psUnreadableAmounts = S.insert (exName edata) (psUnreadableAmounts state)
@@ -825,15 +825,14 @@ spreadBy :: Maybe Spread -> BuiltExchange -> BuiltExchange
 spreadBy spread built = built{beExchange = withSpread spread (beExchange built)}
 
 {- | Build exchange, flow, and unit from exchange data.
-@activityLoc@ is the activity's location, used as a biosphere fallback.
 
 A row filed under @category="Final waste flows"@ is an elementary flow of
 medium 'Waste' whatever group it carries, so it is read as biosphere
 before the groups are consulted. Waste that does have a treatment is not
 written that way and stays on the technosphere side.
 -}
-buildExchange :: Maybe Text -> Double -> ExchangeData -> BuiltExchange
-buildExchange activityLoc amount edata
+buildExchange :: Double -> ExchangeData -> BuiltExchange
+buildExchange amount edata
     | isBiosphere = BuiltExchange bioEx (ParsedBio bioFlow) unit
     | otherwise = BuiltExchange techEx (ParsedTech techFlow) unit
   where
@@ -853,12 +852,10 @@ buildExchange activityLoc amount edata
     -- The medium a method characterizes it under, and what the flow stores.
     category = if isFinalWaste then mediumText Waste else exCategory edata
 
-    -- Technosphere: leave empty if unspecified so the Loader can do name-only
-    -- lookup. Biosphere: fall back to the activity location (no supplier link).
-    exchangeLocation
-        | not (T.null (exLocation edata)) = exLocation edata
-        | isBiosphere = fromMaybe "" activityLoc
-        | otherwise = ""
+    -- Empty when the line states none: a technosphere line is then linked by
+    -- name alone, and an elementary line is read at its process's place,
+    -- wherever that process is later moved.
+    exchangeLocation = exLocation edata
 
     cas = if T.null (exCASNumber edata) then Nothing else Just (exCASNumber edata)
 
@@ -1218,7 +1215,7 @@ buildResult st =
                     , exUnit = fromMaybe "UNKNOWN_UNIT" (psRefUnit st)
                     , exOutputGroup = Just OutReferenceProduct
                     }
-            BuiltExchange{beExchange = exchange, beFlow = flow, beUnit = unit} = buildExchange (psLocation st) 1 reference
+            BuiltExchange{beExchange = exchange, beFlow = flow, beUnit = unit} = buildExchange 1 reference
          in parsed
                 { pdActivity = (pdActivity parsed){activityLines = packExchanges [exchange]}
                 , pdExchangeShares = noExchangeShares

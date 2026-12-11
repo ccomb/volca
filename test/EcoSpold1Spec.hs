@@ -986,11 +986,11 @@ spec = do
                     [bioDirection e | e@BiosphereExchange{} <- exchanges act]
                         `shouldBe` [Emission]
 
-        it "falls back to the activity location, as for any elementary flow" $
+        it "states no place of its own when the line states none, so it follows its process" $
             case parseWithXeno wasteFlowXml of
                 Left err -> expectationFailure $ "Parse failed: " ++ err
                 Right ParsedDataset{pdActivity = act} ->
-                    [bioLocation e | e@BiosphereExchange{} <- exchanges act] `shouldBe` ["RoW"]
+                    [bioLocation e | e@BiosphereExchange{} <- exchanges act] `shouldBe` [LocationNone]
 
     -- -----------------------------------------------------------------------
     -- Compartment vocabularies: EcoSpold 1 is written in more than one, and a

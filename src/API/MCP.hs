@@ -2431,13 +2431,14 @@ callGetInventory dbManager rid args =
                 kept = Service.keepInventoryFlows (flowQueryIn (DM.dmChemSynonyms dbManager) db <$> nameFilter) (Just limit) inv
                 topN = ieFlows kept
                 slim f =
-                    object
+                    object $
                         [ "flow" .= bfName (ifdFlow f)
                         , "quantity" .= ifdQuantity f
                         , "unit" .= ifdUnitName f
                         , "category" .= ifdCategory f
                         , "isEmission" .= ifdIsEmission f
                         ]
+                            <> foldMap (\place -> ["location" .= place]) (ifdLocation f)
             pure $
                 toolSuccessJson rid $
                     object $

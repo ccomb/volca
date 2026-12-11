@@ -754,6 +754,10 @@ History of manual bumps:
      cache written just before would keep links only that fallback made.
 - 107: the EcoSpold 1 reader keeps the infrastructure flag of a process's
      reference function, as a classification. Nothing changes type.
+- 108: a biosphere row is a flow and the place its line states apart from
+     its process's (dbBiosphereOrder holds BioRow), and the EcoSpold 1
+     reader no longer copies the process's place onto an elementary line
+     that states none.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.

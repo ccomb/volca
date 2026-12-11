@@ -1700,7 +1700,8 @@ biosphereAmounts act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ 
     rowAt = bioRowAt (activityLocation act)
     ofKept = \case
         BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (rowAt flow place, amount)
-        _ -> Nothing
+        TechnosphereExchange{} -> Nothing
+        WasteExchange{} -> Nothing
 
 {- | A row of the biosphere matrix: a flow, and the place its line states when
 that is neither its process's place nor the globe. A process at @EU+EFTA+UK@
@@ -1726,8 +1727,11 @@ bioRowName flow row = bfName flow <> maybe "" (\place -> " (" <> place <> ")") (
 
 -- | The row a biosphere line of a process at the given place takes.
 bioRowAt :: Text -> UUID -> ExchangeLocation -> BioRow
-bioRowAt home flow (LocationCode place) | place /= home = BioRow flow (Just place)
-bioRowAt _ flow _ = BioRow flow Nothing
+bioRowAt home flow = \case
+    LocationCode place | place /= home -> BioRow flow (Just place)
+    LocationCode _ -> BioRow flow Nothing
+    LocationGlobal -> BioRow flow Nothing
+    LocationNone -> BioRow flow Nothing
 
 -- | How a filter's value is compared with the one an activity carries, both lowercased.
 data ClassificationMatch
