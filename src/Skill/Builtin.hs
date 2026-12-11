@@ -96,7 +96,7 @@ processFromDocument =
                     , "   - `product_name`, `product_amount`, `product_unit`: the document's reference amount, e.g. 1 and \"t\";"
                     , "   - `description`, one string per paragraph. The first one names the document: \"Source: <title>, <authors>, <year>, file <file name>\". Then its reference amount, and what it leaves out;"
                     , "   - `documentation`, one {name, value} per section, with only what the document says: \"Technology\" (the route, its steps and machines), \"Time period\" (the years its data were collected), \"Geography\" (the place they come from, when the document names it), \"Published in\" (authors, year, title, and the table and page of the inventory). Leave out a section the document says nothing about: never write a section to say the document is silent;"
-                    , "   - `edition`: `referenceYear` and `validUntil`, the first and the last year of the period the data stand for, only when the document gives that period; never the year the document was published;"
+                    , "   - `edition`, one {name, value} too: `referenceYear` and `validUntil`, the first and the last year of the period the data stand for, only when the document gives that period; never the year the document was published;"
                     , "   - `inputs` and `waste_outputs`: {provider, amount, unit, comment}, provider being the supplier's process_id;"
                     , "   - each line's `comment`: its source from step 2, the conversion from step 4, and \"proxy: ...\" when it is one;"
                     , "   - a line the document names without an amount: leave `amount` out, and the person types it."
