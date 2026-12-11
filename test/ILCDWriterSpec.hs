@@ -76,7 +76,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Process (proc, readCreateProcessWithExitCode)
 import qualified System.Process as P
 import Test.Hspec
-import TestHelpers (spreadEveryLineWith, statedSpreads)
+import TestHelpers (documentedBy, everySection, lostFrom, spreadEveryLineWith, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -660,6 +660,16 @@ spec = describe "ILCD.Writer round-trip" $ do
                                     not (null rs)
                                         && all (== (anEdition, describedBy, [DocSection technologyLabel "Open-pit mining.", DocSection timePeriodLabel "Annual average."], noDates{datesLastRevised = Just (fromGregorian 2024 9 6)})) rs
                                 )
+
+        it "lose no section of the documentation, write the same files once read back, and name the sections written in the comment" $ do
+            db <- documentedBy everySection <$> loadFixture
+            back <- roundTrip db
+            lostFrom everySection back `shouldBe` []
+            again <- roundTrip back
+            ilcdFiles defaultWriteOptions again `shouldBe` ilcdFiles defaultWriteOptions back
+            schemaErrors (ilcdFiles defaultWriteOptions db) >>= (`shouldBe` "")
+            fmap (\(_, notes) -> [enItems n | n <- notes, "no field" `T.isInfixOf` enSentence n]) (packaged defaultWriteOptions (documentedBy [DocSection technologyLabel "Mining.", DocSection "Review" "By a person."] db))
+                `shouldBe` Right [["Review (processes: " <> T.pack (show (M.size (sdbActivities db))) <> ")"]]
 
         it "write the version in the three groups ILCD numbers it with, and the revision date beside it" $ do
             db <- everyField <$> loadFixture

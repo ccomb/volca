@@ -758,6 +758,9 @@ History of manual bumps:
      its process's (dbBiosphereOrder holds BioRow), and the EcoSpold 1
      reader no longer copies the process's place onto an elementary line
      that states none.
+- 109: the EcoSpold 1 reader takes for documentation neither the period nor
+     the source VoLCA's own writer makes up, nor the name of the process's
+     place. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -765,7 +768,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 108
+     in hi `xor` lo `xor` 109
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -15,7 +15,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import EcoSpold.Common (ParsedDataset (..), createdPeriod, undatedPeriod)
+import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), madeUpText)
 import EcoSpold.Parser1
 import Progress (LogLine (llText), getLogLines)
 import Types
@@ -610,8 +610,8 @@ spec = do
             editionOf (versionedXml "" "2.001") `shouldBe` Right (noEdition, ["2.001"])
 
         it "takes no year out of a period the VoLCA writer dated itself" $
-            forM_ [createdPeriod, undatedPeriod] $ \note ->
-                editionOf (datedPeriodXml "<startDate>2024-01-01</startDate><endDate>2024-12-31</endDate>" `withPeriodText` note)
+            forM_ [CreationYear, ExportYear] $ \madeUp ->
+                editionOf (datedPeriodXml "<startDate>2024-01-01</startDate><endDate>2024-12-31</endDate>" `withPeriodText` madeUpText madeUp)
                     `shouldBe` Right (noEdition, [])
 
         it "says once for the database how many datasets left a value out, with the values" $

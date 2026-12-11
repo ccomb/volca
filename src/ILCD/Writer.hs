@@ -143,6 +143,7 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 import Amount (readAmount)
 import Control.Applicative ((<|>))
 import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, productsMade, sharesOverridden)
+import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
@@ -919,7 +920,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> commentedNote (commented hasField) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1320,7 +1321,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
     , "      </name>"
     ]
         ++ classificationBlock (activityClassification act)
-        ++ descriptionBlock (activityDescription act)
+        ++ descriptionBlock (commentParagraphs hasField act)
         ++ [ "    </dataSetInformation>"
            , "    <quantitativeReference>"
            , elem' "referenceToReferenceFlow" (T.pack (show refIdx))
@@ -1623,8 +1624,9 @@ nativeTypeLabel nt = case nt of
     Just (EcoSpoldActivityType{eatLabel = label}) -> Just label
     Nothing -> Nothing
 
-{- | The process's description, its paragraphs joined by a blank line into the
-one general comment ILCD gives it, which the parser cuts back at each blank
+{- | The process's description, and the sections of its documentation the
+format has no field for, its paragraphs joined by a blank line into the one
+general comment ILCD gives it, which the parser cuts back at each blank
 line. Omitted when there is none.
 -}
 descriptionBlock :: [Text] -> [Text]
@@ -1663,6 +1665,10 @@ technologyBlock act
   where
     text :: Text
     text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- [technologyLabel, includedProcessesLabel, includedActivitiesLabel]])
+
+-- | Whether the format has a field for a section: the texts 'timeBlock' and 'technologyBlock' write.
+hasField :: DocSection -> Bool
+hasField section = docLabel section `elem` [technologyLabel, timePeriodLabel, includedProcessesLabel, includedActivitiesLabel]
 
 {- | @<administrativeInformation>@: the day the dataset was last saved, as the
 time its data was entered, the format it is written in, and its version, with

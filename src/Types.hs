@@ -3678,16 +3678,21 @@ under, written by the parser and read by 'systemModelsRead'.
 systemModelLabel :: Text
 systemModelLabel = "System model"
 
-{- | The labels of the documentation sections the ILCD writer reads by label,
-and which the readers file the texts under: the technology a dataset
-describes, the period its data stands for, and what an EcoSpold 1 process or
-an EcoSpold 2 activity includes.
+{- | The labels of the documentation sections the writers read by label, and
+which the readers file the texts under: the technology a dataset describes,
+the period its data stands for, what an EcoSpold 1 process or an EcoSpold 2
+activity includes, the place it stands for, how it was sampled and
+extrapolated, and the volume produced.
 -}
-technologyLabel, timePeriodLabel, includedProcessesLabel, includedActivitiesLabel :: Text
+technologyLabel, timePeriodLabel, includedProcessesLabel, includedActivitiesLabel, geographyLabel, samplingLabel, extrapolationsLabel, productionVolumeLabel :: Text
 technologyLabel = "Technology"
 timePeriodLabel = "Time period"
 includedProcessesLabel = "Included processes"
 includedActivitiesLabel = "Included activities"
+geographyLabel = "Geography"
+samplingLabel = "Sampling procedure"
+extrapolationsLabel = "Extrapolations"
+productionVolumeLabel = "Production volume"
 
 -- | The text of the documentation section a dataset states under this label, or nothing.
 sectionText :: Text -> Activity -> Text

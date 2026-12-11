@@ -21,6 +21,9 @@ Design goals (all pure, effect-free):
     the generator, is funnelled through 'VolatileMeta' so it can be pinned or
     omitted to make byte-level idempotence testable.
 
+A process's documentation goes in the fields the format has for it, and the
+rest in the general comment ("Database.ExportDocumentation").
+
 The only thing the writer cannot recover losslessly is information the parser
 discards (per-exchange @id@/@unitId@ attribute *strings*, production volumes,
 the properties it has no field for). Those are either omitted or synthesised
@@ -63,11 +66,13 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
+import Data.Time.Format.ISO8601 (iso8601Show)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
+import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), carryingDatabaseParameters, exportFormulas, frozenWarnings, processExport)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import EcoSpold.Common (deducedPriceProperty, showFFloatTrim)
+import EcoSpold.Common (Period (..), deducedPriceProperty, joinParts, showFFloatTrim, statedPeriod)
 import qualified Expr
 import Types
 
@@ -100,7 +105,7 @@ a corrupt archive.
 writeEcoSpold2 :: VolatileMeta -> SimpleDatabase -> Either Text [(FilePath, Text)]
 writeEcoSpold2 meta = fmap fst . writeEcoSpold2WithWarnings meta
 
--- | The documents, and what the export says of the formulas and parameters it could not write.
+-- | The documents, and what the export says of the formulas, the parameters and the documentation it could not write as such.
 writeEcoSpold2WithWarnings :: VolatileMeta -> SimpleDatabase -> Either Text ([(FilePath, Text)], [ExportNote])
 writeEcoSpold2WithWarnings meta sdb = do
     checkEcoSpold2Exportable carrying
@@ -110,6 +115,7 @@ writeEcoSpold2WithWarnings meta sdb = do
           ]
         , frozenWarnings exported
             <> unreadNote
+            <> commentedNote (commented hasField) sdb
             <> [itemized Changed (T.pack (show (length spreadless)) <> " parameters are written without their spread, a number of it having no finite value:") spreadless | not (null spreadless)]
         )
   where
@@ -307,15 +313,17 @@ renderActivity meta env model act =
                , "    <activityDescription>"
                ]
             ++ renderActivityElem act
-            ++ renderGeneralComment (activityDescription act)
             ++ renderClassifications (activityClassification act)
-            ++ renderGeography (activityLocation act)
+            ++ renderGeography (activityLocation act) (sectionText geographyLabel act)
+            ++ renderTechnology (sectionText technologyLabel act)
+            ++ renderTimePeriod (statedPeriod (activityEdition act) (sectionText timePeriodLabel act))
             ++ ["    </activityDescription>", "    <flowData>"]
             -- Numbered before the sort: the exported formulas know a line by its place in the activity.
             ++ concatMap (\(i, ex) -> renderExchange env (lineFormula (dmExport model) i ex) ex) (sortOn (exchangeSortKey . snd) (zip [0 ..] (exchanges act)))
             ++ concatMap (renderParameter (dmActivity model)) (M.toAscList (peParameters (dmExport model)))
             ++ ["    </flowData>"]
-            ++ renderAdminInfo (activityDates act)
+            ++ renderRepresentativeness act
+            ++ renderAdminInfo (activityDates act) (edVersion (activityEdition act))
             ++ ["  </activityDataset>", "</ecoSpold>"]
 
 -- | Optional generator note as an XML comment (volatile, omitted by default).
@@ -334,8 +342,24 @@ renderActivityElem :: Activity -> [Text]
 renderActivityElem act =
     [ "      <activity" <> activityTypeAttrs (activityNativeType act) <> ">"
     , "        <activityName xml:lang=\"en\">" <> escapeText (activityName act) <> "</activityName>"
-    , "      </activity>"
     ]
+        ++ textElement 4 "includedActivitiesStart" (joinParts "\n" [sectionText includedActivitiesLabel act, sectionText includedProcessesLabel act])
+        ++ renderGeneralComment (commentParagraphs hasField act)
+        ++ ["      </activity>"]
+
+-- | Whether the format has a field for a section, and its writer writes it there.
+hasField :: DocSection -> Bool
+hasField section = docLabel section `elem` [includedActivitiesLabel, includedProcessesLabel, geographyLabel, technologyLabel, timePeriodLabel, systemModelLabel, samplingLabel, extrapolationsLabel]
+
+-- | An element holding a text in English, none for no text.
+textElement :: Int -> Text -> Text -> [Text]
+textElement depth name text = [indent depth <> "<" <> name <> " xml:lang=\"en\">" <> escapeText text <> "</" <> name <> ">" | not (T.null text)]
+
+-- | The comment of a metadata element, none for no text.
+commentElement :: Text -> [Text]
+commentElement text
+    | T.null text = []
+    | otherwise = ["        <comment>", "          <text xml:lang=\"en\" index=\"1\">" <> escapeText text <> "</text>", "        </comment>"]
 
 {- | Re-emit the ecospold2 @activityType@/@specialActivityType@ attributes from
 the captured native type. Only 'EcoSpoldActivityType' carries them; the SimaPro
@@ -359,11 +383,11 @@ paragraph, in the original order. Empty description emits nothing.
 renderGeneralComment :: [Text] -> [Text]
 renderGeneralComment [] = []
 renderGeneralComment paras =
-    ["      <generalComment>"]
-        ++ [ "        <text xml:lang=\"en\" index=\"" <> intText i <> "\">" <> escapeText p <> "</text>"
+    ["        <generalComment>"]
+        ++ [ "          <text xml:lang=\"en\" index=\"" <> intText i <> "\">" <> escapeText p <> "</text>"
            | (i, p) <- zip [0 :: Int ..] paras
            ]
-        ++ ["      </generalComment>"]
+        ++ ["        </generalComment>"]
 
 {- | Activity-level @\<classification\>@ blocks (ISIC/CPC, …) under
 @activityDescription@. One block per (system, value) pair, sorted by system for
@@ -375,21 +399,49 @@ renderClassifications :: M.Map Text Text -> [Text]
 renderClassifications =
     concatMap (classificationBlock . Just) . M.toAscList
 
--- | @\<geography\>\<shortname\>@ holding the location code.
-renderGeography :: Text -> [Text]
-renderGeography loc =
+-- | @\<geography\>@ holding the location code and what is said of the place.
+renderGeography :: Text -> Text -> [Text]
+renderGeography loc text =
     [ "      <geography>"
     , "        <shortname xml:lang=\"en\">" <> escapeText loc <> "</shortname>"
-    , "      </geography>"
     ]
+        ++ commentElement text
+        ++ ["      </geography>"]
+
+-- | @\<technology\>@, omitted when the dataset describes none.
+renderTechnology :: Text -> [Text]
+renderTechnology text
+    | T.null text = []
+    | otherwise = ["      <technology>"] ++ commentElement text ++ ["      </technology>"]
+
+-- | @\<timePeriod\>@, omitted when the dataset states none.
+renderTimePeriod :: Period -> [Text]
+renderTimePeriod (Period Nothing Nothing "") = []
+renderTimePeriod (Period start end text) =
+    ["      <timePeriod" <> foldMap (day "startDate") start <> foldMap (day "endDate") end <> " isDataValidForEntirePeriod=\"true\">"]
+        ++ commentElement text
+        ++ ["      </timePeriod>"]
+  where
+    day :: Text -> Day -> Text
+    day name d = " " <> name <> "=\"" <> T.pack (iso8601Show d) <> "\""
+
+-- | How the dataset was modelled, sampled and extrapolated, omitted when it says none of it.
+renderRepresentativeness :: Activity -> [Text]
+renderRepresentativeness act
+    | null fields = []
+    | otherwise = ["    <modellingAndValidation>", "      <representativeness>"] ++ fields ++ ["      </representativeness>", "    </modellingAndValidation>"]
+  where
+    fields :: [Text]
+    fields = concat [textElement 4 name (sectionText label act) | (name, label) <- [("systemModelName", systemModelLabel), ("samplingProcedure", samplingLabel), ("extrapolations", extrapolationsLabel)]]
 
 {- | @administrativeInformation@ carrying the dataset's creation and last edit,
-the two dates this format has a place for. Omitted when the dataset states
-neither. A date with no meaning stated ('datesStated') has no place here: it
-would have to be passed off as one of the two.
+the two dates this format has a place for, and its version, whose internal part
+it has none for. Omitted when the dataset states none of them. A date with no
+meaning stated ('datesStated') has no place here: it would have to be passed
+off as one of the two.
 -}
-renderAdminInfo :: DatasetDates -> [Text]
-renderAdminInfo dates = case catMaybes [stamp "creationTimestamp" (datesCreated dates), stamp "lastEditTimestamp" (datesLastRevised dates)] of
+renderAdminInfo :: DatasetDates -> Maybe DatasetVersion -> [Text]
+renderAdminInfo dates version = case revision <> catMaybes [stamp "creationTimestamp" (datesCreated dates), stamp "lastEditTimestamp" (datesLastRevised dates)] of
     [] -> []
     stamps ->
         [ "    <administrativeInformation>"
@@ -397,6 +449,9 @@ renderAdminInfo dates = case catMaybes [stamp "creationTimestamp" (datesCreated 
         , "    </administrativeInformation>"
         ]
   where
+    revision :: [Text]
+    revision = foldMap (\v -> [" majorRevision=\"" <> intText (dvMajor v) <> "\"", " minorRevision=\"" <> intText (dvMinor v) <> "\""]) version
+
     stamp :: Text -> Maybe Day -> Maybe Text
     stamp attr = fmap (\day -> " " <> attr <> "=\"" <> isoDateTime day <> "\"")
 

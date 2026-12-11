@@ -36,7 +36,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
-import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, createdPeriod, docSection, isElement, joinParts, nonEmptyText, placeOfCode, undatedPeriod)
+import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, unstated)
 import Progress (ProgressLevel (..), reportProgress)
 import Types
 import qualified Xeno.SAX as X
@@ -593,14 +593,15 @@ closeAllocation state = case psContext state of
 {- | Close a @\<source\>@: file it under the number the dataset gave it, so
 @referenceToPublishedSource@ can name it whichever order the two were read in.
 An unnumbered source is dropped - nothing can refer to it, and it would
-overwrite the previous one at key 0.
+overwrite the previous one at key 0. So is the one the VoLCA writer cites for
+the schema, which is no source of the dataset's.
 -}
 closeSource :: ParseState -> ParseState
 closeSource state =
     let docs = psDocs state
         pending = ddPendingSource docs
         filed
-            | s1Number pending == 0 = ddSources docs
+            | s1Number pending == 0 || (s1FirstAuthor pending == unstated && s1Place pending == unstated) = ddSources docs
             | otherwise = IM.insert (s1Number pending) pending (ddSources docs)
      in (popElement state){psDocs = docs{ddSources = filed, ddPendingSource = emptySource1}}
 
@@ -960,18 +961,19 @@ sourceDocument s = do
 
 {- | The provenance sections of one dataset, in the order a reader wants them:
 what the dataset covers, then how it was built, then where it was published and
-who vouched for it.
+who vouched for it. Given its place, whose name says nothing more when it is
+all its geography says.
 -}
-documentationSections :: DatasetDocs -> [DocSection]
-documentationSections d =
+documentationSections :: Text -> DatasetDocs -> [DocSection]
+documentationSections place d =
     concat
         [ docSection includedProcessesLabel (ddIncludedProcesses d)
-        , docSection "Geography" (ddGeography d)
+        , docSection geographyLabel (if ddGeography d == place then "" else ddGeography d)
         , docSection technologyLabel (ddTechnology d)
-        , docSection timePeriodLabel (joinParts " " [period, ddTimePeriod d])
-        , docSection "Sampling procedure" (ddSampling d)
-        , docSection "Extrapolations" (ddExtrapolations d)
-        , docSection "Production volume" (ddProductionVolume d)
+        , docSection timePeriodLabel (joinParts " " [if periodMadeUp d then "" else period, snd (readMadeUp (ddTimePeriod d))])
+        , docSection samplingLabel (ddSampling d)
+        , docSection extrapolationsLabel (ddExtrapolations d)
+        , docSection productionVolumeLabel (ddProductionVolume d)
         , docSection "Published in" (maybe "" renderSource publishedIn)
         , docSection "Sources" (joinParts "\n" (map renderSource otherSources))
         , docSection "Review" (joinParts " " [ddProofReading d, reviewer])
@@ -1082,17 +1084,25 @@ unreadableSpreadsSeen st
     spreads = psUnreadableSpreads st
 
 {- | The edition a dataset states: the years its period starts and ends in,
-and its version. A period the VoLCA writer dated itself, by the creation or
-by the export, is not the source's, and gives no year.
+and its version. A period the VoLCA writer made up is not the source's, and
+gives no year.
 -}
 datasetEdition :: DatasetDocs -> EditionReading
 datasetEdition d
-    | ddTimePeriod d `elem` [undatedPeriod, createdPeriod] = editionReading StatedEdition{seReferenceYear = Right Nothing, seValidUntil = Right Nothing, seVersion = version}
+    | periodMadeUp d = editionReading StatedEdition{seReferenceYear = Right Nothing, seValidUntil = Right Nothing, seVersion = version}
     | otherwise = editionReading StatedEdition{seReferenceYear = leadingYear (ddPeriodStart d), seValidUntil = leadingYear (ddPeriodEnd d), seVersion = version}
   where
     -- Version 0.0 is the one a dataset with no edition is given, by the VoLCA writer among others.
     version :: Either Text (Maybe DatasetVersion)
     version = mfilter (\v -> Just v /= mkDatasetVersion 0 0 0) <$> statedAs decimalVersion (ddVersion d)
+
+-- | Whether the VoLCA writer made up the period a dataset states, by its creation or by the export.
+periodMadeUp :: DatasetDocs -> Bool
+periodMadeUp d = fst (readMadeUp (ddTimePeriod d)) `elem` [Just CreationYear, Just ExportYear]
+
+-- | Whether the VoLCA writer made up the day a dataset was created.
+creationMadeUp :: DatasetDocs -> Bool
+creationMadeUp d = fst (readMadeUp (ddTimePeriod d)) `elem` [Just ExportYear, Just ExportDay]
 
 {- | The version EcoSpold 1 states, a decimal number: @2.2@ is version 02.20,
 @2.01@ is 02.01, @2@ is 02.00. A fraction of three digits or more has no place
@@ -1113,9 +1123,8 @@ buildResult :: ParseState -> Either String ParsedDataset
 buildResult st =
     let name = fromMaybe "Unknown Activity" (psActivityName st)
         location = fromMaybe "GLO" (psLocation st)
-        -- The writer dates a dataset stating no creation by the export, and says so.
         created
-            | ddTimePeriod (psDocs st) == undatedPeriod = Right Nothing
+            | creationMadeUp (psDocs st) = Right Nothing
             | otherwise = readIsoDate (ddTimestamp (psDocs st))
         -- "GLO" above is this loader's stand-in, not something the dataset said:
         -- a dataset without a geography is recorded as declaring none.
@@ -1144,7 +1153,7 @@ buildResult st =
             Activity
                 { activityName = name
                 , activityDescription = description
-                , activityDocumentation = documentationSections (psDocs st)
+                , activityDocumentation = documentationSections location (psDocs st)
                 , activitySynonyms = M.empty
                 , activityClassification = classifications
                 , activityLocation = location
