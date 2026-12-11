@@ -66,6 +66,17 @@ spec = describe "Database.Export dispatcher" $ do
         let written = either T.unpack (BLC.unpack . bytesOf . exBytes) (serializeDatabase (tablesOf defaultUnitConfig) exportDay EcoSpold1 M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) (stating "124-38-8"))
         written `shouldSatisfy` not . isInfixOf "124-38-8"
 
+    it "says nothing of a wrong CAS number on a flow no process exchanges, which the file does not hold" $ do
+        db <- buildFixture (Compartment Air (Just "unspecified"))
+        let idleId = UUID.fromWords 9 9 9 9
+            idle = (snd (M.findMin (dbBioFlows db))){bfId = idleId, bfName = "Idle flow", bfCAS = readCas "0"}
+            withIdle = db{dbBioFlows = M.insert idleId idle (dbBioFlows db)}
+            notes fmt = case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) withIdle of
+                Left err -> [err]
+                Right (Exported _ said _) -> filter ("in place of a CAS number" `T.isInfixOf`) (map noteLines said)
+        forM_ [EcoSpold2, ILCDProcess, BrightwayExcel, OpenLcaPackage] $ \fmt ->
+            (fmt, notes fmt) `shouldBe` (fmt, [])
+
     -- Suppliers that could not be worked out stop only the formats naming them.
     it "exports the formats pointing at a supplier when the suppliers could not be named" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))

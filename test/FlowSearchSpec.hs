@@ -121,8 +121,9 @@ recognitionSpec = describe "Database.flowMatches" $ do
         map (found chemicals "CO2") [withCas "124-38-9" "Carbon dioxide, fossil", withCas "124-38-9" "Carbon dioxide, biogenic"]
             `shouldBe` [True, True]
 
-    it "lets no placeholder CAS meet another" $
-        found emptyChemSynonyms "0000-00-0" (withCas "000000-00-0" "Unknown substance") `shouldBe` False
+    it "finds a placeholder CAS by its own text alone, not by another placeholder" $
+        map (\query -> found emptyChemSynonyms query (withCas "000000-00-0" "Unknown substance")) ["0000-00-0", "000000-00-0"]
+            `shouldBe` [False, True]
 
     it "finds a flow by the wrong CAS it carries, as typed" $
         map (\query -> found emptyChemSynonyms query (withCas "007727-34-7" "Barite")) ["7727-34-7", "007727-34-7", "7727-43-7"]
@@ -215,6 +216,11 @@ wasteMap = M.singleton (mkUUID 3) (WasteFlow (mkUUID 3) "Waste paperboard" (mkUU
 
 orderSpec :: Spec
 orderSpec = describe "Service.flowSearchResults" $ do
+    it "gives the CAS number of a flow, or the text the database has in its place" $
+        let stating cas n name = BioKind (biosphere n name []){bfCAS = readCas cas}
+         in map (\r -> (fsrName r, fsrCas r)) (search sortByName [stating "000124-38-9" 4 "Carbon dioxide", stating "0" 5 "Azadirachtin", namedFlow "Heat" []])
+                `shouldBe` [("Azadirachtin", Just "0"), ("Carbon dioxide", Just "124-38-9"), ("Heat", Nothing)]
+
     it "carries the sub-compartment that tells two same-medium flows apart" $
         map (\r -> (fsrCategory r, fsrCompartment r)) (search sortByName deltamethrins)
             `shouldContain` [("soil", Just "agricultural"), ("soil", Just "forestry")]

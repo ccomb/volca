@@ -115,7 +115,11 @@ method line is attached to.
 
 A flow shares a CAS number with a line only when its source states a valid one.
 A text that is not a CAS number (a `0`, a wrong check digit) stays with the
-flow, for the quality report to show, and matches nothing.
+flow, for the quality report to show, and matches nothing, until the database
+corrects it (`POST /db/{db}/flows`, `edit_flows`): the number it is given then
+matches like one the source stated. When several loaded databases declare the
+same flow, a score reads it, CAS number included, as the database it is asked
+of describes it, then as its dependencies do.
 
 The line's side follows the same rule. A factor meets a flow, and a proxy edge
 of the substance table, by its CAS number read as a number: a padded
