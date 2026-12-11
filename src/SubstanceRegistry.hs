@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -32,6 +33,13 @@ module SubstanceRegistry (
     ClassResult (..),
     classesFromEdges,
 
+    -- * Reading a CAS field
+    Cas (..),
+    CasDefect (..),
+    readCas,
+    casText,
+    casDefectText,
+
     -- * CAS enrichment
     normalizeCAS,
     nonEmptyCAS,
@@ -45,6 +53,7 @@ module SubstanceRegistry (
 ) where
 
 import qualified Data.ByteString.Lazy as BL
+import Data.Char (digitToInt, intToDigit, isDigit, isSpace)
 import Data.Csv (HasHeader (..), decode)
 import qualified Data.Graph as G
 import Data.Map.Strict (Map)
@@ -207,6 +216,81 @@ casBindingsFromEdges edges = casBindings pairs
     nameCasPair (ByName _ n) (ByCAS c) = [(n, c)]
     nameCasPair (ByCAS c) (ByName _ n) = [(n, c)]
     nameCasPair _ _ = []
+
+{- | What a CAS field says: nothing, a CAS registry number, or text that is not
+one. A field is read once into this, so that a consumer says what it does with
+each of the three rather than checking a string again.
+
+@0@ is not "no CAS": a source with nothing to say leaves the field out, so a
+written @0@ is an error of the source, and stays visible as one.
+-}
+data Cas
+    = CasAbsent
+    | -- | Always in canonical spelling: 'readCas' is what makes one.
+      CasValid CASNumber
+    | -- | The text as the source wrote it, and what is wrong with it.
+      CasInvalid Text CasDefect
+    deriving (Eq, Show)
+
+-- | Why a text is not a CAS registry number.
+data CasDefect
+    = -- | Not @registry-group-check@ with a two to seven digit registry, even read tolerantly.
+      NotACasShape
+    | -- | The shape of one, as read, whose check digit is not the one its other digits call for.
+      WrongCheckDigit Text Int
+    deriving (Eq, Show)
+
+{- | Read a CAS field, tolerant of the ways sources spell a correct number:
+blanks, typographic dashes and a zero-padded registry (@007446-09-5@). Each of
+these has one reading, and the check digit confirms it, so the number is taken
+in its canonical spelling. Nothing else is guessed at. A number whose check
+digit disagrees is invalid, however close it looks. So is one without hyphens:
+one integer in ten passes the check digit by chance, so a stray number would be
+taken for a substance.
+-}
+readCas :: Text -> Cas
+readCas raw
+    | T.null cleaned = CasAbsent
+    | otherwise = case T.splitOn "-" cleaned of
+        [registry, group, check] -> fromParts registry group check
+        _ -> CasInvalid raw NotACasShape
+  where
+    cleaned :: Text
+    cleaned = T.map dash (T.filter (not . isSpace) raw)
+    dash :: Char -> Char
+    dash c = if c `elem` ("\x2010\x2011\x2012\x2013\x2014\x2212" :: String) then '-' else c
+    unpadded :: Text -> Text
+    unpadded = T.dropWhile (== '0')
+    fromParts :: Text -> Text -> Text -> Cas
+    fromParts registry group check
+        | registryLength >= 2
+        , registryLength <= 7
+        , T.length group == 2
+        , T.length check == 1
+        , T.all isDigit (registry <> group <> check) =
+            let canonical = unpadded registry <> "-" <> group <> "-" <> check
+                expected = sum (zipWith (*) [1 ..] (reverse (map digitToInt (T.unpack (unpadded registry <> group))))) `mod` 10
+             in if T.singleton (intToDigit expected) == check
+                    then CasValid (CASNumber canonical)
+                    else CasInvalid raw (WrongCheckDigit canonical expected)
+        | otherwise = CasInvalid raw NotACasShape
+      where
+        registryLength = T.length (unpadded registry)
+
+-- | A CAS registry number as it is written: canonical spelling.
+casText :: CASNumber -> Text
+casText (CASNumber cas) = cas
+
+-- | Why a text is not a CAS registry number, as a reader is told.
+casDefectText :: Text -> CasDefect -> Text
+casDefectText raw = \case
+    NotACasShape -> quoted raw <> " is not a CAS registry number: one is written digits-two digits-check digit, as 7446-09-5"
+    WrongCheckDigit asRead expected
+        | asRead == T.strip raw -> quoted raw <> " is not a CAS registry number: its check digit should be " <> T.pack (show expected)
+        | otherwise -> quoted raw <> " is not a CAS registry number: read as " <> asRead <> ", its check digit should be " <> T.pack (show expected)
+  where
+    quoted :: Text -> Text
+    quoted t = "\"" <> t <> "\""
 
 {- | Canonical spelling of a CAS registry number, so the same substance keys
 identically whichever source stated it.

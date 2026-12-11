@@ -136,7 +136,7 @@ import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -149,6 +149,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
 import EcoSpold.Common (createdPeriod, placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
+import SubstanceRegistry (Cas (..), casText, readCas)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -465,7 +466,7 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
         , NoteKind Changed "datasets state one flow on several lines of different distributions, written as one line of fixed amount:" (\w -> naming (w1SpreadsDropped w) (nameOf w))
         , NoteKind Refused "datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (tooLong w))
         , NoteKind Refused "datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (overLong w))
-        , NoteKind Changed "datasets carry a CAS number the schema refuses, which is left out:" (\w -> listed w (refusedCAS w))
+        , NoteKind Changed "datasets carry, in place of a CAS number, a text that is not one, which is left out:" (\w -> listed w (refusedCAS w))
         , NoteKind Changed "datasets name a place spelt as the code the format writes for another, so it reads back as that other place:" (\w -> listed w (nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w))))
         , NoteKind Refused "datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> let numbers = map fst (w1Lines w) in naming (length (nubOrd numbers) < length numbers) (nameOf w))
         ]
@@ -486,9 +487,8 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
         names = w1Name w : filingCategory filing : filingSubCategory filing : concat [[name, cat, sub] | FlowFields name cat sub _ <- fields]
         units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
 
-    -- A 0 says the substance has none, which leaving it out keeps.
     refusedCAS :: Written1 -> [Text]
-    refusedCAS w = nubOrd [cas | (_, ex) <- w1Lines w, Just cas <- [statedCAS ex], T.strip cas `notElem` ["", "0"], isNothing (casNumber cas)]
+    refusedCAS w = nubOrd [cas | (_, ex) <- w1Lines w, Just cas <- [statedCAS ex], CasInvalid _ _ <- [readCas cas]]
 
     statedCAS :: Exchange -> Maybe Text
     statedCAS = \case
@@ -1494,18 +1494,17 @@ flowFieldsIn techs bios wastes ex = case ex of
                 Just wf -> FlowFields (wfName wf) category "" (casNumber =<< wfCAS wf)
                 Nothing -> FlowFields "" category "" Nothing
 
-{- | A CAS registry number as the schema spells one (two to seven digits, two,
-one, joined by dashes), else none: some sources write @0@ for a substance that
-has no number, which the schema refuses. Taken here, where the flow's fields
-are, so that the flow numbers ordered by them do not move on reading back.
+{- | A CAS registry number in its canonical spelling, which the schema accepts
+(two to seven digits, two, one), else none: a text that is not a CAS number
+is left out, and the export notes say so ('refusedCAS'). Taken here, where the
+flow's fields are, so that the flow numbers ordered by them do not move on
+reading back.
 -}
 casNumber :: Text -> Maybe Text
-casNumber cas = case T.splitOn "-" cas of
-    [a, b, c] | digits 2 7 a && digits 2 2 b && digits 1 1 c -> Just cas
-    _ -> Nothing
-  where
-    digits :: Int -> Int -> Text -> Bool
-    digits lo hi part = T.all isDigit part && T.length part >= lo && T.length part <= hi
+casNumber cas = case readCas cas of
+    CasValid number -> Just (casText number)
+    CasInvalid _ _ -> Nothing
+    CasAbsent -> Nothing
 
 {- | A medium as EcoSpold 1 spells it in @category@.
 

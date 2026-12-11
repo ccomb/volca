@@ -37,7 +37,7 @@ module Database.Quality (
 
 import Control.Applicative ((<|>))
 import Control.Monad (guard)
-import Data.Char (digitToInt, isAlphaNum, isDigit)
+import Data.Char (isAlphaNum)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
@@ -48,7 +48,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Allocation (asAllocated, describeRefusal)
 import Numeric (showFFloat, showGFloat)
-import SubstanceRegistry (normalizeCAS)
+import SubstanceRegistry (Cas (..), casDefectText, normalizeCAS, readCas)
 
 import Types (
     Activity (..),
@@ -205,24 +205,6 @@ startsWithField :: Text -> Text -> Bool
 startsWithField prefix name = case T.stripPrefix prefix name of
     Nothing -> False
     Just rest -> maybe True (not . isAlphaNum . fst) (T.uncons rest)
-
-{- | A CAS registry number is @<digits>-<2 digits>-<check digit>@, where the
-check digit confirms the rest: numbering the other digits 1, 2, 3, … from the
-right, their weighted sum modulo ten equals it. Leading zeros contribute
-nothing to that sum, so this accepts both the zero-padded spelling some formats
-emit and the canonical one.
--}
-validCas :: Text -> Bool
-validCas cas = case T.splitOn "-" cas of
-    [body, pair, check] -> case (T.unpack body, T.unpack pair, T.unpack check) of
-        (bs@(_ : _), ps@[_, _], [c])
-            | all isDigit bs
-            , all isDigit ps
-            , isDigit c ->
-                let ds = map digitToInt (bs <> ps)
-                 in sum (zipWith (*) [1 ..] (reverse ds)) `mod` 10 == digitToInt c
-        _ -> False
-    _ -> False
 
 {- | Allowed drift when comparing two physical sums that a law says should be
 equal (land transformation in vs out, oxygen-demand ordering). Sources round
@@ -858,7 +840,7 @@ qualityReport dbName db =
         [(tfId f, tfName f, cas) | f <- M.elems (sdbTechFlows db), Just cas <- [tfCAS f]]
             <> [(bfId f, bfName f, cas) | f <- M.elems (sdbBioFlows db), Just cas <- [bfCAS f]]
             <> [(wfId f, wfName f, cas) | f <- M.elems (sdbWasteFlows db), Just cas <- [wfCAS f]]
-    casApplicable = not (null allFlowCas)
+    casApplicable = any (\(_, _, cas) -> readCas cas /= CasAbsent) allFlowCas
     flowRep =
         M.fromListWith
             min
@@ -867,9 +849,8 @@ qualityReport dbName db =
             , ex <- exchanges act
             ]
     casOffenders =
-        [ QualityOffender WarningSev pid name loc (Just flowName) $
-            "CAS number \"" <> cas <> "\" is not a valid CAS registry number"
+        [ QualityOffender WarningSev pid name loc (Just flowName) ("CAS number " <> casDefectText cas defect)
         | (fid, flowName, cas) <- allFlowCas
-        , not (validCas cas)
+        , CasInvalid _ defect <- [readCas cas]
         , Just (pid, name, loc) <- [M.lookup fid flowRep]
         ]
