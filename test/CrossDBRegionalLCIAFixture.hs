@@ -54,6 +54,7 @@ import qualified Data.Vector.Unboxed as U
 
 import Method.Mapping (MatchStrategy (..), MethodTables, Resolution (..), buildMethodTables, fillBroadcastVector, fillRegionalActivityWeights)
 import Method.Types (FlowDirection (..), MethodCF (..))
+import SubstanceRegistry (Cas (..))
 import TestHelpers (unitDef)
 import Types
 import qualified Types as VT
@@ -89,7 +90,7 @@ testFlow =
         , bfName = "Carbon dioxide"
         , bfUnitId = unitId kgUnit
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }

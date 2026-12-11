@@ -26,7 +26,7 @@ import UnitConversion (defaultUnitConfig)
 
 import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
-import SubstanceRegistry (CASNumber (..))
+import SubstanceRegistry (CASNumber (..), readCas)
 import SynonymDB (buildFromPairs, emptySynonymDB)
 import Types (
     BiosphereFlow (..),
@@ -57,7 +57,7 @@ mkFlow i name cas =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = cas
+        , bfCAS = foldMap readCas cas
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource Nothing)
         }
@@ -114,10 +114,10 @@ spec = describe "CAS bridge ambiguity guard" $ do
         -- already arbitrated to the unspecified default; that arbitration is
         -- not ambiguity.
         let mappings =
-                [ (mkCF 1 "Particulates" "" (Just "1234-56-7") 1.0, Just (Resolution (mkFlow 1 "Particulates, alias" (Just "1234-56-7")) ByCAS))
-                , (mkCF 2 "Particulates" "indoor" (Just "1234-56-7") 100.0, Just (Resolution (mkFlow 2 "Particulates, indoor" (Just "1234-56-7")) ByName))
+                [ (mkCF 1 "Particulates" "" (Just "7631-86-9") 1.0, Just (Resolution (mkFlow 1 "Particulates, alias" (Just "7631-86-9")) ByCAS))
+                , (mkCF 2 "Particulates" "indoor" (Just "7631-86-9") 100.0, Just (Resolution (mkFlow 2 "Particulates, indoor" (Just "7631-86-9")) ByName))
                 ]
-        score mappings (mkFlow 99 "Dust" (Just "1234-56-7")) `shouldBe` Just 1.0
+        score mappings (mkFlow 99 "Dust" (Just "7631-86-9")) `shouldBe` Just 1.0
 
     describe "a located method against a name-suffixed database" $ do
         -- JRC-style rows (per-country values, consumer-located) meeting

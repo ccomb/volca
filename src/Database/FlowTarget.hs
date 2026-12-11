@@ -47,6 +47,7 @@ import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
 import SimaPro.Parser (generateFlowUUID, normalizeSimaProCompartment)
 import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..))
+import SubstanceRegistry (readCas)
 import System.Directory (doesDirectoryExist, listDirectory)
 import System.FilePath (takeExtension, (</>))
 import Types (BiosphereFlow (..), Compartment (..), Database (..), Medium, Unit (..), UnitDB, mediumText, parseMedium)
@@ -162,7 +163,7 @@ flowTargetFromMaster name masters =
                     , bfName = mfName mf
                     , bfUnitId = generateUnitUUID (mfUnit mf)
                     , bfSynonyms = M.empty
-                    , bfCAS = mfCAS mf
+                    , bfCAS = foldMap readCas (mfCAS mf)
                     , bfSubstanceId = Nothing
                     , bfCompartment = Just (Compartment medium (nonEmpty (mfSubcompartment mf)))
                     }
@@ -180,7 +181,7 @@ flowTargetFromPackage name factors pkg =
     fromFlow f = case (compartmentOf (P.flCategory f), flowUnit pkg f) of
         (Nothing, _) -> Left (NoMedium, "\"" <> P.flName f <> "\" at \"" <> P.flCategory f <> "\"")
         (_, Nothing) -> Left (NoUnit, "\"" <> P.flName f <> "\"")
-        (Just place, Just unit) -> Right (BiosphereFlow (P.flId f) (P.flName f) unit M.empty (P.flCas f) Nothing (Just place))
+        (Just place, Just unit) -> Right (BiosphereFlow (P.flId f) (P.flName f) unit M.empty (foldMap readCas (P.flCas f)) Nothing (Just place))
 
 -- | One sentence per reason flows of a list were left out, with one of them for example.
 leftOutSentences :: Text -> [(LeftOut, Text)] -> [Text]
@@ -241,7 +242,7 @@ flowTargetFromCollection cfg cmap name collection =
                             , bfName = mcfFlowName cf
                             , bfUnitId = generateUnitUUID unit
                             , bfSynonyms = M.empty
-                            , bfCAS = mcfCAS cf
+                            , bfCAS = foldMap readCas (mcfCAS cf)
                             , bfSubstanceId = Nothing
                             , bfCompartment = Just place
                             }
@@ -278,7 +279,7 @@ flowTargetFromSimaPro spelling name list =
             , bfName = ssName s
             , bfUnitId = generateUnitUUID (ssUnit s)
             , bfSynonyms = M.empty
-            , bfCAS = ssCAS s
+            , bfCAS = foldMap readCas (ssCAS s)
             , bfSubstanceId = Nothing
             , bfCompartment = Just (Compartment (ssMedium s) Nothing)
             }

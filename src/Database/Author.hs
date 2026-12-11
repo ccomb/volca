@@ -110,6 +110,7 @@ import qualified Data.Vector as V
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
+import SubstanceRegistry (Cas (..))
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -432,7 +433,7 @@ validateOne ctx a recorded =
                         , tfName = aaProductName a
                         , tfUnitId = unitRef
                         , tfSynonyms = M.empty
-                        , tfCAS = Nothing
+                        , tfCAS = CasAbsent
                         , tfSubstanceId = Nothing
                         }
              in Right
@@ -1540,7 +1541,7 @@ newBioFlow flowId name comp unitRef =
         , bfName = name
         , bfUnitId = unitRef
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just comp
         }

@@ -13,6 +13,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID, fromWords, nil)
 import Data.Word (Word32)
+import SubstanceRegistry (readCas)
 import Test.Hspec
 
 import Data.Aeson (decode, encode)
@@ -34,7 +35,7 @@ flowNamed n name mCas =
         , bfName = name
         , bfUnitId = nil
         , bfSynonyms = M.empty
-        , bfCAS = mCas
+        , bfCAS = foldMap readCas mCas
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }

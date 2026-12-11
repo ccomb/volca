@@ -13,6 +13,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Types (
@@ -321,7 +322,7 @@ cheeseFlow =
         , tfName = "Cheese"
         , tfUnitId = unitId kg
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -332,7 +333,7 @@ co2 =
         , bfName = "Carbon dioxide, fossil"
         , bfUnitId = unitId kg
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }

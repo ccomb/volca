@@ -20,6 +20,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Lazy.Encoding as TLE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Method.Mapping (MatchStrategy (..), MethodTables, Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow)
@@ -64,7 +65,7 @@ mkFlowAt i name sub =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource sub)
         }

@@ -57,6 +57,7 @@ import SimaPro.Writer (
     serializeSimaProCSV,
     serializeSimaProCSVWithWarnings,
  )
+import SubstanceRegistry (Cas (..), readCas, statedCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -445,7 +446,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
 
         it "says nothing of a place no line of the file writes" $ do
             let db = emissionDb (Just (Compartment Air (Just "urban air close to ground")))
-                unused = BiosphereFlow (testUUID 0xc1) "Unused emission" (testUUID 0x01) M.empty Nothing Nothing (Just (Compartment Air (Just "beside the chimney")))
+                unused = BiosphereFlow (testUUID 0xc1) "Unused emission" (testUUID 0x01) M.empty CasAbsent Nothing (Just (Compartment Air (Just "beside the chimney")))
             snd (inSimaProWords compartments db{sdbBioFlows = M.insert (bfId unused) unused (sdbBioFlows db)}) `shouldBe` []
 
         -- Final waste flows holds the inventory indicators too, and reads every
@@ -933,7 +934,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
             ground = Just (Compartment NaturalResource (Just "in ground"))
             casBack flows = do
                 (_, _, bio, _, _) <- parseBytes =<< serBytes (casDb flows)
-                pure (sort [(bfName f, bfCAS f) | f <- M.elems bio])
+                pure (sort [(bfName f, statedCas (bfCAS f)) | f <- M.elems bio])
             warned flows = either (const []) (map noteLines . snd) (serializeSimaProCSVWithWarnings defaultWriterConfig (casDb flows))
 
         it "comes back with each substance a re-import reads" $
@@ -982,8 +983,8 @@ emissionDb :: Maybe Compartment -> SimpleDatabase
 emissionDb comp =
     SimpleDatabase
         { sdbActivities = M.singleton (actU, prodU) act
-        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "thing" unitU M.empty Nothing Nothing)
-        , sdbBioFlows = M.singleton bioU (BiosphereFlow bioU "Some emission" unitU M.empty Nothing Nothing comp)
+        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "thing" unitU M.empty CasAbsent Nothing)
+        , sdbBioFlows = M.singleton bioU (BiosphereFlow bioU "Some emission" unitU M.empty CasAbsent Nothing comp)
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton unitU (Unit unitU "kg" "kg" "")
         , sdbDocumentation = noDocumentation
@@ -1036,7 +1037,7 @@ casDb flows =
         , sdbBioFlows = M.fromList [(bfId f, f) | f <- bio]
         }
   where
-    bio = [BiosphereFlow (testUUID (0xd0 + i)) name (testUUID 0x01) M.empty cas Nothing comp | (i, (name, comp, cas)) <- zip [0 ..] flows]
+    bio = [BiosphereFlow (testUUID (0xd0 + i)) name (testUUID 0x01) M.empty (foldMap readCas cas) Nothing comp | (i, (name, comp, cas)) <- zip [0 ..] flows]
     exchange f = BiosphereExchange (bfId f) 0.5 (testUUID 0x01) (direction f) "" Nothing Nothing Nothing Nothing
     direction f
         | fmap compartmentName (bfCompartment f) == Just NaturalResource = Resource
@@ -1050,9 +1051,9 @@ wasteDb :: Maybe UUID -> SimpleDatabase
 wasteDb mTreatment =
     SimpleDatabase
         { sdbActivities = M.singleton (actU, prodU) act
-        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "thing" unitU M.empty Nothing Nothing)
+        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "thing" unitU M.empty CasAbsent Nothing)
         , sdbBioFlows = M.empty
-        , sdbWasteFlows = M.singleton wasteU (WasteFlow wasteU "spent solvent" unitU M.empty Nothing Nothing)
+        , sdbWasteFlows = M.singleton wasteU (WasteFlow wasteU "spent solvent" unitU M.empty CasAbsent Nothing)
         , sdbUnits = M.singleton unitU (Unit unitU "kg" "kg" "")
         , sdbDocumentation = noDocumentation
         , sdbParameters = M.empty
@@ -1132,7 +1133,7 @@ sameNameDb =
         , ((germanyU, germanU), activityOf "thing production" "DE" "kg" [lineOf germanU 1 kgU ReferenceProduct Nothing])
         , ((italyU, italianU), activityOf "thing production" "IT" "kg" [lineOf italianU 1 kgU ReferenceProduct Nothing])
         ]
-        [TechnosphereFlow breadU "bread" kgU M.empty Nothing Nothing, TechnosphereFlow germanU "thing" kgU M.empty Nothing Nothing, TechnosphereFlow italianU "Thing" kgU M.empty Nothing Nothing]
+        [TechnosphereFlow breadU "bread" kgU M.empty CasAbsent Nothing, TechnosphereFlow germanU "thing" kgU M.empty CasAbsent Nothing, TechnosphereFlow italianU "Thing" kgU M.empty CasAbsent Nothing]
         [Unit kgU "kg" "kg" ""]
   where
     consumerU, germanyU, italyU, breadU, germanU, italianU, kgU :: UUID
@@ -1154,7 +1155,7 @@ slashPlacedDb =
         , ((franceU, frenchU), activityOf "barley farming" "FR" "kg" [lineOf frenchU 1 kgU ReferenceProduct Nothing])
         , ((germanyU, germanU), activityOf "barley farming" "DE" "kg" [lineOf germanU 1 kgU ReferenceProduct Nothing])
         ]
-        [TechnosphereFlow breadU "bread" kgU M.empty Nothing Nothing, TechnosphereFlow frenchU "Barley/FR" kgU M.empty Nothing Nothing, TechnosphereFlow germanU "Barley/DE" kgU M.empty Nothing Nothing]
+        [TechnosphereFlow breadU "bread" kgU M.empty CasAbsent Nothing, TechnosphereFlow frenchU "Barley/FR" kgU M.empty CasAbsent Nothing, TechnosphereFlow germanU "Barley/DE" kgU M.empty CasAbsent Nothing]
         [Unit kgU "kg" "kg" ""]
   where
     consumerU, franceU, germanyU, breadU, frenchU, germanU, kgU :: UUID
@@ -1177,7 +1178,7 @@ irrigatingDb =
         , ((byAreaU, perHectareU), numbered "1" (activityOf "irrigating" "CH" "ha" [lineOf perHectareU 1 haU ReferenceProduct Nothing]))
         , ((byVolumeU, perCubicU), numbered "2" (activityOf "irrigating" "CH" "m3" [lineOf perCubicU 1 m3U ReferenceProduct Nothing]))
         ]
-        [TechnosphereFlow gardenU "garden" kgU M.empty Nothing Nothing, TechnosphereFlow perHectareU "irrigating" haU M.empty Nothing Nothing, TechnosphereFlow perCubicU "irrigating" m3U M.empty Nothing Nothing]
+        [TechnosphereFlow gardenU "garden" kgU M.empty CasAbsent Nothing, TechnosphereFlow perHectareU "irrigating" haU M.empty CasAbsent Nothing, TechnosphereFlow perCubicU "irrigating" m3U M.empty CasAbsent Nothing]
         [Unit kgU "kg" "kg" "", Unit haU "ha" "ha" "", Unit m3U "m3" "m3" ""]
   where
     numbered n act = act{activityNativeId = Just (NativeProcessId n)}
@@ -1200,7 +1201,7 @@ twoTreatmentsDb :: SimpleDatabase
 twoTreatmentsDb =
     base
         { sdbActivities = M.fromList ([(k, a{activityLocation = "CH"}) | (k, a) <- M.toList (sdbActivities base)] ++ [((incU, wasteU), treatment "incineration of spent solvent"), ((landU, wasteU), treatment "landfill of spent solvent")])
-        , sdbTechFlows = M.insert wasteU (TechnosphereFlow wasteU "spent solvent" unitU M.empty Nothing Nothing) (sdbTechFlows base)
+        , sdbTechFlows = M.insert wasteU (TechnosphereFlow wasteU "spent solvent" unitU M.empty CasAbsent Nothing) (sdbTechFlows base)
         }
   where
     base = wasteDb (Just incU)
@@ -1285,9 +1286,9 @@ designationDb =
         { sdbActivities = M.fromList [((actU, prodU), consumer), ((marketU, elecU), market)]
         , sdbTechFlows =
             M.fromList
-                [ (prodU, TechnosphereFlow prodU "thing" unitU M.empty Nothing Nothing)
-                , (elecU, TechnosphereFlow elecU "electricity, medium voltage" unitU M.empty Nothing Nothing)
-                , (ureaU, TechnosphereFlow ureaU "urea" unitU M.empty Nothing Nothing)
+                [ (prodU, TechnosphereFlow prodU "thing" unitU M.empty CasAbsent Nothing)
+                , (elecU, TechnosphereFlow elecU "electricity, medium voltage" unitU M.empty CasAbsent Nothing)
+                , (ureaU, TechnosphereFlow ureaU "urea" unitU M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -1360,8 +1361,8 @@ allocationDb =
         { sdbActivities = M.singleton (actU, prodU) act
         , sdbTechFlows =
             M.fromList
-                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty Nothing Nothing)
-                , (matU, TechnosphereFlow matU "some material" unitU M.empty Nothing Nothing)
+                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty CasAbsent Nothing)
+                , (matU, TechnosphereFlow matU "some material" unitU M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -1409,8 +1410,8 @@ zeroAllocationDb =
         { sdbActivities = M.singleton (actU, prodU) act
         , sdbTechFlows =
             M.fromList
-                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty Nothing Nothing)
-                , (matU, TechnosphereFlow matU "some material" unitU M.empty Nothing Nothing)
+                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty CasAbsent Nothing)
+                , (matU, TechnosphereFlow matU "some material" unitU M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -1461,8 +1462,8 @@ commentDb ped cmt =
         { sdbActivities = M.singleton (actU, prodU) act
         , sdbTechFlows =
             M.fromList
-                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty Nothing Nothing)
-                , (matU, TechnosphereFlow matU "some material" unitU M.empty Nothing Nothing)
+                [ (prodU, TechnosphereFlow prodU "main product" unitU M.empty CasAbsent Nothing)
+                , (matU, TechnosphereFlow matU "some material" unitU M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -1507,7 +1508,7 @@ namedDb :: Text -> SimpleDatabase
 namedDb name =
     SimpleDatabase
         { sdbActivities = M.singleton (actU, prodU) act
-        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "main product" unitU M.empty Nothing Nothing)
+        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "main product" unitU M.empty CasAbsent Nothing)
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton unitU (Unit unitU "kg" "kg" "")
@@ -1581,11 +1582,11 @@ guardDb alloc ntype exs =
         { sdbActivities = M.singleton (testUUID 0x5f, gProd) act
         , sdbTechFlows =
             M.fromList
-                [ (gProd, TechnosphereFlow gProd "main product" gUnit M.empty Nothing Nothing)
-                , (gMat, TechnosphereFlow gMat "some material" gUnit M.empty Nothing Nothing)
+                [ (gProd, TechnosphereFlow gProd "main product" gUnit M.empty CasAbsent Nothing)
+                , (gMat, TechnosphereFlow gMat "some material" gUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows =
-            M.singleton gBio (BiosphereFlow gBio "an emission" gUnit M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+            M.singleton gBio (BiosphereFlow gBio "an emission" gUnit M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton gUnit (Unit gUnit "kg" "kg" "")
         , sdbDocumentation = noDocumentation

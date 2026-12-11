@@ -28,6 +28,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (Cas (..))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -953,7 +954,7 @@ wheatFlow =
         , tfName = "wheat"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1005,7 +1006,7 @@ milkFlow =
         , tfName = "milk"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1016,7 +1017,7 @@ co2Flow =
         , bfName = "Carbon dioxide"
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just Compartment{compartmentName = Air, compartmentSub = Nothing}
         }

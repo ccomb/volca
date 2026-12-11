@@ -102,6 +102,7 @@ import qualified Service.Compare as Compare
 import qualified Service.CompareMethods as CompareMethods
 import SharedSolver (Reached (..), SharedSolver)
 import qualified SharedSolver
+import SubstanceRegistry (casText, validCas)
 import Tree (buildLoopAwareTree)
 import Types
 import UnitConversion (UnitConfig)
@@ -4034,7 +4035,7 @@ flowCandidates flow =
     medium = compartmentName <$> bfCompartment flow
 
     casOf :: Maybe Text
-    casOf = flowKindCAS (BioKind flow)
+    casOf = casText <$> validCas (bfCAS flow)
 
     substance :: Text -> Maybe Medium -> Groups.EmissionCriteria
     substance text = Groups.EmissionCriteria (Just (Groups.IsTheSubstance, text))

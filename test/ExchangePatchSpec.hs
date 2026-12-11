@@ -9,6 +9,7 @@ import qualified Data.UUID as UUID
 import Database (buildDatabaseWithMatrices)
 import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabaseWithLocationAliases)
 import Database.Patch (ProcessNames (..), applyExchangePatches, describeExchangePatch, exchangeMatches)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import Types (
     Activity (..),
@@ -71,7 +72,7 @@ techFlow flowId name =
         , tfName = name
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -82,7 +83,7 @@ bioFlow flowId name =
         , bfName = name
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }

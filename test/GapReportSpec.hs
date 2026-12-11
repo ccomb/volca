@@ -15,6 +15,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.DatabaseHandlers (gapReportToAPI)
@@ -104,7 +105,7 @@ consumerDB =
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows =
-            M.singleton wasteFlow (WasteFlow wasteFlow "plastic waste" kgUnit M.empty Nothing Nothing)
+            M.singleton wasteFlow (WasteFlow wasteFlow "plastic waste" kgUnit M.empty CasAbsent Nothing)
         , sdbUnits = units
         , sdbDocumentation = noDocumentation
         , sdbParameters = M.empty

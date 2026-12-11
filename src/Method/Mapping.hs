@@ -172,7 +172,7 @@ import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
 import Progress (ProgressLevel (..), reportProgress)
-import SubstanceRegistry (nonEmptyCAS, normalizeCAS)
+import SubstanceRegistry (normalizeCAS)
 import qualified SubstanceRegistry as SR
 import SynonymDB
 import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
@@ -371,7 +371,7 @@ CAS number is the evidence there is.
 -}
 findFlowByCASWithinSubstance :: MapContext -> MethodCF -> Maybe BiosphereFlow
 findFlowByCASWithinSubstance ctx cf =
-    mcfCAS cf >>= nonEmptyCAS >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
+    mcfCAS cf >>= SR.casKey >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
         pickByCompartment ByCAS (mcPlacing ctx) (mcfFlowName cf) (filter sameSubstance flows) (mcfCompartment cf)
   where
     substanceOf :: Text -> Maybe Int
@@ -420,6 +420,10 @@ patternPrefix = T.toCaseFold . dropStar . dropBang . mcfFlowName
     dropBang t = fromMaybe t (T.stripPrefix "!" t)
     dropStar t = fromMaybe t (T.stripSuffix "*" t)
 
+-- | The CAS number a flow states, as a method's rows spell one.
+flowCas :: BiosphereFlow -> Maybe Text
+flowCas = fmap SR.casText . SR.validCas . bfCAS
+
 {- | Does a pattern-shaped row select that flow? Every predicate the row
 carries must hold: name prefix, CAS, compartment medium and – when the row
 states one – subcompartment. Shared by 'expandPatternCF' and by the exclusions
@@ -433,7 +437,7 @@ selectsFlow cf = \f -> prefix `T.isPrefixOf` T.toCaseFold (bfName f) && casFits 
   where
     prefix = patternPrefix cf
     wantCAS = normalizeCAS <$> mcfCAS cf
-    casFits f = maybe True (\cas -> bfCAS f == Just cas) wantCAS
+    casFits f = maybe True (\cas -> flowCas f == Just cas) wantCAS
     compFits f = case mcfCompartment cf of
         Nothing -> True
         Just (Compartment med sub _) ->
@@ -545,7 +549,7 @@ expandPatternCF flows exclusions cf
         cf
             { mcfFlowRef = bfId f
             , mcfFlowName = bfName f
-            , mcfCAS = bfCAS f
+            , mcfCAS = flowCas f
             , mcfCompartment = fromFlowCompartment <$> bfCompartment f
             }
     fromFlowCompartment c =
@@ -667,7 +671,7 @@ unpadded.
 -}
 findFlowByCAS :: Placing -> FlowsByCAS -> Text -> Text -> Maybe Compartment -> Maybe BiosphereFlow
 findFlowByCAS place flowsByCAS name cas mComp =
-    nonEmptyCAS cas >>= (`M.lookup` unFlowsByCAS flowsByCAS) >>= \flows -> pickByCompartment ByCAS place name flows mComp
+    SR.casKey cas >>= (`M.lookup` unFlowsByCAS flowsByCAS) >>= \flows -> pickByCompartment ByCAS place name flows mComp
 
 -- | Find flow by normalized name match (compartment-aware)
 findFlowByName :: Placing -> FlowsByName -> Text -> Maybe BiosphereFlow
@@ -1523,7 +1527,7 @@ expandProxyEdges targets edges mappings =
     cfsMatching (SR.ByUUID (SR.FlowUUID u)) = M.findWithDefault [] u cfsByUUID
 
     flowsMatching (SR.ByName _ (SR.NormName n)) = M.findWithDefault [] n (unFlowsByName (ptByName targets))
-    flowsMatching (SR.ByCAS (SR.CASNumber c)) = M.findWithDefault [] c (unFlowsByCAS (ptByCAS targets))
+    flowsMatching (SR.ByCAS c) = M.findWithDefault [] c (unFlowsByCAS (ptByCAS targets))
     flowsMatching (SR.ByUUID (SR.FlowUUID u)) = maybe [] pure (M.lookup u (ptByUUID targets))
 
 {- | Cascade-order rank of a match strategy (UUID → name → pattern → synonym → CAS →
@@ -2262,7 +2266,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
                     <|> (M.lookup fid flowDB >>= regionalCasFor)
             regionalCasFor :: BiosphereFlow -> Maybe (M.Map Location CF)
             regionalCasFor flow = do
-                casNo <- bfCAS flow >>= SR.casKey
+                casNo <- SR.validCas (bfCAS flow)
                 let (medium, sub) = flowMediumSub cmap flow
                 located <- asum [M.lookup (casNo, medium, at) regionalCas | (_, at) <- writtenReadings (mtIfAbsent tables) medium sub]
                 if M.null located then Nothing else Just located
@@ -3070,7 +3074,7 @@ cascadeTrail unitDB tables flowDB fid =
                 Converted q _ -> Just (q * cfValue (teCF e))
                 Unconvertible _ -> Nothing
 
-        casOutcome = case bfCAS flow >>= SR.casKey of
+        casOutcome = case SR.validCas (bfCAS flow) of
             Nothing -> RungNotApplicable
             Just casNo -> lend (join (firstWritten (\sub -> M.lookup (casNo, baseMed, sub) (mtCasCF tables))))
 
@@ -4149,7 +4153,7 @@ siblingLines unitConfig unitDB tables flow
     -- same split as the cascade's ('placesFor').
     readsAt strategy = map snd (placesFor strategy (mtIfAbsent tables) med own)
     byCas = readsAt (Just ByCAS)
-    cas = maybeToList (bfCAS flow >>= SR.casKey)
+    cas = maybeToList (SR.validCas (bfCAS flow))
     name = SR.NormName (normalizeName (bfName flow))
 
     placeKnown = S.member (med, foldSub own) (mvPlaces (mtVocabulary tables))
@@ -4207,7 +4211,7 @@ findSimilarCFs syns idx flow maxN
     | maxN <= 0 = []
     | otherwise =
         let flowName' = bfName flow
-            flowCAS' = bfCAS flow
+            flowCAS' = flowCas flow
             flowMedium = VT.compartmentName <$> VT.bfCompartment flow
 
             flowRawTokens = S.fromList (T.words (normalizeName flowName'))

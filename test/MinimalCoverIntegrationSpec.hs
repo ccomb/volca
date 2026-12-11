@@ -21,6 +21,7 @@ import Data.Text (Text)
 import qualified Data.UUID as UUID
 import Database.CrossLinking (buildIndexedDatabase, locationHierarchy)
 import Database.Loader (fixActivityLinksWithCrossDB)
+import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import Types (
@@ -125,7 +126,7 @@ supplierDB offset =
                 , tfName = sharedProductName
                 , tfUnitId = kgUnitId
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
         refExchange =
@@ -188,7 +189,7 @@ consumerDB offset n =
                 , tfName = sharedProductName
                 , tfUnitId = kgUnitId
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
         refOutFlowUUID i = mkUUID (offset + 100 + i)
@@ -198,7 +199,7 @@ consumerDB offset n =
                 , tfName = "consumer-out"
                 , tfUnitId = kgUnitId
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
         mkConsumer i =

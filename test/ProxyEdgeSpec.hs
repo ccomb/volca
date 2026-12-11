@@ -6,6 +6,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
@@ -54,7 +55,7 @@ mkFlow i name cas =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = cas
+        , bfCAS = foldMap readCas cas
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Water Nothing)
         }
@@ -87,7 +88,7 @@ spec = describe "expandProxyEdges" $ do
         proxyEntries (expandProxyEdges byNameTargets edges baseMappings)
             `shouldBe` [(1.0, "phosphate")] -- 2.0 * 0.5
     it "resolves the target flow by CAS" $ do
-        let targets = ProxyTargets (FlowsByName M.empty) (FlowsByCAS (M.fromList [("14265-44-2", [phosphateFlow])])) M.empty
+        let targets = ProxyTargets (FlowsByName M.empty) (FlowsByCAS (M.fromList [(SR.CASNumber "14265-44-2", [phosphateFlow])])) M.empty
             edges = [proxyEdge (nameKey "phosphorus") (casKey "14265-44-2") 0.5]
         proxyEntries (expandProxyEdges targets edges baseMappings)
             `shouldBe` [(1.0, "phosphate")]

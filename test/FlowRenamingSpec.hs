@@ -17,6 +17,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (readCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -45,7 +46,7 @@ flow n name medium sub cas =
         , bfName = name
         , bfUnitId = generateUnitUUID "kg"
         , bfSynonyms = M.empty
-        , bfCAS = cas
+        , bfCAS = foldMap readCas cas
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment medium sub)
         }

@@ -37,7 +37,7 @@ import Method.Mapping
 import Method.ParserSimaPro (parseSimaProMethodCSVBytes)
 import Method.SimaProScoring (SimaProMethodFile (..))
 import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), Subcompartment (..))
-import SubstanceRegistry (CASNumber (..))
+import SubstanceRegistry (CASNumber (..), Cas (..), readCas)
 import SynonymDB (buildFromPairs, emptySynonymDB, normalizeName)
 import Types (
     BiosphereFlow (..),
@@ -66,7 +66,7 @@ mkWaterFlow i name medium =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Just waterCAS
+        , bfCAS = readCas waterCAS
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment medium Nothing)
         }
@@ -152,7 +152,7 @@ mapCtx =
     MapContext
         { mcBioFlowsByUUID = flowDB
         , mcBioFlowsByName = FlowsByName M.empty
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(waterCAS, allFlows)]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(CASNumber waterCAS, allFlows)]
         , mcSynonymDB = emptySynonymDB
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -185,7 +185,7 @@ mkMethane i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Just methaneCAS
+        , bfCAS = readCas methaneCAS
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -234,7 +234,7 @@ carbonSynonyms =
                 M.fromListWith
                     (++)
                     [(normalizeName (bfName f), [f]) | f <- [methaneNonFossil, methaneFossil]]
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(methaneCAS, [methaneNonFossil, methaneFossil])]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(CASNumber methaneCAS, [methaneNonFossil, methaneFossil])]
         , mcSynonymDB = buildFromPairs [("Methane, biogenic", "Methane, non-fossil")]
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -293,7 +293,7 @@ mkAirFlow i name sub =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air (if sub == "" then Nothing else Just sub))
         }
@@ -374,7 +374,7 @@ acrCAS = "107-13-1"
 -- method even misspells it), whose CFs diverge wildly by subcompartment:
 -- indoor air is 100x the unspecified value.
 acrFlow :: BiosphereFlow
-acrFlow = (mkAirFlow 21 "Acrylonitrile" "urban air close to ground"){bfCAS = Just acrCAS}
+acrFlow = (mkAirFlow 21 "Acrylonitrile" "urban air close to ground"){bfCAS = readCas acrCAS}
 
 acrMethod :: Method
 acrMethod =
@@ -396,7 +396,7 @@ acrCtx =
     MapContext
         { mcBioFlowsByUUID = M.fromList [(bfId acrFlow, acrFlow)]
         , mcBioFlowsByName = FlowsByName M.empty
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(acrCAS, [acrFlow])]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(CASNumber acrCAS, [acrFlow])]
         , mcSynonymDB = emptySynonymDB
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -555,11 +555,11 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "keeps each subcompartment's factor apart" $ do
             -- A line enters the bridge through a flow that reads it, so the
             -- database needs one at "indoor" for that line to be there.
-            let indoor = (mkAirFlow 22 "Acrylonitrile" "indoor"){bfCAS = Just acrCAS}
+            let indoor = (mkAirFlow 22 "Acrylonitrile" "indoor"){bfCAS = readCas acrCAS}
                 ctx =
                     acrCtx
                         { mcBioFlowsByUUID = M.insert (bfId indoor) indoor (mcBioFlowsByUUID acrCtx)
-                        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(acrCAS, [acrFlow, indoor])]
+                        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(CASNumber acrCAS, [acrFlow, indoor])]
                         }
             mappings <- mapMethodFlows ctx acrMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings

@@ -25,6 +25,7 @@ import Data.Time.Calendar (Day, fromGregorian)
 import qualified Data.UUID as UUID
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import OlcaSchema.ProductKey (OpenLcaProduct (..))
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import Builtin (BuiltinTable (BuiltinCompartments), builtinContent)
@@ -52,6 +53,29 @@ spec = describe "Database.Export dispatcher" $ do
             case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) db of
                 Left err -> expectationFailure (show fmt <> ": " <> T.unpack err)
                 Right (Exported (bytesOf -> bytes) _warnings _) -> BL.null bytes `shouldBe` False
+
+    it "leaves out a text that is not a CAS number, and says so, in every writable format" $ do
+        db <- buildFixture (Compartment Air (Just "unspecified"))
+        let stating cas = db{dbBioFlows = M.map (\f -> f{bfCAS = readCas cas}) (dbBioFlows db)}
+            notes fmt cas = case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) (stating cas) of
+                Left err -> [err]
+                Right (Exported _ said _) -> filter ("in place of a CAS number" `T.isInfixOf`) (map noteLines said)
+        forM_ [SimaProCSV, EcoSpold1, EcoSpold2, ILCDProcess, BrightwayExcel, OpenLcaPackage] $ \fmt -> do
+            (fmt, map (T.isInfixOf "124-38-8") (notes fmt "124-38-8")) `shouldBe` (fmt, [True])
+            (fmt, notes fmt "124-38-9") `shouldBe` (fmt, [])
+        let written = either T.unpack (BLC.unpack . bytesOf . exBytes) (serializeDatabase (tablesOf defaultUnitConfig) exportDay EcoSpold1 M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) (stating "124-38-8"))
+        written `shouldSatisfy` not . isInfixOf "124-38-8"
+
+    it "says nothing of a wrong CAS number on a flow no process exchanges, which the file does not hold" $ do
+        db <- buildFixture (Compartment Air (Just "unspecified"))
+        let idleId = UUID.fromWords 9 9 9 9
+            idle = (snd (M.findMin (dbBioFlows db))){bfId = idleId, bfName = "Idle flow", bfCAS = readCas "0"}
+            withIdle = db{dbBioFlows = M.insert idleId idle (dbBioFlows db)}
+            notes fmt = case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) withIdle of
+                Left err -> [err]
+                Right (Exported _ said _) -> filter ("in place of a CAS number" `T.isInfixOf`) (map noteLines said)
+        forM_ [EcoSpold2, ILCDProcess, BrightwayExcel, OpenLcaPackage] $ \fmt ->
+            (fmt, notes fmt) `shouldBe` (fmt, [])
 
     -- Suppliers that could not be worked out stop only the formats naming them.
     it "exports the formats pointing at a supplier when the suppliers could not be named" $ do
@@ -167,7 +191,7 @@ spec = describe "Database.Export dispatcher" $ do
                             , ((spinAct, spinProd), activityOf "spinning" "GLO" "kg" [techLine spinProd 1 kgU ReferenceProduct ClaimByProduct "GLO" Nothing, (techLine gridProd 2 kwhU Input ClaimByProduct "GLO" Nothing){techActivityLinkId = Just gridAct}])
                             ]
                         )
-                        [TechnosphereFlow gridProd "electricity" kwhU M.empty Nothing Nothing, TechnosphereFlow spinProd "yarn" kgU M.empty Nothing Nothing]
+                        [TechnosphereFlow gridProd "electricity" kwhU M.empty CasAbsent Nothing, TechnosphereFlow spinProd "yarn" kgU M.empty CasAbsent Nothing]
                 renamed' = ownProductsAsOpenLca (M.fromList [((gridAct, gridProd), Proven key), ((spinAct, spinProd), Unkeyed)]) gridded
                 flowsOf k = map exchangeFlowId . exchanges <$> M.lookup k (sdbActivities renamed')
             M.keys (sdbActivities renamed') `shouldMatchList` [(gridAct, key), (spinAct, spinProd)]
@@ -324,8 +348,8 @@ buildFixture comp = do
             (BuildInputs defaultUnitConfig mempty ReadDeclared [])
             SimpleDatabase
                 { sdbActivities = M.singleton (actU, prodU) act
-                , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "product" unitU M.empty Nothing Nothing)
-                , sdbBioFlows = M.singleton co2U (BiosphereFlow co2U "Carbon dioxide" unitU M.empty Nothing Nothing (Just comp))
+                , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "product" unitU M.empty CasAbsent Nothing)
+                , sdbBioFlows = M.singleton co2U (BiosphereFlow co2U "Carbon dioxide" unitU M.empty CasAbsent Nothing (Just comp))
                 , sdbWasteFlows = M.empty
                 , sdbUnits = M.singleton unitU (Unit unitU "kg" "kg" "")
                 , sdbDocumentation = noDocumentation
@@ -434,8 +458,8 @@ spinning =
                 ]
             )
         )
-        [ TechnosphereFlow spinProd "yarn" kgU M.empty Nothing Nothing
-        , TechnosphereFlow marketFlow "market group for electricity, medium voltage" mjU M.empty Nothing Nothing
+        [ TechnosphereFlow spinProd "yarn" kgU M.empty CasAbsent Nothing
+        , TechnosphereFlow marketFlow "market group for electricity, medium voltage" mjU M.empty CasAbsent Nothing
         ]
 
 -- | The amount and unit of each line of the market flow, in order.

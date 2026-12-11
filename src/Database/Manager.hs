@@ -312,7 +312,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber (..), KeyNormalizers (..), NormName (..), SubstanceEdge, casBindingsFromEdges, normalizeCAS, parseSubstanceEdges)
+import SubstanceRegistry (CASNumber (..), KeyNormalizers (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, normalizeCAS, parseSubstanceEdges, readCas)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -2091,7 +2091,7 @@ loadOneDatabase manager LoadLevel{..} dbConfig = withLogScope (dcName dbConfig) 
             -- Backfill empty bfCAS from the registry's name↔CAS edges before
             -- indexing, so a CAS-less source (e.g. a SimaPro export) still
             -- reaches the native CAS bridge.
-            let loaded = settled{ldDatabase = enrichBioFlowCAS (dmCasBindings manager) (ldDatabase settled)}
+            let loaded = settled{ldDatabase = enrichBioFlowCAS (readCas . casText <$> dmCasBindings manager) (ldDatabase settled)}
             atomically $ publishLoaded manager (dcName dbConfig) loaded
             configsNow <- readTVarIO (dmAvailableDbs manager)
             when (source == FromCache && cacheBehind configsNow llOtherIndexes pinRead loaded) $

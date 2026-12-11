@@ -17,6 +17,7 @@ import Matrix.Export (
     extractMatrixDebugInfo,
  )
 import Service (exportUniversalMatrixFormat)
+import SubstanceRegistry (Cas (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -326,8 +327,8 @@ treatmentDatabaseNaming producerName =
                     ]
             , sdbTechFlows =
                 M.fromList
-                    [ (productY, TechnosphereFlow productY "product Y" kilogram M.empty Nothing Nothing)
-                    , (wasteW, TechnosphereFlow wasteW "waste W" kilogram M.empty Nothing Nothing)
+                    [ (productY, TechnosphereFlow productY "product Y" kilogram M.empty CasAbsent Nothing)
+                    , (wasteW, TechnosphereFlow wasteW "waste W" kilogram M.empty CasAbsent Nothing)
                     ]
             , sdbBioFlows =
                 M.singleton
@@ -337,7 +338,7 @@ treatmentDatabaseNaming producerName =
                         "carbon dioxide"
                         kilogram
                         M.empty
-                        Nothing
+                        CasAbsent
                         Nothing
                         (Just (Compartment Air Nothing))
                     )

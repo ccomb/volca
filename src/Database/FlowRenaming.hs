@@ -66,7 +66,7 @@ import EcoSpold.Common (showFFloatTrim)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
 import SimaPro.Substances (simaProPlace)
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (CASNumber, validCas)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
 import Types (
     Activity (..),
@@ -145,7 +145,7 @@ data RenameContext = RenameContext
     , rcSynonyms :: !SynonymDB
     , rcById :: !(M.Map UUID BiosphereFlow)
     , rcByName :: !(M.Map Text (NonEmpty BiosphereFlow))
-    , rcByCAS :: !(M.Map Text (NonEmpty BiosphereFlow))
+    , rcByCAS :: !(M.Map CASNumber (NonEmpty BiosphereFlow))
     , rcPairs :: !(M.Map Text [(Text, BridgeDirection)])
     , rcPlaces :: !(S.Set (Maybe Medium, Subcompartment))
     , rcSubcompartments :: !Subcompartments
@@ -175,7 +175,7 @@ renameContext (RenamingTables cfg densities cmap syn) target =
         , rcSynonyms = syn
         , rcById = M.fromList [(bfId f, f) | f <- flows]
         , rcByName = groupInOrder [(normalizeName (bfName f), f) | f <- flows]
-        , rcByCAS = groupInOrder [(cas, f) | f <- flows, cas <- maybeToList (bfCAS f >>= nonEmptyCAS)]
+        , rcByCAS = groupInOrder [(cas, f) | f <- flows, cas <- maybeToList (validCas (bfCAS f))]
         , rcPairs = M.fromListWith (<>) (concat [[(seA e, [(seB e, seDir e)]), (seB e, [(seA e, seDir e)])] | e <- synEdges syn])
         , rcPlaces = S.fromList (map (flowMediumSub cmap) flows)
         , rcSubcompartments = ftSubcompartments target
@@ -243,7 +243,7 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     reached =
         [(SameId, f) | f <- maybeToList (M.lookup (bfId source) (rcById ctx))]
             <> [(SameName, f) | f <- byName (normalizeName (bfName source))]
-            <> [(SameCAS, f) | cas <- maybeToList (bfCAS source >>= nonEmptyCAS), f <- foldMap NE.toList (M.lookup cas (rcByCAS ctx)), sameSubstance f]
+            <> [(SameCAS, f) | cas <- maybeToList (validCas (bfCAS source)), f <- foldMap NE.toList (M.lookup cas (rcByCAS ctx)), sameSubstance f]
             <> [(SynonymPair, f) | (other, dir) <- fromMaybe [] (M.lookup (normalizeName (bfName source)) (rcPairs ctx)), allows dir, f <- byName other]
     byName :: Text -> [BiosphereFlow]
     byName n = foldMap NE.toList (M.lookup n (rcByName ctx))

@@ -9,6 +9,7 @@ import Data.String (fromString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
@@ -49,7 +50,7 @@ minimalFlow fid name =
         , tfName = name
         , tfUnitId = UUID.nil
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

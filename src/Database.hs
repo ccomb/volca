@@ -4,14 +4,12 @@
 
 module Database where
 
-import Control.Applicative ((<|>))
 import Control.Monad (forM_)
-import Data.Char (isDigit)
 import Data.Indexing (groupInOrder)
 import qualified Data.IntSet as IS
 import qualified Data.Map as M
 import qualified Data.Map.Strict as MS
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -26,7 +24,7 @@ import Progress
 import qualified Search.BM25.Types as BM25T
 import qualified Search.Fuzzy as Fuzzy
 import qualified Search.Normalize as Normalize
-import SubstanceRegistry (CASNumber, casKey)
+import SubstanceRegistry (Cas (..), CasDefect (..), casText, readCas)
 import SynonymDB (getSynonyms, lookupSynonymGroup, normalizeName)
 import SynonymDB.Types (SynonymDB)
 import Types
@@ -496,7 +494,8 @@ data FlowQuery = FlowQuery
     -- ^ 'Normalize.matchesEveryWord' applied to the query once, not once per flow
     , fqSameSubstance :: !(S.Set Text)
     -- ^ normalized as the registry stores its names
-    , fqCas :: !(Maybe CASNumber)
+    , fqCas :: !(Maybe Text)
+    -- ^ as 'casAsked' reads it
     }
 
 {- | The query a text asks, read against a database's registry and the
@@ -509,19 +508,21 @@ flowQuery registry chemicals text =
         { fqText = text
         , fqHoldsEveryWord = Normalize.matchesEveryWord text
         , fqSameSubstance = maybe S.empty sameSubstance registry
-        , fqCas = casKey =<< (casOfName chemicals text <|> statedCas)
+        , fqCas = casAsked (readCas (fromMaybe text (casOfName chemicals text)))
         }
   where
     sameSubstance :: SynonymDB -> S.Set Text
     sameSubstance syn = maybe S.empty S.fromList (getSynonyms syn =<< lookupSynonymGroup syn text)
 
-    statedCas :: Maybe Text
-    statedCas = case T.splitOn "-" (T.strip text) of
-        [registryPart, groupPart, check]
-            | all (\part -> not (T.null part) && T.all isDigit part) [registryPart, groupPart, check]
-            , T.length check == 1 ->
-                Just (T.strip text)
-        _ -> Nothing
+{- | What a search compares of a CAS field: the number, or the wrong text a
+source wrote in its place, so a flow can be found by the error it carries.
+-}
+casAsked :: Cas -> Maybe Text
+casAsked cas = case cas of
+    CasValid number -> Just (casText number)
+    CasInvalid raw NotACasShape -> Just (T.strip raw)
+    CasInvalid _ (WrongCheckDigit asRead _) -> Just asRead
+    CasAbsent -> Nothing
 
 -- | The query a text asks of one database: its registry, and the chemical names the engine reads.
 flowQueryIn :: ChemSynonyms -> Database -> Text -> FlowQuery
@@ -534,7 +535,7 @@ plainFlowQuery = flowQuery Nothing emptyChemSynonyms
 -- | What a flow is recognised by: its names (its own first) and its CAS.
 data FlowFields = FlowFields
     { flowFieldNames :: ![Text]
-    , flowFieldCas :: !(Maybe Text)
+    , flowFieldCas :: !Cas
     }
 
 flowFieldsOf :: FlowKind -> FlowFields
@@ -553,7 +554,7 @@ flowMatches query fields = fqHoldsEveryWord query (flowFieldNames fields) || isT
 isTheSubstance :: FlowQuery -> FlowFields -> Bool
 isTheSubstance FlowQuery{fqSameSubstance = same, fqCas = cas} FlowFields{flowFieldNames = names, flowFieldCas = ownCas} =
     (not (S.null same) && any ((`S.member` same) . normalizeName) names)
-        || (isJust cas && cas == (casKey =<< ownCas))
+        || (isJust cas && cas == casAsked ownCas)
 
 {- | Where a search lists a flow, smallest first: the flow named exactly as
 typed; then the flows that are the substance named, which on a real database

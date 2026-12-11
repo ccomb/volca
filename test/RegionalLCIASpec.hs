@@ -18,6 +18,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Method.Explain (flowMatchKind)
@@ -81,7 +82,7 @@ testFlow =
         , bfName = "Carbon dioxide"
         , bfUnitId = unitId kgUnit
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }

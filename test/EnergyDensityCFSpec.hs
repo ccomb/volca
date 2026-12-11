@@ -34,6 +34,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Method.Mapping
@@ -97,7 +98,7 @@ coalFlowIn unitId =
         , bfName = "Coal, hard"
         , bfUnitId = unitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource Nothing)
         }

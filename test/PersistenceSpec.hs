@@ -33,6 +33,7 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (Cas (..), readCas)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -1185,7 +1186,7 @@ milkFlow =
         , tfName = "milk"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1199,7 +1200,7 @@ co2Flow =
         , bfName = "Carbon dioxide"
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Just "124-38-9"
+        , bfCAS = readCas "124-38-9"
         , bfSubstanceId = Nothing
         , bfCompartment = Just air
         }

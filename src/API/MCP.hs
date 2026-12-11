@@ -93,6 +93,7 @@ import qualified Service.CompareMethods as CompareMethods
 import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
 import qualified SharedSolver
 import Skill (Skill, skillContents, skillEntry, skillName, skillResource, skillUri)
+import SubstanceRegistry (Cas (..))
 import Types (Activity (..), BiosphereFlow (..), ClassificationFilter (..), ClassificationFilters (..), ClassificationMatch (..), ClassificationMode (..), Compartment (..), Database (..), Indexes (..), KindFilter (..), Licence (..), ModedFilter (..), Permission (..), ProcessId, Terms (..), UnitDB, activityLocation, activityName, allocationKeyText, bfCompartmentName, bfCompartmentSub, disclosureSentence, exchangeIsInput, exchangeKindChoices, exchangeKindOf, exchanges, flowKindId, flowKindName, getUnitNameForBioFlow, granted, kindOfFlow, lookupExchangeFlow, lookupFlow, matchWord, mediumText, missingTerms, modelOf, modelTitle, parseExchangeKind, parseKindNames, parseSystemValue, processIdToText, qualifyRef, readClassificationMode, readingKey, splitByMode, withheldSentence)
 import Usage (Asking (..), Caller (..), ProcessKey (..), UsageKind (..), UsageLog, Use (..), callerOf, readerOf, recordUse)
 
@@ -2249,7 +2250,7 @@ callGetActivity licence chemicals rid args (db, _) = runTool rid $ do
         Just q -> filterByName (flowQueryIn chemicals db q) searchableFieldsOf
     -- Unresolved flow: the rendered placeholder is all there is to match.
     searchableFieldsOf ewu =
-        maybe (FlowFields [ewuFlowName ewu] Nothing) flowFieldsOf (lookupExchangeFlow db (ewuExchange ewu))
+        maybe (FlowFields [ewuFlowName ewu] CasAbsent) flowFieldsOf (lookupExchangeFlow db (ewuExchange ewu))
     matchIsInput ewu = case isInputFilter of
         Nothing -> True
         Just want -> exchangeIsInput (ewuExchange ewu) == want

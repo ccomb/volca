@@ -9,6 +9,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -186,4 +187,4 @@ spec = describe "what a method collection's journal promises" $ do
     matched method = [(f, Just (Resolution (turpentine f) ByUUID)) | f <- named "turpentine" method]
 
     turpentine :: MethodCF -> BiosphereFlow
-    turpentine f = BiosphereFlow (mcfFlowRef f) "turpentine" UUID.nil M.empty Nothing Nothing Nothing
+    turpentine f = BiosphereFlow (mcfFlowRef f) "turpentine" UUID.nil M.empty CasAbsent Nothing Nothing

@@ -15,6 +15,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import SubstanceRegistry (Cas (..))
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -632,7 +633,7 @@ units = M.fromList [(kgId, Unit kgId "kg" "kg" ""), (mjId, Unit mjId "MJ" "MJ" "
 flows :: TechFlowDB
 flows =
     M.fromList
-        [ (fid, TechnosphereFlow fid name kgId M.empty Nothing Nothing)
+        [ (fid, TechnosphereFlow fid name kgId M.empty CasAbsent Nothing)
         | (fid, name) <- [(cheeseId, "cheese"), (wheyId, "whey"), (creamId, "cream")]
         ]
 

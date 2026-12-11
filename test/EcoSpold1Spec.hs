@@ -10,6 +10,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import SubstanceRegistry (readCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -851,7 +852,7 @@ spec = do
                 Right ParsedDataset{pdBioFlows = bios} ->
                     let co2Flows = filter (\f -> bfName f == "Carbon dioxide, fossil") bios
                      in case co2Flows of
-                            [f] -> bfCAS f `shouldBe` Just "124-38-9"
+                            [f] -> bfCAS f `shouldBe` readCas "124-38-9"
                             _ -> expectationFailure "Expected exactly one CO2 flow"
 
         it "sets activity classification from category/subCategory" $

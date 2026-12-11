@@ -125,7 +125,7 @@ import qualified Expr
 import Method.Types (CompartmentMap)
 import SimaPro.Parser (Located (..), extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
 import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (casText, validCas)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
 import Types
@@ -1484,7 +1484,7 @@ substanceRegistry SimpleDatabase{..} =
     byName :: [[BiosphereFlow]]
     byName = map NE.toList (M.elems (groupInOrder [(normalizeName (bfName f), f) | f <- M.elems sdbBioFlows]))
     casOf :: BiosphereFlow -> Maybe Text
-    casOf f = bfCAS f >>= nonEmptyCAS
+    casOf f = casText <$> validCas (bfCAS f)
     stating :: [([BiosphereFlow], [(BiosphereFlow, Text)])]
     stating = [(fs, [(f, c) | f <- fs, Just c <- [casOf f]]) | fs <- byName]
     registryRows :: [(Text, Text)]

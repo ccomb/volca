@@ -95,7 +95,7 @@ import GHC.Conc (getNumCapabilities)
 import GHC.Generics (Generic)
 import Geographies (shippedPlaces)
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
-import SubstanceRegistry (CASNumber (..), NormName (..), casBindings, normalizeCAS)
+import SubstanceRegistry (Cas (..), NormName (..), casBindings, readCas, statedCas, validCas)
 import SynonymDB (normalizeName)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
@@ -1905,7 +1905,7 @@ productToExchange unitCfg env role ProductRow{..} =
                 , tfName = cleanName
                 , tfUnitId = unitUUID
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
         unit = Unit{unitId = unitUUID, unitName = effUnitName, unitSymbol = effUnitName, unitComment = ""}
@@ -2000,7 +2000,7 @@ techRowToExchange unitCfg env TechExchangeRow{..} =
                 , tfName = cleanName
                 , tfUnitId = unitUUID
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
         unit = Unit{unitId = unitUUID, unitName = effUnitName, unitSymbol = effUnitName, unitComment = ""}
@@ -2054,7 +2054,7 @@ bioRowToExchange unitCfg env isInput compartment BioExchangeRow{..} =
                 , bfName = cleanName
                 , bfUnitId = unitUUID
                 , bfSynonyms = M.empty
-                , bfCAS = Nothing
+                , bfCAS = CasAbsent
                 , bfSubstanceId = Nothing
                 , bfCompartment = Just (Compartment compartment subcomp)
                 }
@@ -2348,19 +2348,18 @@ dateWarnings notes =
 
 {- | Fill empty biosphere-flow CAS from the @(name, CAS)@ pairs a SimaPro
 export lists in its trailing substance registry. Holes only – reuses
-'fillBioFlowCAS', so a CAS the flow already carries is never overwritten. Name
-and CAS are canonicalized the same way the runtime registry bridge is
-('normalizeName' / 'normalizeCAS'), so a filled CAS keys the same as one the
-method side resolved. A registry binding one name to two different CAS follows
-the runtime registry's rule – the first wins – and the conflicts come back for
-the caller to report. A no-op when the file had no registry.
+'fillBioFlowCAS', so a CAS the flow already carries is never overwritten. A
+registry binding one name to two different CAS follows the runtime registry's
+rule (the first wins, a valid one before a text that is not one) and the
+conflicts come back for the caller to report. A no-op when the file had no
+registry.
 -}
-fillCASFromRegistry :: [(Text, Text)] -> BioFlowDB -> (BioFlowDB, [(NormName, (CASNumber, CASNumber))])
+fillCASFromRegistry :: [(Text, Text)] -> BioFlowDB -> (BioFlowDB, [(NormName, (Cas, Cas))])
 fillCASFromRegistry substanceCAS db = (fillBioFlowCAS bindings db, conflicts)
   where
     (bindings, conflicts) =
-        casBindings
-            [ (NormName (normalizeName nm), CASNumber (normalizeCAS cas))
+        casBindings . sortOn (isNothing . validCas . snd) $
+            [ (NormName (normalizeName nm), readCas cas)
             | (nm, cas) <- substanceCAS
             ]
 
@@ -2525,19 +2524,19 @@ parseSimaProCSV unitCfg path = do
             forM_ (shadowedByProject (fgParams globals)) $ \name ->
                 reportProgress Warning $
                     printf "project parameter '%s' replaces the database parameter of the same name" (T.unpack name)
-            forM_ casConflicts $ \(NormName n, (CASNumber kept, CASNumber ignored)) ->
+            forM_ casConflicts $ \(NormName n, (kept, ignored)) ->
                 reportProgress Warning $
                     printf
                         "substance registry binds '%s' to two CAS (%s kept, %s ignored)"
                         (T.unpack n)
-                        (T.unpack kept)
-                        (T.unpack ignored)
+                        (foldMap T.unpack (statedCas kept))
+                        (foldMap T.unpack (statedCas ignored))
 
             -- Force evaluation before returning
             let !numActivities = length activities
             let !numTechFlows = M.size techFlowDB
             let !numBioFlows = M.size bioFlowDB
-            let !numBioFlowsCAS = length [() | f <- M.elems bioFlowDB, maybe False (not . T.null) (bfCAS f)]
+            let !numBioFlowsCAS = length [() | f <- M.elems bioFlowDB, bfCAS f /= CasAbsent]
             let !numUnits = M.size unitDB
 
             endTime <- getCurrentTime

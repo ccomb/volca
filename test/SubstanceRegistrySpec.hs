@@ -1,5 +1,6 @@
 module SubstanceRegistrySpec (spec) where
 
+import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.Either (isLeft)
 import qualified Data.Map.Strict as M
@@ -156,6 +157,25 @@ spec = do
                            , invalid "7446-09-55" NotACasShape
                            , invalid "not-a-cas" NotACasShape
                            ]
+
+    describe "several statements of one CAS" $ do
+        it "keep the number, whichever side the wrong text or the silence is on" $
+            [readAs a <> readAs b | (a, b) <- [("0", "7446-09-5"), ("7446-09-5", "0"), ("", "7446-09-5"), ("7446-09-5", "")]]
+                `shouldBe` replicate 4 (valid "7446-09-5")
+
+        it "keep a wrong text rather than nothing, so it stays visible" $
+            [readAs "0" <> readAs "", readAs "" <> readAs "0"] `shouldBe` replicate 2 (invalid "0" NotACasShape)
+
+        it "keep the first of two numbers" $
+            readAs "7446-09-5" <> readAs "124-38-9" `shouldBe` valid "7446-09-5"
+
+    describe "a CAS on the wire" $ do
+        it "is the number, the wrong text, or null" $
+            map (Aeson.encode . readAs) ["007446-09-5", "0", ""] `shouldBe` map BLC.pack ["\"7446-09-5\"", "\"0\"", "null"]
+
+        it "reads back what it wrote" $
+            map (Aeson.decode . Aeson.encode . readAs) ["7446-09-5", "7446-09-6", "0", ""]
+                `shouldBe` map (Just . readAs) ["7446-09-5", "7446-09-6", "0", ""]
 
     describe "equivalenceClasses" $ do
         it "takes the transitive closure of chained pairs (A=B, B=C ⟹ {A,B,C})" $
