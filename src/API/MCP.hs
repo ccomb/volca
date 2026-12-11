@@ -2338,7 +2338,7 @@ callAggregate dbManager presets rid args (db, solver) =
                                             , Agg.apWithheld = refusing
                                             }
                                 unitCfg <- DM.getMergedUnitConfig dbManager
-                                (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+                                (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
                                 result <- Agg.aggregate unitCfg (DM.managerGeographies dbManager) mFlows mUnits db dbName solver (DM.mkDepSolverLookup dbManager) (DM.getGapIndex dbManager) pid params
                                 case result of
                                     Left err -> return $ toolError rid (Service.serviceMessage err)
@@ -2431,7 +2431,7 @@ callGetInventory dbManager rid args =
             (processId, activity) <- liftService (Service.resolveScorable db pid)
             subs <- except (parseArrayArg "substitutions" Nothing args :: Either Text [Substitution])
             unitCfg <- liftIO $ DM.getMergedUnitConfig dbManager
-            (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+            (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
             -- Empty subs: same as GET path (plain cross-DB inventory).
             -- Non-empty subs: route through the substitution-aware pipeline so
             -- dep DBs re-solve against the substituted root scaling.
@@ -2556,7 +2556,7 @@ runImpactsRequest dbManager args req = withParameters dbManager (lrDbName req) a
     subs <- except (parseArrayArg "substitutions" Nothing args :: Either Text [Substitution])
     values <- except (parseArrayArg "parameters" Nothing args :: Either Text [ParameterValue])
     unitCfg <- liftIO $ DM.getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
     solved <-
         ExceptT $
             if null subs
@@ -2685,7 +2685,7 @@ callGetImpacts dbManager mBaseUrl licence rid args =
     runTool rid $ do
         req <- loadLcaRequest dbManager TakeTheDefault args
         ir <- runImpactsRequest dbManager args req
-        (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager (lrDbName req)
         let topN = fromMaybe 5 (intArg "top_flows" args)
             method = lrMethod req
             dbName = lrDbName req
@@ -2882,8 +2882,10 @@ callCompareImpacts dbManager rid args =
         reqB <- loadLcaRequest dbManager TakeTheDefault argsB
         irA <- runImpactsRequest dbManager argsA reqA
         irB <- runImpactsRequest dbManager argsB reqB
-        (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
-        let sideMisses req ir = (\licence -> missesOf mUnits (lrDbName req) (fromMaybe LicenceUnstated licence) ir) <$> DM.databaseLicence dbManager (lrDbName req)
+        let sideMisses req ir = do
+                (_, mUnits) <- DM.getMergedFlowMetadata dbManager (lrDbName req)
+                licence <- DM.databaseLicence dbManager (lrDbName req)
+                pure (missesOf mUnits (lrDbName req) (fromMaybe LicenceUnstated licence) ir)
         missesA <- liftIO (sideMisses reqA irA)
         missesB <- liftIO (sideMisses reqB irB)
         let topN = fromMaybe 10 (intArg "top_flows" args)
@@ -3395,7 +3397,7 @@ buildUnmatchedDbFlows dbManager dbName collection db method args maxN =
                     Left _ -> pure ([], [])
                     Right (pid, activity) -> do
                         unitCfg <- DM.getMergedUnitConfig dbManager
-                        (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+                        (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
                         invE <-
                             computeInventoryMatrixWithDepsCached
                                 unitCfg
@@ -3805,7 +3807,7 @@ of the solution it was read from.
 -}
 processesFields :: DatabaseManager -> Maybe Text -> LcaRequest -> RowCut -> CheckedSolution -> Impact.ProcessParts -> ExceptT Text IO [Pair]
 processesFields dbManager mBaseUrl req cut sol parts = do
-    (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+    (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager (lrDbName req)
     let cutoffs = checkedCutoffs sol
     basis <- liftIO (DM.solutionBasis dbManager (checkedSolution sol) (lrCollection req) (DM.Asked [] []))
     let view = ImpactsView{ivCollection = lrCollection req, ivFragment = "contributing-activities/" <> lrMethodIdText req}
@@ -4014,7 +4016,7 @@ callGetScoreContributingActivities dbManager mBaseUrl rid args =
         req <- loadScoreRequest dbManager args
         contributions <- ExceptT (first Score.refusalMessage <$> Score.activityParts (scrSource req) (scrScore req) (scrSolution req))
         withheld <- liftIO (Impact.withheldDatabases dbManager SeeDetailedScores (checkedSolution (scrSolution req)))
-        (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (_, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager (srcDbName (scrSource req))
         let ProcessLines{plScore = score, plTop = top, plNegative = negative, plWithheld = withheldLines} =
                 processLines (FirstRows (fromMaybe 10 (intArg "limit" args))) (Impact.splitProcessParts withheld contributions)
         rows <- liftIO $ mapM (mkMcpCrossDBEntry dbManager (srcDbName (scrSource req)) mBaseUrl (scoreView req ByActivity) mUnits score) top

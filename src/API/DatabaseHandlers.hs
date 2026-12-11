@@ -1230,7 +1230,7 @@ aggregatesFor manager dbName ld asked = do
         (False, _) -> pure (OwnScores M.empty [])
         (True, Nothing) -> failWith err400 "Scores on the unit processes need the method collection that gives them."
         (True, Just (collection, methods)) -> do
-            (flows, unitDB) <- liftIO (getMergedFlowMetadata manager)
+            (flows, unitDB) <- liftIO (getMergedFlowMetadata manager dbName)
             set <- liftIO (mapMethodSetToTablesCached manager dbName collection db methods)
             factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db (set :| []) (map methodId methods))
             pure (ownLineScores db factorsAt methods)

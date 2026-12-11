@@ -742,11 +742,11 @@ batchedScoresFor ::
     CheckedSolution ->
     [Method] ->
     IO (M.Map UUID (Either Text Double))
-batchedScoresFor dbManager _dbName collection _db checkedSol methods = do
+batchedScoresFor dbManager dbName collection _db checkedSol methods = do
     let sol = checkedSolution checkedSol
     perDb <- buildPerDbSetTables dbManager collection (SharedSolver.csScalings sol) methods
     unitCfg <- getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     let hier = DM.dmLocationHierarchy dbManager
     pure $
         M.fromList $
@@ -820,7 +820,7 @@ computeCategoryResult ::
     Method ->
     IO (Either Text LCIAResult)
 computeCategoryResult dbManager dbName collection db ls functionalUnit topFlows precomputedScore method = do
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     mappings <- DM.mapMethodToFlowsCached dbManager dbName collection db method
     tables <- DM.mapMethodToTablesCached dbManager dbName collection db method
     let sol = Impact.lsWhole ls
@@ -978,7 +978,7 @@ buildLCIABatchResultCached dbManager dbName collectionName db actPid activity co
     scoreMap <- batchedScoresFor dbManager dbName collectionName db sol methods
     -- Split once: the licences divide the solution, not each method's score.
     ls <- Impact.licencedSolution dbManager SeeDetailedScores sol
-    (mFlows, _) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, _) <- DM.getMergedFlowMetadata dbManager dbName
     warnUnknownInventoryFlows ("LCIA batch pid=" <> T.pack (show actPid)) mFlows inventory
     let mkResultIO ctx = do
             let method = mctxMethod ctx
@@ -2548,7 +2548,7 @@ activityInventoryCore dbName processIdText keep mSub = do
         (processId, activity) <- resolveOrThrow db processIdText
         sol <- crossDBSolutionFor dbName db sharedSolver processId mSub
         liftIO (Impact.inventoryRefusal dbManager sol) >>= mapM_ (\msg -> throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 msg)})
-        (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
         checkedSol <- checkedFor (activityName activity) ReadInventory sol
         pure (keep db (Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.inventoryByRow mFlows (checkedSolution checkedSol))))
 
@@ -2753,7 +2753,7 @@ getActivityAggregate dbName processId scopeParam isInputParam maxDepthParam fnam
                 , Agg.apWithheld = refusing
                 }
     unitCfg <- liftIO $ getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
     result <- liftIO $ Agg.aggregate unitCfg (DM.managerGeographies dbManager) mFlows mUnits db dbName sharedSolver (DM.mkDepSolverLookup dbManager) (DM.getGapIndex dbManager) processId params
     either throwServiceError pure result
 
@@ -2919,11 +2919,11 @@ methodScores SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = coll
 
 -- | Each method's factor on an emission of the root's database, by its row and the process emitting it, as the root's score reads it.
 emissionFactors :: SupplierFrame -> AppM (Int32 -> ProcessId -> [Double])
-emissionFactors SupplierFrame{sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
+emissionFactors SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager dbName)
     either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db (partTables <$> tables) (map methodId methods))
 
 {- | What one more unit of each supplier gives, with the scaling it solves to of
@@ -3410,7 +3410,7 @@ getContributingFlows dbName processIdText collectionName methodIdText bySubstanc
         dbManager <- asks aeDbManager
         let functionalUnit = Service.functionalUnitIn db activity
             ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
-        (mFlows, _) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (mFlows, _) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
         sol <-
             solutionWithDeps dbName db sharedSolver actProcessId
                 >>= liftIO . Impact.withLongTermPolicy dbManager ltMode
@@ -3491,7 +3491,7 @@ activitiesResult ::
     Impact.ProcessParts ->
     IO ContributingActivitiesResult
 activitiesResult dbManager dbName heading cut Impact.ProcessParts{Impact.ppShown = contributions, Impact.ppWithheld = withheld} = do
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     rows <- mapM (mkCrossDBContrib dbManager dbName mFlows mUnits score) top
     pure
         ContributingActivitiesResult
@@ -3645,7 +3645,7 @@ splitAs assign mask = \case
 -- | What a split by emission reads a group's reach from, for this root.
 emissionBasis :: DatabaseManager -> GroupRoot -> RootReached -> IO Groups.EmissionBasis
 emissionBasis dbManager GroupRoot{grName = dbName, grProcess = pid} RootReached{rrSolution = sol, rrWithheld = withheld} = do
-    (mFlows, _) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, _) <- DM.getMergedFlowMetadata dbManager dbName
     pure
         Groups.EmissionBasis
             { Groups.ebGeographies = DM.managerGeographies dbManager
@@ -3707,7 +3707,7 @@ groupContributionsOf :: DatabaseManager -> GroupRoot -> [Method] -> GroupsReques
 groupContributionsOf dbManager root methods GroupsRequest{grqAttribution = word, grqGroups = specs} = runExceptT $ do
     wanted <- withExceptT GroupsMisread (except (readGroups word specs))
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     total <- scored sol
     rest <- liftIO (Impact.licencedSolution dbManager SeeDetailedScores (partIn mFlows sol (Groups.partsRest parts)))
     restScores <- scored (Impact.lsShown rest)
@@ -3744,7 +3744,7 @@ groupMembersOf dbManager root method request = runExceptT $ do
     target <- withExceptT GroupsMisread (except (traverse (groupNamedIn wanted) (gmqGroup request)))
     GroupSplit{gsSolution = sol, gsSplit = split, gsParts = parts} <- splitIntoGroups dbManager root wanted
     let collectionName = grCollection root
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     withheld <- liftIO (Impact.withheldDatabases dbManager SeeDetailedScores (checkedSolution sol))
     let ownParts s = withExceptT GroupScoringFailed (ExceptT (Impact.processContributionsOf dbManager collectionName method tables s))
@@ -3790,7 +3790,7 @@ groupFlowsOf dbManager root method request = runExceptT $ do
     let cutoffs = checkedCutoffs sol
     keeping <- liftIO ((<>) <$> DM.refusingDatabases dbManager SeeDetailedScores <*> DM.refusingDatabases dbManager ReadInventory)
     basis <- liftIO (activityBasis dbManager collectionName (checkedSolution sol) Nothing)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     part <- partIn mFlows sol <$> partOf parts target
     score <- withExceptT GroupScoringFailed (ExceptT (Impact.scoreSolution dbManager collectionName method tables part))
@@ -3824,7 +3824,7 @@ groupSubstancesOf dbManager root method GroupsRequest{grqAttribution = word, grq
     mapM_ (throwE . GroupsWithheld) (DBHandlers.licenceRefusal ReadInventory (grName root) =<< licence)
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
     keeping <- liftIO ((<>) <$> DM.refusingDatabases dbManager SeeDetailedScores <*> DM.refusingDatabases dbManager ReadInventory)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     let scoreOf :: CheckedSolution -> ExceptT GroupFailure IO Double
         scoreOf = scoring . Impact.scoreSolution dbManager collectionName method tables
@@ -3926,7 +3926,7 @@ groupCandidatesOf dbManager root method GroupCandidatesRequest{gcqAttribution = 
             Groups.OwnByProcess assigned -> map Left (Groups.processesOfGroup assigned scalings newest)
             Groups.OwnByEmission m -> map Right (Groups.emissionsTaken m newest scalings)
         kept = take candidatesShown (Groups.distinctTakers taking)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) (grCollection root) (grDatabase root) method)
     let ownParts s = withExceptT GroupScoringFailed (ExceptT (Impact.processContributionsOf dbManager (grCollection root) method tables s))
         wholeChain = \case
@@ -3976,7 +3976,7 @@ groupCandidatesOf dbManager root method GroupCandidatesRequest{gcqAttribution = 
             (_, act) <- withExceptT (GroupsMisread . Service.serviceMessage) (except (Service.resolveScorable (ldDatabase loaded) local))
             pure [(name, Groups.Processes <$> Groups.processFilter criteria) | (name, criteria) <- Groups.candidateCriteria (referenceProductNames (ldDatabase loaded) act) (activityClassification act)]
         CandidateFlow flowIdText -> do
-            (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+            (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
             flow <- withExceptT GroupsMisread (except (flowNamed mFlows flowIdText))
             pure [(name, Groups.Emissions <$> Groups.emissionFilter criteria) | (name, criteria) <- flowCandidates flow]
 
