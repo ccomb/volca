@@ -114,6 +114,15 @@ spec = do
                     ]
                         `shouldBe` []
 
+                -- A transformation is bridged on both sides, or land leaving
+                -- urban/industrial fallow scores nothing while land arriving
+                -- there scores its full factor.
+                it "bridges both sides of the transformation through urban/industrial fallow" $ do
+                    classOf "to urban/industrial fallow" `shouldNotBe` Nothing
+                    classOf "from urban/industrial fallow" `shouldNotBe` Nothing
+                    classOf "Transformation, to urban/industrial fallow (non-use)" `shouldBe` classOf "to urban/industrial fallow"
+                    classOf "Transformation, from urban/industrial fallow (non-use)" `shouldBe` classOf "from urban/industrial fallow"
+
                 -- The adapted EF 3.1 method writes fresh water only without a
                 -- region, and every region under the unspecified-origin name:
                 -- the class is what lets a regional fresh-water flow find its
