@@ -654,12 +654,12 @@ documentationSections :: DatasetDocs -> [DocSection]
 documentationSections d =
     concat
         [ docSection includedActivitiesLabel (joinParts " " [ddIncludedStart d, ddIncludedEnd d])
-        , docSection "Geography" (ddGeography d)
+        , docSection geographyLabel (ddGeography d)
         , docSection technologyLabel (ddTechnology d)
         , docSection timePeriodLabel (joinParts " " [period, ddTimePeriod d])
         , docSection systemModelLabel (ddSystemModel d)
-        , docSection "Sampling procedure" (ddSampling d)
-        , docSection "Extrapolations" (ddExtrapolations d)
+        , docSection samplingLabel (ddSampling d)
+        , docSection extrapolationsLabel (ddExtrapolations d)
         , docSection "Published in" (joinParts ", " [publishedBy, ddPublishedPages d])
         , docSection "Review" (joinParts "\n" (map renderReview (reverse (ddReviews d))))
         ]

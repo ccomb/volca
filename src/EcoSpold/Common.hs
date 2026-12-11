@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Common utilities shared between EcoSpold1 and EcoSpold2 parsers
@@ -16,30 +17,41 @@ module EcoSpold.Common (
     joinParts,
     showFFloatTrim,
     deducedPriceProperty,
+    Period (..),
+    statedPeriod,
 
     -- * What one dataset yields
     ParsedDataset (..),
 
     -- * What the EcoSpold 1 writer and reader agree on
-    undatedPeriod,
-    createdPeriod,
+    MadeUpDates (..),
+    madeUpText,
+    PeriodText (..),
+    readMadeUp,
+    unstated,
     writtenLocation,
     placeOfCode,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
+import Control.Monad (guard, mfilter)
 import qualified Data.ByteString as BS
-import Data.Char (chr)
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Char (chr, isSpace)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Text.Read as TR
+import Data.Time.Calendar (Day, DayPeriod (..), fromGregorian, toGregorian)
+import Data.Time.Calendar.Month (Month, fromYearMonthValid)
+import Data.Time.Format.ISO8601 (formatParseM, iso8601ParseM, yearMonthFormat)
+import Data.Time.LocalTime (TimeZone)
 import Data.UUID (UUID)
 import Database.Allocation (ExchangeShares)
 import Numeric (showFFloat)
-import Types (Activity, BiosphereFlow, DocSection (..), LibraryDocument, TechnosphereFlow, Unit, WasteFlow)
+import Types (Activity, BiosphereFlow, DocSection (..), Edition (..), LibraryDocument, TechnosphereFlow, Unit, WasteFlow, Year, mkYear, wholeNumber, yearNumber)
 
 {- | One dataset as a reader read it: the activity, the flows and units it
 names, and whatever the reader has to say about the reading.
@@ -259,20 +271,92 @@ reader sees a property it does not know, and leaves it.
 deducedPriceProperty :: Text
 deducedPriceProperty = "price deduced from a declared share"
 
-{- | The text the EcoSpold 1 writer gives the period of a dataset stating no
-creation date. The schema wants a timestamp on every dataset, and the writer
-dates such a dataset by the export; the reader, finding this text, does not
-take that day for the dataset's creation, so the next export dates it anew.
--}
-undatedPeriod :: Text
-undatedPeriod = "The source states no creation date: the year of the export."
+-- | The days a dataset's data holds for, where it states them, and its text about them.
+data Period = Period
+    { pdStart :: !(Maybe Day)
+    , pdEnd :: !(Maybe Day)
+    , pdText :: !Text
+    }
 
-{- | The text the EcoSpold 1 writer gives the period it dates by the year a
-dataset was created. Like 'undatedPeriod', it says the period is the writer's,
-not the source's, so the reader takes no year of data out of it.
+-- | The days a date covers: one, or all those of the month or year it names.
+data Span = Span {spanFirst :: !Day, spanLast :: !Day}
+
+{- | The period a dataset states: its edition's years, as whole ones, and the
+text of its documentation on them. Both readers open that text on the days of
+the period, so the days it opens on, when they are of these years, are the
+period's and leave the text: written again beside them, they would be read
+twice. A text that opens on a lone year is words about it (@2010 and after@).
 -}
-createdPeriod :: Text
-createdPeriod = "The year the dataset was created."
+statedPeriod :: Edition -> Text -> Period
+statedPeriod edition text = fromMaybe (Period (spanFirst . wholeYear <$> from) (spanLast . wholeYear <$> to) text) $ do
+    (start, rest) <- opening spanFirst from text
+    (end, after) <- (if both then T.stripPrefix "- " rest else Just rest) >>= opening spanLast to
+    pure (Period start end after)
+  where
+    from, to :: Maybe Year
+    from = edReferenceYear edition
+    to = edValidUntil edition
+
+    both :: Bool
+    both = isJust from && isJust to
+
+    opening :: (Span -> Day) -> Maybe Year -> Text -> Maybe (Maybe Day, Text)
+    opening _ Nothing t = Just (Nothing, t)
+    opening edge (Just year) t = (\day -> (Just day, T.stripStart rest)) <$> mfilter (inYear year) (edge <$> (oneDay <|> wholeMonth <|> loneYear))
+      where
+        word, rest :: Text
+        (word, rest) = T.break isSpace t
+
+        oneDay, wholeMonth, loneYear :: Maybe Span
+        oneDay = (\day -> Span day day) <$> (iso8601ParseM (T.unpack word) <|> zonedDay)
+        wholeMonth = monthDays <$> (formatParseM yearMonthFormat (T.unpack word) >>= uncurry fromYearMonthValid)
+        loneYear = guard (both || T.null rest) >> wholeYear <$> (wholeNumber word >>= mkYear)
+
+        -- An XML date may end on the offset of its time zone.
+        zonedDay :: Maybe Day
+        zonedDay = (iso8601ParseM (T.unpack (T.takeEnd 6 word)) :: Maybe TimeZone) >> iso8601ParseM (T.unpack (T.dropEnd 6 word))
+
+    inYear :: Year -> Day -> Bool
+    inYear year day = let (y, _, _) = toGregorian day in y == toInteger (yearNumber year)
+
+    wholeYear :: Year -> Span
+    wholeYear year = let y = toInteger (yearNumber year) in Span (fromGregorian y 1 1) (fromGregorian y 12 31)
+
+    monthDays :: Month -> Span
+    monthDays month = Span (periodFirstDay month) (periodLastDay month)
+
+{- | The dates the EcoSpold 1 writer makes up. The schema wants a timestamp and
+a period on every dataset; the writer says which of them the source does not
+state at the head of the period's text, so that the reader takes neither for
+the source's and the next export makes them up anew.
+-}
+data MadeUpDates
+    = -- | The period, dated by the creation.
+      CreationYear
+    | -- | The period and the timestamp, dated by the export.
+      ExportYear
+    | -- | The timestamp alone, dated by the export.
+      ExportDay
+    deriving (Eq, Show, Enum, Bounded)
+
+madeUpText :: MadeUpDates -> Text
+madeUpText = \case
+    CreationYear -> "The year the dataset was created."
+    ExportYear -> "The source states no creation date: the year of the export."
+    ExportDay -> "The source states no creation date."
+
+-- | The text of a period: the dates the writer says it made up, and what the source says.
+data PeriodText = PeriodText
+    { ptMadeUp :: !(Maybe MadeUpDates)
+    , ptStated :: !Text
+    }
+
+readMadeUp :: Text -> PeriodText
+readMadeUp text = fromMaybe (PeriodText Nothing text) (listToMaybe [PeriodText (Just madeUp) (T.strip rest) | madeUp <- [minBound .. maxBound], Just rest <- [T.stripPrefix (madeUpText madeUp) text]])
+
+-- | What the EcoSpold 1 writer writes where the schema wants a text the source does not give.
+unstated :: Text
+unstated = "not stated"
 
 {- | The code EcoSpold 1 writes for a place whose name is longer than the
 seven characters its schema gives a location, and the place a code stands for

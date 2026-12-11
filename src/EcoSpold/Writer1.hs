@@ -145,10 +145,11 @@ import Data.Time.Format.ISO8601 (iso8601Show)
 import qualified Data.UUID as UUID
 import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, producerKeyOf, sharesOverridden)
 import Database.CrossLinking (normalizeText)
+import Database.ExportDocumentation (commented, commentedNote, inComment)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
-import EcoSpold.Common (createdPeriod, placeOfCode, showFFloatTrim, undatedPeriod, writtenLocation)
+import EcoSpold.Common (MadeUpDates (..), Period (..), joinParts, madeUpText, placeOfCode, showFFloatTrim, statedPeriod, unstated, writtenLocation)
 import SubstanceRegistry (Cas (..), casText, readCas)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
@@ -438,7 +439,7 @@ them kept for a second pass holds the whole database several times over,
 before the first byte of the file is sent.
 -}
 blockWarnings :: WriterOptions -> SimpleDatabase -> [ExportNote]
-blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb))) ++ repeatedNames sdb
+blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (const (Tally 0 [])) kinds) (writtenDatasets opts sdb))) ++ repeatedNames sdb ++ commentedNote (c1Held . commentOf) sdb
   where
     readOne :: [Tally] -> Written1 -> [Tally]
     readOne tallies w = forced (zipWith (\kind t -> tally t (nkNames kind w)) kinds tallies)
@@ -466,6 +467,7 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
         , NoteKind Changed "datasets state one flow on several lines of different distributions, written as one line of fixed amount:" (\w -> naming (w1SpreadsDropped w) (nameOf w))
         , NoteKind Refused "datasets name a place longer than the 7 characters the schema gives a location, written whole, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (tooLong w))
         , NoteKind Refused "datasets hold a name or category longer than the 255 characters the schema allows, or a unit longer than its 20, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> listed w (overLong w))
+        , NoteKind Changed ("datasets leave out documentation the schema has no room for, a text holding " <> T.show textRoom <> " characters at most:") (\w -> listed w (map docLabel (c1LeftOut (commentOf (w1Activity w)))))
         , NoteKind Changed "datasets carry, in place of a CAS number, a text that is not one, which is left out:" (\w -> listed w (refusedCAS w))
         , NoteKind Changed "datasets name a place spelt as the code the format writes for another, so it reads back as that other place:" (\w -> listed w (nubOrd (filter (\place -> placeOfCode place /= place) (placesOf w))))
         , NoteKind Refused "datasets give one number to lines of one flow kept apart, which the schema refuses, so a reader that checks it, such as Brightway's, refuses the whole file:" (\w -> let numbers = map fst (w1Lines w) in naming (length (nubOrd numbers) < length numbers) (nameOf w))
@@ -1107,8 +1109,8 @@ Past the reference function and the place, the metadata is what a reader of
 the format cannot do without: Brightway's dereferences the technology, the
 period, the dataset information and the person who entered the data on every
 dataset, and stops on the first one missing. Each says what the dataset stated,
-and no more: the technology it described, its date, and otherwise the day of
-the export, said as such.
+and no more: the technology it described, its period and its date, and otherwise
+the day of the export, said as such.
 -}
 datasetLines :: WriterOptions -> Resolvers -> Int -> ((UUID, UUID), Activity) -> [Text]
 datasetLines opts res num (key, act) =
@@ -1116,19 +1118,21 @@ datasetLines opts res num (key, act) =
     , indent 2 <> "<metaInformation>"
     , indent 3 <> "<processInformation>"
     , indent 4 <> "<referenceFunction" <> refFunctionAttrs (referenceFunctionName res key act) act referenceAmount <> "/>"
-    , indent 4 <> "<geography location=" <> attr (writtenLocation place) <> (if writtenLocation place == place then "" else " text=" <> attr place) <> "/>"
-    , indent 4 <> "<technology text=" <> attr (sectionText technologyLabel act) <> "/>"
+    , indent 4 <> "<geography location=" <> attr (writtenLocation place) <> optAttr "text" (if placeCoded act then place else fieldText act geographyField) <> "/>"
+    , indent 4 <> "<technology text=" <> attr (fieldText act technologyField) <> "/>"
     ]
-        ++ periodLines dated
+        ++ periodLines dated act
         ++ [ indent 4 <> "<dataSetInformation type=" <> attr kind <> " impactAssessmentResult=\"false\" timestamp=" <> attr stamp <> " version=" <> attr version <> " internalVersion=" <> attr version <> " energyValues=\"0\"/>"
            , indent 3 <> "</processInformation>"
            , indent 3 <> "<modellingAndValidation>"
-           , indent 4 <> "<source number=\"1\"" <> sourceAttrs opts <> "/>"
+           ]
+        ++ [indent 4 <> "<representativeness" <> representativeness <> "/>" | not (T.null representativeness)]
+        ++ [ indent 4 <> "<source number=\"1\"" <> sourceAttrs opts <> "/>"
            , indent 3 <> "</modellingAndValidation>"
            , indent 3 <> "<administrativeInformation>"
            , indent 4 <> "<dataEntryBy person=\"1\"/>"
            , indent 4 <> "<dataGeneratorAndPublication person=\"1\" copyright=" <> attr (if underCopyright (woLicence opts) then "true" else "false") <> "/>"
-           , indent 4 <> "<person number=\"1\" name=\"VoLCA\" address=\"not stated\" companyCode=\"VoLCA\" countryCode=\"FR\"/>"
+           , indent 4 <> "<person number=\"1\" name=\"VoLCA\" address=" <> attr unstated <> " companyCode=\"VoLCA\" countryCode=\"FR\"/>"
            , indent 3 <> "</administrativeInformation>"
            , indent 2 <> "</metaInformation>"
            , indent 2 <> "<flowData>"
@@ -1141,6 +1145,8 @@ datasetLines opts res num (key, act) =
   where
     place = activityLocation act
     dated = datedBy opts (activityDates act)
+    representativeness :: Text
+    representativeness = T.concat [optAttr name (fieldText act field) | (name, field) <- [("productionVolume", volumeField), ("samplingProcedure", samplingField), ("extrapolations", extrapolationsField)]]
     stamp = isoDateTime (datedDay dated)
     w = written1 res num (key, act)
     -- 'checkEcoSpold1Exportable' leaves every dataset exactly one reference.
@@ -1193,11 +1199,14 @@ the year is the export's.
 -}
 sourceAttrs :: WriterOptions -> Text
 sourceAttrs opts =
-    " firstAuthor=\"not stated\" year="
+    " firstAuthor="
+        <> attr unstated
+        <> " year="
         <> attr (T.pack (show year))
         <> " title="
-        <> attr (maybe "not stated" (\r -> releaseName r <> " " <> releaseVersion r) (woRelease opts))
-        <> " placeOfPublications=\"not stated\""
+        <> attr (maybe unstated (\r -> releaseName r <> " " <> releaseVersion r) (woRelease opts))
+        <> " placeOfPublications="
+        <> attr unstated
   where
     (year, _, _) = toGregorian (woExportDay opts)
 
@@ -1224,29 +1233,100 @@ the next export would date the dataset otherwise.
 datedBy :: WriterOptions -> DatasetDates -> Dated
 datedBy opts = maybe (ExportedOn (woExportDay opts)) Created . datesCreated
 
-{- | The period a dataset is valid for, as the whole year of its date, and a
-text saying where that year comes from. A period a source stated is kept only
-as the text of its documentation, which the format has no dates for.
+{- | The period a dataset is valid for: the one it states, a lone year standing
+for both its ends, which the schema wants; else the whole year of its date. Its
+text says which dates the source does not state, then what the source says.
 -}
-periodLines :: Dated -> [Text]
-periodLines dated =
-    [ indent 4 <> "<timePeriod dataValidForEntirePeriod=\"true\" text=" <> attr note <> ">"
-    , indent 5 <> "<startDate>" <> T.pack (iso8601Show (fromGregorian year 1 1)) <> "</startDate>"
-    , indent 5 <> "<endDate>" <> T.pack (iso8601Show (fromGregorian year 12 31)) <> "</endDate>"
+periodLines :: Dated -> Activity -> [Text]
+periodLines dated act =
+    [ indent 4 <> "<timePeriod dataValidForEntirePeriod=\"true\" text=" <> attr (joinParts " " [foldMap madeUpText madeUp, pdText period]) <> ">"
+    , indent 5 <> "<startDate>" <> T.pack (iso8601Show start) <> "</startDate>"
+    , indent 5 <> "<endDate>" <> T.pack (iso8601Show end) <> "</endDate>"
     , indent 4 <> "</timePeriod>"
     ]
   where
-    (year, _, _) = toGregorian (datedDay dated)
-    note = case dated of
-        Created _ -> createdPeriod
-        ExportedOn _ -> undatedPeriod
+    period :: Period
+    period = statedPeriod (activityEdition act) (fieldText act periodField)
+
+    start, end :: Day
+    madeUp :: Maybe MadeUpDates
+    (start, end, madeUp) = case (pdStart period, pdEnd period, dated) of
+        (Nothing, Nothing, Created day) -> (yearStart day, yearEnd day, Just CreationYear)
+        (Nothing, Nothing, ExportedOn day) -> (yearStart day, yearEnd day, Just ExportYear)
+        (from, to, Created _) -> (opens from to, closes from to, Nothing)
+        (from, to, ExportedOn _) -> (opens from to, closes from to, Just ExportDay)
+
+    opens, closes :: Maybe Day -> Maybe Day -> Day
+    opens from to = fromMaybe (maybe (datedDay dated) yearStart to) from
+    closes from = fromMaybe (maybe (datedDay dated) yearEnd from)
+
+    yearStart, yearEnd :: Day -> Day
+    yearStart day = let (year, _, _) = toGregorian day in fromGregorian year 1 1
+    yearEnd day = let (year, _, _) = toGregorian day in fromGregorian year 12 31
+
+-- | The most characters the schema lets a free text hold.
+textRoom :: Int
+textRoom = 32000
+
+-- | A free text of a dataset: the sections it takes, by their labels, and the characters it has room for.
+data Field1 = Field1 {f1Labels :: ![Text], f1Room :: !Int}
+
+includedField, geographyField, technologyField, periodField, samplingField, extrapolationsField, volumeField :: Field1
+includedField = Field1 [includedProcessesLabel, includedActivitiesLabel] textRoom
+geographyField = Field1 [geographyLabel] textRoom
+technologyField = Field1 [technologyLabel] textRoom
+-- Short of what the writer says ahead of it of the dates it makes up.
+periodField = Field1 [timePeriodLabel] (textRoom - 100)
+samplingField = Field1 [samplingLabel] textRoom
+extrapolationsField = Field1 [extrapolationsLabel] textRoom
+volumeField = Field1 [productionVolumeLabel] textRoom
+
+-- | What a field says of a dataset: its sections, or nothing when they do not fit.
+fieldText :: Activity -> Field1 -> Text
+fieldText act field
+    | T.length text <= f1Room field = text
+    | otherwise = ""
+  where
+    text :: Text
+    text = joinParts "\n" (map (`sectionText` act) (f1Labels field))
+
+-- | Whether the place of a dataset is written as a code, its name then taking the text of its geography.
+placeCoded :: Activity -> Bool
+placeCoded act = writtenLocation (activityLocation act) /= activityLocation act
+
+-- | The comment of a dataset, the sections of its documentation it holds, and those it has no room for.
+data Comment1 = Comment1
+    { c1Text :: !Text
+    , c1Held :: ![DocSection]
+    , c1LeftOut :: ![DocSection]
+    }
+
+{- | The comment of a dataset: its description, then the sections no field
+takes, each whole or not at all.
+-}
+commentOf :: Activity -> Comment1
+commentOf act = foldl' add (Comment1 (T.intercalate "\n" (activityDescription act)) [] []) (commented inField act)
+  where
+    add :: Comment1 -> DocSection -> Comment1
+    add (Comment1 text held leftOut) section
+        | T.length longer <= textRoom = Comment1 longer (held <> [section]) leftOut
+        | otherwise = Comment1 text held (leftOut <> [section])
+      where
+        longer :: Text
+        longer = T.intercalate "\n" ([text | not (T.null text)] <> [inComment section])
+
+    inField :: DocSection -> Bool
+    inField section = any (\field -> docLabel section `elem` f1Labels field && not (T.null (fieldText act field))) fields
+
+    fields :: [Field1]
+    fields = [includedField, technologyField, periodField, samplingField, extrapolationsField, volumeField] <> [geographyField | not (placeCoded act)]
 
 {- | @\<referenceFunction\>@ attributes in a fixed order, each the schema
 requires written, empty when the activity states nothing for it. @category@ /
 @subCategory@ come from 'activityClassification' (the parser's @Category@ /
 @SubCategory@ keys), and the local name and categories repeat them, the
-database stating no second language; a non-empty activity description is
-joined and emitted as @generalComment@.
+database stating no second language; a non-empty comment ('commentOf') is
+emitted as @generalComment@.
 
 Note: @generalComment@ is a single ES1 attribute, so paragraph cardinality
 does not round-trip – the joined text survives, but 'Parser1' reads it back
@@ -1272,10 +1352,10 @@ refFunctionAttrs name act amount =
         <> attr subCategory
         <> " unit="
         <> attr (activityUnit act)
-        <> optAttr "generalComment" generalComment
+        <> optAttr "includedProcesses" (fieldText act includedField)
+        <> optAttr "generalComment" (c1Text (commentOf act))
   where
     Filing category subCategory = filingOf act
-    generalComment = T.intercalate "\n" (activityDescription act)
 
 -- | The category and sub-category a dataset is filed under, empty where it states none.
 data Filing = Filing {filingCategory :: !Text, filingSubCategory :: !Text}

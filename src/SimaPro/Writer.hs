@@ -42,8 +42,9 @@ SimaPro names the processes it exports; one whose name stated no place comes
 back under that designation, and with it a new identifier. A second cycle
 changes nothing. It writes the amounts, the
 parameters and formulas SimaPro reads back unchanged, and only the metadata
-SimaPro itself carries, so a few things present in databases imported from
-/other/ formats are dropped – always score-preserving (the numbers that drive
+SimaPro itself carries: documentation it has no free text for goes in the
+comment, and comes back as part of the description. So a few things present in
+databases imported from /other/ formats are dropped – always score-preserving (the numbers that drive
 the matrix are kept), never silently wrong:
 
   * a formula SimaPro reads otherwise, or not at all, is written as its value,
@@ -105,6 +106,7 @@ import qualified Data.IntMap.Strict as IM
 import Data.List (find, sort, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Numeric (showEFloat)
 
@@ -666,8 +668,8 @@ values are dropped on emission by 'serializeActivity'’s @meta@, but kept here 
 the guards still inspect exactly what /would/ be written.
 
 The "Category" classification value is intentionally absent: it rides the
-@Products@ row's category column, not a bare metadata line. The description is
-joined and 'encodeNewlines'-encoded, so paragraph breaks survive as @\\x7f@ on
+@Products@ row's category column, not a bare metadata line. The description,
+and the documentation SimaPro has no free text for, is joined and 'encodeNewlines'-encoded, so paragraph breaks survive as @\\x7f@ on
 the one physical "Comment" line the format allows; the re-parse decodes them
 back into a single description entry carrying the breaks. A missing native type
 yields an empty "Type" value, so @meta@ omits the line and a re-parse yields
@@ -678,7 +680,7 @@ dataset states is true there: the one it stated the same way first, then its
 last revision, then its creation. Read back, it is a stated date again.
 -}
 activityMetaLines :: S.Set Text -> Activity -> [(Text, Text)]
-activityMetaLines systems Activity{..} =
+activityMetaLines systems act@Activity{..} =
     [ ("Category type", M.findWithDefault "" "Category type" activityClassification)
     , ("Process identifier", foldMap (\(NativeProcessId nativeId) -> nativeId) activityNativeId)
     , ("Process name", activityName)
@@ -686,21 +688,35 @@ activityMetaLines systems Activity{..} =
     , ("Geography", activityLocation)
     , ("Date", foldMap simaProDate (datesStated activityDates <|> datesLastRevised activityDates <|> datesCreated activityDates))
     ]
-        ++ documented ["Record", "Generator", "Collection method", "Data treatment", "Verification"]
-        ++ [("Comment", freeText (T.intercalate "\n" activityDescription))]
-        ++ documented ["Allocation rules"]
+        ++ documented freeTextFields
+        ++ [("Comment", freeText (T.intercalate "\n" (commentParagraphs (hasField systems) act)))]
+        ++ documented lastFreeTextFields
         ++ [("System description", escapeField system <> delim) | system <- systemNamed]
   where
     -- The System description a process names is written when the file writes
     -- that description too, so the name finds it again on import.
     systemNamed :: [Text]
-    systemNamed = [docText s | s <- activityDocumentation, docLabel s == "System description", S.member (docText s) systems]
+    systemNamed = [docText s | s <- activityDocumentation, namesSystem systems s]
 
-    -- The documentation fields SimaPro keeps as free text, in its own order. The
-    -- others hold a value from a list or name an object SimaPro has to know, so
-    -- what another format wrote under the same name may not import.
     documented :: [Text] -> [(Text, Text)]
     documented fields = [(docLabel s, freeText (docText s)) | field <- fields, s <- activityDocumentation, docLabel s == field]
+
+{- | The documentation fields SimaPro keeps as free text, in its own order,
+those before the comment and those after it. The others hold a value from a
+list or name an object SimaPro has to know, so what another format wrote under
+the same name may not import.
+-}
+freeTextFields, lastFreeTextFields :: [Text]
+freeTextFields = ["Record", "Generator", "Collection method", "Data treatment", "Verification"]
+lastFreeTextFields = ["Allocation rules"]
+
+-- | Whether a section names one of the system descriptions the file writes.
+namesSystem :: S.Set Text -> DocSection -> Bool
+namesSystem systems s = docLabel s == "System description" && S.member (docText s) systems
+
+-- | Whether a section has a field of its own, given the system descriptions the file writes.
+hasField :: S.Set Text -> DocSection -> Bool
+hasField systems s = docLabel s `elem` (freeTextFields <> lastFreeTextFields) || namesSystem systems s
 
 -- | Free text on one value line: its line breaks encoded, quoted when it holds a quote or the separator.
 freeText :: Text -> Text
@@ -1163,7 +1179,7 @@ serializeSimaProCSVWithWarnings cfg source = do
         blocks = concatMap (\(key, act) -> serializeActivity cats key (processExport exported key) act) acts
         registry = substanceRegistry db
         allLines = headerLines cfg ++ blocks ++ databaseParameterLines (exDatabase exported) ++ srLines registry ++ libraryLines sdbDocumentation
-    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> sideWarnings cats db <> unnamedWarnings suppliers <> unlinkedWarnings maker db <> srWarnings registry)
+    pure (TE.encodeUtf8 (T.intercalate crlf allLines <> crlf), unitWarnings renamed <> simaProWarnings db exported <> sideWarnings cats db <> unnamedWarnings suppliers <> unlinkedWarnings maker db <> srWarnings registry <> commentedNote (commented (hasField (systemNamesOf db))) db)
 
 {- | How SimaPro's reader links a row to the product it names: by the name as
 the loader folds it (case, dashes, spaces), then by place. Two products whose

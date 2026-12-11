@@ -899,8 +899,8 @@ spec = do
 
         it "points nowhere when no note of a package names an item" $
             withRenamingManager $ \dbm -> do
-                packaged <- exportLike dbm "ecospold1" (Just True) (LikeFlowList "fixture")
-                either (const []) (map snd . getHeaders) packaged `shouldSatisfy` (not . any (BC.isInfixOf "EXPORT-REPORT.json"))
+                packaged <- exportLike dbm "ecospold2" (Just True) (LikeFlowList "fixture")
+                either (const []) (map snd . getHeaders) packaged `shouldSatisfy` \said -> any (BC.isInfixOf "left%20out") said && not (any (BC.isInfixOf "EXPORT-REPORT.json") said)
 
         it "says the same notes in the report as in the lines, each with its level" $
             withRenamingManager $ \dbm -> do

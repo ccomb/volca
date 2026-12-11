@@ -27,6 +27,9 @@ module TestHelpers (
     spreadLinesWith,
     drawnByHand,
     statedSpreads,
+    everySection,
+    documentedBy,
+    lostFrom,
 
     -- * Hand-built databases
     kgUnit,
@@ -424,3 +427,50 @@ drawnByHand unitConfig seed iteration db = either (error . show) id (withActivit
     lineAt j act i ex = case (exchangeSpread ex, drawnLineAt (fst (dbProcessIdTable db V.! fromIntegral j)) (exchanges act) i) of
         (Just s, Just drawn) -> withAmount (exchangeAmount ex * factorValue (drawFactor (drawKey (iterationHash seed iteration) drawn) s)) ex
         _ -> ex
+
+{- | A section under each label a reader files documentation under, and under
+one no reader knows, each of a text of its own.
+-}
+everySection :: [DocSection]
+everySection =
+    [ DocSection label ("About " <> T.toLower label <> ".")
+    | label <-
+        [ includedProcessesLabel
+        , includedActivitiesLabel
+        , geographyLabel
+        , technologyLabel
+        , timePeriodLabel
+        , systemModelLabel
+        , samplingLabel
+        , extrapolationsLabel
+        , productionVolumeLabel
+        , "Published in"
+        , "Sources"
+        , "Review"
+        , "Review report"
+        , "Data sources"
+        , "Record"
+        , "Generator"
+        , "Collection method"
+        , "Data treatment"
+        , "Verification"
+        , "Allocation rules"
+        , "System description"
+        , "Literature references"
+        , "Yields"
+        ]
+    ]
+
+-- | The database, each of its processes documented by the sections given.
+documentedBy :: [DocSection] -> SimpleDatabase -> SimpleDatabase
+documentedBy sections db = db{sdbActivities = M.map (\act -> act{activityDocumentation = sections}) (sdbActivities db)}
+
+-- | The texts of the sections some process of the database no longer says anywhere.
+lostFrom :: [DocSection] -> SimpleDatabase -> [Text]
+lostFrom sections db =
+    [ docText section
+    | act <- M.elems (sdbActivities db)
+    , let said = T.unlines (activityDescription act <> map docText (activityDocumentation act))
+    , section <- sections
+    , not (docText section `T.isInfixOf` said)
+    ]

@@ -40,13 +40,14 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.Child (childOf)
+import Database.ExportNote (ExportNote (..))
 import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabase, loadDatabaseWithLocationAliases)
-import EcoSpold.Writer2 (VolatileMeta (..), checkEcoSpold2Exportable, noVolatileMeta, writeEcoSpold2)
+import EcoSpold.Writer2 (VolatileMeta (..), checkEcoSpold2Exportable, noVolatileMeta, writeEcoSpold2, writeEcoSpold2WithWarnings)
 import Matrix (computeInventoryMatrix)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (modelDividingBy, spreadEveryLine, statedSpreads)
+import TestHelpers (documentedBy, everySection, lostFrom, modelDividingBy, spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -501,6 +502,41 @@ spec = describe "EcoSpold2 writer round-trip" $ do
             dated = sdb{sdbActivities = M.map (\a -> a{activityDates = dates{datesStated = Just (fromGregorian 2019 1 1)}}) (sdbActivities sdb)}
         sdb' <- roundTrip dated
         map activityDates (M.elems (sdbActivities sdb')) `shouldSatisfy` all (== dates)
+
+    it "loses no section of the documentation, and writes the same files once read back" $ do
+        let documented = documentedBy everySection fixtureSimple
+        back <- roundTrip documented
+        lostFrom everySection back `shouldBe` []
+        writeOrFail noVolatileMeta back `shouldBe` writeOrFail noVolatileMeta documented
+        map (map docLabel . activityDocumentation) (M.elems (sdbActivities back))
+            `shouldSatisfy` all (== [includedActivitiesLabel, geographyLabel, technologyLabel, timePeriodLabel, systemModelLabel, samplingLabel, extrapolationsLabel])
+
+    it "writes the comment within the activity, where other software reads it" $
+        forM_ (writeOrFail noVolatileMeta (documentedBy everySection fixtureSimple)) $ \(_, xml) ->
+            T.breakOn "</activity>" xml `shouldSatisfy` \(within, after) -> "<generalComment>" `T.isInfixOf` within && not ("<generalComment>" `T.isInfixOf` after)
+
+    it "names the sections written in the comment, and no other" $
+        fmap (map enItems . snd) (writeEcoSpold2WithWarnings noVolatileMeta (documentedBy [DocSection technologyLabel "Milling.", DocSection "Review" "By a person."] fixtureSimple))
+            `shouldBe` Right [["Review (processes: 2)"]]
+
+    it "writes the version of a dataset and the years its data holds for, whichever way its text opens on them, and once" $
+        forM_ [("2012-03-01+01:00 - 2023-06-30+02:00 Yearly averages.", "2012-03-01 - 2023-06-30"), ("2012-02 - 2023-04 Yearly averages.", "2012-02-01 - 2023-04-30"), ("2012 - 2023 Yearly averages.", "2012-01-01 - 2023-12-31"), ("2012-03-01 - 2023-06-30 Yearly averages.", "2012-03-01 - 2023-06-30"), ("Yearly averages.", "2012-01-01 - 2023-12-31")] $ \(text, days) -> do
+            let edition = Edition (mkYear 2012) (mkYear 2023) (mkDatasetVersion 2 20 0)
+                documented = documentedBy [DocSection timePeriodLabel text] fixtureSimple
+                stated = documented{sdbActivities = M.map (\a -> a{activityEdition = edition}) (sdbActivities documented)}
+            back <- roundTrip stated
+            map (\a -> (activityEdition a, activityDocumentation a)) (M.elems (sdbActivities back))
+                `shouldSatisfy` all (== (edition, [DocSection timePeriodLabel (days <> " Yearly averages.")]))
+            writeOrFail noVolatileMeta back `shouldBe` writeOrFail noVolatileMeta stated
+
+    it "writes the one year a dataset states, and leaves whole a text that opens on it without being a date" $ do
+        let edition = noEdition{edReferenceYear = mkYear 2010}
+            documented = documentedBy [DocSection timePeriodLabel "2010 and after"] fixtureSimple
+            stated = documented{sdbActivities = M.map (\a -> a{activityEdition = edition}) (sdbActivities documented)}
+        back <- roundTrip stated
+        map (\a -> (activityEdition a, activityDocumentation a)) (M.elems (sdbActivities back))
+            `shouldSatisfy` all (== (edition, [DocSection timePeriodLabel "2010-01-01 2010 and after"]))
+        writeOrFail noVolatileMeta back `shouldBe` writeOrFail noVolatileMeta stated
 
     -- Regression: two exchanges sharing a sort key (same kind + flow) must both
     -- survive write→parse. A Map-based sort would silently drop one,

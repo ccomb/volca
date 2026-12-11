@@ -44,7 +44,7 @@ import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
 import qualified Matrix
 import PackedLines (pack)
-import TestHelpers (spreadEveryLine, statedSpreads)
+import TestHelpers (documentedBy, everySection, lostFrom, spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -860,6 +860,97 @@ spec = do
                 described = db{sdbActivities = M.map (\a -> a{activityDocumentation = [DocSection "Technology" "ring spinning"]}) (sdbActivities db)}
             xml <- writeOk (canonicalWriterOptions exportDay) described
             T.isInfixOf "<technology text=\"ring spinning\"/>" xml `shouldBe` True
+
+    describe "the documentation a process states" $ do
+        let reread sdb = either (fail . ("round-trip failed: " ++)) pure (roundTrip sdb)
+            created = noDates{datesCreated = Just (fromGregorian 2011 6 30)}
+            heldFor from to = noEdition{edReferenceYear = mkYear =<< from, edValidUntil = mkYear =<< to}
+            stating dates edition sdb = sdb{sdbActivities = M.map (\a -> a{activityDates = dates, activityEdition = edition}) (sdbActivities sdb)}
+            theActivity sdb = case M.elems (sdbActivities sdb) of
+                [act] -> pure act
+                acts -> fail (show (length acts) ++ " activities")
+            writtenAgain = writeOk (canonicalWriterOptions exportDay)
+
+        it "loses no section, and writes the same valid file once read back" $ do
+            sdb <- documentedBy everySection <$> fixtureDb
+            xml <- writtenAgain sdb
+            back <- reread sdb
+            lostFrom everySection back `shouldBe` []
+            writtenAgain back >>= (`shouldBe` xml)
+            schemaErrors xml >>= (`shouldBe` "")
+
+        it "keeps the sections the format has a field for under their labels" $ do
+            act <- theActivity =<< reread . documentedBy everySection =<< fixtureDb
+            map docLabel (activityDocumentation act)
+                `shouldBe` [includedProcessesLabel, geographyLabel, technologyLabel, timePeriodLabel, samplingLabel, extrapolationsLabel, productionVolumeLabel]
+
+        it "names the sections written in the comment, and no other" $ do
+            sdb <- documentedBy [DocSection technologyLabel "Spinning.", DocSection "Review" "By a person."] <$> fixtureDb
+            map enItems (blockWarnings (canonicalWriterOptions exportDay) sdb) `shouldBe` [["Review (processes: 1)"]]
+
+        it "reads no documentation back from a dataset stating none" $
+            forM_ [noDates, created] $ \dates -> do
+                act <- theActivity =<< reread . stating dates noEdition =<< fixtureDb
+                activityDocumentation act `shouldBe` []
+
+        it "reads no documentation back from the name it writes beside a place's code" $ do
+            sdb <- fixtureDb
+            let placed = sdb{sdbActivities = M.map (\a -> a{activityLocation = "Europe without Switzerland"}) (sdbActivities sdb)}
+                section = DocSection geographyLabel "Alpine farms left out."
+            bare <- theActivity =<< reread placed
+            activityDocumentation bare `shouldBe` []
+            xml <- writtenAgain (documentedBy [section] placed)
+            back <- reread (documentedBy [section] placed)
+            lostFrom [section] back `shouldBe` []
+            writtenAgain back >>= (`shouldBe` xml)
+
+        it "keeps the text of a period without taking the dates it makes up for the source's" $
+            forM_ [noDates, created] $ \dates -> do
+                let sections = [DocSection timePeriodLabel "Yearly averages."]
+                sdb <- stating dates noEdition . documentedBy sections <$> fixtureDb
+                xml <- writtenAgain sdb
+                back <- reread sdb
+                act <- theActivity back
+                (activityDocumentation act, activityEdition act, activityDates act) `shouldBe` (sections, noEdition, dates)
+                writtenAgain back >>= (`shouldBe` xml)
+
+        it "writes the years the data holds for, whichever way its text opens on them, and once" $
+            forM_ [("2012-03-01+01:00 - 2023-06-30+02:00 Yearly averages.", "2012-03-01", "2023-06-30"), ("2012-02 - 2023-04 Yearly averages.", "2012-02-01", "2023-04-30"), ("2012 - 2023 Yearly averages.", "2012-01-01", "2023-12-31"), ("2012-03-01 - 2023-06-30 Yearly averages.", "2012-03-01", "2023-06-30"), ("Yearly averages.", "2012-01-01", "2023-12-31")] $ \(text, start, end) ->
+                forM_ [noDates, created] $ \dates -> do
+                    let years = heldFor (Just 2012) (Just 2023)
+                    sdb <- stating dates years . documentedBy [DocSection timePeriodLabel text] <$> fixtureDb
+                    xml <- writtenAgain sdb
+                    back <- reread sdb
+                    act <- theActivity back
+                    (activityDocumentation act, activityEdition act, activityDates act)
+                        `shouldBe` ([DocSection timePeriodLabel (start <> " - " <> end <> " Yearly averages.")], years, dates)
+                    writtenAgain back >>= (`shouldBe` xml)
+
+        it "leaves whole a text that opens on a year without being a date" $ do
+            sdb <- stating created (heldFor (Just 2010) Nothing) . documentedBy [DocSection timePeriodLabel "2010 and after"] <$> fixtureDb
+            xml <- writtenAgain sdb
+            T.isInfixOf " text=\"2010 and after\"" xml `shouldBe` True
+            T.isInfixOf "<startDate>2010-01-01</startDate>" xml `shouldBe` True
+
+        it "leaves out whole, and names, a section longer than the schema's 32000 characters" $ do
+            let long label n = DocSection label (T.replicate n "a")
+                leftOut sdb = [enItems n | n <- blockWarnings (canonicalWriterOptions exportDay) sdb, T.isInfixOf "32000" (enSentence n)]
+                name = "electricity production"
+            sdb <- fixtureDb
+            -- The comment of the fixture and the label take of the room there is.
+            forM_
+                [ ([long technologyLabel 32000], [])
+                , ([long technologyLabel 32001], [[name <> ": Technology"]])
+                , ([long "Review" (32000 - T.length "A comment\nReview: ")], [])
+                , ([long "Review" (32001 - T.length "A comment\nReview: ")], [[name <> ": Review"]])
+                , ([long "Review" 32000, DocSection "Sources" "A book."], [[name <> ": Review"]])
+                ]
+                $ \(sections, said) -> do
+                    let documented = documentedBy sections sdb
+                    leftOut documented `shouldBe` said
+                    xml <- writtenAgain documented
+                    schemaErrors xml >>= (`shouldBe` "")
+                    T.isInfixOf "A book." xml `shouldBe` any ((== "A book.") . docText) sections
 
     -- EcoSpold 1 has one name per dataset, which a reader linking by name
     -- matches an input on: the product's name, when it differs, is lost.

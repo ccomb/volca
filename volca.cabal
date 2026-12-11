@@ -194,6 +194,7 @@ library
                      , Database.FlowRenaming
                      , Database.FlowTarget
                      , Database.ExportFormulas
+                     , Database.ExportDocumentation
                      , Database.ExportNote
                      , Database.ExportSupplier
                      , Search.Normalize

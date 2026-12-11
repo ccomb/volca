@@ -47,6 +47,8 @@ joined by a blank line in one general comment), the reference year, the year
 the data is valid until, the version, the texts of the time period and of the
 technology (what a process or an activity includes is written after the
 technology, in the one field ILCD has for both, and comes back as part of it),
+the texts of the other sections (written after the description, and coming back
+as part of it),
 every exchange (flow ref, direction, amount, location, per-exchange comment;
 the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), a
 line's formula through the parameter it refers to, the process's parameters
@@ -143,6 +145,7 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 import Amount (readAmount)
 import Control.Applicative ((<|>))
 import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, productsMade, sharesOverridden)
+import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
@@ -919,7 +922,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> commentedNote (commented hasField) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1320,7 +1323,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
     , "      </name>"
     ]
         ++ classificationBlock (activityClassification act)
-        ++ descriptionBlock (activityDescription act)
+        ++ descriptionBlock (commentParagraphs hasField act)
         ++ [ "    </dataSetInformation>"
            , "    <quantitativeReference>"
            , elem' "referenceToReferenceFlow" (T.pack (show refIdx))
@@ -1623,8 +1626,9 @@ nativeTypeLabel nt = case nt of
     Just (EcoSpoldActivityType{eatLabel = label}) -> Just label
     Nothing -> Nothing
 
-{- | The process's description, its paragraphs joined by a blank line into the
-one general comment ILCD gives it, which the parser cuts back at each blank
+{- | The process's description, and the sections of its documentation the
+format has no field for, its paragraphs joined by a blank line into the one
+general comment ILCD gives it, which the parser cuts back at each blank
 line. Omitted when there is none.
 -}
 descriptionBlock :: [Text] -> [Text]
@@ -1662,7 +1666,15 @@ technologyBlock act
     | otherwise = ["    <technology>", attrElem "technologyDescriptionAndIncludedProcesses" [("xml:lang", "en")] text, "    </technology>"]
   where
     text :: Text
-    text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- [technologyLabel, includedProcessesLabel, includedActivitiesLabel]])
+    text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- technologyLabels])
+
+-- | The labels of the sections 'technologyBlock' writes.
+technologyLabels :: [Text]
+technologyLabels = [technologyLabel, includedProcessesLabel, includedActivitiesLabel]
+
+-- | Whether the format has a field for a section: the texts 'timeBlock' and 'technologyBlock' write.
+hasField :: DocSection -> Bool
+hasField section = docLabel section `elem` (timePeriodLabel : technologyLabels)
 
 {- | @<administrativeInformation>@: the day the dataset was last saved, as the
 time its data was entered, the format it is written in, and its version, with

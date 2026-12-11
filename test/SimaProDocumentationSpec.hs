@@ -12,13 +12,15 @@ import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.LocalTime (TimeOfDay (..))
+import Database.ExportNote (ExportNote (..))
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Method.ParserSimaPro (isSimaProMethodCSV)
 import SimaPro.Parser (SimaProConfig (..), exportWarnings, extractConfig)
-import SimaPro.Writer (defaultWriterConfig, serializeSimaProCSV)
+import SimaPro.Writer (defaultWriterConfig, serializeSimaProCSV, serializeSimaProCSVWithWarnings)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
+import TestHelpers (documentedBy, everySection, lostFrom)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -104,9 +106,27 @@ spec = describe "SimaPro documentation" $ do
             again <- load =<< write original
             dbdocSystems (sdbDocumentation again) `shouldBe` dbdocSystems (sdbDocumentation original)
             dbdocLiterature (sdbDocumentation again) `shouldBe` dbdocLiterature (sdbDocumentation original)
-            map activityDescription (M.elems (sdbActivities again)) `shouldBe` [["Plain \"white\" bread"]]
+            map activityDescription (M.elems (sdbActivities again)) `shouldBe` [["Plain \"white\" bread\nTime period: 2010 and after\nLiterature references: Bread book (chapter 2)\nFlour study"]]
             map (map docLabel . activityDocumentation) (M.elems (sdbActivities again))
                 `shouldBe` [["Record", "Collection method", "System description"]]
+
+        it "loses no section, and writes the same file once read back" $ do
+            db <- documentedBy everySection <$> load bakeryCSV
+            written <- write db
+            again <- load written
+            lostFrom everySection again `shouldBe` []
+            write again >>= (`shouldBe` written)
+
+        it "writes a section that opens a longer line of the description" $ do
+            db <- load bakeryCSV
+            again <- load =<< write db
+            edited <- load =<< write (documentedBy [DocSection timePeriodLabel "2010"] again)
+            map (last . T.lines . T.unlines . activityDescription) (M.elems (sdbActivities edited)) `shouldBe` ["Time period: 2010"]
+
+        it "names the sections written in the comment, and no other" $ do
+            db <- load bakeryCSV
+            fmap (\(_, notes) -> [enItems n | n <- notes, "no field" `T.isInfixOf` enSentence n]) (serializeSimaProCSVWithWarnings defaultWriterConfig db)
+                `shouldBe` Right [["Literature references (processes: 1)", "Time period (processes: 1)"]]
 
         it "keeps a process's system description whose name holds the separator" $ do
             original <- load bakeryCSV
