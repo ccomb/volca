@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 143** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 144** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -3426,7 +3426,9 @@ technosphere product (see `TechnosphereExchange.is_reference`).
 
 A pair of activities that differ, and the rung of the cascade that paired them.
 
-``matched_on`` is ``"SameProcessId"``, ``"SameNames"`` (the same activity
+``matched_on`` is ``"SameProcessId"``, ``"SameActivityId"`` (the same
+activity id, of an activity that makes one product on each side: a process
+renamed with its product), ``"SameNames"`` (the same activity
 and product names, case and a trailing geography aside, at the same
 location), ``"SameProduct"`` (the same reference product at the same
 location, from the same kind of activity) or ``"SameCutNames"`` (the same
@@ -3739,8 +3741,9 @@ removed one. On ``"supplier"`` they are None, and ``supplier_before`` and
 ``supplier_after`` name the activity the one line of the flow comes from
 on each side. A flow drawn from several suppliers compares its total only. ``matched_on`` says
 how a changed line was found in the other activity: ``"SameFlow"`` (the
-same flow id) or ``"SameFlowName"`` (the same name, compartment and role
-under another id). The flow is named as the base activity has it, or as
+same flow id), ``"SameFlowName"`` (the same name, compartment and role
+under another id) or ``"SameSupplier"`` (the product of the same process,
+under another name and id). The flow is named as the base activity has it, or as
 the other activity has it when the line was added.
 
 | Field | Type | Default |

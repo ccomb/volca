@@ -1978,7 +1978,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 143: a process written or edited takes its documentation sections,
+(revision 144: the @SameActivityId@ rung of a comparison of two databases,
+which pairs a process renamed with its product, and the @SameSupplier@ match
+of a line, which finds that product in the processes that buy it;
+revision 143: a process written or edited takes its documentation sections,
 classifications, dates and edition, which an engine of an older revision would
 ignore, and a process read gives its @edition@;
 revision 141: the Monte Carlo route, which draws the distributions of
@@ -2327,7 +2330,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 143
+currentWireVersion = 144
 
 getVersion :: AppM Value
 getVersion = do

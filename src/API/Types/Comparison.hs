@@ -58,6 +58,8 @@ data LineMatch
       SameFlow
     | -- | The same flow name, case and a trailing geography aside, in the same compartment and role.
       SameFlowName
+    | -- | The product of the same process, under another name and identifier.
+      SameSupplier
     deriving (Eq, Show, Generic)
     deriving anyclass (ToJSON, FromJSON, ToSchema)
 
@@ -228,6 +230,8 @@ data ChangesApplied = ChangesApplied
 data ActivityMatch
     = -- | The same activityUUID_productUUID.
       SameProcessId
+    | -- | The same activityUUID, of an activity that makes one product on each side.
+      SameActivityId
     | -- | The same activity and product names, case and a trailing geography aside, at the same location.
       SameNames
     | -- | The same reference product flow at the same location, from the same kind of activity.

@@ -13,16 +13,18 @@ The rules below are the ones a client comparing two versions would otherwise
 write for itself, and each client wrote them a little differently.
 
 * Activities pair in a cascade, each rung seeing only what the rungs before it
-  left unpaired: the same process id; then the same activity and product
+  left unpaired: the same process id; then the same activity identifier, for
+  an activity that makes one product; then the same activity and product
   names, case and a trailing @ {GEO}@ aside (with the @ U@ or @ S@ SimaPro
   writes after it), at the same location; then the
   same reference product at the same location, from the same kind of activity;
   last, the same names cut where SimaPro cuts them, 80 characters with the
   geography, for a name longer than that.
-  The second rung catches a release that regenerates its identifiers, the
-  third an activity renamed around a product that kept its identifier, and the
+  The second rung catches a process renamed with its product, where a format
+  mints the product's identifier from its name. The third catches a release
+  that regenerates its identifiers, the fourth an activity renamed around a product that kept its identifier, and the
   kind is what keeps the market for a product apart from its production. The
-  fourth catches a database against its SimaPro export; it comes last because
+  fifth catches a database against its SimaPro export; it comes last because
   two long names alike over their first 80 characters are one key, and a rung
   before the others would leave them ambiguous where a stricter rung pairs them.
 * A key several activities answer to, on either side, pairs none of them. They
@@ -30,9 +32,10 @@ write for itself, and each client wrote them a little differently.
   what a stricter one found undecidable. A key present on one side only decides
   nothing, and its activities go on to the next rung.
 * Lines pair the same way: on the flow identifier and the role, then on the
-  flow name, case and geography aside, the compartment and the role. The role
-  is part of a line, so a flow moving from input to coproduct is one line
-  removed and one added.
+  flow name, case and geography aside, the compartment and the role, then on
+  the activity that makes the flow and the role, so a product renamed with its
+  process is the same line where it is bought. The role is part of a line, so a
+  flow moving from input to coproduct is one line removed and one added.
 * The lines of one flow in one unit are summed. When each side holds a single
   line of the flow, its supplier is compared too: a different process with
   another activity name or location (a supplier renamed in place is the same
@@ -67,7 +70,7 @@ module Service.Compare (
     close,
 ) where
 
-import Control.Monad (mfilter)
+import Control.Monad (guard, mfilter)
 import Data.Foldable (asum)
 import Data.Indexing (groupInOrder)
 import Data.List (mapAccumL)
@@ -152,9 +155,11 @@ import Types (
     UnitDB,
     exchangeAmount,
     exchangeFlowId,
+    exchangeIsProductOutput,
     exchangeIsReference,
     exchangeUnitId,
     exchanges,
+    findProcessIdByActivityUUID,
     flowKindCompartment,
     flowKindName,
     getActivity,
@@ -258,11 +263,13 @@ data LineGroup = LineGroup
     , lgRole :: LineRole
     , lgAmounts :: M.Map Text Double -- unit name to summed amount, never empty
     , lgSuppliers :: [Maybe TargetRef] -- one per line; Nothing for a line with no supplier, or one that resolves nowhere
+    , lgMakers :: [Maybe UUID] -- one per line, as 'makerOf' reads it
     }
 
 data LineKey
     = ByFlow UUID LineRole
     | ByFlowName Text (Maybe Compartment) LineRole
+    | ByMaker UUID LineRole
     deriving (Eq, Ord)
 
 data LineVerdict
@@ -275,17 +282,18 @@ linesOf p =
     M.elems $
         M.fromListWith
             merge
-            [((lgFlowId line, lgRole line), line) | line <- map (lineOf (inDatabase p) (inLinks p)) (exchanges (inActivity p))]
+            [((lgFlowId line, lgRole line), line) | line <- map (lineOf p) (exchanges (inActivity p))]
   where
     merge :: LineGroup -> LineGroup -> LineGroup
     merge later earlier =
         earlier
             { lgAmounts = M.unionWith (+) (lgAmounts earlier) (lgAmounts later)
             , lgSuppliers = lgSuppliers earlier ++ lgSuppliers later
+            , lgMakers = lgMakers earlier ++ lgMakers later
             }
 
-lineOf :: Database -> M.Map UUID CrossDBLink -> Exchange -> LineGroup
-lineOf db links ex =
+lineOf :: ProcessIn -> Exchange -> LineGroup
+lineOf p ex =
     LineGroup
         { lgFlowId = exchangeFlowId ex
         , lgFlowName = maybe (unresolvedFlowName (exchangeFlowId ex)) flowKindName flow
@@ -293,11 +301,44 @@ lineOf db links ex =
         , lgCompartment = flowKindCompartment =<< flow
         , lgRole = roleOf ex
         , lgAmounts = M.singleton (unitNameOf (dbUnits db) ex) (exchangeAmount ex)
-        , lgSuppliers = [resolveTarget db links ex]
+        , lgSuppliers = [supplier]
+        , lgMakers = [makerOf p ex supplier]
         }
   where
+    db :: Database
+    db = inDatabase p
+    supplier :: Maybe TargetRef
+    supplier = resolveTarget db (inLinks p) ex
     flow :: Maybe FlowKind
     flow = lookupExchangeFlow db ex
+
+{- | The activity that makes the flow of a line, when it makes nothing else:
+the process itself for its own reference, its supplier for what it buys. A
+supplier in another database has no identifier to read here.
+-}
+makerOf :: ProcessIn -> Exchange -> Maybe TargetRef -> Maybe UUID
+makerOf p ex supplier
+    | exchangeIsReference ex = soleProductActivity db (inProcessId p)
+    | otherwise = supplier >>= supplierHere >>= soleProductActivity db
+  where
+    db :: Database
+    db = inDatabase p
+    supplierHere :: TargetRef -> Maybe ProcessId
+    supplierHere = either (const Nothing) (Just . fst) . resolveActivityAndProcessId db . trProcessId
+
+{- | The identifier of the activity of a process, when it makes one product: the
+identifier of an activity that makes several names none of them, be they a
+process each or the coproducts of a block kept whole.
+-}
+soleProductActivity :: Database -> ProcessId -> Maybe UUID
+soleProductActivity db pid = do
+    activity <- prActivity <$> processIdToRef db pid
+    sole <- findProcessIdByActivityUUID db activity >>= getActivity db
+    guard (length (filter makes (nonPlainExchanges sole)) == 1)
+    pure activity
+  where
+    makes :: Exchange -> Bool
+    makes line = exchangeIsReference line || exchangeIsProductOutput line
 
 {- | A unit by its name, since one format reads a unit's identifier from the
 file and another mints it from the name. A unit the registry lacks has no name
@@ -316,6 +357,7 @@ roleOf WasteExchange{waIsInput = consumed} = WasteLine (if consumed then WasteIn
 lineKey :: LineMatch -> LineGroup -> Maybe LineKey
 lineKey SameFlow line = Just (ByFlow (lgFlowId line) (lgRole line))
 lineKey SameFlowName line = (\name -> ByFlowName name (lgCompartment line) (lgRole line)) <$> lgNameKey line
+lineKey SameSupplier line = (\maker -> ByMaker maker (lgRole line)) <$> soleMaker line
 
 compareLines :: Sides [LineGroup] -> [LineVerdict]
 compareLines sides =
@@ -328,7 +370,7 @@ compareLines sides =
             )
   where
     paired :: Cascade LineMatch LineGroup
-    paired = cascade lineKey [SameFlow, SameFlowName] sides
+    paired = cascade lineKey [SameFlow, SameFlowName, SameSupplier] sides
 
 {- | Two sides that write a flow in the same units, each amount close, say the
 same thing however many units that is. Otherwise the change is stated when each
@@ -347,14 +389,20 @@ judgePair match pair = amountVerdict : supplierVerdict
                 ((,) <$> singleUnit (baseSide pair) <*> singleUnit (otherSide pair))
     -- The same process, renamed, is the same supplier: a copy keeps the
     -- process ids of its source, so renaming a supplier there changes none of
-    -- the activities that buy from it. Two releases that re-number their
-    -- processes are told apart by name and location alone.
+    -- the activities that buy from it. Nor does a release that mints a
+    -- product's identifier from its name and renames both. Two releases that
+    -- re-number their processes are told apart by name and location alone.
     supplierVerdict = case fmap soleTarget pair of
         Sides (Just before) (Just after)
             | trProcessId before /= trProcessId after
+            , not sameMaker
             , supplierOf before /= supplierOf after ->
                 [Differs (changeOn (baseSide pair) (SupplierChanged (supplierOf before) (supplierOf after)))]
         _ -> []
+    sameMaker :: Bool
+    sameMaker = case fmap soleMaker pair of
+        Sides (Just before) (Just after) -> before == after
+        _ -> False
 
 {- | The supplier of a flow drawn from one line. A line whose supplier resolves
 nowhere has none to compare: a broken link is not a new supplier.
@@ -362,6 +410,12 @@ nowhere has none to compare: a broken link is not a new supplier.
 soleTarget :: LineGroup -> Maybe TargetRef
 soleTarget line = case lgSuppliers line of
     [target] -> target
+    _ -> Nothing
+
+-- | The activity that makes the flow on every line it is drawn from.
+soleMaker :: LineGroup -> Maybe UUID
+soleMaker line = case L.nub (lgMakers line) of
+    [maker] -> maker
     _ -> Nothing
 
 -- | A supplier as a change names it.
@@ -511,8 +565,9 @@ sameAmount _ _ = False
 
 data Found a = Found a | Missing | Several
 
-{- | The line a change is about, found the way a comparison pairs lines: by
-flow and role, else by the flow's name, compartment and role.
+{- | The line a change is about, found by flow and role, else by the flow's
+name, compartment and role. A change names no supplier, so a line buying a
+product since renamed is not found.
 -}
 lineFor :: [LineGroup] -> ExchangeChange -> Found LineGroup
 lineFor groups change = case [line | line <- groups, lgFlowId line == ecFlowId change, lgRole line == ecRole change] of
@@ -761,6 +816,7 @@ data ProductKey = ProductKey
 
 data ActivityKey
     = ByProcess ProcessRef
+    | ByActivity UUID
     | ByNames NamesKey
     | ByProduct ProductKey
     deriving (Eq, Ord)
@@ -960,6 +1016,7 @@ activityRung match = pairOn (activityKey match)
 activityKey :: ActivityMatch -> ProcessIn -> Maybe ActivityKey
 activityKey match p = case match of
     SameProcessId -> ByProcess <$> processIdToRef db (inProcessId p)
+    SameActivityId -> ByActivity <$> soleProductActivity db (inProcessId p)
     SameNames -> byNames normalName <$> productName
     SameCutNames -> byNames cutName <$> productName
     SameProduct ->

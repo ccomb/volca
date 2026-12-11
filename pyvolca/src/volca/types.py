@@ -4456,8 +4456,9 @@ class ExchangeChange:
     ``supplier_after`` name the activity the one line of the flow comes from
     on each side. A flow drawn from several suppliers compares its total only. ``matched_on`` says
     how a changed line was found in the other activity: ``"SameFlow"`` (the
-    same flow id) or ``"SameFlowName"`` (the same name, compartment and role
-    under another id). The flow is named as the base activity has it, or as
+    same flow id), ``"SameFlowName"`` (the same name, compartment and role
+    under another id) or ``"SameSupplier"`` (the product of the same process,
+    under another name and id). The flow is named as the base activity has it, or as
     the other activity has it when the line was added.
     """
 
@@ -4583,7 +4584,9 @@ class ActivityComparison:
 class ChangedActivity:
     """A pair of activities that differ, and the rung of the cascade that paired them.
 
-    ``matched_on`` is ``"SameProcessId"``, ``"SameNames"`` (the same activity
+    ``matched_on`` is ``"SameProcessId"``, ``"SameActivityId"`` (the same
+    activity id, of an activity that makes one product on each side: a process
+    renamed with its product), ``"SameNames"`` (the same activity
     and product names, case and a trailing geography aside, at the same
     location), ``"SameProduct"`` (the same reference product at the same
     location, from the same kind of activity) or ``"SameCutNames"`` (the same
