@@ -45,6 +45,7 @@ import Control.Monad.Trans.Except (ExceptT (..), runExceptT, throwE)
 import Data.Aeson (FromJSON (..), withObject, withText, (.!=), (.:), (.:?))
 import qualified Data.Aeson as A
 import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as A (Parser)
 import Data.Bifunctor (first)
 import Data.List (sort)
@@ -164,7 +165,6 @@ documentationFields =
     , DocField "LCI method" "inventoryMethodDescription"
     , DocField "Modeling constants" "modelingConstantsDescription"
     , DocField "Data completeness" "completenessDescription"
-    , DocField "Flow completeness" "flowCompleteness"
     , DocField "Data selection" "dataSelectionDescription"
     , DocField "Data treatment" "dataTreatmentDescription"
     , DocField "Data collection period" "dataCollectionDescription"
@@ -455,9 +455,6 @@ instance FromJSON Process where
         created <- text documentation "creationDate"
         version <- text o "version"
         lastChange <- text o "lastChange"
-        reviews <- documentation .:? "reviews" .!= ([] :: [A.Value])
-        sources <- documentation .:? "sources" .!= ([] :: [A.Value])
-        publication <- documentation .:? "publication" :: A.Parser (Maybe A.Value)
         pure
             Process
                 { prId = pid
@@ -482,12 +479,15 @@ instance FromJSON Process where
                 , prUnread =
                     [DataQuality | isJust (nonBlank quality)]
                         <> [SocialAspects | not (null social)]
-                        <> [Citations | not (null reviews) || not (null sources) || isJust publication]
+                        <> [Citations | any (any states . (`KM.lookup` documentation)) ["sources", "publication", "reviews", "reviewer", "reviewDetails", "flowCompleteness"]]
                         <> concatMap rxUnread exchanges
                 }
       where
         text :: A.Object -> A.Key -> A.Parser Text
         text doc key = foldMap T.strip <$> (doc .:? key)
+
+        states :: A.Value -> Bool
+        states value = value `notElem` [A.Null, A.Array mempty, A.String ""]
 
 instance FromJSON SystemDoc where
     parseJSON = withObject "ProductSystem" $ \o -> do
@@ -538,7 +538,7 @@ readPackage dir = runExceptT $ do
     SchemaVersion version <- ExceptT (decodeFile (dir </> "openlca.json"))
     -- Version 3 changed only how a process records its reviews, 4 only the fields of an EPD,
     -- and 5 only added the analysis groups of a product system: none of them is read here,
-    -- so the documents of versions 2 to 5 read alike.
+    -- a review being counted in either shape, so the documents of versions 2 to 5 read alike.
     unless (version `elem` [2 .. 5]) $
         throwE ("openlca.json: schema version " <> T.pack (show version) <> ", where this reader knows versions 2 to 5")
     groups <- ExceptT (decodeFolder (dir </> "unit_groups"))

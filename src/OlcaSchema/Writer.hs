@@ -411,6 +411,7 @@ warnings cx processes = splitWarnings (cxDb cx) <> commentedNote (commented hasF
         , ("processes are weighed by the shares their products declare, since their prices cannot weigh them, and openLCA reads those as economic factors:", [activityName (wrActivity w) <> ": " <> why | w <- processes, ByDeclaredShare why _ <- [wrWeighing w]])
         , ("inputs name no supplier, and openLCA will link them to a producer of the package:", unlinkedProduced)
         , ("processes have a share formula, which openLCA has no place for, and are written at the share's value:", [activityName a | a <- acts, not (null (shareFormulas a))])
+        , ("processes state a date without saying what it marks, which openLCA has no place for, and it is left out:", [activityName a | a <- acts, isJust (datesStated (activityDates a))])
         , ("processes state an elementary flow against its compartment, written on its side with the same inventory:", S.toList (S.fromList against))
         , ("location codes differ from another only by case, one location to openLCA, and are written as it:", [code <> " as " <> written | (code, written) <- M.toList (cxPlaces cx), code /= written])
         , ("units are written as the openLCA unit of another name they are:", [unitName u <> " as " <> ruName r | (u, WrittenUnit g r) <- flowUnits, not (isMinted u g), ruName r /= unitName u])

@@ -208,6 +208,11 @@ spec = describe "an openLCA package written from a database" $ do
         [(activityDates a, activityEdition a) | a <- M.elems (sdbActivities back)]
             `shouldBe` [(activityDates a, activityEdition a) | a <- M.elems (sdbActivities stated)]
 
+    it "says that it leaves out a date openLCA has no place for" $ do
+        let stated = (oneProcess []){sdbActivities = M.map (\a -> a{activityDates = noDates{datesStated = Just (read "2025-11-02")}}) (sdbActivities (oneProcess []))}
+        length (filter (T.isInfixOf "a date") (warned stated)) `shouldBe` 1
+        filter (T.isInfixOf "a date") (warned (oneProcess [])) `shouldBe` []
+
     forM_
         [ ("whole years", Edition (mkYear 2019) (mkYear 2023) Nothing, "2019-01-01 - 2023-12-31 As measured.")
         , ("days", Edition (mkYear 2019) (mkYear 2023) Nothing, "2019-03-05 - 2023-06-07 As measured.")

@@ -72,10 +72,10 @@ exchangeOf b process product flow = case M.lookup (process, product) (sdbActivit
 editing :: UUID -> (Process -> Process) -> Package -> Package
 editing process change pkg = pkg{pkProcesses = map (\p -> if prId p == process then change p else p) (pkProcesses pkg)}
 
--- | A process as openLCA writes its documentation: a version nobody set, a date that is none, and a review.
+-- | A process as openLCA writes its documentation: a version nobody set, a date that is none, and how complete its flows are.
 documentedProcess :: BL.ByteString
 documentedProcess =
-    "{\"@id\": \"00000000-0000-0000-0000-0000000003e7\", \"name\": \"documented\", \"version\": \"00.00.000\", \"lastChange\": \"2020-05-06T07:08:09.123Z\", \"processDocumentation\": {\"technologyDescription\": \"Average.\", \"timeDescription\": \"As measured.\", \"validFrom\": \"2012\", \"validUntil\": \"2015\", \"creationDate\": \"last spring\", \"intendedApplication\": \"Teaching.\", \"useAdvice\": \" \", \"isCopyrightProtected\": false, \"reviews\": [{\"details\": \"Fine.\"}]}}"
+    "{\"@id\": \"00000000-0000-0000-0000-0000000003e7\", \"name\": \"documented\", \"version\": \"00.00.000\", \"lastChange\": \"2020-05-06T07:08:09.123Z\", \"processDocumentation\": {\"technologyDescription\": \"Average.\", \"timeDescription\": \"As measured.\", \"validFrom\": \"2012\", \"validUntil\": \"2015\", \"creationDate\": \"last spring\", \"intendedApplication\": \"Teaching.\", \"useAdvice\": \" \", \"isCopyrightProtected\": false, \"sources\": [], \"flowCompleteness\": [{\"aspect\": \"Climate change\", \"value\": \"All flows.\"}]}}"
 
 spec :: Spec
 spec = beforeAll loaded $ describe "an openLCA package read into a database" $ do

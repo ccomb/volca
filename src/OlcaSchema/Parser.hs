@@ -989,7 +989,7 @@ describeNotices notices =
         NotRead P.DataQuality -> ("data quality entries are not read yet", Nothing)
         NotRead P.SocialAspects -> ("processes with social aspects: those are not read yet", Nothing)
         EditionUnread what -> ("dates, years or versions of processes do not read, and are left out:", Just what)
-        NotRead P.Citations -> ("processes cite sources or reviews: those are not read yet", Nothing)
+        NotRead P.Citations -> ("processes with sources, reviews or a completeness of their flows: those are not read yet", Nothing)
         NotRead P.Costs -> ("lines with a cost: costs are not read yet", Nothing)
         ScenarioLeftOut what -> ("parameter sets of the product systems are not kept as scenarios:", Just what)
         ValueLeftOut what -> ("parameter set values the engine does not read are left out:", Just what)
