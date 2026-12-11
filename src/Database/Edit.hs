@@ -77,7 +77,7 @@ import Data.Either (isRight, lefts)
 import Data.Indexing (groupInOrder)
 import qualified Data.IntSet as IS
 import Data.List (nub, partition)
-import Data.List.NonEmpty (NonEmpty)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing)
@@ -93,11 +93,13 @@ import System.FilePath ((</>))
 import Config (DatabaseConfig (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
 import Database (Geographies)
+import Database.ActivityEntry (EntryText (..), entryText, kindName)
 import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
 import Database.Author (
     ActivityText (..),
     AuthorContext (..),
     AuthoredActivity,
+    DocumentedActivity (..),
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector,
@@ -766,10 +768,10 @@ writeActivities ::
     Origin ->
     Stated ->
     WriteVerb ->
-    [AuthoredActivity] ->
+    [DocumentedActivity] ->
     IO (Either WriteRefusal WriteReport)
-writeActivities manager dbName origin stated verb authored =
-    judgeWrite manager dbName verb authored >>= either (pure . Left) commit
+writeActivities manager dbName origin stated verb documented =
+    judgeWrite manager dbName verb documented >>= either (pure . Left) commit
   where
     -- Everything 'judgeWrite' judged was a snapshot taken before the reservation;
     -- 'mutateReserved' re-reads the database under it and validates the
@@ -780,7 +782,7 @@ writeActivities manager dbName origin stated verb authored =
     -- link. Identity minting is pure, so the keys cannot differ between the
     -- two runs.
     commit judged = do
-        outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (jwOperation judged)))
+        outcome <- mutateUploadedDatabase manager dbName origin (Change stated <$> jwOperations judged)
         pure $ case outcome of
             Left err -> Left (WriteFailed err)
             Right done ->
@@ -791,24 +793,29 @@ writeActivities manager dbName origin stated verb authored =
                         , wrWarnings = jwWarnings judged <> moWarnings done
                         }
 
--- | A batch judged and not yet written: what it was judged in, the rows it writes, their warnings, and the operation the journal records.
+{- | A batch judged and not yet written: what it was judged in, the rows it
+writes, their warnings, and the operations the journal records. Those are the
+write, then an edit for each process that states something about itself: an
+engine too old to keep what it states refuses the edit, where it would drop
+an unknown field of the write without a word.
+-}
 data JudgedWrite = JudgedWrite
     { jwContext :: AuthorContext
     , jwResolved :: [ResolvedInsert]
     , jwWarnings :: [Text]
-    , jwOperation :: JournalOp
+    , jwOperations :: NonEmpty JournalOp
     }
 
 {- | Judge a batch exactly as 'writeActivities' does, and write nothing. An
 assistant tool judges a batch this way before asking a person for its missing
 amounts, so nobody types a number for a process refused anyway.
 -}
-judgeWrite :: DatabaseManager -> Text -> WriteVerb -> [AuthoredActivity] -> IO (Either WriteRefusal JudgedWrite)
+judgeWrite :: DatabaseManager -> Text -> WriteVerb -> [DocumentedActivity] -> IO (Either WriteRefusal JudgedWrite)
 judgeWrite _ _ _ [] =
     -- Committing re-serializes the whole database and rebuilds its solver;
     -- an empty batch would pay all of that to write nothing.
     pure (Left (Malformed ["The batch is empty: there is nothing to write."]))
-judgeWrite manager dbName verb authored =
+judgeWrite manager dbName verb documented =
     getDatabase manager dbName >>= \case
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded
@@ -820,8 +827,15 @@ judgeWrite manager dbName verb authored =
                     (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
                     maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
                     required
-                    JudgedWrite ctx resolved warnings <$> operation resolved
+                    written <- operation resolved
+                    pure (JudgedWrite ctx resolved warnings (written :| concat (zipWith entriesStated documented resolved)))
   where
+    authored :: [AuthoredActivity]
+    authored = map daActivity documented
+    entriesStated :: DocumentedActivity -> ResolvedInsert -> [JournalOp]
+    entriesStated activity insert = case daEntries activity of
+        [] -> []
+        entries -> [Edited (processRefText (riKey insert)) [EditLine (SetText (ActivityStates entry)) 1 (Prior []) | entry <- entries]]
     -- A replace keeps the identity of the process it addresses, whichever
     -- spelling of its unit the body states.
     addressed :: Database -> Maybe ProcessRef
@@ -847,7 +861,7 @@ data EditReport = EditReport
     , erAmountsSet :: [Int]
     , erAdded :: Int
     , erTextsSet :: [Text]
-    -- ^ The texts rewritten, spelt as a request names them: @name@, @location@, @description@.
+    -- ^ The texts rewritten: @name@, @location@, @description@, or a kind of entry and its name, @documentation: Technology@.
     , erFormulasSet :: [Int]
     , erPricesSet :: [Int]
     , erDryMassesSet :: [Int]
@@ -1126,6 +1140,7 @@ textField = \case
     ActivityName _ -> "name"
     ActivityLocation _ -> "location"
     ActivityDescription _ -> "description"
+    ActivityStates entry -> let EntryText kind name _ = entryText entry in kindName kind <> ": " <> name
 
 {- | The two refusals only a verb can name: creating over a process that is
 already there, and rewriting one that is not. Checked before the mutation so

@@ -108,6 +108,7 @@ import System.FilePath ((</>))
 
 import Data.JournalFile (Entry (..), JournalVocabulary (..), Origin, Source, appendEntries, appendEntry, journalPath, parseKeptSource, readEntries)
 
+import Database.ActivityEntry (EntryText (..), entryText, keepEntries, kindName, parseKind, readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -459,7 +460,10 @@ applyOne ctx = \case
         resolved <- resolve [WithIdentity activity (parseProcessRef target)]
         case map (processRefText . riKey) resolved of
             [minted]
-                | minted == target -> replaceActivities (acUnitConfig ctx) resolved (acDb ctx)
+                | minted == target -> do
+                    pid <- resolveProcess (acDb ctx) target
+                    let keep = maybe id keepEntries (getActivity (acDb ctx) pid)
+                    replaceActivities (acUnitConfig ctx) [insert{riActivity = keep (riActivity insert)} | insert <- resolved] (acDb ctx)
             others -> Left (drift [target] others)
     Deleted targets -> do
         pids <- traverse (resolveProcess (acDb ctx)) targets
@@ -664,6 +668,9 @@ editJSON (EditLine edit matched before) = object (("matched" .= matched) : prior
             ["edit" .= ("location" :: Text), "value" .= location]
         SetText (ActivityDescription paragraphs) ->
             ["edit" .= ("description" :: Text), "value" .= paragraphs]
+        SetText (ActivityStates entry) ->
+            let EntryText kind name value = entryText entry
+             in ["edit" .= kindName kind, "name" .= name, "value" .= value]
         SetFormula selector formula ->
             ["edit" .= ("formula" :: Text), "select" .= selectorJSON selector, "formula" .= formula]
         SetProperty prop flow value ->
@@ -714,7 +721,11 @@ parseEdit = withObject "exchange edit" $ \o -> do
             "parameter" -> SetParameter <$> o .: "name" <*> (o .: "parameter" >>= parseParameter)
             "unparameter" -> RemoveParameter <$> o .: "name"
             "supplier" -> SetSupplier <$> (o .: "select" >>= parseSelector) <*> o .: "provider"
-            other -> fail ("unknown exchange edit: " <> T.unpack other)
+            other -> case parseKind other of
+                Just kind -> do
+                    stated <- EntryText kind <$> o .: "name" <*> o .: "value"
+                    either (fail . T.unpack) (pure . SetText . ActivityStates) (readEntry stated)
+                Nothing -> fail ("unknown exchange edit: " <> T.unpack other)
     pure (EditLine edit matched before)
 
 {- | A parameter line keeps what the parameter was before under @before@: null

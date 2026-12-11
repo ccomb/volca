@@ -1088,15 +1088,6 @@ parseProcessXML bytes =
                         , iprParameters = reverse (psParameters s)
                         }
 
-{- | A version as ILCD writes it, @MM.mm@ or @MM.mm.iii@: two or three numbers
-between dots, each within the digits ILCD gives it.
--}
-dottedVersion :: Text -> Maybe DatasetVersion
-dottedVersion stated = case traverse wholeNumber (T.splitOn "." stated) of
-    Just [major, minor] -> mkDatasetVersion major minor 0
-    Just [major, minor, internal] -> mkDatasetVersion major minor internal
-    _ -> Nothing
-
 {- | A text cut into its paragraphs at each blank line, as the writer joins a
 description's paragraphs into one general comment.
 -}

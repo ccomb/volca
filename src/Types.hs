@@ -1266,6 +1266,15 @@ writtenDatasetVersion v = T.intercalate "." [padded 2 (dvMajor v), padded 2 (dvM
     padded :: Int -> Int -> Text
     padded width = T.justifyRight width '0' . T.pack . show
 
+{- | A version as ILCD writes it, @MM.mm@ or @MM.mm.iii@: two or three numbers
+between dots, each within the digits ILCD gives it.
+-}
+dottedVersion :: Text -> Maybe DatasetVersion
+dottedVersion stated = case traverse wholeNumber (T.splitOn "." stated) of
+    Just [major, minor] -> mkDatasetVersion major minor 0
+    Just [major, minor, internal] -> mkDatasetVersion major minor internal
+    _ -> Nothing
+
 {- | When a dataset says its data holds and which version of it this is. The
 texts that describe the period and the technology stay in the documentation
 sections ('timePeriodLabel', 'technologyLabel'); only what a reader computes

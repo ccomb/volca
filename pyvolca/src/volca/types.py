@@ -2,7 +2,7 @@
 
 import dataclasses
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from enum import Enum
@@ -2282,6 +2282,43 @@ class DatasetDates:
         return cls(created=day("created"), last_revised=day("lastRevised"), stated=day("stated"))
 
 
+@dataclass(frozen=True)
+class DocSection:
+    """One section of the documentation a dataset carries about itself."""
+
+    label: str
+    text: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DocSection":
+        return cls(label=d["label"], text=d["text"])
+
+
+@dataclass(frozen=True)
+class Edition:
+    """When a dataset says its data holds, and which version of it this is.
+
+    ``reference_year`` is the year the data stands for, or the first of its
+    period, ``valid_until`` the last year it holds for, ``version`` its
+    version as ILCD writes one (``"01.00.000"``). Each is ``None`` where the
+    dataset states none, and all three against an engine older than wire
+    revision 143.
+    """
+
+    reference_year: int | None = None
+    valid_until: int | None = None
+    version: str | None = None
+
+    @classmethod
+    def from_json(cls, d: dict | None) -> "Edition":
+        stated = d or {}
+        return cls(
+            reference_year=stated.get("referenceYear"),
+            valid_until=stated.get("validUntil"),
+            version=stated.get("version"),
+        )
+
+
 @dataclass
 class ExchangeName:
     """An exchange named without its amount, as a database whose licence
@@ -2454,6 +2491,8 @@ class ActivityDetail:
     amounts (wire revision 44)."""
     parameters: list[Parameter] = field(default_factory=list)
     database_parameters: list[Parameter] = field(default_factory=list)
+    documentation: list[DocSection] = field(default_factory=list)
+    edition: Edition = field(default_factory=Edition)
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
@@ -2476,6 +2515,8 @@ class ActivityDetail:
             withheld=WithheldExchanges.from_json(pfa["withheld"]) if pfa.get("withheld") else None,
             parameters=[Parameter.from_json(x) for x in pfa.get("parameters", [])],
             database_parameters=[Parameter.from_json(x) for x in pfa.get("databaseParameters", [])],
+            documentation=[DocSection.from_json(x) for x in pfa.get("documentation", [])],
+            edition=Edition.from_json(pfa.get("edition")),
         )
 
     @property
@@ -3907,9 +3948,26 @@ class ActivityInput:
     inputs: list[TechInput] = field(default_factory=list)
     biosphere: list[BioExchange] = field(default_factory=list)
     waste_outputs: list[WasteOutput] = field(default_factory=list)
+    documentation: "Mapping[str, str | None]" = field(default_factory=dict)
+    """Sections of documentation by heading: ``{"Technology": "..."}``."""
+    classifications: "Mapping[str, str | None]" = field(default_factory=dict)
+    """Values by classification system."""
+    dates: "Mapping[str, date | str | None]" = field(default_factory=dict)
+    """Days under ``created``, ``lastRevised`` or ``stated``."""
+    edition: "Mapping[str, str | int | None]" = field(default_factory=dict)
+    """``referenceYear``, ``validUntil`` and ``version`` (``"01.00.000"``).
+    These four need wire revision 143; on a rewrite what they do not name
+    stays, and ``None`` erases it."""
 
     def to_wire(self) -> dict:
+        entries = {
+            "documentation": _entries(self.documentation),
+            "classifications": _entries(self.classifications),
+            "dates": _entries(self.dates),
+            "edition": _entries(self.edition),
+        }
         return {
+            **{key: value for key, value in entries.items() if value},
             "name": self.name,
             "location": self.location,
             "description": list(self.description),
@@ -4169,6 +4227,10 @@ class ActivityEdit:
     set_wet_masses: Sequence[SetWetMass] = ()
     set_suppliers: Sequence[SetSupplier] = ()
     remove_parameters: Sequence[str] = ()
+    set_documentation: "Mapping[str, str | None]" = field(default_factory=dict)
+    set_classifications: "Mapping[str, str | None]" = field(default_factory=dict)
+    set_dates: "Mapping[str, date | str | None]" = field(default_factory=dict)
+    set_edition: "Mapping[str, str | int | None]" = field(default_factory=dict)
 
     def fields(self) -> dict:
         """The body of :meth:`Client.edit_exchanges` for this edit. The five
@@ -4194,6 +4256,10 @@ class ActivityEdit:
                 ("setDryMasses", [d.to_wire() for d in self.set_dry_masses]),
                 ("setWetMasses", [w.to_wire() for w in self.set_wet_masses]),
                 ("setSuppliers", [s.to_wire() for s in self.set_suppliers]),
+                ("setDocumentation", _entries(self.set_documentation)),
+                ("setClassifications", _entries(self.set_classifications)),
+                ("setDates", _entries(self.set_dates)),
+                ("setEdition", _entries(self.set_edition)),
             )
             if value
         }
@@ -4209,6 +4275,11 @@ class ActivityEdit:
 
     def to_wire(self) -> dict:
         return {"processId": self.process_id, **self.fields()}
+
+
+def _entries(values: "Mapping[str, object]") -> list[dict]:
+    """What a process states about itself, as the engine reads it: ``None`` erases."""
+    return [{"name": name, "value": None if value is None else str(value)} for name, value in values.items()]
 
 
 def _drop_none(d: dict) -> dict:

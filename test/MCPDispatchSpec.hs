@@ -368,8 +368,12 @@ spec = describe "MCP database load/unload tools" $ do
                            , ("remove", "object")
                            , ("remove_parameters", "string")
                            , ("set_amounts", "object")
+                           , ("set_classifications", "object")
+                           , ("set_dates", "object")
                            , ("set_description", "string")
+                           , ("set_documentation", "object")
                            , ("set_dry_masses", "object")
+                           , ("set_edition", "object")
                            , ("set_formulas", "object")
                            , ("set_parameters", "object")
                            , ("set_prices", "object")
@@ -381,7 +385,7 @@ spec = describe "MCP database load/unload tools" $ do
         it "describes each list of a new process, nested ones included, as holding what it holds" $ do
             itemTypesOf "create_activities" `shouldBe` [("activities", "object")]
             nestedItemTypesOf "create_activities" "activities"
-                `shouldBe` [("biosphere", "object"), ("description", "string"), ("inputs", "object"), ("waste_outputs", "object")]
+                `shouldBe` [("biosphere", "object"), ("classifications", "object"), ("dates", "object"), ("description", "string"), ("documentation", "object"), ("edition", "object"), ("inputs", "object"), ("waste_outputs", "object")]
 
     describe "quality-report tool" $ do
         it "is advertised with a required 'database' parameter" $

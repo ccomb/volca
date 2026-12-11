@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 142** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 143** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1039,7 +1039,7 @@ carries. Needs wire revision 79.
 "page": 7, "passage": ...}`` (page and passage are optional): it is
 kept beside the reason. Needs wire revision 111.
 
-##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), remove_parameters: Sequence[str] = (), note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), remove_parameters: Sequence[str] = (), set_documentation: Mapping[str, str | None] | None = None, set_classifications: Mapping[str, str | None] | None = None, set_dates: Mapping[str, date | str | None] | None = None, set_edition: Mapping[str, str | int | None] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Change what one activity consumes and emits, its texts or its parameters, keeping the activity.
 
@@ -1090,6 +1090,21 @@ those lines by ``position``, with the amount moved ``from`` and ``to``.
 or a dependency, and links an input that named none: each line keeps
 its amount, unit, formula, comment, pedigree and place, and
 ``suppliersSet`` counts the lines moved. Needs wire revision 108.
+
+``set_documentation``, ``set_classifications``, ``set_dates`` and
+``set_edition`` each map a name to its value, or to ``None`` to erase
+it; what they do not name stays::
+
+    client.edit_exchanges(
+        "a_b",
+        set_documentation={"Technology": "Washed and dried.", "Sampling": None},
+        set_dates={"created": "2025-11-02"},
+        set_edition={"referenceYear": 2025, "version": "01.00.000"},
+    )
+
+A section of documentation is named by its heading, a classification
+by its system, a date ``created``, ``lastRevised`` or ``stated``.
+``textsSet`` names each one. Needs wire revision 143.
 
 Each line of `get_activity` carries the selector that reaches it
 (``selector``), including a line no provider is named for, which is
@@ -2400,7 +2415,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None)`
 
 #### Properties
 
@@ -2673,6 +2688,8 @@ licence keeps the amounts to itself).
 | `withheld` | `WithheldExchanges \| None` | None |
 | `parameters` | `list[Parameter]` | list() |
 | `database_parameters` | `list[Parameter]` | list() |
+| `documentation` | `list[DocSection]` | list() |
+| `edition` | `Edition` | Edition() |
 
 #### Properties
 
@@ -2822,6 +2839,31 @@ none, and all three against an engine older than wire revision 35.
 | `created` | `datetime.date \| None` | None |
 | `last_revised` | `datetime.date \| None` | None |
 | `stated` | `datetime.date \| None` | None |
+
+### `DocSection`
+
+One section of the documentation a dataset carries about itself.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `label` | `str` | _required_ |
+| `text` | `str` | _required_ |
+
+### `Edition`
+
+When a dataset says its data holds, and which version of it this is.
+
+``reference_year`` is the year the data stands for, or the first of its
+period, ``valid_until`` the last year it holds for, ``version`` its
+version as ILCD writes one (``"01.00.000"``). Each is ``None`` where the
+dataset states none, and all three against an engine older than wire
+revision 143.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `reference_year` | `int \| None` | None |
+| `valid_until` | `int \| None` | None |
+| `version` | `str \| None` | None |
 
 ### `ExchangeContribution`
 
@@ -3025,6 +3067,10 @@ yet, and this type does not pretend they are.
 | `inputs` | `list[TechInput]` | list() |
 | `biosphere` | `list[BioExchange]` | list() |
 | `waste_outputs` | `list[WasteOutput]` | list() |
+| `documentation` | `Mapping[str, str \| None]` | dict() |
+| `classifications` | `Mapping[str, str \| None]` | dict() |
+| `dates` | `Mapping[str, date \| str \| None]` | dict() |
+| `edition` | `Mapping[str, str \| int \| None]` | dict() |
 
 ### `ActivityDiffRow`
 
@@ -5083,6 +5129,10 @@ whole change, so it is not here.
 | `set_wet_masses` | `collections.abc.Sequence[SetWetMass]` | () |
 | `set_suppliers` | `collections.abc.Sequence[SetSupplier]` | () |
 | `remove_parameters` | `collections.abc.Sequence[str]` | () |
+| `set_documentation` | `Mapping[str, str \| None]` | dict() |
+| `set_classifications` | `Mapping[str, str \| None]` | dict() |
+| `set_dates` | `Mapping[str, date \| str \| None]` | dict() |
+| `set_edition` | `Mapping[str, str \| int \| None]` | dict() |
 
 #### Methods
 

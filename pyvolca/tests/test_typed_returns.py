@@ -21,6 +21,8 @@ import pytest
 from volca import (
     Activity,
     ActivityDetail,
+    DocSection,
+    Edition,
     DatasetDates,
     AggregateOp,
     AggregateResult,
@@ -709,6 +711,15 @@ class TestActivityAllocation:
         assert detail.exchanges == []
         assert detail.withheld.reason.startswith("The licence of db")
         assert [(x.flow_name, x.target_activity_name) for x in detail.withheld.lines] == [("milk", "milk production")]
+
+    def test_reads_what_the_process_states_about_itself(self):
+        envelope = self._cheese_envelope()
+        assert ActivityDetail.from_json(envelope).edition == Edition()
+        envelope["activity"]["documentation"] = [{"label": "Technology", "text": "Pressed."}]
+        envelope["activity"]["edition"] = {"referenceYear": 2025, "validUntil": None, "version": "01.00.000"}
+        detail = ActivityDetail.from_json(envelope)
+        assert detail.documentation == [DocSection("Technology", "Pressed.")]
+        assert detail.edition == Edition(reference_year=2025, version="01.00.000")
 
     def test_all_products_carry_allocation(self):
         detail = ActivityDetail.from_json(self._cheese_envelope())

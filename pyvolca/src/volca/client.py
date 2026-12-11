@@ -45,7 +45,9 @@ import json
 import urllib.parse
 import uuid
 import warnings
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable, Literal, Sequence, get_args
@@ -1421,7 +1423,7 @@ class Client:
         """
         batch = [activities] if isinstance(activities, ActivityInput) else list(activities)
         self._require_wire(5, "create_activities", engine_hint="0.9.5")
-        self._require_spread_wire(batch, "create_activities")
+        self._require_input_wire(batch, "create_activities")
         target = self._db(db_name)
         return self._json(
             self._session.post(
@@ -1458,7 +1460,7 @@ class Client:
         kept beside the reason. Needs wire revision 111.
         """
         self._require_wire(5, "replace_activity", engine_hint="0.9.5")
-        self._require_spread_wire([activity], "replace_activity")
+        self._require_input_wire([activity], "replace_activity")
         target = self._db(db_name)
         return self._json(
             self._session.put(
@@ -1491,6 +1493,10 @@ class Client:
         set_wet_masses: Sequence[SetWetMass] = (),
         set_suppliers: Sequence[SetSupplier] = (),
         remove_parameters: Sequence[str] = (),
+        set_documentation: Mapping[str, str | None] | None = None,
+        set_classifications: Mapping[str, str | None] | None = None,
+        set_dates: Mapping[str, date | str | None] | None = None,
+        set_edition: Mapping[str, str | int | None] | None = None,
         note: str | None = None,
         source: dict | None = None,
         db_name: str | None = None,
@@ -1545,6 +1551,21 @@ class Client:
         its amount, unit, formula, comment, pedigree and place, and
         ``suppliersSet`` counts the lines moved. Needs wire revision 108.
 
+        ``set_documentation``, ``set_classifications``, ``set_dates`` and
+        ``set_edition`` each map a name to its value, or to ``None`` to erase
+        it; what they do not name stays::
+
+            client.edit_exchanges(
+                "a_b",
+                set_documentation={"Technology": "Washed and dried.", "Sampling": None},
+                set_dates={"created": "2025-11-02"},
+                set_edition={"referenceYear": 2025, "version": "01.00.000"},
+            )
+
+        A section of documentation is named by its heading, a classification
+        by its system, a date ``created``, ``lastRevised`` or ``stated``.
+        ``textsSet`` names each one. Needs wire revision 143.
+
         Each line of :meth:`get_activity` carries the selector that reaches it
         (``selector``), including a line no provider is named for, which is
         selected by its flow and location.
@@ -1581,6 +1602,10 @@ class Client:
             set_wet_masses=set_wet_masses,
             set_suppliers=set_suppliers,
             remove_parameters=remove_parameters,
+            set_documentation=set_documentation or {},
+            set_classifications=set_classifications or {},
+            set_dates=set_dates or {},
+            set_edition=set_edition or {},
         )
         self._require_edit_wire(edit, "edit_exchanges")
         target = self._db(db_name)
@@ -1683,10 +1708,12 @@ class Client:
             )
         )
 
-    def _require_spread_wire(self, activities: "list[ActivityInput]", method: str) -> None:
-        """An engine below wire 140 ignores a line's distribution and answers success."""
+    def _require_input_wire(self, activities: "list[ActivityInput]", method: str) -> None:
+        """Refuse, before sending it, what an older engine ignores while answering success."""
         if any(line.spread is not None for a in activities for line in [*a.inputs, *a.biosphere, *a.waste_outputs]):
             self._require_wire(140, f"{method}(a line with a distribution)", engine_hint="0.21.0")
+        if any(a.documentation or a.classifications or a.dates or a.edition for a in activities):
+            self._require_wire(143, f"{method}(documentation=, classifications=, dates=, edition=)", engine_hint="0.21.0")
 
     def _require_edit_wire(self, edit: ActivityEdit, feature: str) -> None:
         """Refuse, before sending it, an edit the engine is too old to make."""
@@ -1708,6 +1735,8 @@ class Client:
             line.spread is not None for line in [*edit.add_inputs, *edit.add_biosphere, *edit.add_waste_outputs]
         ):
             self._require_wire(140, f"{feature}(a distribution set, added or removed)", engine_hint="0.21.0")
+        if edit.set_documentation or edit.set_classifications or edit.set_dates or edit.set_edition:
+            self._require_wire(143, f"{feature}(set_documentation=, set_classifications=, set_dates=, set_edition=)", engine_hint="0.21.0")
 
     # -- Changing a method collection of one's own -------------------------
 

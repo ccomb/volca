@@ -115,6 +115,7 @@ import API.Types (
     WasteSide (..),
     unresolvedFlowName,
  )
+import Database.ActivityEntry (dateEntries)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -631,7 +632,7 @@ summaryLanding change = \case
         DescriptionChanged _ after -> Lands [SetText (ActivityDescription after)]
         ProductNameChanged _ _ -> notApplicable "An edit does not rename a product."
         AllocationChanged _ _ -> notApplicable "An edit does not change an allocation."
-        DatesChanged _ _ -> notApplicable "An edit does not change the dates of a process."
+        DatesChanged before after -> Lands (map (SetText . ActivityStates) (dateEntries before after))
 
 notApplicable :: Text -> Landing
 notApplicable = Stays . OutcomeNotApplicable

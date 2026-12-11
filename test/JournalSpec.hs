@@ -31,6 +31,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database (buildDatabaseWithMatrices)
+import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -74,6 +75,9 @@ import Types (
     BuildInputs (..),
     Compartment (..),
     Database (..),
+    DatasetDates (..),
+    DocSection (..),
+    Edition (..),
     Exchange (..),
     ExchangeLocation (..),
     ExchangeProperties (..),
@@ -101,6 +105,7 @@ import Types (
     noProperties,
     packExchanges,
     processRefText,
+    yearNumber,
  )
 import UnitConversion (buildFromCSV, defaultUnitConfig)
 
@@ -406,6 +411,25 @@ spec = do
             case replayJournal wheatCtx [event (edited supplierPid [(SetAmount (SelectUnlinkedInput depProdId (Just (LocationCode "FR"))) 3 FromCall KeepSpread, 1)])] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> wheatAmounts db `shouldBe` [3, 5]
+
+        it "keeps what a process states about itself when it is rewritten" $
+            case replayJournal
+                ctx
+                [ event (Created [cheese] [cheeseKey])
+                , event (edited cheeseKey [(stating Documentation "Technology" (Just "Pressed."), 1), (stating Classification "ISIC" (Just "1050"), 1), (stating Dates "created" (Just "2025-11-02"), 1), (stating Editions "validUntil" (Just "2030"), 1)])
+                , event (Replaced cheeseKey cheese{aaDescription = ["Rewritten."]})
+                ] of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db ->
+                    [ (activityDescription a, map docText (activityDocumentation a), M.elems (activityClassification a), fmap show (datesCreated (activityDates a)), fmap yearNumber (edValidUntil (activityEdition a)))
+                    | a <- V.toList (dbActivities db)
+                    , activityName a == "cheese, at dairy"
+                    ]
+                        `shouldBe` [(["Rewritten."], ["Pressed."], ["1050"], Just "2025-11-02", Just 2030)]
+
+        it "refuses a recorded entry that does not read" $
+            (decodeStrict "{\"v\":1,\"at\":\"now\",\"op\":\"edit\",\"target\":\"a_b\",\"edits\":[{\"matched\":1,\"edit\":\"edition\",\"name\":\"referenceYear\",\"value\":\"20255\"}]}" :: Maybe JournalEvent)
+                `shouldBe` Nothing
 
         it "refuses an edit whose selectors no longer match what they matched" $
             -- The guard that makes a recorded edit safe to replay: the
@@ -767,7 +791,17 @@ retexted =
         [ (SetText (ActivityName "milk production, corrected"), 1)
         , (SetText (ActivityLocation "CH"), 1)
         , (SetText (ActivityDescription ["From the 2024 farm survey.", "Second paragraph."]), 1)
+        , (stating Documentation "Technology" (Just "Machine milking."), 1)
+        , (stating Documentation "Sampling" Nothing, 1)
+        , (stating Classification "ISIC" (Just "0141"), 1)
+        , (stating Dates "created" (Just "2025-11-02"), 1)
+        , (stating Editions "referenceYear" (Just "2025"), 1)
+        , (stating Editions "version" (Just "01.02.003"), 1)
         ]
+
+-- | An edit of one value a process states about itself.
+stating :: EntryKind -> Text -> Maybe Text -> ExchangeEdit
+stating kind name value = either (error . T.unpack) (SetText . ActivityStates) (readEntry (EntryText kind name value))
 
 expectedCreateJSON :: BS.ByteString
 expectedCreateJSON =

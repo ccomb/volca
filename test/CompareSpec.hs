@@ -257,6 +257,13 @@ spec = describe "Service.Compare" $ do
             after <- applied ctx p edits
             [(i, l, c) | (i, TechnosphereExchange{techRole = Input, techActivityLinkId = l, techComment = c}) <- zip [0 :: Int ..] (exchanges after)]
                 `shouldBe` [(1, Just (uuid 3), Just "measured")]
+        it "sets the dates that changed" $ do
+            (p, ctx) <- wheatIn [] []
+            let day n = Just (fromGregorian 2024 1 n)
+                (answer, edits) = applicableChanges ctx p (changesQuery [DatesChanged noDates noDates{datesLastRevised = day 2, datesStated = day 3}] [])
+            capSummary answer `shouldBe` [OutcomeApplied]
+            after <- applied ctx p edits
+            activityDates after `shouldBe` noDates{datesLastRevised = day 2, datesStated = day 3}
         it "reports a change no edit can make without holding back the others" $ do
             (p, ctx) <- wheatIn [] barleySuppliers
             let addedBarley = barleyLine (LineAdded (Quantity 1 "kg"))

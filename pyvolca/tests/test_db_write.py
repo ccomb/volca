@@ -11,6 +11,7 @@ surfacing).
 from __future__ import annotations
 
 import urllib.parse
+from datetime import date
 
 import pytest
 
@@ -639,6 +640,16 @@ class TestCreateActivities:
         # Identity is the engine's to mint, so nothing here names one.
         assert "processId" not in activity and "id" not in activity
 
+    def test_carries_what_the_process_states_about_itself(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=143)
+        _ok(session, {"written": ["a_b"], "transient": False, "warnings": []})
+        client.create_activities(_cheese(documentation={"Technology": "Pressed."}, edition={"version": "01.00.000"}))
+        [activity] = session.post.call_args[1]["json"]["activities"]
+        assert activity["documentation"] == [{"name": "Technology", "value": "Pressed."}]
+        assert activity["edition"] == [{"name": "version", "value": "01.00.000"}]
+        assert "dates" not in activity
+
     def test_accepts_a_single_activity_as_well_as_a_batch(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=5)
@@ -935,6 +946,31 @@ class TestEditExchanges:
             {"product": "p-1", "wetMass": {"amount": 0.92, "unit": "kg"}},
             {"product": "p-2", "wetMass": None},
         ]
+
+    def test_what_a_process_states_about_itself_travels_only_when_stated(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=143)
+        _ok(session, {"removed": [], "amountsSet": [], "added": 0, "textsSet": [], "transient": False, "warnings": []})
+        client.edit_exchanges(
+            "a_b",
+            set_documentation={"Technology": "Dried.", "Sampling": None},
+            set_dates={"created": date(2025, 11, 2)},
+            set_edition={"referenceYear": 2025},
+        )
+        body = session.post.call_args[1]["json"]
+        assert body["setDocumentation"] == [{"name": "Technology", "value": "Dried."}, {"name": "Sampling", "value": None}]
+        assert body["setDates"] == [{"name": "created", "value": "2025-11-02"}]
+        assert body["setEdition"] == [{"name": "referenceYear", "value": "2025"}]
+        assert "setClassifications" not in body
+
+    def test_what_a_process_states_about_itself_is_never_sent_to_an_engine_that_ignores_it(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=142)
+        with pytest.raises(VoLCAError, match="wire revision >= 143"):
+            client.edit_exchanges("a_b", set_classifications={"ISIC": "1050"})
+        with pytest.raises(VoLCAError, match="wire revision >= 143"):
+            client.create_activities(_cheese(documentation={"Technology": "Pressed."}))
+        session.post.assert_not_called()
 
     def test_wet_masses_never_sent_to_an_engine_that_cannot_keep_them(self, mocked_client):
         client, session = mocked_client
