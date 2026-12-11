@@ -1048,7 +1048,8 @@ description r = case r of
         \adapted copy vs original. Lines pair on \
         \flow id and role, then flow name (case, trailing ' {GEO}' and SimaPro's \
         \' U'/' S' aside), compartment and role; 'match' says which ('SameFlow', \
-        \'SameFlowName'). Role is part of a line: input turned coproduct = one \
+        \'SameFlowName'), else by the process making it, renamed with its product \
+        \('SameSupplier'). Role is part of a line: input turned coproduct = one \
         \removed, one added. One flow's lines in one unit are summed; one line \
         \each side with another supplier = 'SupplierChanged' (each by activity \
         \name and location); several suppliers compare totals only. A flow in \
@@ -1060,8 +1061,9 @@ description r = case r of
         "LCA / ACV: compare two loaded databases, usually two versions: \
         \processes added, removed, changed (with compare_activities' detail). \
         \Pairing cascade, each rung on what earlier ones left: 'SameProcessId' \
-        \(same activityUUID_productUUID), 'SameNames' (activity and product names, \
-        \case, trailing ' {GEO}' and SimaPro's ' U'/' S' aside, same location), \
+        \(same activityUUID_productUUID), 'SameActivityId' (same activityUUID of \
+        \a one-product activity: renamed with its product), 'SameNames' \
+        \(activity and product names, case, trailing ' {GEO}' and SimaPro's ' U'/' S' aside, same location), \
         \'SameProduct' (same reference product flow, location and activity kind, \
         \so no market pairs a production), 'SameCutNames' (names over 80 \
         \characters cut with their geography, as SimaPro \
