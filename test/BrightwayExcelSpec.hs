@@ -34,6 +34,8 @@ import Types (
     BioDirection (..),
     BiosphereFlow (..),
     Compartment (..),
+    DocSection (..),
+    Edition (..),
     Exchange (..),
     ExchangeFormula (..),
     Medium (..),
@@ -49,6 +51,9 @@ import Types (
     exchangeIsReference,
     exchangeSpread,
     exchanges,
+    mkYear,
+    noDates,
+    noEdition,
     uncertaintyAt,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
@@ -143,6 +148,7 @@ spec = describe "BrightwayExcel.Parser" $ do
                     Left err -> expectationFailure (T.unpack err)
                     Right Workbook{wbActivities = acts, wbTechFlows = techDB} -> do
                         map activityName acts `shouldBe` ["Bakery", "Flour mill, copied"]
+                        map activityDocumentation acts `shouldBe` [[], []]
                         mill <- requireActivity acts "Flour mill, copied"
                         referenceProductName techDB mill `shouldBe` Just "wheat flour"
                         map techSupplierClaim (inputExchanges mill)
@@ -181,6 +187,20 @@ spec = describe "BrightwayExcel.Parser" $ do
                     referenceProductName techDB cotton `shouldBe` Just "cotton fibre"
                     let irrigation = listToMaybe [ex | ex <- inputExchanges cotton, flowName techDB ex == Just "water, irrigation"]
                     fmap techAmount irrigation `shouldBe` Just 3.2
+
+    describe "what a block states about its activity" $ do
+        it "keeps the titles as spelled, and the text Brightway made a number" $ do
+            (acts, _) <- readSheet (statingSheet [("Documentation: Time period", CN 2012), ("documentation: Yields", CN 0.5), ("edition: referenceYear", CN 2012), ("classification: ISIC", CT "1050")])
+            widget <- requireActivity acts "Widget manufacturing"
+            activityDocumentation widget `shouldBe` [DocSection "Time period" "2012", DocSection "Yields" "0.5"]
+            activityEdition widget `shouldBe` noEdition{edReferenceYear = mkYear 2012}
+            activityClassification widget `shouldBe` M.fromList [("ISIC", "1050")]
+
+        it "leaves out, and says so, a value that does not read" $ do
+            (acts, warnings) <- readSheet (statingSheet [("date: created", CT "last spring"), ("edition: edition", CT "3")])
+            widget <- requireActivity acts "Widget manufacturing"
+            activityDates widget `shouldBe` noDates
+            length (filter (T.isInfixOf "left out") warnings) `shouldBe` 2
 
     describe "a formula on an exchange row" $ do
         it "leaves the amount column to say the amount when it reads a name nothing defines, and says so" $ do
@@ -543,6 +563,11 @@ exportedSheet =
     , []
     , [CT "Activity", CT "Flour mill, copied"]
     , [CT "activity", CT "0b6a3f8e-2c1d-4e5f-9a7b-8c9d0e1f2a3b"]
+    , [CT "categories", CT "food::flour"]
+    , [CT "code", CT "a1b2c3"]
+    , [CT "filename", CT "mill.spold"]
+    , [CT "type", CT "process"]
+    , [CT "version", CN 3.1]
     , [CT "location", CT "GLO"]
     , [CT "reference product", CT "wheat flour"]
     , [CT "unit", CT "kilogram"]
@@ -551,6 +576,19 @@ exportedSheet =
     , [CT "market for wheat grain", CN 1.2, CT "GLO", CT "kilogram", CT "technosphere"]
     , [CT "wheat flour", CN 0.1, CT "GLO", CT "kilogram", CT "technosphere"]
     ]
+
+-- | A block with these metadata rows beside the usual ones.
+statingSheet :: [(Text, Cell)] -> [[Cell]]
+statingSheet rows =
+    [ [CT "Activity", CT "Widget manufacturing"]
+    , [CT "reference product", CT "widget"]
+    , [CT "unit", CT "kilogram"]
+    ]
+        ++ [[CT key, value] | (key, value) <- rows]
+        ++ [ [CT "Exchanges"]
+           , [CT "name", CT "amount", CT "unit", CT "type"]
+           , [CT "widget", CN 1, CT "kilogram", CT "production"]
+           ]
 
 {- | A block whose exchange table has a @formula@ column, filled on its
 technosphere and biosphere rows with the two cells given.

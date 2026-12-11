@@ -21,7 +21,7 @@ import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (spreadEveryLine, statedSpreads)
+import TestHelpers (documentedBy, everySection, lostFrom, spreadEveryLine, statedSpreads)
 
 import Database (buildDatabaseWithMatrices)
 import ILCD.Writer (ilcdProcessUUID, sharedActivityUUIDs)
@@ -185,6 +185,45 @@ spec = describe "an openLCA package written from a database" $ do
         once <- throughPackage =<< fixture
         twice <- throughPackage once
         serializeOlcaPackage defaultUnitConfig M.empty twice `shouldBe` serializeOlcaPackage defaultUnitConfig M.empty once
+
+    it "keeps all a process documents, in openLCA's fields or in the description, and the same at each export" $ do
+        once <- throughPackage (documentedBy everySection (oneProcess []))
+        twice <- throughPackage once
+        lostFrom everySection once `shouldBe` []
+        [docLabel section | a <- M.elems (sdbActivities once), section <- activityDocumentation a]
+            `shouldBe` [technologyLabel, geographyLabel, timePeriodLabel, samplingLabel, "Data treatment"]
+        serializeOlcaPackage defaultUnitConfig M.empty twice `shouldBe` serializeOlcaPackage defaultUnitConfig M.empty once
+        filter (T.isInfixOf "no field") (warned once) `shouldBe` []
+        length (filter (T.isInfixOf "no field") (warned (documentedBy everySection (oneProcess [])))) `shouldBe` 1
+
+    it "brings back a process's dates, years and version" $ do
+        let stated =
+                (oneProcess [])
+                    { sdbActivities =
+                        M.map
+                            (\a -> a{activityDates = noDates{datesCreated = Just (read "2024-01-02"), datesLastRevised = Just (read "2025-03-04")}, activityEdition = Edition (mkYear 2019) (mkYear 2023) (mkDatasetVersion 2 1 0)})
+                            (sdbActivities (oneProcess []))
+                    }
+        back <- throughPackage stated
+        [(activityDates a, activityEdition a) | a <- M.elems (sdbActivities back)]
+            `shouldBe` [(activityDates a, activityEdition a) | a <- M.elems (sdbActivities stated)]
+
+    it "says that it leaves out a date openLCA has no place for" $ do
+        let stated = (oneProcess []){sdbActivities = M.map (\a -> a{activityDates = noDates{datesStated = Just (read "2025-11-02")}}) (sdbActivities (oneProcess []))}
+        length (filter (T.isInfixOf "a date") (warned stated)) `shouldBe` 1
+        filter (T.isInfixOf "a date") (warned (oneProcess [])) `shouldBe` []
+
+    forM_
+        [ ("whole years", Edition (mkYear 2019) (mkYear 2023) Nothing, "2019-01-01 - 2023-12-31 As measured.")
+        , ("days", Edition (mkYear 2019) (mkYear 2023) Nothing, "2019-03-05 - 2023-06-07 As measured.")
+        , ("a lone end", Edition Nothing (mkYear 2023) Nothing, "2023-06-07 As measured.")
+        , ("no date", noEdition, "As measured.")
+        ]
+        $ \(what, edition, text) -> it ("writes a period stated by " <> what <> " once, however often it is read back") $ do
+            let source = documentedBy [DocSection timePeriodLabel text] (oneProcess [])
+                dated = source{sdbActivities = M.map (\a -> a{activityEdition = edition}) (sdbActivities source)}
+            back <- throughPackage =<< throughPackage dated
+            [(activityEdition a, sectionText timePeriodLabel a) | a <- M.elems (sdbActivities back)] `shouldBe` [(edition, text)]
 
     it "identifies a location as openLCA does, from its code in lower case" $ do
         locationId "us" `shouldBe` read "0b3b97fa-6688-3c56-88ee-4ae80ec0c3c2"

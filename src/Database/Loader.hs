@@ -761,6 +761,8 @@ History of manual bumps:
 - 109: the EcoSpold 1 reader takes for documentation neither the period nor
      the source VoLCA's own writer makes up, nor the name of the process's
      place. Nothing changes type.
+- 111: the openLCA and Brightway readers keep what a process documents about
+     itself, with its dates, its years and its version. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -768,7 +770,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 109
+     in hi `xor` lo `xor` 111
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -41,6 +41,10 @@ a column apart from its product, so a technosphere row keeps that name
 Brightway's own export writes no @reference product@ column on exchanges: a row
 bought from another database then names its supplier activity alone (a
 'ClaimByNameAlone').
+
+What an activity states about itself is read from the rows whose key
+'readEntryKey' knows (@documentation: Technology@), and from no other: Brightway
+writes every field of an activity as a row, and most document nothing.
 -}
 module BrightwayExcel.Parser (
     parseBrightwayExcel,
@@ -70,6 +74,8 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import Database.ActivityEntry (ActivityEntry, EntryText (..), applyEntries, entryKey, readEntryKey, readStatedEntry)
+import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
 import Progress (ProgressLevel (..), reportProgress)
 import SimaPro.Parser (
@@ -388,6 +394,10 @@ data ParameterTable = ParameterTable
     , ptRows :: ![Row]
     }
 
+-- | A metadata key as it is looked up: in lower case, but the name of an entry ('entryKey') as spelled.
+metaKey :: Text -> Text
+metaKey key = maybe (T.toLower (T.strip key)) entryKey (readEntryKey key)
+
 {- | The metadata a block states, one value per key.
 
 A key stated twice with one value is one answer; a key stated twice with two is
@@ -475,7 +485,7 @@ parseBlock block0 = do
         metaEnd = minimum (length block : catMaybes [excIdx, parIdx])
         metaRows = take (metaEnd - 1) (drop 1 block)
         metaPairs =
-            [ (T.toLower (T.strip k), v)
+            [ (metaKey k, v)
             | row <- metaRows
             , Just k <- [textAt 0 row]
             , Just v <- [M.lookup 1 row]
@@ -735,8 +745,19 @@ rawToActivity cfg own WorkbookParameters{wpGlobals = globals, wpGroups = groups}
         Nothing -> metaUnit
     metaUnit = fromMaybe "" (metaText meta "unit")
 
+    unreadEntries :: [Text]
+    entries :: [ActivityEntry]
+    (unreadEntries, entries) = partitionEithers [readStatedEntry stated{etValue = entryValue value} | (key, value) <- raMetaPairs ra, Just stated <- [readEntryKey key]]
+
+    -- Brightway makes a number of a text that reads as one.
+    entryValue :: CellValue -> Maybe Text
+    entryValue = \case
+        CellText text -> Just text
+        CellNumber n -> let written = T.pack (showFFloatTrim n) in Just (fromMaybe written (T.stripSuffix ".0" written))
+
     warnings =
         groupWarnings
+            ++ ["activity '" <> raName ra <> "': " <> why <> "; it is left out" | why <- unreadEntries]
             ++ concatMap roWarn allOuts
             ++ [ "activity '" <> raName ra <> "': multiple production rows; coproducts are emitted without allocation"
                | length prodRows > 1
@@ -750,23 +771,24 @@ rawToActivity cfg own WorkbookParameters{wpGlobals = globals, wpGroups = groups}
 
     location = fromMaybe "" (metaText meta "location")
     activity =
-        Activity
-            { activityName = raName ra
-            , activityDescription = maybeToList (metaText meta "comment")
-            , activityDocumentation = [] -- A workbook records no source dossier
-            , activitySynonyms = M.empty
-            , activityClassification = M.empty
-            , activityLocation = location
-            , activityLocationSource = declaredLocationSource location
-            , activityUnit = refUnitName
-            , activityLines = packExchanges exchanges'
-            , activityParameters = M.filterWithKey (\name _ -> S.member (T.toLower name) groupNames) defined
-            , activityNativeType = Nothing
-            , activityNativeId = Nothing
-            , activityFormulaCheck = Nothing
-            , activityDates = noDates
-            , activityEdition = noEdition
-            }
+        applyEntries entries $
+            Activity
+                { activityName = raName ra
+                , activityDescription = maybeToList (metaText meta "comment")
+                , activityDocumentation = []
+                , activitySynonyms = M.empty
+                , activityClassification = M.empty
+                , activityLocation = location
+                , activityLocationSource = declaredLocationSource location
+                , activityUnit = refUnitName
+                , activityLines = packExchanges exchanges'
+                , activityParameters = M.filterWithKey (\name _ -> S.member (T.toLower name) groupNames) defined
+                , activityNativeType = Nothing
+                , activityNativeId = Nothing
+                , activityFormulaCheck = Nothing
+                , activityDates = noDates
+                , activityEdition = noEdition
+                }
 
 {- | Build the reference-product (or coproduct) exchange from a @production@ row,
 falling back to the activity metadata for any field the row omits.
