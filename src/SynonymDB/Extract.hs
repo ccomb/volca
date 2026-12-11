@@ -28,7 +28,7 @@ import Data.UUID (UUID)
 import GHC.Generics (Generic)
 
 import Method.FlowResolver (ILCDFlowInfo (..))
-import SubstanceRegistry (CASNumber, validCas)
+import SubstanceRegistry (statedCas)
 import SynonymDB (excludeJunkSynonyms, excludeOverFrequentSynonyms, normalizeName, oversizedClasses)
 import Types (BioFlowDB, BiosphereFlow (..))
 
@@ -83,11 +83,11 @@ extractFromILCDFlows flowInfo =
     -- across them); same-CAS flows lose nothing, as the CAS cascade ('mtCasCF')
     -- already matches them at lookup time. Both endpoints of every pair are
     -- checked, so an ambiguous baseName is dropped too, not just a synonym.
-    identityOfName :: M.Map Text (S.Set (Maybe CASNumber))
+    identityOfName :: M.Map Text (S.Set (Maybe Text))
     identityOfName =
         M.fromListWith
             S.union
-            [ (normalizeName nm, S.singleton (validCas (ilcdCAS info)))
+            [ (normalizeName nm, S.singleton (statedCas (ilcdCAS info)))
             | info <- M.elems flowInfo
             , nm <- ilcdBaseName info : ilcdSynonyms info
             ]

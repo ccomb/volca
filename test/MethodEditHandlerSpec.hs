@@ -152,14 +152,15 @@ spec = describe "changing a method collection over HTTP" $ do
             fmap fst (failure answer) `shouldBe` Just 400
             maybe "" snd (failure answer) `shouldSatisfy` ("newValue" `isInfixOf`)
 
-    it "refuses a CAS number that is not one, in a selector as in a new factor" $
+    it "refuses a selector whose CAS number is not one or is blank, and adds a factor that states a wrong one as it is" $
         withScratchDataDir $ do
-            (e, category, flow) <- copied
-            selector <- request "{\"op\":\"scale\",\"match\":{\"cas\":\"7446-09-6\"},\"scale\":2}"
-            added <- request ("{\"op\":\"add\",\"methodId\":\"" <> UUID.toString category <> "\",\"factor\":{\"flowId\":\"" <> UUID.toString flow <> "\",\"name\":\"Sulfur dioxide\",\"direction\":\"Output\",\"value\":1,\"cas\":\"7446-09-6\",\"unit\":\"kg\"}}")
-            answers <- mapM (call e . editMethodFactorsHandler "copy") [selector, added]
-            map (fmap fst . failure) answers `shouldBe` [Just 400, Just 400]
-            map (maybe "" snd . failure) answers `shouldSatisfy` all ("check digit" `isInfixOf`)
+            (e, category, _) <- copied
+            wrong <- request "{\"op\":\"scale\",\"match\":{\"cas\":\"7446-09-6\"},\"scale\":2}"
+            blank <- request "{\"op\":\"scale\",\"match\":{\"category\":\"Methane\",\"cas\":\" \"},\"scale\":2}"
+            added <- request ("{\"op\":\"add\",\"methodId\":\"" <> UUID.toString category <> "\",\"factor\":{\"flowId\":\"00000000-0000-0000-0000-0000000000aa\",\"name\":\"Sulfur dioxide\",\"direction\":\"Output\",\"value\":1,\"cas\":\"0\",\"unit\":\"kg\"}}")
+            answers <- mapM (call e . editMethodFactorsHandler "copy") [wrong, blank, added]
+            map (fmap fst . failure) answers `shouldBe` [Just 400, Just 400, Nothing]
+            map (maybe "" snd . failure) (take 2 answers) `shouldSatisfy` and . zipWith isInfixOf ["check digit", "missing"]
 
     it "refuses a selector field it does not know rather than reach more factors" $
         refused (eitherDecode (BSL.pack "{\"op\":\"scale\",\"match\":{\"category\":\"Methane\",\"flow_name\":\"Methane, fossil\"},\"scale\":2}") :: Either String FactorEditRequest)

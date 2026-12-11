@@ -193,7 +193,7 @@ loadFlowCache cacheFile dir = do
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst"] $ \name ->
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst"] $ \name ->
         catch
             ( do
                 let old = dir </> name

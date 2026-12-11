@@ -172,7 +172,8 @@ default = true                 # offered first, and scored with by an assistant 
 # Optional patches adjust matched characterization factors at load time.
 # Selector fields combine with AND; at least one is required. Exactly one
 # of `scale` (multiply) or `set-value` (replace) per patch. A patch that
-# matches no factor logs a warning at load time.
+# matches no factor logs a warning at load time. A `cas` that is not a CAS
+# number, or a blank one, refuses the configuration, saying why.
 #   [[methods.patches]]
 #   description = "example: -40% on Uranium in Resource use, fossils"
 #   match = { category = "Resource use, fossils", flow-name-prefix = "Uranium" }

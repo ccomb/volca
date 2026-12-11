@@ -34,7 +34,7 @@ import qualified Data.UUID as UUID
 
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Types
-import SubstanceRegistry (CASNumber, Cas (..), validCas)
+import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import Xlsx (CellValue (..), Workbook, cellText, foldSheet, sheetNames)
 
 -- | One row of the @CFs@ sheet.
@@ -201,8 +201,10 @@ columnNames columns = [if heads category == 1 then category else category <> " /
     counts = M.fromListWith (+) [(category, 1 :: Int) | (category, _) <- columns]
     heads category = M.findWithDefault 0 category counts
 
--- | What the master data adds to a factor: the flow's unit, and its CAS number.
-data FlowFacts = FlowFacts !Text !(Maybe CASNumber)
+{- | What the master data adds to a factor: the flow's unit, and its CAS
+number, or the text it has in its place when that is not one.
+-}
+data FlowFacts = FlowFacts !Text !(Maybe CASNumber) !(Maybe Text)
     deriving (Eq, Ord)
 
 {- | The facts of every flow the master data defines. A CAS number it gives to
@@ -215,7 +217,7 @@ A flow listed twice alike is one flow; listed twice with another unit or CAS
 number, the table cannot say which its factor is written per, and is refused.
 -}
 flowFacts :: [MasterFlow] -> Either Text (M.Map FlowKey FlowFacts)
-flowFacts flows = case uniqueIndex (nubOrd [(key f, FlowFacts (mfUnit f) (mfilterShared (cas f))) | f <- flows]) of
+flowFacts flows = case uniqueIndex (nubOrd [(key f, FlowFacts (mfUnit f) (mfilterShared (cas f)) (wrong (mfCAS f))) | f <- flows]) of
     Right facts -> Right facts
     Left twice -> Left ("the master data gives these flows two units or CAS numbers: " <> T.intercalate ", " [n <> " (" <> top <> "/" <> sub <> ")" | (n, top, sub) <- NE.toList twice])
   where
@@ -223,10 +225,14 @@ flowFacts flows = case uniqueIndex (nubOrd [(key f, FlowFacts (mfUnit f) (mfilte
     cas = validCas . mfCAS
     owners = M.fromListWith S.union [(c, S.singleton (mfName f)) | f <- flows, Just c <- [cas f]]
     mfilterShared c = c >>= \n -> if maybe 0 S.size (M.lookup n owners) == 1 then Just n else Nothing
+    wrong c = case c of
+        CasInvalid raw _ -> Just raw
+        CasValid _ -> Nothing
+        CasAbsent -> Nothing
 
 factor :: M.Map FlowKey FlowFacts -> Factor -> Maybe MethodCF
 factor facts f = do
-    FlowFacts unit cas <- M.lookup (fFlow f) facts
+    FlowFacts unit cas wrongText <- M.lookup (fFlow f) facts
     let (name, top, sub) = fFlow f
         medium = T.toCaseFold top
     Just
@@ -236,7 +242,7 @@ factor facts f = do
             , mcfDirection = if medium == "natural resource" then Input else Output
             , mcfValue = fValue f
             , mcfCompartment = Just (Compartment medium sub "")
-            , mcfCAS = maybe CasAbsent CasValid cas
+            , mcfCAS = maybe (foldMap readCas wrongText) CasValid cas
             , mcfUnit = unit
             , mcfConsumerLocation = Nothing
             }

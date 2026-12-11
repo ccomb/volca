@@ -570,13 +570,17 @@ toFactorEdit req =
     finite (field, v)
         | any (\x -> isNaN x || isInfinite x) v = Left (field <> " must be a finite number")
         | otherwise = Right ()
+    -- A selector picks factors by their number, so it must be one: a blank
+    -- would select every factor the other fields reach. A new factor keeps
+    -- what it states, as the factors a collection reads do, and a listed row
+    -- it copies may hold a wrong text.
     casFields :: [(Text, Text)]
-    casFields = [(field, stated) | (field, Just stated) <- [("match.cas", fmaCas =<< ferMatch req), ("factor.cas", nfaCas =<< ferFactor req)]]
+    casFields = [("match.cas", stated) | Just stated <- [fmaCas =<< ferMatch req]]
     aCasNumber :: (Text, Text) -> Either Text ()
     aCasNumber (field, stated) = case readCas stated of
         CasInvalid raw defect -> Left (field <> ": " <> casDefectText raw defect)
         CasValid _ -> Right ()
-        CasAbsent -> Right ()
+        CasAbsent -> Left (field <> ": a CAS number is missing")
     named :: Maybe FactorTarget
     named = (\m f -> FactorTarget m f (ferLocation req) (ferValue req)) <$> ferMethodId req <*> ferFlowId req
     selector :: Text -> Maybe PatchOp -> Either Text FactorEdit

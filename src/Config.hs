@@ -888,11 +888,14 @@ instance DecodeTOML MethodPatchMatch where
         mpmCategory <- getFieldOpt "category"
         mpmFlowName <- getFieldOpt "flow-name"
         mpmFlowNamePrefix <- getFieldOpt "flow-name-prefix"
-        mpmCAS <- foldMap readCas <$> getFieldOpt "cas"
-        case mpmCAS of
-            CasInvalid raw defect -> fail ("match: cas: " <> T.unpack (casDefectText raw defect))
-            CasValid _ -> pure ()
-            CasAbsent -> pure ()
+        -- A blank would select every factor the other fields reach.
+        mpmCAS <-
+            getFieldOpt "cas" >>= \case
+                Nothing -> pure CasAbsent
+                Just stated -> case readCas stated of
+                    valid@(CasValid _) -> pure valid
+                    CasInvalid raw defect -> fail ("match: cas: " <> T.unpack (casDefectText raw defect))
+                    CasAbsent -> fail "match: cas: a CAS number is missing"
         mpmSubcompartmentContains <- getFieldOpt "subcompartment-contains"
         when (mpmCAS == CasAbsent && all isNothing [mpmCategory, mpmFlowName, mpmFlowNamePrefix, mpmSubcompartmentContains]) $
             fail "match: at least one selector field must be set (a patch matching every CF is almost certainly a mistake)"

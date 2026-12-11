@@ -484,6 +484,15 @@ spec = do
                 Left e -> show e `shouldContain` "check digit"
                 Right _ -> expectationFailure "expected a decode error for a wrong CAS number"
 
+        it "rejects a blank CAS selector, which would reach every factor of the category" $
+            case decodeMethod
+                "name = \"EF\"\npath = \"x.zip\"\n\n\
+                \[[patches]]\n\
+                \match = { category = \"Climate change\", cas = \"\" }\n\
+                \scale = 0.5\n" of
+                Left e -> show e `shouldContain` "missing"
+                Right _ -> expectationFailure "expected a decode error for a blank CAS number"
+
     describe "DatabaseConfig patches" $ do
         let decodeDatabase t = TOML.decode t :: Either TOML.TOMLError DatabaseConfig
             patched selector =
