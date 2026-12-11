@@ -3916,9 +3916,9 @@ class Client:
         and a database the engine reads from its configuration, copy it first.
 
         ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
-        wire revision 144.
+        wire revision 145.
         """
-        self._require_wire(144, "edit_flows", engine_hint="0.21.0")
+        self._require_wire(145, "edit_flows", engine_hint="0.21.0")
         body = {
             "setCas": [{"flow": flow, "cas": cas} for flow, cas in set_cas.items()],
             **self._stated(note, source, "edit_flows"),

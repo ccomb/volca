@@ -1981,8 +1981,11 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 144: giving a flow its CAS number, at @db/{dbName}/flows@, and the
+(revision 145: giving a flow its CAS number, at @db/{dbName}/flows@, and the
 @cas@ a flow search and the lines of a process give;
+revision 144: the @SameActivityId@ rung of a comparison of two databases,
+which pairs a process renamed with its product, and the @SameSupplier@ match
+of a line, which finds that product in the processes that buy it;
 revision 143: a process written or edited takes its documentation sections,
 classifications, dates and edition, which an engine of an older revision would
 ignore, and a process read gives its @edition@;
@@ -2332,7 +2335,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 144
+currentWireVersion = 145
 
 getVersion :: AppM Value
 getVersion = do

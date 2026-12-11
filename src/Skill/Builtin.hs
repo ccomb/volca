@@ -95,6 +95,8 @@ processFromDocument =
                     , "   - `location`: the one the document gives; GLO when it gives none, and say so;"
                     , "   - `product_name`, `product_amount`, `product_unit`: the document's reference amount, e.g. 1 and \"t\";"
                     , "   - `description`, one string per paragraph. The first one names the document: \"Source: <title>, <authors>, <year>, file <file name>\". Then its reference amount, and what it leaves out;"
+                    , "   - `documentation`, one {name, value} per section, with only what the document says: \"Technology\" (the route, its steps and machines), \"Time period\" (the years its data were collected), \"Geography\" (the place they come from, when the document names it), \"Published in\" (authors, year, title, and the table and page of the inventory). Leave out a section the document says nothing about: never write a section to say the document is silent;"
+                    , "   - `edition`, one {name, value} too: `referenceYear` and `validUntil`, the first and the last year of the period the data stand for, only when the document gives that period; never the year the document was published;"
                     , "   - `inputs` and `waste_outputs`: {provider, amount, unit, comment}, provider being the supplier's process_id;"
                     , "   - each line's `comment`: its source from step 2, the conversion from step 4, and \"proxy: ...\" when it is one;"
                     , "   - a line the document names without an amount: leave `amount` out, and the person types it."
@@ -107,7 +109,7 @@ processFromDocument =
                     , "   - each process's name and process_id, and the `web_url` link `score_activity` gave;"
                     , "   - each recipe table, with the supplier taken for each line;"
                     , "   - each proxy, each line left out, and why;"
-                    , "   - what the document does not say: location, year, allocation, transport;"
+                    , "   - what the document does not say: location, year, allocation, transport, and each section of the documentation left out;"
                     , "   - the climate change total, for the document's reference amount."
                     ]
             }
