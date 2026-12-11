@@ -999,6 +999,7 @@ baseActivity =
         , aaProductAmount = 1.0
         , aaProductUnit = "kg"
         , aaExchanges = fromCall []
+        , aaEntries = []
         }
 
 -- | Lines whose amounts the call gave.

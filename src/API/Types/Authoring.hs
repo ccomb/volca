@@ -33,7 +33,6 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
-    DocumentedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
@@ -513,7 +512,7 @@ validator's to judge. Complaints accumulate across the whole batch and name
 the activity they belong to, exactly as the validator's do, so a batch is
 fixed in one round trip whichever layer refused it.
 -}
-toAuthoredActivities :: [ActivityInput] -> Either [Text] [DocumentedActivity]
+toAuthoredActivities :: [ActivityInput] -> Either [Text] [AuthoredActivity]
 toAuthoredActivities = toAuthoredActivitiesTyped (\_ _ _ -> FromCall)
 
 {- | 'toAuthoredActivities', told who gave the amount of each line, by the
@@ -521,27 +520,24 @@ position of its activity in the batch, then its list and its position there.
 Only the assistant tool says anything but the call: it alone can have asked the
 person.
 -}
-toAuthoredActivitiesTyped :: (Int -> AddedList -> Int -> AmountFrom) -> [ActivityInput] -> Either [Text] [DocumentedActivity]
+toAuthoredActivitiesTyped :: (Int -> AddedList -> Int -> AmountFrom) -> [ActivityInput] -> Either [Text] [AuthoredActivity]
 toAuthoredActivitiesTyped amountFrom inputs = case partitionEithers (zipWith (toAuthoredActivity . amountFrom) [0 ..] inputs) of
     ([], authored) -> Right authored
     (errs, _) -> Left (concat errs)
 
-toAuthoredActivity :: (AddedList -> Int -> AmountFrom) -> ActivityInput -> Either [Text] DocumentedActivity
+toAuthoredActivity :: (AddedList -> Int -> AmountFrom) -> ActivityInput -> Either [Text] AuthoredActivity
 toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries) of
     (([], exchanges), Right stated) ->
         Right
-            DocumentedActivity
-                { daActivity =
-                    AuthoredActivity
-                        { aaName = aiName ai
-                        , aaLocation = aiLocation ai
-                        , aaDescription = aiDescription ai
-                        , aaProductName = aiProductName ai
-                        , aaProductAmount = aiProductAmount ai
-                        , aaProductUnit = aiProductUnit ai
-                        , aaExchanges = exchanges
-                        }
-                , daEntries = stated
+            AuthoredActivity
+                { aaName = aiName ai
+                , aaLocation = aiLocation ai
+                , aaDescription = aiDescription ai
+                , aaProductName = aiProductName ai
+                , aaProductAmount = aiProductAmount ai
+                , aaProductUnit = aiProductUnit ai
+                , aaExchanges = exchanges
+                , aaEntries = stated
                 }
     ((errs, _), stated) -> Left (map here (concat errs <> fromLeft [] stated))
   where

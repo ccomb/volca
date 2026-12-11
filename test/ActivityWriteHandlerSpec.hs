@@ -21,7 +21,7 @@ import Data.Aeson (Value (..), decode, eitherDecode, encode, object, toJSON, (.=
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
-import Data.List (find, isInfixOf)
+import Data.List (find, isInfixOf, sort)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -451,6 +451,17 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
             _ <- create env "authored" [cheese, other]
             statedOf "cheese, at dairy" `shouldReturn` [([], [], Nothing, Nothing)]
             statedOf "butter, at dairy" `shouldReturn` [(["Churned."], [], Nothing, Nothing)]
+
+    it "leaves what the other products of the activity state, and warns of a value to erase that it does not have" $
+        withWritableDb $ \env -> do
+            let saying text = Just [EntryAPI "Technology" (Just text)]
+                whey = cheese{aiProductName = "whey"}
+                sections = sort . map (map docText . activityDocumentation) . filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [cheese{aiDocumentation = saying "A."}, whey{aiDocumentation = saying "B."}]
+            sections `shouldReturn` [["A."], ["B."]]
+            res <- replace env "authored" (keyOf cheese) cheese{aiDocumentation = saying "C.", aiClassifications = Just [EntryAPI "ISIC" Nothing]}
+            sections `shouldReturn` [["B."], ["C."]]
+            either (expectationFailure . showErr) (\r -> awpWarnings r `shouldSatisfy` any (T.isInfixOf "ISIC")) res
 
     it "takes each list under its own name, from a tool call as from a request" $
         withWritableDb $ \env -> do

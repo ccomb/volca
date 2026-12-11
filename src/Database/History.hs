@@ -136,7 +136,7 @@ describeOp namer = \case
     Created activities pids ->
         ("Added " <> counted (length activities) "process" "processes", concat (zipWith created activities pids))
     Replaced target act ->
-        ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"])
+        ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"] <> map (describeEntry . entryText) (aaEntries act))
     Deleted pids ->
         ("Deleted " <> counted (length pids) "process" "processes", map (activityNamed namer) pids)
     Edited target editLines ->

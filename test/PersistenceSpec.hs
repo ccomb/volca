@@ -40,7 +40,7 @@ import Test.Hspec
 
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), DocumentedActivity (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -557,7 +557,7 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
-                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [DocumentedActivity (porridge milled) []]
+                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
                 keys <- processKeysOf manager "lyocell"
                 suppliersOf manager "lyocell" `shouldReturn` Set.singleton "mill"
@@ -572,7 +572,7 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
-                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [DocumentedActivity (porridge milled) []]
+                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
                 keys <- processKeysOf manager "lyocell"
                 (void <$> deleteActivitiesInDB manager "lyocell" noOrigin (deleteIds keys)) `shouldReturn` Right ()
@@ -594,7 +594,7 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
-                _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [DocumentedActivity (porridge milled) []]
+                _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 (void <$> copyDatabase manager "lyocell" "lyocell-v2") `shouldReturn` Right ()
                 keys <- processKeysOf manager "lyocell"
                 forM_ ["lyocell", "lyocell-v2"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
@@ -912,6 +912,7 @@ porridge milled =
         , aaProductAmount = 1
         , aaProductUnit = "kg"
         , aaExchanges = [AuthoredLine (AuthoredTechInput milled 0.5 Nothing Nothing Nothing) FromCall]
+        , aaEntries = []
         }
 
 bakery :: [Text]

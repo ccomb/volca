@@ -39,8 +39,7 @@ Editing an imported activity is the other half ('applyExchangeEdits'). A row
 that came in from a database file cannot be re-authored: its identity was
 minted by whichever parser read it, so re-describing it addresses a different
 row. And even if it could be addressed, a description cannot carry back what
-it never expressed – classification, synonyms, parameters, pedigree,
-coproducts. So adjusting an imported inventory names the lines to change and
+it never expressed – synonyms, parameters, pedigree, coproducts. So adjusting an imported inventory names the lines to change and
 leaves everything else exactly as it was. Its name, location and description,
 and what it states about itself ("Database.ActivityEntry"), can be restated
 the same way: an imported row's identity is the one its parser minted, which
@@ -49,7 +48,6 @@ none of them enters.
 module Database.Author (
     -- * What an author writes
     AuthoredActivity (..),
-    DocumentedActivity (..),
     AuthoredLine (..),
     AuthoredExchange (..),
     FlowRef (..),
@@ -109,7 +107,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
 
-import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntry)
+import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import Types (
@@ -280,15 +278,8 @@ data AuthoredActivity = AuthoredActivity
     , aaProductAmount :: Double
     , aaProductUnit :: Text
     , aaExchanges :: [AuthoredLine]
-    }
-    deriving (Eq, Show)
-
-{- | An activity and what it states about itself, which its inventory does not
-need: written together, and kept in the journal as a change of its own.
--}
-data DocumentedActivity = DocumentedActivity
-    { daActivity :: AuthoredActivity
-    , daEntries :: [ActivityEntry]
+    , aaEntries :: [ActivityEntry]
+    -- ^ What it states about itself, which its inventory does not need.
     }
     deriving (Eq, Show)
 
@@ -475,23 +466,24 @@ validateOne ctx a recorded =
 
 buildActivity :: AuthoredActivity -> Text -> [Exchange] -> Activity
 buildActivity a unitLabel exchangeList =
-    Activity
-        { activityName = aaName a
-        , activityDescription = aaDescription a
-        , activityDocumentation = []
-        , activitySynonyms = M.empty
-        , activityClassification = M.empty
-        , activityLocation = aaLocation a
-        , activityLocationSource = declaredLocationSource (aaLocation a)
-        , activityUnit = unitLabel
-        , activityLines = packExchanges exchangeList
-        , activityParameters = M.empty
-        , activityNativeType = Nothing
-        , activityNativeId = Nothing
-        , activityFormulaCheck = Nothing
-        , activityDates = noDates
-        , activityEdition = noEdition
-        }
+    applyEntries (aaEntries a) $
+        Activity
+            { activityName = aaName a
+            , activityDescription = aaDescription a
+            , activityDocumentation = []
+            , activitySynonyms = M.empty
+            , activityClassification = M.empty
+            , activityLocation = aaLocation a
+            , activityLocationSource = declaredLocationSource (aaLocation a)
+            , activityUnit = unitLabel
+            , activityLines = packExchanges exchangeList
+            , activityParameters = M.empty
+            , activityNativeType = Nothing
+            , activityNativeId = Nothing
+            , activityFormulaCheck = Nothing
+            , activityDates = noDates
+            , activityEdition = noEdition
+            }
 
 {- | How a complaint names the line it is about. What an author can act on is
 which supplier or which flow, not a position in a list – an API caller may not

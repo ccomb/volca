@@ -13,6 +13,7 @@ module JournalSpec (spec) where
 import Control.Monad (foldM, void)
 import Data.Aeson (Value, decodeStrict, toJSON)
 import qualified Data.Aeson as Aeson
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (isRight)
@@ -31,7 +32,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database (buildDatabaseWithMatrices)
-import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
+import Database.ActivityEntry (ActivityEntry, EntryKind (..), EntryText (..), readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -427,6 +428,16 @@ spec = do
                     ]
                         `shouldBe` [(["Rewritten."], ["Pressed."], ["1050"], Just "2025-11-02", Just 2030)]
 
+        it "records a written process that states something under a verb an older engine refuses" $ do
+            let documented = cheese{aaEntries = [entry Documentation "Technology" (Just "Pressed."), entry Editions "referenceYear" (Just "2025")]}
+                op logged = case toJSON logged of
+                    Aeson.Object fields -> KM.lookup "op" fields
+                    _ -> Nothing
+            map (op . event) [Created [cheese] ["a_b"], Created [cheese, documented] ["a_b", "c_d"], Replaced "a_b" documented]
+                `shouldBe` map (Just . Aeson.String) ["create", "createDocumented", "replaceDocumented"]
+            map (Aeson.decode . Aeson.encode . event) [Created [documented] ["a_b"], Replaced "a_b" documented]
+                `shouldBe` map (Just . event) [Created [documented] ["a_b"], Replaced "a_b" documented]
+
         it "refuses a recorded entry that does not read" $
             (decodeStrict "{\"v\":1,\"at\":\"now\",\"op\":\"edit\",\"target\":\"a_b\",\"edits\":[{\"matched\":1,\"edit\":\"edition\",\"name\":\"referenceYear\",\"value\":\"20255\"}]}" :: Maybe JournalEvent)
                 `shouldBe` Nothing
@@ -542,6 +553,7 @@ cheese =
         { aaName = "cheese, at dairy"
         , aaLocation = "FR"
         , aaDescription = ["An authored activity."]
+        , aaEntries = []
         , aaProductName = "cheese"
         , aaProductAmount = 1.0
         , aaProductUnit = "kg"
@@ -801,7 +813,10 @@ retexted =
 
 -- | An edit of one value a process states about itself.
 stating :: EntryKind -> Text -> Maybe Text -> ExchangeEdit
-stating kind name value = either (error . T.unpack) (SetText . ActivityStates) (readEntry (EntryText kind name value))
+stating kind name value = SetText (ActivityStates (entry kind name value))
+
+entry :: EntryKind -> Text -> Maybe Text -> ActivityEntry
+entry kind name value = either (error . T.unpack) id (readEntry (EntryText kind name value))
 
 expectedCreateJSON :: BS.ByteString
 expectedCreateJSON =

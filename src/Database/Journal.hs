@@ -80,10 +80,12 @@ module Database.Journal (
 import Control.Exception (SomeException, try)
 import Control.Monad (foldM)
 import Data.Aeson (
+    Key,
     Object,
     Value (Null),
     object,
     withObject,
+    (.!=),
     (.:),
     (.:?),
     (.=),
@@ -108,7 +110,7 @@ import System.FilePath ((</>))
 
 import Data.JournalFile (Entry (..), JournalVocabulary (..), Origin, Source, appendEntries, appendEntry, journalPath, parseKeptSource, readEntries)
 
-import Database.ActivityEntry (EntryText (..), entryText, keepEntries, kindName, parseKind, readEntry)
+import Database.ActivityEntry (ActivityEntry, EntryKind, EntryText (..), applyEntries, entryText, keepEntries, kindName, parseKind, readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -462,8 +464,8 @@ applyOne ctx = \case
             [minted]
                 | minted == target -> do
                     pid <- resolveProcess (acDb ctx) target
-                    let keep = maybe id keepEntries (getActivity (acDb ctx) pid)
-                    replaceActivities (acUnitConfig ctx) [insert{riActivity = keep (riActivity insert)} | insert <- resolved] (acDb ctx)
+                    let restate = applyEntries (aaEntries activity) . maybe id keepEntries (getActivity (acDb ctx) pid)
+                    replaceActivities (acUnitConfig ctx) [insert{riActivity = restate (riActivity insert)} | insert <- resolved] (acDb ctx)
             others -> Left (drift [target] others)
     Deleted targets -> do
         pids <- traverse (resolveProcess (acDb ctx)) targets
@@ -614,12 +616,12 @@ instance JournalVocabulary Change where
 databaseOpFields :: JournalOp -> [Pair]
 databaseOpFields = \case
     Created activities written ->
-        [ "op" .= ("create" :: Text)
+        [ "op" .= writeVerb "create" activities
         , "activities" .= map activityJSON activities
         , "written" .= written
         ]
     Replaced target activity ->
-        ["op" .= ("replace" :: Text), "target" .= target, "activity" .= activityJSON activity]
+        ["op" .= writeVerb "replace" [activity], "target" .= target, "activity" .= activityJSON activity]
     Deleted targets ->
         ["op" .= ("delete" :: Text), "targets" .= targets]
     Edited target editLines ->
@@ -627,13 +629,23 @@ databaseOpFields = \case
     ParametersEdited parameterLines ->
         ["op" .= ("parameters" :: Text), "edits" .= map parameterLineJSON parameterLines]
 
+{- | The verb of a write, another one when a process states something about
+itself: an engine too old to keep that would drop the unknown field without a
+word, and refuses the unknown verb.
+-}
+writeVerb :: Text -> [AuthoredActivity] -> Text
+writeVerb verb activities
+    | all (null . aaEntries) activities = verb
+    | otherwise = verb <> "Documented"
+
 databaseParseOp :: Object -> Parser JournalOp
 databaseParseOp o =
     o .: "op" >>= \case
-        ("create" :: Text) ->
-            Created <$> (o .: "activities" >>= traverse parseActivity) <*> o .: "written"
-        "replace" ->
-            Replaced <$> o .: "target" <*> (o .: "activity" >>= parseActivity)
+        verb
+            | verb `elem` ["create" :: Text, "createDocumented"] ->
+                Created <$> (o .: "activities" >>= traverse parseActivity) <*> o .: "written"
+            | verb `elem` ["replace", "replaceDocumented"] ->
+                Replaced <$> o .: "target" <*> (o .: "activity" >>= parseActivity)
         "delete" ->
             Deleted <$> o .: "targets"
         "edit" ->
@@ -669,8 +681,7 @@ editJSON (EditLine edit matched before) = object (("matched" .= matched) : prior
         SetText (ActivityDescription paragraphs) ->
             ["edit" .= ("description" :: Text), "value" .= paragraphs]
         SetText (ActivityStates entry) ->
-            let EntryText kind name value = entryText entry
-             in ["edit" .= kindName kind, "name" .= name, "value" .= value]
+            entryFields "edit" entry
         SetFormula selector formula ->
             ["edit" .= ("formula" :: Text), "select" .= selectorJSON selector, "formula" .= formula]
         SetProperty prop flow value ->
@@ -722,11 +733,18 @@ parseEdit = withObject "exchange edit" $ \o -> do
             "unparameter" -> RemoveParameter <$> o .: "name"
             "supplier" -> SetSupplier <$> (o .: "select" >>= parseSelector) <*> o .: "provider"
             other -> case parseKind other of
-                Just kind -> do
-                    stated <- EntryText kind <$> o .: "name" <*> o .: "value"
-                    either (fail . T.unpack) (pure . SetText . ActivityStates) (readEntry stated)
+                Just kind -> SetText . ActivityStates <$> parseEntry kind o
                 Nothing -> fail ("unknown exchange edit: " <> T.unpack other)
     pure (EditLine edit matched before)
+
+-- | A value a process states about itself, its kind under the key given.
+entryFields :: Key -> ActivityEntry -> [Pair]
+entryFields key entry = [key .= kindName kind, "name" .= name, "value" .= value]
+  where
+    EntryText kind name value = entryText entry
+
+parseEntry :: EntryKind -> Object -> Parser ActivityEntry
+parseEntry kind o = EntryText kind <$> o .: "name" <*> o .: "value" >>= either (fail . T.unpack) pure . readEntry
 
 {- | A parameter line keeps what the parameter was before under @before@: null
 when it did not exist, absent on a line written before it was kept.
@@ -814,7 +832,7 @@ parseSelector = withObject "exchange selector" $ \o ->
 
 activityJSON :: AuthoredActivity -> Value
 activityJSON a =
-    object
+    object $
         [ "name" .= aaName a
         , "location" .= aaLocation a
         , "description" .= aaDescription a
@@ -826,6 +844,7 @@ activityJSON a =
                 ]
         , "exchanges" .= map lineJSON (aaExchanges a)
         ]
+            <> ["states" .= map (object . entryFields "kind") (aaEntries a) | not (null (aaEntries a))]
 
 parseActivity :: Value -> Parser AuthoredActivity
 parseActivity = withObject "authored activity" $ \o -> do
@@ -837,6 +856,7 @@ parseActivity = withObject "authored activity" $ \o -> do
     productAmount <- prod .: "amount"
     productUnit <- prod .: "unit"
     exchanges <- o .: "exchanges" >>= traverse parseLine
+    entries <- o .:? "states" .!= [] >>= traverse parseStated
     pure
         AuthoredActivity
             { aaName = name
@@ -846,7 +866,14 @@ parseActivity = withObject "authored activity" $ \o -> do
             , aaProductAmount = productAmount
             , aaProductUnit = productUnit
             , aaExchanges = exchanges
+            , aaEntries = entries
             }
+  where
+    parseStated :: Value -> Parser ActivityEntry
+    parseStated = withObject "stated value" $ \o -> do
+        word <- o .: "kind"
+        kind <- maybe (fail ("unknown kind of stated value: " <> T.unpack word)) pure (parseKind word)
+        parseEntry kind o
 
 -- | A stated activity's line: its exchange, marked when the person typed its amount, as an added line is.
 lineJSON :: AuthoredLine -> Value

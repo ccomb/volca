@@ -25,6 +25,7 @@ bread =
         , aaProductAmount = 1
         , aaProductUnit = "kg"
         , aaExchanges = []
+        , aaEntries = []
         }
 
 flowId :: UUID.UUID

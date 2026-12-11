@@ -22,6 +22,7 @@ module Database.ActivityEntry (
     kindName,
     parseKind,
     applyEntry,
+    applyEntries,
     absentEntry,
     dateEntries,
     keepEntries,
@@ -151,6 +152,9 @@ applyEntry entry act = case entry of
     ReferenceYear year -> act{activityEdition = (activityEdition act){edReferenceYear = year}}
     ValidUntil year -> act{activityEdition = (activityEdition act){edValidUntil = year}}
     Version version -> act{activityEdition = (activityEdition act){edVersion = version}}
+
+applyEntries :: [ActivityEntry] -> Activity -> Activity
+applyEntries entries act = foldl' (flip applyEntry) act entries
 
 setSection :: DocSection -> [DocSection] -> [DocSection]
 setSection section sections = before <> (section : filter (not . labelled (docLabel section)) after)
