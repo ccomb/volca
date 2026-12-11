@@ -115,7 +115,11 @@ method line is attached to.
 
 A flow shares a CAS number with a line only when its source states a valid one.
 A text that is not a CAS number (a `0`, a wrong check digit) stays with the
-flow, for the quality report to show, and matches nothing.
+flow, for the quality report to show, and matches nothing, until the database
+corrects it (`POST /db/{db}/flows`, `edit_flows`): the number it is given then
+matches like one the source stated. When several loaded databases declare the
+same flow, a score reads it, CAS number included, as the database it is asked
+of describes it, then as its dependencies do.
 
 A region-suffixed name the method's collection writes itself, in any category,
 is never lent another name's factor. Ecological Scarcity 2021 writes
