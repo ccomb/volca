@@ -121,6 +121,10 @@ matches like one the source stated. When several loaded databases declare the
 same flow, a score reads it, CAS number included, as the database it is asked
 of describes it, then as its dependencies do.
 
+The table of substances the configuration may name (`substance-edges`) gives a
+flow that states no CAS number the one its name is bound to. It leaves a wrong
+text in place: that one is corrected by hand.
+
 A region-suffixed name the method's collection writes itself, in any category,
 is never lent another name's factor. Ecological Scarcity 2021 writes
 `Water, river, RER` in "Water resources, net balance" and only `Water, river`
