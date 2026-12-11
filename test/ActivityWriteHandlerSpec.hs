@@ -444,6 +444,14 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
         entry "{\"name\":\"Technology\",\"value\":null}" `shouldBe` Right ("Technology", Nothing)
         entry "{\"name\":\"Technology\"}" `shouldSatisfy` isLeft
 
+    it "gives each process of a batch what it states itself" $
+        withWritableDb $ \env -> do
+            let other = cheese{aiName = "butter, at dairy", aiDocumentation = Just [EntryAPI "Technology" (Just "Churned.")]}
+                statedOf name = map statedBy . filter ((== name) . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [cheese, other]
+            statedOf "cheese, at dairy" `shouldReturn` [([], [], Nothing, Nothing)]
+            statedOf "butter, at dairy" `shouldReturn` [(["Churned."], [], Nothing, Nothing)]
+
     it "takes each list under its own name, from a tool call as from a request" $
         withWritableDb $ \env -> do
             let entry name value = object ["name" .= (name :: Text), "value" .= (value :: Text)]
@@ -462,6 +470,10 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
             _ <- tool "edit_exchanges" (("process_id", String supplierPid) : lists ("set_" <>))
             supplierStates <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
             supplierStates `shouldSatisfy` elem said
+            let erased name = object ["name" .= (name :: Text), "value" .= Null]
+            _ <- tool "edit_exchanges" [("process_id", String supplierPid), ("set_documentation", toJSON [erased "Technology"]), ("set_edition", toJSON [erased "referenceYear"])]
+            afterErasing <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            afterErasing `shouldSatisfy` elem ([], ["1050"], Just "2025-11-02", Nothing)
             let requested = eitherDecode (encode (object ["setDocumentation" .= [entry "a" "1"], "setClassifications" .= [entry "b" "2"], "setDates" .= [entry "c" "3"], "setEdition" .= [entry "d" "4"]]))
             fmap (\r -> map (map eyName) [eerSetDocumentation r, eerSetClassifications r, eerSetDates r, eerSetEdition r]) requested
                 `shouldBe` Right [["a"], ["b"], ["c"], ["d"]]
