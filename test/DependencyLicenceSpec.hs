@@ -130,7 +130,7 @@ dependency :: Database
 dependency =
     (producing 1 [(0, 2.0)])
         { dbBioFlows = M.singleton (bfId methane) methane
-        , dbBiosphereOrder = V.singleton (bfId methane)
+        , dbBiosphereOrder = V.singleton (BioRow (bfId methane) Nothing)
         }
 
 root :: Database
@@ -291,7 +291,7 @@ twoFlowRoot :: Database
 twoFlowRoot =
     root
         { dbBiosphere = byColumn (U.fromList [SparseTriple 0 0 1, SparseTriple 1 0 0.5])
-        , dbBiosphereOrder = V.fromList [bfId testFlow, bfId methane]
+        , dbBiosphereOrder = V.fromList [BioRow (bfId testFlow) Nothing, BioRow (bfId methane) Nothing]
         , dbBiosphereCount = 2
         , dbBioFlows = M.fromList [(bfId testFlow, testFlow), (bfId methane, methane)]
         }

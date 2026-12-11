@@ -533,7 +533,7 @@ reachOf EmissionBasis{ebGeographies = geographies, ebChemicals = chemicals, ebFl
             Nothing -> U.replicate rowCount True
             Just e ->
                 let takes = emissionTest chemicals db e
-                 in U.generate rowCount (\i -> maybe False takes (flip M.lookup flows =<< dbBiosphereOrder db V.!? i))
+                 in U.generate rowCount (\i -> maybe False takes (flip M.lookup flows . brFlow =<< dbBiosphereOrder db V.!? i))
 
     emissionOf :: GroupFilter -> Maybe EmissionFilter
     emissionOf = \case

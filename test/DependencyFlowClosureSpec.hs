@@ -232,7 +232,7 @@ spec = do
             -- One activity emitting 1 kg of the flow, and a method whose only
             -- factor is global: the regionalized dispatch still has to count it.
             let db = withOwnFlows [riverWater] (mkDB 1 ["FR"] [(0, 1.0)])
-                emitting = db{dbBiosphereOrder = V.singleton (bfId riverWater)}
+                emitting = db{dbBiosphereOrder = V.singleton (BioRow (bfId riverWater) Nothing)}
                 mappings =
                     [
                         ( (namedCF "Water, river" 6.98){mcfFlowRef = bfId riverWater}

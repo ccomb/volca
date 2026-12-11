@@ -1694,12 +1694,40 @@ exchangeFlowIds = unpackWith exchangeFlowId (\flow _ _ -> flow) . activityLines
 {- | The flow and the amount of every biosphere line of an activity, in order,
 with no plain line built to read them.
 -}
-biosphereAmounts :: Activity -> [(UUID, Double)]
-biosphereAmounts = catMaybes . unpackWith ofKept (\flow amount _ -> Just (flow, amount)) . activityLines
+biosphereAmounts :: Activity -> [(BioRow, Double)]
+biosphereAmounts act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ place _) -> Just (rowAt flow place, amount)) (activityLines act))
   where
-    ofKept ex
-        | isBiosphereExchange ex = Just (exchangeFlowId ex, exchangeAmount ex)
-        | otherwise = Nothing
+    rowAt = bioRowAt (activityLocation act)
+    ofKept = \case
+        BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (rowAt flow place, amount)
+        _ -> Nothing
+
+{- | A row of the biosphere matrix: a flow, and the place its line states when
+that is neither its process's place nor the globe. A process at @EU+EFTA+UK@
+that lists its ammonia country by country has one row per country, so a method
+that locates its factors reads each line where it happens, as the published
+results of such data are computed.
+-}
+data BioRow = BioRow
+    { brFlow :: !UUID
+    , brPlace :: !(Maybe Text)
+    }
+    deriving (Eq, Ord, Show, Generic, NFData, Store)
+
+{- | The flows the biosphere rows hold, each once, in row order: a flow listed
+at several places is still one flow to count or to list factors for.
+-}
+biosphereFlowIds :: Database -> [UUID]
+biosphereFlowIds = map NE.head . NE.group . map brFlow . V.toList . dbBiosphereOrder
+
+-- | A row as a table that has no column for a place names it: @ammonia (FR)@.
+bioRowName :: BiosphereFlow -> BioRow -> Text
+bioRowName flow row = bfName flow <> maybe "" (\place -> " (" <> place <> ")") (brPlace row)
+
+-- | The row a biosphere line of a process at the given place takes.
+bioRowAt :: Text -> UUID -> ExchangeLocation -> BioRow
+bioRowAt home flow (LocationCode place) | place /= home = BioRow flow (Just place)
+bioRowAt _ flow _ = BioRow flow Nothing
 
 -- | How a filter's value is compared with the one an activity carries, both lowercased.
 data ClassificationMatch
@@ -2356,7 +2384,7 @@ data Database = Database
       dbTechnosphereTriples :: !(VU.Vector SparseTriple) -- A matrix: activities × activities (sparse, unboxed)
     , dbBiosphere :: !ByColumn -- B matrix: biosphere flows × activities, column after column
     , dbActivityIndex :: !(V.Vector Int32) -- ProcessId → matrix index mapping (direct vector indexing)
-    , dbBiosphereOrder :: !(V.Vector UUID) -- Ordered vector of biosphere flow UUIDs – B-matrix row order
+    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line states for it
     , dbActivityCount :: !Int32 -- Number of activities (matrix dimension)
     , dbBiosphereCount :: !Int32 -- Number of biosphere flows (matrix dimension)
     -- Cross-database linking (serialized to cache)

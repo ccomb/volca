@@ -70,6 +70,7 @@ import SubstanceRegistry (nonEmptyCAS)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, lookupSynonymGroup, normalizeName, synEdges)
 import Types (
     Activity (..),
+    BioRow (..),
     BiosphereFlow (..),
     Compartment (..),
     Exchange (..),
@@ -565,26 +566,26 @@ renamed (Renaming moves) sdb = case unconverted of
     unconverted :: [UUID]
     unconverted = [fid | act <- M.elems (sdbActivities sdb), BiosphereExchange{bioFlowId = fid, bioUnitId = uid} <- exchanges act, Just mv <- [M.lookup fid moves], not (M.member uid (mvFactors mv))]
 
-{- | An inventory by flow, summed over lines whatever their unit, under the
-same decisions: each renamed flow under its target, times the factor its lines
-share, and two flows going to one target summed. Refused, with the flows, when
+{- | An inventory by row, summed over lines whatever their unit, under the
+same decisions: each renamed flow under its target, at the same place, times
+the factor its lines share, and two flows going to one target summed. Refused, with the flows, when
 a flow it holds an amount of has lines in units of different factors, since
 their sum is then in no one unit. The decisions know the units of the flow's
 lines in the whole database, not in the chain the inventory sums, so a chain
 whose own lines share one unit is refused too: the inventory cannot tell. A
 zero amount holds none of the flow, and is never refused.
 -}
-inventoryRenamed :: Renaming -> M.Map UUID Double -> Either (NonEmpty UUID) (M.Map UUID Double)
+inventoryRenamed :: Renaming -> M.Map BioRow Double -> Either (NonEmpty UUID) (M.Map BioRow Double)
 inventoryRenamed (Renaming moves) inventory = case NE.nonEmpty (lefts moved) of
     Just mixed -> Left mixed
     Nothing -> Right (M.fromListWith (+) (rights moved))
   where
-    moved :: [Either UUID (UUID, Double)]
-    moved = [maybe (Right (fid, amount)) (into fid amount) (M.lookup fid moves) | (fid, amount) <- M.toList inventory, amount /= 0]
-    into :: UUID -> Double -> Move -> Either UUID (UUID, Double)
-    into fid amount mv = case S.toList (S.fromList (M.elems (mvFactors mv))) of
-        [k] -> Right (bfId (mvTarget mv), amount * k)
-        _ -> Left fid
+    moved :: [Either UUID (BioRow, Double)]
+    moved = [maybe (Right (row, amount)) (into row amount) (M.lookup (brFlow row) moves) | (row, amount) <- M.toList inventory, amount /= 0]
+    into :: BioRow -> Double -> Move -> Either UUID (BioRow, Double)
+    into row amount mv = case S.toList (S.fromList (M.elems (mvFactors mv))) of
+        [k] -> Right (row{brFlow = bfId (mvTarget mv)}, amount * k)
+        _ -> Left (brFlow row)
 
 -- | The report, one row per flow: what it was renamed into and why, or why it kept its name.
 renamingReportCSV :: [ReportRow] -> BL.ByteString

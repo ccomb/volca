@@ -36,7 +36,7 @@ import Database.Author (lineSelector)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf, cutoffsReached, gapIndexOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
-import Matrix (Demand (..), DepDemands, Inventory, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
+import Matrix (Demand (..), DepDemands, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
 import qualified Matrix.Export as MatrixExport
 import Method.ChemSynonyms (ChemSynonyms, shippedChemSynonyms)
 import Method.Mapping (LongTermMode (..))
@@ -422,17 +422,17 @@ dep DB) can be decoded against a merged metadata snapshot. For single-DB
 callers, pass @dbBioFlows db@ / @dbUnits db@ directly. The cut-offs are those
 the solution behind the inventory met.
 -}
-convertToInventoryExport :: Database -> BioFlowDB -> UnitDB -> ProcessId -> Activity -> Cutoffs -> Inventory -> InventoryExport
+convertToInventoryExport :: Database -> BioFlowDB -> UnitDB -> ProcessId -> Activity -> Cutoffs -> M.Map BioRow Double -> InventoryExport
 convertToInventoryExport db bioFlowDB unitDB processId rootActivity cutoffs inventory =
     let
         -- Inventory flows are biosphere by construction (rows of B matrix).
         inventoryList = M.toList inventory
 
         !flowDetails =
-            [ InventoryFlowDetail flow quantity uName isEmission category
-            | (flowUUID, quantity) <- inventoryList
+            [ InventoryFlowDetail flow quantity uName isEmission category (brPlace row)
+            | (row, quantity) <- inventoryList
             , quantity /= 0
-            , Just flow <- [M.lookup flowUUID bioFlowDB]
+            , Just flow <- [M.lookup (brFlow row) bioFlowDB]
             , let !uName = getUnitNameForBioFlow unitDB flow
                   !isEmission = not (isResourceExtraction flow)
                   !category = bfCompartmentName flow

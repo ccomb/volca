@@ -182,11 +182,11 @@ defaultWriteOptions :: WriteOptions
 defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = defaultUnitConfig, woAggregates = M.empty, woScenario = Nothing, woUnitResults = M.empty, woDeclarations = Nothing}
 
 {- | What a process's whole chain computes for one unit of its product, as
-its aggregated dataset states it: the emissions and resources, by flow, and
-the impact scores.
+its aggregated dataset states it: the emissions and resources, by flow and
+by the place a line states, and the impact scores.
 -}
 data Aggregate = Aggregate
-    { agInventory :: !(M.Map UUID Double)
+    { agInventory :: !(M.Map BioRow Double)
     , agResults :: ![ImpactResult]
     , agModel :: !(Maybe (M.Map (UUID, UUID) Double))
     {- ^ When a life cycle model is asked, how many times each process of the
@@ -250,7 +250,7 @@ withAggregates aggregates db =
             ref : _ -> Right ref
             [] -> refused "its reference is not a product it makes"
         product' <- maybe (refused "its product flow is not described") Right (M.lookup productId (sdbTechFlows db))
-        elementary <- traverse (line refused) [(flow, amount) | (flow, amount) <- M.toAscList (agInventory aggregate), amount /= 0]
+        elementary <- traverse (line refused) [(row, amount) | (row, amount) <- M.toAscList (agInventory aggregate), amount /= 0]
         let newKey@(_, newFlow) = aggregatedKey key
             flow = product'{tfId = newFlow}
             reference = remade newFlow (tfUnitId product')
@@ -266,8 +266,8 @@ withAggregates aggregates db =
             , flow
             )
 
-    line :: (Text -> Either Text Exchange) -> (UUID, Double) -> Either Text Exchange
-    line refused (flow, amount) = case M.lookup flow (sdbBioFlows db) of
+    line :: (Text -> Either Text Exchange) -> (BioRow, Double) -> Either Text Exchange
+    line refused (BioRow flow place, amount) = case M.lookup flow (sdbBioFlows db) of
         Nothing -> refused ("its chain exchanges an emission or resource the database does not describe (" <> uuidText flow <> ")")
         Just bf ->
             Right
@@ -276,7 +276,7 @@ withAggregates aggregates db =
                     , bioAmount = amount
                     , bioUnitId = bfUnitId bf
                     , bioDirection = if fmap compartmentName (bfCompartment bf) == Just NaturalResource then Resource else Emission
-                    , bioLocation = LocationNone
+                    , bioLocation = maybe LocationNone readExchangeLocation place
                     , bioComment = Nothing
                     , bioPedigree = Nothing
                     , bioFormula = Nothing

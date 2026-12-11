@@ -358,6 +358,7 @@ import Types (
     allocationKeyText,
     bfCompartmentName,
     bfCompartmentSub,
+    biosphereFlowIds,
     blockerReason,
     computeMinimalSelectedDeps,
     crossDBBySource,
@@ -4589,7 +4590,7 @@ databaseCoverageReport manager dbName mCollection = do
         tables <- mapM (mapMethodToTablesCached manager dbName (CollectionName collName) db) methods
         mappings <- mapM (readMethodMappings manager dbName (CollectionName collName) db) methods
         let characterized = S.size (S.unions (map (\t -> characterizedFlowIds (dbUnits db) t (dbBioFlows db)) tables))
-            total = fromIntegral (dbBiosphereCount db)
+            total = length (biosphereFlowIds db)
         pure (Coverage.collectionBridges collName total characterized mappings)
 
 {- | Outcome of the atomic staging decision; 'NeedToStage' carries the config

@@ -236,7 +236,7 @@ aggregate unitConfig geographies flowDB unitDB db dbName solver depLookup indexF
                                 | dep : _ <- withheldOf (SharedSolver.csScalings sol) -> return (Left (Withheld (includedSentence dbName dep)))
                                 | otherwise -> do
                                     cutoffs <- cutoffsOf indexFor S.empty (NE.toList (SharedSolver.csScalings sol))
-                                    let export = convertToInventoryExport db flowDB unitDB processId activity cutoffs (SharedSolver.csInventory sol)
+                                    let export = convertToInventoryExport db flowDB unitDB processId activity cutoffs (SharedSolver.inventoryByRow flowDB sol)
                                     return $ summedOver activity cutoffs (reduce params functionalUnit cutoffs (rowsFromBiosphere export))
                     ScopeConsumption -> do
                         -- ponytail: reuses the biosphere solve, whose inventory half is
@@ -347,7 +347,7 @@ rowsFromBiosphere :: InventoryExport -> [AggRow]
 rowsFromBiosphere export =
     map mkRow (ieFlows export)
   where
-    mkRow (InventoryFlowDetail flow qty uName isEmission _cat) =
+    mkRow (InventoryFlowDetail flow qty uName isEmission _cat place) =
         AggRow
             { rowName = bfName flow
             , rowFlowId = UUID.toText (bfId flow)
@@ -357,7 +357,7 @@ rowsFromBiosphere export =
             , rowIsReference = Nothing
             , rowTargetName = Nothing
             , rowConsumerName = Nothing
-            , rowLocation = Nothing
+            , rowLocation = place
             , rowExchangeType = Just KindBiosphere
             , rowClassifications = M.empty
             }

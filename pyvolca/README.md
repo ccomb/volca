@@ -2400,7 +2400,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None)`
 
 #### Properties
 
@@ -4036,6 +4036,9 @@ One row of an inventory: a biosphere flow scaled to the functional unit.
 extraction). ``flow_id`` is the database UUID; ``compartment`` is the
 medium label (e.g. ``"air/urban air"``) when the source dataset declared
 one. ``category`` is the engine-normalised category used for grouping.
+``location`` is the place the flow's lines state when it is not their
+process's: a process that lists its ammonia country by country gives one
+row per country.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -4046,6 +4049,7 @@ one. ``category`` is the engine-normalised category used for grouping.
 | `is_emission` | `bool` | _required_ |
 | `category` | `str` | _required_ |
 | `compartment` | `str \| None` | None |
+| `location` | `str \| None` | None |
 
 ### `InventoryResult`
 

@@ -21,6 +21,7 @@ module Matrix (
     DepDemands,
     computeScalingVector,
     applyBiosphereMatrix,
+    applyBiosphereMatrixByRow,
     computeInventoryMatrix,
     accumulateDepDemands,
     accumulateDepDemandsWith,
@@ -191,7 +192,14 @@ entry of B for each process scored took nearly all the time of scoring a
 database whose biosphere is large.
 -}
 applyBiosphereMatrix :: Database -> Vector -> Inventory
-applyBiosphereMatrix db supplyVec =
+applyBiosphereMatrix db = M.mapKeysWith (+) brFlow . applyBiosphereMatrixByRow db
+
+{- | The inventory row by row: a flow a process lists at several places, each
+place apart, as a method that locates its factors and a written inventory read
+them.
+-}
+applyBiosphereMatrixByRow :: Database -> Vector -> M.Map BioRow Double
+applyBiosphereMatrixByRow db supplyVec =
     let bioFlowCount = fromIntegral (dbBiosphereCount db) :: Int
         bioFlows = dbBiosphereOrder db
         inventoryVec = U.create $ do
@@ -239,7 +247,7 @@ computeProcessLCIAContributions db scalingVec cfMap =
                 | pid <- [0 .. V.length actIdx - 1]
                 ]
         step acc (SparseTriple flowRow colIdx bioVal) =
-            let flowUUID = bioFlows V.! fromIntegral flowRow
+            let flowUUID = brFlow (bioFlows V.! fromIntegral flowRow)
              in case M.lookup flowUUID cfMap of
                     Nothing -> acc
                     Just cfVal ->

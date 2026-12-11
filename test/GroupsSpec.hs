@@ -120,7 +120,7 @@ fields :: Database
 fields =
     base
         { dbBiosphere = byColumn (U.fromList [SparseTriple r c v | (r, c, v) <- emissions])
-        , dbBiosphereOrder = V.fromList [mkUUID (100 + k) | k <- [0 .. 7]]
+        , dbBiosphereOrder = V.fromList [BioRow (mkUUID (100 + k)) Nothing | k <- [0 .. 7]]
         , dbBiosphereCount = 8
         , dbBioFlows = M.fromList [(bfId f, f) | f <- fieldFlows]
         }

@@ -156,6 +156,7 @@ data InventoryFlowDetail = InventoryFlowDetail
     , ifdUnitName :: Text
     , ifdIsEmission :: Bool -- True for emissions, False for resource extraction
     , ifdCategory :: Text -- Flow category for grouping
+    , ifdLocation :: Maybe Text -- The place its lines state, when not their process's: a flow listed country by country is one line per country
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped InventoryFlowDetail)

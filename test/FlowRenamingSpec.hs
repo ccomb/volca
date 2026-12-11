@@ -467,19 +467,23 @@ renameSpec = do
         map bioFlowId (elementaryLines sdb) `shouldBe` replicate 3 (bfId mercury)
     it "writes an aggregated inventory under the targets, each amount in the target's unit" $ do
         let (_, _, renaming) = renamingWith [mercuryT, radonT] (inventory [mercury, noise, radon] [line mercury "kg" 1, line noise "kg" 1, line radon "kBq" 1])
-        inventoryRenamed renaming (M.fromList [(bfId mercury, 3), (bfId noise, 5), (bfId radon, 2)])
-            `shouldBe` Right (M.fromList [(bfId mercuryT, 3), (bfId noise, 5), (bfId radonT, 2000)])
+        inventoryRenamed renaming (M.fromList [(here mercury, 3), (here noise, 5), (here radon, 2)])
+            `shouldBe` Right (M.fromList [(here mercuryT, 3), (here noise, 5), (here radonT, 2000)])
+    it "keeps in an aggregated inventory the place a renamed flow's lines state" $ do
+        let (_, _, renaming) = renamingWith [mercuryT] (inventory [mercury] [line mercury "kg" 1])
+        inventoryRenamed renaming (M.fromList [(here mercury, 3), (BioRow (bfId mercury) (Just "FR"), 2)])
+            `shouldBe` Right (M.fromList [(here mercuryT, 3), (BioRow (bfId mercuryT) (Just "FR"), 2)])
     it "sums in an aggregated inventory two flows the target names alike, where the unit process writes two lines" $ do
         let mercury' = flow 17 "Mercury" Air air Nothing
             (sdb, _, renaming) = renamingWith [mercuryT] (inventory [mercury, mercury'] [line mercury "kg" 1, line mercury' "kg" 2])
         map bioFlowId (elementaryLines sdb) `shouldBe` [bfId mercuryT, bfId mercuryT]
-        inventoryRenamed renaming (M.fromList [(bfId mercury, 1), (bfId mercury', 2)]) `shouldBe` Right (M.singleton (bfId mercuryT) 3)
+        inventoryRenamed renaming (M.fromList [(here mercury, 1), (here mercury', 2)]) `shouldBe` Right (M.singleton (here mercuryT) 3)
     it "refuses an aggregated inventory summing lines of one flow its renaming converts differently" $ do
         let (_, _, renaming) = renamingWith [mercuryT] (inventory [mercury] [line mercury "kg" 3, line mercury "g" 500])
-        inventoryRenamed renaming (M.singleton (bfId mercury) 3.5) `shouldBe` Left (bfId mercury :| [])
+        inventoryRenamed renaming (M.singleton (here mercury) 3.5) `shouldBe` Left (bfId mercury :| [])
     it "writes an aggregated inventory holding none of a flow its renaming converts differently" $ do
         let (_, _, renaming) = renamingWith [mercuryT] (inventory [mercury, noise] [line mercury "kg" 3, line mercury "g" 500, line noise "kg" 1])
-        inventoryRenamed renaming (M.fromList [(bfId mercury, 0), (bfId noise, 2)]) `shouldBe` Right (M.singleton (bfId noise) 2)
+        inventoryRenamed renaming (M.fromList [(here mercury, 0), (here noise, 2)]) `shouldBe` Right (M.singleton (here noise) 2)
     it "moves an aggregated inventory as the unit processes, when a flow takes another's identifier that flow leaves" $ do
         let lead = flow 12 "Lead" Air air Nothing
             mercuryAsLead = mercuryT{bfId = bfId noise}
@@ -487,7 +491,7 @@ renameSpec = do
             source = inventory [mercury, lead{bfId = bfId noise}] [line mercury "kg" 1, line lead{bfId = bfId noise} "kg" 1]
             (_, rows, renaming) = renamingWith [mercuryAsLead, leadT] source
         decisions rows `shouldBe` [("Lead", "renamed Lead"), ("Mercury", "renamed Mercury")]
-        inventoryRenamed renaming (M.fromList [(bfId mercury, 1), (bfId noise, 2)]) `shouldBe` Right (M.fromList [(bfId noise, 1), (bfId leadT, 2)])
+        inventoryRenamed renaming (M.fromList [(here mercury, 1), (here noise, 2)]) `shouldBe` Right (M.fromList [(here noise, 1), (here leadT, 2)])
     it "writes the database at other values under the decisions taken on the database" $ do
         let (_, _, renaming) = renamingWith [radonT] (inventory [radon] [line radon "kBq" 2])
             withFormula = (line radon "kBq" 3){bioFormula = Just (ExchangeFormula Nothing "a*3")}
@@ -598,3 +602,7 @@ factorSpec = do
     matchTarget = \case
         Matched{mTarget = t} -> Just t
         Unmatched _ -> Nothing
+
+-- A flow's row in an inventory, at no place of its own.
+here :: BiosphereFlow -> BioRow
+here flow = BioRow (bfId flow) Nothing

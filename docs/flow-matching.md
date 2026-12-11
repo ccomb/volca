@@ -126,7 +126,12 @@ named with it does not.
 A method can also locate its lines rather than name them: the EF 3.1 package
 of the JRC writes `ammonia` at 3.02 mol H+ eq/kg without a place and at 0.857
 in France. An `Ammonia` emitted by a French activity takes 0.857 from the
-activity's place. A flow that names its country, `Ammonia, FR`, takes that
+activity's place. A line that states its own place takes that place's factor
+instead, wherever its activity is: the JRC's own processes at `EU+EFTA+UK`
+list their ammonia country by country, and their published scores read each
+line at its country. A line stating no place, or `GLO`, keeps its activity's.
+Such a line is a row of its own in the inventory, which names its place. A
+flow that names its country, `Ammonia, FR`, takes that
 country's line whichever activity emits it, in every medium: the name says
 where the emission happens. A region the method does not locate falls back
 to its country (`CN-SC` reads `CN`), and otherwise to the steps above, where a

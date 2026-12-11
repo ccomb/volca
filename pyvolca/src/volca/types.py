@@ -3355,6 +3355,9 @@ class InventoryFlow:
     extraction). ``flow_id`` is the database UUID; ``compartment`` is the
     medium label (e.g. ``"air/urban air"``) when the source dataset declared
     one. ``category`` is the engine-normalised category used for grouping.
+    ``location`` is the place the flow's lines state when it is not their
+    process's: a process that lists its ammonia country by country gives one
+    row per country.
     """
 
     flow_id: str
@@ -3364,6 +3367,7 @@ class InventoryFlow:
     is_emission: bool
     category: str
     compartment: str | None = None
+    location: str | None = None
 
     @classmethod
     def from_json(cls, d: dict) -> "InventoryFlow":
@@ -3385,6 +3389,7 @@ class InventoryFlow:
             is_emission=d["isEmission"],
             category=d.get("category", ""),
             compartment=compartment,
+            location=d.get("location"),
         )
 
 
