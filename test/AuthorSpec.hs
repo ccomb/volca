@@ -12,6 +12,7 @@ key), and writing then deleting leaves the activity set it started from.
 -}
 module AuthorSpec (spec) where
 
+import Data.Either (fromLeft)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text, isInfixOf)
@@ -111,7 +112,7 @@ spec = do
         it "takes a valid CAS number, and refuses a wrong one or none, saying why" $ do
             let asked flow cas = toFlowEdits (FlowsEditRequest [SetCasAPI flow cas] Nothing Nothing)
                 flow = "00000000-0000-0000-0000-000000000001"
-                refusal = either id (const [])
+                refusal = fromLeft []
             either (const Nothing) (Just . map fst) (asked flow "0007446-09-5") `shouldBe` Just (maybe [] pure (UUID.fromText flow))
             map (length . refusal . asked flow) ["0", "7446-09-6", "", "7446095"] `shouldBe` [1, 1, 1, 1]
             refusal (asked "not-a-flow" "7446-09-5") `shouldBe` ["not a flow identifier: not-a-flow"]
