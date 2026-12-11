@@ -88,7 +88,7 @@ data ExchangeChange = ExchangeChange
 data UncomparedReason
     = -- | One flow written in several units on a side: no sum of kg and g reads as either.
       MixedUnits {muBaseUnits :: ![Text], muOtherUnits :: ![Text]}
-    | -- | Several distinct flows answer to one name on a side.
+    | -- | Several distinct flows answer to one name, or come from one supplier, on a side.
       SeveralFlows {sfBaseFlows :: ![UUID], sfOtherFlows :: ![UUID]}
     deriving (Eq, Show, Generic)
     deriving (ToJSON, ToSchema) via (Stripped UncomparedReason)
@@ -144,8 +144,9 @@ data ChangesQuery = ChangesQuery
 
 {- | Whether an activity already says what one change says.
 
-A line is found the way a comparison pairs it: by its flow and role, else by
-its flow's name, compartment and role when that names one line only.
+A line is found by its flow and role, else by its flow's name, compartment and
+role when that names one line only. A change names no supplier, so unlike a
+comparison it does not find a line whose product was since renamed.
 -}
 data ChangePresence
     = -- | It says what the change made it say; a removed line is no longer there.
