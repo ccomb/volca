@@ -26,6 +26,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), Source, sourceCitation)
+import Database.ActivityEntry (EntryKind (..), EntryText (..), entryText, kindName)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -135,7 +136,7 @@ describeOp namer = \case
     Created activities pids ->
         ("Added " <> counted (length activities) "process" "processes", concat (zipWith created activities pids))
     Replaced target act ->
-        ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"])
+        ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"] <> map (describeEntry . entryText) (aaEntries act))
     Deleted pids ->
         ("Deleted " <> counted (length pids) "process" "processes", map (activityNamed namer) pids)
     Edited target editLines ->
@@ -160,6 +161,7 @@ describeEdit namer (EditLine edit _ before) = case edit of
     SetText (ActivityName name) -> "Name set to " <> quoted name
     SetText (ActivityLocation location) -> "Location set to " <> location
     SetText (ActivityDescription _) -> "Description rewritten"
+    SetText (ActivityStates entry) -> describeEntry (entryText entry)
     SetParameter name parameter -> "Parameter " <> name <> " set to " <> parameterValue parameter
     RemoveParameter name -> "Parameter " <> name <> " removed"
     SetSupplier selector provider -> selected selector <> ": supplier set to " <> activityNamed namer provider
@@ -176,6 +178,16 @@ describeEdit namer (EditLine edit _ before) = case edit of
         Nothing -> ""
         Just LocationNone -> " with no location"
         Just stated -> " in " <> locationCode stated
+
+-- | A section's text is not repeated, as a description's is not: it can run to pages.
+describeEntry :: EntryText -> Text
+describeEntry (EntryText kind name value) =
+    T.toTitle (kindName kind) <> " " <> quoted name <> case (kind, value) of
+        (_, Nothing) -> " removed"
+        (Documentation, Just _) -> " rewritten"
+        (Classification, Just now) -> " set to " <> now
+        (Dates, Just now) -> " set to " <> now
+        (Editions, Just now) -> " set to " <> now
 
 authoredExchange :: Namer -> AuthoredExchange -> Text
 authoredExchange namer = \case

@@ -39,11 +39,11 @@ Editing an imported activity is the other half ('applyExchangeEdits'). A row
 that came in from a database file cannot be re-authored: its identity was
 minted by whichever parser read it, so re-describing it addresses a different
 row. And even if it could be addressed, a description cannot carry back what
-it never expressed – classification, synonyms, parameters, pedigree,
-coproducts. So adjusting an imported inventory names the lines to change and
-leaves everything else exactly as it was. Its name, location and description
-can be restated the same way: an imported row's identity is the one its parser
-minted, which none of them enters.
+it never expressed – synonyms, parameters, pedigree, coproducts. So adjusting an imported inventory names the lines to change and
+leaves everything else exactly as it was. Its name, location and description,
+and what it states about itself ("Database.ActivityEntry"), can be restated
+the same way: an imported row's identity is the one its parser minted, which
+none of them enters.
 -}
 module Database.Author (
     -- * What an author writes
@@ -107,6 +107,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
 
+import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import Types (
@@ -277,6 +278,8 @@ data AuthoredActivity = AuthoredActivity
     , aaProductAmount :: Double
     , aaProductUnit :: Text
     , aaExchanges :: [AuthoredLine]
+    , aaEntries :: [ActivityEntry]
+    -- ^ What it states about itself, which its inventory does not need.
     }
     deriving (Eq, Show)
 
@@ -463,23 +466,24 @@ validateOne ctx a recorded =
 
 buildActivity :: AuthoredActivity -> Text -> [Exchange] -> Activity
 buildActivity a unitLabel exchangeList =
-    Activity
-        { activityName = aaName a
-        , activityDescription = aaDescription a
-        , activityDocumentation = [] -- An authored activity states no source of its own
-        , activitySynonyms = M.empty
-        , activityClassification = M.empty
-        , activityLocation = aaLocation a
-        , activityLocationSource = declaredLocationSource (aaLocation a)
-        , activityUnit = unitLabel
-        , activityLines = packExchanges exchangeList
-        , activityParameters = M.empty
-        , activityNativeType = Nothing
-        , activityNativeId = Nothing
-        , activityFormulaCheck = Nothing
-        , activityDates = noDates
-        , activityEdition = noEdition
-        }
+    applyEntries (aaEntries a) $
+        Activity
+            { activityName = aaName a
+            , activityDescription = aaDescription a
+            , activityDocumentation = []
+            , activitySynonyms = M.empty
+            , activityClassification = M.empty
+            , activityLocation = aaLocation a
+            , activityLocationSource = declaredLocationSource (aaLocation a)
+            , activityUnit = unitLabel
+            , activityLines = packExchanges exchangeList
+            , activityParameters = M.empty
+            , activityNativeType = Nothing
+            , activityNativeId = Nothing
+            , activityFormulaCheck = Nothing
+            , activityDates = noDates
+            , activityEdition = noEdition
+            }
 
 {- | How a complaint names the line it is about. What an author can act on is
 which supplier or which flow, not a position in a list – an API caller may not
@@ -685,6 +689,8 @@ data ActivityText
     | ActivityLocation Text
     | -- | By paragraphs; none at all clears it.
       ActivityDescription [Text]
+    | -- | A documentation section, a classification, a date or a year.
+      ActivityStates ActivityEntry
     deriving (Eq, Show)
 
 {- | Whether a process was written by an author here rather than read from a
@@ -878,7 +884,7 @@ applyOneEdit ctx act edit = case edit of
                     , esWarnings = reWarnings resolved
                     }
     SetText text -> case textCheck text of
-        [] -> Right (stepTo (restateText text act) 1)
+        [] -> Right (stepTo (restateText text act) 1){esWarnings = textWarnings text act}
         errs -> Left errs
     SetParameter name parameter -> case parameterProblems "this process" (activityParameters act) (lineNames act) name parameter of
         [] -> Right (stepTo act{activityParameters = M.insert name parameter (activityParameters act)} 1)
@@ -1076,6 +1082,15 @@ textCheck = \case
     ActivityName name -> ["an activity's name cannot be blank" | T.null (T.strip name)]
     ActivityLocation location -> ["an activity's location cannot be blank" | T.null (T.strip location)]
     ActivityDescription _ -> []
+    ActivityStates _ -> []
+
+-- | What an author is told of a text that changes nothing.
+textWarnings :: ActivityText -> Activity -> [Text]
+textWarnings = \case
+    ActivityName _ -> const []
+    ActivityLocation _ -> const []
+    ActivityDescription _ -> const []
+    ActivityStates entry -> maybeToList . absentEntry entry
 
 restateText :: ActivityText -> Activity -> Activity
 restateText = \case
@@ -1083,6 +1098,7 @@ restateText = \case
     ActivityLocation location ->
         \act -> act{activityLocation = T.strip location, activityLocationSource = declaredLocationSource location}
     ActivityDescription paragraphs -> \act -> act{activityDescription = paragraphs}
+    ActivityStates entry -> applyEntry entry
 
 {- | The lines a selector names, and how many there are. Zero is a refusal: an
 edit that matched nothing did not do what it was asked, and reporting success

@@ -12,9 +12,11 @@ import Control.Lens ((%~), (&))
 import Control.Monad (when)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (Parser)
 import Data.Bifunctor (bimap, first)
-import Data.Either (partitionEithers)
+import Data.Either (fromLeft, partitionEithers)
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
+import Data.Indexing (repeated)
 import Data.JournalFile (Source)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -24,6 +26,7 @@ import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import Database.ActivityEntry (ActivityEntry, EntryKind (..), EntryText (..), kindName, readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
@@ -134,6 +137,10 @@ data ActivityInput = ActivityInput
     { aiName :: Text
     , aiLocation :: Text
     , aiDescription :: [Text]
+    , aiDocumentation :: Maybe [EntryAPI]
+    , aiClassifications :: Maybe [EntryAPI]
+    , aiDates :: Maybe [EntryAPI]
+    , aiEdition :: Maybe [EntryAPI]
     , aiProductName :: Text
     , aiProductAmount :: Double
     , aiProductUnit :: Text
@@ -143,6 +150,31 @@ data ActivityInput = ActivityInput
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivityInput)
+
+{- | One value a process states about itself, in a list of them: a section of
+its documentation by its label, a classification by its system, a date
+(@created@, @lastRevised@, @stated@), or a value of its edition
+(@referenceYear@, @validUntil@, @version@). Null erases it; a value the list
+does not name stays.
+-}
+data EntryAPI = EntryAPI
+    { eyName :: Text
+    , eyValue :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped EntryAPI)
+
+{- | The value has to be there, null included: one left out by mistake would
+erase what it names. A year may come as a number.
+-}
+instance FromJSON EntryAPI where
+    parseJSON = withObject "EntryAPI" $ \o -> EntryAPI <$> o .: "name" <*> (o .: "value" >>= stated)
+      where
+        stated :: Value -> Parser (Maybe Text)
+        stated = \case
+            Null -> pure Nothing
+            number@(Number _) -> Just . T.pack . show <$> (parseJSON number :: Parser Int)
+            other -> Just <$> parseJSON other
 
 -- | A batch of activities to write, and why, if the author says.
 data ActivityWriteRequest = ActivityWriteRequest
@@ -288,6 +320,8 @@ Once every change is in, each line whose formula no longer gives its amount
 takes the formula's value, and the answer lists those lines.
 
 A text left unstated stays as it is. A description of no paragraphs clears it.
+A documentation section, a classification, a date or a year stays unless it is
+listed, and null erases it.
 
 Added lines are resolved exactly as written ones are – same provider lookup,
 same unit rules – because an inventory should not be able to tell how a line
@@ -302,6 +336,10 @@ data ExchangeEditRequest = ExchangeEditRequest
     , eerSetName :: Maybe Text
     , eerSetLocation :: Maybe Text
     , eerSetDescription :: Maybe [Text]
+    , eerSetDocumentation :: [EntryAPI]
+    , eerSetClassifications :: [EntryAPI]
+    , eerSetDates :: [EntryAPI]
+    , eerSetEdition :: [EntryAPI]
     , eerSetParameters :: [SetParameterAPI]
     , eerSetFormulas :: [SetFormulaAPI]
     , eerSetPrices :: [SetPriceAPI]
@@ -332,6 +370,10 @@ instance FromJSON ExchangeEditRequest where
             <*> o .:? "setName"
             <*> o .:? "setLocation"
             <*> o .:? "setDescription"
+            <*> o .:? "setDocumentation" .!= []
+            <*> o .:? "setClassifications" .!= []
+            <*> o .:? "setDates" .!= []
+            <*> o .:? "setEdition" .!= []
             <*> o .:? "setParameters" .!= []
             <*> o .:? "setFormulas" .!= []
             <*> o .:? "setPrices" .!= []
@@ -351,7 +393,7 @@ data ExchangeEditResponse = ExchangeEditResponse
     , eepAmountsSet :: [Int]
     , eepAdded :: Int
     , eepTextsSet :: [Text]
-    -- ^ The texts rewritten: @name@, @location@, @description@.
+    -- ^ The texts rewritten: @name@, @location@, @description@, or a kind of entry and its name, @documentation: Technology@.
     , eepFormulasSet :: [Int]
     , eepPricesSet :: [Int]
     , eepDryMassesSet :: [Int]
@@ -484,9 +526,8 @@ toAuthoredActivitiesTyped amountFrom inputs = case partitionEithers (zipWith (to
     (errs, _) -> Left (concat errs)
 
 toAuthoredActivity :: (AddedList -> Int -> AmountFrom) -> ActivityInput -> Either [Text] AuthoredActivity
-toAuthoredActivity amountFrom ai = case partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai] of
-    (errs@(_ : _), _) -> Left (map here (concat errs))
-    ([], exchanges) ->
+toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries) of
+    (([], exchanges), Right stated) ->
         Right
             AuthoredActivity
                 { aaName = aiName ai
@@ -496,9 +537,30 @@ toAuthoredActivity amountFrom ai = case partitionEithers [(\exchange -> Authored
                 , aaProductAmount = aiProductAmount ai
                 , aaProductUnit = aiProductUnit ai
                 , aaExchanges = exchanges
+                , aaEntries = stated
                 }
+    ((errs, _), stated) -> Left (map here (concat errs <> fromLeft [] stated))
   where
+    entries :: Either [Text] [ActivityEntry]
+    entries =
+        toEntries
+            [ (Documentation, fromMaybe [] (aiDocumentation ai))
+            , (Classification, fromMaybe [] (aiClassifications ai))
+            , (Dates, fromMaybe [] (aiDates ai))
+            , (Editions, fromMaybe [] (aiEdition ai))
+            ]
     here msg = aiName ai <> " {" <> aiLocation ai <> "}: " <> msg
+
+{- | The entries these lists state, or everything wrong with them. One stated
+twice is refused: the second would undo the first without a word.
+-}
+toEntries :: [(EntryKind, [EntryAPI])] -> Either [Text] [ActivityEntry]
+toEntries lists = case (partitionEithers (map readEntry stated), repeated [(kindName (etKind e), T.strip (etName e)) | e <- stated]) of
+    (([], entries), []) -> Right entries
+    ((errs, _), twice) -> Left (errs <> ["the " <> kind <> " entry \"" <> name <> "\" is given twice" | (kind, name) <- twice])
+  where
+    stated :: [EntryText]
+    stated = [EntryText kind (eyName e) (eyValue e) | (kind, list) <- lists, e <- list]
 
 toTechInput :: TechInputAPI -> AuthoredExchange
 toTechInput ti =
@@ -601,12 +663,21 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
             <> map toSetSupplier (eerSetSuppliers req)
             <> [(`AddExchange` amountFrom (Added list) i) <$> line | ((list, i), line) <- addedLines req]
             <> map (Right . SetText) texts
+            <> either (pure . Left) (map (Right . SetText . ActivityStates)) entries
             <> map (Right . RemoveParameter) (eerRemoveParameters req)
     texts =
         concat
             [ ActivityName <$> maybeToList (eerSetName req)
             , ActivityLocation <$> maybeToList (eerSetLocation req)
             , ActivityDescription <$> maybeToList (eerSetDescription req)
+            ]
+    entries :: Either [Text] [ActivityEntry]
+    entries =
+        toEntries
+            [ (Documentation, eerSetDocumentation req)
+            , (Classification, eerSetClassifications req)
+            , (Dates, eerSetDates req)
+            , (Editions, eerSetEdition req)
             ]
     toSetAmount i sa = SetAmount <$> toSelector (saSelect sa) <*> pure (saAmount sa) <*> pure (amountFrom SetAmounts i) <*> spreadEdit sa
     spreadEdit sa = case (saSpread sa, saRemoveSpread sa) of

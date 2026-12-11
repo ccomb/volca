@@ -17,12 +17,14 @@ module ActivityWriteHandlerSpec (spec, withWritableDb, withDb, buildFixture, upl
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (forM_, void)
-import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), decode, eitherDecode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy.Char8 as BSL
-import Data.List (find, isInfixOf)
+import Data.Either (isLeft)
+import Data.List (find, isInfixOf, sort)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Servant (ServerError, errBody, errHTTPCode, getResponse, runHandler)
@@ -43,6 +45,7 @@ import API.Types (
     BioExchangeAPI (..),
     DatabaseExportRequest (..),
     DatabaseHistoryEntry (..),
+    EntryAPI (..),
     ExchangeEditRequest (..),
     ExchangeEditResponse (..),
     ExchangeSelectorAPI (..),
@@ -69,6 +72,9 @@ import Types (
     BuildInputs (..),
     Compartment (..),
     Database (..),
+    DatasetDates (..),
+    DocSection (..),
+    Edition (..),
     Exchange (..),
     ExchangeProperties (..),
     FileReading (..),
@@ -94,6 +100,7 @@ import Types (
     noEdition,
     noProperties,
     packExchanges,
+    yearNumber,
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
@@ -390,6 +397,98 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
             described <- edit env "authored" (keyOf cheese) noEdits{eerSetDescription = Just ["A note."]}
             either (expectationFailure . ("expected its description to change: " <>) . showErr) (const (pure ())) described
 
+    it "sets what a process states about itself, on every product, and leaves the rest" $
+        withDb buildTwoProducts uploadedConfig $ \env -> do
+            res <-
+                edit env "authored" supplierPid $
+                    noEdits
+                        { eerSetDocumentation = [EntryAPI "Technology" (Just "Machine milking.")]
+                        , eerSetClassifications = [EntryAPI "ISIC" (Just "0141")]
+                        , eerSetDates = [EntryAPI "created" (Just "2025-11-02")]
+                        , eerSetEdition = [EntryAPI "referenceYear" (Just "2025")]
+                        }
+            either (expectationFailure . ("expected the edit to land: " <>) . showErr) (\r -> eepTextsSet r `shouldBe` ["documentation: Technology", "classification: ISIC", "date: created", "edition: referenceYear"]) res
+            rows <- activitiesOf env "authored"
+            map statedBy rows `shouldBe` replicate 2 (["Machine milking."], ["0141"], Just "2025-11-02", Just 2025)
+
+    it "warns of a section to erase that the process does not have" $
+        withWritableDb $ \env -> do
+            res <- edit env "authored" supplierPid noEdits{eerSetDocumentation = [EntryAPI "Tecnology" Nothing]}
+            either (expectationFailure . showErr) (\r -> eepWarnings r `shouldSatisfy` any (T.isInfixOf "Tecnology")) res
+
+    it "refuses one section given twice, and the system model, which is the database's" $
+        withWritableDb $ \env -> do
+            twice <- edit env "authored" supplierPid noEdits{eerSetDocumentation = [EntryAPI "Technology" (Just "A."), EntryAPI "Technology " (Just "B.")]}
+            void twice `shouldSatisfy` refusedWith "twice"
+            res <- create env "authored" [cheese{aiDocumentation = Just [EntryAPI "System model" (Just "Cut-off")]}]
+            either errHTTPCode (const 200) res `shouldBe` 400
+            written <- filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            length written `shouldBe` 0
+
+    it "writes what a new process states about itself, and a rewrite keeps what it does not restate" $
+        withWritableDb $ \env -> do
+            let documented = cheese{aiDocumentation = Just [EntryAPI "Technology" (Just "Pressed.")], aiClassifications = Just [EntryAPI "ISIC" (Just "1050")], aiEdition = Just [EntryAPI "referenceYear" (Just "2025")]}
+                stated = map statedBy . filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [documented]
+            stated `shouldReturn` [(["Pressed."], ["1050"], Nothing, Just 2025)]
+            _ <- replace env "authored" (keyOf cheese) cheese
+            stated `shouldReturn` [(["Pressed."], ["1050"], Nothing, Just 2025)]
+            _ <- replace env "authored" (keyOf cheese) cheese{aiDocumentation = Just [EntryAPI "Technology" (Just "Brined.")], aiClassifications = Just [EntryAPI "ISIC" Nothing]}
+            stated `shouldReturn` [(["Brined."], [], Nothing, Just 2025)]
+
+    it "reads a process written before it could state these, and refuses a value left out" $ do
+        let body = "{\"name\":\"a\",\"location\":\"FR\",\"description\":[],\"productName\":\"p\",\"productAmount\":1,\"productUnit\":\"kg\",\"inputs\":[],\"biosphere\":[],\"wasteOutputs\":[]}"
+            entry = fmap (\e -> (eyName e, eyValue e)) . eitherDecode
+        fmap aiName (eitherDecode body) `shouldBe` Right "a"
+        entry "{\"name\":\"referenceYear\",\"value\":2025}" `shouldBe` Right ("referenceYear", Just "2025")
+        entry "{\"name\":\"Technology\",\"value\":null}" `shouldBe` Right ("Technology", Nothing)
+        entry "{\"name\":\"Technology\"}" `shouldSatisfy` isLeft
+
+    it "gives each process of a batch what it states itself" $
+        withWritableDb $ \env -> do
+            let other = cheese{aiName = "butter, at dairy", aiDocumentation = Just [EntryAPI "Technology" (Just "Churned.")]}
+                statedOf name = map statedBy . filter ((== name) . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [cheese, other]
+            statedOf "cheese, at dairy" `shouldReturn` [([], [], Nothing, Nothing)]
+            statedOf "butter, at dairy" `shouldReturn` [(["Churned."], [], Nothing, Nothing)]
+
+    it "leaves what the other products of the activity state, and warns of a value to erase that it does not have" $
+        withWritableDb $ \env -> do
+            let saying text = Just [EntryAPI "Technology" (Just text)]
+                whey = cheese{aiProductName = "whey"}
+                sections = sort . map (map docText . activityDocumentation) . filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [cheese{aiDocumentation = saying "A."}, whey{aiDocumentation = saying "B."}]
+            sections `shouldReturn` [["A."], ["B."]]
+            res <- replace env "authored" (keyOf cheese) cheese{aiDocumentation = saying "C.", aiClassifications = Just [EntryAPI "ISIC" Nothing]}
+            sections `shouldReturn` [["B."], ["C."]]
+            either (expectationFailure . showErr) (\r -> awpWarnings r `shouldSatisfy` any (T.isInfixOf "ISIC")) res
+
+    it "takes each list under its own name, from a tool call as from a request" $
+        withWritableDb $ \env -> do
+            let entry name value = object ["name" .= (name :: Text), "value" .= (value :: Text)]
+                lists prefix =
+                    [ (prefix "documentation", toJSON [entry "Technology" "Pressed."])
+                    , (prefix "classifications", toJSON [entry "ISIC" "1050"])
+                    , (prefix "dates", toJSON [entry "created" "2025-11-02"])
+                    , (prefix "edition", toJSON [entry "referenceYear" "2025"])
+                    ]
+                said = (["Pressed."], ["1050"], Just "2025-11-02", Just 2025)
+                statedOf name = map statedBy . filter ((== name) . activityName) <$> activitiesOf env "authored"
+                tool name args = callTool anonymous (aeDbManager env) [] Nothing Nothing noRequestId name (KM.fromList (("database", String "authored") : args))
+                cheeseFields = [("name", String "cheese, at dairy"), ("location", String "FR"), ("product_name", String "cheese"), ("product_amount", Number 1), ("product_unit", String "kg")]
+            _ <- tool "create_activities" [("activities", toJSON [Object (KM.fromList (cheeseFields <> lists id))])]
+            statedOf "cheese, at dairy" `shouldReturn` [said]
+            _ <- tool "edit_exchanges" (("process_id", String supplierPid) : lists ("set_" <>))
+            supplierStates <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            supplierStates `shouldSatisfy` elem said
+            let erased name = object ["name" .= (name :: Text), "value" .= Null]
+            _ <- tool "edit_exchanges" [("process_id", String supplierPid), ("set_documentation", toJSON [erased "Technology"]), ("set_edition", toJSON [erased "referenceYear"])]
+            afterErasing <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            afterErasing `shouldSatisfy` elem ([], ["1050"], Just "2025-11-02", Nothing)
+            let requested = eitherDecode (encode (object ["setDocumentation" .= [entry "a" "1"], "setClassifications" .= [entry "b" "2"], "setDates" .= [entry "c" "3"], "setEdition" .= [entry "d" "4"]]))
+            fmap (\r -> map (map eyName) [eerSetDocumentation r, eerSetClassifications r, eerSetDates r, eerSetEdition r]) requested
+                `shouldBe` Right [["a"], ["b"], ["c"], ["d"]]
+
     it "refuses an edit that names nothing instead of rebuilding for nothing" $
         withWritableDb $ \env -> do
             res <- edit env "authored" supplierPid noEdits
@@ -408,6 +507,15 @@ activitiesOf env dbName = maybe [] (V.toList . dbActivities . ldDatabase) <$> ge
 
 textsOf :: Activity -> (Text, LocationSource, [Text])
 textsOf a = (activityLocation a, activityLocationSource a, activityDescription a)
+
+-- | What a process states about itself: its documentation, classifications, creation day and reference year.
+statedBy :: Activity -> ([Text], [Text], Maybe String, Maybe Int)
+statedBy a =
+    ( map docText (activityDocumentation a)
+    , M.elems (activityClassification a)
+    , show <$> datesCreated (activityDates a)
+    , yearNumber <$> edReferenceYear (activityEdition a)
+    )
 
 create :: AppEnv -> Text -> [ActivityInput] -> IO (Either ServerError ActivityWriteResponse)
 create env dbName activities =
@@ -433,6 +541,10 @@ noEdits =
         , eerSetName = Nothing
         , eerSetLocation = Nothing
         , eerSetDescription = Nothing
+        , eerSetDocumentation = []
+        , eerSetClassifications = []
+        , eerSetDates = []
+        , eerSetEdition = []
         , eerSetParameters = []
         , eerSetFormulas = []
         , eerSetPrices = []
@@ -670,6 +782,10 @@ cheese =
         { aiName = "cheese, at dairy"
         , aiLocation = "FR"
         , aiDescription = []
+        , aiDocumentation = Nothing
+        , aiClassifications = Nothing
+        , aiDates = Nothing
+        , aiEdition = Nothing
         , aiProductName = "cheese"
         , aiProductAmount = 1
         , aiProductUnit = "kg"

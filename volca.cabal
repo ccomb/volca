@@ -76,6 +76,7 @@ library
                      , Database
                      , Database.Manager
                      , Database.Allocation
+                     , Database.ActivityEntry
                      , Database.Author
                      , Database.Rebuild
                      , Database.Child
@@ -496,6 +497,7 @@ test-suite lca-tests
                      , DeriveSpec
                      , SourceBlockSpec
                      , SystemModelSpec
+                     , ActivityEntrySpec
                      , AuthorSpec
                      , JournalFileSpec
                      , JournalSpec

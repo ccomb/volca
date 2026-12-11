@@ -912,6 +912,7 @@ porridge milled =
         , aaProductAmount = 1
         , aaProductUnit = "kg"
         , aaExchanges = [AuthoredLine (AuthoredTechInput milled 0.5 Nothing Nothing Nothing) FromCall]
+        , aaEntries = []
         }
 
 bakery :: [Text]

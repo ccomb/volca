@@ -629,6 +629,15 @@ data WithheldExchanges = WithheldExchanges
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped WithheldExchanges)
 
+-- | When a dataset says its data holds, and which version of it this is.
+data EditionAPI = EditionAPI
+    { edaReferenceYear :: Maybe Int -- The year the data stands for, or the first of its period
+    , edaValidUntil :: Maybe Int -- The last year it holds for
+    , edaVersion :: Maybe Text -- As ILCD writes one, 01.02.003
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped EditionAPI)
+
 -- | Activity information optimized for API responses
 data ActivityForAPI = ActivityForAPI
     { pfaProcessId :: Text -- ProcessId format: "activityUUID_productUUID"
@@ -636,6 +645,7 @@ data ActivityForAPI = ActivityForAPI
     , pfaDescription :: [Text] -- Description par paragraphes
     , pfaDocumentation :: [DocSection] -- Provenance the dataset states about itself (source, technology, review); empty when the format records none
     , pfaDates :: DatasetDates -- The days the dataset says it was created, last revised, or written without saying which
+    , pfaEdition :: EditionAPI -- The years the dataset's data holds for, and its version
     , pfaSynonyms :: M.Map Text (S.Set Text) -- Synonymes par langue
     , pfaClassifications :: M.Map Text Text -- Classifications (ISIC, CPC, etc.)
     , pfaLocation :: Text

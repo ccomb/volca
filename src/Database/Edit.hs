@@ -80,7 +80,7 @@ import Data.List (nub, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -93,11 +93,12 @@ import System.FilePath ((</>))
 import Config (DatabaseConfig (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
 import Database (Geographies)
+import Database.ActivityEntry (EntryText (..), absentEntry, entryText, kindName)
 import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
 import Database.Author (
     ActivityText (..),
     AuthorContext (..),
-    AuthoredActivity,
+    AuthoredActivity (..),
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector,
@@ -820,8 +821,13 @@ judgeWrite manager dbName verb authored =
                     (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
                     maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
                     required
-                    JudgedWrite ctx resolved warnings <$> operation resolved
+                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved)) <$> operation resolved
   where
+    nothingToErase :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
+    nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` before) (aaEntries activity))
+      where
+        before :: Activity
+        before = fromMaybe (riActivity insert) (either (const Nothing) (getActivity db) (resolveProcess db (processRefText (riKey insert))))
     -- A replace keeps the identity of the process it addresses, whichever
     -- spelling of its unit the body states.
     addressed :: Database -> Maybe ProcessRef
@@ -847,7 +853,7 @@ data EditReport = EditReport
     , erAmountsSet :: [Int]
     , erAdded :: Int
     , erTextsSet :: [Text]
-    -- ^ The texts rewritten, spelt as a request names them: @name@, @location@, @description@.
+    -- ^ The texts rewritten: @name@, @location@, @description@, or a kind of entry and its name, @documentation: Technology@.
     , erFormulasSet :: [Int]
     , erPricesSet :: [Int]
     , erDryMassesSet :: [Int]
@@ -1126,6 +1132,7 @@ textField = \case
     ActivityName _ -> "name"
     ActivityLocation _ -> "location"
     ActivityDescription _ -> "description"
+    ActivityStates entry -> let EntryText kind name _ = entryText entry in kindName kind <> ": " <> name
 
 {- | The two refusals only a verb can name: creating over a process that is
 already there, and rewriting one that is not. Checked before the mutation so

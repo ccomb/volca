@@ -8,7 +8,8 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
+import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
+import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
 import Database.History
 import Database.Journal (Change (..), EditLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
 import TestHelpers (modelDividingBy)
@@ -24,6 +25,7 @@ bread =
         , aaProductAmount = 1
         , aaProductUnit = "kg"
         , aaExchanges = []
+        , aaEntries = []
         }
 
 flowId :: UUID.UUID
@@ -68,6 +70,11 @@ spec = describe "Database.History" $ do
                        , ("Changed 2 database parameters", ["distance changed from 120.0 km to 90.0 km", "new added: 1.0 km"])
                        , ("Deleted 1 process", ["\"a_b\""])
                        ]
+
+    it "names each value a process states about itself that an edit sets or removes" $ do
+        let stating kind name set = either (error . T.unpack) (\entry -> EditLine (SetText (ActivityStates entry)) 1 (Prior [])) (readEntry (EntryText kind name set))
+        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Edited "a_b" [stating Documentation "Technology" (Just "Pressed."), stating Classification "ISIC" (Just "1050"), stating Dates "created" Nothing, stating Editions "referenceYear" (Just "2025")]))])
+            `shouldBe` [["Documentation \"Technology\" rewritten", "Classification \"ISIC\" set to 1050", "Date \"created\" removed", "Edition \"referenceYear\" set to 2025"]]
 
     it "marks an amount set that the person typed" $
         map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Edited "a_b" [EditLine (SetAmount (SelectBiosphere flowId) 3 TypedByPerson KeepSpread) 1 (Prior [1.2])]))])

@@ -1,0 +1,196 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- |
+Module      : Database.ActivityEntry
+Description : What a process states about itself, one value at a time
+
+A process carries documentation sections, classifications, dates and an
+edition beside its inventory. None of them moves a score, and each is set or
+erased alone, by its name, so correcting one never loses the others.
+
+An entry is built by 'readEntry' only, from the words a request or a journal
+states it in, or by 'dateEntries': one that names nothing, or whose value does
+not read, does not exist.
+-}
+module Database.ActivityEntry (
+    ActivityEntry,
+    EntryKind (..),
+    EntryText (..),
+    readEntry,
+    entryText,
+    kindName,
+    parseKind,
+    applyEntry,
+    applyEntries,
+    absentEntry,
+    dateEntries,
+    keepEntries,
+) where
+
+import Control.Monad ((>=>))
+import Data.List (find)
+import qualified Data.Map.Strict as M
+import Data.Maybe (isJust, isNothing)
+import Data.Text (Text)
+import qualified Data.Text as T
+import Data.Time.Calendar (Day)
+import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
+
+import Types (
+    Activity (..),
+    DatasetDates (..),
+    DatasetVersion,
+    DocSection (..),
+    Edition (..),
+    Year,
+    dottedVersion,
+    mkYear,
+    systemModelLabel,
+    wholeNumber,
+    writtenDatasetVersion,
+    yearNumber,
+ )
+
+-- | One value a process states about itself, or that it states none.
+data ActivityEntry
+    = Section Text (Maybe Text)
+    | ClassifiedIn Text (Maybe Text)
+    | Dated DateField (Maybe Day)
+    | ReferenceYear (Maybe Year)
+    | ValidUntil (Maybe Year)
+    | Version (Maybe DatasetVersion)
+    deriving (Eq, Show)
+
+data DateField = Created | LastRevised | Stated
+    deriving (Eq, Show, Enum, Bounded)
+
+-- | Which list of a process an entry belongs to.
+data EntryKind = Documentation | Classification | Dates | Editions
+    deriving (Eq, Show, Enum, Bounded)
+
+-- | The word a journal and an answer name the kind by.
+kindName :: EntryKind -> Text
+kindName = \case
+    Documentation -> "documentation"
+    Classification -> "classification"
+    Dates -> "date"
+    Editions -> "edition"
+
+parseKind :: Text -> Maybe EntryKind
+parseKind word = find ((== word) . kindName) [minBound .. maxBound]
+
+-- | An entry in words: its list, its name there, and its value, or none to erase it.
+data EntryText = EntryText
+    { etKind :: EntryKind
+    , etName :: Text
+    , etValue :: Maybe Text
+    }
+    deriving (Eq, Show)
+
+readEntry :: EntryText -> Either Text ActivityEntry
+readEntry (EntryText kind rawName rawValue)
+    | T.null name = Left ("a " <> kindName kind <> " entry needs a name")
+    | value == Just "" = Left (named <> " has a blank value: null erases it")
+    | otherwise = case kind of
+        Documentation
+            | name == systemModelLabel -> Left "the system model belongs to the whole database, and its settings state it"
+            | otherwise -> Right (Section name value)
+        Classification -> Right (ClassifiedIn name value)
+        Dates -> case find ((== name) . dateName) [minBound .. maxBound] of
+            Just field -> Dated field <$> reading "a day, such as 2025-11-02" (iso8601ParseM . T.unpack)
+            Nothing -> Left (named <> " is not one of " <> T.intercalate ", " (map dateName [minBound .. maxBound]))
+        Editions -> case name of
+            "referenceYear" -> ReferenceYear <$> reading aYear (wholeNumber >=> mkYear)
+            "validUntil" -> ValidUntil <$> reading aYear (wholeNumber >=> mkYear)
+            "version" -> Version <$> reading "a version, such as 01.00.000" dottedVersion
+            _ -> Left (named <> " is not one of referenceYear, validUntil, version")
+  where
+    name, named, aYear :: Text
+    name = T.strip rawName
+    named = "the " <> kindName kind <> " entry \"" <> name <> "\""
+    aYear = "a year, such as 2025"
+    value :: Maybe Text
+    value = T.strip <$> rawValue
+    reading :: Text -> (Text -> Maybe a) -> Either Text (Maybe a)
+    reading expected parse = traverse (\stated -> maybe (Left (named <> " is not " <> expected <> ": " <> stated)) Right (parse stated)) value
+
+-- | The words 'readEntry' reads the entry back from.
+entryText :: ActivityEntry -> EntryText
+entryText = \case
+    Section label value -> EntryText Documentation label value
+    ClassifiedIn system value -> EntryText Classification system value
+    Dated field day -> EntryText Dates (dateName field) (T.pack . iso8601Show <$> day)
+    ReferenceYear year -> EntryText Editions "referenceYear" (shownYear <$> year)
+    ValidUntil year -> EntryText Editions "validUntil" (shownYear <$> year)
+    Version version -> EntryText Editions "version" (writtenDatasetVersion <$> version)
+  where
+    shownYear :: Year -> Text
+    shownYear = T.pack . show . yearNumber
+
+dateName :: DateField -> Text
+dateName = \case
+    Created -> "created"
+    LastRevised -> "lastRevised"
+    Stated -> "stated"
+
+dateOf :: DateField -> DatasetDates -> Maybe Day
+dateOf = \case
+    Created -> datesCreated
+    LastRevised -> datesLastRevised
+    Stated -> datesStated
+
+-- | A section set takes the place of the first of its label, and the others of that label go.
+applyEntry :: ActivityEntry -> Activity -> Activity
+applyEntry entry act = case entry of
+    Section label Nothing -> act{activityDocumentation = filter (not . labelled label) (activityDocumentation act)}
+    Section label (Just text) -> act{activityDocumentation = setSection (DocSection label text) (activityDocumentation act)}
+    ClassifiedIn system value -> act{activityClassification = M.alter (const value) system (activityClassification act)}
+    Dated Created day -> act{activityDates = (activityDates act){datesCreated = day}}
+    Dated LastRevised day -> act{activityDates = (activityDates act){datesLastRevised = day}}
+    Dated Stated day -> act{activityDates = (activityDates act){datesStated = day}}
+    ReferenceYear year -> act{activityEdition = (activityEdition act){edReferenceYear = year}}
+    ValidUntil year -> act{activityEdition = (activityEdition act){edValidUntil = year}}
+    Version version -> act{activityEdition = (activityEdition act){edVersion = version}}
+
+applyEntries :: [ActivityEntry] -> Activity -> Activity
+applyEntries entries act = foldl' (flip applyEntry) act entries
+
+setSection :: DocSection -> [DocSection] -> [DocSection]
+setSection section sections = before <> (section : filter (not . labelled (docLabel section)) after)
+  where
+    (before, after) = break (labelled (docLabel section)) sections
+
+labelled :: Text -> DocSection -> Bool
+labelled label = (== label) . docLabel
+
+-- | Why erasing this entry changes nothing: the process states no such value.
+absentEntry :: ActivityEntry -> Activity -> Maybe Text
+absentEntry entry act
+    | isNothing (etValue words') && not held = Just ("this process has no " <> kindName (etKind words') <> " \"" <> etName words' <> "\" to erase")
+    | otherwise = Nothing
+  where
+    words' :: EntryText
+    words' = entryText entry
+    held :: Bool
+    held = case entry of
+        Section label _ -> any (labelled label) (activityDocumentation act)
+        ClassifiedIn system _ -> M.member system (activityClassification act)
+        Dated field _ -> isJust (dateOf field (activityDates act))
+        ReferenceYear _ -> isJust (edReferenceYear (activityEdition act))
+        ValidUntil _ -> isJust (edValidUntil (activityEdition act))
+        Version _ -> isJust (edVersion (activityEdition act))
+
+-- | The entries that take the first dates to the second, one per date that differs.
+dateEntries :: DatasetDates -> DatasetDates -> [ActivityEntry]
+dateEntries before after = [Dated field (dateOf field after) | field <- [minBound .. maxBound], dateOf field before /= dateOf field after]
+
+-- | A process rewritten, with what the one it replaces states about itself.
+keepEntries :: Activity -> Activity -> Activity
+keepEntries replaced act =
+    act
+        { activityDocumentation = activityDocumentation replaced
+        , activityClassification = activityClassification replaced
+        , activityDates = activityDates replaced
+        , activityEdition = activityEdition replaced
+        }

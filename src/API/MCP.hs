@@ -670,6 +670,10 @@ paramsToSchema ps =
         "remove" -> selectorItemSchema
         "set_amounts" -> setAmountItemSchema
         "set_formulas" -> setFormulaItemSchema
+        "set_documentation" -> documentationItemSchema
+        "set_classifications" -> classifiedItemSchema
+        "set_dates" -> dateItemSchema
+        "set_edition" -> editionItemSchema
         "set_prices" -> setPriceItemSchema
         "set_dry_masses" -> setDryMassItemSchema
         "set_wet_masses" -> setWetMassItemSchema
@@ -826,6 +830,21 @@ paramsToSchema ps =
             , "required" .= (["product", "price"] :: [Text])
             ]
 
+    documentationItemSchema = entrySchema "Section: Technology, Time period, Geography, Published in, or any other heading" "Its text"
+    classifiedItemSchema = entrySchema "Classification system, e.g. ISIC rev.4 ecoinvent" "Value within the system"
+    dateItemSchema = entrySchema "created | lastRevised | stated (a date the source does not say the meaning of)" "The day, YYYY-MM-DD"
+    editionItemSchema = entrySchema "referenceYear (the year the data stands for, or the first of its period) | validUntil (the last year it holds for) | version" "The year, or the version (01.00.000)"
+    entrySchema nameDesc valueDesc =
+        object
+            [ "type" .= ("object" :: Text)
+            , "properties"
+                .= object
+                    [ "name" .= stringField nameDesc
+                    , "value" .= object ["type" .= (["string", "null"] :: [Text]), "description" .= (valueDesc <> ", or null to erase it" :: Text)]
+                    ]
+            , "required" .= (["name", "value"] :: [Text])
+            ]
+
     setDryMassItemSchema =
         object
             [ "type" .= ("object" :: Text)
@@ -912,6 +931,10 @@ paramsToSchema ps =
                     [ "name" .= stringField "Name of the process, e.g. \"bread production, at bakery\""
                     , "location" .= stringField "Location code, e.g. FR"
                     , "description" .= object ["type" .= ("array" :: Text), "items" .= object ["type" .= ("string" :: Text)], "description" .= ("One string per paragraph" :: Text)]
+                    , "documentation" .= arrayOf documentationItemSchema
+                    , "classifications" .= arrayOf classifiedItemSchema
+                    , "dates" .= arrayOf dateItemSchema
+                    , "edition" .= arrayOf editionItemSchema
                     , "product_name" .= stringField "Name of the reference product"
                     , "product_amount" .= numberField "Amount of the reference product the lines are stated for, usually 1"
                     , "product_unit" .= stringField "Unit of the reference product, e.g. kg"
@@ -3040,6 +3063,10 @@ activityInputOf element
             <$> requireText "name" element
             <*> requireText "location" element
             <*> parseArrayArg "description" Nothing element
+            <*> (Just <$> parseArrayArg "documentation" Nothing element)
+            <*> (Just <$> parseArrayArg "classifications" Nothing element)
+            <*> (Just <$> parseArrayArg "dates" Nothing element)
+            <*> (Just <$> parseArrayArg "edition" Nothing element)
             <*> requireText "product_name" element
             <*> requireNumber "product_amount" element
             <*> requireText "product_unit" element
@@ -3048,7 +3075,7 @@ activityInputOf element
             <*> parseArrayArg "waste_outputs" Nothing element
   where
     activityFields :: [Text]
-    activityFields = ["name", "location", "description", "product_name", "product_amount", "product_unit", "inputs", "biosphere", "waste_outputs"]
+    activityFields = ["name", "location", "description", "documentation", "classifications", "dates", "edition", "product_name", "product_amount", "product_unit", "inputs", "biosphere", "waste_outputs"]
 
 {- | The tool that changes a process's data. It assembles the same request the
 HTTP endpoint reads and goes through the same domain call, so what an assistant
@@ -3122,6 +3149,10 @@ exchangeEditRequestOf args =
         <*> optionalText "set_name" args
         <*> optionalText "set_location" args
         <*> optionalDescription
+        <*> parseArrayArg "set_documentation" Nothing args
+        <*> parseArrayArg "set_classifications" Nothing args
+        <*> parseArrayArg "set_dates" Nothing args
+        <*> parseArrayArg "set_edition" Nothing args
         <*> parseArrayArg "set_parameters" Nothing args
         <*> parseArrayArg "set_formulas" Nothing args
         <*> parseArrayArg "set_prices" Nothing args
