@@ -21,6 +21,10 @@ production amount     1
 reference product     <product>
 location              GLO
 unit                  kilogram
+documentation: Technology   <the section's text>
+classification: ISIC        <the class>
+date: created               2025-11-02
+edition: referenceYear      2025
 Parameters
 name   amount   formula ...
 Exchanges
@@ -39,6 +43,14 @@ formula Python cannot state is written as its value and the warnings name it.
 An activity's @Parameters@ row names no group, which Brightway reads as the
 activity's own. Brightway recomputes a line's formula only in an activity with
 parameters of its own, which the warnings say of the others.
+
+== What a process states about itself
+
+Its documentation sections, classifications, dates and years are written one
+to a row, under a key 'Database.ActivityEntry' names them by: Brightway keeps
+any key it does not know on the activity. Excel holds so many rows to a sheet,
+and a database that needs them all for its processes is written without these
+rows, which the warnings say.
 
 == Determinism
 
@@ -79,6 +91,8 @@ module BrightwayExcel.Writer (
 
     -- * Exposed for testing
     Cell (..),
+    Fitted (..),
+    fitted,
     sheetRows,
     formatAmount,
     renderCategories,
@@ -95,6 +109,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Database.ActivityEntry (EntryText (..), entryKey, entryText, statedEntries, withoutEntries)
 import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 
 import Amount (readAmount)
@@ -174,7 +189,8 @@ renderWorkbookWithWarnings cfg db = do
             ]
     pure
         ( workbook
-        , wasteManifest (wcDependencies cfg) db
+        , ftNotes sheet
+            <> wasteManifest (wcDependencies cfg) db
             <> unnamedWarnings (Suppliers FollowsFlows (wcDependencies cfg) db)
             <> frozenWarnings exported
             <> [itemized Changed (tshow (length spreadless) <> " parameters are written without their spread, a lognormal whose mean is not the amount or a number with no finite value:") spreadless | not (null spreadless)]
@@ -189,7 +205,10 @@ renderWorkbookWithWarnings cfg db = do
     enc = TE.encodeUtf8
 
     rows :: [[Cell]]
-    rows = rowsWith exported cfg db
+    rows = ftRows sheet
+
+    sheet :: Fitted
+    sheet = fitted excelRows (rowsWith exported cfg) db
 
     exported :: Exported
     exported = exportedOf (wcUnits cfg) db
@@ -313,8 +332,30 @@ checkSheetFits :: [[Cell]] -> Either Text ()
 checkSheetFits rows
     | length (take (excelRows + 1) rows) <= excelRows = Right ()
     | otherwise = Left ("Brightway Excel export cannot write this database: it takes more rows than the " <> tshow excelRows <> " a sheet holds.")
+
+-- | How many rows a sheet holds.
+excelRows :: Int
+excelRows = 1048576
+
+-- | The rows of a sheet, and what was left out of them for want of room.
+data Fitted = Fitted
+    { ftRows :: ![[Cell]]
+    , ftNotes :: ![ExportNote]
+    }
+    deriving (Eq, Show)
+
+{- | The rows of a database in a sheet holding so many: without what its
+processes state about themselves when there is no room for it, rather than
+refused for it.
+-}
+fitted :: Int -> (SimpleDatabase -> [[Cell]]) -> SimpleDatabase -> Fitted
+fitted room rowsOf db
+    | null (drop room rows) || rows == bare = Fitted{ftRows = rows, ftNotes = []}
+    | otherwise = Fitted{ftRows = bare, ftNotes = [changed "The documentation, classifications, dates and years of the processes are left out: with them, the database takes more rows than a sheet holds."]}
   where
-    excelRows = 1048576 :: Int
+    rows, bare :: [[Cell]]
+    rows = rowsOf db
+    bare = rowsOf db{sdbActivities = M.map withoutEntries (sdbActivities db)}
 
 checkBrightwayExportable :: UnitConfig -> Dependencies -> SimpleDatabase -> Either Text ()
 checkBrightwayExportable units deps db =
@@ -567,6 +608,7 @@ activityRows cfg db makerAt pe act =
         ++ [[CText "location", CText (activityLocation act)]]
         ++ [[CText "unit", CText u] | u <- maybeToList refUnit, not (T.null u)]
         ++ [[CText "comment", CText comment] | not (null (activityDescription act))]
+        ++ [[CText (entryKey stated), CText value] | stated <- map entryText (statedEntries act), Just value <- [etValue stated]]
         ++ (if M.null (peParameters pe) then [] else [CText "Parameters"] : parameterTable (peParameters pe))
         ++ [[CText "Exchanges"], exchangeHeader]
         ++ exchangeDataRows

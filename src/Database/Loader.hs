@@ -761,7 +761,9 @@ History of manual bumps:
 - 109: the EcoSpold 1 reader takes for documentation neither the period nor
      the source VoLCA's own writer makes up, nor the name of the process's
      place. Nothing changes type.
-- 110: a flow's CAS is valid, invalid or absent (tfCAS, bfCAS, wfCAS hold a
+- 111: the openLCA and Brightway readers keep what a process documents about
+     itself, with its dates, its years and its version. Nothing changes type.
+- 112: a flow's CAS is valid, invalid or absent (tfCAS, bfCAS, wfCAS hold a
      Cas).
 
 The signature is stored inside the cache file and checked on load.
@@ -770,7 +772,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 110
+    in hi `xor` lo `xor` 112
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

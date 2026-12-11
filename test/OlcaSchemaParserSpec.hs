@@ -4,6 +4,8 @@
 module OlcaSchemaParserSpec (spec) where
 
 import Control.Monad (forM_)
+import qualified Data.Aeson as A
+import qualified Data.ByteString.Lazy as BL
 import Data.List (sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
@@ -69,6 +71,11 @@ exchangeOf b process product flow = case M.lookup (process, product) (sdbActivit
 -- | The package with one process changed.
 editing :: UUID -> (Process -> Process) -> Package -> Package
 editing process change pkg = pkg{pkProcesses = map (\p -> if prId p == process then change p else p) (pkProcesses pkg)}
+
+-- | A process as openLCA writes its documentation: a version nobody set, a date that is none, and how complete its flows are.
+documentedProcess :: BL.ByteString
+documentedProcess =
+    "{\"@id\": \"00000000-0000-0000-0000-0000000003e7\", \"name\": \"documented\", \"version\": \"00.00.000\", \"lastChange\": \"2020-05-06T07:08:09.123Z\", \"processDocumentation\": {\"technologyDescription\": \"Average.\", \"timeDescription\": \"As measured.\", \"validFrom\": \"2012\", \"validUntil\": \"2015\", \"creationDate\": \"last spring\", \"intendedApplication\": \"Teaching.\", \"useAdvice\": \" \", \"isCopyrightProtected\": false, \"sources\": [], \"flowCompleteness\": [{\"aspect\": \"Climate change\", \"value\": \"All flows.\"}]}}"
 
 spec :: Spec
 spec = beforeAll loaded $ describe "an openLCA package read into a database" $ do
@@ -306,6 +313,20 @@ spec = beforeAll loaded $ describe "an openLCA package read into a database" $ d
         let shadowing = editing formulasJ (\p -> p{prParameters = Parameter "LEAK_METHOD" (InputValue 2) "" Nothing : prParameters p}) pkg
         b <- built shadowing
         [what | Unsettled what <- builtNotices b] `shouldBe` ["widget assembly · b: unknown variable missing_name"]
+
+    it "reads what a process documents, and says which of it is not read" $ \_ -> do
+        Right process <- pure (A.eitherDecode documentedProcess)
+        b <- built . editing gasP (\p -> p{prDocumentation = prDocumentation process, prUnread = prUnread process}) =<< readFixture
+        let [act] = [a | ((process', _), a) <- M.toList (sdbActivities (builtDatabase b)), process' == gasP]
+        activityDocumentation act
+            `shouldBe` [ DocSection "Technology" "Average."
+                       , DocSection "Time period" "2012 - 2015 As measured."
+                       , DocSection "Intended application" "Teaching."
+                       ]
+        activityEdition act `shouldBe` Edition (mkYear 2012) (mkYear 2015) Nothing
+        activityDates act `shouldBe` noDates{datesLastRevised = Just (read "2020-05-06")}
+        [n | n@(EditionUnread _) <- builtNotices b] `shouldBe` [EditionUnread "gas production: creationDate: unreadable date \"last spring\""]
+        [n | n@(NotRead _) <- builtNotices b] `shouldBe` [NotRead Citations]
 
     it "says which allocation factor formulas could not be read, keeping the stored factor" $ \_ -> do
         pkg <- readFixture
