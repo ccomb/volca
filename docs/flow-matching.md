@@ -121,6 +121,10 @@ matches like one the source stated. When several loaded databases declare the
 same flow, a score reads it, CAS number included, as the database it is asked
 of describes it, then as its dependencies do.
 
+The table of substances the configuration may name (`substance-edges`) gives a
+flow that states no CAS number the one its name is bound to. It leaves a wrong
+text in place: that one is corrected by hand.
+
 The line's side follows the same rule. A factor meets a flow, and a proxy edge
 of the substance table, by its CAS number read as a number: a padded
 `007446-09-5` is `7446-09-5`. A factor whose CAS field holds a text that is not
