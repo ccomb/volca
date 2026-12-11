@@ -89,7 +89,7 @@ def test_edit_database_parameters_dispatch(mocked_client, make_response):
 def test_edit_flows_dispatch(mocked_client, make_response):
     client, session = mocked_client
     client._checked = True
-    client._server_wire = 144
+    client._server_wire = 145
     session.post.return_value = make_response({"casSet": ["f1"], "casUnchanged": [], "transient": False, "warnings": []})
     answer = client.edit_flows({"f1": "7446-09-5"}, note="the source says 0")
     assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/flows"
@@ -97,11 +97,11 @@ def test_edit_flows_dispatch(mocked_client, make_response):
     assert answer["casSet"] == ["f1"]
 
 
-def test_edit_flows_needs_revision_144(mocked_client):
+def test_edit_flows_needs_revision_145(mocked_client):
     client, session = mocked_client
     client._checked = True
-    client._server_wire = 143
-    with pytest.raises(VoLCAError, match="wire revision >= 144"):
+    client._server_wire = 144
+    with pytest.raises(VoLCAError, match="wire revision >= 145"):
         client.edit_flows({"f1": "7446-09-5"})
     session.post.assert_not_called()
 
