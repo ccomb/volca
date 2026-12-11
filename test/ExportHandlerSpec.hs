@@ -51,6 +51,7 @@ import Network.HTTP.Types.URI (urlDecode)
 import Servant (Headers, ServerError, errBody, errHTTPCode, getHeaders, getResponse, runHandler)
 import Service (resolveActivityAndProcessId)
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
+import SubstanceRegistry (Cas (..))
 import System.Directory (createDirectoryIfMissing, listDirectory)
 import System.FilePath (takeBaseName, takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -376,7 +377,7 @@ boxDatabase =
                 , made washing washingFlow [emitting 1]
                 ]
         , sdbTechFlows = M.fromList [(f, mkTechFlow f (UUID.toText f)) | f <- [boxFlow, partFlow, granulateFlow, washingFlow, creditFlow, wasteFlow]]
-        , sdbBioFlows = M.singleton carbon (BiosphereFlow carbon "carbon dioxide, fossil" kgUnit M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+        , sdbBioFlows = M.singleton carbon (BiosphereFlow carbon "carbon dioxide, fossil" kgUnit M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
         , sdbWasteFlows = M.empty
         , sdbUnits = units
         , sdbDocumentation = noDocumentation

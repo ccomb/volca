@@ -85,7 +85,7 @@ import SimaPro.Parser (
     normalizeSimaProCompartment,
     techFlowInUnit,
  )
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (Cas (..), readCas)
 import Types
 import qualified UnitConversion as UC
 import Xlsx (CellValue (..), Row, cellText, parseSheetXml, readSheets)
@@ -810,7 +810,7 @@ productRowOut ctx@RowContext{rcUnits = cfg} meta isRef f =
             , techProperties = noProperties
             , techSpread = spread
             }
-    flow = TechnosphereFlow flowUUID name unitUUID M.empty Nothing Nothing
+    flow = TechnosphereFlow flowUUID name unitUUID M.empty CasAbsent Nothing
     unit = Unit unitUUID effUnit effUnit ""
 
 -- | Build a technosphere or biosphere exchange from a non-production row.
@@ -874,7 +874,7 @@ technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere, rcAct
             , techProperties = noProperties
             , techSpread = spread
             }
-    flow = TechnosphereFlow flowUUID name unitUUID M.empty Nothing Nothing
+    flow = TechnosphereFlow flowUUID name unitUUID M.empty CasAbsent Nothing
     unit = Unit unitUUID unitName' unitName' ""
 
     {- The supplier this row names, kept only where it says something the product
@@ -928,7 +928,7 @@ biosphereRowOut ctx@RowContext{rcUnits = cfg, rcActivity = actName} f
             , bfName = name
             , bfUnitId = unitUUID
             , bfSynonyms = M.empty
-            , bfCAS = fieldText f "cas number" >>= nonEmptyCAS
+            , bfCAS = foldMap readCas (fieldText f "cas number")
             , bfSubstanceId = Nothing
             , bfCompartment = case parseMedium comp of
                 Right medium -> Just (Compartment medium (if T.null sub then Nothing else Just sub))

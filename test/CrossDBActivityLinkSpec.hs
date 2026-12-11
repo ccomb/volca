@@ -30,6 +30,7 @@ import Database.CrossLinking (
  )
 import Database.Loader (collectStagedDanglingProductNames, findAllCrossDBLinks)
 import OlcaSchema.ProductKey (OpenLcaProduct (..))
+import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import Types
@@ -62,7 +63,7 @@ mkFlow fid name =
         , tfName = name
         , tfUnitId = kgUnit
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

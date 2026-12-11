@@ -26,6 +26,7 @@ import ILCD.Parser (parseILCDDirectory)
 import qualified ILCD.Writer as ILCD
 import ILCDWriterSpec (supportingDeclarations)
 import qualified SimaPro.Writer as SP
+import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
@@ -281,7 +282,7 @@ simple :: [((UUID, UUID), Activity)] -> [(UUID, Text)] -> SimpleDatabase
 simple acts flows =
     SimpleDatabase
         { sdbActivities = M.fromList acts
-        , sdbTechFlows = M.fromList [(u, TechnosphereFlow u name kgU M.empty Nothing Nothing) | (u, name) <- flows]
+        , sdbTechFlows = M.fromList [(u, TechnosphereFlow u name kgU M.empty CasAbsent Nothing) | (u, name) <- flows]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton kgU (Unit kgU "kg" "kg" "")

@@ -8,6 +8,7 @@ import Data.Maybe (isJust)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Routes (cfToAPI)
@@ -1178,7 +1179,7 @@ mkTestFlow uuid name =
         { bfId = uuid
         , bfName = name
         , bfUnitId = UUID.nil
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfSynonyms = M.empty
         , bfCompartment = Just (VT.Compartment Air Nothing)

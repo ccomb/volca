@@ -23,6 +23,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Database.CrossLinking (
@@ -163,7 +164,7 @@ targetDB =
             , tfName = name
             , tfUnitId = UUID.nil
             , tfSynonyms = M.empty
-            , tfCAS = Nothing
+            , tfCAS = CasAbsent
             , tfSubstanceId = Nothing
             }
 

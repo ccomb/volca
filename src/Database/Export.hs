@@ -47,6 +47,7 @@ import Data.Time.Calendar (Day)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 
 import qualified BrightwayExcel.Writer as BE
+import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
@@ -69,6 +70,7 @@ import OlcaSchema.ProductKey (OpenLcaProduct (..), openLcaId)
 import qualified OlcaSchema.Writer as OLCA
 import SimaPro.Parser (generateUnitUUID)
 import qualified SimaPro.Writer as SP
+import SubstanceRegistry (Cas (..))
 import Types (
     Activity (..),
     AnsweredExchange (..),
@@ -76,6 +78,7 @@ import Types (
     CrossDBLink (..),
     Database (..),
     Exchange (..),
+    FlowKind (..),
     Licence,
     ReferenceConvention (..),
     Release,
@@ -88,6 +91,8 @@ import Types (
     exchangeUnitId,
     exchanges,
     findProcessId,
+    flowKindCAS,
+    flowKindName,
     packExchanges,
     readingSign,
     scaleExchange,
@@ -208,7 +213,7 @@ serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [Scen
 serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations, eaOpenLcaProducts = openLcaProducts} db
     | isJust (byAggregates beyond), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
     | isJust declarations, fmt /= ILCDProcess = Left "Declarations are written by the ILCD export only."
-    | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> said) report) $ case fmt of
+    | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> casWarnings <> said) report) $ case fmt of
         -- Each writer runs its own check*Exportable and returns 'Left' on a database
         -- the format cannot represent faithfully, so the guard is unskippable.
         SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first (Whole . BL.fromStrict) <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
@@ -278,6 +283,28 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     writtenPlace row = case rrDecision row of
         d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}
         Kept _ -> row
+    -- EcoSpold 1 says it dataset by dataset ('ES1.blockWarnings').
+    casWarnings :: [ExportNote]
+    casWarnings = case fmt of
+        EcoSpold1 -> []
+        EcoSpold2 -> wrongCas emitted
+        SimaProCSV -> wrongCas emitted
+        BrightwayExcel -> wrongCas emitted
+        ILCDProcess -> wrongCas everyFlow
+        OpenLcaPackage -> wrongCas everyFlow
+        OpenLcaImpactCategory -> []
+        ColumnarCSV -> []
+        UnknownFormat -> []
+    emitted, everyFlow :: [FlowKind]
+    emitted = map BioKind (M.elems (sdbBioFlows sdb))
+    everyFlow = emitted <> map TechKind (M.elems (sdbTechFlows sdb)) <> map WasteKind (M.elems (sdbWasteFlows sdb))
+    wrongCas :: [FlowKind] -> [ExportNote]
+    wrongCas flows =
+        [ itemized Changed (T.pack (show (length found)) <> " flows carry, in place of a CAS number, a text that is not one, which is left out:") found
+        | not (null found)
+        ]
+      where
+        found = nubOrd [flowKindName f <> ": " <> raw | f <- flows, CasInvalid raw _ <- [flowKindCAS f]]
     renameWarnings =
         [ ExportNote Unlinked (T.pack (show kept) <> " of " <> T.pack (show (length rows)) <> " emissions and resources keep their source names: " <> T.pack renamingFile <> " says why.") [] 0
         | Just rows <- [report]

@@ -15,6 +15,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import SubstanceRegistry (statedCas)
 import Test.Hspec
 
 import Database.FlowTarget
@@ -89,8 +90,8 @@ spec = do
             map VT.bfCompartment (ftFlows target)
                 `shouldBe` [Just (VT.Compartment Air (Just "urban air close to ground")), Just (VT.Compartment NaturalResource (Just "in ground"))]
         it "keeps identifiers, names and CAS numbers" $
-            map (\f -> (bfId f, bfName f, bfCAS f)) (ftFlows target)
-                `shouldBe` [(uuid idA, "Mercury II", Just "007439-97-6"), (uuid idB, "Gravel", Nothing)]
+            map (\f -> (bfId f, bfName f, statedCas (bfCAS f))) (ftFlows target)
+                `shouldBe` [(uuid idA, "Mercury II", Just "7439-97-6"), (uuid idB, "Gravel", Nothing)]
         it "holds the unit of every flow" $
             map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True, True]
         it "says nothing when every flow is kept" $

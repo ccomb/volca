@@ -12,6 +12,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Database (buildDatabaseWithMatrices)
 import Matrix (Demand (..), applyBiosphereMatrix, buildDemandVector, computeInventoryMatrix)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import TestHelpers
 import Types
@@ -205,8 +206,8 @@ spec = do
                         , activityEdition = noEdition
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
-                techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty Nothing Nothing)
-                bioFlowDB = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "trace pollutant" kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty CasAbsent Nothing)
+                bioFlowDB = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "trace pollutant" kgUnitId M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
                 unitDB =
                     M.fromList
                         [ (mjUnitId, Unit mjUnitId "mj" "mj" "")
@@ -299,8 +300,8 @@ spec = do
                         , activityEdition = noEdition
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
-                techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty Nothing Nothing)
-                bioFlowDB = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "trace pollutant" kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty CasAbsent Nothing)
+                bioFlowDB = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "trace pollutant" kgUnitId M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
                 unitDB =
                     M.fromList
                         [ (mjUnitId, Unit mjUnitId "mj" "mj" "")
@@ -387,8 +388,8 @@ spec = do
                     (BuildInputs defaultUnitConfig mempty ReadDeclared [])
                     SimpleDatabase
                         { sdbActivities = M.singleton (actUUID, prodUUID) activity
-                        , sdbTechFlows = M.singleton prodUUID (TechnosphereFlow prodUUID "product" kgUnitId M.empty Nothing Nothing)
-                        , sdbBioFlows = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "ammonia" kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                        , sdbTechFlows = M.singleton prodUUID (TechnosphereFlow prodUUID "product" kgUnitId M.empty CasAbsent Nothing)
+                        , sdbBioFlows = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "ammonia" kgUnitId M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
                         , sdbWasteFlows = M.empty
                         , sdbUnits = M.singleton kgUnitId (Unit kgUnitId "kg" "kg" "")
                         , sdbDocumentation = noDocumentation
@@ -516,11 +517,11 @@ spec = do
                 activityMap = M.fromList [((tA, wW), treatment), ((pA, yY), producer)]
                 techFlowDB =
                     M.fromList
-                        [ (wW, TechnosphereFlow wW "waste W" kgU M.empty Nothing Nothing)
-                        , (yY, TechnosphereFlow yY "product Y" kgU M.empty Nothing Nothing)
+                        [ (wW, TechnosphereFlow wW "waste W" kgU M.empty CasAbsent Nothing)
+                        , (yY, TechnosphereFlow yY "product Y" kgU M.empty CasAbsent Nothing)
                         ]
-                bioFlowDB = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kgU M.empty Nothing Nothing (Just (Compartment Air Nothing)))
-                wasteFlowDB = M.singleton wW (WasteFlow wW "waste W" kgU M.empty Nothing Nothing)
+                bioFlowDB = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kgU M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
+                wasteFlowDB = M.singleton wW (WasteFlow wW "waste W" kgU M.empty CasAbsent Nothing)
                 unitDB = M.singleton kgU (Unit kgU "kg" "kg" "")
 
             result <-

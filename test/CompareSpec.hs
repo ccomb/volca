@@ -14,6 +14,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Types (
@@ -516,7 +517,7 @@ bioFlow n name =
         , bfName = name
         , bfUnitId = unitId kg
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }
@@ -542,7 +543,7 @@ productFlow n name =
         , tfName = name
         , tfUnitId = unitId kg
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

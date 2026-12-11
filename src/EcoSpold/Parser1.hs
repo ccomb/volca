@@ -38,6 +38,7 @@ import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
 import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), PeriodText (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, unstated)
 import Progress (ProgressLevel (..), reportProgress)
+import SubstanceRegistry (readCas)
 import Types
 import qualified Xeno.SAX as X
 
@@ -858,7 +859,7 @@ buildExchange amount edata
     -- wherever that process is later moved.
     exchangeLocation = exLocation edata
 
-    cas = if T.null (exCASNumber edata) then Nothing else Just (exCASNumber edata)
+    cas = readCas (exCASNumber edata)
 
     -- EcoSpold1 never emits ReferenceInput (no waste-treatment encoding here).
     techRoleFor

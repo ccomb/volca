@@ -15,6 +15,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import API.DatabaseHandlers (qualityReportToAPI)
@@ -210,27 +211,27 @@ dbOf acts =
         { sdbActivities = M.fromList acts
         , sdbTechFlows =
             M.fromList
-                [ (breadFlow, TechnosphereFlow breadFlow "bread" kgUnit M.empty Nothing Nothing)
-                , (flourFlow, TechnosphereFlow flourFlow "flour" kgUnit M.empty Nothing Nothing)
-                , (tapWaterFlow, TechnosphereFlow tapWaterFlow "Tap water, desalinated sea water, at user" kgUnit M.empty Nothing Nothing)
-                , (irrigationFlow, TechnosphereFlow irrigationFlow "Irrigating" m3Unit M.empty Nothing Nothing)
-                , (wastewaterFlow, TechnosphereFlow wastewaterFlow "wastewater, average" m3Unit M.empty Nothing Nothing)
-                , (disposalFlow, TechnosphereFlow disposalFlow "Disposal, polyethylene, 0.4% water, to municipal incineration" kgUnit M.empty Nothing Nothing)
+                [ (breadFlow, TechnosphereFlow breadFlow "bread" kgUnit M.empty CasAbsent Nothing)
+                , (flourFlow, TechnosphereFlow flourFlow "flour" kgUnit M.empty CasAbsent Nothing)
+                , (tapWaterFlow, TechnosphereFlow tapWaterFlow "Tap water, desalinated sea water, at user" kgUnit M.empty CasAbsent Nothing)
+                , (irrigationFlow, TechnosphereFlow irrigationFlow "Irrigating" m3Unit M.empty CasAbsent Nothing)
+                , (wastewaterFlow, TechnosphereFlow wastewaterFlow "wastewater, average" m3Unit M.empty CasAbsent Nothing)
+                , (disposalFlow, TechnosphereFlow disposalFlow "Disposal, polyethylene, 0.4% water, to municipal incineration" kgUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows =
             M.fromList
-                [ (transFromFlow, BiosphereFlow transFromFlow "Transformation, from forest" m2Unit M.empty Nothing Nothing Nothing)
-                , (transToFlow, BiosphereFlow transToFlow "Transformation, to arable land" m2Unit M.empty Nothing Nothing Nothing)
-                , (bod5Flow, BiosphereFlow bod5Flow "BOD5 (Biological Oxygen Demand)" kgUnit M.empty Nothing Nothing Nothing)
-                , (codFlow, BiosphereFlow codFlow "COD, Chemical Oxygen Demand" kgUnit M.empty Nothing Nothing Nothing)
-                , (docFlow, BiosphereFlow docFlow "DOC, Dissolved Organic Carbon" kgUnit M.empty Nothing Nothing Nothing)
-                , (tocFlow, BiosphereFlow tocFlow "TOC, Total Organic Carbon" kgUnit M.empty Nothing Nothing Nothing)
-                , (riverWaterFlow, BiosphereFlow riverWaterFlow "Water, ES" m3Unit M.empty (Just "007732-18-5") Nothing (Just (Compartment Water Nothing)))
-                , (airWaterFlow, BiosphereFlow airWaterFlow "Water, ES" kgUnit M.empty (Just "007732-18-5") Nothing (Just (Compartment Air Nothing)))
-                , (withdrawnWaterFlow, BiosphereFlow withdrawnWaterFlow "Water, unspecified natural origin, ES" m3Unit M.empty (Just "7732-18-5") Nothing (Just (Compartment NaturalResource (Just "in water"))))
-                , (h2oFlow, BiosphereFlow h2oFlow "H2O" m3Unit M.empty (Just "7732-18-5") Nothing (Just (Compartment Soil Nothing)))
+                [ (transFromFlow, BiosphereFlow transFromFlow "Transformation, from forest" m2Unit M.empty CasAbsent Nothing Nothing)
+                , (transToFlow, BiosphereFlow transToFlow "Transformation, to arable land" m2Unit M.empty CasAbsent Nothing Nothing)
+                , (bod5Flow, BiosphereFlow bod5Flow "BOD5 (Biological Oxygen Demand)" kgUnit M.empty CasAbsent Nothing Nothing)
+                , (codFlow, BiosphereFlow codFlow "COD, Chemical Oxygen Demand" kgUnit M.empty CasAbsent Nothing Nothing)
+                , (docFlow, BiosphereFlow docFlow "DOC, Dissolved Organic Carbon" kgUnit M.empty CasAbsent Nothing Nothing)
+                , (tocFlow, BiosphereFlow tocFlow "TOC, Total Organic Carbon" kgUnit M.empty CasAbsent Nothing Nothing)
+                , (riverWaterFlow, BiosphereFlow riverWaterFlow "Water, ES" m3Unit M.empty (readCas "007732-18-5") Nothing (Just (Compartment Water Nothing)))
+                , (airWaterFlow, BiosphereFlow airWaterFlow "Water, ES" kgUnit M.empty (readCas "007732-18-5") Nothing (Just (Compartment Air Nothing)))
+                , (withdrawnWaterFlow, BiosphereFlow withdrawnWaterFlow "Water, unspecified natural origin, ES" m3Unit M.empty (readCas "7732-18-5") Nothing (Just (Compartment NaturalResource (Just "in water"))))
+                , (h2oFlow, BiosphereFlow h2oFlow "H2O" m3Unit M.empty (readCas "7732-18-5") Nothing (Just (Compartment Soil Nothing)))
                 ]
-        , sdbWasteFlows = M.fromList [(wasteFlow, WasteFlow wasteFlow "municipal waste" kgUnit M.empty Nothing Nothing)]
+        , sdbWasteFlows = M.fromList [(wasteFlow, WasteFlow wasteFlow "municipal waste" kgUnit M.empty CasAbsent Nothing)]
         , sdbUnits =
             M.fromList
                 [ (kgUnit, Unit kgUnit "kg" "kg" "")
@@ -269,8 +270,8 @@ casDbWith cas =
     (dbOf [((actA, prodA), mkActivity "smelter" [reference breadFlow, input mercuryFlow 1.0])])
         { sdbTechFlows =
             M.fromList
-                [ (breadFlow, TechnosphereFlow breadFlow "bread" kgUnit M.empty Nothing Nothing)
-                , (mercuryFlow, TechnosphereFlow mercuryFlow "mercury" kgUnit M.empty cas Nothing)
+                [ (breadFlow, TechnosphereFlow breadFlow "bread" kgUnit M.empty CasAbsent Nothing)
+                , (mercuryFlow, TechnosphereFlow mercuryFlow "mercury" kgUnit M.empty (foldMap readCas cas) Nothing)
                 ]
         , -- The shared water flows carry a CAS number, which would make the check applicable.
           sdbBioFlows = M.empty

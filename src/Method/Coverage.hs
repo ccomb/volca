@@ -35,6 +35,7 @@ import Data.Text (Text)
 
 import Method.Mapping (MatchStrategy (..), Resolution (..))
 import Method.Types (MethodCF (..))
+import SubstanceRegistry (casText, validCas)
 import Types (BiosphereFlow (..))
 
 {- | The whole report for one database: one entry per loaded method collection,
@@ -133,7 +134,7 @@ collectionBridges name total characterized perMethod =
     groups = sortOn bgMethodName (map toGroup (M.toList byMethodName))
     toGroup (methodName, items) =
         BridgeGroup
-            { bgCas = firstJust ([mcfCAS cf | (cf, _, _) <- items] ++ [bfCAS f | (_, f, _) <- items])
+            { bgCas = firstJust ([mcfCAS cf | (cf, _, _) <- items] ++ [casText <$> validCas (bfCAS f) | (_, f, _) <- items])
             , bgMethodName = methodName
             , bgBridged = flowsOf items
             }

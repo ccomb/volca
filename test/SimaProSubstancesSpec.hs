@@ -12,6 +12,7 @@ import qualified Data.UUID as UUID
 import Method.Mapping (flowMediumSub)
 import Method.Types (Subcompartment (..), buildCompartmentMapFromCSV)
 import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..), parseSimaProSpelling, parseSimaProSubstances, shippedSimaProSpelling)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import Types (BiosphereFlow (..), Compartment (..), Medium (..))
 
@@ -49,7 +50,7 @@ spellingSpec = do
 
     it "keys each shipped word by a place the built-in compartment table keeps as it is, and each word leads back to it" $ do
         let compartments = either error id (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
-            placeOf medium sub = flowMediumSub compartments (BiosphereFlow UUID.nil "" UUID.nil M.empty Nothing Nothing (Just (Compartment medium (if T.null sub then Nothing else Just sub))))
+            placeOf medium sub = flowMediumSub compartments (BiosphereFlow UUID.nil "" UUID.nil M.empty CasAbsent Nothing (Just (Compartment medium (if T.null sub then Nothing else Just sub))))
             wrong =
                 [ (medium, key, spelt)
                 | ((medium, Subcompartment key), spelt) <- M.toList shippedSimaProSpelling

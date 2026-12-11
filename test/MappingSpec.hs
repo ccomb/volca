@@ -10,6 +10,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID, fromWords, nil)
 import Data.UUID.V4 (nextRandom)
+import SubstanceRegistry (CASNumber (..), Cas (..), readCas)
 import Test.Hspec
 
 import Data.Either (isLeft)
@@ -42,7 +43,7 @@ mkFlow fid name cat msub =
         , bfName = name
         , bfUnitId = nil
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment cat msub)
         }
@@ -297,7 +298,7 @@ spec = do
         it "finds flow by CAS number" $ do
             fid <- nextRandom
             let flow = mkFlow fid "Carbon dioxide" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton "124-38-9" [flow]
+                byCAS = FlowsByCAS $ M.singleton (CASNumber "124-38-9") [flow]
             fmap bfId (findFlowByCAS mempty byCAS "co2" "124-38-9" Nothing) `shouldBe` Just fid
 
         it "returns Nothing for unknown CAS" $
@@ -308,7 +309,7 @@ spec = do
             -- its CAS would be counted matched and read by nothing.
             fid <- nextRandom
             let iodine = mkFlow fid "Iodine" NaturalResource (Just "in water")
-                byCAS = FlowsByCAS $ M.singleton "7553-56-2" [iodine]
+                byCAS = FlowsByCAS $ M.singleton (CASNumber "7553-56-2") [iodine]
                 comp = Compartment "natural resource" "unspecified" ""
             fmap bfId (findFlowByCAS mempty byCAS "Iodine, in brine" "7553-56-2" (Just comp)) `shouldBe` Nothing
 
@@ -318,7 +319,7 @@ spec = do
         it "meets a canonically indexed flow from a zero-padded query" $ do
             fid <- nextRandom
             let flow = mkFlow fid "Carbon dioxide" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton "124-38-9" [flow]
+                byCAS = FlowsByCAS $ M.singleton (CASNumber "124-38-9") [flow]
             fmap bfId (findFlowByCAS mempty byCAS "co2" "000124-38-9" Nothing) `shouldBe` Just fid
 
         -- An all-zeros placeholder is not a substance anchor: indexing it
@@ -326,7 +327,7 @@ spec = do
         it "refuses an all-zeros placeholder rather than treating it as a CAS" $ do
             fid <- nextRandom
             let flow = mkFlow fid "Unknown" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton "0-00-0" [flow]
+                byCAS = FlowsByCAS $ M.singleton (CASNumber "0-00-0") [flow]
             fmap bfId (findFlowByCAS mempty byCAS "co2" "000-00-0" Nothing) `shouldBe` Nothing
 
     describe "findFlowByName" $ do
@@ -875,10 +876,10 @@ spec = do
             scoreFor name mCas sub = do
                 fid <- nextRandom
                 mid <- nextRandom
-                let flow = (mkFlow fid name Water (Just sub)){bfCAS = mCas}
+                let flow = (mkFlow fid name Water (Just sub)){bfCAS = foldMap readCas mCas}
                     -- cfUns matched ByCAS on a sibling flow, so the CAS bridge
                     -- serves it; cfLt matched nothing, and only takes its place.
-                    matched = (mkFlow mid "Iron, ion" Water Nothing){bfCAS = Just "7439-89-6"}
+                    matched = (mkFlow mid "Iron, ion" Water Nothing){bfCAS = readCas "7439-89-6"}
                     tables = buildMethodTables mempty defaultUnitConfig M.empty [(cfUns, Just (Resolution matched ByCAS)), (cfLt, Nothing)]
                     flowDB = M.singleton fid flow
                 pure (loScore (computeLCIAScoreFromTables defaultUnitConfig M.empty flowDB (M.singleton fid 1.0) tables))
@@ -1403,7 +1404,7 @@ spec = do
 
         it "returns no candidates from an empty method" $ do
             fid <- nextRandom
-            let flow = (mkFlow fid "Carbon dioxide" Air Nothing){bfCAS = Nothing}
+            let flow = (mkFlow fid "Carbon dioxide" Air Nothing){bfCAS = CasAbsent}
                 idx = buildMethodIndex (mkMethod [])
             findSimilarCFs emptyChemSynonyms idx flow 3 `shouldBe` []
 
@@ -1416,7 +1417,7 @@ spec = do
                 co2 = (mkCFComp "CO2" "air" "" 1.0){mcfCompartment = airComp}
                 ch4 = (mkCFComp "Methane" "air" "" 27.0){mcfCompartment = airComp}
                 idx = buildMethodIndex (mkMethod [co2, ch4])
-                flow = (mkFlow fid "Carbon dioxide" Air Nothing){bfCAS = Nothing}
+                flow = (mkFlow fid "Carbon dioxide" Air Nothing){bfCAS = CasAbsent}
                 cands = findSimilarCFs syns idx flow 3
             -- The CO2 candidate must be present, with the synonym-expansion reason.
             let names = map scfMethodFlowName cands
@@ -1435,7 +1436,7 @@ spec = do
                 idx = buildMethodIndex (mkMethod [oddName])
                 flow =
                     (mkFlow fid "Random unrelated text" Air Nothing)
-                        { bfCAS = Just "124-38-9"
+                        { bfCAS = readCas "124-38-9"
                         }
                 cands = findSimilarCFs emptyChemSynonyms idx flow 3
             map scfReason cands `shouldBe` [SimByCASBridge]
@@ -1555,8 +1556,8 @@ spec = do
             transformation = mkFlow (u 3) "Transformation, to annual crop" NaturalResource Nothing
             waterRiver = mkFlow (u 4) "Water, river" NaturalResource Nothing
             waterWell = mkFlow (u 7) "Water, well" NaturalResource (Just "in ground")
-            methaneAir = (mkFlow (u 5) "Methane, fossil" Air Nothing){bfCAS = Just "74-82-8"}
-            methaneWater = (mkFlow (u 6) "Methane, fossil" Water Nothing){bfCAS = Just "74-82-8"}
+            methaneAir = (mkFlow (u 5) "Methane, fossil" Air Nothing){bfCAS = readCas "74-82-8"}
+            methaneWater = (mkFlow (u 6) "Methane, fossil" Water Nothing){bfCAS = readCas "74-82-8"}
             occupationFlows = [occAnnual, occOrchard, occSea, occIndustrial, occBenthos]
             u = uuidFromInt
             -- Compare by UUID: BiosphereFlow has no Eq/Show instance.

@@ -150,7 +150,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
 import EcoSpold.Common (MadeUpDates (..), Period (..), joinParts, madeUpText, placeOfCode, showFFloatTrim, statedPeriod, unstated, writtenLocation)
-import SubstanceRegistry (Cas (..), casText, readCas)
+import SubstanceRegistry (Cas (..), casText, validCas)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
 
@@ -490,13 +490,13 @@ blockWarnings opts sdb = catMaybes (zipWith counted kinds (foldl' readOne (map (
         units = activityUnit act : [unitNameFor (sdbUnits sdb) (exchangeUnitId ex) | (_, ex) <- w1Lines w]
 
     refusedCAS :: Written1 -> [Text]
-    refusedCAS w = nubOrd [cas | (_, ex) <- w1Lines w, Just cas <- [statedCAS ex], CasInvalid _ _ <- [readCas cas]]
+    refusedCAS w = nubOrd [raw | (_, ex) <- w1Lines w, Just (CasInvalid raw _) <- [casOf ex]]
 
-    statedCAS :: Exchange -> Maybe Text
-    statedCAS = \case
-        TechnosphereExchange{techFlowId = fid} -> M.lookup fid (sdbTechFlows sdb) >>= tfCAS
-        BiosphereExchange{bioFlowId = fid} -> M.lookup fid (sdbBioFlows sdb) >>= bfCAS
-        WasteExchange{waFlowId = fid} -> M.lookup fid (sdbWasteFlows sdb) >>= wfCAS
+    casOf :: Exchange -> Maybe Cas
+    casOf = \case
+        TechnosphereExchange{techFlowId = fid} -> tfCAS <$> M.lookup fid (sdbTechFlows sdb)
+        BiosphereExchange{bioFlowId = fid} -> bfCAS <$> M.lookup fid (sdbBioFlows sdb)
+        WasteExchange{waFlowId = fid} -> wfCAS <$> M.lookup fid (sdbWasteFlows sdb)
 
     placesOf :: Written1 -> [Text]
     placesOf w = activityLocation (w1Activity w) : map (exchangeLocation . snd) (w1Lines w)
@@ -1557,7 +1557,7 @@ flowFieldsIn :: TechFlowDB -> BioFlowDB -> WasteFlowDB -> Exchange -> FlowFields
 flowFieldsIn techs bios wastes ex = case ex of
     TechnosphereExchange{techFlowId = fid} ->
         case M.lookup fid techs of
-            Just tf -> FlowFields (tfName tf) "" "" (casNumber =<< tfCAS tf)
+            Just tf -> FlowFields (tfName tf) "" "" (casNumber (tfCAS tf))
             Nothing -> FlowFields "" "" "" Nothing
     BiosphereExchange{bioFlowId = fid} ->
         case M.lookup fid bios of
@@ -1566,12 +1566,12 @@ flowFieldsIn techs bios wastes ex = case ex of
                     (bfName bf)
                     (maybe "" (categoryText . compartmentName) (bfCompartment bf))
                     (fromMaybe "" (bfCompartmentSub bf))
-                    (casNumber =<< bfCAS bf)
+                    (casNumber (bfCAS bf))
             Nothing -> FlowFields "" "" "" Nothing
     WasteExchange{waFlowId = fid, waIsInput = isInput} ->
         let category = if isInput then "" else mediumText Waste
          in case M.lookup fid wastes of
-                Just wf -> FlowFields (wfName wf) category "" (casNumber =<< wfCAS wf)
+                Just wf -> FlowFields (wfName wf) category "" (casNumber (wfCAS wf))
                 Nothing -> FlowFields "" category "" Nothing
 
 {- | A CAS registry number in its canonical spelling, which the schema accepts
@@ -1580,11 +1580,8 @@ is left out, and the export notes say so ('refusedCAS'). Taken here, where the
 flow's fields are, so that the flow numbers ordered by them do not move on
 reading back.
 -}
-casNumber :: Text -> Maybe Text
-casNumber cas = case readCas cas of
-    CasValid number -> Just (casText number)
-    CasInvalid _ _ -> Nothing
-    CasAbsent -> Nothing
+casNumber :: Cas -> Maybe Text
+casNumber = fmap casText . validCas
 
 {- | A medium as EcoSpold 1 spells it in @category@.
 

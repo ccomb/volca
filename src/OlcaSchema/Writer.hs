@@ -80,6 +80,7 @@ import OlcaSchema.Parser (shippedScenarios)
 import OlcaSchema.ProductKey (openLcaKey)
 import OlcaSchema.ReferenceUnits (PropertyKind (..), ReferenceGroup (..), ReferenceUnit (..), WrittenUnit (..), referenceUnitFor, shippedReferenceUnits)
 import Parametric (shareFormulas)
+import SubstanceRegistry (Cas, casText, validCas)
 import Types
 import UnitConversion (UnitConfig, convertUnit)
 
@@ -146,9 +147,12 @@ context units db = cx
     flows = M.fromListWith (\_ first' -> first') [(ofId f, f) | f <- map outFlow (exportedFlows db)]
 
     outFlow (kind, unit) = case kind of
-        TechKind f -> OutFlow (tfId f) (tfName f) (tfCAS f) unit (technosphere (tfId f))
-        WasteKind f -> OutFlow (wfId f) (wfName f) (wfCAS f) unit (technosphere (wfId f))
-        BioKind f -> OutFlow (bfId f) (bfName f) (bfCAS f) unit (OutElementary (bfCompartment f))
+        TechKind f -> OutFlow (tfId f) (tfName f) (writtenCas (tfCAS f)) unit (technosphere (tfId f))
+        WasteKind f -> OutFlow (wfId f) (wfName f) (writtenCas (wfCAS f)) unit (technosphere (wfId f))
+        BioKind f -> OutFlow (bfId f) (bfName f) (writtenCas (bfCAS f)) unit (OutElementary (bfCompartment f))
+
+    writtenCas :: Cas -> Maybe Text
+    writtenCas = fmap casText . validCas
 
     technosphere fid = if S.member fid wastes then OutWaste else OutProduct
     -- Named once: inside 'technosphere' it was rebuilt from every line for each flow.

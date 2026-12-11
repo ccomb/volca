@@ -18,7 +18,7 @@ import UnitConversion (defaultUnitConfig)
 
 import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..))
-import SubstanceRegistry (CASNumber (..))
+import SubstanceRegistry (CASNumber (..), readCas, validCas)
 import SynonymDB (SynonymDB, buildFromCSV, normalizeName)
 import Types (BiosphereFlow (..), FlowsByCAS (..), FlowsByName (..), Medium (..))
 import qualified Types as VT
@@ -36,7 +36,7 @@ mkFlow i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = water
+        , bfCAS = foldMap readCas water
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource Nothing)
         }
@@ -71,7 +71,7 @@ tablesWith synDB factors flows = buildMethodTables mempty defaultUnitConfig M.em
         MapContext
             { mcBioFlowsByUUID = M.fromList [(bfId f, f) | f <- flows]
             , mcBioFlowsByName = FlowsByName $ M.fromListWith (++) [(normalizeName (bfName f), [f]) | f <- flows]
-            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [bfCAS f]]
+            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [validCas (bfCAS f)]]
             , mcSynonymDB = synDB
             , mcActivities = M.empty
             , mcPlacing = mempty

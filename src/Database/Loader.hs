@@ -205,7 +205,7 @@ cacheMagic :: BS.ByteString
 cacheMagic = "VOLCACHE"
 
 {- | Merge two technosphere flows with the same UUID, combining their synonyms
-and keeping whichever of the two declares a CAS number.
+and keeping whichever of the two declares a CAS number, a valid one first.
 When multiple .spold files reference the same flow each may carry different
 synonyms; M.fromListWith mergeTechFlows ensures no synonym is lost.
 
@@ -220,7 +220,7 @@ mergeTechFlows :: TechnosphereFlow -> TechnosphereFlow -> TechnosphereFlow
 mergeTechFlows a b =
     a
         { tfSynonyms = M.unionWith S.union (tfSynonyms a) (tfSynonyms b)
-        , tfCAS = tfCAS a <|> tfCAS b
+        , tfCAS = tfCAS a <> tfCAS b
         }
 
 -- | Biosphere counterpart of 'mergeTechFlows'.
@@ -228,7 +228,7 @@ mergeBioFlows :: BiosphereFlow -> BiosphereFlow -> BiosphereFlow
 mergeBioFlows a b =
     a
         { bfSynonyms = M.unionWith S.union (bfSynonyms a) (bfSynonyms b)
-        , bfCAS = bfCAS a <|> bfCAS b
+        , bfCAS = bfCAS a <> bfCAS b
         }
 
 {- | Waste counterpart of 'mergeTechFlows'. A waste flow carries the same two
@@ -238,7 +238,7 @@ mergeWasteFlows :: WasteFlow -> WasteFlow -> WasteFlow
 mergeWasteFlows a b =
     a
         { wfSynonyms = M.unionWith S.union (wfSynonyms a) (wfSynonyms b)
-        , wfCAS = wfCAS a <|> wfCAS b
+        , wfCAS = wfCAS a <> wfCAS b
         }
 
 {- | What one reader harvested from the files it was given: a piece of the
@@ -761,6 +761,8 @@ History of manual bumps:
 - 109: the EcoSpold 1 reader takes for documentation neither the period nor
      the source VoLCA's own writer makes up, nor the name of the process's
      place. Nothing changes type.
+- 110: a flow's CAS is valid, invalid or absent (tfCAS, bfCAS, wfCAS hold a
+     Cas).
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -768,7 +770,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 109
+     in hi `xor` lo `xor` 110
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

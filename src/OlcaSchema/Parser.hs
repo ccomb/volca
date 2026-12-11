@@ -47,6 +47,7 @@ import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified Expr
 import qualified OlcaSchema.Package as P
 import Progress (ProgressLevel (..), reportProgress)
+import SubstanceRegistry (readCas)
 import Types
 import UnitConversion (UnitConfig)
 
@@ -246,9 +247,9 @@ column is keyed on it.
 flowTables :: P.Package -> M.Map UUID UUID -> M.Map UUID (M.Map UUID P.ProcessType) -> FlowTables
 flowTables pkg flowUnits producers =
     FlowTables
-        { ftTech = M.fromList [(P.flId f, TechnosphereFlow (P.flId f) (P.flName f) u M.empty (P.flCas f) Nothing) | (f, u) <- withUnits, isTech f]
-        , ftBio = M.fromList [(P.flId f, BiosphereFlow (P.flId f) (P.flName f) u M.empty (P.flCas f) Nothing (compartmentOf (P.flCategory f))) | (f, u) <- elementary]
-        , ftWaste = M.fromList [(P.flId f, WasteFlow (P.flId f) (P.flName f) u M.empty (P.flCas f) Nothing) | (f, u) <- withUnits, P.flType f == P.WasteFlow]
+        { ftTech = M.fromList [(P.flId f, TechnosphereFlow (P.flId f) (P.flName f) u M.empty (foldMap readCas (P.flCas f)) Nothing) | (f, u) <- withUnits, isTech f]
+        , ftBio = M.fromList [(P.flId f, BiosphereFlow (P.flId f) (P.flName f) u M.empty (foldMap readCas (P.flCas f)) Nothing (compartmentOf (P.flCategory f))) | (f, u) <- elementary]
+        , ftWaste = M.fromList [(P.flId f, WasteFlow (P.flId f) (P.flName f) u M.empty (foldMap readCas (P.flCas f)) Nothing) | (f, u) <- withUnits, P.flType f == P.WasteFlow]
         , ftNotices = [Unplaced (P.flName f) | (f, _) <- elementary, Nothing <- [compartmentOf (P.flCategory f)]]
         }
   where

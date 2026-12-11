@@ -70,6 +70,7 @@ import Draw (Iteration, Seed, drawFactor, drawKey, drawnLineAt, factorValue, ite
 import Geographies (shippedTable)
 import PackedLines (pack)
 import qualified SharedSolver as SS
+import SubstanceRegistry (Cas (..))
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -277,7 +278,7 @@ mkTechFlow fid name =
         , tfName = name
         , tfUnitId = kgUnit
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

@@ -104,7 +104,7 @@ import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader
 import Database.Loader (normalizeText)
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (casText, validCas)
 import Types
 import UnitConversion (UnitConfig, canonicalUnitFor, convertUnit, defaultUnitConfig)
 import Zip (zipFiles)
@@ -709,7 +709,7 @@ exchangeRow cfg db act maker formula = \case
             , CText "biosphere"
             , commentCell (bioComment ex)
             , CText (wcDatabaseName cfg)
-            , maybe CEmpty CText (bfCAS flow >>= nonEmptyCAS)
+            , maybe CEmpty (CText . casText) (validCas (bfCAS flow))
             , formulaCell formula
             ]
                 ++ lineSpread amt ex

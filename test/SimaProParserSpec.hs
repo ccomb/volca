@@ -50,6 +50,7 @@ import SimaPro.Parser (
     unitDeclarations,
     workerRanges,
  )
+import SubstanceRegistry (Cas (..))
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -1643,7 +1644,7 @@ spec = do
     describe "indexFlows" $ do
         let kg = generateUnitUUID "kg"
             mj = generateUnitUUID "mj"
-            flow name unitRef = TechnosphereFlow (generateFlowUUID name "") name unitRef M.empty Nothing Nothing
+            flow name unitRef = TechnosphereFlow (generateFlowUUID name "") name unitRef M.empty CasAbsent Nothing
             names = M.fromList [(kg, "kg"), (mj, "mj")]
 
         it "folds two rows of one flow into a single entry when the unit agrees" $

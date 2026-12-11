@@ -19,6 +19,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import API.Types (ActivityForAPI (..), ExchangeWithUnit (..))
@@ -1407,7 +1408,7 @@ milkFlowAt prodId =
         , tfName = "milk"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1418,7 +1419,7 @@ co2Flow =
         , bfName = "Carbon dioxide"
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Just "124-38-9"
+        , bfCAS = readCas "124-38-9"
         , bfSubstanceId = Nothing
         , bfCompartment = Just air
         }
@@ -1434,7 +1435,7 @@ usedOilWasteFlow =
         , wfName = "used oil"
         , wfUnitId = kgUnitId
         , wfSynonyms = M.empty
-        , wfCAS = Nothing
+        , wfCAS = CasAbsent
         , wfSubstanceId = Nothing
         }
 
@@ -1446,7 +1447,7 @@ heatFlow =
         , tfName = "heat, recovered"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1457,7 +1458,7 @@ usedOilFlow =
         , tfName = "used oil"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

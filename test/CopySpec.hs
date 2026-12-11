@@ -25,6 +25,7 @@ import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.DatabaseHandlers (copyDatabaseHandler)
@@ -464,7 +465,7 @@ mkTechFlow fid name =
         , tfName = name
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

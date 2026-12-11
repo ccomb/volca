@@ -54,6 +54,7 @@ import Database.ExportSupplier (noDependencies)
 import Database.Loader (getReferenceProductUUID, loadDatabase)
 import Matrix (computeInventoryMatrix)
 import SimaPro.Parser (generateActivityUUID, generateFlowUUID, generateUnitUUID)
+import SubstanceRegistry (Cas (..), readCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -132,11 +133,11 @@ spec = describe "BrightwayExcel.Writer" $ do
                         logicalCells db' `shouldBe` logicalCells fixtureDb
 
         it "brings each substance back with its CAS number" $ do
-            let withCAS = fixtureDb{sdbBioFlows = M.map (\f -> f{bfCAS = Just "000124-38-9"}) (sdbBioFlows fixtureDb)}
+            let withCAS = fixtureDb{sdbBioFlows = M.map (\f -> f{bfCAS = readCas "000124-38-9"}) (sdbBioFlows fixtureDb)}
             withWritten withCAS $ \path -> do
                 parseBrightwayExcel defaultUnitConfig path >>= \case
                     Left err -> expectationFailure (T.unpack err)
-                    Right parsed -> map bfCAS (M.elems (sdbBioFlows (rebuild parsed))) `shouldBe` [Just "124-38-9"]
+                    Right parsed -> map bfCAS (M.elems (sdbBioFlows (rebuild parsed))) `shouldBe` [readCas "124-38-9"]
 
         it "(c) preserves a biosphere inventory amount across the round-trip" $
             withWritten fixtureDb $ \path -> do
@@ -473,7 +474,7 @@ elecFlow =
         "electricity, high voltage"
         (generateUnitUUID "kilowatt hour")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 gasFlow :: TechnosphereFlow
@@ -483,7 +484,7 @@ gasFlow =
         "natural gas, high pressure"
         (generateUnitUUID "cubic meter")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 -- ---------------------------------------------------------------------------
@@ -574,7 +575,7 @@ specialProdFlow =
         specialProductName
         (generateUnitUUID "kilogram")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 specialInputFlow :: TechnosphereFlow
@@ -584,7 +585,7 @@ specialInputFlow =
         specialInputName
         (generateUnitUUID "kilogram")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 specialBio :: BiosphereFlow
@@ -607,7 +608,7 @@ solventFlow =
         "spent solvent"
         (generateUnitUUID "kilogram")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 refInputAct :: Activity
@@ -705,7 +706,7 @@ kgFlow n =
         n
         (generateUnitUUID "kilogram")
         M.empty
-        Nothing
+        CasAbsent
         Nothing
 
 {- | An activity with a reference product and a coproduct, both emitted as
@@ -799,7 +800,7 @@ gramProdFlow = flowInUnit "milled flour" "g"
 -- | A flow whose generated UUIDs key off the given unit string.
 flowInUnit :: Text -> Text -> TechnosphereFlow
 flowInUnit n u =
-    TechnosphereFlow (generateFlowUUID n "") n (generateUnitUUID u) M.empty Nothing Nothing
+    TechnosphereFlow (generateFlowUUID n "") n (generateUnitUUID u) M.empty CasAbsent Nothing
 
 {- | One activity whose reference product is stated in grams (1000 g). On import
 under 'gramConfig' the parser rewrites it to 1 kg, so it is not a fixed point of
@@ -982,7 +983,7 @@ scrapFlow =
         , wfName = "metal scrap"
         , wfUnitId = generateUnitUUID "kilogram"
         , wfSynonyms = M.empty
-        , wfCAS = Nothing
+        , wfCAS = CasAbsent
         , wfSubstanceId = Nothing
         }
 
@@ -1044,7 +1045,7 @@ co2 =
         , bfName = "Carbon dioxide, fossil"
         , bfUnitId = generateUnitUUID "kilogram"
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment Air Nothing)
         }

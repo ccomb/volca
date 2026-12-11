@@ -15,6 +15,7 @@ import Data.List (find)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import SimaPro.Parser (SimaProFile (..), parseSimaProCSV)
+import SubstanceRegistry (statedCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -61,6 +62,7 @@ registryCSV =
         , ""
         , "Emissions to soil"
         , "Cadmium;agricultural;kg;4.0;;;;;"
+        , "Lead;agricultural;kg;5.0;;;;;"
         , ""
         , "End"
         , ""
@@ -76,7 +78,9 @@ registryCSV =
         , "End"
         , ""
         , "Emissions to soil"
+        , "Cadmium;kg;0;a placeholder, before the number"
         , "Cadmium;kg;007440-43-9;Formula: Cd"
+        , "Lead;kg;0;a placeholder alone"
         , ""
         , "End"
         , ""
@@ -94,7 +98,7 @@ parseRegistryCSV = withSystemTempFile "registry-cas-test.csv" $ \path handle -> 
     pure bioFlowDB
 
 casOf :: Text -> BioFlowDB -> Maybe Text
-casOf name db = find ((== name) . bfName) (M.elems db) >>= bfCAS
+casOf name db = find ((== name) . bfName) (M.elems db) >>= statedCas . bfCAS
 
 spec :: Spec
 spec = describe "SimaPro trailing substance registry backfills flow CAS" $ do
@@ -110,6 +114,10 @@ spec = describe "SimaPro trailing substance registry backfills flow CAS" $ do
     it "reads a trailer 'Emissions to soil' block as the registry, not the process section" $ do
         db <- parseRegistryCSV
         casOf "Cadmium" db `shouldBe` Just "7440-43-9"
+
+    it "gives a flow the text its registry writes in place of a CAS, so that it shows" $ do
+        db <- parseRegistryCSV
+        casOf "Lead" db `shouldBe` Just "0"
 
     it "leaves a flow the registry does not list without a CAS" $ do
         db <- parseRegistryCSV

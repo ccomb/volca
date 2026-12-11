@@ -17,6 +17,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database.ExportNote (noteLines)
+import SubstanceRegistry (Cas (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -86,11 +87,11 @@ oneProcess :: [Exchange] -> SimpleDatabase
 oneProcess lines' =
     SimpleDatabase
         { sdbActivities = M.singleton (act, made) activity
-        , sdbTechFlows = M.singleton made (TechnosphereFlow made "product" kg M.empty Nothing Nothing)
+        , sdbTechFlows = M.singleton made (TechnosphereFlow made "product" kg M.empty CasAbsent Nothing)
         , sdbBioFlows =
             M.fromList
-                [ (co2, BiosphereFlow co2 "carbon dioxide" kg M.empty Nothing Nothing (Just (Compartment Air (Just "urban"))))
-                , (ore, BiosphereFlow ore "ore" kg M.empty Nothing Nothing (Just (Compartment NaturalResource (Just "in ground"))))
+                [ (co2, BiosphereFlow co2 "carbon dioxide" kg M.empty CasAbsent Nothing (Just (Compartment Air (Just "urban"))))
+                , (ore, BiosphereFlow ore "ore" kg M.empty CasAbsent Nothing (Just (Compartment NaturalResource (Just "in ground"))))
                 ]
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton kg (Unit kg "kg" "kg" "")
@@ -210,7 +211,7 @@ spec = describe "an openLCA package written from a database" $ do
 
     it "keeps every compartment medium through a read" $ do
         let media = [minBound .. maxBound :: Medium]
-            flowOf i m = let u = UUID.fromWords 9 1 0 i in (u, BiosphereFlow u (mediumText m) kg M.empty Nothing Nothing (Just (Compartment m (Just "sub"))))
+            flowOf i m = let u = UUID.fromWords 9 1 0 i in (u, BiosphereFlow u (mediumText m) kg M.empty CasAbsent Nothing (Just (Compartment m (Just "sub"))))
             flows = zipWith flowOf [1 ..] media
             sdb = (oneProcess [bio u 1 (if m == NaturalResource then Resource else Emission) | ((u, _), m) <- zip flows media]){sdbBioFlows = M.fromList flows}
         back <- throughPackage sdb
@@ -326,7 +327,7 @@ spec = describe "an openLCA package written from a database" $ do
             T.unlines (snd (systemDocs (M.singleton "Hot" [ScenarioValue Nothing "leak_method" 5]) (withSystems [] db))) `shouldSatisfy` T.isInfixOf "1 saved scenarios are not in the export"
 
     it "writes a waste flow a process gives out as its reference, and no line sends as a waste, as that process's product" $
-        [ty | (path, Object doc) <- written (oneProcess []){sdbWasteFlows = M.singleton made (WasteFlow made "product" kg M.empty Nothing Nothing)}, take 6 path == "flows/", Just (String ty) <- [KM.lookup "flowType" doc]]
+        [ty | (path, Object doc) <- written (oneProcess []){sdbWasteFlows = M.singleton made (WasteFlow made "product" kg M.empty CasAbsent Nothing)}, take 6 path == "flows/", Just (String ty) <- [KM.lookup "flowType" doc]]
             `shouldBe` ["PRODUCT_FLOW"]
 
     describe "refuses what it would carry wrong" $ do
@@ -336,17 +337,17 @@ spec = describe "an openLCA package written from a database" $ do
             refused sdb "maker · carbon dioxide"
         it "a sub-compartment holding '/'" $
             refused
-                (oneProcess [bio co2 1 Emission]){sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kg M.empty Nothing Nothing (Just (Compartment Air (Just "a/b"))))}
+                (oneProcess [bio co2 1 Emission]){sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kg M.empty CasAbsent Nothing (Just (Compartment Air (Just "a/b"))))}
                 "containing '/'"
         it "a waste input to no treatment of the database" $
             refused
-                (oneProcess [WasteExchange co2 1 kg True Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing]){sdbBioFlows = M.empty, sdbWasteFlows = M.singleton co2 (WasteFlow co2 "slag" kg M.empty Nothing Nothing)}
+                (oneProcess [WasteExchange co2 1 kg True Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing]){sdbBioFlows = M.empty, sdbWasteFlows = M.singleton co2 (WasteFlow co2 "slag" kg M.empty CasAbsent Nothing)}
                 "maker · slag"
         it "an amount that is not finite" $
             refused (oneProcess [bio co2 (1 / 0) Emission]) "not finite"
         it "a flow elementary on one line and a product on another, since openLCA gives a flow one type" $
             refused
-                (oneProcess [bio made 1 Emission]){sdbBioFlows = M.singleton made (BiosphereFlow made "product" kg M.empty Nothing Nothing (Just (Compartment Waste Nothing)))}
+                (oneProcess [bio made 1 Emission]){sdbBioFlows = M.singleton made (BiosphereFlow made "product" kg M.empty CasAbsent Nothing (Just (Compartment Waste Nothing)))}
                 "openLCA gives a flow one type"
         it "a block making one product twice, which openLCA's allocation factors cannot tell apart" $
             refused (dairy [productRow made 1 ReferenceProduct 51 (DeducedFromShare 51), productRow made 3 Coproduct 49 (DeducedFromShare (49 / 3))]) "make the same product twice"
@@ -391,7 +392,7 @@ spec = describe "an openLCA package written from a database" $ do
             T.concat (warned divided) `shouldSatisfy` T.isInfixOf "no price or share weighs it"
 
         it "gives a coproduct that is a waste its factor too" $ do
-            let wasted = (dairy [cheese, cream (DeducedFromShare (49 / 3))]){sdbWasteFlows = M.singleton creamF (WasteFlow creamF "whey" kg M.empty Nothing Nothing)}
+            let wasted = (dairy [cheese, cream (DeducedFromShare (49 / 3))]){sdbWasteFlows = M.singleton creamF (WasteFlow creamF "whey" kg M.empty CasAbsent Nothing)}
             map fst (snd (factorsOf wasted)) `shouldBe` [made, creamF]
   where
     cheese = productRow made 1 ReferenceProduct 51 (DeducedFromShare 51)
@@ -419,7 +420,7 @@ dairy products =
                 [ ((act, made), whole{activityLines = packExchanges (products <> [bio co2 10 Emission])})
                 , ((buyer, buttered), whole{activityName = "buyer", activityLines = packExchanges [TechnosphereExchange buttered 1 kg ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing, TechnosphereExchange creamF 1 kg Input (Just act) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing]})
                 ]
-        , sdbTechFlows = M.fromList [(f, TechnosphereFlow f name kg M.empty Nothing Nothing) | (f, name) <- [(made, "cheese"), (creamF, "cream"), (buttered, "butter")]]
+        , sdbTechFlows = M.fromList [(f, TechnosphereFlow f name kg M.empty CasAbsent Nothing) | (f, name) <- [(made, "cheese"), (creamF, "cream"), (buttered, "butter")]]
         }
   where
     base = oneProcess []

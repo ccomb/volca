@@ -11,6 +11,7 @@ import qualified Data.UUID as UUID
 import Database.CrossLinking
 import Database.Loader (loadDatabase)
 import Method.Types (Location (..))
+import SubstanceRegistry (Cas (..))
 import SynonymDB (buildFromPairs, emptySynonymDB)
 import Test.Hspec
 import Types
@@ -529,7 +530,7 @@ mkSplitLocationDB actLoc exLoc =
                 , tfName = "test product"
                 , tfUnitId = UUID.nil
                 , tfSynonyms = M.empty
-                , tfCAS = Nothing
+                , tfCAS = CasAbsent
                 , tfSubstanceId = Nothing
                 }
      in SimpleDatabase
@@ -585,7 +586,7 @@ twoProducerDB =
             , tfName = "electricity, medium voltage"
             , tfUnitId = UUID.nil
             , tfSynonyms = M.empty
-            , tfCAS = Nothing
+            , tfCAS = CasAbsent
             , tfSubstanceId = Nothing
             }
 

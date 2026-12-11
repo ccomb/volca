@@ -9,6 +9,7 @@ import Data.Text (Text)
 import Data.UUID (nil)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Search.BM25 (indexActivities, ranked, score)
@@ -68,7 +69,7 @@ mkFlow fid name =
         , tfName = name
         , tfUnitId = nil
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

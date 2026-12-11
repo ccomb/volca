@@ -18,6 +18,7 @@ import qualified Data.UUID as UUID
 import Database (FlowFields (..), allFlows, filterByName, flowFieldsOf, flowMatches, flowQuery, plainFlowQuery)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, parseChemSynonymsCSV)
 import Service (FlowFilter (..), SortOrder (..), flowSearchResults, sortOrderOf)
+import SubstanceRegistry (Cas (..), readCas)
 import SynonymDB (buildFromPairs)
 import Test.Hspec
 import Types (
@@ -98,8 +99,8 @@ recognitionSpec = describe "Database.flowMatches" $ do
                 , ("Water", "Water, unspecified natural origin")
                 ]
         found chemicals query = flowMatches (flowQuery (Just registry) chemicals query) . flowFieldsOf
-        n2o = BioKind (biosphere 9 "Dinitrogen monoxide" []){bfCAS = Just "010024-97-2"}
-        withCas cas name = BioKind (biosphere 8 name []){bfCAS = Just cas}
+        n2o = BioKind (biosphere 9 "Dinitrogen monoxide" []){bfCAS = readCas "010024-97-2"}
+        withCas cas name = BioKind (biosphere 8 name []){bfCAS = readCas cas}
 
     it "finds by formula, by a registry name, and by CAS however padded" $
         map (\query -> found chemicals query n2o) ["N2O", "n2o", "nitrous oxide", "10024-97-2", "010024-97-2"]
@@ -123,8 +124,12 @@ recognitionSpec = describe "Database.flowMatches" $ do
     it "lets no placeholder CAS meet another" $
         found emptyChemSynonyms "0000-00-0" (withCas "000000-00-0" "Unknown substance") `shouldBe` False
 
+    it "finds a flow by the wrong CAS it carries, as typed" $
+        map (\query -> found emptyChemSynonyms query (withCas "007727-34-7" "Barite")) ["7727-34-7", "007727-34-7", "7727-43-7"]
+            `shouldBe` [True, True, False]
+
     it "reads an unresolved exchange by its name alone" $
-        flowMatches (flowQuery (Just registry) chemicals "nitrous oxide") (FlowFields ["Dinitrogen monoxide"] Nothing) `shouldBe` True
+        flowMatches (flowQuery (Just registry) chemicals "nitrous oxide") (FlowFields ["Dinitrogen monoxide"] CasAbsent) `shouldBe` True
 
     it "filters by the substance when no name holds the query" $
         map flowKindName (filterByName (flowQuery (Just registry) chemicals "N2O") flowFieldsOf [n2o, namedFlow "Ammonia" []])
@@ -200,13 +205,13 @@ namedFlow :: Text -> [Text] -> FlowKind
 namedFlow name syns = BioKind (biosphere 0 name syns)
 
 techMap :: M.Map UUID TechnosphereFlow
-techMap = M.singleton (mkUUID 1) (TechnosphereFlow (mkUUID 1) "tap water" (mkUUID 0) M.empty Nothing Nothing)
+techMap = M.singleton (mkUUID 1) (TechnosphereFlow (mkUUID 1) "tap water" (mkUUID 0) M.empty CasAbsent Nothing)
 
 bioMap :: M.Map UUID BiosphereFlow
 bioMap = M.singleton (mkUUID 2) (biosphere 2 "Water, fossil" [])
 
 wasteMap :: M.Map UUID WasteFlow
-wasteMap = M.singleton (mkUUID 3) (WasteFlow (mkUUID 3) "Waste paperboard" (mkUUID 0) M.empty Nothing Nothing)
+wasteMap = M.singleton (mkUUID 3) (WasteFlow (mkUUID 3) "Waste paperboard" (mkUUID 0) M.empty CasAbsent Nothing)
 
 orderSpec :: Spec
 orderSpec = describe "Service.flowSearchResults" $ do
@@ -280,9 +285,9 @@ would reach them all.
 -}
 threeKinds :: [FlowKind]
 threeKinds =
-    [ TechKind (TechnosphereFlow (mkUUID 1) "Tap water" (mkUUID 0) M.empty Nothing Nothing)
+    [ TechKind (TechnosphereFlow (mkUUID 1) "Tap water" (mkUUID 0) M.empty CasAbsent Nothing)
     , BioKind (biosphere 2 "Water, fossil" [])
-    , WasteKind (WasteFlow (mkUUID 3) "Waste water" (mkUUID 0) M.empty Nothing Nothing)
+    , WasteKind (WasteFlow (mkUUID 3) "Waste water" (mkUUID 0) M.empty CasAbsent Nothing)
     ]
 
 crudeOil :: FlowFilter
@@ -338,7 +343,7 @@ biosphere n name syns =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.singleton "en" (S.fromList syns)
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }

@@ -404,6 +404,7 @@ import Service (Exclusions (..))
 import qualified Service
 import qualified SharedSolver
 import SimaPro.Substances (parseSimaProSubstances, shippedSimaProSpelling)
+import SubstanceRegistry (statedCas)
 import Types (
     Activity (activityName),
     AddedAt,
@@ -2688,7 +2689,7 @@ explainedFlowAPI db flow =
         , eflUnit = getUnitNameForBioFlow (dbUnits db) flow
         , eflCategory = bfCompartmentName flow
         , eflCompartment = bfCompartmentSub flow
-        , eflCas = bfCAS flow
+        , eflCas = statedCas (bfCAS flow)
         }
 
 {- | Project an explanation onto the wire. One encoder for both surfaces: the

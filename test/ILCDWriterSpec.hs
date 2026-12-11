@@ -68,6 +68,7 @@ import ILCD.Writer (
     writeILCDDatabase,
  )
 import Matrix (computeInventoryMatrix)
+import SubstanceRegistry (Cas (..), statedCas)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getEnvironment)
 import System.Exit (ExitCode (..))
@@ -417,9 +418,9 @@ data FlowShape = FlowShape Text Text Text (Maybe Text)
 flowShapes :: SimpleDatabase -> S.Set FlowShape
 flowShapes db =
     S.fromList $
-        [FlowShape "tech" (tfName f) (unitNm (tfUnitId f)) (tfCAS f) | f <- M.elems (sdbTechFlows db)]
-            ++ [FlowShape "bio" (bfName f) (unitNm (bfUnitId f)) (bfCAS f) | f <- M.elems (sdbBioFlows db)]
-            ++ [FlowShape "waste" (wfName f) (unitNm (wfUnitId f)) (wfCAS f) | f <- M.elems (sdbWasteFlows db)]
+        [FlowShape "tech" (tfName f) (unitNm (tfUnitId f)) (statedCas (tfCAS f)) | f <- M.elems (sdbTechFlows db)]
+            ++ [FlowShape "bio" (bfName f) (unitNm (bfUnitId f)) (statedCas (bfCAS f)) | f <- M.elems (sdbBioFlows db)]
+            ++ [FlowShape "waste" (wfName f) (unitNm (wfUnitId f)) (statedCas (wfCAS f)) | f <- M.elems (sdbWasteFlows db)]
   where
     unitNm uid = maybe "" unitName (M.lookup uid (sdbUnits db))
 
@@ -1163,7 +1164,7 @@ spec = describe "ILCD.Writer round-trip" $ do
         it "refuses a final waste that is also a waste, anywhere but given out by an LCI result" $ do
             -- Its one file is then a waste flow, which reads back as a final
             -- waste only when an LCI result gives it out.
-            let alsoWaste db = db{sdbWasteFlows = M.singleton fEmitU (WasteFlow fEmitU "waste" fUnitU M.empty Nothing Nothing)}
+            let alsoWaste db = db{sdbWasteFlows = M.singleton fEmitU (WasteFlow fEmitU "waste" fUnitU M.empty CasAbsent Nothing)}
                 finalWaste sub direction = alsoWaste (oneActivityDb (M.singleton fEmitU (fEmission{bfCompartment = Just (Compartment Waste sub)})) [BiosphereExchange fEmitU 1.0 fUnitU direction "" Nothing Nothing Nothing Nothing, refProductEx])
             checkILCDExportable (finalWaste Nothing Emission) `shouldSatisfy` isLeft
             checkILCDExportable (asLciResult (finalWaste Nothing Resource)) `shouldSatisfy` isLeft
@@ -1171,7 +1172,7 @@ spec = describe "ILCD.Writer round-trip" $ do
             checkILCDExportable (asLciResult (finalWaste Nothing Emission)) `shouldBe` Right ()
 
         it "writes one flow file for a flow that is a product and a waste" $ do
-            let db = (bioMediumDb Air){sdbWasteFlows = M.singleton fProdU (WasteFlow fProdU "waste product" fUnitU M.empty Nothing Nothing)}
+            let db = (bioMediumDb Air){sdbWasteFlows = M.singleton fProdU (WasteFlow fProdU "waste product" fUnitU M.empty CasAbsent Nothing)}
             length [() | (path, _) <- ilcdFiles defaultWriteOptions db, path == "flows/" <> show fProdU <> ".xml"] `shouldBe` 1
 
         it "accepts a canonical biosphere medium" $
@@ -1276,7 +1277,7 @@ multiOutputDb =
         }
   where
     techFlow :: UUID -> Text -> TechnosphereFlow
-    techFlow fid nm = TechnosphereFlow fid nm moUnitU M.empty Nothing Nothing
+    techFlow fid nm = TechnosphereFlow fid nm moUnitU M.empty CasAbsent Nothing
     prodAct :: Text -> UUID -> Activity
     prodAct nm prod =
         Activity
@@ -1324,16 +1325,16 @@ fUnits :: M.Map UUID Unit
 fUnits = M.singleton fUnitU (Unit fUnitU "kg" "kg" "")
 
 fProduct :: TechnosphereFlow
-fProduct = TechnosphereFlow fProdU "product P" fUnitU M.empty Nothing Nothing
+fProduct = TechnosphereFlow fProdU "product P" fUnitU M.empty CasAbsent Nothing
 
 fEmission :: BiosphereFlow
 fEmission =
-    BiosphereFlow fEmitU "Carbon dioxide" fUnitU M.empty Nothing Nothing $
+    BiosphereFlow fEmitU "Carbon dioxide" fUnitU M.empty CasAbsent Nothing $
         Just (Compartment Air (Just "high. pop."))
 
 fResource :: BiosphereFlow
 fResource =
-    BiosphereFlow fResU "Iron ore" fUnitU M.empty Nothing Nothing $
+    BiosphereFlow fResU "Iron ore" fUnitU M.empty CasAbsent Nothing $
         Just (Compartment NaturalResource (Just "in ground"))
 
 {- | A one-activity database wrapping the given biosphere catalog and exchanges,
