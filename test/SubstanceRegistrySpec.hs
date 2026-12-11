@@ -8,15 +8,15 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.UUID (nil)
 import Test.Hspec
+import TestHelpers (casNumber)
 
 import SubstanceRegistry (
-    CASNumber (..),
+    CASNumber,
     Cas (..),
     CasDefect (..),
     ClassResult (..),
     ConversionFactor (..),
     FlowUUID (..),
-    KeyNormalizers (..),
     NormName (..),
     Relation (..),
     SourceId (..),
@@ -26,8 +26,6 @@ import SubstanceRegistry (
     casBindingsFromEdges,
     classesFromEdges,
     equivalenceClasses,
-    nonEmptyCAS,
-    normalizeCAS,
     parseSubstanceEdges,
     readCas,
  )
@@ -42,93 +40,36 @@ nm :: String -> String -> SubstanceKey
 nm s n = ByName (SourceId (T.pack s)) (NormName (T.pack n))
 
 cas :: String -> SubstanceKey
-cas c = ByCAS (CASNumber (T.pack c))
+cas c = ByCAS (casNumber (T.pack c))
 
 sameAs :: SubstanceKey -> SubstanceKey -> SubstanceEdge
 sameAs a b = SubstanceEdge a b SameAs
 
 -- A singleton name→CAS binding map, the shape 'casBindingsFromEdges' returns.
 byName1 :: String -> String -> M.Map NormName CASNumber
-byName1 n c = M.singleton (NormName (T.pack n)) (CASNumber (T.pack c))
+byName1 n c = M.singleton (NormName (T.pack n)) (casNumber (T.pack c))
 
 -- A trivial normalizer for the parser tests (the real one is SynonymDB.normalizeName).
 testNorm :: T.Text -> NormName
 testNorm = NormName . T.toLower . T.strip
-
-testCas :: T.Text -> CASNumber
-testCas = CASNumber . normalizeCAS
-
-testNorms :: KeyNormalizers
-testNorms = KeyNormalizers testNorm testCas
 
 -- Prefix the header row so each body line is a data row.
 edgesCsv :: String -> BLC.ByteString
 edgesCsv body =
     BLC.pack ("from_keytype,from_source,from_key,to_keytype,to_source,to_key,relation,scale\n" <> body)
 
--- CAS canonicalization asserted on String, so these read without OverloadedStrings.
-normCas :: String -> String
-normCas = T.unpack . normalizeCAS . T.pack
-
-nonEmptyCas :: String -> Maybe String
-nonEmptyCas = fmap T.unpack . nonEmptyCAS . T.pack
-
--- readCas asserted on String, for the same reason.
+-- readCas asserted on String, so these read without OverloadedStrings.
 readAs :: String -> Cas
 readAs = readCas . T.pack
 
 valid :: String -> Cas
-valid = CasValid . CASNumber . T.pack
+valid = CasValid . casNumber . T.pack
 
 invalid :: String -> CasDefect -> Cas
 invalid = CasInvalid . T.pack
 
 spec :: Spec
 spec = do
-    describe "normalizeCAS" $ do
-        it "strips the zero-padding ecoinvent writes on the registry number" $
-            normCas "001309-36-0" `shouldBe` "1309-36-0"
-
-        it "leaves a canonical CAS alone" $
-            normCas "7732-18-5" `shouldBe` "7732-18-5"
-
-        it "strips a single leading zero from the registry number" $
-            normCas "0074-98-6" `shouldBe` "74-98-6"
-
-        it "keeps the fixed-width group segment padded (formaldehyde is 50-00-0)" $
-            normCas "50-00-0" `shouldBe` "50-00-0"
-
-        it "keeps a zero check digit" $
-            normCas "1309-36-0" `shouldBe` "1309-36-0"
-
-        it "keeps one zero when the registry number is all zeros" $
-            normCas "000-00-0" `shouldBe` "0-00-0"
-
-        it "passes a non-CAS string through stripped rather than mangling it" $
-            normCas "  not-valid  " `shouldBe` "not-valid"
-
-        it "agrees on a CAS however it was padded, so the bridge meets" $
-            normCas "0000050-00-0" `shouldBe` "50-00-0"
-
-    describe "nonEmptyCAS" $ do
-        it "canonicalizes a stated CAS" $
-            nonEmptyCas "001309-36-0" `shouldBe` Just "1309-36-0"
-
-        it "reads an empty field as no CAS" $
-            nonEmptyCas "" `shouldBe` Nothing
-
-        it "reads an all-zeros placeholder as no CAS" $
-            nonEmptyCas "000-00-0" `shouldBe` Nothing
-
-        it "reads a bare dash placeholder as no CAS" $
-            nonEmptyCas "-" `shouldBe` Nothing
-
-        -- A SimaPro-format method used to key formaldehyde as "50-0-0" while
-        -- every flow carried "50-00-0", so the CAS rung compared two spellings
-        -- of the same substance and never bridged.
-        it "keeps the group segment padded, so a method CAS meets a flow CAS" $
-            nonEmptyCas "50-00-0" `shouldBe` Just "50-00-0"
-
     describe "readCas" $ do
         it "takes a CAS registry number whose check digit confirms it" $
             readAs "7446-09-5" `shouldBe` valid "7446-09-5"
@@ -244,55 +185,60 @@ spec = do
 
     describe "parseSubstanceEdges" $ do
         it "parses a name↔CAS SameAs edge, normalizing the name" $
-            parseSubstanceEdges testNorms (edgesCsv "name,simapro,Formaldehyde,cas,,50-00-0,sameas,\n")
+            parseSubstanceEdges testNorm (edgesCsv "name,simapro,Formaldehyde,cas,,50-00-0,sameas,\n")
                 `shouldBe` Right [SubstanceEdge (nm "simapro" "formaldehyde") (cas "50-00-0") SameAs]
 
         it "parses a ProxyFor edge with its conversion factor" $
-            parseSubstanceEdges testNorms (edgesCsv "cas,,1336-36-3,name,jrc,PCB,proxyfor,0.5\n")
+            parseSubstanceEdges testNorm (edgesCsv "cas,,1336-36-3,name,jrc,PCB,proxyfor,0.5\n")
                 `shouldBe` Right [SubstanceEdge (cas "1336-36-3") (nm "jrc" "pcb") (ProxyFor (ConversionFactor 0.5))]
 
         it "parses a Subsumes edge with its split weight" $
-            parseSubstanceEdges testNorms (edgesCsv "name,ef,sulfur oxides,name,ef,sulfur dioxide,subsumes,0.9\n")
+            parseSubstanceEdges testNorm (edgesCsv "name,ef,sulfur oxides,name,ef,sulfur dioxide,subsumes,0.9\n")
                 `shouldBe` Right [SubstanceEdge (nm "ef" "sulfur oxides") (nm "ef" "sulfur dioxide") (Subsumes (SplitWeight 0.9))]
 
         it "resolves a UUID anchor (ignoring its source annotation)" $
-            fmap (map seFrom) (parseSubstanceEdges testNorms (edgesCsv "uuid,ecoinvent-3.11,00000000-0000-0000-0000-000000000000,cas,,1-1-1,sameas,\n"))
+            fmap (map seFrom) (parseSubstanceEdges testNorm (edgesCsv "uuid,ecoinvent-3.11,00000000-0000-0000-0000-000000000000,cas,,124-38-9,sameas,\n"))
                 `shouldBe` Right [ByUUID (FlowUUID nil)]
 
         it "parses several rows" $
-            fmap length (parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,sameas,\nname,a,y,name,a,z,sameas,\n"))
+            fmap length (parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,sameas,\nname,a,y,name,a,z,sameas,\n"))
                 `shouldBe` Right 2
 
         it "rejects a name key with no source" $
-            parseSubstanceEdges testNorms (edgesCsv "name,,x,cas,,1-1-1,sameas,\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,,x,cas,,124-38-9,sameas,\n") `shouldSatisfy` isLeft
 
         it "rejects a Subsumes edge with no weight" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,subsumes,\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,subsumes,\n") `shouldSatisfy` isLeft
 
         it "rejects a Subsumes weight outside (0,1]" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,subsumes,1.5\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,subsumes,1.5\n") `shouldSatisfy` isLeft
 
         it "rejects a ProxyFor factor of zero" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,proxyfor,0\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,proxyfor,0\n") `shouldSatisfy` isLeft
 
         it "rejects a SameAs edge carrying a scale" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,sameas,0.5\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,sameas,0.5\n") `shouldSatisfy` isLeft
 
         it "rejects an unknown relation" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,name,a,y,equals,\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,name,a,y,equals,\n") `shouldSatisfy` isLeft
 
         it "rejects an unknown key type" $
-            parseSubstanceEdges testNorms (edgesCsv "thing,a,x,name,a,y,sameas,\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "thing,a,x,name,a,y,sameas,\n") `shouldSatisfy` isLeft
 
         it "rejects a malformed UUID" $
-            parseSubstanceEdges testNorms (edgesCsv "uuid,,not-a-uuid,cas,,1-1-1,sameas,\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "uuid,,not-a-uuid,cas,,124-38-9,sameas,\n") `shouldSatisfy` isLeft
 
         it "rejects a row with the wrong field count" $
-            parseSubstanceEdges testNorms (edgesCsv "name,a,x,cas,,1-1-1,sameas\n") `shouldSatisfy` isLeft
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,cas,,124-38-9,sameas\n") `shouldSatisfy` isLeft
 
         it "canonicalizes the CAS through the injected normalizer (leading zeros)" $
-            fmap (map seTo) (parseSubstanceEdges testNorms (edgesCsv "name,simapro,Lead,cas,,007439-92-1,sameas,\n"))
+            fmap (map seTo) (parseSubstanceEdges testNorm (edgesCsv "name,simapro,Lead,cas,,007439-92-1,sameas,\n"))
                 `shouldBe` Right [cas "7439-92-1"]
+        it "refuses a CAS key that is not a CAS number, naming its line" $
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,cas,,7446-09-6,sameas,\n")
+                `shouldSatisfy` either (T.isInfixOf (T.pack "7446-09-6")) (const False)
+        it "refuses an empty CAS key" $
+            parseSubstanceEdges testNorm (edgesCsv "name,a,x,cas,,,sameas,\n") `shouldSatisfy` isLeft
 
     describe "casBindingsFromEdges" $ do
         let bindings = fst . casBindingsFromEdges
@@ -305,14 +251,14 @@ spec = do
 
         it "ignores ProxyFor, Subsumes, DistinctFrom and name↔name edges" $
             bindings
-                [ SubstanceEdge (cas "1-1-1") (nm "a" "x") (ProxyFor (ConversionFactor 2))
+                [ SubstanceEdge (cas "124-38-9") (nm "a" "x") (ProxyFor (ConversionFactor 2))
                 , SubstanceEdge (nm "a" "x") (nm "a" "y") (Subsumes (SplitWeight 0.5))
-                , SubstanceEdge (nm "a" "x") (cas "1-1-1") DistinctFrom
+                , SubstanceEdge (nm "a" "x") (cas "124-38-9") DistinctFrom
                 , sameAs (nm "a" "x") (nm "a" "y")
                 ]
                 `shouldBe` mempty
 
         it "reports a name bound to two distinct CAS (first kept)" $ do
-            let es = [sameAs (nm "a" "x") (cas "1-1-1"), sameAs (nm "a" "x") (cas "2-2-2")]
-            bindings es `shouldBe` byName1 "x" "1-1-1"
+            let es = [sameAs (nm "a" "x") (cas "124-38-9"), sameAs (nm "a" "x") (cas "74-82-8")]
+            bindings es `shouldBe` byName1 "x" "124-38-9"
             map fst (conflicts es) `shouldBe` [NormName (T.pack "x")]

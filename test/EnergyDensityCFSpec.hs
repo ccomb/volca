@@ -113,7 +113,7 @@ energyCF =
         , mcfDirection = Input
         , mcfValue = 1.0
         , mcfCompartment = Just (Compartment "natural resource" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "MJ"
         , mcfConsumerLocation = Nothing
         }

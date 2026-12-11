@@ -29,6 +29,7 @@ import Method.ParserCSV (CsvDefect (..), parseMethodCSVStrict)
 import Method.ScoringEdit (RowDraft (..), ScoringEdit (..))
 import Method.Types (FlowDirection, MethodCF (..))
 import qualified Method.Types as MT
+import SubstanceRegistry (Cas (..), casDefectText, readCas)
 import Types (
     PatchOp (..),
     UUID,
@@ -550,7 +551,7 @@ data MethodFlowAPI = MethodFlowAPI
 -- | What a request asks, or why it asks nothing this engine can do.
 toFactorEdit :: FactorEditRequest -> Either Text FactorEdit
 toFactorEdit req =
-    mapM_ finite numbers >> case ferOp req of
+    mapM_ finite numbers >> mapM_ aCasNumber casFields >> case ferOp req of
         SetOne -> maybe (Left "a set names methodId, flowId and newValue") Right $ do
             target <- named
             SetValue target <$> ferNewValue req
@@ -569,6 +570,13 @@ toFactorEdit req =
     finite (field, v)
         | any (\x -> isNaN x || isInfinite x) v = Left (field <> " must be a finite number")
         | otherwise = Right ()
+    casFields :: [(Text, Text)]
+    casFields = [(field, stated) | (field, Just stated) <- [("match.cas", fmaCas =<< ferMatch req), ("factor.cas", nfaCas =<< ferFactor req)]]
+    aCasNumber :: (Text, Text) -> Either Text ()
+    aCasNumber (field, stated) = case readCas stated of
+        CasInvalid raw defect -> Left (field <> ": " <> casDefectText raw defect)
+        CasValid _ -> Right ()
+        CasAbsent -> Right ()
     named :: Maybe FactorTarget
     named = (\m f -> FactorTarget m f (ferLocation req) (ferValue req)) <$> ferMethodId req <*> ferFlowId req
     selector :: Text -> Maybe PatchOp -> Either Text FactorEdit
@@ -578,9 +586,9 @@ toFactorEdit req =
             | otherwise -> Right (Patch (MethodPatch Nothing (matchOf m) o))
         _ -> Left missing
     emptyMatch :: FactorMatchAPI -> Bool
-    emptyMatch m = all isNothing [fmaCategory m, fmaFlowName m, fmaFlowNamePrefix m, fmaCas m, fmaSubcompartmentContains m]
+    emptyMatch m = foldMap readCas (fmaCas m) == CasAbsent && all isNothing [fmaCategory m, fmaFlowName m, fmaFlowNamePrefix m, fmaSubcompartmentContains m]
     matchOf :: FactorMatchAPI -> MethodPatchMatch
-    matchOf m = MethodPatchMatch (fmaCategory m) (fmaFlowName m) (fmaFlowNamePrefix m) (fmaCas m) (fmaSubcompartmentContains m)
+    matchOf m = MethodPatchMatch (fmaCategory m) (fmaFlowName m) (fmaFlowNamePrefix m) (foldMap readCas (fmaCas m)) (fmaSubcompartmentContains m)
     newFactor :: NewFactorAPI -> MethodCF
     newFactor n =
         MethodCF
@@ -589,7 +597,7 @@ toFactorEdit req =
             , mcfDirection = nfaDirection n
             , mcfValue = nfaValue n
             , mcfCompartment = (\c -> MT.Compartment (cpaMedium c) (cpaSubcompartment c) (cpaQualifier c)) <$> nfaCompartment n
-            , mcfCAS = nfaCas n
+            , mcfCAS = foldMap readCas (nfaCas n)
             , mcfUnit = nfaUnit n
             , mcfConsumerLocation = nfaLocation n
             }

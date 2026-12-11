@@ -31,7 +31,7 @@ baseCF name val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -123,7 +123,7 @@ spec = do
              in scoreIn tables "Ammonia, FR" `shouldBe` Nothing
         it "gets no factor lent through a CAS number either" $
             let cas = "7664-41-7"
-                line = (baseCF "Azane" 11.5){mcfCAS = Just cas}
+                line = (baseCF "Azane" 11.5){mcfCAS = readCas cas}
                 flow = (mkFlow 99 "Ammonia, FR"){bfCAS = readCas cas}
                 tablesWith collection =
                     buildMethodTables (Placing mempty (methodVocabulary mempty (line : collection))) defaultUnitConfig M.empty [(line, Just (Resolution flow ByCAS))]

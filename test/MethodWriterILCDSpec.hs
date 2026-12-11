@@ -12,6 +12,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID, fromWords)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -34,7 +35,7 @@ mkCF name comp v =
         , mcfDirection = Output
         , mcfValue = v
         , mcfCompartment = comp
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -86,7 +87,7 @@ spec :: Spec
 spec = describe "Method.WriterILCD" $ do
     describe "round-trip through the ILCD method + flow readers" $ do
         it "reproduces each method exactly (values, directions, compartments, CAS, location)" $ do
-            let cfA = withRef 1 (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = Just "124-38-9"}
+            let cfA = withRef 1 (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = readCas "124-38-9"}
                 cfB = withRef 2 (mkCF "Water" (Just (Compartment "natural resource" "in ground" "")) 42.95){mcfDirection = Input, mcfConsumerLocation = Just "FR"}
                 cfC = withRef 3 (mkCF "Occupation, arable" (Just (Compartment "land occupation" "" "")) 50){mcfDirection = Input}
                 m =
@@ -221,7 +222,7 @@ spec = describe "Method.WriterILCD" $ do
 
     describe "zip archive end to end" $ do
         it "the exported zip loads back through the method-collection loader" $ do
-            let cfA = withRef 1 (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = Just "124-38-9"}
+            let cfA = withRef 1 (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = readCas "124-38-9"}
                 cfB = withRef 2 (mkCF "Occupation, arable" (Just (Compartment "land occupation" "" "")) 50){mcfDirection = Input}
                 ms = [mkMethod 2 "Climate change" [cfA], mkMethod 1 "Land use" [cfB]]
             case serializeMethodCollection MethodIlcdXml "x" (collection ms) of

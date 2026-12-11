@@ -31,7 +31,7 @@ resourceCFIn unit name val =
         , mcfDirection = Input
         , mcfValue = val
         , mcfCompartment = Just (Compartment "resource" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unit
         , mcfConsumerLocation = Nothing
         }

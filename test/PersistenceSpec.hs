@@ -26,14 +26,14 @@ import Data.Either (isRight)
 import Data.JournalFile (noOrigin)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (isJust)
 import qualified Data.Set as Set
 import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas, validCas)
+import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -93,7 +93,7 @@ import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
 import Service (noExclusions)
 import SharedSolver (SharedSolver, createSharedSolver)
-import TestHelpers (modelDividingBy, withDataDirAt)
+import TestHelpers (casNumber, modelDividingBy, withDataDirAt)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -837,7 +837,7 @@ sulfur :: [Text]
 sulfur = [T.replace "name=\"Carbon dioxide, fossil\"" "name=\"Sulfur gas\" CASNumber=\"0\"" (dataset 1 "electricity production, wind")]
 
 sulfurDioxide :: CASNumber
-sulfurDioxide = fromMaybe (error "not a CAS number") (validCas (readCas "7446-09-5"))
+sulfurDioxide = casNumber "7446-09-5"
 
 -- | What a loaded database says of a flow's CAS number.
 flowCas :: DatabaseManager -> Text -> UUID -> IO [Cas]

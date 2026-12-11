@@ -87,7 +87,7 @@ namedCF name value =
         , mcfDirection = MT.Input
         , mcfValue = value
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -176,7 +176,7 @@ spec = do
             install manager "root" root
             mappings <-
                 DM.mapMethodToFlowsCached manager "root" collection root $
-                    mkMethod "Water use" [(namedCF "water, unlisted" 1.0){mcfCAS = Just "7732-18-5"}]
+                    mkMethod "Water use" [(namedCF "water, unlisted" 1.0){mcfCAS = readCas "7732-18-5"}]
             reachedFlows mappings `shouldBe` [bfId rootWater]
 
         it "judges a flow synonym shared across the root and its dependencies" $ do

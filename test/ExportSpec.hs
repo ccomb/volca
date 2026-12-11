@@ -119,7 +119,7 @@ spec = describe "Database.Export dispatcher" $ do
     it "writes a flow renamed after SimaPro's list at its place in SimaPro's words, under the identifier SimaPro's file read back gives it" $ do
         db <- buildFixture (Compartment Air (Just "high population density"))
         let compartments = either error id (MT.buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
-            list = flowTargetFromSimaPro shippedSimaProSpelling "simapro" (SubstanceList [SimaProSubstance "Carbon dioxide" "kg" Nothing Air] [])
+            list = flowTargetFromSimaPro shippedSimaProSpelling "simapro" (SubstanceList [SimaProSubstance "Carbon dioxide" "kg" CasAbsent Air] [])
             tables = RenamingTables defaultUnitConfig mempty compartments emptySynonymDB
         case serializeDatabase (tablesOf defaultUnitConfig) exportDay SimaProCSV M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond (Just (pure (renameContext tables list))) Nothing) Nothing M.empty) db of
             Left err -> expectationFailure (T.unpack err)
@@ -152,7 +152,7 @@ spec = describe "Database.Export dispatcher" $ do
                     , MT.mcfDirection = MT.Input
                     , MT.mcfValue = 1.0
                     , MT.mcfCompartment = Just (MT.Compartment "natural resource" "" "")
-                    , MT.mcfCAS = Nothing
+                    , MT.mcfCAS = CasAbsent
                     , MT.mcfUnit = "m2a"
                     , MT.mcfConsumerLocation = Nothing
                     }

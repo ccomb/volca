@@ -313,7 +313,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber (..), KeyNormalizers (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, normalizeCAS, parseSubstanceEdges, readCas)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, parseSubstanceEdges)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -1810,7 +1810,7 @@ loadSubstanceEdges (Just path) = do
             pure []
         else do
             raw <- BL.readFile path
-            case parseSubstanceEdges (KeyNormalizers (NormName . normalizeName) (CASNumber . normalizeCAS)) raw of
+            case parseSubstanceEdges (NormName . normalizeName) raw of
                 Right es -> pure es
                 Left err -> do
                     putStrLn $ "warning: could not load substance edges from " <> path <> ": " <> T.unpack err
@@ -1819,14 +1819,14 @@ loadSubstanceEdges (Just path) = do
 -- | The name-to-CAS bindings the edges imply, announcing every name bound twice.
 bindSubstanceCas :: [SubstanceEdge] -> IO (Map NormName CASNumber)
 bindSubstanceCas edges = do
-    forM_ conflicts $ \(NormName n, (CASNumber kept, CASNumber ignored)) ->
+    forM_ conflicts $ \(NormName n, (kept, ignored)) ->
         putStrLn $
             "warning: substance_edges.csv binds flow name '"
                 <> T.unpack n
                 <> "' to two CAS ("
-                <> T.unpack kept
+                <> T.unpack (casText kept)
                 <> " kept, "
-                <> T.unpack ignored
+                <> T.unpack (casText ignored)
                 <> " ignored)"
     pure bindings
   where
@@ -2092,7 +2092,7 @@ loadOneDatabase manager LoadLevel{..} dbConfig = withLogScope (dcName dbConfig) 
             -- Backfill empty bfCAS from the registry's name↔CAS edges before
             -- indexing, so a CAS-less source (e.g. a SimaPro export) still
             -- reaches the native CAS bridge.
-            let loaded = settled{ldDatabase = enrichBioFlowCAS (readCas . casText <$> dmCasBindings manager) (ldDatabase settled)}
+            let loaded = settled{ldDatabase = enrichBioFlowCAS (CasValid <$> dmCasBindings manager) (ldDatabase settled)}
             atomically $ publishLoaded manager (dcName dbConfig) loaded
             configsNow <- readTVarIO (dmAvailableDbs manager)
             when (source == FromCache && cacheBehind configsNow llOtherIndexes pinRead loaded) $
@@ -5753,7 +5753,7 @@ readOlcaPackageMethod wanted root = do
         cas <- liftIO $ fmap (M.fromList . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
             let file = root </> "flows" </> UUID.toString u <> ".json"
             present <- doesFileExist file
-            if present then fmap (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
+            if present then Just . (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
         let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas cas) categories) [] (OlcaSchema.oimNWSets method))
         liftIO . reportProgress Info $
             "  Read \""

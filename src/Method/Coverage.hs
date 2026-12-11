@@ -134,7 +134,7 @@ collectionBridges name total characterized perMethod =
     groups = sortOn bgMethodName (map toGroup (M.toList byMethodName))
     toGroup (methodName, items) =
         BridgeGroup
-            { bgCas = firstJust ([mcfCAS cf | (cf, _, _) <- items] ++ [casText <$> validCas (bfCAS f) | (_, f, _) <- items])
+            { bgCas = casText <$> firstJust (map validCas ([mcfCAS cf | (cf, _, _) <- items] ++ [bfCAS f | (_, f, _) <- items]))
             , bgMethodName = methodName
             , bgBridged = flowsOf items
             }

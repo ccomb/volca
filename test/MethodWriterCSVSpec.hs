@@ -11,6 +11,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.UUID (nil)
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import Database.Export (MethodExportFormat (..), parseMethodExportFormat)
@@ -27,7 +28,7 @@ mkCF name comp v =
         , mcfDirection = Output
         , mcfValue = v
         , mcfCompartment = comp
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -125,7 +126,7 @@ spec = describe "Method.WriterCSV" $ do
                                 `shouldBe` [Just (Compartment "water" "groundwater" "long-term")]
 
         it "keeps a CAS number and a per-row flow unit" $ do
-            let a = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1){mcfCAS = Just "124-38-9"}
+            let a = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1){mcfCAS = readCas "124-38-9"}
                 b = (mkCF "Occupation, annual crop" (Just (Compartment "land occupation" "" "")) 50){mcfDirection = Input, mcfUnit = "m2a"}
             case serialize (collection [mkMethod "Mixed" [a, b]]) of
                 Left err -> expectationFailure (T.unpack err)
@@ -137,7 +138,7 @@ spec = describe "Method.WriterCSV" $ do
                         Left err -> expectationFailure ("re-parse failed: " <> err)
                         Right ms -> do
                             let cfs = sortOn mcfFlowName (concatMap methodFactors ms)
-                            map mcfCAS cfs `shouldBe` [Just "124-38-9", Nothing]
+                            map mcfCAS cfs `shouldBe` [readCas "124-38-9", CasAbsent]
                             map mcfUnit cfs `shouldBe` ["kg", "m2a"]
                             map mcfDirection cfs `shouldBe` [Output, Input]
 
@@ -169,7 +170,7 @@ spec = describe "Method.WriterCSV" $ do
                 Right ms -> do
                     let cfs = concatMap methodFactors ms
                     map mcfConsumerLocation cfs `shouldBe` [Just "CH"]
-                    map mcfCAS cfs `shouldBe` [Just "7732-18-5"]
+                    map mcfCAS cfs `shouldBe` [readCas "7732-18-5"]
                     map mcfValue cfs `shouldBe` [3.5]
 
         it "writes no location column when no factor has one" $ do

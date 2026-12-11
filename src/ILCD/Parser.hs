@@ -71,7 +71,6 @@ import ILCD.Parameters (Spread (..), ilcdNames, statedUncertainty, uncertaintyOf
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
 import qualified Method.Types as MT
 import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
-import SubstanceRegistry (readCas)
 import Types hiding (Spread)
 import qualified Types (Spread)
 
@@ -576,7 +575,7 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             , tfName = ilcdBaseName info
             , tfUnitId = resolveUnit info
             , tfSynonyms = M.empty
-            , tfCAS = foldMap readCas (ilcdCAS info)
+            , tfCAS = ilcdCAS info
             , tfSubstanceId = Nothing
             }
 
@@ -586,7 +585,7 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             , bfName = ilcdBaseName info
             , bfUnitId = resolveUnit info
             , bfSynonyms = M.empty
-            , bfCAS = foldMap readCas (ilcdCAS info)
+            , bfCAS = ilcdCAS info
             , bfSubstanceId = Nothing
             , bfCompartment = toCompartment (ilcdCompartment info)
             }
@@ -597,7 +596,7 @@ buildFlowAndUnitDB flowInfoMap fpMap ugMap = (techFlows, bioFlows, wasteFlows, a
             , wfName = ilcdBaseName info
             , wfUnitId = resolveUnit info
             , wfSynonyms = M.empty
-            , wfCAS = foldMap readCas (ilcdCAS info)
+            , wfCAS = ilcdCAS info
             , wfSubstanceId = Nothing
             }
 

@@ -34,7 +34,7 @@ import qualified Data.UUID as UUID
 
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Types
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (CASNumber, Cas (..), validCas)
 import Xlsx (CellValue (..), Workbook, cellText, foldSheet, sheetNames)
 
 -- | One row of the @CFs@ sheet.
@@ -202,7 +202,7 @@ columnNames columns = [if heads category == 1 then category else category <> " /
     heads category = M.findWithDefault 0 category counts
 
 -- | What the master data adds to a factor: the flow's unit, and its CAS number.
-data FlowFacts = FlowFacts !Text !(Maybe Text)
+data FlowFacts = FlowFacts !Text !(Maybe CASNumber)
     deriving (Eq, Ord)
 
 {- | The facts of every flow the master data defines. A CAS number it gives to
@@ -220,7 +220,7 @@ flowFacts flows = case uniqueIndex (nubOrd [(key f, FlowFacts (mfUnit f) (mfilte
     Left twice -> Left ("the master data gives these flows two units or CAS numbers: " <> T.intercalate ", " [n <> " (" <> top <> "/" <> sub <> ")" | (n, top, sub) <- NE.toList twice])
   where
     key f = (mfName f, mfCompartment f, mfSubcompartment f)
-    cas f = nonEmptyCAS =<< mfCAS f
+    cas = validCas . mfCAS
     owners = M.fromListWith S.union [(c, S.singleton (mfName f)) | f <- flows, Just c <- [cas f]]
     mfilterShared c = c >>= \n -> if maybe 0 S.size (M.lookup n owners) == 1 then Just n else Nothing
 
@@ -236,7 +236,7 @@ factor facts f = do
             , mcfDirection = if medium == "natural resource" then Input else Output
             , mcfValue = fValue f
             , mcfCompartment = Just (Compartment medium sub "")
-            , mcfCAS = cas
+            , mcfCAS = maybe CasAbsent CasValid cas
             , mcfUnit = unit
             , mcfConsumerLocation = Nothing
             }

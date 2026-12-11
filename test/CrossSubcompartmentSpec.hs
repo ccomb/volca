@@ -30,7 +30,7 @@ mkCF i name sub val =
         , mcfDirection = Input
         , mcfValue = val
         , mcfCompartment = Just (Compartment "resource" sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

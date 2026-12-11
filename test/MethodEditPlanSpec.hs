@@ -11,6 +11,7 @@ import qualified Data.UUID as UUID
 import Method.EditPlan
 import Method.Journal
 import Method.Types
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import Types (PatchOp (..))
 
@@ -25,7 +26,7 @@ cf flow name value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Just (Compartment "soil" "agricultural" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -58,7 +59,7 @@ landUse :: Method
 landUse = ecotox{methodId = uuid 200, methodName = "Land use", methodUnit = "Pt", methodCategory = "Land use", methodFactors = [ammonia]}
 
 ammoniaPatch :: MethodPatch
-ammoniaPatch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing Nothing Nothing) (ScaleBy 2)
+ammoniaPatch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing CasAbsent Nothing) (ScaleBy 2)
 
 target :: Int -> Maybe Double -> FactorTarget
 target flow = FactorTarget (uuid 100) (uuid flow) Nothing
@@ -172,7 +173,7 @@ spec = describe "planning a change to a method collection" $ do
             ]
 
     it "restores exactly the values a selector replaced" $ do
-        let setAll = MethodPatch Nothing (MethodPatchMatch Nothing (Just "turpentine") Nothing Nothing Nothing) (SetValueTo 0)
+        let setAll = MethodPatch Nothing (MethodPatchMatch Nothing (Just "turpentine") Nothing CasAbsent Nothing) (SetValueTo 0)
         roundTrip collection (Patch setAll) `shouldBe` Right collection
 
     it "seeds a copy's journal with what the configuration adds, in the order it applies" $

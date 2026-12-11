@@ -31,7 +31,7 @@ mkLocatedCF name val loc =
         , mcfDirection = Input
         , mcfValue = val
         , mcfCompartment = Just (Compartment "natural resource" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "m3"
         , mcfConsumerLocation = loc
         }

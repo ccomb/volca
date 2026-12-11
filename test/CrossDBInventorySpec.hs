@@ -208,7 +208,7 @@ spec = do
                             , mcfDirection = Output
                             , mcfValue = v
                             , mcfCompartment = Nothing
-                            , mcfCAS = Nothing
+                            , mcfCAS = CasAbsent
                             , mcfUnit = "kg CO2 eq"
                             , mcfConsumerLocation = Nothing
                             }

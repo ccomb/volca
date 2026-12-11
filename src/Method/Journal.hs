@@ -44,12 +44,13 @@ module Method.Journal (
     describeFactor,
     oneCategory,
     sameAddress,
+    recordedAs,
     Exact (..),
 ) where
 
 import Control.Lens ((&), (?~))
 import Control.Monad (foldM, unless, when, zipWithM)
-import Data.Aeson (FromJSON (..), Key, Object, ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
+import Data.Aeson (FromJSON (..), Key, Object, ToJSON (..), Value (..), object, withObject, (.!=), (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser)
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
@@ -85,6 +86,7 @@ import Method.Types (
     ScoringSet (..),
     ScoringSetOrigin (..),
  )
+import SubstanceRegistry (Cas (..), statedCas, validCas)
 import Types (PatchOp (..))
 
 -- ---------------------------------------------------------------------------
@@ -384,12 +386,14 @@ removeCategory :: Int -> Method -> Regionalization -> MethodCollection -> Either
 removeCategory position method regionalization collection = case splitAt position (mcMethods collection) of
     (front, found : back)
         | position >= 0
-        , found == method -> do
+        , whole found == whole method -> do
             unlessWeighed
             unregionalized <- leaveUnregionalized regionalization (methodName method) (mcUnregionalized collection)
             pure collection{mcMethods = front <> back, mcUnregionalized = unregionalized}
     _ -> Left (methodName method <> " is not at position " <> showT position <> " of the impact categories as recorded")
   where
+    whole :: Method -> Method
+    whole m = m{methodFactors = map identified (methodFactors m)}
     unlessWeighed :: Either Text ()
     unlessWeighed = case [ssName s | s <- mcScoringSets collection, methodName method `elem` M.elems (ssVariables s)] of
         [] -> Right ()
@@ -414,11 +418,21 @@ leaveUnregionalized regionalization name names = case regionalization of
 insertAt :: Int -> a -> [a] -> [a]
 insertAt i x xs = take i xs <> (x : drop i xs)
 
+{- | Whether a factor is the one a line recorded. A text that is not a CAS
+number is no part of what tells two factors apart: a line recorded when
+@000-00-0@ was read as no CAS number meets the factor that now states it.
+-}
+recordedAs :: MethodCF -> MethodCF -> Bool
+recordedAs recorded found = identified recorded == identified found
+
+identified :: MethodCF -> MethodCF
+identified f = f{mcfCAS = maybe CasAbsent CasValid (validCas (mcfCAS f))}
+
 -- | Replace the one factor equal to the recorded one.
 replaceFactor :: MethodCF -> (MethodCF -> MethodCF) -> Method -> Either Text Method
-replaceFactor factor change method = case break (== factor) (methodFactors method) of
+replaceFactor factor change method = case break (recordedAs factor) (methodFactors method) of
     (before, found : after)
-        | factor `notElem` after -> Right method{methodFactors = before <> (change found : after)}
+        | not (any (recordedAs factor) after) -> Right method{methodFactors = before <> (change found : after)}
         | otherwise ->
             Left (describeFactor factor <> " is written twice, identically, in " <> methodName method <> ": nothing tells the two apart")
     (_, []) ->
@@ -427,7 +441,7 @@ replaceFactor factor change method = case break (== factor) (methodFactors metho
 -- | Take out the factor at a position, when it is the one recorded.
 removeAt :: Int -> MethodCF -> Method -> Either Text Method
 removeAt position factor method = case splitAt position (methodFactors method) of
-    (before, found : after) | position >= 0, found == factor -> Right method{methodFactors = before <> after}
+    (before, found : after) | position >= 0, recordedAs factor found -> Right method{methodFactors = before <> after}
     _ -> Left (describeFactor factor <> " is not at position " <> showT position <> " of " <> methodName method <> " as recorded")
 
 {- | Insert a factor where a line put it. A replay judges the position only:
@@ -471,7 +485,7 @@ restoreCategory collection (category, byPosition) = inCategory category restoreI
     restoreOne method i found = case M.lookup i byPosition of
         Nothing -> Right found
         Just r
-            | found == rsFactor r -> Right found{mcfValue = rsValue r}
+            | recordedAs (rsFactor r) found -> Right found{mcfValue = rsValue r}
             | otherwise ->
                 Left (describeFactor (rsFactor r) <> " is no longer at position " <> showT i <> " of " <> methodName method)
 
@@ -676,7 +690,7 @@ factorJSON f =
         , "unit" .= mcfUnit f
         ]
             <> maybe [] (\c -> ["compartment" .= compartmentJSON c]) (mcfCompartment f)
-            <> maybe [] (\cas -> ["cas" .= cas]) (mcfCAS f)
+            <> maybe [] (\cas -> ["cas" .= cas]) (statedCas (mcfCAS f))
             <> maybe [] (\loc -> ["location" .= loc]) (mcfConsumerLocation f)
 
 parseFactor :: Value -> Parser MethodCF
@@ -687,7 +701,7 @@ parseFactor = withObject "factor" $ \o ->
         <*> (o .: "direction" >>= parseDirection)
         <*> o .: "value"
         <*> (o .:? "compartment" >>= traverse parseCompartment)
-        <*> o .:? "cas"
+        <*> o .:? "cas" .!= CasAbsent
         <*> o .: "unit"
         <*> o .:? "location"
 
@@ -717,7 +731,7 @@ matchJSON m =
         [ ("category" .=) <$> mpmCategory m
         , ("flow-name" .=) <$> mpmFlowName m
         , ("flow-name-prefix" .=) <$> mpmFlowNamePrefix m
-        , ("cas" .=) <$> mpmCAS m
+        , ("cas" .=) <$> statedCas (mpmCAS m)
         , ("subcompartment-contains" .=) <$> mpmSubcompartmentContains m
         ]
 
@@ -727,7 +741,7 @@ parseMatch = withObject "selector" $ \o ->
         <$> o .:? "category"
         <*> o .:? "flow-name"
         <*> o .:? "flow-name-prefix"
-        <*> o .:? "cas"
+        <*> o .:? "cas" .!= CasAbsent
         <*> o .:? "subcompartment-contains"
 
 restoreJSON :: Restore -> Value

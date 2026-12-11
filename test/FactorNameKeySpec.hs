@@ -32,7 +32,7 @@ methodLine =
         , mcfDirection = Output
         , mcfValue = 273
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

@@ -172,7 +172,6 @@ import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
 import Progress (ProgressLevel (..), reportProgress)
-import SubstanceRegistry (normalizeCAS)
 import qualified SubstanceRegistry as SR
 import SynonymDB
 import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
@@ -371,7 +370,7 @@ CAS number is the evidence there is.
 -}
 findFlowByCASWithinSubstance :: MapContext -> MethodCF -> Maybe BiosphereFlow
 findFlowByCASWithinSubstance ctx cf =
-    mcfCAS cf >>= SR.casKey >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
+    SR.validCas (mcfCAS cf) >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
         pickByCompartment ByCAS (mcPlacing ctx) (mcfFlowName cf) (filter sameSubstance flows) (mcfCompartment cf)
   where
     substanceOf :: Text -> Maybe Int
@@ -420,24 +419,30 @@ patternPrefix = T.toCaseFold . dropStar . dropBang . mcfFlowName
     dropBang t = fromMaybe t (T.stripPrefix "!" t)
     dropStar t = fromMaybe t (T.stripSuffix "*" t)
 
--- | The CAS number a flow states, as a method's rows spell one.
-flowCas :: BiosphereFlow -> Maybe Text
-flowCas = fmap SR.casText . SR.validCas . bfCAS
+-- | The CAS registry number a flow states, if it states one.
+flowCas :: BiosphereFlow -> Maybe SR.CASNumber
+flowCas = SR.validCas . bfCAS
 
 {- | Does a pattern-shaped row select that flow? Every predicate the row
 carries must hold: name prefix, CAS, compartment medium and – when the row
 states one – subcompartment. Shared by 'expandPatternCF' and by the exclusions
 that narrow it, so a family and its exceptions are read by one rule.
+
+A row whose CAS field holds a text that is not a CAS number selects nothing:
+set aside, it would leave a row written for one substance to take every flow
+of its prefix.
 -}
 selectsFlow :: MethodCF -> BiosphereFlow -> Bool
 -- Written as a lambda over the flow so the row's own share of the work – case
--- folding its prefix, normalizing its CAS – is done once per row rather than
--- once per (row, flow) pair: this runs over the whole biosphere.
+-- folding its prefix – is done once per row rather than once per (row, flow)
+-- pair: this runs over the whole biosphere.
 selectsFlow cf = \f -> prefix `T.isPrefixOf` T.toCaseFold (bfName f) && casFits f && compFits f
   where
     prefix = patternPrefix cf
-    wantCAS = normalizeCAS <$> mcfCAS cf
-    casFits f = maybe True (\cas -> flowCas f == Just cas) wantCAS
+    casFits f = case mcfCAS cf of
+        SR.CasAbsent -> True
+        SR.CasValid number -> flowCas f == Just number
+        SR.CasInvalid _ _ -> False
     compFits f = case mcfCompartment cf of
         Nothing -> True
         Just (Compartment med sub _) ->
@@ -513,7 +518,7 @@ a method means.
 -}
 isConstrainedCF :: MethodCF -> Bool
 isConstrainedCF cf =
-    not (T.null (patternPrefix cf)) || isJust (mcfCAS cf) || isJust (mcfCompartment cf)
+    not (T.null (patternPrefix cf)) || mcfCAS cf /= SR.CasAbsent || isJust (mcfCompartment cf)
 
 {- | Materialize one pattern CF against the database's biosphere: one concrete
 CF per flow the row selects and no exclusion of the same category takes back.
@@ -549,7 +554,7 @@ expandPatternCF flows exclusions cf
         cf
             { mcfFlowRef = bfId f
             , mcfFlowName = bfName f
-            , mcfCAS = flowCas f
+            , mcfCAS = bfCAS f
             , mcfCompartment = fromFlowCompartment <$> bfCompartment f
             }
     fromFlowCompartment c =
@@ -664,14 +669,10 @@ provenanceStrategyText = maybe "none" strategyToText . bpStrategy
 findFlowByUUID :: M.Map UUID BiosphereFlow -> UUID -> Maybe BiosphereFlow
 findFlowByUUID flowsByUUID uuid = M.lookup uuid flowsByUUID
 
-{- | Find flow by CAS number with compartment preference. Canonicalizes on the
-way in, as 'findFlowByNameComp' does for names: the index is keyed canonically,
-and a method that states a padded CAS must still meet the flow that states it
-unpadded.
--}
-findFlowByCAS :: Placing -> FlowsByCAS -> Text -> Text -> Maybe Compartment -> Maybe BiosphereFlow
+-- | Find flow by CAS number with compartment preference.
+findFlowByCAS :: Placing -> FlowsByCAS -> Text -> SR.Cas -> Maybe Compartment -> Maybe BiosphereFlow
 findFlowByCAS place flowsByCAS name cas mComp =
-    SR.casKey cas >>= (`M.lookup` unFlowsByCAS flowsByCAS) >>= \flows -> pickByCompartment ByCAS place name flows mComp
+    SR.validCas cas >>= (`M.lookup` unFlowsByCAS flowsByCAS) >>= \flows -> pickByCompartment ByCAS place name flows mComp
 
 -- | Find flow by normalized name match (compartment-aware)
 findFlowByName :: Placing -> FlowsByName -> Text -> Maybe BiosphereFlow
@@ -1092,14 +1093,14 @@ the suggester is opt-in and only consulted on the small uncharacterized tail.
 * 'miByMedium' – medium → indices into 'miCFs', for short-circuiting
   candidate scans to the same compartment medium. The 'Nothing' key holds the
   CFs whose compartment metadata names no medium this reader can place.
-* 'miByCAS' – normalized CAS → indices into 'miCFs'. Multiple CFs can share a
+* 'miByCAS' – CAS number → indices into 'miCFs'. Multiple CFs can share a
   CAS (same substance in different compartments); caller picks the best.
 -}
 data MethodIndex = MethodIndex
     { miCFs :: !(V.Vector MethodCF)
     , miCFTokens :: !(V.Vector (S.Set Text))
     , miByMedium :: !(M.Map MediumKey [Int])
-    , miByCAS :: !(M.Map Text [Int])
+    , miByCAS :: !(M.Map SR.CASNumber [Int])
     }
 
 {- | Result of scoring an inventory: the score plus diagnostics.
@@ -1145,7 +1146,7 @@ data UncharacterizedFlow = UncharacterizedFlow
 -- | A candidate CF flagged by the suggester for an uncharacterized flow.
 data SimilarCF = SimilarCF
     { scfMethodFlowName :: !Text
-    , scfCAS :: !(Maybe Text)
+    , scfCAS :: !SR.Cas
     , scfCompartment :: !(Maybe Compartment)
     , scfScore :: !Double
     -- ^ Combined similarity in [0, 1] (max of the three signals).
@@ -1208,7 +1209,7 @@ buildMethodIndex method =
             { miCFs = cfs
             , miCFTokens = tokens
             , miByMedium = M.fromListWith (++) [(cfMedium cf, [i]) | (i, cf) <- indexed]
-            , miByCAS = M.fromListWith (++) [(cas, [i]) | (i, cf) <- indexed, Just cas <- [mcfCAS cf]]
+            , miByCAS = M.fromListWith (++) [(cas, [i]) | (i, cf) <- indexed, Just cas <- [SR.validCas (mcfCAS cf)]]
             }
   where
     cfTokens :: MethodCF -> S.Set Text
@@ -1519,11 +1520,11 @@ expandProxyEdges targets edges mappings =
 
     cfs = map fst mappings
     cfsByName = M.fromListWith (++) [(normalizeName (mcfFlowName cf), [cf]) | cf <- cfs]
-    cfsByCAS = M.fromListWith (++) [(cas, [cf]) | cf <- cfs, Just cas <- [mcfCAS cf], not (T.null cas)]
+    cfsByCAS = M.fromListWith (++) [(cas, [cf]) | cf <- cfs, Just cas <- [SR.validCas (mcfCAS cf)]]
     cfsByUUID = M.fromListWith (++) [(mcfFlowRef cf, [cf]) | cf <- cfs]
 
     cfsMatching (SR.ByName _ (SR.NormName n)) = M.findWithDefault [] n cfsByName
-    cfsMatching (SR.ByCAS (SR.CASNumber c)) = M.findWithDefault [] c cfsByCAS
+    cfsMatching (SR.ByCAS c) = M.findWithDefault [] c cfsByCAS
     cfsMatching (SR.ByUUID (SR.FlowUUID u)) = M.findWithDefault [] u cfsByUUID
 
     flowsMatching (SR.ByName _ (SR.NormName n)) = M.findWithDefault [] n (unFlowsByName (ptByName targets))
@@ -1785,8 +1786,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
                     [ ((casNo, medium, sub), bridged)
                     | (cf, mflow) <- mappings
                     , let bridged = entryOf cf mflow <$ mfilter (servedByCasBridge . resStrategy) mflow
-                    , Just cas <- [mcfCAS cf]
-                    , Just casNo <- [SR.casKey cas]
+                    , Just casNo <- [SR.validCas (mcfCAS cf)]
                     , Nothing <- [mcfConsumerLocation cf]
                     , (_, Nothing) <- [extractLocationSuffix (mcfFlowName cf)]
                     , Just (medium, sub) <- [cfMediumSub cmap cf]
@@ -1808,8 +1808,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
                     | (cf, mflow) <- mappings
                     , Just loc <- [mcfConsumerLocation cf]
                     , let bridged = maybe M.empty (const (M.singleton (Location loc) (cfOf cf))) (mfilter (servedByCasBridge . resStrategy) mflow)
-                    , Just cas <- [mcfCAS cf]
-                    , Just casNo <- [SR.casKey cas]
+                    , Just casNo <- [SR.validCas (mcfCAS cf)]
                     , Just (medium, sub) <- [cfMediumSub cmap cf]
                     ]
         , mtRegionalizedCF =
@@ -1868,8 +1867,8 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
     -- diversity, not authored discrimination.
     casDiscriminated =
         S.fromList
-            [ (casKey, med)
-            | ((casKey, med, _), vals) <- M.toList casValuesBySub
+            [ (casNo, med)
+            | ((casNo, med, _), vals) <- M.toList casValuesBySub
             , S.size vals > 1
             ]
     casValuesBySub =
@@ -1877,8 +1876,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
             S.union
             [ ((casNo, medium, Subcompartment subClass), S.singleton (mcfValue cf))
             | (cf, mflow) <- mappings
-            , Just cas <- [mcfCAS cf]
-            , Just casNo <- [SR.casKey cas]
+            , Just casNo <- [SR.validCas (mcfCAS cf)]
             , Nothing <- [mcfConsumerLocation cf]
             , Just (medium, Subcompartment normSub) <- [cfMediumSub cmap cf]
             , not (isEmissionCopy medium cf mflow)

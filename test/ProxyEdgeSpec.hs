@@ -8,6 +8,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import SubstanceRegistry (readCas)
 import Test.Hspec
+import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
 import Method.Mapping (
@@ -43,7 +44,7 @@ mkCF name val cas =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "water" "" "")
-        , mcfCAS = cas
+        , mcfCAS = foldMap readCas cas
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -64,7 +65,7 @@ nameKey :: Text -> SR.SubstanceKey
 nameKey n = SR.ByName (SR.SourceId "test") (SR.NormName n)
 
 casKey :: Text -> SR.SubstanceKey
-casKey = SR.ByCAS . SR.CASNumber
+casKey = SR.ByCAS . casNumber
 
 proxyEdge :: SR.SubstanceKey -> SR.SubstanceKey -> Double -> SR.SubstanceEdge
 proxyEdge a b f = SR.SubstanceEdge a b (SR.ProxyFor (SR.ConversionFactor f))
@@ -88,7 +89,7 @@ spec = describe "expandProxyEdges" $ do
         proxyEntries (expandProxyEdges byNameTargets edges baseMappings)
             `shouldBe` [(1.0, "phosphate")] -- 2.0 * 0.5
     it "resolves the target flow by CAS" $ do
-        let targets = ProxyTargets (FlowsByName M.empty) (FlowsByCAS (M.fromList [(SR.CASNumber "14265-44-2", [phosphateFlow])])) M.empty
+        let targets = ProxyTargets (FlowsByName M.empty) (FlowsByCAS (M.fromList [(casNumber "14265-44-2", [phosphateFlow])])) M.empty
             edges = [proxyEdge (nameKey "phosphorus") (casKey "14265-44-2") 0.5]
         proxyEntries (expandProxyEdges targets edges baseMappings)
             `shouldBe` [(1.0, "phosphate")]

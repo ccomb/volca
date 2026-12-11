@@ -773,7 +773,7 @@ scoringManagerWith bakery grid = do
         climate
             { methodId = UUID.fromWords 7 0 0 2
             , methodName = "Climate change, located"
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 3 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" Nothing, MethodCF co2 "carbon dioxide" MT.Output 5 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" (Just "DE")]
+            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 3 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing, MethodCF co2 "carbon dioxide" MT.Output 5 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" (Just "DE")]
             }
 
     single :: ScoringSet
@@ -805,7 +805,7 @@ scoringManagerWith bakery grid = do
             , methodUnit = "kg CO2 eq"
             , methodCategory = "Climate change"
             , methodMethodology = Nothing
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 1 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" Nothing]
+            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 1 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing]
             }
 
 -- | The units the fixture states amounts in: the kilogram and the gram.

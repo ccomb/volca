@@ -103,6 +103,7 @@ import GHC.Generics (Generic)
 import Progress (ProgressLevel (..), reportProgress)
 import Skill (Skill, SkillSource (..), skillFrom, skillName)
 import Skill.Builtin (servedSkills)
+import SubstanceRegistry (Cas (..), casDefectText, readCas)
 import System.Directory (doesFileExist)
 import System.Environment (lookupEnv)
 import System.FilePath (isAbsolute, normalise, takeDirectory, takeFileName, (</>))
@@ -495,12 +496,10 @@ data MethodPatchMatch = MethodPatchMatch
     -- ^ Exact flow name (TOML: @flow-name@), matched against 'Method.mcfFlowName'.
     , mpmFlowNamePrefix :: !(Maybe Text)
     -- ^ Flow name prefix (TOML: @flow-name-prefix@), matched with 'Data.Text.isPrefixOf'.
-    , mpmCAS :: !(Maybe Text)
-    {- ^ CAS registry number (TOML: @cas@), matched against 'Method.mcfCAS' with
-    both sides canonicalized, so a selector matches whichever way the method's
-    source spelled the padding. Only the registry number (the first segment) is
-    ever zero-padded, so @0000050-00-0@ and @50-00-0@ are the same substance
-    while @50-0-0@ is not one at all.
+    , mpmCAS :: !Cas
+    {- ^ CAS registry number (TOML: @cas@), matched against 'Method.mcfCAS'. A
+    configuration or a request holding a text that is not one is refused; a
+    journal may hold one, recorded before it was.
     -}
     , mpmSubcompartmentContains :: !(Maybe Text)
     {- ^ Case-insensitive substring of the subcompartment (TOML:
@@ -889,9 +888,13 @@ instance DecodeTOML MethodPatchMatch where
         mpmCategory <- getFieldOpt "category"
         mpmFlowName <- getFieldOpt "flow-name"
         mpmFlowNamePrefix <- getFieldOpt "flow-name-prefix"
-        mpmCAS <- getFieldOpt "cas"
+        mpmCAS <- foldMap readCas <$> getFieldOpt "cas"
+        case mpmCAS of
+            CasInvalid raw defect -> fail ("match: cas: " <> T.unpack (casDefectText raw defect))
+            CasValid _ -> pure ()
+            CasAbsent -> pure ()
         mpmSubcompartmentContains <- getFieldOpt "subcompartment-contains"
-        when (all isNothing [mpmCategory, mpmFlowName, mpmFlowNamePrefix, mpmCAS, mpmSubcompartmentContains]) $
+        when (mpmCAS == CasAbsent && all isNothing [mpmCategory, mpmFlowName, mpmFlowNamePrefix, mpmSubcompartmentContains]) $
             fail "match: at least one selector field must be set (a patch matching every CF is almost certainly a mistake)"
         pure MethodPatchMatch{..}
 

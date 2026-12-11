@@ -166,7 +166,7 @@ regionalMappings = map (\(loc, v) -> (cf loc v, Just (Resolution testFlow ByName
             , mcfDirection = Output
             , mcfValue = v
             , mcfCompartment = Nothing
-            , mcfCAS = Nothing
+            , mcfCAS = CasAbsent
             , mcfUnit = "kg"
             , mcfConsumerLocation = Just loc
             }
@@ -227,7 +227,7 @@ universalMapping v =
             , mcfDirection = Output
             , mcfValue = v
             , mcfCompartment = Just (Compartment "air" "" "")
-            , mcfCAS = Nothing
+            , mcfCAS = CasAbsent
             , mcfUnit = "kg"
             , mcfConsumerLocation = Nothing
             }

@@ -475,6 +475,15 @@ spec = do
                 Left _ -> pure ()
                 Right _ -> expectationFailure "expected a decode error for an empty selector"
 
+        it "rejects a selector whose CAS number is not one, saying why" $
+            case decodeMethod
+                "name = \"EF\"\npath = \"x.zip\"\n\n\
+                \[[patches]]\n\
+                \match = { cas = \"7446-09-6\" }\n\
+                \scale = 0.6\n" of
+                Left e -> show e `shouldContain` "check digit"
+                Right _ -> expectationFailure "expected a decode error for a wrong CAS number"
+
     describe "DatabaseConfig patches" $ do
         let decodeDatabase t = TOML.decode t :: Either TOML.TOMLError DatabaseConfig
             patched selector =

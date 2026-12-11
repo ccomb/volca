@@ -68,7 +68,7 @@ ammoniaRows :: [Text]
 ammoniaRows = ["turpentine;soil;;kg;8.399", "turpentine;soil;;kg;1.1619", "Ammonia;air;7664-41-7;kg;3.0"]
 
 byPrefix :: Text -> MethodPatchMatch
-byPrefix prefix = MethodPatchMatch Nothing Nothing (Just prefix) Nothing Nothing
+byPrefix prefix = MethodPatchMatch Nothing Nothing (Just prefix) CasAbsent Nothing
 
 -- | A comparison that knows no synonym, no compartment crossing and no location: a copy is compared with its source.
 plainContext :: CompareMethodsContext

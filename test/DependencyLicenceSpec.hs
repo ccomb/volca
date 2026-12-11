@@ -46,6 +46,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Servant (ServerError, errHTTPCode, runHandler)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
@@ -79,7 +80,7 @@ factor flow value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unitName kgUnit
         , mcfConsumerLocation = Nothing
         }

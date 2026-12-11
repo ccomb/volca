@@ -22,11 +22,12 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
+import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
 import Method.Mapping (MatchStrategy (..), Resolution (..), buildMethodTables, cfValue, lookupCFForFlow, mtCasCF, mtRegionalCasCF, projectRegionalFlows)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..))
-import SubstanceRegistry (CASNumber (..), readCas)
+import SubstanceRegistry (readCas)
 import SynonymDB (buildFromPairs, emptySynonymDB)
 import Types (
     BiosphereFlow (..),
@@ -45,7 +46,7 @@ mkCF i name sub cas val =
         , mcfDirection = Input
         , mcfValue = val
         , mcfCompartment = Just (Compartment "resource" sub "")
-        , mcfCAS = cas
+        , mcfCAS = foldMap readCas cas
         , mcfUnit = "m3"
         , mcfConsumerLocation = Nothing
         }
@@ -141,8 +142,8 @@ spec = describe "CAS bridge ambiguity guard" $ do
                     projectRegionalFlows emptySynonymDB bioFlows mappings
 
         it "the projected copies veto both CAS bridges" $ do
-            [cas | (cas, _, _) <- M.keys (mtCasCF tables), cas == CASNumber "7732-18-5"] `shouldBe` []
-            [cas | (cas, _, _) <- M.keys (mtRegionalCasCF tables), cas == CASNumber "7732-18-5"] `shouldBe` []
+            [cas | (cas, _, _) <- M.keys (mtCasCF tables), cas == casNumber "7732-18-5"] `shouldBe` []
+            [cas | (cas, _, _) <- M.keys (mtRegionalCasCF tables), cas == casNumber "7732-18-5"] `shouldBe` []
 
         it "a deliberately excluded flow stays uncharacterized" $ do
             let turbine = mkFlow 99 "Water, turbine use" water

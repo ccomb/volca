@@ -41,6 +41,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 
 import Method.Types
+import SubstanceRegistry (statedCas)
 
 {- | Serialize a method collection to openLCA JSON-LD zip entries, paired
 with the projection warnings. 'Left' when the format cannot represent the
@@ -99,7 +100,7 @@ flowDoc cf =
             <> "@id" .= UUID.toText (mcfFlowRef cf)
             <> "name" .= mcfFlowName cf
             <> "flowType" .= ("ELEMENTARY_FLOW" :: Text)
-            <> maybe mempty (optKey "cas") (mcfCAS cf)
+            <> maybe mempty (optKey "cas") (statedCas (mcfCAS cf))
             <> maybe mempty categoryRef (mcfCompartment cf)
 
 -- | The compartment as a @Category@ Ref whose name is the slash path.

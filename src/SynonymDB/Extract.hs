@@ -15,7 +15,6 @@ module SynonymDB.Extract (
     synonymCandidate,
 ) where
 
-import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BLC
@@ -29,6 +28,7 @@ import Data.UUID (UUID)
 import GHC.Generics (Generic)
 
 import Method.FlowResolver (ILCDFlowInfo (..))
+import SubstanceRegistry (CASNumber, validCas)
 import SynonymDB (excludeJunkSynonyms, excludeOverFrequentSynonyms, normalizeName, oversizedClasses)
 import Types (BioFlowDB, BiosphereFlow (..))
 
@@ -83,11 +83,11 @@ extractFromILCDFlows flowInfo =
     -- across them); same-CAS flows lose nothing, as the CAS cascade ('mtCasCF')
     -- already matches them at lookup time. Both endpoints of every pair are
     -- checked, so an ambiguous baseName is dropped too, not just a synonym.
-    identityOfName :: M.Map Text (S.Set (Maybe Text))
+    identityOfName :: M.Map Text (S.Set (Maybe CASNumber))
     identityOfName =
         M.fromListWith
             S.union
-            [ (normalizeName nm, S.singleton (mfilter (not . T.null) (ilcdCAS info)))
+            [ (normalizeName nm, S.singleton (validCas (ilcdCAS info)))
             | info <- M.elems flowInfo
             , nm <- ilcdBaseName info : ilcdSynonyms info
             ]

@@ -28,6 +28,7 @@ import Amount (readAmount)
 import EcoSpold.Common (bsToText, isElement)
 import Method.FlowResolver (ILCDFlowInfo (..))
 import Method.Types
+import SubstanceRegistry (Cas (..))
 
 -- | Parse an ILCD LCIA Method XML file
 parseMethodFile :: FilePath -> IO (Either String Method)
@@ -149,7 +150,7 @@ closeTag state tagName
                     , mcfDirection = parseDirection (psCurrentDirection state)
                     , mcfValue = parseDoubleSafe (psCurrentValue state)
                     , mcfCompartment = extractCompartmentFromDesc (psCurrentFlowName state)
-                    , mcfCAS = Nothing -- enriched in buildMethod from flow XMLs
+                    , mcfCAS = CasAbsent -- enriched in buildMethod from flow XMLs
                     , mcfUnit = psUnit state
                     , mcfConsumerLocation =
                         if T.null (psCurrentLocation state)

@@ -12,6 +12,7 @@ import Data.Text (Text)
 import Database.Manager (BasisSources (..), basisOf, journalsCarried)
 import Method.Journal (MethodOp (..), changesScores)
 import Method.Types (ScoringSet (..), ScoringSetOrigin (..))
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import Types (AllocationProperty (..), ExchangePatch (..), ExchangePatchMatch (..), FileReading (..), GeographyPolicy (..), Licence (..), PatchChange (..), PatchOp (..), Reading (..), Release (..), SystemModel (..))
 
@@ -131,7 +132,7 @@ spec = describe "what a score rests on" $ do
         bmCopyOf (methodsOf methods False "ef") `shouldBe` Nothing
 
     it "says a collection is modified by its patches, its unregionalized categories, or its journal" $ do
-        let patch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing Nothing Nothing) (ScaleBy 2)
+        let patch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing CasAbsent Nothing) (ScaleBy 2)
             methods = M.fromList [("p", (collection "p"){mcPatches = [patch]}), ("g", (collection "g"){mcGlobalMethods = ["Land use"]}), ("plain", collection "plain")]
         map (bmModified . methodsOf methods False) ["p", "g", "plain"] `shouldBe` [True, True, False]
         bmModified (methodsOf methods True "plain") `shouldBe` True

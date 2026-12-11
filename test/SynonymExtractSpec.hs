@@ -7,6 +7,7 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Method.FlowResolver (ILCDFlowInfo (..))
+import SubstanceRegistry (readCas)
 import SynonymDB.Extract (extractFromILCDFlows)
 import Test.Hspec
 
@@ -22,8 +23,8 @@ spec = describe "extractFromILCDFlows" $ do
         -- The old CAS grouping would emit ("Substance A","Substance B"); now nothing.
         let flows =
                 M.fromList
-                    [ (uuidA, mkFlow "Substance A" (Just "100-00-0") [])
-                    , (uuidB, mkFlow "Substance B" (Just "100-00-0") [])
+                    [ (uuidA, mkFlow "Substance A" (Just "100-00-5") [])
+                    , (uuidB, mkFlow "Substance B" (Just "100-00-5") [])
                     ]
         extractFromILCDFlows flows `shouldBe` []
 
@@ -54,8 +55,8 @@ spec = describe "extractFromILCDFlows" $ do
         -- weaker lower+strip key must not let them slip through as separate names.
         let flows =
                 M.fromList
-                    [ (uuidA, mkFlow "Substance R" (Just "1-1-1") ["foo, bar"])
-                    , (uuidB, mkFlow "Substance S" (Just "2-2-2") ["foo bar"])
+                    [ (uuidA, mkFlow "Substance R" (Just "124-38-9") ["foo, bar"])
+                    , (uuidB, mkFlow "Substance S" (Just "74-82-8") ["foo bar"])
                     ]
         extractFromILCDFlows flows `shouldBe` []
 
@@ -64,7 +65,7 @@ mkFlow name cas syns =
     ILCDFlowInfo
         { ilcdBaseName = name
         , ilcdCompartment = Nothing
-        , ilcdCAS = cas
+        , ilcdCAS = foldMap readCas cas
         , ilcdSynonyms = syns
         , ilcdFlowType = "Elementary flow"
         , ilcdFlowPropertyRef = Nothing

@@ -55,6 +55,7 @@ import Method.Types (
     MethodCollection (..),
  )
 import SimaPro.Writer (WriterConfig, escapeField, formatAmount, headerLines)
+import SubstanceRegistry (statedCas)
 
 {- | Serialize a 'MethodCollection' to SimaPro method CSV bytes (UTF-8, CRLF),
 paired with the projection warnings. The file-level method name is the
@@ -116,7 +117,7 @@ checkMethodExportable mc damages nwSets
         finite ("characterization factor for '" <> mcfFlowName cf <> "' in '" <> cat <> "'") (mcfValue cf)
         mapM_ (noLineBreak "flow name") [mcfFlowName cf]
         mapM_ (noLineBreak "flow unit") [mcfUnit cf]
-        mapM_ (noLineBreak "CAS number") (mcfCAS cf)
+        mapM_ (noLineBreak "CAS number") (statedCas (mcfCAS cf))
         mapM_ (noLineBreak "consumer location") (mcfConsumerLocation cf)
         mapM_ (\(Compartment a b c) -> mapM_ (noLineBreak "compartment") [a, b, c]) (mcfCompartment cf)
     checkDamage dc = do
@@ -250,7 +251,7 @@ cfRow cf = (line, noComp ++ dirLost)
             [ compCol
             , subCol
             , name
-            , maybe "" padCAS (mcfCAS cf)
+            , maybe "" padCAS (statedCas (mcfCAS cf))
             , formatAmount (mcfValue cf)
             , mcfUnit cf
             ]

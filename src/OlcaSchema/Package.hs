@@ -56,6 +56,7 @@ import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
 
 import Data.Indexing (uniqueIndex)
 import EcoSpold.Common (acrossCapabilities)
+import SubstanceRegistry (Cas (..))
 import System.FilePath (takeExtension, (</>))
 import Types (ParameterSet (..), Redefinition (..), RedefinitionContext (..), Uncertainty (..), spreading)
 
@@ -94,7 +95,7 @@ data Flow = Flow
     , flName :: !Text
     , flType :: !FlowType
     , flCategory :: !Text
-    , flCas :: !(Maybe Text)
+    , flCas :: !Cas
     , flReference :: !UUID
     -- ^ Its reference flow property, which its amounts are stated in once read
     , flFactors :: !(M.Map UUID Double)
@@ -269,14 +270,14 @@ instance FromJSON Flow where
         name <- o .: "name"
         flowType <- o .: "flowType"
         category <- o .:? "category" .!= ""
-        cas <- o .:? "cas"
+        cas <- o .:? "cas" .!= CasAbsent
         pure
             Flow
                 { flId = fid
                 , flName = name
                 , flType = flowType
                 , flCategory = category
-                , flCas = nonBlank cas
+                , flCas = cas
                 , flReference = ref
                 , flFactors = factorTable factors
                 }

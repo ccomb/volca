@@ -21,7 +21,6 @@ import Data.JournalFile (Channel (..), noOrigin, sourceFrom)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Data.Store (encode)
 import Data.Text (Text, isInfixOf)
@@ -29,9 +28,10 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
+import SubstanceRegistry (CASNumber, Cas (..), readCas)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (casNumber)
 
 import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (ActivityEntry, EntryKind (..), EntryText (..), readEntry)
@@ -696,11 +696,8 @@ richEvents =
     ]
 
 co2Cas, methaneCas :: CASNumber
-co2Cas = casNamed "124-38-9"
-methaneCas = casNamed "74-82-8"
-
-casNamed :: Text -> CASNumber
-casNamed text = fromMaybe (error ("not a CAS number: " <> T.unpack text)) (validCas (readCas text))
+co2Cas = casNumber "124-38-9"
+methaneCas = casNumber "74-82-8"
 
 methaneId :: UUID.UUID
 methaneId = UUID.fromWords 0 0 0 99
