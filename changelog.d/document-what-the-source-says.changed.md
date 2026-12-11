@@ -1,0 +1,1 @@
+- The `process-from-document` skill now writes what the document says about each process into its documentation: the technology, the years the data were collected, where they come from, and where the document was published, with the year the data stand for. A section the document says nothing about is left out, and the answer names it.
