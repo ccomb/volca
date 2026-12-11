@@ -283,21 +283,24 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     writtenPlace row = case rrDecision row of
         d@Renamed{rnTarget = t} -> row{rrDecision = d{rnTarget = t{bfCompartment = maybe (bfCompartment t) bfCompartment (M.lookup (bfId t) (sdbBioFlows sdb))}}}
         Kept _ -> row
-    -- EcoSpold 1 says it dataset by dataset ('ES1.blockWarnings').
+    -- EcoSpold 1 says it dataset by dataset ('ES1.blockWarnings'). SimaPro
+    -- lists every emission and resource of the tables; the other formats write
+    -- only the flows a process exchanges.
     casWarnings :: [ExportNote]
     casWarnings = case fmt of
         EcoSpold1 -> []
-        EcoSpold2 -> wrongCas emitted
+        EcoSpold2 -> wrongCas [f | f@(BioKind _) <- exportedKinds]
         SimaProCSV -> wrongCas emitted
-        BrightwayExcel -> wrongCas emitted
-        ILCDProcess -> wrongCas everyFlow
-        OpenLcaPackage -> wrongCas everyFlow
+        BrightwayExcel -> wrongCas [f | f@(BioKind _) <- exportedKinds]
+        ILCDProcess -> wrongCas exportedKinds
+        OpenLcaPackage -> wrongCas exportedKinds
         OpenLcaImpactCategory -> []
         ColumnarCSV -> []
         UnknownFormat -> []
-    emitted, everyFlow :: [FlowKind]
+    emitted :: [FlowKind]
     emitted = map BioKind (M.elems (sdbBioFlows sdb))
-    everyFlow = emitted <> map TechKind (M.elems (sdbTechFlows sdb)) <> map WasteKind (M.elems (sdbWasteFlows sdb))
+    exportedKinds :: [FlowKind]
+    exportedKinds = map fst (ILCD.exportedFlows sdb)
     wrongCas :: [FlowKind] -> [ExportNote]
     wrongCas flows =
         [ itemized Changed (T.pack (show (length found)) <> " flows carry, in place of a CAS number, a text that is not one, which is left out:") found
