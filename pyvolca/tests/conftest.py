@@ -248,6 +248,14 @@ def fixture_spec() -> dict[str, Any]:
                     ],
                 },
             },
+            "/api/v1/db/{dbName}/flows": {
+                "post": {
+                    "operationId": "edit_flows",
+                    "parameters": [
+                        {"name": "dbName", "in": "path", "required": True, "schema": {"type": "string"}},
+                    ],
+                },
+            },
             "/api/v1/db/{dbName}/quality-report": {
                 "get": {
                     "operationId": "get_quality_report",

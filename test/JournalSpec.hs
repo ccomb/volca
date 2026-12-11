@@ -21,6 +21,7 @@ import Data.JournalFile (Channel (..), noOrigin, sourceFrom)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Data.Store (encode)
 import Data.Text (Text, isInfixOf)
@@ -28,7 +29,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import SubstanceRegistry (Cas (..))
+import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -55,6 +56,7 @@ import Database.Journal (
     Change (..),
     EditLine (..),
     Entry (..),
+    FlowLine (..),
     JournalEvent,
     JournalOp (..),
     ParameterLine (..),
@@ -101,6 +103,7 @@ import Types (
     Unit (..),
     exchangeUnitId,
     exchanges,
+    flowCasIn,
     noDates,
     noDocumentation,
     noEdition,
@@ -404,6 +407,19 @@ spec = do
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> M.member supplierProdId (dbWasteFlows db) `shouldBe` True
 
+        it "gives a flow its CAS number" $
+            case replayJournal ctx [event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent])] of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db -> flowCasIn db co2Id `shouldBe` [CasValid co2Cas]
+
+        it "refuses a CAS number for a flow the database no longer holds" $
+            replayOutcome ctx [event (FlowsEdited [FlowLine methaneId methaneCas CasAbsent])]
+                `shouldSatisfy` failsWith (UUID.toText methaneId)
+
+        it "refuses a journal line whose CAS number is not one" $
+            (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"cas\":\"0\"}]}" :: Maybe JournalEvent)
+                `shouldBe` Nothing
+
         it "edits a line naming no supplier by its flow and location, whatever supplies it" $ do
             -- Such a line is answered by another database at load, so its
             -- supplier depends on what is loaded; its flow and location do not.
@@ -669,6 +685,7 @@ richEvents =
     , event retexted
     , event parametrised
     , event databaseParameters
+    , event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent, FlowLine methaneId methaneCas (readCas "0")])
     , event repriced
     , event dryMassed
     , event wetMassed
@@ -677,6 +694,16 @@ richEvents =
     , Entry "2026-10-21T10:00:00Z" Nothing Nothing (Change (Stated (noteFrom "Measured on site") Nothing) rememberedEdit)
     , Entry "2026-10-21T10:05:00Z" Nothing Nothing (Change nothingStated rememberedParameters)
     ]
+
+co2Cas, methaneCas :: CASNumber
+co2Cas = casNamed "124-38-9"
+methaneCas = casNamed "74-82-8"
+
+casNamed :: Text -> CASNumber
+casNamed text = fromMaybe (error ("not a CAS number: " <> T.unpack text)) (validCas (readCas text))
+
+methaneId :: UUID.UUID
+methaneId = UUID.fromWords 0 0 0 99
 
 -- | Amounts set with each of the three things a set can do to a distribution, and a line added with one.
 respread :: JournalOp

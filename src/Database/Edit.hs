@@ -61,6 +61,8 @@ module Database.Edit (
     supplyEdits,
     ParametersReport (..),
     editDatabaseParameters,
+    FlowsReport (..),
+    editFlows,
     authorContext,
     refusalMessage,
     databaseHistory,
@@ -71,10 +73,10 @@ import Control.Applicative ((<|>))
 import Control.Concurrent.STM (STM, atomically, modifyTVar', readTVar, readTVarIO)
 import Control.Exception (SomeException, try)
 import Control.Monad (forM_, when)
-import Data.Bifunctor (first)
+import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
-import Data.Either (isRight, lefts)
-import Data.Indexing (groupInOrder)
+import Data.Either (isRight, lefts, partitionEithers)
+import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntSet as IS
 import Data.List (nub, partition)
 import Data.List.NonEmpty (NonEmpty)
@@ -117,6 +119,7 @@ import Database.History (Carried, Journal (..), Provenance (..), describeJournal
 import Database.Journal (
     Change (..),
     EditLine (..),
+    FlowLine (..),
     JournalOp (..),
     ParameterLine (..),
     Prior (..),
@@ -134,6 +137,7 @@ import Database.Manager (
     DepLoadResult,
     LoadedDatabase (..),
     clearMethodMappingCacheForDb,
+    dependencyNames,
     editHome,
     filesOwner,
     getDatabase,
@@ -163,6 +167,7 @@ import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import qualified Search.BM25 as BM25
 import Service (ActivityFilterCore (..), Exclusions, SearchFilter (..), SortOrder (..), activityMatches, idleExclusions, noExclusions, placeReading)
+import SubstanceRegistry (CASNumber, Cas (..))
 import Types (
     Activity,
     AddedAt,
@@ -184,6 +189,7 @@ import Types (
     exchangeActivityLinkId,
     exchangeFlowId,
     findProcessIdByActivityUUID,
+    flowCasIn,
     getActivity,
     initializeRuntimeFields,
     modelOf,
@@ -1042,7 +1048,7 @@ not hold, all at once, and an activity named twice.
 addressEdits :: AuthorContext -> NonEmpty (Text, [ExchangeEdit]) -> Either WriteRefusal (NonEmpty Addressed)
 addressEdits ctx requests = do
     found <- first NotPresent (collect (fmap address requests))
-    case repeated (NE.toList found) of
+    case repeated [prActivity key | Addressed _ key _ _ <- NE.toList found] of
         [] -> Right found
         twice -> Left (Malformed ["The activity " <> UUID.toText activity <> " is named more than once; edit each activity once per request." | activity <- twice])
   where
@@ -1053,8 +1059,6 @@ addressEdits ctx requests = do
         key <- either (const Nothing) Just (processKey db pid)
         activity <- getActivity db pid
         pure (Addressed target key activity edits)
-    repeated :: [Addressed] -> [UUID.UUID]
-    repeated found = M.keys (M.filter (> (1 :: Int)) (M.fromListWith (+) [(prActivity key, 1) | Addressed _ key _ _ <- found]))
     collect :: NonEmpty (Either Text Addressed) -> Either [Text] (NonEmpty Addressed)
     collect results = case lefts (NE.toList results) of
         [] -> first pure (sequence results)
@@ -1122,6 +1126,52 @@ editDatabaseParameters manager dbName origin stated edits =
                                     , prPersisted = moPersisted done
                                     , prWarnings = moWarnings done
                                     }
+
+-- | What an edit of a database's flows produced.
+data FlowsReport = FlowsReport
+    { frCasSet :: [UUID.UUID]
+    , frCasUnchanged :: [UUID.UUID]
+    -- ^ The flows that already had the number asked
+    , frPersisted :: Bool
+    , frWarnings :: [Text]
+    }
+
+{- | Give flows of a loaded database a CAS number, for every process that
+exchanges them. Checked whole before anything is written; a database whose
+flows already have the numbers asked is left as it is.
+-}
+editFlows :: DatabaseManager -> Text -> Origin -> Stated -> [(UUID.UUID, CASNumber)] -> IO (Either WriteRefusal FlowsReport)
+editFlows _ _ _ _ [] = pure (Left (Malformed ["There is nothing to change: the edit names no flow."]))
+editFlows manager dbName origin stated edits = do
+    loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    case M.lookup dbName loadedDbs of
+        Nothing -> pure (Left (NotLoaded dbName))
+        Just loaded
+            | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
+            | twice@(_ : _) <- repeated (map fst edits) ->
+                pure (Left (Malformed ["The flow " <> UUID.toText flow <> " is named more than once; give each flow one CAS number." | flow <- twice]))
+            | otherwise -> case partitionEithers (map (judged loadedDbs (ldDatabase loaded)) edits) of
+                (missing@(_ : _), _) -> pure (Left (NotPresent missing))
+                ([], found) -> record (partitionEithers found)
+  where
+    judged :: M.Map Text LoadedDatabase -> Database -> (UUID.UUID, CASNumber) -> Either Text (Either UUID.UUID FlowLine)
+    judged loadedDbs db (flow, cas) = case flowCasIn db flow of
+        [] -> Left (UUID.toText flow <> elsewhere loadedDbs flow)
+        now
+            | all (== CasValid cas) now -> Right (Left flow)
+            | otherwise -> Right (Right (FlowLine flow cas (mconcat now)))
+
+    elsewhere :: M.Map Text LoadedDatabase -> UUID.UUID -> Text
+    elsewhere loadedDbs flow =
+        case [name | name <- dependencyNames loadedDbs dbName, Just dep <- [M.lookup name loadedDbs], not (null (flowCasIn (ldDatabase dep) flow))] of
+            [] -> ""
+            name : _ -> " (a flow of " <> name <> ", which this database depends on: correct it there)"
+
+    record :: ([UUID.UUID], [FlowLine]) -> IO (Either WriteRefusal FlowsReport)
+    record (unchanged, []) = pure (Right (FlowsReport [] unchanged True []))
+    record (unchanged, flowLines) = do
+        outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (FlowsEdited flowLines)))
+        pure (bimap WriteFailed (\done -> FlowsReport (map flFlow flowLines) unchanged (moPersisted done) (moWarnings done)) outcome)
 
 -- | A parameter by name, spelt in any case, as an edit names it.
 lookupParameter :: Text -> M.Map Text Parameter -> Maybe Parameter

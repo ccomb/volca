@@ -14,7 +14,7 @@ import API.DatabaseHandlers (explainCFToAPI, explainedFlowAPI, simpleAction)
 import qualified API.DatabaseHandlers as DBHandlers
 import qualified API.MethodEditHandlers as MethodEdit
 import qualified API.OpenApi
-import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
+import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
 import qualified API.Types.MonteCarlo as MC
 import App.Env (AppEnv (..), AppM, counted, countedEach, httpOrigin, runApp, withScoringSlot)
 import qualified Builtin
@@ -338,6 +338,8 @@ type LCAAPI =
                 -- The database's own parameters, and their edit
                 :<|> "db" :> Capture "dbName" Text :> "parameters" :> Get '[JSON] [ParameterAPI]
                 :<|> "db" :> Capture "dbName" Text :> "parameters" :> ReqBody '[JSON] ParametersEditRequest :> Post '[JSON] ParametersEditResponse
+                -- A correction of the database's flows
+                :<|> "db" :> Capture "dbName" Text :> "flows" :> ReqBody '[JSON] FlowsEditRequest :> Post '[JSON] FlowsEditResponse
                 -- Scenarios: named sets of parameter values saved on a database
                 :<|> "db" :> Capture "dbName" Text :> "scenarios" :> Get '[JSON] [ScenarioAPI]
                 :<|> "db" :> Capture "dbName" Text :> "scenarios" :> Capture "name" Text :> ReqBody '[JSON] ScenarioSaveRequest :> Put '[JSON] [ScenarioAPI]
@@ -742,11 +744,11 @@ batchedScoresFor ::
     CheckedSolution ->
     [Method] ->
     IO (M.Map UUID (Either Text Double))
-batchedScoresFor dbManager _dbName collection _db checkedSol methods = do
+batchedScoresFor dbManager dbName collection _db checkedSol methods = do
     let sol = checkedSolution checkedSol
     perDb <- buildPerDbSetTables dbManager collection (SharedSolver.csScalings sol) methods
     unitCfg <- getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     let hier = DM.dmLocationHierarchy dbManager
     pure $
         M.fromList $
@@ -820,7 +822,7 @@ computeCategoryResult ::
     Method ->
     IO (Either Text LCIAResult)
 computeCategoryResult dbManager dbName collection db ls functionalUnit topFlows precomputedScore method = do
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     mappings <- DM.mapMethodToFlowsCached dbManager dbName collection db method
     tables <- DM.mapMethodToTablesCached dbManager dbName collection db method
     let sol = Impact.lsWhole ls
@@ -978,7 +980,7 @@ buildLCIABatchResultCached dbManager dbName collectionName db actPid activity co
     scoreMap <- batchedScoresFor dbManager dbName collectionName db sol methods
     -- Split once: the licences divide the solution, not each method's score.
     ls <- Impact.licencedSolution dbManager SeeDetailedScores sol
-    (mFlows, _) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, _) <- DM.getMergedFlowMetadata dbManager dbName
     warnUnknownInventoryFlows ("LCIA batch pid=" <> T.pack (show actPid)) mFlows inventory
     let mkResultIO ctx = do
             let method = mctxMethod ctx
@@ -1979,7 +1981,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 144: the @SameActivityId@ rung of a comparison of two databases,
+(revision 145: giving a flow its CAS number, at @db/{dbName}/flows@, and the
+@cas@ a flow search and the lines of a process give;
+revision 144: the @SameActivityId@ rung of a comparison of two databases,
 which pairs a process renamed with its product, and the @SameSupplier@ match
 of a line, which finds that product in the processes that buy it;
 revision 143: a process written or edited takes its documentation sections,
@@ -2331,7 +2335,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 144
+currentWireVersion = 145
 
 getVersion :: AppM Value
 getVersion = do
@@ -2551,7 +2555,7 @@ activityInventoryCore dbName processIdText keep mSub = do
         (processId, activity) <- resolveOrThrow db processIdText
         sol <- crossDBSolutionFor dbName db sharedSolver processId mSub
         liftIO (Impact.inventoryRefusal dbManager sol) >>= mapM_ (\msg -> throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 msg)})
-        (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
         checkedSol <- checkedFor (activityName activity) ReadInventory sol
         pure (keep db (Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.inventoryByRow mFlows (checkedSolution checkedSol))))
 
@@ -2756,7 +2760,7 @@ getActivityAggregate dbName processId scopeParam isInputParam maxDepthParam fnam
                 , Agg.apWithheld = refusing
                 }
     unitCfg <- liftIO $ getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
     result <- liftIO $ Agg.aggregate unitCfg (DM.managerGeographies dbManager) mFlows mUnits db dbName sharedSolver (DM.mkDepSolverLookup dbManager) (DM.getGapIndex dbManager) processId params
     either throwServiceError pure result
 
@@ -2922,11 +2926,11 @@ methodScores SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = coll
 
 -- | Each method's factor on an emission of the root's database, by its row and the process emitting it, as the root's score reads it.
 emissionFactors :: SupplierFrame -> AppM (Int32 -> ProcessId -> [Double])
-emissionFactors SupplierFrame{sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
+emissionFactors SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager dbName)
     either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db (partTables <$> tables) (map methodId methods))
 
 {- | What one more unit of each supplier gives, with the scaling it solves to of
@@ -3413,7 +3417,7 @@ getContributingFlows dbName processIdText collectionName methodIdText bySubstanc
         dbManager <- asks aeDbManager
         let functionalUnit = Service.functionalUnitIn db activity
             ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
-        (mFlows, _) <- liftIO $ DM.getMergedFlowMetadata dbManager
+        (mFlows, _) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
         sol <-
             solutionWithDeps dbName db sharedSolver actProcessId
                 >>= liftIO . Impact.withLongTermPolicy dbManager ltMode
@@ -3494,7 +3498,7 @@ activitiesResult ::
     Impact.ProcessParts ->
     IO ContributingActivitiesResult
 activitiesResult dbManager dbName heading cut Impact.ProcessParts{Impact.ppShown = contributions, Impact.ppWithheld = withheld} = do
-    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
     rows <- mapM (mkCrossDBContrib dbManager dbName mFlows mUnits score) top
     pure
         ContributingActivitiesResult
@@ -3648,7 +3652,7 @@ splitAs assign mask = \case
 -- | What a split by emission reads a group's reach from, for this root.
 emissionBasis :: DatabaseManager -> GroupRoot -> RootReached -> IO Groups.EmissionBasis
 emissionBasis dbManager GroupRoot{grName = dbName, grProcess = pid} RootReached{rrSolution = sol, rrWithheld = withheld} = do
-    (mFlows, _) <- DM.getMergedFlowMetadata dbManager
+    (mFlows, _) <- DM.getMergedFlowMetadata dbManager dbName
     pure
         Groups.EmissionBasis
             { Groups.ebGeographies = DM.managerGeographies dbManager
@@ -3710,7 +3714,7 @@ groupContributionsOf :: DatabaseManager -> GroupRoot -> [Method] -> GroupsReques
 groupContributionsOf dbManager root methods GroupsRequest{grqAttribution = word, grqGroups = specs} = runExceptT $ do
     wanted <- withExceptT GroupsMisread (except (readGroups word specs))
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     total <- scored sol
     rest <- liftIO (Impact.licencedSolution dbManager SeeDetailedScores (partIn mFlows sol (Groups.partsRest parts)))
     restScores <- scored (Impact.lsShown rest)
@@ -3747,7 +3751,7 @@ groupMembersOf dbManager root method request = runExceptT $ do
     target <- withExceptT GroupsMisread (except (traverse (groupNamedIn wanted) (gmqGroup request)))
     GroupSplit{gsSolution = sol, gsSplit = split, gsParts = parts} <- splitIntoGroups dbManager root wanted
     let collectionName = grCollection root
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     withheld <- liftIO (Impact.withheldDatabases dbManager SeeDetailedScores (checkedSolution sol))
     let ownParts s = withExceptT GroupScoringFailed (ExceptT (Impact.processContributionsOf dbManager collectionName method tables s))
@@ -3793,7 +3797,7 @@ groupFlowsOf dbManager root method request = runExceptT $ do
     let cutoffs = checkedCutoffs sol
     keeping <- liftIO ((<>) <$> DM.refusingDatabases dbManager SeeDetailedScores <*> DM.refusingDatabases dbManager ReadInventory)
     basis <- liftIO (activityBasis dbManager collectionName (checkedSolution sol) Nothing)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     part <- partIn mFlows sol <$> partOf parts target
     score <- withExceptT GroupScoringFailed (ExceptT (Impact.scoreSolution dbManager collectionName method tables part))
@@ -3827,7 +3831,7 @@ groupSubstancesOf dbManager root method GroupsRequest{grqAttribution = word, grq
     mapM_ (throwE . GroupsWithheld) (DBHandlers.licenceRefusal ReadInventory (grName root) =<< licence)
     GroupSplit{gsSolution = sol, gsParts = parts} <- splitIntoGroups dbManager root wanted
     keeping <- liftIO ((<>) <$> DM.refusingDatabases dbManager SeeDetailedScores <*> DM.refusingDatabases dbManager ReadInventory)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) collectionName (grDatabase root) method)
     let scoreOf :: CheckedSolution -> ExceptT GroupFailure IO Double
         scoreOf = scoring . Impact.scoreSolution dbManager collectionName method tables
@@ -3929,7 +3933,7 @@ groupCandidatesOf dbManager root method GroupCandidatesRequest{gcqAttribution = 
             Groups.OwnByProcess assigned -> map Left (Groups.processesOfGroup assigned scalings newest)
             Groups.OwnByEmission m -> map Right (Groups.emissionsTaken m newest scalings)
         kept = take candidatesShown (Groups.distinctTakers taking)
-    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+    (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
     tables <- liftIO (DM.mapMethodToTablesCached dbManager (grName root) (grCollection root) (grDatabase root) method)
     let ownParts s = withExceptT GroupScoringFailed (ExceptT (Impact.processContributionsOf dbManager (grCollection root) method tables s))
         wholeChain = \case
@@ -3979,7 +3983,7 @@ groupCandidatesOf dbManager root method GroupCandidatesRequest{gcqAttribution = 
             (_, act) <- withExceptT (GroupsMisread . Service.serviceMessage) (except (Service.resolveScorable (ldDatabase loaded) local))
             pure [(name, Groups.Processes <$> Groups.processFilter criteria) | (name, criteria) <- Groups.candidateCriteria (referenceProductNames (ldDatabase loaded) act) (activityClassification act)]
         CandidateFlow flowIdText -> do
-            (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager)
+            (mFlows, _) <- liftIO (DM.getMergedFlowMetadata dbManager (grName root))
             flow <- withExceptT GroupsMisread (except (flowNamed mFlows flowIdText))
             pure [(name, Groups.Emissions <$> Groups.emissionFilter criteria) | (name, criteria) <- flowCandidates flow]
 
@@ -4755,6 +4759,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> DBHandlers.databaseHistoryHandler
             :<|> getDatabaseParameters
             :<|> DBHandlers.editDatabaseParametersHandler
+            :<|> DBHandlers.editFlowsHandler
             :<|> DBHandlers.listScenariosHandler
             :<|> DBHandlers.saveScenarioHandler
             :<|> DBHandlers.dropScenarioHandler

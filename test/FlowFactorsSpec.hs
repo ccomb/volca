@@ -27,11 +27,12 @@ import API.MCP (callTool, noRequestId)
 import API.Routes (flowFactorsHandler)
 import API.Types (CollectionFactors (..), ExplainCFResult (..), FlowFactorsResult (..), MethodSummary (..))
 import App.Env (AppEnv (..), AppM, runApp)
-import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), DatabaseManager (..), addDatabase, getMergedFlowMetadata, initDatabaseManager, loadDatabase)
+import Config (DatabaseConfig (..), defaultConfig)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, clearMethodMappingCacheForDb, getMergedFlowMetadata, initDatabaseManager, loadDatabase)
 import FlowContributionSpec (payloadOf, sampleConfig)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits)
-import Types (BiosphereFlow (..))
+import SubstanceRegistry (readCas)
+import Types (BiosphereFlow (..), Database (..), addFlowNameIndexToDatabase)
 import Usage (anonymous)
 
 methodNamed :: Integer -> Text -> Text -> [MethodCF] -> Method
@@ -87,7 +88,7 @@ loadedManager = do
 -- | The sample's carbon dioxide, as the database names it.
 carbonDioxide :: DatabaseManager -> IO UUID
 carbonDioxide manager = do
-    (flows, _) <- getMergedFlowMetadata manager
+    (flows, _) <- getMergedFlowMetadata manager "sample"
     case [bfId f | f <- M.elems flows, bfName f == "Carbon dioxide, fossil"] of
         [fid] -> pure fid
         found -> fail ("expected one carbon dioxide flow, found " <> show (length found))
@@ -140,6 +141,23 @@ spec = describe "the factors of one flow" $ do
         result <- factorsOfCarbonDioxide (Just "broad")
         [(ecrMethodId f, ecrMethodUnit f) | c <- ffrCollections result, f <- cfcFactors c, ecrOutcome f == "characterized"]
             `shouldBe` [(methodId climate, "kg CO2 eq")]
+
+    it "are those of the CAS number the database itself states, whatever another loaded one says of the flow" $ do
+        manager <- loadedManager
+        addDatabase manager sampleConfig{dcName = "a-sample"}
+        loadDatabase manager "a-sample" >>= either (fail . T.unpack) (const (pure ()))
+        fid <- carbonDioxide manager
+        let stating cas loaded = loaded{ldDatabase = addFlowNameIndexToDatabase (restated cas (ldDatabase loaded))}
+            restated cas db = db{dbBioFlows = M.adjust (\f -> f{bfCAS = readCas cas}) fid (dbBioFlows db)}
+            byCas = (carbonDioxideIn "kg" 27){mcfFlowName = "Some gas", mcfCAS = Just "74-82-8"}
+        atomically $ do
+            modifyTVar' (dmLoadedDbs manager) (M.adjust (stating "74-82-8") "sample" . M.adjust (stating "7732-18-5") "a-sample")
+            modifyTVar' (dmLoadedMethods manager) (M.insert "broad" (MethodCollection [methodNamed 5 "By CAS" "kg CO2 eq" [byCas]] [] [] noFlowUnits))
+        mapM_ (clearMethodMappingCacheForDb manager) ["sample", "a-sample"]
+        let outcomes db =
+                run manager (flowFactorsHandler db (UUID.toText fid) (Just "broad"))
+                    >>= either (fail . show . errHTTPCode) (pure . concatMap (\(_, scored, _) -> scored) . sides)
+        traverse outcomes ["sample", "a-sample"] `shouldReturn` [[("By CAS", "characterized")], []]
 
     it "answer one collection alone when it is named" $
         fmap (map cfcCollection . ffrCollections) (factorsOfCarbonDioxide (Just "water-only"))

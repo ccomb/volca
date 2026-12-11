@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 144** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 145** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1123,6 +1123,23 @@ carries. Needs wire revision 79.
 ``source`` says where the figures come from, as ``{"document": ...,
 "page": 7, "passage": ...}`` (page and passage are optional): it is
 kept beside the reason. Needs wire revision 111.
+
+##### `Client.edit_flows(set_cas: Mapping[str, str], *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+
+Give flows of the database a CAS number, by flow id::
+
+    client.edit_flows({"5b0e...": "7446-09-5"})
+    # {"casSet": ["5b0e..."], "casUnchanged": [],
+    #  "transient": False, "warnings": []}
+
+The number holds for every process that exchanges the flow. It links
+the flow to the factors of methods that name the same substance
+otherwise, so scores may move. Refused: a text that is not a CAS
+number, a flow of a database this one depends on (correct it there),
+and a database the engine reads from its configuration, copy it first.
+
+``note`` and ``source`` are those of `edit_exchanges`. Needs
+wire revision 145.
 
 ##### `Client.ensure_database(source: str | Path | bytes, name: str | None = None) -> str`
 
@@ -3403,6 +3420,7 @@ recorded no compartment. Everything else restates as
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
 | `spread` | `Uncertainty \| None` | None |
+| `cas` | `str \| None` | None |
 | `is_biosphere` | `bool` | True |
 | `is_waste` | `bool` | False |
 
@@ -3954,6 +3972,7 @@ nothing makes it.
 | `compartment` | `str \| None` | None |
 | `synonyms` | `dict[str, list[str]]` | dict() |
 | `producer_count` | `int \| None` | None |
+| `cas` | `str \| None` | None |
 
 ### `FlowContribution`
 
@@ -5367,6 +5386,7 @@ is the answer, this is what was asked (wire revision 23).
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
 | `spread` | `Uncertainty \| None` | None |
+| `cas` | `str \| None` | None |
 | `is_biosphere` | `bool` | False |
 | `is_waste` | `bool` | False |
 
@@ -5446,6 +5466,7 @@ treatment it names was not loaded.
 | `position` | `int \| None` | None |
 | `selector` | `ExchangeSelector \| None` | None |
 | `spread` | `Uncertainty \| None` | None |
+| `cas` | `str \| None` | None |
 | `is_biosphere` | `bool` | False |
 | `is_waste` | `bool` | True |
 

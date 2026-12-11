@@ -95,7 +95,17 @@ import Method.Types (Method (..))
 import Progress (ProgressLevel (..), reportProgress)
 import SharedSolver (Reached (..))
 import qualified SharedSolver
-import Types (BioFlowDB, Database, Permission (..), ProcessId, includedSentence)
+import Types (BioFlowDB, Database, Permission (..), ProcessId, UnitDB, includedSentence)
+
+{- | The flows and units a solution is read with: those of the database it was
+solved from, and behind them those of every other.
+-}
+solutionFlows :: DatabaseManager -> SharedSolver.CrossDBSolution -> IO (BioFlowDB, UnitDB)
+solutionFlows dbManager = getMergedFlowMetadata dbManager . rootName
+
+-- | The database a solution was solved from.
+rootName :: SharedSolver.CrossDBSolution -> Text
+rootName = reachedName . NE.head . SharedSolver.csScalings
 
 {- | Record the long-term emission policy on a solution: drop the delayed
 emissions from its inventory and say so, in one move.
@@ -109,7 +119,7 @@ honoured by one path and ignored by the other.
 withLongTermPolicy :: DatabaseManager -> LongTermMode -> SharedSolver.CrossDBSolution -> IO SharedSolver.CrossDBSolution
 withLongTermPolicy _ IncludeLongTerm sol = pure sol
 withLongTermPolicy dbManager ExcludeLongTerm sol = do
-    (mFlows, _) <- getMergedFlowMetadata dbManager
+    (mFlows, _) <- solutionFlows dbManager sol
     pure
         sol
             { SharedSolver.csInventory = applyLongTermMode mFlows ExcludeLongTerm (SharedSolver.csInventory sol)
@@ -223,20 +233,14 @@ partitionByLicence flowDB refusing checkedSol
 -- | The dependencies of a solution among the refusing databases, each once.
 withheldNames :: S.Set Text -> SharedSolver.CrossDBSolution -> [Text]
 withheldNames refusing sol =
-    nubOrd [name | name <- map reachedName (NE.toList scalings), name /= root, name `S.member` refusing]
-  where
-    scalings :: NE.NonEmpty Reached
-    scalings = SharedSolver.csScalings sol
-
-    root :: Text
-    root = reachedName (NE.head scalings)
+    nubOrd [name | name <- map reachedName (NE.toList (SharedSolver.csScalings sol)), name /= rootName sol, name `S.member` refusing]
 
 {- | 'partitionByLicence' under the licences the engine serves, of a solution
 checked for a calculation that sums its chain, which is what a split is for.
 -}
 licencedSolution :: DatabaseManager -> Permission -> CheckedSolution -> IO LicencedSolution
 licencedSolution dbManager permission checkedSol = do
-    (mFlows, _) <- getMergedFlowMetadata dbManager
+    (mFlows, _) <- solutionFlows dbManager (checkedSolution checkedSol)
     refusing <- refusingDatabases dbManager permission
     pure (partitionByLicence mFlows refusing checkedSol)
 
@@ -250,10 +254,7 @@ for that dependency could carry no amount, and the inventory without its part
 would read as a total.
 -}
 inventoryRefusal :: DatabaseManager -> SharedSolver.CrossDBSolution -> IO (Maybe Text)
-inventoryRefusal dbManager sol = fmap (includedSentence root) . listToMaybe <$> withheldDatabases dbManager ReadInventory sol
-  where
-    root :: Text
-    root = reachedName (NE.head (SharedSolver.csScalings sol))
+inventoryRefusal dbManager sol = fmap (includedSentence (rootName sol)) . listToMaybe <$> withheldDatabases dbManager ReadInventory sol
 
 -- | What one database that keeps its detail adds to a score, in one number.
 data PartScore = PartScore
@@ -342,7 +343,7 @@ scoreSolutionWith ::
 scoreSolutionWith dbManager tablesOf method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- solutionFlows dbManager sol
     perDb <- perDatabaseTables tablesOf method sol
     label method $
         if anyRegionalized perDb
@@ -372,7 +373,7 @@ contributionsOf ::
 contributionsOf dbManager collection method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- solutionFlows dbManager sol
     perDb <- perDatabaseTables (\name db -> mapMethodToTablesCached dbManager name collection db) method sol
     label method $
         if anyRegionalized perDb
@@ -417,7 +418,7 @@ processContributionsOf ::
 processContributionsOf dbManager collection method tables checkedSol = do
     let sol = checkedSolution checkedSol
     unitCfg <- getMergedUnitConfig dbManager
-    (mFlows, mUnits) <- getMergedFlowMetadata dbManager
+    (mFlows, mUnits) <- solutionFlows dbManager sol
     perDb <- perDatabaseTables (\name db -> mapMethodToTablesCached dbManager name collection db) method sol
     let ltMode = SharedSolver.csLongTerm sol
         regional (Participant name db sv dbTables) =
