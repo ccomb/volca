@@ -168,6 +168,7 @@ import Types (
     nonPlainExchanges,
     processIdToRef,
     processIdToText,
+    refActivityUUID,
  )
 import UnitConversion (UnitConfig (ucUnits), UnitDef (..), UnitReading (..), canonicalUnitFor, readUnit, unitKey)
 
@@ -318,21 +319,19 @@ supplier in another database has no identifier to read here.
 -}
 makerOf :: ProcessIn -> Exchange -> Maybe TargetRef -> Maybe UUID
 makerOf p ex supplier
-    | exchangeIsReference ex = soleProductActivity db (inProcessId p)
-    | otherwise = supplier >>= supplierHere >>= soleProductActivity db
-  where
-    db :: Database
-    db = inDatabase p
-    supplierHere :: TargetRef -> Maybe ProcessId
-    supplierHere = either (const Nothing) (Just . fst) . resolveActivityAndProcessId db . trProcessId
+    | exchangeIsReference ex = soleActivityOf p
+    | otherwise = supplier >>= refActivityUUID . trProcessId >>= soleProductActivity (inDatabase p)
 
-{- | The identifier of the activity of a process, when it makes one product: the
-identifier of an activity that makes several names none of them, be they a
-process each or the coproducts of a block kept whole.
+-- | The identifier of the activity of a process, when it makes one product.
+soleActivityOf :: ProcessIn -> Maybe UUID
+soleActivityOf p = processIdToRef (inDatabase p) (inProcessId p) >>= soleProductActivity (inDatabase p) . prActivity
+
+{- | An activity identifier, when the activity makes one product: that of an
+activity that makes several names none of them, be they a process each or the
+coproducts of a block kept whole.
 -}
-soleProductActivity :: Database -> ProcessId -> Maybe UUID
-soleProductActivity db pid = do
-    activity <- prActivity <$> processIdToRef db pid
+soleProductActivity :: Database -> UUID -> Maybe UUID
+soleProductActivity db activity = do
     sole <- findProcessIdByActivityUUID db activity >>= getActivity db
     guard (length (filter makes (nonPlainExchanges sole)) == 1)
     pure activity
@@ -1016,7 +1015,7 @@ activityRung match = pairOn (activityKey match)
 activityKey :: ActivityMatch -> ProcessIn -> Maybe ActivityKey
 activityKey match p = case match of
     SameProcessId -> ByProcess <$> processIdToRef db (inProcessId p)
-    SameActivityId -> ByActivity <$> soleProductActivity db (inProcessId p)
+    SameActivityId -> ByActivity <$> soleActivityOf p
     SameNames -> byNames normalName <$> productName
     SameCutNames -> byNames cutName <$> productName
     SameProduct ->
