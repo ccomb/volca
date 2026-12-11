@@ -36,7 +36,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
-import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, unstated)
+import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), PeriodText (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, unstated)
 import Progress (ProgressLevel (..), reportProgress)
 import Types
 import qualified Xeno.SAX as X
@@ -970,7 +970,7 @@ documentationSections place d =
         [ docSection includedProcessesLabel (ddIncludedProcesses d)
         , docSection geographyLabel (if ddGeography d == place then "" else ddGeography d)
         , docSection technologyLabel (ddTechnology d)
-        , docSection timePeriodLabel (joinParts " " [if periodMadeUp d then "" else period, snd (readMadeUp (ddTimePeriod d))])
+        , docSection timePeriodLabel (joinParts " " [if periodMadeUp d then "" else period, ptStated (readMadeUp (ddTimePeriod d))])
         , docSection samplingLabel (ddSampling d)
         , docSection extrapolationsLabel (ddExtrapolations d)
         , docSection productionVolumeLabel (ddProductionVolume d)
@@ -1098,11 +1098,11 @@ datasetEdition d
 
 -- | Whether the VoLCA writer made up the period a dataset states, by its creation or by the export.
 periodMadeUp :: DatasetDocs -> Bool
-periodMadeUp d = fst (readMadeUp (ddTimePeriod d)) `elem` [Just CreationYear, Just ExportYear]
+periodMadeUp d = ptMadeUp (readMadeUp (ddTimePeriod d)) `elem` [Just CreationYear, Just ExportYear]
 
 -- | Whether the VoLCA writer made up the day a dataset was created.
 creationMadeUp :: DatasetDocs -> Bool
-creationMadeUp d = fst (readMadeUp (ddTimePeriod d)) `elem` [Just ExportYear, Just ExportDay]
+creationMadeUp d = ptMadeUp (readMadeUp (ddTimePeriod d)) `elem` [Just ExportYear, Just ExportDay]
 
 {- | The version EcoSpold 1 states, a decimal number: @2.2@ is version 02.20,
 @2.01@ is 02.01, @2@ is 02.00. A fraction of three digits or more has no place

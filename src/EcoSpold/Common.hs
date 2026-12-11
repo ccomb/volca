@@ -26,6 +26,7 @@ module EcoSpold.Common (
     -- * What the EcoSpold 1 writer and reader agree on
     MadeUpDates (..),
     madeUpText,
+    PeriodText (..),
     readMadeUp,
     unstated,
     writtenLocation,
@@ -277,6 +278,9 @@ data Period = Period
     , pdText :: !Text
     }
 
+-- | The days a date covers: one, or all those of the month or year it names.
+data Span = Span {spanFirst :: !Day, spanLast :: !Day}
+
 {- | The period a dataset states: its edition's years, as whole ones, and the
 text of its documentation on them. Both readers open that text on the days of
 the period, so the days it opens on, when they are of these years, are the
@@ -284,9 +288,9 @@ period's and leave the text: written again beside them, they would be read
 twice. A text that opens on a lone year is words about it (@2010 and after@).
 -}
 statedPeriod :: Edition -> Text -> Period
-statedPeriod edition text = fromMaybe (Period (fst . wholeYear <$> from) (snd . wholeYear <$> to) text) $ do
-    (start, rest) <- opening fst from text
-    (end, after) <- (if both then T.stripPrefix "- " rest else Just rest) >>= opening snd to
+statedPeriod edition text = fromMaybe (Period (spanFirst . wholeYear <$> from) (spanLast . wholeYear <$> to) text) $ do
+    (start, rest) <- opening spanFirst from text
+    (end, after) <- (if both then T.stripPrefix "- " rest else Just rest) >>= opening spanLast to
     pure (Period start end after)
   where
     from, to :: Maybe Year
@@ -296,25 +300,30 @@ statedPeriod edition text = fromMaybe (Period (fst . wholeYear <$> from) (snd . 
     both :: Bool
     both = isJust from && isJust to
 
-    opening :: ((Day, Day) -> Day) -> Maybe Year -> Text -> Maybe (Maybe Day, Text)
+    opening :: (Span -> Day) -> Maybe Year -> Text -> Maybe (Maybe Day, Text)
     opening _ Nothing t = Just (Nothing, t)
     opening edge (Just year) t = (\day -> (Just day, T.stripStart rest)) <$> mfilter (inYear year) (edge <$> (oneDay <|> wholeMonth <|> loneYear))
       where
+        word, rest :: Text
         (word, rest) = T.break isSpace t
-        oneDay = (\day -> (day, day)) <$> (iso8601ParseM (T.unpack word) <|> zonedDay)
-        -- An XML date may end on the offset of its time zone.
-        zonedDay = (iso8601ParseM (T.unpack (T.takeEnd 6 word)) :: Maybe TimeZone) >> iso8601ParseM (T.unpack (T.dropEnd 6 word))
+
+        oneDay, wholeMonth, loneYear :: Maybe Span
+        oneDay = (\day -> Span day day) <$> (iso8601ParseM (T.unpack word) <|> zonedDay)
         wholeMonth = monthDays <$> (formatParseM yearMonthFormat (T.unpack word) >>= uncurry fromYearMonthValid)
         loneYear = guard (both || T.null rest) >> wholeYear <$> (wholeNumber word >>= mkYear)
+
+        -- An XML date may end on the offset of its time zone.
+        zonedDay :: Maybe Day
+        zonedDay = (iso8601ParseM (T.unpack (T.takeEnd 6 word)) :: Maybe TimeZone) >> iso8601ParseM (T.unpack (T.dropEnd 6 word))
 
     inYear :: Year -> Day -> Bool
     inYear year day = let (y, _, _) = toGregorian day in y == toInteger (yearNumber year)
 
-    wholeYear :: Year -> (Day, Day)
-    wholeYear year = let y = toInteger (yearNumber year) in (fromGregorian y 1 1, fromGregorian y 12 31)
+    wholeYear :: Year -> Span
+    wholeYear year = let y = toInteger (yearNumber year) in Span (fromGregorian y 1 1) (fromGregorian y 12 31)
 
-    monthDays :: Month -> (Day, Day)
-    monthDays month = (periodFirstDay month, periodLastDay month)
+    monthDays :: Month -> Span
+    monthDays month = Span (periodFirstDay month) (periodLastDay month)
 
 {- | The dates the EcoSpold 1 writer makes up. The schema wants a timestamp and
 a period on every dataset; the writer says which of them the source does not
@@ -336,9 +345,14 @@ madeUpText = \case
     ExportYear -> "The source states no creation date: the year of the export."
     ExportDay -> "The source states no creation date."
 
--- | The dates the writer made up, if it says so, and the source's own text.
-readMadeUp :: Text -> (Maybe MadeUpDates, Text)
-readMadeUp text = fromMaybe (Nothing, text) (listToMaybe [(Just madeUp, T.strip rest) | madeUp <- [minBound .. maxBound], Just rest <- [T.stripPrefix (madeUpText madeUp) text]])
+-- | The text of a period: the dates the writer says it made up, and what the source says.
+data PeriodText = PeriodText
+    { ptMadeUp :: !(Maybe MadeUpDates)
+    , ptStated :: !Text
+    }
+
+readMadeUp :: Text -> PeriodText
+readMadeUp text = fromMaybe (PeriodText Nothing text) (listToMaybe [PeriodText (Just madeUp) (T.strip rest) | madeUp <- [minBound .. maxBound], Just rest <- [T.stripPrefix (madeUpText madeUp) text]])
 
 -- | What the EcoSpold 1 writer writes where the schema wants a text the source does not give.
 unstated :: Text

@@ -343,7 +343,7 @@ renderActivityElem act =
     [ "      <activity" <> activityTypeAttrs (activityNativeType act) <> ">"
     , "        <activityName xml:lang=\"en\">" <> escapeText (activityName act) <> "</activityName>"
     ]
-        ++ textElement 4 "includedActivitiesStart" (joinParts "\n" [sectionText includedActivitiesLabel act, sectionText includedProcessesLabel act])
+        ++ textElement "includedActivitiesStart" (joinParts "\n" [sectionText includedActivitiesLabel act, sectionText includedProcessesLabel act])
         ++ renderGeneralComment (commentParagraphs hasField act)
         ++ ["      </activity>"]
 
@@ -352,8 +352,8 @@ hasField :: DocSection -> Bool
 hasField section = docLabel section `elem` [includedActivitiesLabel, includedProcessesLabel, geographyLabel, technologyLabel, timePeriodLabel, systemModelLabel, samplingLabel, extrapolationsLabel]
 
 -- | An element holding a text in English, none for no text.
-textElement :: Int -> Text -> Text -> [Text]
-textElement depth name text = [indent depth <> "<" <> name <> " xml:lang=\"en\">" <> escapeText text <> "</" <> name <> ">" | not (T.null text)]
+textElement :: Text -> Text -> [Text]
+textElement name text = [indent 8 <> "<" <> name <> " xml:lang=\"en\">" <> escapeText text <> "</" <> name <> ">" | not (T.null text)]
 
 -- | The comment of a metadata element, none for no text.
 commentElement :: Text -> [Text]
@@ -432,7 +432,7 @@ renderRepresentativeness act
     | otherwise = ["    <modellingAndValidation>", "      <representativeness>"] ++ fields ++ ["      </representativeness>", "    </modellingAndValidation>"]
   where
     fields :: [Text]
-    fields = concat [textElement 4 name (sectionText label act) | (name, label) <- [("systemModelName", systemModelLabel), ("samplingProcedure", samplingLabel), ("extrapolations", extrapolationsLabel)]]
+    fields = concat [textElement name (sectionText label act) | (name, label) <- [("systemModelName", systemModelLabel), ("samplingProcedure", samplingLabel), ("extrapolations", extrapolationsLabel)]]
 
 {- | @administrativeInformation@ carrying the dataset's creation and last edit,
 the two dates this format has a place for, and its version, whose internal part

@@ -117,6 +117,12 @@ spec = describe "SimaPro documentation" $ do
             lostFrom everySection again `shouldBe` []
             write again >>= (`shouldBe` written)
 
+        it "writes a section that opens a longer line of the description" $ do
+            db <- load bakeryCSV
+            again <- load =<< write db
+            edited <- load =<< write (documentedBy [DocSection timePeriodLabel "2010"] again)
+            map (last . T.lines . T.unlines . activityDescription) (M.elems (sdbActivities edited)) `shouldBe` ["Time period: 2010"]
+
         it "names the sections written in the comment, and no other" $ do
             db <- load bakeryCSV
             fmap (\(_, notes) -> [enItems n | n <- notes, "no field" `T.isInfixOf` enSentence n]) (serializeSimaProCSVWithWarnings defaultWriterConfig db)

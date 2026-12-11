@@ -47,6 +47,8 @@ joined by a blank line in one general comment), the reference year, the year
 the data is valid until, the version, the texts of the time period and of the
 technology (what a process or an activity includes is written after the
 technology, in the one field ILCD has for both, and comes back as part of it),
+the texts of the other sections (written after the description, and coming back
+as part of it),
 every exchange (flow ref, direction, amount, location, per-exchange comment;
 the amount in the flow's unit, so 1 kWh of a flow in MJ comes back 3.6 MJ), a
 line's formula through the parameter it refers to, the process's parameters
@@ -1664,11 +1666,15 @@ technologyBlock act
     | otherwise = ["    <technology>", attrElem "technologyDescriptionAndIncludedProcesses" [("xml:lang", "en")] text, "    </technology>"]
   where
     text :: Text
-    text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- [technologyLabel, includedProcessesLabel, includedActivitiesLabel]])
+    text = T.intercalate "\n\n" (filter (not . T.null . T.strip) [sectionText label act | label <- technologyLabels])
+
+-- | The labels of the sections 'technologyBlock' writes.
+technologyLabels :: [Text]
+technologyLabels = [technologyLabel, includedProcessesLabel, includedActivitiesLabel]
 
 -- | Whether the format has a field for a section: the texts 'timeBlock' and 'technologyBlock' write.
 hasField :: DocSection -> Bool
-hasField section = docLabel section `elem` [technologyLabel, timePeriodLabel, includedProcessesLabel, includedActivitiesLabel]
+hasField section = docLabel section `elem` (timePeriodLabel : technologyLabels)
 
 {- | @<administrativeInformation>@: the day the dataset was last saved, as the
 time its data was entered, the format it is written in, and its version, with

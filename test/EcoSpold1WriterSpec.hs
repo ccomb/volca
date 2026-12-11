@@ -660,7 +660,7 @@ spec = do
                 errs <- schemaErrors xml
                 (name, errs) `shouldBe` (name :: String, "")
 
-    -- Some sources write 0 for a substance with no CAS number, which the schema refuses.
+    -- A 0 is not a CAS number: a source with none leaves the field out.
     describe "a CAS number" $ do
         forM_ [("0", False), ("124-38-9", True)] $ \(cas, kept) ->
             it ("writes " <> T.unpack cas <> (if kept then "" else " as no CAS number")) $ do
@@ -669,11 +669,17 @@ spec = do
                 xml <- writeOk (canonicalWriterOptions exportDay) stated
                 (T.isInfixOf "CASNumber=" xml, T.isInfixOf ("CASNumber=\"" <> cas <> "\"") xml) `shouldBe` (kept, kept)
 
-        it "says it leaves out a number the schema refuses, but not a 0" $ do
+        it "writes a zero-padded number in its canonical spelling" $ do
+            sdb <- fixtureDb
+            let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just "000124-38-9"}) (sdbBioFlows sdb)}
+            xml <- writeOk (canonicalWriterOptions exportDay) stated
+            T.isInfixOf "CASNumber=\"124-38-9\"" xml `shouldBe` True
+
+        it "says it leaves out a text that is not a CAS number, a 0 or a wrong check digit included" $ do
             sdb <- fixtureDb
             let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
-            blockLines (canonicalWriterOptions exportDay) (stated "64-17-5; 67-56-1") `shouldSatisfy` any (T.isInfixOf "64-17-5; 67-56-1")
-            blockLines (canonicalWriterOptions exportDay) (stated "0") `shouldSatisfy` not . any (T.isInfixOf "CAS")
+            forM_ ["64-17-5; 67-56-1", "0", "124-38-8"] $ \cas ->
+                blockLines (canonicalWriterOptions exportDay) (stated cas) `shouldSatisfy` any (T.isInfixOf (": " <> cas))
 
     -- The input would carry its dataset's number, which its reference already carries.
     -- Brightway links a line to the dataset of the same name, category, unit and place.

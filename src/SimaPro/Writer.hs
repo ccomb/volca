@@ -42,8 +42,9 @@ SimaPro names the processes it exports; one whose name stated no place comes
 back under that designation, and with it a new identifier. A second cycle
 changes nothing. It writes the amounts, the
 parameters and formulas SimaPro reads back unchanged, and only the metadata
-SimaPro itself carries, so a few things present in databases imported from
-/other/ formats are dropped – always score-preserving (the numbers that drive
+SimaPro itself carries: documentation it has no free text for goes in the
+comment, and comes back as part of the description. So a few things present in
+databases imported from /other/ formats are dropped – always score-preserving (the numbers that drive
 the matrix are kept), never silently wrong:
 
   * a formula SimaPro reads otherwise, or not at all, is written as its value,

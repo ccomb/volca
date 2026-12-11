@@ -19,14 +19,14 @@ import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import Types
 
 {- | The sections of a process that go in its comment, given those its format
-has a field for: the others, but one its description already says word for word,
-as an earlier export left it there.
+has a field for: the others, but one its description already says word for word
+on lines of its own, as an earlier export left it there.
 -}
 commented :: (DocSection -> Bool) -> Activity -> [DocSection]
-commented hasField act = [section | section <- activityDocumentation act, not (hasField section), not (inComment section `T.isInfixOf` described)]
+commented hasField act = [section | section <- activityDocumentation act, not (hasField section), not (onLines [inComment section] `T.isInfixOf` onLines (activityDescription act))]
   where
-    described :: Text
-    described = T.intercalate "\n" (activityDescription act)
+    onLines :: [Text] -> Text
+    onLines texts = "\n" <> T.unlines texts
 
 -- | A section as a comment says it.
 inComment :: DocSection -> Text
