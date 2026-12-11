@@ -2324,7 +2324,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 141
+currentWireVersion = 142
 
 getVersion :: AppM Value
 getVersion = do
@@ -2546,7 +2546,7 @@ activityInventoryCore dbName processIdText keep mSub = do
         liftIO (Impact.inventoryRefusal dbManager sol) >>= mapM_ (\msg -> throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 msg)})
         (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager
         checkedSol <- checkedFor (activityName activity) ReadInventory sol
-        pure (keep db (Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.csInventory (checkedSolution checkedSol))))
+        pure (keep db (Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.inventoryByRow mFlows (checkedSolution checkedSol))))
 
 {- | The flows of an inventory a request's @flow@ and @limit@ keep, the flow read
 against the database asked, or a refusal of a negative limit.
@@ -4336,7 +4336,7 @@ getMethodMapping dbName methodIdText mCollection = do
             , mstMappedBySynonym = msBySynonym stats
             , mstUnmapped = msUnmatched stats
             , mstCoverage = coverage
-            , mstDbBiosphereCount = fromIntegral (dbBiosphereCount db)
+            , mstDbBiosphereCount = length (biosphereFlowIds db)
             , mstUniqueDbFlowsMatched = uniqueDbFlows
             , mstUnmappedFlows = unmappedFlows
             }
@@ -4347,13 +4347,13 @@ getFlowCFMapping dbName methodIdText mCollection = do
     (db, _) <- requireDatabaseByName dbName
     (collectionName, method) <- loadMethodByUUID mCollection methodIdText
     tables <- liftIO $ DM.mapMethodToTablesCached dbManager dbName collectionName db method
-    let entries = map (buildFlowEntry db tables) (V.toList (dbBiosphereOrder db))
+    let entries = map (buildFlowEntry db tables) (biosphereFlowIds db)
         matchedCount = length [() | e <- entries, isJust (fceCfValue e)]
     return
         FlowCFMapping
             { fcmMethodName = methodName method
             , fcmMethodUnit = methodUnit method
-            , fcmTotalFlows = fromIntegral (dbBiosphereCount db)
+            , fcmTotalFlows = length entries
             , fcmMatchedFlows = matchedCount
             , fcmFlows = entries
             }
@@ -4373,7 +4373,7 @@ getCollectionCoverage dbName collectionName = do
         CollectionCoverage
             { ccvCollection = DM.unCollectionName collectionName
             , ccvDbName = dbName
-            , ccvTotalFlows = fromIntegral (dbBiosphereCount db)
+            , ccvTotalFlows = length (biosphereFlowIds db)
             , ccvCharacterizedFlows = S.size (S.unions (map (\t -> characterizedFlowIds (dbUnits db) t (dbBioFlows db)) tablesList))
             }
 

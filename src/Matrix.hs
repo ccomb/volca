@@ -21,6 +21,7 @@ module Matrix (
     DepDemands,
     computeScalingVector,
     applyBiosphereMatrix,
+    applyBiosphereMatrixByRow,
     computeInventoryMatrix,
     accumulateDepDemands,
     accumulateDepDemandsWith,
@@ -191,7 +192,18 @@ entry of B for each process scored took nearly all the time of scoring a
 database whose biosphere is large.
 -}
 applyBiosphereMatrix :: Database -> Vector -> Inventory
-applyBiosphereMatrix db supplyVec =
+applyBiosphereMatrix db = M.fromListWith (+) . map (first brFlow) . biosphereRowAmounts db
+
+{- | The inventory row by row: a flow a process lists at several places, each
+place apart, as a method that locates its factors and a written inventory read
+them.
+-}
+applyBiosphereMatrixByRow :: Database -> Vector -> M.Map BioRow Double
+applyBiosphereMatrixByRow db = M.fromList . biosphereRowAmounts db
+
+-- | Each biosphere row with its amount in the inventory, in row order.
+biosphereRowAmounts :: Database -> Vector -> [(BioRow, Double)]
+biosphereRowAmounts db supplyVec =
     let bioFlowCount = fromIntegral (dbBiosphereCount db) :: Int
         bioFlows = dbBiosphereOrder db
         inventoryVec = U.create $ do
@@ -203,11 +215,10 @@ applyBiosphereMatrix db supplyVec =
                     MU.unsafeWrite mv ci (old + v * x)
             pure mv
         invLen = U.length inventoryVec
-     in M.fromList
-            [ (bioFlows V.! i, U.unsafeIndex inventoryVec i)
-            | i <- [0 .. V.length bioFlows - 1]
-            , i < invLen
-            ]
+     in [ (bioFlows V.! i, U.unsafeIndex inventoryVec i)
+        | i <- [0 .. V.length bioFlows - 1]
+        , i < invLen
+        ]
 
 computeInventoryMatrix :: Database -> ProcessId -> IO (Either Text Inventory)
 computeInventoryMatrix db rootProcessId =
@@ -239,7 +250,7 @@ computeProcessLCIAContributions db scalingVec cfMap =
                 | pid <- [0 .. V.length actIdx - 1]
                 ]
         step acc (SparseTriple flowRow colIdx bioVal) =
-            let flowUUID = bioFlows V.! fromIntegral flowRow
+            let flowUUID = brFlow (bioFlows V.! fromIntegral flowRow)
              in case M.lookup flowUUID cfMap of
                     Nothing -> acc
                     Just cfVal ->

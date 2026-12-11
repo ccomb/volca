@@ -96,11 +96,11 @@ buildSupplierRefUnits unitDB = V.map refUnit
             (ex : _) -> getUnitNameForExchange unitDB ex
             [] -> ""
 
--- | Ascending vector of every biosphere flow UUID present in the activity set.
-collectBioFlowOrder :: V.Vector Activity -> V.Vector UUID
+-- | Ascending vector of every biosphere row the activity set's lines take.
+collectBioFlowOrder :: V.Vector Activity -> V.Vector BioRow
 collectBioFlowOrder activities =
     V.fromList . S.toAscList . S.fromList $
-        [flow | act <- V.toList activities, (flow, _) <- biosphereAmounts act]
+        [row | act <- V.toList activities, (row, _) <- biosphereAmounts act]
 
 {- | Divide-by-zero guard for normalization factors. Activities with no
 reference output normalize by 1.0 instead of a near-zero denominator. Guards on
@@ -292,19 +292,19 @@ techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j consumer
 {- | Biosphere sparse triplets. No unit conversion or producer cascade – each
 biosphere exchange maps directly to its row via 'collectBioFlowOrder'.
 -}
-buildBioTriples :: V.Vector UUID -> InterningTables -> VU.Vector SparseTriple
+buildBioTriples :: V.Vector BioRow -> InterningTables -> VU.Vector SparseTriple
 buildBioTriples bioOrder tables =
     VU.fromList $ concatMap step (snd (perActivity biosphereAmounts tables))
   where
     bioIndex = bioRows bioOrder
     step (normFactor, j, _act, line) = bioTriple bioIndex normFactor j line
 
-bioRows :: V.Vector UUID -> M.Map UUID Int32
+bioRows :: V.Vector BioRow -> M.Map BioRow Int32
 bioRows bioOrder = M.fromList $ zip (V.toList bioOrder) [0 ..]
 
 -- | The entry of B a biosphere line makes, from its flow and its amount.
-bioTriple :: M.Map UUID Int32 -> Double -> ProcessId -> (UUID, Double) -> [SparseTriple]
-bioTriple bioIndex normFactor j (flow, raw) = case M.lookup flow bioIndex of
+bioTriple :: M.Map BioRow Int32 -> Double -> ProcessId -> (BioRow, Double) -> [SparseTriple]
+bioTriple bioIndex normFactor j (row, raw) = case M.lookup row bioIndex of
     Nothing -> []
     Just i -> [SparseTriple i j (raw / safeDenom normFactor) | raw /= 0]
 
@@ -339,14 +339,14 @@ lineRows unitConfig db = rowsOf
     supplierRefUnits :: V.Vector Text
     supplierRefUnits = buildSupplierRefUnits (dbUnits db) (dbActivities db)
 
-    bioIndex :: M.Map UUID Int32
+    bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
 
     rowsOf :: ProcessId -> Activity -> Either Text LineRows
     rowsOf j act = do
         (_, allocated) <- first T.pack (columnSource (dbProcessIdTable db V.! fromIntegral j) act)
         tech <- traverse (techRows allocated) numbered
-        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (exchangeFlowId ex, 1)])
+        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (bioRowAt (activityLocation act) (exchangeFlowId ex) (exchangeStatedLocation ex), 1)])
       where
         numbered = zip [0 ..] (exchanges act)
         techRows allocated (n, ex) =
@@ -538,7 +538,7 @@ withActivities unitConfig db changed
     supplierRefUnits :: V.Vector Text
     supplierRefUnits = buildSupplierRefUnits (dbUnits db) activities
 
-    bioIndex :: M.Map UUID Int32
+    bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
 
     elsewhere :: SparseTriple -> Bool

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 141** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 142** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -4036,6 +4036,9 @@ One row of an inventory: a biosphere flow scaled to the functional unit.
 extraction). ``flow_id`` is the database UUID; ``compartment`` is the
 medium label (e.g. ``"air/urban air"``) when the source dataset declared
 one. ``category`` is the engine-normalised category used for grouping.
+``location`` is the place the flow's lines state when it is not their
+process's: a process that lists its ammonia country by country gives one
+row per country.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -4046,6 +4049,7 @@ one. ``category`` is the engine-normalised category used for grouping.
 | `is_emission` | `bool` | _required_ |
 | `category` | `str` | _required_ |
 | `compartment` | `str \| None` | None |
+| `location` | `str \| None` | None |
 
 ### `InventoryResult`
 

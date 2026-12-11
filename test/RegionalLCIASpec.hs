@@ -132,7 +132,7 @@ mkDB locsAndEmissions =
             , dbTechnosphereTriples = U.empty
             , dbBiosphere = byColumn triples
             , dbActivityIndex = actIdx
-            , dbBiosphereOrder = V.singleton flowUUID
+            , dbBiosphereOrder = V.singleton (VT.BioRow flowUUID Nothing)
             , dbActivityCount = fromIntegral n
             , dbBiosphereCount = 1
             , dbCrossDBLinks = []
@@ -199,12 +199,22 @@ withUniversalFlow :: Database -> Database
 withUniversalFlow db =
     db
         { dbBioFlows = M.insert methaneUUID methaneFlow (dbBioFlows db)
-        , dbBiosphereOrder = dbBiosphereOrder db <> V.singleton methaneUUID
+        , dbBiosphereOrder = dbBiosphereOrder db <> V.singleton (VT.BioRow methaneUUID Nothing)
         , dbBiosphereCount = 2
         , dbBiosphere =
             byColumn $
                 dbBiosphereTriples db
                     <> U.fromList [SparseTriple 1 (fromIntegral c) 1 | c <- [0 .. fromIntegral (dbActivityCount db) - 1 :: Int]]
+        }
+
+-- The first process also emits the flow on a line stating its own place: a
+-- row of its own, as the load gives it.
+withLineAt :: Text -> Double -> Database -> Database
+withLineAt place amount db =
+    db
+        { dbBiosphereOrder = dbBiosphereOrder db <> V.singleton (VT.BioRow flowUUID (Just place))
+        , dbBiosphereCount = dbBiosphereCount db + 1
+        , dbBiosphere = byColumn (dbBiosphereTriples db <> U.singleton (SparseTriple (dbBiosphereCount db) 0 amount))
         }
 
 universalMapping :: Double -> [(MethodCF, Maybe Resolution)]
@@ -266,8 +276,8 @@ oracleWeights db hier tables = U.generate (fromIntegral (dbActivityCount db)) wF
             [ bioVal * cfFor flow loc
             | SparseTriple flowRow colIdx bioVal <- U.toList (dbBiosphereTriples db)
             , fromIntegral colIdx == col
-            , let flow = bioFlows V.! fromIntegral flowRow
-            , let loc = M.findWithDefault (Location "") col colToLoc
+            , let VT.BioRow flow place = bioFlows V.! fromIntegral flowRow
+            , let loc = maybe (M.findWithDefault (Location "") col colToLoc) Location place
             ]
     cfFor flow loc =
         case M.lookup (flow, loc) regional of
@@ -317,6 +327,23 @@ spec = do
             U.toList (rawWeights raw) `shouldBe` [20, 140]
             U.toList (rawTainted raw) `shouldBe` [0, 0]
             U.toList (rawWeights raw) `shouldBe` U.toList (oracleWeights db hier tables)
+
+        it "reads a line that states its own place at that place, not at its process's" $ do
+            -- One process at RER emits 10 kg on a line of its own and 4 kg on
+            -- a line stating FR: 10·5 at RER, 4·2 at FR.
+            let db = withLineAt "FR" 4 (mkDB [("RER", 10)])
+                mappings = regionalMappings [("FR", 2), ("RER", 5)]
+                tables = buildTables db M.empty mappings
+                Just raw = mtRegionalActivityWeights tables
+            U.toList (rawWeights raw) `shouldBe` [58]
+            U.toList (rawWeights raw) `shouldBe` U.toList (oracleWeights db M.empty tables)
+
+        it "walks the parents of a line's own place, and names that place in a gap" $ do
+            let hier = M.fromList [(Location "DE", [Location "EU"])]
+                covered = buildTables (withLineAt "DE" 4 (mkDB [("RER", 10)])) hier (regionalMappings [("EU", 7), ("RER", 5)])
+                uncovered = buildTables (withLineAt "CH" 4 (mkDB [("RER", 10)])) hier (regionalMappings [("EU", 7), ("RER", 5)])
+            fmap (U.toList . rawWeights) (mtRegionalActivityWeights covered) `shouldBe` Just [10 * 5 + 4 * 7]
+            fmap rawMissingPairs (mtRegionalActivityWeights uncovered) `shouldBe` Just [(flowUUID, Location "CH")]
 
         it "is deterministic: two independent runs produce identical weights" $ do
             let db = mkDB [("FR", 10), ("DE", 20), ("GLO", 5)]

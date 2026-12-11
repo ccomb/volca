@@ -275,7 +275,7 @@ withAggregate db = defaultWriteOptions{woAggregates = M.fromList [(key, anAggreg
 
 -- | An aggregate emitting 2.5 of the fixture's first elementary flow, and scoring 1.5 under a method.
 anAggregate :: SimpleDatabase -> Aggregate
-anAggregate db = Aggregate (M.fromList [(flow, 2.5) | flow <- take 1 (M.keys (sdbBioFlows db))]) [ImpactResult UUID.nil "Climate change" 1.5] Nothing
+anAggregate db = Aggregate (M.fromList (concat [[(BioRow flow Nothing, 2.5), (BioRow flow (Just "FR"), 0.5)] | flow <- take 1 (M.keys (sdbBioFlows db))])) [ImpactResult UUID.nil "Climate change" 1.5] Nothing
 
 {- | The options writing a life cycle model of the fixture's first process
 with parameters, alone in its chain, at the scenario given; and that
@@ -761,7 +761,7 @@ spec = describe "ILCD.Writer round-trip" $ do
                 writeILCDDatabase opts dir db >>= either (fail . T.unpack) pure
                 parseILCDDirectory defaultUnitConfig ReadDeclared dir >>= either (fail . T.unpack) pure
             let aggregated = [a | a <- M.elems (sdbActivities back), activityNativeType a == Just (ILCDProcessType "LCI result")]
-            map (\a -> [(exchangeFlowId ex, exchangeAmount ex) | ex <- exchanges a, not (exchangeIsReference ex)]) aggregated `shouldBe` [M.toList (agInventory (anAggregate db))]
+            map (\a -> [(BioRow (exchangeFlowId ex) (statedCode (exchangeStatedLocation ex)), exchangeAmount ex) | ex <- exchanges a, not (exchangeIsReference ex)]) aggregated `shouldBe` [M.toList (agInventory (anAggregate db))]
             [ex | a <- M.elems (sdbActivities back), ex <- exchanges a, not (exchangeIsReference ex), exchangeFlowId ex `elem` [exchangeFlowId r | g <- aggregated, r <- exchanges g, exchangeIsReference r]] `shouldBe` []
 
         it "name a process it cannot aggregate in the notes, and write the others" $ do

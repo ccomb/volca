@@ -42,6 +42,7 @@ module SharedSolver (
     goWithDepsFromScalings,
     maxDepsDepth,
     mergeSolutions,
+    inventoryByRow,
     prepareDepDemandVecs,
 
     -- * Every process weighed at once
@@ -78,6 +79,7 @@ import Matrix (
     Vector,
     accumulateDepDemandsWith,
     applyBiosphereMatrix,
+    applyBiosphereMatrixByRow,
     buildDemandVector,
     countingSolve,
     depDemandsToVector,
@@ -87,7 +89,7 @@ import Matrix (
  )
 import Matrix.Dense (LU, factorLU, solveLU)
 import Matrix.Sparse (Extent (..), Factors, Unsolvable, Weights, extent, factorize, solve, weigh, weightAt)
-import Method.Mapping (LongTermMode (..))
+import Method.Mapping (LongTermMode (..), isLongTermFlow)
 import Progress
 import Types
 import UnitConversion (UnitConfig)
@@ -454,6 +456,16 @@ goWithDepsFromScalings unitConfig depLookup db dbName extraLinks scalings depth 
   where
     withDeps :: Either Text CrossDBSolution -> [Either Text (Maybe CrossDBSolution)] -> Either Text CrossDBSolution
     withDeps base deps = mergeSolutions <$> base <*> (catMaybes <$> sequence deps)
+
+{- | The solution's inventory row by row: a flow its lines list at several
+places, each place apart, under the same long-term policy as 'csInventory'.
+-}
+inventoryByRow :: BioFlowDB -> CrossDBSolution -> M.Map BioRow Double
+inventoryByRow flowDB sol = M.filterWithKey kept (M.unionsWith (+) [applyBiosphereMatrixByRow db sv | Reached _ db sv <- NE.toList (csScalings sol)])
+  where
+    kept row _ = case csLongTerm sol of
+        IncludeLongTerm -> True
+        ExcludeLongTerm -> not (isLongTermFlow flowDB (brFlow row))
 
 {- | Merge a base 'CrossDBSolution' (this DB's own contribution) with the
 list of dep-DB solutions resolved at this level. Inventories are summed

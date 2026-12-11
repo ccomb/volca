@@ -326,6 +326,83 @@ spec = do
                 Right db ->
                     VU.length (dbBiosphereTriples db) `shouldBe` 0
 
+    describe "Biosphere rows of lines that state a place" $ do
+        it "gives a line stating a place other than its process's a row of its own" $ do
+            -- A process at RER emits one flow on four lines: stating no place,
+            -- the globe, its own place, and FR. Only the FR line stands apart;
+            -- the inventory still holds the flow once, all four amounts summed.
+            let actUUID = mkUUID "11111111-2222-3333-4444-999999999999"
+                prodUUID = mkUUID "22222222-3333-4444-5555-999999999999"
+                bioFlowUUID = mkUUID "aaaaaaaa-bbbb-cccc-dddd-999999999999"
+                kgUnitId = mkUUID "00000000-0000-0000-0000-00000000000b"
+                line place amount =
+                    BiosphereExchange
+                        { bioFlowId = bioFlowUUID
+                        , bioAmount = amount
+                        , bioUnitId = kgUnitId
+                        , bioDirection = Emission
+                        , bioLocation = place
+                        , bioComment = Nothing
+                        , bioPedigree = Nothing
+                        , bioFormula = Nothing
+                        , bioSpread = Nothing
+                        }
+                refExchange =
+                    TechnosphereExchange
+                        { techFlowId = prodUUID
+                        , techAmount = 1.0
+                        , techUnitId = kgUnitId
+                        , techRole = ReferenceProduct
+                        , techActivityLinkId = Nothing
+                        , techSupplierClaim = ClaimByProduct
+                        , techLocation = ""
+                        , techComment = Nothing
+                        , techPedigree = Nothing
+                        , techFormula = Nothing
+                        , techShare = Nothing
+                        , techClassification = M.empty
+                        , techProperties = noProperties
+                        , techSpread = Nothing
+                        }
+                activity =
+                    Activity
+                        { activityName = "process listing its emissions by country"
+                        , activityDescription = []
+                        , activityDocumentation = []
+                        , activitySynonyms = M.empty
+                        , activityClassification = M.empty
+                        , activityLocation = "RER"
+                        , activityLocationSource = LocationDeclared
+                        , activityUnit = "kg"
+                        , activityLines = packExchanges [refExchange, line "" 1, line "GLO" 2, line "RER" 4, line "FR" 8]
+                        , activityParameters = M.empty
+                        , activityNativeType = Nothing
+                        , activityNativeId = Nothing
+                        , activityFormulaCheck = Nothing
+                        , activityDates = noDates
+                        , activityEdition = noEdition
+                        }
+            result <-
+                buildDatabaseWithMatrices
+                    (BuildInputs defaultUnitConfig mempty ReadDeclared [])
+                    SimpleDatabase
+                        { sdbActivities = M.singleton (actUUID, prodUUID) activity
+                        , sdbTechFlows = M.singleton prodUUID (TechnosphereFlow prodUUID "product" kgUnitId M.empty Nothing Nothing)
+                        , sdbBioFlows = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "ammonia" kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                        , sdbWasteFlows = M.empty
+                        , sdbUnits = M.singleton kgUnitId (Unit kgUnitId "kg" "kg" "")
+                        , sdbDocumentation = noDocumentation
+                        , sdbParameters = M.empty
+                        , sdbProductSystems = []
+                        , sdbReferenceConvention = SignedReferences
+                        }
+            case result of
+                Left err -> expectationFailure $ "buildDatabaseWithMatrices failed: " <> T.unpack err
+                Right db -> do
+                    V.toList (dbBiosphereOrder db) `shouldBe` [BioRow bioFlowUUID Nothing, BioRow bioFlowUUID (Just "FR")]
+                    biosphereFlowIds db `shouldBe` [bioFlowUUID]
+                    applyBiosphereMatrix db (VU.singleton 1) `shouldBe` M.singleton bioFlowUUID 15
+
     describe "Waste-treatment scoring sign (negative reference)" $ do
         -- A waste-treatment / market-for-waste activity's reference flow is a
         -- NEGATIVE production (here -1 kg of the waste it treats). A producer that

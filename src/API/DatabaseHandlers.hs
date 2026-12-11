@@ -1322,7 +1322,7 @@ aggregatesFor manager dbName ld asked = do
                         scores <- case scoringOf detail of
                             Nothing -> pure []
                             Just (collection, methods) -> traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
-                        pure ((\results -> Made (ILCD.Aggregate (SharedSolver.csInventory sol) results (factorsWhenModelled detail at sol))) <$> sequence scores)
+                        pure ((\results -> Made (ILCD.Aggregate (SharedSolver.inventoryByRow (dbBioFlows at) sol) results (factorsWhenModelled detail at sol))) <$> sequence scores)
 
     scaling :: SharedSolver.CrossDBSolution -> U.Vector Double
     scaling = SharedSolver.reachedScaling . NE.head . SharedSolver.csScalings

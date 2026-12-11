@@ -44,7 +44,7 @@ data MatrixDebugInfo = MatrixDebugInfo
     , mdTechTriples :: U.Vector SparseTriple
     , mdBioTriples :: U.Vector SparseTriple
     , mdActivityIndex :: V.Vector Int32
-    , mdBioFlowUUIDs :: V.Vector UUID
+    , mdBioFlowUUIDs :: V.Vector BioRow
     , mdTargetProcessId :: ProcessId
     , mdDatabase :: Database
     , mdSupplyVector :: U.Vector Double
@@ -88,8 +88,8 @@ extractMatrixDebugInfo database targetProcessId flowFilter =
                     -- words in any order, punctuation of the name left to the name.
                     let candidates =
                             [ (idx, flow)
-                            | (uuid, idx) <- zip (V.toList bioFlowUUIDs) ([0 ..] :: [Int])
-                            , Just flow <- [M.lookup uuid bioFlows]
+                            | (row, idx) <- zip (V.toList bioFlowUUIDs) ([0 ..] :: [Int])
+                            , Just flow <- [M.lookup (brFlow row) bioFlows]
                             ]
                         matchingFlowIndices =
                             map fst (filterByName query (flowFieldsOf . BioKind . snd) candidates)
@@ -190,8 +190,8 @@ exportBiosphereMatrixData filePath debugInfo = do
             let rowInt = fromIntegral row :: Int
                 colInt = fromIntegral col :: Int
                 owner = IM.lookup colInt owners
-             in [ maybe "unknown" show (getFlowUUID rowInt)
-                , maybe "unknown" (debugCsvField . bfName) (getFlow rowInt)
+             in [ maybe "unknown" (show . brFlow) (getFlowUUID rowInt)
+                , maybe "unknown" debugCsvField (bioRowName <$> getFlow rowInt <*> getFlowUUID rowInt)
                 , maybe "unknown" debugCsvField (getFlowUnit rowInt)
                 , maybe "unknown" (debugCsvField . processIdToText database) owner
                 , maybe "unknown" (debugCsvField . activityName) (owner >>= ownedActivity)
@@ -199,13 +199,13 @@ exportBiosphereMatrixData filePath debugInfo = do
                 , show (realContribution colInt)
                 ]
           where
-            getFlowUUID :: Int -> Maybe UUID
+            getFlowUUID :: Int -> Maybe BioRow
             getFlowUUID rowIdx =
                 if rowIdx < V.length bioFlowUUIDs
                     then Just (bioFlowUUIDs V.! rowIdx)
                     else Nothing
             getFlow :: Int -> Maybe BiosphereFlow
-            getFlow rowIdx = getFlowUUID rowIdx >>= flip M.lookup flows
+            getFlow rowIdx = getFlowUUID rowIdx >>= flip M.lookup flows . brFlow
             getFlowUnit :: Int -> Maybe Text
             getFlowUnit rowIdx = fmap (getUnitNameForBioFlow (dbUnits database)) (getFlow rowIdx)
             ownedActivity :: ProcessId -> Maybe Activity
@@ -293,13 +293,13 @@ exportEEIndex filePath db = do
 
         rows =
             zipWith
-                ( \flowUuid idx ->
-                    case M.lookup flowUuid bioFlows of
+                ( \row idx ->
+                    case M.lookup (brFlow row) bioFlows of
                         Just flow ->
                             let compartment = bfCompartmentName flow
                                 subcompartment = fromMaybe "" (bfCompartmentSub flow)
                                 unit = getUnitNameForBioFlow (dbUnits db) flow
-                             in escapeCsvField (bfName flow)
+                             in escapeCsvField (bioRowName flow row)
                                     <> ";"
                                     <> escapeCsvField compartment
                                     <> ";"
@@ -309,7 +309,7 @@ exportEEIndex filePath db = do
                                     <> ";"
                                     <> T.pack (show idx)
                         Nothing ->
-                            escapeCsvField (T.pack (show flowUuid)) <> ";unknown;;;" <> T.pack (show idx)
+                            escapeCsvField (T.pack (show (brFlow row))) <> ";unknown;;;" <> T.pack (show idx)
                 )
                 (V.toList bioFlowUUIDs)
                 ([0 ..] :: [Int])

@@ -175,7 +175,7 @@ import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (nonEmptyCAS, normalizeCAS)
 import qualified SubstanceRegistry as SR
 import SynonymDB
-import Types (Activity (..), BioFlowDB, BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
+import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
 import qualified Types as VT
 import UnitConversion (UnitConfig, convertOntoFactorBasis, convertUnit, isKnownUnit, normalizeToCanonical, unitKey)
 
@@ -2233,7 +2233,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     | otherwise = tables{mtRegionalActivityWeights = Just (weigh db factors)}
   where
     nCols = fromIntegral (dbActivityCount db) :: Int
-    bioFlows = dbBiosphereOrder db
+    bioFlows = V.map brFlow (dbBiosphereOrder db)
     regional = mtRegionalizedCF tables
 
     -- Flow-row-indexed view of 'regional'. For each biosphere flow row index
@@ -2312,8 +2312,10 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     grid :: U.Vector (Double, Bool)
     grid = U.fromList [cellAt r loc | r <- regionalRows, loc <- M.keys locationSlot]
 
+    -- A row whose line states its own place meets the factor of that place,
+    -- whichever column it sits in; any other row, its column's.
     cellAt :: Int -> Location -> (Double, Bool)
-    cellAt r loc = case regionalByRow V.! r of
+    cellAt r column = case regionalByRow V.! r of
         -- Unreachable: 'regionalRows' kept only the rows that have a locMap.
         Nothing -> (U.unsafeIndex universal r, False)
         Just locMap -> case M.lookup loc locMap <|> lookupParents locMap (M.findWithDefault [] loc hier) of
@@ -2323,6 +2325,8 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
                 -- The flow is regionalized but nothing covers this location,
                 -- its parents and the universal factor included.
                 Nothing -> (0, True)
+      where
+        loc = maybe column Location (brPlace (dbBiosphereOrder db V.! r))
 
     -- Walk the parent locations until one yields a factor. Allocates no list
     -- cells, unlike @firstJust [.. | p <- parents]@.
@@ -2384,7 +2388,8 @@ weigh db factors = runST $ do
                 if isGap
                     then do
                         MU.unsafeWrite ts col 1
-                        modifySTRef' missRef (Set.insert (bioFlows V.! row, colLoc V.! col))
+                        let BioRow flow place = bioRows V.! row
+                        modifySTRef' missRef (Set.insert (flow, maybe (colLoc V.! col) Location place))
                     else add (bioVal * factor)
     wsF <- U.unsafeFreeze ws
     wsShortF <- U.unsafeFreeze wsShort
@@ -2401,7 +2406,7 @@ weigh db factors = runST $ do
             }
   where
     nCols = fromIntegral (dbActivityCount db) :: Int
-    bioFlows = dbBiosphereOrder db
+    bioRows = dbBiosphereOrder db
     bioTriples = dbBiosphereTriples db
     colLoc = columnLocations db
     -- Cached locally so the hot loop reads from one stable pointer per field.
@@ -2819,7 +2824,7 @@ regionalFlowShares ltMode db scalingVec raw =
         ExcludeLongTerm -> U.unsafeIndex (rftLongTerm factors)
 
     bioFlows :: V.Vector UUID
-    bioFlows = dbBiosphereOrder db
+    bioFlows = V.map brFlow (dbBiosphereOrder db)
 
     nLocs :: Int
     nLocs = rftLocationCount factors
@@ -3610,7 +3615,7 @@ processContributionsFromTables unitConfig unitDB flowDB ltMode db scalingVec tab
     U.foldl' step M.empty (dbBiosphereTriples db)
   where
     actIdx = dbActivityIndex db
-    bioFlows = dbBiosphereOrder db
+    bioFlows = V.map brFlow (dbBiosphereOrder db)
     nFlows = V.length bioFlows
     nActs = V.length actIdx
 
@@ -3897,7 +3902,7 @@ rowFactorsOf unitCfg unitDB flowDB ltMode db sets wanted = do
     batchedIndex = M.fromList (zip (map mseMethodId (V.toList (btMethods bt))) [0 ..])
 
     flowOf :: Int32 -> UUID
-    flowOf row = dbBiosphereOrder db V.! fromIntegral row
+    flowOf row = brFlow (dbBiosphereOrder db V.! fromIntegral row)
 
     kept :: UUID -> Double -> Double
     kept fid factor = case ltMode of

@@ -2427,17 +2427,18 @@ callGetInventory dbManager rid args =
                                     subs
             liftIO (Impact.inventoryRefusal dbManager sol) >>= mapM_ throwE
             checkedSol <- checkedIn dbManager ReadInventory (activityName activity) sol
-            let inv = Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.csInventory (checkedSolution checkedSol))
+            let inv = Service.convertToInventoryExport db mFlows mUnits processId activity (checkedCutoffs checkedSol) (SharedSolver.inventoryByRow mFlows (checkedSolution checkedSol))
                 kept = Service.keepInventoryFlows (flowQueryIn (DM.dmChemSynonyms dbManager) db <$> nameFilter) (Just limit) inv
                 topN = ieFlows kept
                 slim f =
-                    object
+                    object $
                         [ "flow" .= bfName (ifdFlow f)
                         , "quantity" .= ifdQuantity f
                         , "unit" .= ifdUnitName f
                         , "category" .= ifdCategory f
                         , "isEmission" .= ifdIsEmission f
                         ]
+                            <> foldMap (\place -> ["location" .= place]) (ifdLocation f)
             pure $
                 toolSuccessJson rid $
                     object $
