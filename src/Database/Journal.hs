@@ -30,6 +30,7 @@ object per line:
 > {"v":1,"at":"2026-08-03T09:12:41Z","op":"create","activities":[…],"written":["8f3c…_a1b2…"]}
 > {"v":1,"at":"2026-08-03T09:14:02Z","op":"replace","target":"8f3c…_a1b2…","activity":{…}}
 > {"v":1,"at":"2026-08-03T09:15:30Z","op":"delete","targets":["3e7a…_c4d5…"]}
+> {"v":1,"at":"2026-08-03T09:16:08Z","op":"flows","edits":[{"flow":"5b0e…","cas":"7446-09-5","before":"0"}]}
 
 Two things guard the replay.
 
@@ -51,6 +52,7 @@ module Database.Journal (
     JournalOp (..),
     EditLine (..),
     ParameterLine (..),
+    FlowLine (..),
     Prior (..),
     Note,
     noteFrom,
@@ -141,7 +143,8 @@ import Database.Rebuild (
  )
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
-import Types (Activity, AllocationProperty (..), BioDirection (..), Compartment (..), Database (..), ExchangeLocation, Parameter (..), ParameterDefinition (..), ProcessRef (..), getActivity, locationCode, parseProcessRef, processRefText, propertyName, readExchangeLocation)
+import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
+import Types (Activity, AllocationProperty (..), BioDirection (..), Compartment (..), Database (..), ExchangeLocation, Parameter (..), ParameterDefinition (..), ProcessRef (..), flowCasIn, getActivity, locationCode, parseProcessRef, processRefText, propertyName, readExchangeLocation, setFlowCas)
 
 -- ---------------------------------------------------------------------------
 -- What a journal records
@@ -212,6 +215,16 @@ data ParameterLine = ParameterLine
     }
     deriving (Eq, Show)
 
+{- | The CAS number a flow of the database was given, and what the database
+said of it before.
+-}
+data FlowLine = FlowLine
+    { flFlow :: UUID.UUID
+    , flCas :: CASNumber
+    , flBefore :: Cas
+    }
+    deriving (Eq, Show)
+
 {- | The ways a database changes. Each carries what the edit produced, so a
 replay can check that it still produces it: an identity for the operations
 that mint one, and the number of lines each selector matched for the one that
@@ -230,6 +243,8 @@ data JournalOp
       Edited Text [EditLine]
     | -- | The database's parameters set or removed.
       ParametersEdited [ParameterLine]
+    | -- | Flows corrected, whatever process exchanges them.
+      FlowsEdited [FlowLine]
     deriving (Eq, Show)
 
 -- ---------------------------------------------------------------------------
@@ -397,6 +412,7 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
         Edited _ editLines -> unitsAdded (map elEdit editLines)
         Deleted _ -> []
         ParametersEdited _ -> []
+        FlowsEdited _ -> []
     insertsOf :: Database -> NumberedEdit -> Either Failure [ResolvedInsert]
     insertsOf db edit =
         first (Failure (pure (eNumbered edit))) (editedInserts ctx{acDb = db} (eTarget edit) (eLines edit))
@@ -446,6 +462,7 @@ runs = \case
         Replaced _ _ -> Nothing
         Deleted _ -> Nothing
         ParametersEdited _ -> Nothing
+        FlowsEdited _ -> Nothing
     editedActivity :: NumberedEdit -> Maybe UUID.UUID
     editedActivity = fmap prActivity . parseProcessRef . eTarget
 
@@ -486,6 +503,9 @@ applyOne ctx = \case
         let withParameters = (acDb ctx){dbParameters = parameters}
         restatedRows <- traverse (restatedRow withParameters) (M.toList moved)
         replaceActivities (acUnitConfig ctx) restatedRows withParameters
+    FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flFlow flowLines) of
+        [] -> Right (foldl' (\db line -> setFlowCas (flFlow line) (CasValid (flCas line)) db) (acDb ctx) flowLines)
+        gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
   where
     processes :: Database -> [(ProcessRef, Activity)]
     processes db = zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable db))) (V.toList (dbActivities db))
@@ -588,6 +608,7 @@ opName = \case
     Deleted _ -> "delete"
     Edited _ _ -> "edit"
     ParametersEdited _ -> "parameters"
+    FlowsEdited _ -> "flows"
 
 -- ---------------------------------------------------------------------------
 -- Codec
@@ -628,6 +649,8 @@ databaseOpFields = \case
         ["op" .= ("edit" :: Text), "target" .= target, "edits" .= map editJSON editLines]
     ParametersEdited parameterLines ->
         ["op" .= ("parameters" :: Text), "edits" .= map parameterLineJSON parameterLines]
+    FlowsEdited flowLines ->
+        ["op" .= ("flows" :: Text), "edits" .= [object ["flow" .= UUID.toText flow, "cas" .= casText cas, "before" .= before] | FlowLine flow cas before <- flowLines]]
 
 {- | The verb of a write, another one when a process states something about
 itself: an engine too old to keep that would drop the unknown field without a
@@ -652,6 +675,8 @@ databaseParseOp o =
             Edited <$> o .: "target" <*> (o .: "edits" >>= traverse parseEdit)
         "parameters" ->
             ParametersEdited <$> (o .: "edits" >>= traverse parseParameterLine)
+        "flows" ->
+            FlowsEdited <$> (o .: "edits" >>= traverse parseFlowLine)
         other -> fail ("unknown journal operation: " <> T.unpack other)
 
 {- | One edit, with the number of exchanges it matched when it was made. That
@@ -765,6 +790,13 @@ parseParameterLine = withObject "parameter edit" $ \e ->
             Nothing -> pure PriorUnknown
             Just Null -> pure (Prior Nothing)
             Just earlier -> Prior . Just <$> parseParameter earlier
+
+parseFlowLine :: Value -> Parser FlowLine
+parseFlowLine = withObject "flow edit" $ \e -> do
+    flow <- e .: "flow" >>= flowIn
+    stated <- e .: "cas"
+    cas <- maybe (fail ("not a CAS number: " <> T.unpack stated)) pure (validCas (readCas stated))
+    FlowLine flow cas <$> e .:? "before" .!= CasAbsent
 
 {- | A parameter as the journal keeps it: a value or a formula, never both. A
 formula's value is not kept: it is computed again from the formula on replay.

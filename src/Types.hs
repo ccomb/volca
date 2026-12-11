@@ -2619,6 +2619,26 @@ lookupFlow db fid =
         <|> (BioKind <$> M.lookup fid (dbBioFlows db))
         <|> (WasteKind <$> M.lookup fid (dbWasteFlows db))
 
+{- | What a database says of the CAS number of a flow, once per side it holds
+the flow on. Nothing when it holds no such flow.
+-}
+flowCasIn :: Database -> UUID -> [Cas]
+flowCasIn db fid =
+    catMaybes
+        [ tfCAS <$> M.lookup fid (dbTechFlows db)
+        , bfCAS <$> M.lookup fid (dbBioFlows db)
+        , wfCAS <$> M.lookup fid (dbWasteFlows db)
+        ]
+
+-- | The database with a flow's CAS number set, on every side that holds it.
+setFlowCas :: UUID -> Cas -> Database -> Database
+setFlowCas fid cas db =
+    db
+        { dbTechFlows = M.adjust (\f -> f{tfCAS = cas}) fid (dbTechFlows db)
+        , dbBioFlows = M.adjust (\f -> f{bfCAS = cas}) fid (dbBioFlows db)
+        , dbWasteFlows = M.adjust (\f -> f{wfCAS = cas}) fid (dbWasteFlows db)
+        }
+
 {- | Search products by name (for future product search feature)
 Returns all ProcessIds that produce products matching the given name
 -}

@@ -42,6 +42,8 @@ module API.DatabaseHandlers (
     supplyMissingHandler,
     activitiesReportToAPI,
     editDatabaseParametersHandler,
+    editFlowsHandler,
+    flowsReportToAPI,
     databaseHistoryHandler,
     databaseHistoryToAPI,
     parametersReportToAPI,
@@ -183,6 +185,8 @@ import API.Types (
     ExportHeaders,
     ExportRequest (..),
     FlowListInfo (..),
+    FlowsEditRequest (..),
+    FlowsEditResponse (..),
     FlowsLike (..),
     FlowsLikeTargets (..),
     GapConsumerAPI (..),
@@ -218,6 +222,7 @@ import API.Types (
     toActivityEdits,
     toAuthoredActivities,
     toExchangeEdits,
+    toFlowEdits,
     toParameterEdits,
  )
 import App.Env (AppEnv (..), AppM, httpOrigin, withScoringSlot)
@@ -252,6 +257,7 @@ import Database.Edit (
     DeleteRequest (..),
     DeleteRun (..),
     EditReport (..),
+    FlowsReport (..),
     MissingRequest (..),
     MutationOutcome (..),
     ParametersReport (..),
@@ -270,6 +276,7 @@ import Database.Edit (
     editActivities,
     editDatabaseParameters,
     editExchanges,
+    editFlows,
     refusalMessage,
     supplyMissing,
     writeActivities,
@@ -1060,6 +1067,25 @@ parametersReportToAPI report =
         , prsRestatedProcesses = prRestated report
         , prsTransient = not (prPersisted report)
         , prsWarnings = prWarnings report
+        }
+
+-- | Give flows of a database a CAS number.
+editFlowsHandler :: Text -> FlowsEditRequest -> AppM FlowsEditResponse
+editFlowsHandler dbName req = do
+    guardMutation
+    dbManager <- asks aeDbManager
+    origin <- httpOrigin
+    edits <- either (writeErr err400 . T.intercalate "\n") pure (toFlowEdits req)
+    outcome <- liftIO (editFlows dbManager dbName origin (statedFrom (fqNote req) (fqSource req)) edits)
+    either refuseWrite (pure . flowsReportToAPI) outcome
+
+flowsReportToAPI :: FlowsReport -> FlowsEditResponse
+flowsReportToAPI report =
+    FlowsEditResponse
+        { fosCasSet = map UUID.toText (frCasSet report)
+        , fosCasUnchanged = map UUID.toText (frCasUnchanged report)
+        , fosTransient = not (frPersisted report)
+        , fosWarnings = frWarnings report
         }
 
 -- | The scenarios saved on a database.

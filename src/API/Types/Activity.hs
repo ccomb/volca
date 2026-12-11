@@ -111,6 +111,7 @@ data FlowSearchResult = FlowSearchResult
     , fsrCategory :: Text -- Medium only (e.g. "soil"), never the sub-compartment
     , fsrCompartment :: Maybe Text -- Sub-compartment (e.g. "agricultural")
     , fsrUnitName :: Text
+    , fsrCas :: Maybe Text -- The CAS number the database states of it, or the text it has in its place when that is not one
     , fsrSynonyms :: M.Map Text [Text] -- Synonyms by language (converted from Set to List for JSON)
     , fsrProducerCount :: Maybe Int -- How many activities make this product; Nothing where not counted (an emission, whose emitters the flow's activities list; a waste), never 0 as a stand-in
     }
@@ -593,6 +594,7 @@ data ExchangeWithUnit = ExchangeWithUnit
     , ewuUnitName :: Text -- Unit name for the exchange
     , ewuFlowName :: Text -- Name of the flow being exchanged
     , ewuCompartment :: Maybe Compartment -- Biosphere compartment, Nothing for technosphere
+    , ewuCas :: Maybe Text -- The flow's CAS number, or the text the database has in its place when that is not one
     , ewuTargetActivityName :: Maybe Text -- Supplier, or the treatment a waste goes to; Nothing on a biosphere line
     , ewuTargetLocation :: Maybe Text -- Location of that activity
     , ewuTargetProcessId :: Maybe Text -- ProcessId for navigation (activityUUID_productUUID)

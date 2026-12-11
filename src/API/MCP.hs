@@ -49,7 +49,7 @@ import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, dependsOf, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, dependsOf, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
@@ -61,14 +61,14 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, gapReportToAPI, loadQuotaRefusal, parametersReportToAPI, qualityReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportToAPI, loadQuotaRefusal, parametersReportToAPI, qualityReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
-import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toParameterEdits, toScoringEdit)
+import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
@@ -679,6 +679,7 @@ paramsToSchema ps =
         "set_dry_masses" -> setDryMassItemSchema
         "set_wet_masses" -> setWetMassItemSchema
         "set_suppliers" -> setSupplierItemSchema
+        "set_cas" -> setCasItemSchema
         "set_parameters" -> setParameterItemSchema
         "add_inputs" -> providerLineSchema "Supplier of what is consumed"
         "add_waste_outputs" -> providerLineSchema "Treatment the waste is handed to"
@@ -803,6 +804,13 @@ paramsToSchema ps =
                     , "provider" .= stringField "Process id of the new supplier, in this database or a dependency"
                     ]
             , "required" .= (["select", "provider"] :: [Text])
+            ]
+
+    setCasItemSchema =
+        object
+            [ "type" .= ("object" :: Text)
+            , "properties" .= object ["flow" .= stringField "Flow id, as search_flows gives it", "cas" .= stringField "Its CAS number, as 7446-09-5"]
+            , "required" .= (["flow", "cas"] :: [Text])
             ]
 
     setFormulaItemSchema =
@@ -1691,6 +1699,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.DatabaseHistory -> callDatabaseHistory dbManager rid args
     R.DatabaseParameters -> withDb dbManager rid args $ \(db, _) -> pure (toolSuccessJson rid (toJSON (Service.parametersForAPI (dbParameters db))))
     R.EditDatabaseParameters -> callEditDatabaseParameters dbManager origin rid args
+    R.EditFlows -> callEditFlows dbManager origin rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
     R.SaveScenario -> callScenarios dbManager rid args $ \dbName -> do
         scenario <- except (requireText "name" args)
@@ -3180,6 +3189,14 @@ callEditDatabaseParameters dbManager origin rid args = runTool rid $ do
     edits <- except (first (T.intercalate "\n") (toParameterEdits request))
     report <- ExceptT (first refusalMessage <$> editDatabaseParameters dbManager dbName origin (statedFrom (pqNote request) (pqSource request)) edits)
     return $ toolSuccessJson rid (toJSON (parametersReportToAPI report))
+
+callEditFlows :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
+callEditFlows dbManager origin rid args = runTool rid $ do
+    dbName <- except (requireText "database" args)
+    request <- except (FlowsEditRequest <$> parseArrayArg "set_cas" Nothing args <*> optionalText "note" args <*> optionalSource args)
+    edits <- except (first (T.intercalate "\n") (toFlowEdits request))
+    report <- ExceptT (first refusalMessage <$> editFlows dbManager dbName origin (statedFrom (fqNote request) (fqSource request)) edits)
+    return $ toolSuccessJson rid (toJSON (flowsReportToAPI report))
 
 callDatabaseHistory :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
 callDatabaseHistory dbManager rid args = runTool rid $ do

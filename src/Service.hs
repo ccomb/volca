@@ -49,6 +49,7 @@ import qualified Search.Fuzzy as Fuzzy
 import qualified Search.Normalize as Normalize
 import SharedSolver (SharedSolver, solveMultiWithSharedSolver, solveWithSharedSolver)
 import qualified SharedSolver
+import SubstanceRegistry (statedCas)
 import Tree (childTarget)
 import Types
 import UnitConversion (UnitConfig, convertUnit)
@@ -983,6 +984,7 @@ flowSearchResults units producersOfFlow query FlowFilter{ffKind = kindParam, ffS
             , fsrCategory = flowKindCategory flow
             , fsrCompartment = flowKindCompartmentSub flow
             , fsrUnitName = flowKindUnitName units flow
+            , fsrCas = statedCas (flowKindCAS flow)
             , fsrSynonyms = M.map S.toList (flowKindSynonyms flow)
             , fsrProducerCount = producersOfFlow flow
             }
@@ -1766,6 +1768,7 @@ toExchangeWithUnit db links position exchange =
             , ewuUnitName = getUnitNameForExchange (dbUnits db) exchange
             , ewuFlowName = flowName
             , ewuCompartment = compartment
+            , ewuCas = lookupExchangeFlow db exchange >>= statedCas . flowKindCAS
             , ewuTargetActivityName = trName <$> target
             , ewuTargetLocation = trLocation <$> target
             , ewuTargetProcessId = trProcessId <$> target

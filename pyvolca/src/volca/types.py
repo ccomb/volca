@@ -1509,6 +1509,9 @@ class Flow(FromJson):
     compartment: str | None = None
     synonyms: dict[str, list[str]] = field(default_factory=dict)
     producer_count: int | None = None
+    cas: str | None = None
+    """The CAS number the database states of it, or the text it has in its
+    place when that is not one (wire revision 144)."""
 
 
 @dataclass
@@ -1937,6 +1940,9 @@ class TechnosphereExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 144)."""
 
     is_biosphere: bool = False  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -1975,6 +1981,7 @@ class TechnosphereExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )
 
@@ -2036,6 +2043,9 @@ class BiosphereExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 144)."""
 
     is_biosphere: bool = True  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -2073,6 +2083,7 @@ class BiosphereExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
         )
 
 
@@ -2130,6 +2141,9 @@ class WasteExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 144)."""
 
     is_biosphere: bool = False
     is_waste: bool = True
@@ -2160,6 +2174,7 @@ class WasteExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
             role=WasteRole(raw_role) if raw_role else None,
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )

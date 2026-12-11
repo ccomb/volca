@@ -3895,6 +3895,36 @@ class Client:
         }
         return self._call("edit_database_parameters", body=body, db_name=self._db(db_name))
 
+    def edit_flows(
+        self,
+        set_cas: Mapping[str, str],
+        *,
+        note: str | None = None,
+        source: dict | None = None,
+        db_name: str | None = None,
+    ) -> dict:
+        """Give flows of the database a CAS number, by flow id::
+
+            client.edit_flows({"5b0e...": "7446-09-5"})
+            # {"casSet": ["5b0e..."], "casUnchanged": [],
+            #  "transient": False, "warnings": []}
+
+        The number holds for every process that exchanges the flow. It links
+        the flow to the factors of methods that name the same substance
+        otherwise, so scores may move. Refused: a text that is not a CAS
+        number, a flow of a database this one depends on (correct it there),
+        and a database the engine reads from its configuration, copy it first.
+
+        ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
+        wire revision 144.
+        """
+        self._require_wire(144, "edit_flows", engine_hint="0.21.0")
+        body = {
+            "setCas": [{"flow": flow, "cas": cas} for flow, cas in set_cas.items()],
+            **self._stated(note, source, "edit_flows"),
+        }
+        return self._call("edit_flows", body=body, db_name=self._db(db_name))
+
     def database_history(self, *, db_name: str | None = None) -> list[dict]:
         """Every change made to the database, oldest first::
 

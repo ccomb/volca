@@ -44,6 +44,7 @@ module Database.Manager (
     listDatabases,
     clearMethodMappingCacheForDb,
     getGapIndex,
+    dependencyNames,
     loadStatusOf,
     clearMethodCachesFor,
 
