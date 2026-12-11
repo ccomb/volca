@@ -27,9 +27,9 @@ module OlcaSchema.Parser (
 ) where
 
 import Control.DeepSeq (NFData, force)
-import Control.Monad (guard)
+import Control.Monad (guard, mfilter)
 import Data.Bifunctor (first)
-import Data.Either (fromRight, partitionEithers, rights)
+import Data.Either (fromRight, lefts, partitionEithers, rights)
 import qualified Data.IntSet as IS
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -37,6 +37,7 @@ import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time (Day)
 import qualified Data.UUID as UUID
 import GHC.Generics (Generic)
 import Text.Printf (printf)
@@ -44,6 +45,7 @@ import Text.Printf (printf)
 import Data.Indexing (groupInOrder, uniqueIndex)
 import Database.Allocation (Allocating (..), SharedExchange (..), allocateWith, exchangeShares)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
+import EcoSpold.Common (docSection, joinParts)
 import qualified Expr
 import qualified OlcaSchema.Package as P
 import Progress (ProgressLevel (..), reportProgress)
@@ -70,6 +72,8 @@ data Notice
       Unplaced !Text
     | -- | Something the package states that this reader does not read yet.
       NotRead !P.Unread
+    | -- | A date, a year or a version of a process that does not read, left out.
+      EditionUnread !Text
     | -- | A line whose distribution does not read, which keeps a fixed amount, and why.
       SpreadUnread !Text
     | -- | A parameter set a product system ships, not kept as a scenario, and why.
@@ -639,7 +643,7 @@ assemble cx p env notices lines' =
             [ ((P.prId p, referenceFlow a), a)
             | a <- NE.toList (allocateWith (cxAllocating cx) (exchangeShares (spPairs division)) activity)
             ]
-        , rpNotices = notices <> spNotices division <> concatMap snd built <> map NotRead (P.prUnread p)
+        , rpNotices = notices <> spNotices division <> concatMap snd built <> map NotRead (P.prUnread p) <> map (\value -> EditionUnread (P.prName p <> ": " <> value)) (smUnread about)
         , rpReferenceLines =
             [ ReferenceLine{rlProcess = P.prId p, rlLine = P.rxInternalId raw, rlFlow = P.rxFlow raw}
             | let named = M.findWithDefault IS.empty (P.prId p) (cxReferenceLines cx)
@@ -666,7 +670,7 @@ assemble cx p env notices lines' =
         Activity
             { activityName = P.prName p
             , activityDescription = maybeToList (P.prDescription p)
-            , activityDocumentation = []
+            , activityDocumentation = smSections about
             , activitySynonyms = M.empty
             , activityClassification = if T.null (P.prCategory p) then M.empty else M.singleton "Category" (P.prCategory p)
             , activityLocation = location
@@ -679,13 +683,61 @@ assemble cx p env notices lines' =
             , activityNativeType = Nothing
             , activityNativeId = Nothing
             , activityFormulaCheck = formulaCheck lines'
-            , activityDates = noDates
-            , activityEdition = noEdition
+            , activityDates = smDates about
+            , activityEdition = smEdition about
             }
+
+    about :: Summary
+    about = summary (P.prDocumentation p)
 
     -- A process the gate will refuse for having no reference keeps its own id as its product.
     referenceFlow :: Activity -> UUID
     referenceFlow a = fromMaybe (P.prId p) (listToMaybe [exchangeFlowId ex | ex <- nonPlainExchanges a, exchangeIsReference ex])
+
+-- | What a process says about itself, as the engine keeps it, and the values that do not read.
+data Summary = Summary
+    { smSections :: ![DocSection]
+    , smDates :: !DatasetDates
+    , smEdition :: !Edition
+    , smUnread :: ![Text]
+    }
+
+{- | A process's documentation, its time period opening on the days it holds
+for, as the EcoSpold readers open theirs. The version openLCA gives a process
+nobody numbered, all zeros, is none.
+-}
+summary :: P.ProcessDocumentation -> Summary
+summary doc =
+    Summary
+        { smSections = concatMap section P.documentationFields
+        , smDates = noDates{datesCreated = fromRight Nothing created, datesLastRevised = fromRight Nothing lastChange}
+        , smEdition = erEdition edition
+        , smUnread = lefts [created, lastChange] <> erLeftOut edition
+        }
+  where
+    section :: P.DocField -> [DocSection]
+    section P.DocField{P.dfLabel = label}
+        | label == timePeriodLabel = docSection label (joinParts " " [joinParts " - " (map (T.take 10) [P.pdValidFrom doc, P.pdValidUntil doc]), text])
+        | otherwise = docSection label text
+      where
+        text :: Text
+        text = T.intercalate "\n" [docText s | s <- P.pdTexts doc, docLabel s == label]
+
+    created, lastChange :: Either Text (Maybe Day)
+    created = first ("creationDate: " <>) (readIsoDate (P.pdCreated doc))
+    lastChange = first ("lastChange: " <>) (readIsoDate (P.pdLastChange doc))
+
+    edition :: EditionReading
+    edition =
+        editionReading
+            StatedEdition
+                { seReferenceYear = leadingYear (P.pdValidFrom doc)
+                , seValidUntil = leadingYear (P.pdValidUntil doc)
+                , seVersion = mfilter ((/= unnumbered) . Just) <$> statedAs dottedVersion (P.pdVersion doc)
+                }
+
+    unnumbered :: Maybe DatasetVersion
+    unnumbered = mkDatasetVersion 0 0 0
 
 {- | A product system as the engine keeps it: its reference row and target in
 the reference flow's unit when the reader can tell them, and why not
@@ -936,6 +988,8 @@ describeNotices notices =
         SpreadUnread what -> ("lines state a distribution that does not read, and keep a fixed amount:", Just what)
         NotRead P.DataQuality -> ("data quality entries are not read yet", Nothing)
         NotRead P.SocialAspects -> ("processes with social aspects: those are not read yet", Nothing)
+        EditionUnread what -> ("dates, years or versions of processes do not read, and are left out:", Just what)
+        NotRead P.Citations -> ("processes with sources, reviews or a completeness of their flows: those are not read yet", Nothing)
         NotRead P.Costs -> ("lines with a cost: costs are not read yet", Nothing)
         ScenarioLeftOut what -> ("parameter sets of the product systems are not kept as scenarios:", Just what)
         ValueLeftOut what -> ("parameter set values the engine does not read are left out:", Just what)

@@ -27,10 +27,12 @@ module BrightwayExcelWriterSpec (spec) where
 import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
 import BrightwayExcel.Writer (
     Cell (..),
+    Fitted (..),
     WriterConfig (..),
     checkBrightwayExportable,
     checkSheetFits,
     defaultWriterConfig,
+    fitted,
     formatAmount,
     renderCategories,
     renderWorkbook,
@@ -49,6 +51,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Database (buildDatabaseWithMatrices)
+import Database.ActivityEntry (statedEntries)
 import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (noDependencies)
 import Database.Loader (getReferenceProductUUID, loadDatabase)
@@ -58,7 +61,7 @@ import SubstanceRegistry (Cas (..), readCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
-import TestHelpers (spreadEveryLine, statedSpreads)
+import TestHelpers (documentedBy, everySection, spreadEveryLine, statedSpreads)
 import Types
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
 
@@ -286,6 +289,22 @@ spec = describe "BrightwayExcel.Writer" $ do
                     Right Workbook{wbActivities = acts} -> case acts of
                         [a] -> activityDescription a `shouldBe` ["a milling note"]
                         other -> expectationFailure ("expected one activity, got " <> show (length other))
+
+        it "brings back what a process states about itself, whatever the titles of its sections" $
+            withWritten statedDb $
+                parseBrightwayExcel defaultUnitConfig >=> \case
+                    Left err -> expectationFailure (T.unpack err)
+                    Right parsed -> do
+                        map statedEntries (wbActivities parsed) `shouldBe` map statedEntries (M.elems (sdbActivities statedDb))
+                        normalizeParsed parsed `shouldBe` expectedNormalized
+                        logicalCells (rebuild parsed) `shouldBe` logicalCells statedDb
+
+        it "leaves what processes state about themselves out of a sheet with no room for it, and says so" $ do
+            let room = length (logicalCells fixtureDb)
+            fitted (length (logicalCells statedDb)) logicalCells statedDb `shouldBe` Fitted{ftRows = logicalCells statedDb, ftNotes = []}
+            ftRows (fitted room logicalCells statedDb) `shouldBe` logicalCells fixtureDb
+            length (ftNotes (fitted room logicalCells statedDb)) `shouldBe` 1
+            fitted 1 logicalCells fixtureDb `shouldBe` Fitted{ftRows = logicalCells fixtureDb, ftNotes = []}
 
     describe "export guard" $ do
         it "best-efforts an orphan waste exchange as technosphere instead of rejecting it" $ do
@@ -687,6 +706,17 @@ describedDb =
     fixtureDb{sdbActivities = M.singleton (generateActivityUUID a, getReferenceProductUUID a) a}
   where
     a = elec{activityDescription = ["a milling note"]}
+
+{- | The fixture, stating everything a process can about itself, its sections
+under titles the format gives another meaning too, or that differ by case.
+-}
+statedDb :: SimpleDatabase
+statedDb = stating (documentedBy (everySection <> hostile) fixtureDb)
+  where
+    hostile :: [DocSection]
+    hostile = [DocSection title ("About " <> title <> ".\nOn two lines.") | title <- ["Location", "Unit", "Comment", "Exchanges", "Parameters", "Activity", "Database", "technology", "Title: with a colon"]]
+    stating :: SimpleDatabase -> SimpleDatabase
+    stating db = db{sdbActivities = M.map (\a -> a{activityClassification = M.fromList [("ISIC", "1050"), ("Category", "Energy/gas")], activityDates = DatasetDates (Just (read "2024-01-02")) (Just (read "2025-03-04")) (Just (read "2025-11-02")), activityEdition = Edition (mkYear 2019) (mkYear 2023) (mkDatasetVersion 2 1 0)}) (sdbActivities db)}
 
 -- ---------------------------------------------------------------------------
 -- Coproduct / empty / boundary-amount fixtures
