@@ -67,15 +67,20 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import Data.Time (Day)
+import Data.Time.Format.ISO8601 (iso8601Show)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
+import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 
 import qualified Data.IntMap.Strict as IM
 import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
 import qualified Database.ExportFormulas as EF
+import EcoSpold.Common (Period (..), statedPeriod)
 import qualified Expr
 import ILCD.Writer (exportedFlows, ilcdProcessUUID, sharedActivityUUIDs, splitWarnings)
+import OlcaSchema.Package (DocField (..), documentationFields)
 import OlcaSchema.Parser (shippedScenarios)
 import OlcaSchema.ProductKey (openLcaKey)
 import OlcaSchema.ReferenceUnits (PropertyKind (..), ReferenceGroup (..), ReferenceUnit (..), WrittenUnit (..), referenceUnitFor, shippedReferenceUnits)
@@ -395,7 +400,7 @@ linked by openLCA to a producer of the package, formulas are written as
 their values, and a unit is written as openLCA's, or in a group of its own.
 -}
 warnings :: Context -> [Written] -> [ExportNote]
-warnings cx processes = splitWarnings (cxDb cx) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
+warnings cx processes = splitWarnings (cxDb cx) <> commentedNote (commented hasField) (cxDb cx) <> EF.formulaWarnings (cxFormulas cx) <> mapMaybe counted kinds
   where
     acts = M.elems (sdbActivities (cxDb cx))
     counted (what, named) = case named of
@@ -795,6 +800,35 @@ locationDoc :: Text -> Encoding
 locationDoc code =
     pairs ("@type" .= ("Location" :: Text) <> "@id" .= UUID.toText (locationId code) <> "name" .= code <> "code" .= code)
 
+-- | Whether openLCA documents a process with a text of this title.
+hasField :: DocSection -> Bool
+hasField section = docLabel section `elem` map dfLabel documentationFields
+
+-- | openLCA's documentation of a process, when the process states any of it.
+documentationOf :: Activity -> Series
+documentationOf act = case stated of
+    [] -> mempty
+    _ -> pair "processDocumentation" (pairs (mconcat stated))
+  where
+    stated :: [Series]
+    stated =
+        [K.fromText (dfKey field) .= text | field <- documentationFields, let text = textOf (dfLabel field), not (T.null text)]
+            <> ["validFrom" .= iso8601Show day | Just day <- [pdStart period]]
+            <> ["validUntil" .= iso8601Show day | Just day <- [pdEnd period]]
+            <> ["creationDate" .= utcMidnight day | Just day <- [datesCreated (activityDates act)]]
+
+    textOf :: Text -> Text
+    textOf label
+        | label == timePeriodLabel = pdText period
+        | otherwise = sectionText label act
+
+    period :: Period
+    period = statedPeriod (activityEdition act) (sectionText timePeriodLabel act)
+
+-- | A day as openLCA reads a date and time, which it wants in a time zone.
+utcMidnight :: Day -> Text
+utcMidnight day = isoDateTime day <> "Z"
+
 processDoc :: Context -> Written -> Encoding
 processDoc cx w =
     pairs $
@@ -802,7 +836,10 @@ processDoc cx w =
             <> "@id" .= UUID.toText (wrId w)
             <> "name" .= activityName act
             <> maybe mempty ("category" .=) (M.lookup "Category" (activityClassification act))
-            <> nonEmpty "description" (T.intercalate "\n\n" (activityDescription act))
+            <> nonEmpty "description" (T.intercalate "\n\n" (commentParagraphs hasField act))
+            <> foldMap (("version" .=) . writtenDatasetVersion) (edVersion (activityEdition act))
+            <> foldMap (("lastChange" .=) . utcMidnight) (datesLastRevised (activityDates act))
+            <> documentationOf act
             <> "processType" .= ("UNIT_PROCESS" :: Text)
             <> locationRef (place cx (activityLocation act))
             <> pair "exchanges" (list (uncurry (exchangeDoc cx)) numbered)

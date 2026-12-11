@@ -56,6 +56,21 @@ spec = describe "Database.ActivityEntry" $ do
                 ]
         traverse (fmap entryText . readEntry) written `shouldBe` Right written
 
+    it "lists all a process states, which states it again" $ do
+        let act =
+                documented
+                    { activityDocumentation = [DocSection systemModelLabel "Cut-off", DocSection "Technology" "Old."]
+                    , activityDates = noDates{datesStated = Just (read "2025-11-02")}
+                    , activityEdition = Edition (mkYear 2025) Nothing (mkDatasetVersion 2 1 0)
+                    }
+        fmap (statedEntries . (`applyEntries` mkActivity "milk" [])) (traverse (readStatedEntry . entryText) (statedEntries act)) `shouldBe` Right (statedEntries act)
+        map docLabel (activityDocumentation (withoutEntries act)) `shouldBe` []
+
+    it "names an entry by one key, and reads it back" $ do
+        fmap entryKey (readEntryKey "Documentation :  Time period") `shouldBe` Just "documentation: Time period"
+        fmap etName (readEntryKey "documentation: Yields: wet") `shouldBe` Just "Yields: wet"
+        map (fmap etName . readEntryKey) ["comment", "database: x", "date"] `shouldBe` [Nothing, Nothing, Nothing]
+
     it "refuses what names nothing, says nothing or does not read" $
         map
             (isLeft . readEntry)

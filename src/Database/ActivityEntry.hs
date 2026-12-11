@@ -9,26 +9,32 @@ A process carries documentation sections, classifications, dates and an
 edition beside its inventory. None of them moves a score, and each is set or
 erased alone, by its name, so correcting one never loses the others.
 
-An entry is built by 'readEntry' only, from the words a request or a journal
-states it in, or by 'dateEntries': one that names nothing, or whose value does
-not read, does not exist.
+An entry is built from the words a request, a journal or a file states it in, by
+'readEntry' or 'readStatedEntry', or from a process that states it already: one
+that names nothing, or whose value does not read, does not exist.
 -}
 module Database.ActivityEntry (
     ActivityEntry,
     EntryKind (..),
     EntryText (..),
     readEntry,
+    readStatedEntry,
     entryText,
+    entryKey,
+    readEntryKey,
     kindName,
     parseKind,
     applyEntry,
     applyEntries,
     absentEntry,
     dateEntries,
+    statedEntries,
+    withoutEntries,
     keepEntries,
 ) where
 
 import Control.Monad ((>=>))
+import Data.Containers.ListUtils (nubOrd)
 import Data.List (find)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing)
@@ -46,6 +52,9 @@ import Types (
     Year,
     dottedVersion,
     mkYear,
+    noDates,
+    noEdition,
+    sectionText,
     systemModelLabel,
     wholeNumber,
     writtenDatasetVersion,
@@ -88,14 +97,19 @@ data EntryText = EntryText
     }
     deriving (Eq, Show)
 
+-- | An entry as a request or a journal states it.
 readEntry :: EntryText -> Either Text ActivityEntry
-readEntry (EntryText kind rawName rawValue)
+readEntry stated
+    | etKind stated == Documentation && T.strip (etName stated) == systemModelLabel = Left "the system model belongs to the whole database, and its settings state it"
+    | otherwise = readStatedEntry stated
+
+-- | An entry as a file states it, the system model its source read among them.
+readStatedEntry :: EntryText -> Either Text ActivityEntry
+readStatedEntry (EntryText kind rawName rawValue)
     | T.null name = Left ("a " <> kindName kind <> " entry needs a name")
     | value == Just "" = Left (named <> " has a blank value: null erases it")
     | otherwise = case kind of
-        Documentation
-            | name == systemModelLabel -> Left "the system model belongs to the whole database, and its settings state it"
-            | otherwise -> Right (Section name value)
+        Documentation -> Right (Section name value)
         Classification -> Right (ClassifiedIn name value)
         Dates -> case find ((== name) . dateName) [minBound .. maxBound] of
             Just field -> Dated field <$> reading "a day, such as 2025-11-02" (iso8601ParseM . T.unpack)
@@ -115,7 +129,22 @@ readEntry (EntryText kind rawName rawValue)
     reading :: Text -> (Text -> Maybe a) -> Either Text (Maybe a)
     reading expected parse = traverse (\stated -> maybe (Left (named <> " is not " <> expected <> ": " <> stated)) Right (parse stated)) value
 
--- | The words 'readEntry' reads the entry back from.
+{- | The list and the name of an entry as one key, for a format that keeps a
+value under a key: @documentation: Technology@. The list keeps it apart from
+any key the format has a meaning for.
+-}
+entryKey :: EntryText -> Text
+entryKey stated = kindName (etKind stated) <> ": " <> etName stated
+
+-- | The entry a key names, its value yet to be read, when it names one.
+readEntryKey :: Text -> Maybe EntryText
+readEntryKey key = do
+    let (list, rest) = T.breakOn ":" key
+    kind <- parseKind (T.toLower (T.strip list))
+    name <- T.stripPrefix ":" rest
+    pure EntryText{etKind = kind, etName = T.strip name, etValue = Nothing}
+
+-- | The words 'readStatedEntry' reads the entry back from.
 entryText :: ActivityEntry -> EntryText
 entryText = \case
     Section label value -> EntryText Documentation label value
@@ -184,6 +213,20 @@ absentEntry entry act
 -- | The entries that take the first dates to the second, one per date that differs.
 dateEntries :: DatasetDates -> DatasetDates -> [ActivityEntry]
 dateEntries before after = [Dated field (dateOf field after) | field <- [minBound .. maxBound], dateOf field before /= dateOf field after]
+
+-- | All a process states about itself, the sections of one title as one.
+statedEntries :: Activity -> [ActivityEntry]
+statedEntries act =
+    [Section label (Just (sectionText label act)) | label <- nubOrd (map docLabel (activityDocumentation act))]
+        <> [ClassifiedIn system (Just value) | (system, value) <- M.toAscList (activityClassification act)]
+        <> dateEntries noDates (activityDates act)
+        <> [ReferenceYear (Just year) | Just year <- [edReferenceYear (activityEdition act)]]
+        <> [ValidUntil (Just year) | Just year <- [edValidUntil (activityEdition act)]]
+        <> [Version (Just version) | Just version <- [edVersion (activityEdition act)]]
+
+-- | A process that states nothing about itself.
+withoutEntries :: Activity -> Activity
+withoutEntries act = act{activityDocumentation = [], activityClassification = M.empty, activityDates = noDates, activityEdition = noEdition}
 
 -- | A process rewritten, with what the one it replaces states about itself.
 keepEntries :: Activity -> Activity -> Activity
