@@ -62,6 +62,7 @@ import Parametric (Check (..), ParameterRefusal (..), Setting (..), checkFormula
 import Servant (ServerError (..), runHandler)
 import Service (convertActivityForAPI, withholdBatch)
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached, computeScalingVectorCached, getFactorization)
+import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import System.Mem.StableName (makeStableName)
 import qualified TOML
@@ -772,7 +773,7 @@ scoringManagerWith bakery grid = do
         climate
             { methodId = UUID.fromWords 7 0 0 2
             , methodName = "Climate change, located"
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 3 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" Nothing, MethodCF co2 "carbon dioxide" MT.Output 5 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" (Just "DE")]
+            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 3 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing, MethodCF co2 "carbon dioxide" MT.Output 5 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" (Just "DE")]
             }
 
     single :: ScoringSet
@@ -804,7 +805,7 @@ scoringManagerWith bakery grid = do
             , methodUnit = "kg CO2 eq"
             , methodCategory = "Climate change"
             , methodMethodology = Nothing
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 1 (Just (MT.Compartment "air" "unspecified" "")) Nothing "kg" Nothing]
+            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 1 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing]
             }
 
 -- | The units the fixture states amounts in: the kilogram and the gram.
@@ -887,7 +888,7 @@ build name flows acts parameters =
             SimpleDatabase
                 { sdbActivities = acts
                 , sdbTechFlows = flows
-                , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kg M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kg M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
                 , sdbWasteFlows = M.empty
                 , sdbUnits = units
                 , sdbDocumentation = noDocumentation
@@ -901,7 +902,7 @@ link :: Int -> (UUID, UUID)
 link i = (UUID.fromWords 9 (fromIntegral i) 0 1, UUID.fromWords 9 (fromIntegral i) 0 2)
 
 chainFlows :: M.Map UUID TechnosphereFlow
-chainFlows = M.fromList [(product', TechnosphereFlow product' "link" kg M.empty Nothing Nothing) | i <- [0 .. 129], let product' = snd (link i)]
+chainFlows = M.fromList [(product', TechnosphereFlow product' "link" kg M.empty CasAbsent Nothing) | i <- [0 .. 129], let product' = snd (link i)]
 
 chainActivities :: M.Map (UUID, UUID) Activity
 chainActivities =
@@ -1053,7 +1054,7 @@ parameter definition = Parameter{parameterDefinition = definition, parameterUnit
 techFlows :: M.Map UUID TechnosphereFlow
 techFlows =
     M.fromList
-        [ (product', TechnosphereFlow product' name kg M.empty Nothing Nothing)
+        [ (product', TechnosphereFlow product' name kg M.empty CasAbsent Nothing)
         | (product', name) <- [(pBread, "bread"), (pFlour, "flour"), (pCake, "cake"), (pMeal, "meal"), (pBran, "bran"), (pJam, "jam"), (pElectricity, "electricity"), (pLoaf, "loaf"), (pDough, "dough"), (pWaste, "waste"), (pSandwich, "sandwich")]
         ]
 

@@ -104,7 +104,7 @@ import API.Types (
 import Method.Mapping (isExclusionCF, isPatternCF, patternPrefix, viewFor)
 import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Subcompartment (..), normalizeCompartment, redirectTarget)
 import Service.Compare (Cascade (..), Rung (..), Sides (..), cascadeWith, close, pairOn, refusing)
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (CASNumber, statedCas, validCas)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeNameKeepUnit)
 import Types (Medium, mediumText)
 import UnitConversion (UnitConfig, UnitReading (..), canonicalUnitFor, convertOntoFactorBasis, isKnownUnit, readUnit)
@@ -138,7 +138,7 @@ data PatternKind = Pattern | Exclusion
 data Substance
     = ByFlow !UUID
     | ByClass !Int
-    | ByCAS !Text
+    | ByCAS !CASNumber
     | ByName !Text
     | ByPrefix !PatternKind !Text
     deriving (Eq, Ord)
@@ -454,7 +454,7 @@ keyedFactor ctx crossing cf =
         , kFlow = ordinary (ByFlow <$> mfilter (/= UUID.nil) (Just (mcfFlowRef cf)))
         , kName = ordinary (Just (ByName (normalizeNameKeepUnit name)))
         , kClass = ordinary (ByClass <$> lookupSynonymGroup (viewFor (plDirection place) (cmcSynonyms ctx)) name)
-        , kCAS = ordinary (ByCAS <$> (mcfCAS cf >>= nonEmptyCAS))
+        , kCAS = ordinary (ByCAS <$> validCas (mcfCAS cf))
         , kPrefix = (`FactorKey` place) <$> byPrefix
         }
   where
@@ -712,7 +712,7 @@ factorSide cf =
         { facFlowName = mcfFlowName cf
         , facDirection = mcfDirection cf
         , facCompartment = maybe T.empty path (mcfCompartment cf)
-        , facCas = mcfCAS cf
+        , facCas = statedCas (mcfCAS cf)
         , facLocation = mcfConsumerLocation cf
         , facUnit = mfilter (not . T.null) (Just (mcfUnit cf))
         , facValue = mcfValue cf

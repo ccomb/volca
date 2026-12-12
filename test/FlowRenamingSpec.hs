@@ -17,6 +17,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
@@ -45,7 +46,7 @@ flow n name medium sub cas =
         , bfName = name
         , bfUnitId = generateUnitUUID "kg"
         , bfSynonyms = M.empty
-        , bfCAS = cas
+        , bfCAS = foldMap readCas cas
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment medium sub)
         }
@@ -326,7 +327,7 @@ placesOfLines sdb = [(bfName f, compartmentSub =<< bfCompartment f) | ex <- elem
 
 simaProSpec :: Spec
 simaProSpec = do
-    let methane = SimaProSubstance "Methane, fossil" "kg" (Just "000074-82-8") Air
+    let methane = SimaProSubstance "Methane, fossil" "kg" (readCas "000074-82-8") Air
     it "renames a flow into the substance of its medium, written at its own place in SimaPro's words" $ do
         let source = flow 31 "Methane, fossil" Air (Just "high population density") Nothing
             (sdb, rows) = renameIntoSimaPro [methane] (inventory [source] [line source "kg" 1])
@@ -347,7 +348,7 @@ simaProSpec = do
 
     it "keeps the name of a flow two substances of its medium qualify for" $ do
         let lead = flow 35 "Plumbum" Air (Just "high. pop.") (Just "7439-92-1")
-            twoLeads = [SimaProSubstance "Lead" "kg" (Just "007439-92-1") Air, SimaProSubstance "Lead, ion" "kg" (Just "007439-92-1") Air]
+            twoLeads = [SimaProSubstance "Lead" "kg" (readCas "007439-92-1") Air, SimaProSubstance "Lead, ion" "kg" (readCas "007439-92-1") Air]
         decisions (snd (renameIntoSimaPro twoLeads (inventory [lead] [line lead "kg" 1])))
             `shouldBe` [("Plumbum", "several")]
 
@@ -403,7 +404,7 @@ orderedSpec = do
 
     it "passes a flow at a place SimaPro has no word for on to the next list" $ do
         let methane = flow 63 "Methane, fossil" Air (Just "indoor") Nothing
-            simapro = renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList [SimaProSubstance "Methane, fossil" "kg" Nothing Air] []))
+            simapro = renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (flowTargetFromSimaPro simaProSpelling "simapro" (SubstanceList [SimaProSubstance "Methane, fossil" "kg" CasAbsent Air] []))
             list = renameContext (RenamingTables unitTable densities simaProCompartments (synonyms [])) (target [flow 73 "Methane, fossil" Air (Just "indoor") Nothing])
         routes (snd (renamedAndReported (simapro :| [list]) (inventory [methane] [line methane "kg" 1])))
             `shouldBe` [("Methane, fossil", "renamed Methane, fossil", Just "list", [("simapro", "no SimaPro subcompartment for indoor")])]

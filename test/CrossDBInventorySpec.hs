@@ -34,6 +34,7 @@ import SharedSolver (
     createSharedSolver,
  )
 import qualified SharedSolver
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import TestHelpers (loadSampleDatabase, unitDef)
 import Types
@@ -180,7 +181,7 @@ spec = do
                     "Methane, biogenic"
                     (unitId unitKg)
                     M.empty
-                    Nothing
+                    CasAbsent
                     Nothing
                     (Just (Compartment Air (Just "low. pop.")))
             flowDep =
@@ -189,7 +190,7 @@ spec = do
                     "Carbon dioxide, fossil"
                     (unitId unitKg)
                     M.empty
-                    Nothing
+                    CasAbsent
                     Nothing
                     (Just (Compartment Air (Just "low. pop.")))
 
@@ -207,7 +208,7 @@ spec = do
                             , mcfDirection = Output
                             , mcfValue = v
                             , mcfCompartment = Nothing
-                            , mcfCAS = Nothing
+                            , mcfCAS = CasAbsent
                             , mcfUnit = "kg CO2 eq"
                             , mcfConsumerLocation = Nothing
                             }

@@ -28,6 +28,7 @@ import Service (
     validateUUID,
     wasteRoleOf,
  )
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import TestHelpers (loadSampleDatabase)
 import Types
@@ -280,7 +281,7 @@ mkBioFlow cat =
         , bfName = "test"
         , bfUnitId = nil
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment cat Nothing)
         }

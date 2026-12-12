@@ -46,6 +46,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Servant (ServerError, errHTTPCode, runHandler)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
@@ -79,7 +80,7 @@ factor flow value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unitName kgUnit
         , mcfConsumerLocation = Nothing
         }
@@ -353,7 +354,7 @@ spec = do
             sol <- solution manager
             published <- batchedScoresFor manager "root" (DM.CollectionName collection) root sol [climate]
             M.lookup (methodId climate) published `shouldBe` Just (Right 21)
-            (mFlows, _) <- DM.getMergedFlowMetadata manager
+            (mFlows, _) <- DM.getMergedFlowMetadata manager "root"
             let LicencedSolution{lsShown = shown, lsWithheld = parts} = partitionByLicence mFlows (S.singleton "dep") sol
             shownScore <- scoreOf manager shown
             partScores <- mapM (scoreOf manager . wpSolution) parts
@@ -362,13 +363,13 @@ spec = do
         it "never withhold the database asked" $ do
             manager <- managerWith LicenceUnstated
             sol <- solution manager
-            (mFlows, _) <- DM.getMergedFlowMetadata manager
+            (mFlows, _) <- DM.getMergedFlowMetadata manager "root"
             map wpDatabase (lsWithheld (partitionByLicence mFlows (S.fromList ["root", "dep"]) sol)) `shouldBe` ["dep"]
 
         it "move a database reached twice as one part" $ do
             manager <- managerWith LicenceUnstated
             sol <- solution manager
-            (mFlows, _) <- DM.getMergedFlowMetadata manager
+            (mFlows, _) <- DM.getMergedFlowMetadata manager "root"
             let twice = reshaped (\s -> s{SS.csScalings = SS.csScalings s <> NE.fromList (NE.tail (SS.csScalings s))}) sol
                 LicencedSolution{lsWithheld = parts} = partitionByLicence mFlows (S.singleton "dep") twice
             partScores <- mapM (scoreOf manager . wpSolution) parts

@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | An exchange says on the wire how its source designates its supplier.
@@ -25,6 +26,10 @@ spec :: Spec
 spec = describe "the wire shape of an exchange" $ do
     it "declares the claim on both lines that carry one" $
         declaring "supplierClaim" `shouldBe` ["TechnosphereExchange", "WasteExchange"]
+
+    it "does not promise the CAS number of a flow, which is null when the flow states none" $
+        [keyOf "required" (toJSON s) >>= fields | s <- [toSchema (Proxy :: Proxy TechnosphereFlow), toSchema (Proxy :: Proxy BiosphereFlow), toSchema (Proxy :: Proxy WasteFlow)]]
+            `shouldSatisfy` all (maybe False (\names -> "cAS" `notElem` names && "name" `elem` names))
 
     it "says nothing of it on a biosphere line, which designates no supplier" $
         keyOf "supplierClaim" (toJSON bioEx) `shouldBe` Nothing
@@ -69,6 +74,12 @@ spec = describe "the wire shape of an exchange" $ do
 keyOf :: Key -> Value -> Maybe Value
 keyOf k (Object o) = KM.lookup k o
 keyOf _ _ = Nothing
+
+-- | The names a JSON array lists.
+fields :: Value -> Maybe [Value]
+fields = \case
+    Array names -> Just (V.toList names)
+    _ -> Nothing
 
 {- | Titles of the exchange constructors whose published schema declares @key@,
 read from the schema as a consumer reads it: as JSON.

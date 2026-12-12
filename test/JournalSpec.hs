@@ -28,8 +28,10 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (CASNumber, Cas (..), readCas)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (casNumber)
 
 import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (ActivityEntry, EntryKind (..), EntryText (..), readEntry)
@@ -54,6 +56,7 @@ import Database.Journal (
     Change (..),
     EditLine (..),
     Entry (..),
+    FlowLine (..),
     JournalEvent,
     JournalOp (..),
     ParameterLine (..),
@@ -100,6 +103,7 @@ import Types (
     Unit (..),
     exchangeUnitId,
     exchanges,
+    flowCasIn,
     noDates,
     noDocumentation,
     noEdition,
@@ -403,6 +407,19 @@ spec = do
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> M.member supplierProdId (dbWasteFlows db) `shouldBe` True
 
+        it "gives a flow its CAS number" $
+            case replayJournal ctx [event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent])] of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db -> flowCasIn db co2Id `shouldBe` [CasValid co2Cas]
+
+        it "refuses a CAS number for a flow the database no longer holds" $
+            replayOutcome ctx [event (FlowsEdited [FlowLine methaneId methaneCas CasAbsent])]
+                `shouldSatisfy` failsWith (UUID.toText methaneId)
+
+        it "refuses a journal line whose CAS number is not one" $
+            (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"cas\":\"0\"}]}" :: Maybe JournalEvent)
+                `shouldBe` Nothing
+
         it "edits a line naming no supplier by its flow and location, whatever supplies it" $ do
             -- Such a line is answered by another database at load, so its
             -- supplier depends on what is loaded; its flow and location do not.
@@ -668,6 +685,7 @@ richEvents =
     , event retexted
     , event parametrised
     , event databaseParameters
+    , event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent, FlowLine methaneId methaneCas (readCas "0")])
     , event repriced
     , event dryMassed
     , event wetMassed
@@ -676,6 +694,13 @@ richEvents =
     , Entry "2026-10-21T10:00:00Z" Nothing Nothing (Change (Stated (noteFrom "Measured on site") Nothing) rememberedEdit)
     , Entry "2026-10-21T10:05:00Z" Nothing Nothing (Change nothingStated rememberedParameters)
     ]
+
+co2Cas, methaneCas :: CASNumber
+co2Cas = casNumber "124-38-9"
+methaneCas = casNumber "74-82-8"
+
+methaneId :: UUID.UUID
+methaneId = UUID.fromWords 0 0 0 99
 
 -- | Amounts set with each of the three things a set can do to a distribution, and a line added with one.
 respread :: JournalOp
@@ -953,7 +978,7 @@ wheatFlow =
         , tfName = "wheat"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1005,7 +1030,7 @@ milkFlow =
         , tfName = "milk"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1016,7 +1041,7 @@ co2Flow =
         , bfName = "Carbon dioxide"
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just Compartment{compartmentName = Air, compartmentSub = Nothing}
         }

@@ -44,6 +44,7 @@ import Database.ExportNote (ExportNote (..))
 import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabase, loadDatabaseWithLocationAliases)
 import EcoSpold.Writer2 (VolatileMeta (..), checkEcoSpold2Exportable, noVolatileMeta, writeEcoSpold2, writeEcoSpold2WithWarnings)
 import Matrix (computeInventoryMatrix)
+import SubstanceRegistry (Cas (..), readCas, statedCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -89,13 +90,13 @@ fixtureSimple =
                 ]
         , sdbTechFlows =
             M.fromList
-                [ (prodA, TechnosphereFlow prodA "product A" unitKg M.empty Nothing Nothing)
-                , (prodB, TechnosphereFlow prodB "product B" unitMJ M.empty Nothing Nothing)
+                [ (prodA, TechnosphereFlow prodA "product A" unitKg M.empty CasAbsent Nothing)
+                , (prodB, TechnosphereFlow prodB "product B" unitMJ M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows =
             M.fromList
-                [ (co2, BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty (Just "124-38-9") Nothing (Just (Compartment Air (Just "unspecified"))))
-                , (land, BiosphereFlow land "Occupation, arable land" unitM2a M.empty Nothing Nothing (Just (Compartment NaturalResource (Just "land"))))
+                [ (co2, BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty (readCas "124-38-9") Nothing (Just (Compartment Air (Just "unspecified"))))
+                , (land, BiosphereFlow land "Occupation, arable land" unitM2a M.empty CasAbsent Nothing (Just (Compartment NaturalResource (Just "land"))))
                 ]
         , sdbWasteFlows = M.empty
         , sdbUnits =
@@ -167,8 +168,8 @@ fixtureDupBio :: SimpleDatabase
 fixtureDupBio =
     SimpleDatabase
         { sdbActivities = M.singleton (actA, prodA) activityDup
-        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty Nothing Nothing)
-        , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty Nothing Nothing (Just (Compartment Air (Just "unspecified"))))
+        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty CasAbsent Nothing)
+        , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty CasAbsent Nothing (Just (Compartment Air (Just "unspecified"))))
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton unitKg (Unit unitKg "kg" "kg" "")
         , sdbDocumentation = noDocumentation
@@ -208,8 +209,8 @@ fixtureWithExchange :: Exchange -> SimpleDatabase
 fixtureWithExchange ex =
     SimpleDatabase
         { sdbActivities = M.singleton (actA, prodA) activity
-        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty Nothing Nothing)
-        , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty Nothing Nothing (Just (Compartment Air (Just "unspecified"))))
+        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty CasAbsent Nothing)
+        , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg M.empty CasAbsent Nothing (Just (Compartment Air (Just "unspecified"))))
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton unitKg (Unit unitKg "kg" "kg" "")
         , sdbDocumentation = noDocumentation
@@ -248,11 +249,11 @@ fixtureWithBioSynonyms :: SimpleDatabase
 fixtureWithBioSynonyms =
     SimpleDatabase
         { sdbActivities = M.singleton (actA, prodA) activity
-        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty Nothing Nothing)
+        , sdbTechFlows = M.singleton prodA (TechnosphereFlow prodA "product A" unitKg M.empty CasAbsent Nothing)
         , sdbBioFlows =
             M.singleton
                 co2
-                (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg syns (Just "124-38-9") Nothing (Just (Compartment Air (Just "unspecified"))))
+                (BiosphereFlow co2 "Carbon dioxide, fossil" unitKg syns (readCas "124-38-9") Nothing (Just (Compartment Air (Just "unspecified"))))
         , sdbWasteFlows = M.empty
         , sdbUnits = M.singleton unitKg (Unit unitKg "kg" "kg" "")
         , sdbDocumentation = noDocumentation
@@ -295,14 +296,14 @@ fixtureWasteCoproduct =
         { sdbActivities = M.singleton (actA, prodA) activity
         , sdbTechFlows =
             M.fromList
-                [ (prodA, TechnosphereFlow prodA "product A" unitKg M.empty Nothing Nothing)
-                , (coprodU, TechnosphereFlow coprodU "co-product" unitKg M.empty Nothing Nothing)
+                [ (prodA, TechnosphereFlow prodA "product A" unitKg M.empty CasAbsent Nothing)
+                , (coprodU, TechnosphereFlow coprodU "co-product" unitKg M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows =
             M.fromList
-                [ (wasteInU, WasteFlow wasteInU "incoming waste" unitKg M.empty Nothing Nothing)
-                , (wasteOutU, WasteFlow wasteOutU "outgoing waste" unitKg M.empty Nothing Nothing)
+                [ (wasteInU, WasteFlow wasteInU "incoming waste" unitKg M.empty CasAbsent Nothing)
+                , (wasteOutU, WasteFlow wasteOutU "outgoing waste" unitKg M.empty CasAbsent Nothing)
                 ]
         , sdbUnits = M.singleton unitKg (Unit unitKg "kg" "kg" "")
         , sdbDocumentation = noDocumentation
@@ -623,8 +624,8 @@ spec = describe "EcoSpold2 writer round-trip" $ do
                 fixture
                     { sdbActivities = M.insert (actB, prodB) butter milk
                     , sdbTechFlows =
-                        M.insert prodB (TechnosphereFlow prodB "butter" unitKg M.empty Nothing Nothing) $
-                            M.insert cream (TechnosphereFlow cream "cream" unitKg M.empty Nothing Nothing) (sdbTechFlows fixture)
+                        M.insert prodB (TechnosphereFlow prodB "butter" unitKg M.empty CasAbsent Nothing) $
+                            M.insert cream (TechnosphereFlow cream "cream" unitKg M.empty CasAbsent Nothing) (sdbTechFlows fixture)
                     }
             withPrice props ex = case ex of
                 TechnosphereExchange{techRole = ReferenceProduct} -> ex{techProperties = props}
@@ -659,7 +660,7 @@ spec = describe "EcoSpold2 writer round-trip" $ do
             twoButters =
                 fixture
                     { sdbActivities = M.insert (actB, prodB) (butterAt "FR") (M.insert (actC, prodB) (butterAt "DE") (sdbActivities fixture))
-                    , sdbTechFlows = M.insert prodB (TechnosphereFlow prodB "butter" unitKg M.empty Nothing Nothing) (sdbTechFlows fixture)
+                    , sdbTechFlows = M.insert prodB (TechnosphereFlow prodB "butter" unitKg M.empty CasAbsent Nothing) (sdbTechFlows fixture)
                     }
         sdb' <- roundTrip twoButters
         [ techActivityLinkId ex
@@ -783,7 +784,7 @@ bioFingerprint :: BiosphereFlow -> (Text, Text, Maybe Text, Text, Maybe Text)
 bioFingerprint f =
     ( UUID.toText (bfId f)
     , bfName f
-    , bfCAS f
+    , statedCas (bfCAS f)
     , maybe "" (mediumText . compartmentName) (bfCompartment f)
     , bfCompartment f >>= compartmentSub
     )

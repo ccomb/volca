@@ -42,7 +42,7 @@ import System.IO (hPutStrLn, stderr)
 import Text.Printf (printf)
 import Text.Read (readMaybe)
 
-import SubstanceRegistry (normalizeCAS)
+import SubstanceRegistry (casText, readCas, validCas)
 import SynonymDB (fromClassMaps, normalizeName)
 import SynonymDB.Types (SynonymDB (..))
 
@@ -265,7 +265,7 @@ parseILCDFlowForSynonyms path = do
             cas = extractElement "CASNumber" text
             name = extractElement "baseName" text
          in case (cas, name) of
-                (Just c, Just n) | not (T.null c) -> Just (normalizeCAS c, n)
+                (Just c, Just n) -> (\number -> (casText number, n)) <$> validCas (readCas c)
                 _ -> Nothing
 
     extractElement :: T.Text -> T.Text -> Maybe T.Text

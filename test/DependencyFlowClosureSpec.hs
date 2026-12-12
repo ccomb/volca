@@ -20,6 +20,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import SubstanceRegistry (Cas (..), readCas)
 import System.Timeout (timeout)
 import Test.Hspec
 
@@ -51,7 +52,7 @@ riverWater =
         , bfName = "Water, river"
         , bfUnitId = unitId kgUnit
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment NaturalResource Nothing)
         }
@@ -64,7 +65,7 @@ methane =
         , bfName = "Methane"
         , bfUnitId = unitId kgUnit
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment Air Nothing)
         }
@@ -86,7 +87,7 @@ namedCF name value =
         , mcfDirection = MT.Input
         , mcfValue = value
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -166,7 +167,7 @@ spec = do
         it "binds a CAS both databases declare to the root's own flow" $ do
             -- The dependency's flow sorts first, so only the root-first union
             -- of the two CAS indexes keeps the root's flow ahead of it.
-            let water i name = riverWater{bfId = mkUUID i, bfName = name, bfCAS = Just "7732-18-5"}
+            let water i name = riverWater{bfId = mkUUID i, bfName = name, bfCAS = readCas "7732-18-5"}
                 rootWater = water 521 "Water, root spelling"
                 depWater = water 520 "Water, dependency spelling"
             manager <- DM.initDatabaseManager defaultConfig DM.NoCache
@@ -175,7 +176,7 @@ spec = do
             install manager "root" root
             mappings <-
                 DM.mapMethodToFlowsCached manager "root" collection root $
-                    mkMethod "Water use" [(namedCF "water, unlisted" 1.0){mcfCAS = Just "7732-18-5"}]
+                    mkMethod "Water use" [(namedCF "water, unlisted" 1.0){mcfCAS = readCas "7732-18-5"}]
             reachedFlows mappings `shouldBe` [bfId rootWater]
 
         it "judges a flow synonym shared across the root and its dependencies" $ do

@@ -15,6 +15,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
 import Data.UUID (UUID)
 import qualified Data.Vector as V
+import SubstanceRegistry (Cas (..))
 import System.Directory (doesFileExist, makeAbsolute)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -131,7 +132,7 @@ factorsOf :: Maybe MethodCollection -> [[MethodCF]]
 factorsOf = maybe [] (map methodFactors . mcMethods)
 
 anyPatch :: MethodPatch
-anyPatch = MethodPatch Nothing (MethodPatchMatch Nothing Nothing (Just "Methane") Nothing Nothing) (ScaleBy 2)
+anyPatch = MethodPatch Nothing (MethodPatchMatch Nothing Nothing (Just "Methane") CasAbsent Nothing) (ScaleBy 2)
 
 emptyIndex :: MethodIndex
 emptyIndex = MethodIndex V.empty V.empty M.empty M.empty
@@ -438,7 +439,7 @@ spec = describe "changing a method collection of one's own" $ do
         withScratchDataDir $ do
             manager <- authored
             importCsv manager climate >>= either (fail . show) (const (pure ()))
-            let thousand = MethodPatch Nothing (MethodPatchMatch (Just "Climate change") Nothing Nothing Nothing Nothing) (ScaleBy 1000)
+            let thousand = MethodPatch Nothing (MethodPatchMatch (Just "Climate change") Nothing Nothing CasAbsent Nothing) (ScaleBy 1000)
             scaled <- editMethodFactors manager "mine" noOrigin (Patch thousand)
             fmap (eeTouched . eoEffect) scaled `shouldBe` Right 2
             edited <- getMethodCollection manager "mine"

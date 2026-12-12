@@ -14,6 +14,7 @@ import Data.Either (isLeft)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
+import SubstanceRegistry (Cas (..), readCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -39,10 +40,10 @@ indicator family category ind unit = map CT [family, category, ind, unit]
 
 master :: [MasterFlow]
 master =
-    [ MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9")
-    , MasterFlow "" "Occupation, forest" "natural resource" "land" "m2*year" Nothing
-    , MasterFlow "" "Nitrogen" "water" "unspecified" "kg" (Just "007727-37-9")
-    , MasterFlow "" "Nitrogen, organic bound" "water" "unspecified" "kg" (Just "7727-37-9")
+    [ MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "kg" (readCas "000124-38-9")
+    , MasterFlow "" "Occupation, forest" "natural resource" "land" "m2*year" CasAbsent
+    , MasterFlow "" "Nitrogen" "water" "unspecified" "kg" (readCas "007727-37-9")
+    , MasterFlow "" "Nitrogen, organic bound" "water" "unspecified" "kg" (readCas "7727-37-9")
     ]
 
 -- | The collections a workbook of these sheets reads to, against 'master'.
@@ -101,10 +102,10 @@ spec = do
             fmap (map mcfDirection . factorsOf "EF" "land use" . fst) (families standard) `shouldBe` Right [Input]
 
         it "drops a CAS number the master data gives to two names, padded or not" $
-            fmap (map mcfCAS . factorsOf "EF" "eutrophication" . fst) (families standard) `shouldBe` Right [Nothing]
+            fmap (map mcfCAS . factorsOf "EF" "eutrophication" . fst) (families standard) `shouldBe` Right [CasAbsent]
 
         it "keeps a CAS number one name owns, unpadded" $
-            fmap (map mcfCAS . factorsOf "IPCC" "climate change / GWP100" . fst) (families standard) `shouldBe` Right [Just "124-38-9"]
+            fmap (map mcfCAS . factorsOf "IPCC" "climate change / GWP100" . fst) (families standard) `shouldBe` Right [readCas "124-38-9"]
 
         it "counts the factors whose flow the master data lacks, naming them" $
             fmap snd (families standard) `shouldBe` Right (Dropped 1 ["Mystery (water/unspecified)"])
@@ -145,7 +146,7 @@ spec = do
         it "takes a flow the master data lists twice alike as one, and refuses one listed with two units" $ do
             let read' flows = void (familyCollections flows =<< readFactorTable =<< openWorkbook (buildWorkbook standard))
             read' (master <> take 1 master) `shouldBe` Right ()
-            read' (master <> [MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "g" (Just "000124-38-9")])
+            read' (master <> [MasterFlow "" "Carbon dioxide, fossil" "air" "unspecified" "g" (readCas "000124-38-9")])
                 `shouldBe` Left "the master data gives these flows two units or CAS numbers: Carbon dioxide, fossil (air/unspecified)"
 
     describe "isFactorTable" $ do
@@ -172,7 +173,7 @@ spec = do
     describe "parseElementaryExchanges" $ do
         it "reads name, compartment, unit and CAS number" $
             parseElementaryExchanges masterXml
-                `shouldBe` Right [MasterFlow "1" "Carbon dioxide, fossil" "air" "unspecified" "kg" (Just "000124-38-9"), MasterFlow "2" "Water" "natural resource" "" "m3" Nothing]
+                `shouldBe` Right [MasterFlow "1" "Carbon dioxide, fossil" "air" "unspecified" "kg" (readCas "124-38-9"), MasterFlow "2" "Water" "natural resource" "" "m3" CasAbsent]
         it "refuses an exchange without a unit" $
             parseElementaryExchanges (BS8.pack "<validElementaryExchanges><elementaryExchange><name xml:lang=\"en\">X</name><compartment><compartment xml:lang=\"en\">air</compartment></compartment></elementaryExchange></validElementaryExchanges>")
                 `shouldSatisfy` isLeft

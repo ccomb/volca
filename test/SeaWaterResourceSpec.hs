@@ -14,11 +14,12 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
+import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
 import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..))
-import SubstanceRegistry (CASNumber (..))
+import SubstanceRegistry (CASNumber, readCas, validCas)
 import SynonymDB (SynonymDB, buildFromCSV, normalizeName)
 import Types (BiosphereFlow (..), FlowsByCAS (..), FlowsByName (..), Medium (..))
 import qualified Types as VT
@@ -36,7 +37,7 @@ mkFlow i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = water
+        , bfCAS = foldMap readCas water
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment NaturalResource Nothing)
         }
@@ -56,7 +57,7 @@ waterRow loc val =
         , mcfDirection = Input
         , mcfValue = val
         , mcfCompartment = Just (Compartment "resource" "" "")
-        , mcfCAS = water
+        , mcfCAS = foldMap readCas water
         , mcfUnit = "m3"
         , mcfConsumerLocation = loc
         }
@@ -71,7 +72,7 @@ tablesWith synDB factors flows = buildMethodTables mempty defaultUnitConfig M.em
         MapContext
             { mcBioFlowsByUUID = M.fromList [(bfId f, f) | f <- flows]
             , mcBioFlowsByName = FlowsByName $ M.fromListWith (++) [(normalizeName (bfName f), [f]) | f <- flows]
-            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [bfCAS f]]
+            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [validCas (bfCAS f)]]
             , mcSynonymDB = synDB
             , mcActivities = M.empty
             , mcPlacing = mempty
@@ -93,8 +94,8 @@ some method files write it.
 -}
 paddedRows :: [MethodCF]
 paddedRows =
-    [ (waterRow Nothing 42.95){mcfFlowRef = mkUUID 101, mcfFlowName = "Water, cooling, unspecified natural origin, IAI Area, Asia, without China and GCC", mcfCAS = Just "007732-18-5"}
-    , (waterRow Nothing 2.17){mcfFlowRef = mkUUID 102, mcfFlowName = "Water, cooling, unspecified natural origin, BR-Southern grid", mcfCAS = Just "007732-18-5"}
+    [ (waterRow Nothing 42.95){mcfFlowRef = mkUUID 101, mcfFlowName = "Water, cooling, unspecified natural origin, IAI Area, Asia, without China and GCC", mcfCAS = readCas "007732-18-5"}
+    , (waterRow Nothing 2.17){mcfFlowRef = mkUUID 102, mcfFlowName = "Water, cooling, unspecified natural origin, BR-Southern grid", mcfCAS = readCas "007732-18-5"}
     ]
 
 factorOf :: MethodTables -> BiosphereFlow -> Maybe Double
@@ -106,7 +107,7 @@ bridgedWater tables =
     [cas | ((cas, _, _), Just _) <- M.toList (mtCasCF tables), cas == water']
         ++ [cas | ((cas, _, _), located) <- M.toList (mtRegionalCasCF tables), cas == water', not (M.null located)]
   where
-    water' = CASNumber "7732-18-5"
+    water' = casNumber "7732-18-5"
 
 spec :: Spec
 spec = describe "EF's generic water resource with the shipped registry" $ do

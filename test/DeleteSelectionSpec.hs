@@ -32,6 +32,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Journal (nothingStated)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Types (DeleteSelectionRequest (..))
@@ -772,7 +773,7 @@ mkTechFlow fid name =
         , tfName = name
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

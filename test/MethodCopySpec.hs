@@ -7,6 +7,7 @@ import Data.List (find)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
+import SubstanceRegistry (Cas (..))
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -64,7 +65,7 @@ configured dir =
         }
   where
     selector :: T.Text -> PatchOp -> MethodPatch
-    selector flow = MethodPatch Nothing (MethodPatchMatch Nothing (Just flow) Nothing Nothing Nothing)
+    selector flow = MethodPatch Nothing (MethodPatchMatch Nothing (Just flow) Nothing CasAbsent Nothing)
 
 -- | A copy's sets come from its journal, which is their only difference.
 withoutOrigins :: MethodCollection -> MethodCollection

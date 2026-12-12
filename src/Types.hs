@@ -2,6 +2,7 @@
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
@@ -16,7 +17,7 @@ module Types (
     module Spread,
 ) where
 
-import API.JsonOptions (Stripped (..))
+import API.JsonOptions (Stripped (..), strippedSchemaOptions)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
 import Control.Monad (mfilter, (<=<), (>=>))
@@ -42,16 +43,17 @@ import Data.Time.Clock (UTCTime (..), getCurrentTime)
 import Data.Time.Format (defaultTimeLocale, formatTime, parseTimeM)
 import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
 import Data.Time.LocalTime (TimeOfDay)
+import Data.Typeable (Typeable)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
-import GHC.Generics (Generic)
+import GHC.Generics (Generic, Rep)
 import Matrix.Triples
 import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
 import Spread
 
-import Control.Lens ((&), (.~), (?~))
+import Control.Lens ((%~), (&), (.~), (?~))
 import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.Either (fromRight, lefts)
@@ -61,11 +63,13 @@ import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.List (find, nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.OpenApi (NamedSchema (..), OpenApiType (..), Referenced (..), ToSchema (..), declareSchemaRef, deprecated, enum_, oneOf, properties, required, type_)
+import Data.OpenApi (Definitions, NamedSchema (..), OpenApiType (..), Referenced (..), Schema, ToSchema (..), declareSchemaRef, deprecated, enum_, genericDeclareNamedSchema, oneOf, properties, required, type_)
+import Data.OpenApi.Declare (Declare)
+import Data.OpenApi.Internal.Schema (GToSchema)
 import Data.Ord (Down (..))
 import qualified Expr
 import Search.BM25.Types (BM25Index)
-import SubstanceRegistry (CASNumber (..), NormName (..), nonEmptyCAS)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), validCas)
 import SynonymDB (normalizeName)
 import SynonymDB.Types (SynonymDB)
 import UnitConversion (UnitConfig)
@@ -464,11 +468,20 @@ data TechnosphereFlow = TechnosphereFlow
     , tfName :: !Text
     , tfUnitId :: !UUID
     , tfSynonyms :: !(M.Map Text (S.Set Text))
-    , tfCAS :: !(Maybe Text)
+    , tfCAS :: !Cas
     , tfSubstanceId :: !(Maybe Int)
     }
     deriving (Generic, NFData, Store)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped TechnosphereFlow)
+    deriving (ToJSON, FromJSON) via (Stripped TechnosphereFlow)
+
+instance ToSchema TechnosphereFlow where
+    declareNamedSchema = flowSchema
+
+{- | The schema of a flow, whose @cAS@ is null when the flow states none. Only
+a 'Maybe' field is left out of the required ones on its own.
+-}
+flowSchema :: (Typeable flow, Generic flow, GToSchema (Rep flow)) => Proxy flow -> Declare (Definitions Schema) NamedSchema
+flowSchema = fmap (\(NamedSchema name s) -> NamedSchema name (s & required %~ filter (/= "cAS"))) . genericDeclareNamedSchema strippedSchemaOptions
 
 {- | A biosphere flow – an environmental exchange (resource extraction or
 emission). Always carries a `Compartment` identifying the medium.
@@ -478,7 +491,7 @@ data BiosphereFlow = BiosphereFlow
     , bfName :: !Text
     , bfUnitId :: !UUID
     , bfSynonyms :: !(M.Map Text (S.Set Text))
-    , bfCAS :: !(Maybe Text)
+    , bfCAS :: !Cas
     , bfSubstanceId :: !(Maybe Int)
     , bfCompartment :: !(Maybe Compartment)
     {- ^ The source dataset's compartment (medium + optional sub) for this
@@ -488,7 +501,10 @@ data BiosphereFlow = BiosphereFlow
     -}
     }
     deriving (Show, Generic, NFData, Store)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped BiosphereFlow)
+    deriving (ToJSON, FromJSON) via (Stripped BiosphereFlow)
+
+instance ToSchema BiosphereFlow where
+    declareNamedSchema = flowSchema
 
 {- | A waste flow – a residual output that a process generates and which a
 treatment activity may consume as its reference input. Sister type to
@@ -506,11 +522,14 @@ data WasteFlow = WasteFlow
     , wfName :: !Text
     , wfUnitId :: !UUID
     , wfSynonyms :: !(M.Map Text (S.Set Text))
-    , wfCAS :: !(Maybe Text)
+    , wfCAS :: !Cas
     , wfSubstanceId :: !(Maybe Int)
     }
     deriving (Generic, NFData, Store)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped WasteFlow)
+    deriving (ToJSON, FromJSON) via (Stripped WasteFlow)
+
+instance ToSchema WasteFlow where
+    declareNamedSchema = flowSchema
 
 {- | Pedigree matrix (Weidema & Wesnæs 1996) – five LCA data-quality scores
 each in 1..5 (1 = best, 5 = worst). SimaPro CSV encodes it as a prefix in the
@@ -2026,7 +2045,7 @@ flowKindUnitName udb (BioKind f) = getUnitNameForBioFlow udb f
 flowKindUnitName udb (WasteKind f) = getUnitNameForWasteFlow udb f
 
 -- | The CAS a flow states, whatever its kind: ILCD products and wastes carry one too.
-flowKindCAS :: FlowKind -> Maybe Text
+flowKindCAS :: FlowKind -> Cas
 flowKindCAS (TechKind f) = tfCAS f
 flowKindCAS (BioKind f) = bfCAS f
 flowKindCAS (WasteKind f) = wfCAS f
@@ -2594,6 +2613,26 @@ lookupFlow db fid =
         <|> (BioKind <$> M.lookup fid (dbBioFlows db))
         <|> (WasteKind <$> M.lookup fid (dbWasteFlows db))
 
+{- | What a database says of the CAS number of a flow, once per side it holds
+the flow on. Nothing when it holds no such flow.
+-}
+flowCasIn :: Database -> UUID -> [Cas]
+flowCasIn db fid =
+    catMaybes
+        [ tfCAS <$> M.lookup fid (dbTechFlows db)
+        , bfCAS <$> M.lookup fid (dbBioFlows db)
+        , wfCAS <$> M.lookup fid (dbWasteFlows db)
+        ]
+
+-- | The database with a flow's CAS number set, on every side that holds it.
+setFlowCas :: UUID -> Cas -> Database -> Database
+setFlowCas fid cas db =
+    db
+        { dbTechFlows = M.adjust (\f -> f{tfCAS = cas}) fid (dbTechFlows db)
+        , dbBioFlows = M.adjust (\f -> f{bfCAS = cas}) fid (dbBioFlows db)
+        , dbWasteFlows = M.adjust (\f -> f{wfCAS = cas}) fid (dbWasteFlows db)
+        }
+
 {- | Search products by name (for future product search feature)
 Returns all ProcessIds that produce products matching the given name
 -}
@@ -2683,11 +2722,8 @@ the synonyms that name one substance only.
 newtype FlowsByName = FlowsByName {unFlowsByName :: M.Map Text [BiosphereFlow]}
     deriving (Generic, NFData)
 
-{- | Biosphere flows under their canonical CAS number ('nonEmptyCAS'). A type
-of its own because both indexes key on 'Text', each by its own rule, and
-travel side by side.
--}
-newtype FlowsByCAS = FlowsByCAS {unFlowsByCAS :: M.Map Text [BiosphereFlow]}
+-- | Biosphere flows under their CAS registry number.
+newtype FlowsByCAS = FlowsByCAS {unFlowsByCAS :: M.Map CASNumber [BiosphereFlow]}
     deriving (Generic, NFData)
 
 {- | Build the biosphere flow name index. Groups flows by normalized name for
@@ -2751,13 +2787,9 @@ bioFlowSynonymKeys f =
         , k /= bioFlowNameKey f
         ]
 
-{- | Build CAS index from biosphere flows.
-
-Keyed by the canonical spelling, because a flow and the method factor that
-characterizes it are read by different parsers and only one of them
-canonicalizes on the way in. A flow stating no CAS – empty, or a placeholder
-made of zeros and dashes – is left out rather than indexed under a key
-unrelated substances would share.
+{- | Build CAS index from biosphere flows. A flow stating none, or a text that is
+not one, is left out rather than indexed under a key unrelated substances would
+share.
 -}
 buildFlowCASIndex :: BioFlowDB -> FlowsByCAS
 buildFlowCASIndex bioDB =
@@ -2766,8 +2798,7 @@ buildFlowCASIndex bioDB =
             (++)
             [ (cas, [f])
             | f <- M.elems bioDB
-            , Just stated <- [bfCAS f]
-            , Just cas <- [nonEmptyCAS stated]
+            , Just cas <- [validCas (bfCAS f)]
             ]
 
 -- | Add biosphere flow indexes (name + CAS) and search index to a Database
@@ -2822,31 +2853,29 @@ flowClosure root deps =
             }
 
 {- | Fill empty @bfCAS@ from registry name→CAS bindings, then rebuild the CAS
-index so the native CAS bridge fires. Holes only – a CAS the database itself
-provided is authoritative and never overwritten, which bounds any risk from a
+index so the native CAS bridge fires. Holes only – what the database itself
+states is never overwritten, a text that is not a CAS number included, which bounds any risk from a
 binding applying to a name another source uses differently. A no-op (the same
 'Database') when there are no bindings, so this never touches databases the
 registry doesn't speak to.
 -}
-enrichBioFlowCAS :: M.Map NormName CASNumber -> Database -> Database
+enrichBioFlowCAS :: M.Map NormName Cas -> Database -> Database
 enrichBioFlowCAS bindings db
     | M.null bindings = db
     | otherwise = addFlowNameIndexToDatabase db{dbBioFlows = fillBioFlowCAS bindings (dbBioFlows db)}
 
 {- | Fill empty @bfCAS@ from name→CAS bindings (holes only) – the pure core of
 'enrichBioFlowCAS', over the flow map alone so it is testable without a whole
-'Database'. A flow that already carries a non-empty CAS is left untouched.
+'Database'. A flow that states a CAS, right or wrong, is left untouched.
 -}
-fillBioFlowCAS :: M.Map NormName CASNumber -> BioFlowDB -> BioFlowDB
+fillBioFlowCAS :: M.Map NormName Cas -> BioFlowDB -> BioFlowDB
 fillBioFlowCAS bindings = M.map fill
   where
-    fill f
-        | hasCAS (bfCAS f) = f
-        | otherwise = case M.lookup (NormName (normalizeName (bfName f))) bindings of
-            Just (CASNumber c) -> f{bfCAS = Just c}
-            Nothing -> f
-    hasCAS (Just c) = not (T.null c)
-    hasCAS Nothing = False
+    fill :: BiosphereFlow -> BiosphereFlow
+    fill f = case bfCAS f of
+        CasAbsent -> f{bfCAS = M.findWithDefault CasAbsent (NormName (normalizeName (bfName f))) bindings}
+        CasValid _ -> f
+        CasInvalid _ _ -> f
 
 {- | Build word-token product search index: lowercased word → IntSet of ProcessIds
 Tokenizes reference product flow names so product search can use index intersection.

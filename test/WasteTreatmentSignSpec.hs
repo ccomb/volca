@@ -46,6 +46,7 @@ import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChain
 import qualified Service.Aggregate as Agg
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
 import qualified SimaPro.Writer as SP
+import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
@@ -179,16 +180,16 @@ producer waste =
         }
 
 co2Flow :: BiosphereFlow
-co2Flow = BiosphereFlow co2 "carbon dioxide" kgU M.empty Nothing Nothing (Just (Compartment Air Nothing))
+co2Flow = BiosphereFlow co2 "carbon dioxide" kgU M.empty CasAbsent Nothing (Just (Compartment Air Nothing))
 
 wasteFlowDB :: M.Map UUID WasteFlow
-wasteFlowDB = M.singleton wW (WasteFlow wW "waste W" kgU M.empty Nothing Nothing)
+wasteFlowDB = M.singleton wW (WasteFlow wW "waste W" kgU M.empty CasAbsent Nothing)
 
 techFlowDB :: M.Map UUID TechnosphereFlow
 techFlowDB =
     M.fromList
-        [ (wW, TechnosphereFlow wW "waste W" kgU M.empty Nothing Nothing)
-        , (yY, TechnosphereFlow yY "product Y" kgU M.empty Nothing Nothing)
+        [ (wW, TechnosphereFlow wW "waste W" kgU M.empty CasAbsent Nothing)
+        , (yY, TechnosphereFlow yY "product Y" kgU M.empty CasAbsent Nothing)
         ]
 
 simpleDB :: M.Map (UUID, UUID) Activity -> SimpleDatabase

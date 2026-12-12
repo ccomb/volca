@@ -72,6 +72,7 @@ import Method.Patch (describePatch)
 import Method.Scoring (RowTerms (..), ScoringGesture (..), ScoringRow (..), rowsOf, sumOfRows, weighs)
 import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..))
 import Service.CompareMethods (factorSide)
+import SubstanceRegistry (statedCas)
 import Types (addedText)
 
 {- | The copy answers with the collection it made, because the name it is
@@ -310,6 +311,6 @@ collectionFlows q limit collection =
             , mflCompartment = (\(Compartment medium sub qualifier) -> CompartmentAPI medium sub qualifier) <$> mcfCompartment f
             , mflFlowId = mcfFlowRef f
             , mflDirection = mcfDirection f
-            , mflCas = mcfCAS f
+            , mflCas = statedCas (mcfCAS f)
             , mflUnit = mcfUnit f
             }

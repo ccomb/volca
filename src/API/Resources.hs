@@ -132,6 +132,7 @@ data Resource
     | DatabaseParameters
     | DatabaseHistory
     | EditDatabaseParameters
+    | EditFlows
     | ListScenarios
     | SaveScenario
     | DropScenario
@@ -252,6 +253,7 @@ resourceMutates r = case r of
     DatabaseParameters -> False
     DatabaseHistory -> False
     EditDatabaseParameters -> True
+    EditFlows -> True
     ListScenarios -> False
     SaveScenario -> True
     DropScenario -> True
@@ -347,6 +349,7 @@ resourceNeeds r = case r of
     SupplyMissing -> Nothing
     -- Its reply names the parameters the caller wrote and the processes that moved, no amount.
     EditDatabaseParameters -> Nothing
+    EditFlows -> Nothing
     -- Values a caller chose, never the database's.
     ListScenarios -> Nothing
     SaveScenario -> Nothing
@@ -427,6 +430,7 @@ resourceUsage r = case r of
     DatabaseParameters -> Nothing
     DatabaseHistory -> Nothing
     EditDatabaseParameters -> Nothing
+    EditFlows -> Nothing
     ListScenarios -> Nothing
     SaveScenario -> Nothing
     DropScenario -> Nothing
@@ -525,6 +529,7 @@ apiPath r = case r of
     DatabaseParameters -> Just (GET, ["db", "{dbName}", "parameters"])
     DatabaseHistory -> Just (GET, ["db", "{dbName}", "history"])
     EditDatabaseParameters -> Just (POST, ["db", "{dbName}", "parameters"])
+    EditFlows -> Just (POST, ["db", "{dbName}", "flows"])
     ListScenarios -> Just (GET, ["db", "{dbName}", "scenarios"])
     SaveScenario -> Just (PUT, ["db", "{dbName}", "scenarios", "{name}"])
     DropScenario -> Just (DELETE, ["db", "{dbName}", "scenarios", "{name}"])
@@ -613,6 +618,7 @@ mcpName r = case r of
     DatabaseParameters -> "get_database_parameters"
     DatabaseHistory -> "get_database_history"
     EditDatabaseParameters -> "edit_database_parameters"
+    EditFlows -> "edit_flows"
     ListScenarios -> "list_scenarios"
     SaveScenario -> "save_scenario"
     DropScenario -> "drop_scenario"
@@ -1048,7 +1054,8 @@ description r = case r of
         \adapted copy vs original. Lines pair on \
         \flow id and role, then flow name (case, trailing ' {GEO}' and SimaPro's \
         \' U'/' S' aside), compartment and role; 'match' says which ('SameFlow', \
-        \'SameFlowName'). Role is part of a line: input turned coproduct = one \
+        \'SameFlowName'), else by the process making it, renamed with its product \
+        \('SameSupplier'). Role is part of a line: input turned coproduct = one \
         \removed, one added. One flow's lines in one unit are summed; one line \
         \each side with another supplier = 'SupplierChanged' (each by activity \
         \name and location); several suppliers compare totals only. A flow in \
@@ -1060,8 +1067,9 @@ description r = case r of
         "LCA / ACV: compare two loaded databases, usually two versions: \
         \processes added, removed, changed (with compare_activities' detail). \
         \Pairing cascade, each rung on what earlier ones left: 'SameProcessId' \
-        \(same activityUUID_productUUID), 'SameNames' (activity and product names, \
-        \case, trailing ' {GEO}' and SimaPro's ' U'/' S' aside, same location), \
+        \(same activityUUID_productUUID), 'SameActivityId' (same activityUUID of \
+        \a one-product activity: renamed with its product), 'SameNames' \
+        \(activity and product names, case, trailing ' {GEO}' and SimaPro's ' U'/' S' aside, same location), \
         \'SameProduct' (same reference product flow, location and activity kind, \
         \so no market pairs a production), 'SameCutNames' (names over 80 \
         \characters cut with their geography, as SimaPro \
@@ -1310,6 +1318,13 @@ description r = case r of
         \non-finite value, formula that does not read, process left without value, \
         \removing a name a formula reads, moving an allocation share. Refused on \
         \databases read from the engine's configuration, as edit_exchanges."
+    EditFlows ->
+        "Correct flows of a database. Today: their CAS number, which links a flow \
+        \to the factors of methods that name the same substance otherwise, so \
+        \scores may move. Holds for every process exchanging the flow. Answer: \
+        \casSet, casUnchanged (already that number), by flow id. Refused: a text \
+        \that is not a CAS number, a flow of a database this one depends on \
+        \(correct it there), databases read from the engine's configuration."
     ListScenarios ->
         "A database's scenarios: name and parameter values, as {process?, name, \
         \value}. To score one, send its values as a scoring request's parameters. \
@@ -2037,6 +2052,12 @@ params r = case r of
         [ pDatabase
         , Param "set_parameters" "array" Optional "Parameters of the database to add, or to replace under the same spelling. Each is {name} plus either value (with optional uncertainty) or formula, and optional unit and description."
         , Param "remove_parameters" "array" Optional "Names of the database's parameters to remove, after the ones set here. Refused while a formula still reads one."
+        , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
+        , pSource
+        ]
+    EditFlows ->
+        [ pDatabase
+        , Param "set_cas" "array" Required "One {flow, cas} per flow: its id (search_flows gives it, with the CAS it has) and its CAS number, as 7446-09-5."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

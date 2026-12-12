@@ -42,6 +42,7 @@ import Database.Author (
 import Database.Journal (
     Change (..),
     EditLine (..),
+    FlowLine (..),
     JournalEvent,
     JournalOp (..),
     Note,
@@ -50,6 +51,7 @@ import Database.Journal (
     Stated (..),
     noteText,
  )
+import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
     BiosphereFlow (..),
@@ -143,6 +145,8 @@ describeOp namer = \case
         ("Edited " <> activityNamed namer target, map (describeEdit namer) editLines)
     ParametersEdited parameterLines ->
         ("Changed " <> counted (length parameterLines) "database parameter" "database parameters", map describeParameterLine parameterLines)
+    FlowsEdited flowLines ->
+        ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
   where
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
     created act pid =
@@ -228,6 +232,10 @@ describeParameterLine (ParameterLine name parameter before) = case (before, para
     (Prior Nothing, Nothing) -> name <> " removed"
     (Prior (Just earlier), Just now) -> name <> " changed from " <> parameterValue earlier <> " to " <> parameterValue now
     (Prior (Just earlier), Nothing) -> name <> " removed (was " <> parameterValue earlier <> ")"
+
+describeFlowLine :: Namer -> FlowLine -> Text
+describeFlowLine namer (FlowLine flow cas before) =
+    "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
 
 parameterValue :: Parameter -> Text
 parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" " <>) (parameterUnit parameter)

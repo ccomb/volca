@@ -12,6 +12,7 @@ module RefusalReasonsSpec (spec) where
 
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..))
@@ -175,7 +176,7 @@ techFlow fid name unitId =
         , tfName = name
         , tfUnitId = unitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

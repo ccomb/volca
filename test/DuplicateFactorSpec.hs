@@ -6,6 +6,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
@@ -27,7 +28,7 @@ turpentineCF sub val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "soil" sub "")
-        , mcfCAS = Just "008006-64-2"
+        , mcfCAS = readCas "008006-64-2"
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -39,7 +40,7 @@ turpentine =
         , bfName = "turpentine"
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Just "008006-64-2"
+        , bfCAS = readCas "008006-64-2"
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Soil (Just "agricultural"))
         }

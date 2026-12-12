@@ -39,6 +39,7 @@ import Database.Author (
     SpreadEdit (..),
  )
 import GHC.Generics
+import SubstanceRegistry (CASNumber, Cas (..), casDefectText, readCas)
 import Types (
     AllocationProperty (..),
     BioDirection (..),
@@ -763,6 +764,53 @@ toParameterEdits :: ParametersEditRequest -> Either [Text] [(Text, Maybe Paramet
 toParameterEdits req = case partitionEithers (map toParameter (pqSetParameters req)) of
     ([], set) -> Right (map (fmap Just) set <> map (,Nothing) (pqRemoveParameters req))
     (errs, _) -> Left (concat errs)
+
+-- | The flows of a database to give a CAS number.
+data FlowsEditRequest = FlowsEditRequest
+    { fqSetCas :: [SetCasAPI]
+    , fqNote :: Maybe Text
+    -- ^ Why the change was made, kept in the database's history
+    , fqSource :: Maybe Source
+    -- ^ Where the numbers come from, kept beside the reason
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowsEditRequest)
+
+-- | The CAS number of one flow, for every process that exchanges it.
+data SetCasAPI = SetCasAPI
+    { stFlow :: Text
+    , stCas :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetCasAPI)
+
+-- | What an edit of a database's flows produced: the flows whose CAS number changed, and those that already had it.
+data FlowsEditResponse = FlowsEditResponse
+    { fosCasSet :: [Text]
+    , fosCasUnchanged :: [Text]
+    , fosTransient :: Bool
+    , fosWarnings :: [Text]
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowsEditResponse)
+
+-- | The numbers to give, as the domain takes them, or everything wrong with what was sent.
+toFlowEdits :: FlowsEditRequest -> Either [Text] [(UUID, CASNumber)]
+toFlowEdits req = case partitionEithers (map toFlowEdit (fqSetCas req)) of
+    ([], edits) -> Right edits
+    (errs, _) -> Left errs
+  where
+    toFlowEdit :: SetCasAPI -> Either Text (UUID, CASNumber)
+    toFlowEdit asked = (,) <$> flowNamed (stFlow asked) <*> numberOf (stCas asked)
+
+    flowNamed :: Text -> Either Text UUID
+    flowNamed flow = maybe (Left ("not a flow identifier: " <> flow)) Right (UUID.fromText flow)
+
+    numberOf :: Text -> Either Text CASNumber
+    numberOf stated = case readCas stated of
+        CasValid cas -> Right cas
+        CasInvalid raw defect -> Left (casDefectText raw defect)
+        CasAbsent -> Left "a CAS number is missing"
 
 {- | An input or a waste selector names a provider, or a flow and perhaps a
 location; a biosphere selector names a flow. Sending both a provider and a

@@ -28,6 +28,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import API.Routes (attributionOf, candidateOf, flowCandidates, readGroups)
@@ -110,7 +111,7 @@ fieldFlows =
             , bfName = name
             , bfUnitId = unitId kgUnit
             , bfSynonyms = M.empty
-            , bfCAS = cas
+            , bfCAS = foldMap readCas cas
             , bfSubstanceId = Nothing
             , bfCompartment = (`Compartment` Nothing) <$> medium
             }
@@ -315,7 +316,7 @@ spec = do
             amounts sol (fieldParts sol [keeping Nothing (Just (EmissionCriteria (Just (NameContains, "methane")) Nothing))]) `closeTo` [total - 2120, 40 + 80 + 2000]
 
         it "takes no flow named otherwise when the flows carry no CAS" $ do
-            let withoutCas = fields{dbBioFlows = M.map (\f -> f{bfCAS = Nothing}) (dbBioFlows fields)}
+            let withoutCas = fields{dbBioFlows = M.map (\f -> f{bfCAS = CasAbsent}) (dbBioFlows fields)}
             solver <- mkSolverFromDb withoutCas "fields"
             sol <- solved noDeps withoutCas "fields" solver 0
             let partsOf filters = emissionParts (masked (map (reachOf (EmissionBasis shippedGeographies fieldChemicals (dbBioFlows withoutCas) ("fields", 0) [] scalings)) filters)) scalings

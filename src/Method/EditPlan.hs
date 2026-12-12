@@ -52,6 +52,7 @@ import Method.Journal (
     Restore (..),
     describeFactor,
     oneCategory,
+    recordedAs,
     sameAddress,
  )
 import Method.Patch (applyMethodPatches, cfMatches, describePatch)
@@ -95,7 +96,7 @@ planEdit collection = \case
         (category, position, factor) <- locate collection target
         method <- oneCategory collection category
         let changed = factor{mcfValue = value}
-        case [other | (i, other) <- zip [0 ..] (methodFactors method), i /= position, other == changed] of
+        case [other | (i, other) <- zip [0 ..] (methodFactors method), i /= position, recordedAs changed other] of
             [] -> pure (SetFactor category factor value, EditEffect 1 (Just (mcfValue factor)) (Just value))
             _ ->
                 Left $

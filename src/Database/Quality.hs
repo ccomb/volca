@@ -48,7 +48,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Allocation (asAllocated, describeRefusal)
 import Numeric (showFFloat, showGFloat)
-import SubstanceRegistry (Cas (..), casDefectText, normalizeCAS, readCas)
+import SubstanceRegistry (Cas (..), casDefectText, casText, validCas)
 
 import Types (
     Activity (..),
@@ -790,7 +790,7 @@ qualityReport dbName db =
             isVolume (exchangeUnitId ex)
                 && (exchangeAmount ex < 0 || exchangeIsInput ex)
     isWater flow =
-        maybe False ((== "7732-18-5") . normalizeCAS) (bfCAS flow)
+        fmap casText (validCas (bfCAS flow)) == Just "7732-18-5"
             || startsWithField "Water" (bfName flow)
     isVolume uid = T.toLower (unitLabel uid) `elem` ["m3", "l"]
     -- "Disposal, polyethylene, 0.4% water, …" names a waste, not water.
@@ -837,10 +837,10 @@ qualityReport dbName db =
     -- uses it so it stays navigable. Flows the registry lists but no activity
     -- uses are inert and left out – the report scans what activities carry.
     allFlowCas =
-        [(tfId f, tfName f, cas) | f <- M.elems (sdbTechFlows db), Just cas <- [tfCAS f]]
-            <> [(bfId f, bfName f, cas) | f <- M.elems (sdbBioFlows db), Just cas <- [bfCAS f]]
-            <> [(wfId f, wfName f, cas) | f <- M.elems (sdbWasteFlows db), Just cas <- [wfCAS f]]
-    casApplicable = any (\(_, _, cas) -> readCas cas /= CasAbsent) allFlowCas
+        [(tfId f, tfName f, tfCAS f) | f <- M.elems (sdbTechFlows db)]
+            <> [(bfId f, bfName f, bfCAS f) | f <- M.elems (sdbBioFlows db)]
+            <> [(wfId f, wfName f, wfCAS f) | f <- M.elems (sdbWasteFlows db)]
+    casApplicable = any (\(_, _, cas) -> cas /= CasAbsent) allFlowCas
     flowRep =
         M.fromListWith
             min
@@ -849,8 +849,7 @@ qualityReport dbName db =
             , ex <- exchanges act
             ]
     casOffenders =
-        [ QualityOffender WarningSev pid name loc (Just flowName) ("CAS number " <> casDefectText cas defect)
-        | (fid, flowName, cas) <- allFlowCas
-        , CasInvalid _ defect <- [readCas cas]
+        [ QualityOffender WarningSev pid name loc (Just flowName) ("CAS number " <> casDefectText raw defect)
+        | (fid, flowName, CasInvalid raw defect) <- allFlowCas
         , Just (pid, name, loc) <- [M.lookup fid flowRep]
         ]

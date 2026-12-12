@@ -19,6 +19,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Matrix (Inventory)
@@ -51,7 +52,7 @@ mkFlow fid name uId =
         , bfName = name
         , bfUnitId = uId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -64,7 +65,7 @@ mkCF flowRef val =
         , mcfDirection = MT.Output
         , mcfValue = val
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

@@ -6,7 +6,7 @@ module EcoSpold.Parser2 (streamParseActivityAndFlowsFromFile, parseUnitConversio
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Control.Monad (mfilter, (<=<))
+import Control.Monad ((<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
@@ -27,7 +27,7 @@ import Database.Allocation (noExchangeShares)
 import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, deducedPriceProperty, docSection, isElement, joinParts, nonEmptyText)
 import qualified Expr
 import Progress (ProgressLevel (..), reportProgress)
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (Cas (..), readCas)
 import Types
 import qualified Xeno.DOM as XD
 import qualified Xeno.SAX as X
@@ -146,7 +146,7 @@ data ElementaryData = ElementaryData
     , edCompartments :: ![Text]
     , edSubcompartments :: ![Text]
     , edSynonyms :: !(M.Map Text (S.Set Text))
-    , edCAS :: !(Maybe Text)
+    , edCAS :: !Cas
     , edComment :: !(Maybe (Text, Text))
     , edVariableName :: !Text -- variableName attribute (referencable from other formulas in the dataset)
     , edMathRel :: !Text -- mathematicalRelation attribute (formula defining the amount)
@@ -980,7 +980,7 @@ parseWithXeno conversions xmlContent = do
                 | isElement tagName "intermediateExchange" =
                     InIntermediateExchange (IntermediateData "" Nothing "" "" "" Nothing "" M.empty Nothing M.empty "" "" noProperties emptyPendingParam)
                 | isElement tagName "elementaryExchange" =
-                    InElementaryExchange (ElementaryData "" Nothing "" "" "" Nothing [] [] M.empty Nothing Nothing "" "" emptyPendingParam)
+                    InElementaryExchange (ElementaryData "" Nothing "" "" "" Nothing [] [] M.empty CasAbsent Nothing "" "" emptyPendingParam)
                 | isElement tagName "text" && any (isElement "generalComment") (psPath cleanState) = InGeneralCommentText
                 -- Classification elements: don't switch context. Handled via psTextAccum + psPendingClassSystem.
                 -- Switching context here would destroy InIntermediateExchange when classifications appear inside exchanges.
@@ -1039,7 +1039,7 @@ parseWithXeno conversions xmlContent = do
                             | isElement name "unitId" && not isInsideProperty = edata{edUnitId = bsToText value}
                             | isElement name "inputGroup" = edata{edGroup = readInputGroup (bsToText value) <|> edGroup edata}
                             | isElement name "outputGroup" = edata{edGroup = readOutputGroup (bsToText value) <|> edGroup edata}
-                            | isElement name "casNumber" = edata{edCAS = nonEmptyCAS (bsToText value)}
+                            | isElement name "casNumber" = edata{edCAS = readCas (bsToText value)}
                             | isElement name "variableName" && not isInsideProperty = edata{edVariableName = bsToText value}
                             | isElement name "mathematicalRelation" && not isInsideProperty = edata{edMathRel = bsToText value}
                             | pathAt 1 "uncertainty" state && pathAt 2 "elementaryExchange" state = edata{edUncertainty = spreadAttribute state name value (edUncertainty edata)}
@@ -1154,7 +1154,7 @@ parseWithXeno conversions xmlContent = do
                                     , techProperties = idProperties idata
                                     , techSpread = spread
                                     }
-                            techFlow = TechnosphereFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) Nothing Nothing
+                            techFlow = TechnosphereFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) CasAbsent Nothing
                             wasteExchange =
                                 WasteExchange
                                     { waFlowId = flowUUID
@@ -1169,7 +1169,7 @@ parseWithXeno conversions xmlContent = do
                                     , waFormula = Nothing
                                     , waSpread = spread
                                     }
-                            wasteFlow = WasteFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) Nothing Nothing
+                            wasteFlow = WasteFlow flowUUID resolvedFlowName unitUUID (idSynonyms idata) CasAbsent Nothing
                             -- A waste-classified flow normally routes to the waste axis. The one
                             -- exception is the reference flow of a waste-treatment / market-for-waste
                             -- activity: it is itself waste (negative amount, outputGroup="0") yet it
@@ -1462,8 +1462,7 @@ data MasterFlow = MasterFlow
     , mfCompartment :: !Text
     , mfSubcompartment :: !Text
     , mfUnit :: !Text
-    , mfCAS :: !(Maybe Text)
-    -- ^ As the file writes it, padding included; 'Nothing' when it states none.
+    , mfCAS :: !Cas
     }
     deriving (Eq, Show)
 
@@ -1486,7 +1485,7 @@ parseElementaryExchanges bytes = do
                 , mfCompartment = top
                 , mfSubcompartment = fromMaybe "" (englishText "subcompartment" compartment)
                 , mfUnit = unit
-                , mfCAS = mfilter (not . T.null) (T.strip . bsToText <$> lookup "casNumber" (XD.attributes node))
+                , mfCAS = foldMap (readCas . bsToText) (lookup "casNumber" (XD.attributes node))
                 }
     required element node = maybe (Left ("elementary exchange without an English " <> show element)) Right (englishText element node)
 

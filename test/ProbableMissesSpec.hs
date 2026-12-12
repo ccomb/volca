@@ -10,6 +10,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
@@ -35,7 +36,7 @@ line name medium sub val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment medium sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -47,7 +48,7 @@ flowAt i name medium sub =
         , bfName = name
         , bfUnitId = kgId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment medium sub)
         }
@@ -90,17 +91,17 @@ spec = describe "probableMisses" $ do
 
     it "reads a CAS line the method lets stand for one substance" $ do
         let cfs = [(withCas (line "Ammonia" "air" "urban" 3.02), Just (Resolution urbanFlow ByCAS))]
-            urbanFlow = (flowAt 2 "Ammonia" Air (Just "urban")){bfCAS = Just "7664-41-7"}
-            renamed = (flowAt 3 "Ammonia, as N" Air (Just "indoor")){bfCAS = Just "7664-41-7"}
+            urbanFlow = (flowAt 2 "Ammonia" Air (Just "urban")){bfCAS = readCas "7664-41-7"}
+            renamed = (flowAt 3 "Ammonia, as N" Air (Just "indoor")){bfCAS = readCas "7664-41-7"}
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(renamed, 0.02)]) `shouldBe` [0.02 * 3.02]
 
     it "names a resource whose CAS line the method writes only at unspecified" $ do
         -- The resource reads a line of its own name there, not a CAS line:
         -- the score misses it, so the miss is named.
         let cas = Just "7553-56-2"
-            named = (flowAt 2 "Iodine, in brine" NaturalResource (Just "unspecified")){bfCAS = cas}
-            asked = (flowAt 3 "Iodine" NaturalResource (Just "in water")){bfCAS = cas}
-            cfs = [((line "Iodine, in brine" "natural resource" "unspecified" 3.0){mcfCAS = cas}, Just (Resolution named ByCAS))]
+            named = (flowAt 2 "Iodine, in brine" NaturalResource (Just "unspecified")){bfCAS = foldMap readCas cas}
+            asked = (flowAt 3 "Iodine" NaturalResource (Just "in water")){bfCAS = foldMap readCas cas}
+            cfs = [((line "Iodine, in brine" "natural resource" "unspecified" 3.0){mcfCAS = foldMap readCas cas}, Just (Resolution named ByCAS))]
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(asked, 1)]) `shouldBe` [3.0]
 
     it "names nothing through a CAS the method tells apart by name" $ do
@@ -109,7 +110,7 @@ spec = describe "probableMisses" $ do
                 [ (withWater (line "Water, lake" "natural resource" "in water" 1.0), Just (Resolution (waterAt 2 "Water, lake") ByCAS))
                 , (withWater (line "Water, river" "natural resource" "in water" 2.0), Just (Resolution (waterAt 3 "Water, river") ByCAS))
                 ]
-            well = (flowAt 4 "Water, well" NaturalResource (Just "in ground")){bfCAS = Just "7732-18-5"}
+            well = (flowAt 4 "Water, well" NaturalResource (Just "in ground")){bfCAS = readCas "7732-18-5"}
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(well, 1)]) `shouldBe` []
 
     it "names nothing for a flow a regionalized table characterizes" $ do
@@ -126,6 +127,6 @@ spec = describe "probableMisses" $ do
         it "keeps every miss beside a zero score" $
             map pmUpTo (missesWorthSaying 0 found) `shouldBe` [0.02 * 3.02]
   where
-    withCas cf = cf{mcfCAS = Just "7664-41-7"}
-    withWater cf = cf{mcfCAS = Just "7732-18-5", mcfDirection = Input}
-    waterAt i name = (flowAt i name NaturalResource (Just "in water")){bfCAS = Just "7732-18-5"}
+    withCas cf = cf{mcfCAS = readCas "7664-41-7"}
+    withWater cf = cf{mcfCAS = readCas "7732-18-5", mcfDirection = Input}
+    waterAt i name = (flowAt i name NaturalResource (Just "in water")){bfCAS = readCas "7732-18-5"}

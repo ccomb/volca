@@ -74,6 +74,7 @@ import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Writt
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
 import EcoSpold.Common (Period (..), deducedPriceProperty, joinParts, showFFloatTrim, statedPeriod)
 import qualified Expr
+import SubstanceRegistry (casText, validCas)
 import Types
 
 {- | Volatile, non-semantic metadata that the parser ignores: the tool that
@@ -680,8 +681,8 @@ renderBiosphere env lf ex =
   where
     flowId = bioFlowId ex
     justName f = let n = bfName f in if T.null n then Nothing else Just n
-    casAttr = case reBioFlow env flowId >>= bfCAS of
-        Just cas -> " casNumber=\"" <> escapeAttr cas <> "\""
+    casAttr = case reBioFlow env flowId >>= validCas . bfCAS of
+        Just cas -> " casNumber=\"" <> escapeAttr (casText cas) <> "\""
         Nothing -> ""
     openTag =
         "      <elementaryExchange elementaryExchangeId=\""

@@ -35,6 +35,7 @@ import API.DatabaseHandlers (
     editActivitiesHandler,
     editDatabaseParametersHandler,
     editExchangesHandler,
+    editFlowsHandler,
     finalizeDatabaseHandler,
     getDatabases,
     installMethodCollectionHandler,
@@ -67,6 +68,7 @@ import API.Types (
     ExchangeEditRequest (..),
     FactorEditOp (..),
     FactorEditRequest (..),
+    FlowsEditRequest (..),
     ParametersEditRequest (..),
     RelinkRequest (..),
     ScenarioSaveRequest (..),
@@ -144,6 +146,7 @@ mutatingHandlers =
     , ("edit-activities", run (editActivitiesHandler "nope" (ActivitiesEditRequest [] Nothing Nothing)))
     , ("supply-missing", run (supplyMissingHandler "nope" (SupplyMissingRequest "barley" Nothing "a_b" Nothing Nothing)))
     , ("edit-database-parameters", run (editDatabaseParametersHandler "nope" (ParametersEditRequest [] [] Nothing Nothing)))
+    , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] Nothing Nothing)))
     , ("save-scenario", run (saveScenarioHandler "nope" "high salt" (ScenarioSaveRequest [])))
     , ("drop-scenario", run (dropScenarioHandler "nope" "high salt"))
     , ("set-data-path", run (setDataPathHandler "nope" Null))
@@ -260,7 +263,7 @@ spec = do
 
     describe "Resource registry" $
         it "counts exactly the operations that change shared state as mutations" $
-            filter resourceMutates allResources `shouldBe` [LoadDatabase, UnloadDatabase, DeriveDatabase, CreateDatabase, CreateActivities, EditExchanges, EditActivities, SupplyMissing, EditDatabaseParameters, SaveScenario, DropScenario, LoadMethodCollection, CopyMethodCollection, CreateMethodCollection, EditMethodFactors, EditMethodCategories, EditMethodScoringSets, UndoMethodEdit]
+            filter resourceMutates allResources `shouldBe` [LoadDatabase, UnloadDatabase, DeriveDatabase, CreateDatabase, CreateActivities, EditExchanges, EditActivities, SupplyMissing, EditDatabaseParameters, EditFlows, SaveScenario, DropScenario, LoadMethodCollection, CopyMethodCollection, CreateMethodCollection, EditMethodFactors, EditMethodCategories, EditMethodScoringSets, UndoMethodEdit]
 
     describe "REST handlers under read_only" $ do
         it "refuse every mutating endpoint with 403" $

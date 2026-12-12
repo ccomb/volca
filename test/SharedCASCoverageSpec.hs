@@ -32,12 +32,13 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
+import TestHelpers (casNumber)
 
 import Method.Mapping
 import Method.ParserSimaPro (parseSimaProMethodCSVBytes)
 import Method.SimaProScoring (SimaProMethodFile (..))
 import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), Subcompartment (..))
-import SubstanceRegistry (CASNumber (..))
+import SubstanceRegistry (Cas (..), readCas)
 import SynonymDB (buildFromPairs, emptySynonymDB, normalizeName)
 import Types (
     BiosphereFlow (..),
@@ -66,7 +67,7 @@ mkWaterFlow i name medium =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Just waterCAS
+        , bfCAS = readCas waterCAS
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment medium Nothing)
         }
@@ -81,7 +82,7 @@ mkWaterCF name medium dir val =
         , mcfDirection = dir
         , mcfValue = val
         , mcfCompartment = Just (Compartment medium "" "")
-        , mcfCAS = Just waterCAS
+        , mcfCAS = readCas waterCAS
         , mcfUnit = "m3"
         , mcfConsumerLocation = Nothing
         }
@@ -152,7 +153,7 @@ mapCtx =
     MapContext
         { mcBioFlowsByUUID = flowDB
         , mcBioFlowsByName = FlowsByName M.empty
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(waterCAS, allFlows)]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(casNumber waterCAS, allFlows)]
         , mcSynonymDB = emptySynonymDB
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -185,7 +186,7 @@ mkMethane i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Just methaneCAS
+        , bfCAS = readCas methaneCAS
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -219,7 +220,7 @@ biogenicMethaneMethod =
             , mcfDirection = Output
             , mcfValue = val
             , mcfCompartment = Just (Compartment "air" "" "")
-            , mcfCAS = Just methaneCAS
+            , mcfCAS = readCas methaneCAS
             , mcfUnit = "kg CO2 eq"
             , mcfConsumerLocation = Nothing
             }
@@ -234,7 +235,7 @@ carbonSynonyms =
                 M.fromListWith
                     (++)
                     [(normalizeName (bfName f), [f]) | f <- [methaneNonFossil, methaneFossil]]
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(methaneCAS, [methaneNonFossil, methaneFossil])]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(casNumber methaneCAS, [methaneNonFossil, methaneFossil])]
         , mcSynonymDB = buildFromPairs [("Methane, biogenic", "Methane, non-fossil")]
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -293,7 +294,7 @@ mkAirFlow i name sub =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air (if sub == "" then Nothing else Just sub))
         }
@@ -306,7 +307,7 @@ mkAirCF name sub val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -374,7 +375,7 @@ acrCAS = "107-13-1"
 -- method even misspells it), whose CFs diverge wildly by subcompartment:
 -- indoor air is 100x the unspecified value.
 acrFlow :: BiosphereFlow
-acrFlow = (mkAirFlow 21 "Acrylonitrile" "urban air close to ground"){bfCAS = Just acrCAS}
+acrFlow = (mkAirFlow 21 "Acrylonitrile" "urban air close to ground"){bfCAS = readCas acrCAS}
 
 acrMethod :: Method
 acrMethod =
@@ -386,8 +387,8 @@ acrMethod =
         , methodCategory = "Test"
         , methodMethodology = Nothing
         , methodFactors =
-            [ (mkAirCF "acryolonitrile" "indoor" 100){mcfCAS = Just acrCAS}
-            , (mkAirCF "acryolonitrile" "" 1){mcfCAS = Just acrCAS}
+            [ (mkAirCF "acryolonitrile" "indoor" 100){mcfCAS = readCas acrCAS}
+            , (mkAirCF "acryolonitrile" "" 1){mcfCAS = readCas acrCAS}
             ]
         }
 
@@ -396,7 +397,7 @@ acrCtx =
     MapContext
         { mcBioFlowsByUUID = M.fromList [(bfId acrFlow, acrFlow)]
         , mcBioFlowsByName = FlowsByName M.empty
-        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(acrCAS, [acrFlow])]
+        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(casNumber acrCAS, [acrFlow])]
         , mcSynonymDB = emptySynonymDB
         , mcActivities = M.empty
         , mcPlacing = mempty
@@ -416,8 +417,8 @@ acrRegionalMethod =
         , methodCategory = "Test"
         , methodMethodology = Nothing
         , methodFactors =
-            [ atLocation "FR" ((mkAirCF "acryolonitrile" "indoor" 100){mcfCAS = Just acrCAS})
-            , atLocation "FR" ((mkAirCF "acryolonitrile" "" 1){mcfCAS = Just acrCAS})
+            [ atLocation "FR" ((mkAirCF "acryolonitrile" "indoor" 100){mcfCAS = readCas acrCAS})
+            , atLocation "FR" ((mkAirCF "acryolonitrile" "" 1){mcfCAS = readCas acrCAS})
             ]
         }
 
@@ -475,9 +476,9 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "routes a location-bearing CAS-matched CF to mtRegionalCasCF only" $ do
             mappings <- mapMethodFlows mapCtx regionalCasMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            M.lookup (CASNumber waterCAS, Just NaturalResource, Subcompartment "") (mtRegionalCasCF tables)
+            M.lookup (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 9 (CFUnit "m3"))])
-            M.member (CASNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables) `shouldBe` False
+            M.member (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables) `shouldBe` False
 
         it "keeps regionalized UUID-matched rows out of mtUuidCF" $ do
             mappings <- mapMethodFlows mapCtx uuidRegionalMethod
@@ -521,9 +522,9 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
                 Right coll -> do
                     mappings <- concat <$> mapM (mapMethodFlows mapCtx) (smfMethods coll)
                     let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-                    M.lookup (CASNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables)
+                    M.lookup (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables)
                         `shouldBe` Nothing
-                    M.lookup (CASNumber waterCAS, Just Water, Subcompartment "") (mtCasCF tables)
+                    M.lookup (casNumber waterCAS, Just Water, Subcompartment "") (mtCasCF tables)
                         `shouldBe` Nothing
 
     describe "a line written for the whole medium covers what the substance leaves unwritten" $ do
@@ -555,16 +556,16 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "keeps each subcompartment's factor apart" $ do
             -- A line enters the bridge through a flow that reads it, so the
             -- database needs one at "indoor" for that line to be there.
-            let indoor = (mkAirFlow 22 "Acrylonitrile" "indoor"){bfCAS = Just acrCAS}
+            let indoor = (mkAirFlow 22 "Acrylonitrile" "indoor"){bfCAS = readCas acrCAS}
                 ctx =
                     acrCtx
                         { mcBioFlowsByUUID = M.insert (bfId indoor) indoor (mcBioFlowsByUUID acrCtx)
-                        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(acrCAS, [acrFlow, indoor])]
+                        , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(casNumber acrCAS, [acrFlow, indoor])]
                         }
             mappings <- mapMethodFlows ctx acrMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            fmap (fmap teCF) (M.lookup (CASNumber acrCAS, Just Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
-            fmap (fmap teCF) (M.lookup (CASNumber acrCAS, Just Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Just Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Just Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
 
         it "reaches an urban flow with the line for the whole medium, not the indoor one" $ do
             mappings <- mapMethodFlows acrCtx acrMethod
@@ -575,5 +576,5 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "the regional bridge keeps each subcompartment apart per location too" $ do
             mappings <- mapMethodFlows acrCtx acrRegionalMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            M.lookup (CASNumber acrCAS, Just Air, Subcompartment "") (mtRegionalCasCF tables)
+            M.lookup (casNumber acrCAS, Just Air, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 1 (CFUnit "kg"))])

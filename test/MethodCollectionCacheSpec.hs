@@ -20,6 +20,7 @@ the assertion fails.
 module MethodCollectionCacheSpec (spec) where
 
 import qualified Data.Map.Strict as M
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import Config (defaultConfig)
@@ -60,7 +61,7 @@ fossilsCF cfValue =
         , mcfDirection = Output
         , mcfValue = cfValue
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "MJ"
         , mcfConsumerLocation = Nothing
         }

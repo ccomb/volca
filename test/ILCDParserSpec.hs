@@ -16,6 +16,7 @@ import qualified Expr
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
 import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReadParameters (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, formulaSaid, lineReading, parseILCDDirectory, parseProcessXML, readParameters)
+import SubstanceRegistry (readCas)
 import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -516,7 +517,7 @@ spec = do
         it "CO2 has CAS number 124-38-9" $ do
             Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared "test-data/SAMPLE.ilcd"
             let co2uuid = read "aaaaaaaa-0000-0000-0000-000000000003"
-            fmap bfCAS (M.lookup co2uuid (sdbBioFlows db)) `shouldBe` Just (Just "124-38-9")
+            fmap bfCAS (M.lookup co2uuid (sdbBioFlows db)) `shouldBe` Just (readCas "124-38-9")
 
         it "activity has two exchanges" $ do
             Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared "test-data/SAMPLE.ilcd"

@@ -6,6 +6,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
@@ -30,7 +31,7 @@ baseCF name val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -42,7 +43,7 @@ mkFlow i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -122,8 +123,8 @@ spec = do
              in scoreIn tables "Ammonia, FR" `shouldBe` Nothing
         it "gets no factor lent through a CAS number either" $
             let cas = "7664-41-7"
-                line = (baseCF "Azane" 11.5){mcfCAS = Just cas}
-                flow = (mkFlow 99 "Ammonia, FR"){bfCAS = Just cas}
+                line = (baseCF "Azane" 11.5){mcfCAS = readCas cas}
+                flow = (mkFlow 99 "Ammonia, FR"){bfCAS = readCas cas}
                 tablesWith collection =
                     buildMethodTables (Placing mempty (methodVocabulary mempty (line : collection))) defaultUnitConfig M.empty [(line, Just (Resolution flow ByCAS))]
                 score tables = fmap cfValue (lookupCFForFlow M.empty tables (mkUUID 98) (Just flow{bfId = mkUUID 98}))

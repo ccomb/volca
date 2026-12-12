@@ -14,6 +14,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (readCas, validCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
@@ -36,7 +37,7 @@ mkFlow i name =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = methane
+        , bfCAS = foldMap readCas methane
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -50,7 +51,7 @@ landTransformation =
         , mcfDirection = Output
         , mcfValue = 29.8
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = methane
+        , mcfCAS = foldMap readCas methane
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -81,7 +82,7 @@ factors synDB flows = do
         MapContext
             { mcBioFlowsByUUID = M.fromList [(bfId f, f) | f <- flows]
             , mcBioFlowsByName = FlowsByName $ M.fromListWith (++) [(normalizeName (bfName f), [f]) | f <- flows]
-            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [bfCAS f]]
+            , mcBioFlowsByCAS = FlowsByCAS $ M.fromListWith (++) [(cas, [f]) | f <- flows, Just cas <- [validCas (bfCAS f)]]
             , mcSynonymDB = synDB
             , mcActivities = M.empty
             , mcPlacing = mempty

@@ -14,6 +14,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Types (
@@ -323,6 +324,54 @@ spec = describe "Service.Compare" $ do
             c <- compareVersions [row 1 wheat "wheat production" []] [row 2 (productFlow 200 "wheat grain {FR} U") "wheat production {FR}" []]
             (dbcAddedCount c, dbcRemovedCount c, map pamMatch (dbcUnchanged c) <> map chaMatch (dbcChanged c)) `shouldBe` (0, 0, [SameNames])
 
+        it "pairs a process whose name and product name changed by the identifier of its activity, and says the rename once" $ do
+            c <-
+                compareVersions
+                    [row 1 wheat "wheat production" [buys 2 barley 1], row 2 barley "Barleygrain" [emits co2 kg 1]]
+                    [row 1 wheat "wheat production" [buys 2 renamedBarley 1], row 2 renamedBarley "Barley, grain" [emits co2 kg 1]]
+            counts c `shouldBe` (0, 0, 1, 0, 1)
+            map chaMatch (dbcChanged c) `shouldBe` [SameActivityId]
+            comparison <- onlyChange c
+            acmpSummary comparison `shouldBe` [ActivityNameChanged "Barleygrain" "Barley, grain", ProductNameChanged "barley grain" "Barley, grain"]
+            acmpExchanges comparison `shouldBe` []
+
+        it "says how much more is bought of a renamed product, on the line that buys it" $ do
+            c <-
+                compareVersions
+                    [row 1 wheat "wheat production" [buys 2 barley 1], row 2 barley "Barleygrain" []]
+                    [row 1 wheat "wheat production" [buys 2 renamedBarley 3], row 2 renamedBarley "Barley, grain" []]
+            [change | changed <- dbcChanged c, change <- map ecChange (acmpExchanges (chaComparison changed))]
+                `shouldBe` [LineChanged SameSupplier (Quantity 1 "kg") (Quantity 3 "kg")]
+
+        it "pairs a renamed process by its identifier even when another took its old name" $ do
+            c <-
+                compareVersions
+                    [row 1 barley "Barleygrain" []]
+                    [row 1 renamedBarley "Barley, grain" [], row 2 barley "Barleygrain" []]
+            map (\p -> (chaMatch p, prsProcessId (acmpOther (chaComparison p)))) (dbcChanged c) `shouldBe` [(SameActivityId, pid 1 renamedBarley)]
+            map prsProcessId (dbcAdded c) `shouldBe` [pid 2 barley]
+
+        -- The identifier of an activity names none of its products: which of two
+        -- became which is the names' to say.
+        it "leaves the products of an activity that makes several to the looser rungs" $ do
+            c <-
+                compareVersions
+                    [row 1 rye "rye production" [], row 1 barley "rye production" []]
+                    [row 1 (productFlow 510 "rye grain") "rye production" [], row 1 (productFlow 310 "barley grain") "rye production" []]
+            (dbcAmbiguousCount c, map pamMatch (dbcUnchanged c)) `shouldBe` (0, [SameNames, SameNames])
+
+        it "pairs no renamed process by an activity that keeps its coproducts together" $ do
+            let withOat = [(buysUnlinked oat 1){techRole = Coproduct}]
+            c <- compareVersions [row 1 barley "Barleygrain" withOat] [row 1 renamedBarley "Barley, grain" withOat]
+            counts c `shouldBe` (1, 1, 0, 0, 0)
+
+        it "takes no product for another when an activity that makes several drops one" $ do
+            c <-
+                compareVersions
+                    [row 1 wheat "mixed production" [], row 1 barley "mixed production" []]
+                    [row 1 wheat "mixed production" [], row 1 oat "mixed production" []]
+            (map prsProcessId (dbcRemoved c), map prsProcessId (dbcAdded c)) `shouldBe` ([pid 1 barley], [pid 1 oat])
+
         it "pairs a renamed activity by its product" $ do
             c <- compareVersions [row 1 barley "barley production" []] [row 2 barley "barley grain production" []]
             map chaMatch (dbcChanged c) `shouldBe` [SameProduct]
@@ -516,14 +565,16 @@ bioFlow n name =
         , bfName = name
         , bfUnitId = unitId kg
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }
 
-wheat, barley, oat, rye, maize :: TechnosphereFlow
+wheat, barley, renamedBarley, oat, rye, maize :: TechnosphereFlow
 wheat = productFlow 100 "wheat grain"
 barley = productFlow 300 "barley grain"
+-- The product of one process, renamed, under the identifier a format minting it from the name gives it.
+renamedBarley = productFlow 301 "Barley, grain"
 oat = productFlow 400 "oat grain"
 rye = productFlow 500 "rye grain"
 
@@ -542,7 +593,7 @@ productFlow n name =
         , tfName = name
         , tfUnitId = unitId kg
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

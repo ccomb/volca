@@ -11,6 +11,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.UUID (nil)
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import Database.Export (parseMethodExportFormat)
@@ -28,7 +29,7 @@ mkCF name comp v =
         , mcfDirection = Output
         , mcfValue = v
         , mcfCompartment = comp
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -164,7 +165,7 @@ spec = describe "Method.WriterSimaPro" $ do
                     out `shouldSatisfy` T.isInfixOf "Raw;(unspecified);Transformation, to annual crop"
 
         it "pads a normalized CAS back to SimaPro's 6-digit first segment" $ do
-            let cf = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1){mcfCAS = Just "124-38-9"}
+            let cf = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1){mcfCAS = readCas "124-38-9"}
             case serialize (collection [mkMethod "Climate change" [cf]]) of
                 Left err -> expectationFailure (T.unpack err)
                 Right (out, _) -> out `shouldSatisfy` T.isInfixOf "Air;(unspecified);Carbon dioxide;000124-38-9;1;kg"

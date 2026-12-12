@@ -9,6 +9,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (Cas (..), readCas)
 import System.Directory (copyFile, createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -39,7 +40,7 @@ minimalFlow fid name =
         , tfName = name
         , tfUnitId = UUID.nil
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -106,7 +107,7 @@ minimalWaste fid name syns =
         , wfName = name
         , wfUnitId = UUID.nil
         , wfSynonyms = M.singleton "en" (S.fromList syns)
-        , wfCAS = Nothing
+        , wfCAS = CasAbsent
         , wfSubstanceId = Nothing
         }
 
@@ -311,19 +312,26 @@ spec = do
     -- -----------------------------------------------------------------------
     describe "duplicate keys inside a harvest and between harvests" $ do
         it "keeps the last dataset read, inside one reader's share" $ do
-            let a = (minimalFlow flowUUID1 "flow-a"){tfCAS = Just "7732-18-5"}
+            let a = (minimalFlow flowUUID1 "flow-a"){tfCAS = readCas "7732-18-5"}
                 b = minimalFlow flowUUID1 "flow-b"
                 harvest = harvestOf [share "activity-a" [a], share "activity-b" [b]]
             fmap tfName (M.lookup flowUUID1 (hvTechFlows harvest)) `shouldBe` Just "flow-b"
             -- The loser is not lost entirely: its CAS fills the gap.
-            fmap tfCAS (M.lookup flowUUID1 (hvTechFlows harvest)) `shouldBe` Just (Just "7732-18-5")
+            fmap tfCAS (M.lookup flowUUID1 (hvTechFlows harvest)) `shouldBe` Just (readCas "7732-18-5")
 
         it "keeps the first reader's flow, when two shares meet" $ do
             let a = minimalFlow flowUUID1 "flow-a"
-                b = (minimalFlow flowUUID1 "flow-b"){tfCAS = Just "7732-18-5"}
+                b = (minimalFlow flowUUID1 "flow-b"){tfCAS = readCas "7732-18-5"}
                 merged = harvestOf [share "activity-a" [a]] <> harvestOf [share "activity-b" [b]]
             fmap tfName (M.lookup flowUUID1 (hvTechFlows merged)) `shouldBe` Just "flow-a"
-            fmap tfCAS (M.lookup flowUUID1 (hvTechFlows merged)) `shouldBe` Just (Just "7732-18-5")
+            fmap tfCAS (M.lookup flowUUID1 (hvTechFlows merged)) `shouldBe` Just (readCas "7732-18-5")
+
+        it "keeps a CAS number over the text one dataset wrote in its place" $ do
+            let wrong = (minimalFlow flowUUID1 "flow"){tfCAS = readCas "0"}
+                right = (minimalFlow flowUUID1 "flow"){tfCAS = readCas "7732-18-5"}
+                inside a b = harvestOf [share "activity-a" [a], share "activity-b" [b]]
+            map (fmap tfCAS . M.lookup flowUUID1 . hvTechFlows) [inside wrong right, inside right wrong]
+                `shouldBe` replicate 2 (Just (readCas "7732-18-5"))
 
         it "keeps one entry of the literature for a source several datasets cite" $ do
             let cited = LibraryDocument "Overview and Methodology" "" [DocSection "Description" "Frischknecht R. (2007). Overview and Methodology."] []

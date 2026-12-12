@@ -15,6 +15,7 @@ import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), statedCas)
 import Test.Hspec
 
 import Database.FlowTarget
@@ -64,7 +65,7 @@ factor ref name unit =
         , mcfDirection = Output
         , mcfValue = 1
         , mcfCompartment = Just (Compartment "air" "unspecified" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unit
         , mcfConsumerLocation = Nothing
         }
@@ -89,19 +90,19 @@ spec = do
             map VT.bfCompartment (ftFlows target)
                 `shouldBe` [Just (VT.Compartment Air (Just "urban air close to ground")), Just (VT.Compartment NaturalResource (Just "in ground"))]
         it "keeps identifiers, names and CAS numbers" $
-            map (\f -> (bfId f, bfName f, bfCAS f)) (ftFlows target)
-                `shouldBe` [(uuid idA, "Mercury II", Just "007439-97-6"), (uuid idB, "Gravel", Nothing)]
+            map (\f -> (bfId f, bfName f, statedCas (bfCAS f))) (ftFlows target)
+                `shouldBe` [(uuid idA, "Mercury II", Just "7439-97-6"), (uuid idB, "Gravel", Nothing)]
         it "holds the unit of every flow" $
             map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True, True]
         it "says nothing when every flow is kept" $
             leftOut `shouldBe` []
         it "leaves out a flow whose compartment names no medium, and says so" $ do
-            let odd' = MasterFlow idA "Odd" "nonsense" "" "kg" Nothing
+            let odd' = MasterFlow idA "Odd" "nonsense" "" "kg" CasAbsent
                 t = flowTargetFromMaster "list" (odd' : drop 1 masters)
             map bfName (ftFlows t) `shouldBe` ["Gravel"]
             ftLeftOut t `shouldSatisfy` any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s)
         it "leaves out a flow whose identifier is not a UUID, and says so" $ do
-            let bad = MasterFlow "not-a-uuid" "Bad" "air" "" "kg" Nothing
+            let bad = MasterFlow "not-a-uuid" "Bad" "air" "" "kg" CasAbsent
                 t = flowTargetFromMaster "list" (bad : drop 1 masters)
             map bfName (ftFlows t) `shouldBe` ["Gravel"]
             ftLeftOut t `shouldSatisfy` any (\s -> "not-a-uuid" `T.isInfixOf` s && "Bad" `T.isInfixOf` s)

@@ -16,15 +16,14 @@ a bad bridge fails CI here instead of silently corrupting scores:
 module RegistryLintSpec (spec) where
 
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isDigit, ord)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Test.Hspec
 
-import SubstanceRegistry (normalizeCAS)
+import SubstanceRegistry (casText, readCas, validCas)
 import SynonymDB (
     BridgeDirection (..),
     RegistryRow (..),
@@ -329,9 +328,8 @@ originQualifiers = S.fromList . concatMap families
     lulucPhrases =
         ["land transformation", "land use change", "soil or biomass stock"]
 
-{- | CAS numbers declared for a class's member names, in canonical form
-('normalizeCAS' strips ecoinvent-style zero-padding, so padded spellings of one
-substance count as one CAS). A row's CAS applies to both endpoints of its
+{- | CAS numbers declared for a class's member names, in canonical form, so
+padded spellings of one substance count as one CAS. A row's CAS applies to both endpoints of its
 bridge (the bridge asserts one substance), keyed by normalized name to line up
 with the class members.
 -}
@@ -341,24 +339,12 @@ classCas rows cls = S.unions (mapMaybe (`M.lookup` byName) cls)
     byName =
         M.fromListWith
             S.union
-            [ (n, S.singleton (normalizeCAS cas))
+            [ (n, S.singleton (casText cas))
             | r <- rows
-            , Just cas <- [rrCas r]
+            , Just cas <- [validCas . readCas =<< rrCas r]
             , n <- [normalizeName (seA (rrEdge r)), normalizeName (seB (rrEdge r))]
             ]
 
-{- | CAS format @NNNNNNN-NN-N@ (2-7 digits, 2 digits, check digit): the check
-digit is the mod-10 weighted sum of the other digits, weighted 1.. from the
-right. Catches transcription typos at commit time.
--}
+-- | Catches transcription typos at commit time.
 casValid :: Text -> Bool
-casValid t = case traverse digits (T.splitOn "-" t) of
-    Just [body, mid, [check]] ->
-        between 2 7 (length body)
-            && length mid == 2
-            && sum (zipWith (*) [1 ..] (reverse (body <> mid))) `mod` 10 == check
-    _ -> False
-  where
-    digits = traverse digitVal . T.unpack
-    digitVal ch = if isDigit ch then Just (ord ch - ord '0') else Nothing
-    between lo hi n = lo <= n && n <= hi
+casValid = isJust . validCas . readCas

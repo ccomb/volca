@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -20,7 +22,7 @@ module SubstanceRegistry (
     equivalenceClasses,
 
     -- * Typed-edge model (the registry's substance layer)
-    CASNumber (..),
+    CASNumber,
     FlowUUID (..),
     NormName (..),
     SourceId (..),
@@ -37,33 +39,37 @@ module SubstanceRegistry (
     Cas (..),
     CasDefect (..),
     readCas,
+    validCas,
+    statedCas,
     casText,
     casDefectText,
 
     -- * CAS enrichment
-    normalizeCAS,
-    nonEmptyCAS,
-    casKey,
     casBindings,
     casBindingsFromEdges,
 
     -- * On-disk format
-    KeyNormalizers (..),
     parseSubstanceEdges,
 ) where
 
+import Control.DeepSeq (NFData)
+import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (digitToInt, intToDigit, isDigit, isSpace)
 import Data.Csv (HasHeader (..), decode)
 import qualified Data.Graph as G
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
+import Data.OpenApi (ToSchema (..))
+import Data.Proxy (Proxy (..))
 import qualified Data.Set as S
+import Data.Store (Store)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Tree as Tree
 import Data.UUID (UUID, fromText)
 import qualified Data.Vector as V
+import GHC.Generics (Generic)
 import Text.Read (readMaybe)
 
 {- | Connected components of the undirected graph whose edges are the given
@@ -95,9 +101,12 @@ equivalenceClasses pairs =
     nodeOf :: G.Vertex -> a
     nodeOf v = let (n, _, _) = fromVertex v in n
 
--- | A CAS registry number (e.g. @50-00-0@). A global substance anchor.
+{- | A CAS registry number (e.g. @50-00-0@), a global substance anchor. Always in
+canonical spelling, with the check digit its other digits call for: its
+constructor stays in here, so 'readCas' is the only way to one.
+-}
 newtype CASNumber = CASNumber Text
-    deriving (Eq, Ord, Show)
+    deriving (Eq, Ord, Show, Generic, NFData, Store)
 
 -- | An elementary-flow UUID. Globally unique, so also a global anchor.
 newtype FlowUUID = FlowUUID UUID
@@ -227,18 +236,45 @@ written @0@ is an error of the source, and stays visible as one.
 data Cas
     = CasAbsent
     | -- | Always in canonical spelling: 'readCas' is what makes one.
-      CasValid CASNumber
+      CasValid !CASNumber
     | -- | The text as the source wrote it, and what is wrong with it.
-      CasInvalid Text CasDefect
-    deriving (Eq, Show)
+      CasInvalid !Text !CasDefect
+    deriving (Eq, Show, Generic, NFData, Store)
+
+{- | What several statements of one flow's CAS come to: a number before a text
+that is not one, and either before nothing; between two of a kind, the left
+one. A source that errs on one line and is right on another is right.
+-}
+instance Semigroup Cas where
+    a@(CasValid _) <> _ = a
+    a@(CasInvalid _ _) <> b = case b of
+        CasValid _ -> b
+        CasInvalid _ _ -> a
+        CasAbsent -> a
+    CasAbsent <> b = b
+
+instance Monoid Cas where
+    mempty = CasAbsent
+
+-- | The text a flow states ('statedCas'), or null.
+instance ToJSON Cas where
+    toJSON = toJSON . statedCas
+    toEncoding = toEncoding . statedCas
+
+instance FromJSON Cas where
+    parseJSON = fmap (maybe CasAbsent readCas) . parseJSON
+    omittedField = Just CasAbsent
+
+instance ToSchema Cas where
+    declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy (Maybe Text))
 
 -- | Why a text is not a CAS registry number.
 data CasDefect
     = -- | Not @registry-group-check@ with a two to seven digit registry, even read tolerantly.
       NotACasShape
     | -- | The shape of one, as read, whose check digit is not the one its other digits call for.
-      WrongCheckDigit Text Int
-    deriving (Eq, Show)
+      WrongCheckDigit !Text !Int
+    deriving (Eq, Show, Generic, NFData, Store)
 
 {- | Read a CAS field, tolerant of the ways sources spell a correct number:
 blanks, typographic dashes and a zero-padded registry (@007446-09-5@). Each of
@@ -277,6 +313,20 @@ readCas raw
       where
         registryLength = T.length (unpadded registry)
 
+-- | The CAS registry number, when the field holds one: what identifies a substance, and what an export writes.
+validCas :: Cas -> Maybe CASNumber
+validCas = \case
+    CasValid number -> Just number
+    CasInvalid _ _ -> Nothing
+    CasAbsent -> Nothing
+
+-- | What the field says, right or wrong, as a reader is shown it: a number in canonical spelling, or the source's own text.
+statedCas :: Cas -> Maybe Text
+statedCas = \case
+    CasValid number -> Just (casText number)
+    CasInvalid raw _ -> Just raw
+    CasAbsent -> Nothing
+
 -- | A CAS registry number as it is written: canonical spelling.
 casText :: CASNumber -> Text
 casText (CASNumber cas) = cas
@@ -292,54 +342,12 @@ casDefectText raw = \case
     quoted :: Text -> Text
     quoted t = "\"" <> t <> "\""
 
-{- | Canonical spelling of a CAS registry number, so the same substance keys
-identically whichever source stated it.
-
-A CAS number is @registry-group-check@: a registry number of two to seven
-digits, a two-digit group, and a single check digit. Only the registry number
-is ever zero-padded – ecoinvent writes @001309-36-0@ where the canonical form
-is @1309-36-0@ – so only its leading zeros come off. The other two segments are
-fixed-width and keep theirs: formaldehyde is @50-00-0@, never @50-0-0@.
-
-Anything that is not three dash-separated segments is passed through stripped;
-this is a canonicalizer, not a validator.
--}
-normalizeCAS :: Text -> Text
-normalizeCAS cas = case T.splitOn "-" (T.strip cas) of
-    [registry, group, check] ->
-        let registry' = T.dropWhile (== '0') registry
-         in (if T.null registry' then "0" else registry') <> "-" <> group <> "-" <> check
-    _ -> T.strip cas
-
-{- | 'normalizeCAS' for a field that may carry no CAS at all: 'Nothing' for an
-empty string and for a placeholder made only of zeros and dashes, which several
-sources write where they mean "unknown".
--}
-nonEmptyCAS :: Text -> Maybe Text
-nonEmptyCAS cas
-    | T.null stripped = Nothing
-    | T.all (\c -> c == '-' || c == '0') stripped = Nothing
-    | otherwise = Just (normalizeCAS stripped)
-  where
-    stripped = T.strip cas
-
-{- | The key a CAS anchors on, or 'Nothing' when the text states no CAS.
-
-Both sides of the CAS bridge build their key through here, so a flow and a
-method factor meet whichever source spelled the padding – which is the whole
-point of canonicalizing, and does not happen if either side keys on the raw
-string. A placeholder never becomes a key at all, so unrelated substances
-cannot collide on one.
--}
-casKey :: Text -> Maybe CASNumber
-casKey = fmap CASNumber . nonEmptyCAS
-
 {- | Fold name→CAS pairs into bindings under the registry's conflict rule: the
 first binding of a name wins, and a later pair binding the same name to a
 /different/ CAS comes back as a conflict for the caller to report – never
 resolved silently.
 -}
-casBindings :: [(NormName, CASNumber)] -> (Map NormName CASNumber, [(NormName, (CASNumber, CASNumber))])
+casBindings :: (Eq cas) => [(NormName, cas)] -> (Map NormName cas, [(NormName, (cas, cas))])
 casBindings = foldl' (flip insert) (M.empty, [])
   where
     insert (n, c) (m, conflicts) =
@@ -348,17 +356,6 @@ casBindings = foldl' (flip insert) (M.empty, [])
             Just c'
                 | c' == c -> (m, conflicts)
                 | otherwise -> (m, (n, (c', c)) : conflicts)
-
-{- | The normalizers a CSV row's keys pass through, injected to keep this
-module free of the synonym layer it would otherwise have to import. Only
-'knName' still needs injecting for that reason; 'knCAS' is 'normalizeCAS',
-which lives here, and is a parameter so a test can key edges by a stub without
-building the real name normalizer.
--}
-data KeyNormalizers = KeyNormalizers
-    { knName :: Text -> NormName
-    , knCAS :: Text -> CASNumber
-    }
 
 {- | Parse @substance_edges.csv@ into typed edges. Eight columns, with a header:
 
@@ -374,12 +371,13 @@ from_keytype,from_source,from_key,to_keytype,to_source,to_key,relation,scale
   factor, and must be empty for @sameas@/@distinctfrom@ – a scale on an identity
   would contradict it.
 
-Keys pass through the injected 'KeyNormalizers' (names and CAS; injected to
-avoid a module cycle). Every malformed row is surfaced as a @Left@ carrying its
+A name passes through the normalizer given, which lives in a module this one
+would otherwise have to import. A CAS key must be a CAS registry number: an edge
+on a text that is not one would reach no flow. Every malformed row is surfaced as a @Left@ carrying its
 line number – nothing is dropped.
 -}
-parseSubstanceEdges :: KeyNormalizers -> BL.ByteString -> Either Text [SubstanceEdge]
-parseSubstanceEdges norms csvData =
+parseSubstanceEdges :: (Text -> NormName) -> BL.ByteString -> Either Text [SubstanceEdge]
+parseSubstanceEdges normalized csvData =
     case decode HasHeader csvData of
         Left err -> Left (T.pack ("substance_edges.csv parse error: " <> err))
         Right rows ->
@@ -396,13 +394,16 @@ parseSubstanceEdges norms csvData =
 
     parseKey n kt src key =
         case T.toLower (T.strip kt) of
-            "cas" -> Right (ByCAS (knCAS norms (T.strip key)))
+            "cas" -> case readCas key of
+                CasValid number -> Right (ByCAS number)
+                CasInvalid raw defect -> Left (rowErr n (casDefectText raw defect))
+                CasAbsent -> Left (rowErr n "cas key is empty")
             "uuid" -> case fromText (T.strip key) of
                 Just u -> Right (ByUUID (FlowUUID u))
                 Nothing -> Left (rowErr n ("invalid UUID '" <> T.strip key <> "'"))
             "name"
                 | T.null (T.strip src) -> Left (rowErr n "name key needs a source")
-                | otherwise -> Right (ByName (SourceId (T.strip src)) (knName norms key))
+                | otherwise -> Right (ByName (SourceId (T.strip src)) (normalized key))
             other -> Left (rowErr n ("unknown key type '" <> other <> "' (cas|uuid|name)"))
 
     parseRelation n rel scale =

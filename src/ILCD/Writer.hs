@@ -123,7 +123,6 @@ module ILCD.Writer (
 import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isDigit)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder, repeated)
@@ -155,6 +154,7 @@ import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
+import SubstanceRegistry (CASNumber, Cas, casText, validCas)
 import Types hiding (Spread)
 import qualified Types (Spread)
 import UnitConversion (UnitConfig, convertUnit, defaultUnitConfig)
@@ -1912,27 +1912,16 @@ flowTypeText (TechKind _) = "Product flow"
 flowTypeText (BioKind _) = "Elementary flow"
 flowTypeText (WasteKind _) = "Waste flow"
 
-casBlock :: Maybe Text -> [Text]
-casBlock Nothing = []
-casBlock (Just cas)
-    | T.null cas = []
-    | otherwise = [elem' "CASNumber" (schemaCAS cas)]
+casBlock :: Cas -> [Text]
+casBlock cas = [elem' "CASNumber" (schemaCAS number) | Just number <- [validCas cas]]
 
 {- | A CAS number as the schema spells it, its registry number zero-padded to six
-digits (@000124-38-9@); the reader strips the zeros again. A number that does not
-fit, such as a seven-digit registry number the 2012 schema predates, is written
-as it is: an invalid field is better than a characterisation lost.
+digits (@000124-38-9@); the reader strips the zeros again. A seven-digit registry
+number, which the 2012 schema predates, is written as it is: an invalid field is
+better than a characterisation lost.
 -}
-schemaCAS :: Text -> Text
-schemaCAS cas = case T.splitOn "-" cas of
-    [registry, group, check]
-        | not (T.null registry)
-        , T.length registry <= 6
-        , T.length group == 2
-        , T.length check == 1
-        , T.all isDigit (registry <> group <> check) ->
-            T.justifyRight 6 '0' registry <> "-" <> group <> "-" <> check
-    _ -> cas
+schemaCAS :: CASNumber -> Text
+schemaCAS = T.justifyRight (T.length "000124-38-9") '0' . casText
 
 {- | Emit the biosphere @elementaryFlowCategorization@. We reverse the parser's
 'parseCompartment': level 0 is "Emissions"/"Resources", level 1 names the

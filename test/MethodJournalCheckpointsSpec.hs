@@ -9,6 +9,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -67,7 +68,7 @@ ammoniaRows :: [Text]
 ammoniaRows = ["turpentine;soil;;kg;8.399", "turpentine;soil;;kg;1.1619", "Ammonia;air;7664-41-7;kg;3.0"]
 
 byPrefix :: Text -> MethodPatchMatch
-byPrefix prefix = MethodPatchMatch Nothing Nothing (Just prefix) Nothing Nothing
+byPrefix prefix = MethodPatchMatch Nothing Nothing (Just prefix) CasAbsent Nothing
 
 -- | A comparison that knows no synonym, no compartment crossing and no location: a copy is compared with its source.
 plainContext :: CompareMethodsContext
@@ -186,4 +187,4 @@ spec = describe "what a method collection's journal promises" $ do
     matched method = [(f, Just (Resolution (turpentine f) ByUUID)) | f <- named "turpentine" method]
 
     turpentine :: MethodCF -> BiosphereFlow
-    turpentine f = BiosphereFlow (mcfFlowRef f) "turpentine" UUID.nil M.empty Nothing Nothing Nothing
+    turpentine f = BiosphereFlow (mcfFlowRef f) "turpentine" UUID.nil M.empty CasAbsent Nothing Nothing

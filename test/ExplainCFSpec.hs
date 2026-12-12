@@ -16,6 +16,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import qualified API.Resources as R
@@ -78,7 +79,7 @@ cfLine name sub unit val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unit
         , mcfConsumerLocation = Nothing
         }
@@ -98,7 +99,7 @@ flowIn i name medium sub =
         , bfName = name
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment medium sub)
         }
@@ -372,9 +373,9 @@ spec = do
 
             it "lends no CAS line at unspecified to another name" $ do
                 let cas = Just "7553-56-2"
-                    asked = (flowIn 34 "Iodine" VT.NaturalResource (Just "in water")){bfCAS = cas}
-                    named = (flowIn 35 "Iodine, in brine" VT.NaturalResource (Just "unspecified")){bfCAS = cas}
-                    line = (resourceLine "Iodine, in brine" "unspecified" 3){mcfCAS = cas}
+                    asked = (flowIn 34 "Iodine" VT.NaturalResource (Just "in water")){bfCAS = foldMap readCas cas}
+                    named = (flowIn 35 "Iodine, in brine" VT.NaturalResource (Just "unspecified")){bfCAS = foldMap readCas cas}
+                    line = (resourceLine "Iodine, in brine" "unspecified" 3){mcfCAS = foldMap readCas cas}
                     tables = tablesFor M.empty [(line, Just (Resolution named ByCAS))] [asked, named]
                 ceResolution (explainOf defaultUnitConfig tables asked) `shouldBe` Uncharacterized
 

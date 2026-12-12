@@ -12,6 +12,7 @@ import qualified Data.UUID as UUID
 import Method.Mapping (flowMediumSub)
 import Method.Types (Subcompartment (..), buildCompartmentMapFromCSV)
 import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..), parseSimaProSpelling, parseSimaProSubstances, shippedSimaProSpelling)
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import Types (BiosphereFlow (..), Compartment (..), Medium (..))
 
@@ -49,7 +50,7 @@ spellingSpec = do
 
     it "keys each shipped word by a place the built-in compartment table keeps as it is, and each word leads back to it" $ do
         let compartments = either error id (buildCompartmentMapFromCSV (builtinContent BuiltinCompartments))
-            placeOf medium sub = flowMediumSub compartments (BiosphereFlow UUID.nil "" UUID.nil M.empty Nothing Nothing (Just (Compartment medium (if T.null sub then Nothing else Just sub))))
+            placeOf medium sub = flowMediumSub compartments (BiosphereFlow UUID.nil "" UUID.nil M.empty CasAbsent Nothing (Just (Compartment medium (if T.null sub then Nothing else Just sub))))
             wrong =
                 [ (medium, key, spelt)
                 | ((medium, Subcompartment key), spelt) <- M.toList shippedSimaProSpelling
@@ -82,11 +83,11 @@ substanceListSpec = do
     it "reads a substance's name, unit, CAS number and the medium its section gives" $
         withList $ \list ->
             find ((== "Water, cooling, unspecified natural origin, AT") . ssName) (slSubstances list)
-                `shouldBe` Just (SimaProSubstance "Water, cooling, unspecified natural origin, AT" "m3" (Just "007732-18-5") NaturalResource)
+                `shouldBe` Just (SimaProSubstance "Water, cooling, unspecified natural origin, AT" "m3" (readCas "007732-18-5") NaturalResource)
 
     it "reads an empty CAS column as no CAS number" $
         withList $ \list ->
-            fmap ssCAS (find ((== "Gravel, in ground") . ssName) (slSubstances list)) `shouldBe` Just Nothing
+            fmap ssCAS (find ((== "Gravel, in ground") . ssName) (slSubstances list)) `shouldBe` Just CasAbsent
 
     it "reads a name written in Windows-1252 as the text it spells" $
         withList $ \list ->
@@ -108,7 +109,7 @@ substanceListSpec = do
 
     it "reads a list separated by semicolons" $
         fmap slSubstances (parseSimaProSubstances "{SimaPro 10.3.0.1}\r\n{CSV separator: Semicolon}\r\n\r\nAirborne emissions\r\nMethane, fossil;kg;000074-82-8;\r\n\r\nEnd\r\n")
-            `shouldBe` Right [SimaProSubstance "Methane, fossil" "kg" (Just "000074-82-8") Air]
+            `shouldBe` Right [SimaProSubstance "Methane, fossil" "kg" (readCas "000074-82-8") Air]
 
     it "refuses a file SimaPro did not write" $
         parseSimaProSubstances "name,unit\r\nMethane,kg\r\n" `shouldSatisfy` either (const True) (const False)

@@ -28,6 +28,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.UUID as UUID
 import Servant (ServerError (..), runHandler)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.DatabaseHandlers (deleteActivitiesHandler)
@@ -591,7 +592,7 @@ techFlow u =
         , tfName = T.pack (show u)
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 

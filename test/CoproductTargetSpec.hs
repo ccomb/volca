@@ -15,6 +15,7 @@ module CoproductTargetSpec (spec) where
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.Types (ActivityForAPI (..), ActivitySummary (..), ExchangeDetail (..), ExchangeWithUnit (..), ExportNode (..), NodeType (..), ProducerFilter (..), TreeEdge (..), TreeExport (..))
@@ -274,7 +275,7 @@ elementaryFlow flowId name =
         , bfName = name
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Nothing
         }
@@ -402,7 +403,7 @@ techFlow fid name =
         , tfName = name
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -413,7 +414,7 @@ wasteFlow fid name =
         , wfName = name
         , wfUnitId = kgUnitId
         , wfSynonyms = M.empty
-        , wfCAS = Nothing
+        , wfCAS = CasAbsent
         , wfSubstanceId = Nothing
         }
 

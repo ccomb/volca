@@ -8,7 +8,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
 
-import SubstanceRegistry (CASNumber (..), NormName (..))
+import SubstanceRegistry (Cas (..), NormName (..), readCas, statedCas)
 import SynonymDB (normalizeName)
 import Types (
     BiosphereFlow (..),
@@ -27,18 +27,18 @@ mkFlow i name cas =
         , bfName = name
         , bfUnitId = mkUUID 0
         , bfSynonyms = M.empty
-        , bfCAS = cas
+        , bfCAS = foldMap readCas cas
         , bfSubstanceId = Nothing
         , bfCompartment = Just (Compartment Water Nothing)
         }
 
 -- Key the binding through the same normalizer 'fillBioFlowCAS' applies, so the
 -- test pins the fill behaviour, not normalizeName's internals.
-bindings :: M.Map NormName CASNumber
-bindings = M.fromList [(NormName (normalizeName "2,4-D"), CASNumber "94-75-7")]
+bindings :: M.Map NormName Cas
+bindings = M.fromList [(NormName (normalizeName "2,4-D"), readCas "94-75-7")]
 
 casOf :: UUID -> M.Map UUID BiosphereFlow -> Maybe Text
-casOf u m = M.lookup u m >>= bfCAS
+casOf u m = M.lookup u m >>= statedCas . bfCAS
 
 spec :: Spec
 spec = describe "fillBioFlowCAS" $ do
@@ -47,8 +47,12 @@ spec = describe "fillBioFlowCAS" $ do
         casOf (mkUUID 1) out `shouldBe` Just "94-75-7"
 
     it "never overwrites a CAS the flow already carries" $ do
-        let out = fillBioFlowCAS bindings (M.singleton (mkUUID 1) (mkFlow 1 "2,4-D" (Just "99-99-9")))
-        casOf (mkUUID 1) out `shouldBe` Just "99-99-9"
+        let out = fillBioFlowCAS bindings (M.singleton (mkUUID 1) (mkFlow 1 "2,4-D" (Just "7732-18-5")))
+        casOf (mkUUID 1) out `shouldBe` Just "7732-18-5"
+
+    it "leaves a text that is not a CAS number where the source wrote it" $ do
+        let out = fillBioFlowCAS bindings (M.singleton (mkUUID 1) (mkFlow 1 "2,4-D" (Just "0")))
+        casOf (mkUUID 1) out `shouldBe` Just "0"
 
     it "treats an empty-string CAS as a hole to fill" $ do
         let out = fillBioFlowCAS bindings (M.singleton (mkUUID 1) (mkFlow 1 "2,4-D" (Just "")))

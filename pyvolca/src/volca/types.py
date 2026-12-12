@@ -1509,6 +1509,9 @@ class Flow(FromJson):
     compartment: str | None = None
     synonyms: dict[str, list[str]] = field(default_factory=dict)
     producer_count: int | None = None
+    cas: str | None = None
+    """The CAS number the database states of it, or the text it has in its
+    place when that is not one (wire revision 145)."""
 
 
 @dataclass
@@ -1937,6 +1940,9 @@ class TechnosphereExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 145)."""
 
     is_biosphere: bool = False  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -1975,6 +1981,7 @@ class TechnosphereExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )
 
@@ -2036,6 +2043,9 @@ class BiosphereExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 145)."""
 
     is_biosphere: bool = True  # discriminator for callers using duck typing
     is_waste: bool = False
@@ -2073,6 +2083,7 @@ class BiosphereExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
         )
 
 
@@ -2130,6 +2141,9 @@ class WasteExchange:
     """How the amount may vary, as the source states it, in the numbers of
     ``amount`` (wire revision 139). None where the source states none, or where
     the engine does not say it."""
+    cas: str | None = None
+    """The flow's CAS number, or the text the database has in its place when
+    that is not one (wire revision 145)."""
 
     is_biosphere: bool = False
     is_waste: bool = True
@@ -2160,6 +2174,7 @@ class WasteExchange:
             position=ewu.get("position"),
             selector=ExchangeSelector.from_json(ewu.get("selector")),
             spread=Uncertainty.from_json(inner.get("spread")),
+            cas=ewu.get("cas"),
             role=WasteRole(raw_role) if raw_role else None,
             supplier_claim=SupplierClaim.from_json(inner.get("supplierClaim")),
         )
@@ -4456,8 +4471,9 @@ class ExchangeChange:
     ``supplier_after`` name the activity the one line of the flow comes from
     on each side. A flow drawn from several suppliers compares its total only. ``matched_on`` says
     how a changed line was found in the other activity: ``"SameFlow"`` (the
-    same flow id) or ``"SameFlowName"`` (the same name, compartment and role
-    under another id). The flow is named as the base activity has it, or as
+    same flow id), ``"SameFlowName"`` (the same name, compartment and role
+    under another id) or ``"SameSupplier"`` (the product of the same process,
+    under another name and id). The flow is named as the base activity has it, or as
     the other activity has it when the line was added.
     """
 
@@ -4583,7 +4599,9 @@ class ActivityComparison:
 class ChangedActivity:
     """A pair of activities that differ, and the rung of the cascade that paired them.
 
-    ``matched_on`` is ``"SameProcessId"``, ``"SameNames"`` (the same activity
+    ``matched_on`` is ``"SameProcessId"``, ``"SameActivityId"`` (the same
+    activity id, of an activity that makes one product on each side: a process
+    renamed with its product), ``"SameNames"`` (the same activity
     and product names, case and a trailing geography aside, at the same
     location), ``"SameProduct"`` (the same reference product at the same
     location, from the same kind of activity) or ``"SameCutNames"`` (the same

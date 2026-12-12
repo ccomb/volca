@@ -33,6 +33,7 @@ import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -46,6 +47,7 @@ import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
     DeleteRun (..),
+    FlowsReport (..),
     MissingRequest (..),
     MutationOutcome (..),
     SpareChoice (..),
@@ -56,6 +58,7 @@ import Database.Edit (
     deleteActivitiesInDB,
     dependsOf,
     editActivities,
+    editFlows,
     mutateUploadedDatabase,
     refusalMessage,
     supplyMissing,
@@ -75,6 +78,7 @@ import Database.Manager (
     addDatabase,
     addDependencyToStaged,
     getDatabaseSetupInfo,
+    getMergedFlowMetadata,
     initDatabaseManager,
     loadDatabase,
     relinkDatabase,
@@ -89,7 +93,7 @@ import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
 import Service (noExclusions)
 import SharedSolver (SharedSolver, createSharedSolver)
-import TestHelpers (modelDividingBy, withDataDirAt)
+import TestHelpers (casNumber, modelDividingBy, withDataDirAt)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -101,6 +105,7 @@ import Types (
     Database (..),
     Exchange (..),
     FileReading (..),
+    FlowsByCAS (..),
     GeographyPolicy (..),
     Licence (..),
     LocationSource (..),
@@ -115,6 +120,7 @@ import Types (
     UUID,
     Unit (..),
     exchanges,
+    flowCasIn,
     noDates,
     noDocumentation,
     noEdition,
@@ -687,6 +693,47 @@ spec = describe "persisting an edit" $ do
                 _ <- reloadOf manager "bafu-like"
                 emissionsBy manager "bafu-like" `shouldReturn` live
 
+    describe "a flow given its CAS number" $ do
+        it "keeps it across a restart, reading the sources again" $
+            withEcoSpold1Datasets sulfur $ \manager home -> do
+                flow <- co2Of manager
+                flowCas manager "bafu-like" flow `shouldReturn` [CasInvalid "0" NotACasShape]
+                outcome <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                fmap frCasSet (first refusalMessage outcome) `shouldBe` Right [flow]
+                flowCas manager "bafu-like" flow `shouldReturn` [CasValid sulfurDioxide]
+                removeFile (home </> "journal.applied")
+                _ <- reloadOf manager "bafu-like"
+                flowCas manager "bafu-like" flow `shouldReturn` [CasValid sulfurDioxide]
+
+        it "links the flow to what the methods say of that number" $
+            withEcoSpold1Datasets sulfur $ \manager _ -> do
+                flow <- co2Of manager
+                -- Read once before the edit, so an answer kept from then would show.
+                _ <- getMergedFlowMetadata manager "bafu-like"
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                (merged, _) <- getMergedFlowMetadata manager "bafu-like"
+                fmap bfCAS (M.lookup flow merged) `shouldBe` Just (CasValid sulfurDioxide)
+                loadedDbs <- readTVarIO (dmLoadedDbs manager)
+                fmap (map bfId) (M.lookup sulfurDioxide . unFlowsByCAS . dbFlowsByCAS . ldDatabase =<< M.lookup "bafu-like" loadedDbs)
+                    `shouldBe` Just [flow]
+
+        it "writes nothing when the flow has that number already" $
+            withEcoSpold1Datasets sulfur $ \manager home -> do
+                flow <- co2Of manager
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                again <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                fmap (\report -> (frCasSet report, frCasUnchanged report)) (first refusalMessage again) `shouldBe` Right ([], [flow])
+                fmap length <$> readJournal home `shouldReturn` Right 1
+
+        it "refuses a flow the database does not hold, and one named twice" $
+            withEcoSpold1Datasets sulfur $ \manager home -> do
+                flow <- co2Of manager
+                unknown <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide), (mkUUID 999, sulfurDioxide)]
+                void (first refusalMessage unknown) `shouldSatisfy` failsWith (UUID.toText (mkUUID 999))
+                twice <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide), (flow, sulfurDioxide)]
+                void (first refusalMessage twice) `shouldSatisfy` failsWith "more than once"
+                readJournal home `shouldReturn` Right []
+
     describe "a missing product given a supplier" $ do
         it "moves every line that asks for it, keeps their amounts, and leaves the others alone" $
             withEcoSpold1Datasets farm $ \manager home -> do
@@ -784,6 +831,18 @@ withEcoSpold1Datasets datasets act =
 
 threeDatasets :: [Text]
 threeDatasets = ["electricity production, wind", "electricity production, solar", "electricity production, hydro"]
+
+-- | A dataset whose one emission carries a number that is not a CAS number.
+sulfur :: [Text]
+sulfur = [T.replace "name=\"Carbon dioxide, fossil\"" "name=\"Sulfur gas\" CASNumber=\"0\"" (dataset 1 "electricity production, wind")]
+
+sulfurDioxide :: CASNumber
+sulfurDioxide = casNumber "7446-09-5"
+
+-- | What a loaded database says of a flow's CAS number.
+flowCas :: DatabaseManager -> Text -> UUID -> IO [Cas]
+flowCas manager dbName flow =
+    maybe [] (\loaded -> flowCasIn (ldDatabase loaded) flow) . M.lookup dbName <$> readTVarIO (dmLoadedDbs manager)
 
 -- | One EcoSpold 1 dataset: a reference product and one emission.
 dataset :: Int -> Text -> Text
@@ -1058,6 +1117,7 @@ opTarget = \case
     Replaced _ _ -> Nothing
     Deleted _ -> Nothing
     ParametersEdited _ -> Nothing
+    FlowsEdited _ -> Nothing
 
 deleteLineFor :: Text -> Text
 deleteLineFor target =
@@ -1185,7 +1245,7 @@ milkFlow =
         , tfName = "milk"
         , tfUnitId = kgUnitId
         , tfSynonyms = M.empty
-        , tfCAS = Nothing
+        , tfCAS = CasAbsent
         , tfSubstanceId = Nothing
         }
 
@@ -1199,7 +1259,7 @@ co2Flow =
         , bfName = "Carbon dioxide"
         , bfUnitId = kgUnitId
         , bfSynonyms = M.empty
-        , bfCAS = Just "124-38-9"
+        , bfCAS = readCas "124-38-9"
         , bfSubstanceId = Nothing
         , bfCompartment = Just air
         }

@@ -44,6 +44,7 @@ module Database.Manager (
     listDatabases,
     clearMethodMappingCacheForDb,
     getGapIndex,
+    dependencyNames,
     loadStatusOf,
     clearMethodCachesFor,
 
@@ -312,7 +313,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber (..), KeyNormalizers (..), NormName (..), SubstanceEdge, casBindingsFromEdges, normalizeCAS, parseSubstanceEdges)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, parseSubstanceEdges)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -846,10 +847,10 @@ data DatabaseManager = DatabaseManager
     native CAS bridge reaches flows a source left CAS-less (e.g. SimaPro
     exports). Empty when no edges bind a name to a CAS.
     -}
-    , dmMergedFlowMetadataCache :: !(TVar (Maybe (BioFlowDB, UnitDB)))
-    {- ^ Memoized 'M.unions' of every loaded DB's flows/units.
-    Invalidated on any 'dmLoadedDbs' mutation; collision detection
-    runs once per rebuild rather than per hot-path call.
+    , dmMergedFlowMetadataCache :: !(TVar (Map Text (BioFlowDB, UnitDB)))
+    {- ^ Memoized 'getMergedFlowMetadata', per root database. Emptied on any
+    'dmLoadedDbs' mutation; collision detection runs once per emptying
+    rather than per hot-path call.
     -}
     , dmMergedSynonymCache :: !(TVar (Maybe SynonymDB))
     {- ^ Memoized merge of every loaded flow-synonym set, which numbers the
@@ -1237,7 +1238,7 @@ buildMethodTablesFor manager dbName collection db method = do
     mapM_ (reportProgress Warning) (directionWarning dirExcluded)
     energyDensities <- getMergedEnergyDensities manager
     unitConfig <- getMergedUnitConfig manager
-    (mFlows, mUnits) <- getMergedFlowMetadata manager
+    (mFlows, mUnits) <- getMergedFlowMetadata manager dbName
     -- A method listed in its collection's unregionalized categories is scored without
     -- regionalization: drop its located CFs so the broadcast (global) path, the
     -- method's own unlocated default CF, is the single answer, matching a
@@ -1518,7 +1519,7 @@ clearMethodMappingCache manager = atomically $ do
     writeTVar (dmMethodMappingInflight manager) M.empty
     writeTVar (dmMethodSetTablesCache manager) M.empty
     writeTVar (dmMethodIndexCache manager) M.empty
-    writeTVar (dmMergedFlowMetadataCache manager) Nothing
+    writeTVar (dmMergedFlowMetadataCache manager) M.empty
     writeTVar (dmMergedUnitConfigCache manager) Nothing
     writeTVar (dmFlowClosureCache manager) M.empty
     writeTVar (dmGapIndexCache manager) M.empty
@@ -1562,7 +1563,7 @@ clearMethodMappingCacheForDb manager dbName = atomically $ do
     modifyTVar' (dmFlowClosureCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
     modifyTVar' (dmGapIndexCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
     modifyTVar' (dmGapIndexAtValues manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
-    writeTVar (dmMergedFlowMetadataCache manager) Nothing
+    writeTVar (dmMergedFlowMetadataCache manager) M.empty
     writeTVar (dmMergedUnitConfigCache manager) Nothing
 
 {- | A database and everything that reaches it through 'dbDependsOn',
@@ -1809,7 +1810,7 @@ loadSubstanceEdges (Just path) = do
             pure []
         else do
             raw <- BL.readFile path
-            case parseSubstanceEdges (KeyNormalizers (NormName . normalizeName) (CASNumber . normalizeCAS)) raw of
+            case parseSubstanceEdges (NormName . normalizeName) raw of
                 Right es -> pure es
                 Left err -> do
                     putStrLn $ "warning: could not load substance edges from " <> path <> ": " <> T.unpack err
@@ -1818,14 +1819,14 @@ loadSubstanceEdges (Just path) = do
 -- | The name-to-CAS bindings the edges imply, announcing every name bound twice.
 bindSubstanceCas :: [SubstanceEdge] -> IO (Map NormName CASNumber)
 bindSubstanceCas edges = do
-    forM_ conflicts $ \(NormName n, (CASNumber kept, CASNumber ignored)) ->
+    forM_ conflicts $ \(NormName n, (kept, ignored)) ->
         putStrLn $
             "warning: substance_edges.csv binds flow name '"
                 <> T.unpack n
                 <> "' to two CAS ("
-                <> T.unpack kept
+                <> T.unpack (casText kept)
                 <> " kept, "
-                <> T.unpack ignored
+                <> T.unpack (casText ignored)
                 <> " ignored)"
     pure bindings
   where
@@ -1858,7 +1859,7 @@ newManager ManagerSeed{..} = do
     methodMappingInflightVar <- newTVarIO M.empty
     methodSetTablesCacheVar <- newTVarIO M.empty
     methodIndexCacheVar <- newTVarIO M.empty
-    mergedFlowMetadataCacheVar <- newTVarIO Nothing
+    mergedFlowMetadataCacheVar <- newTVarIO M.empty
     mergedSynonymCacheVar <- newTVarIO Nothing
     mergedUnitConfigCacheVar <- newTVarIO Nothing
     flowClosureCacheVar <- newTVarIO M.empty
@@ -2091,7 +2092,7 @@ loadOneDatabase manager LoadLevel{..} dbConfig = withLogScope (dcName dbConfig) 
             -- Backfill empty bfCAS from the registry's name↔CAS edges before
             -- indexing, so a CAS-less source (e.g. a SimaPro export) still
             -- reaches the native CAS bridge.
-            let loaded = settled{ldDatabase = enrichBioFlowCAS (dmCasBindings manager) (ldDatabase settled)}
+            let loaded = settled{ldDatabase = enrichBioFlowCAS (CasValid <$> dmCasBindings manager) (ldDatabase settled)}
             atomically $ publishLoaded manager (dcName dbConfig) loaded
             configsNow <- readTVarIO (dmAvailableDbs manager)
             when (source == FromCache && cacheBehind configsNow llOtherIndexes pinRead loaded) $
@@ -4514,7 +4515,7 @@ explainFlowFactor ::
     UUID ->
     IO (Either Text (BiosphereFlow, Explain.CFExplanation))
 explainFlowFactor manager dbName collection db method fid = do
-    (mFlows, mUnits) <- getMergedFlowMetadata manager
+    (mFlows, mUnits) <- getMergedFlowMetadata manager dbName
     unitCfg <- getMergedUnitConfig manager
     tables <- mapMethodToTablesCached manager dbName collection db method
     pure $ case M.lookup fid mFlows of
@@ -4547,7 +4548,7 @@ builds them.
 flowFactors :: DatabaseManager -> Text -> Database -> Maybe Text -> UUID -> IO (Either Text FlowFactors)
 flowFactors manager dbName db mCollection fid = do
     loadedMethods <- readTVarIO (dmLoadedMethods manager)
-    (mFlows, mUnits) <- getMergedFlowMetadata manager
+    (mFlows, mUnits) <- getMergedFlowMetadata manager dbName
     unitCfg <- getMergedUnitConfig manager
     let explainIn :: BiosphereFlow -> (Text, MethodCollection) -> IO CollectionExplanation
         explainIn flow (collName, mc) =
@@ -5752,7 +5753,7 @@ readOlcaPackageMethod wanted root = do
         cas <- liftIO $ fmap (M.fromList . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
             let file = root </> "flows" </> UUID.toString u <> ".json"
             present <- doesFileExist file
-            if present then fmap (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
+            if present then Just . (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
         let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas cas) categories) [] (OlcaSchema.oimNWSets method))
         liftIO . reportProgress Info $
             "  Read \""
@@ -6038,22 +6039,6 @@ currentBuildInputs manager dbConfig = do
     unitConfig <- getMergedUnitConfig manager
     pure (BuildInputs unitConfig (dcLocationAliases dbConfig) (filesReading (dcReading dbConfig)) (dcPatches dbConfig))
 
-{- | Snapshot of flow + unit metadata across every currently-loaded DB.
-Used to characterize or display a cross-DB-merged 'Inventory', whose
-flow UUIDs can come from any loaded DB. Without the merge, root-DB-only
-metadata silently drops every dep-DB flow during LCIA characterization
-(CF lookup falls off the end of the fallback chain) and inventory export.
-
-Memoized on 'dmMergedFlowMetadataCache': the merged Maps are pure over
-the loaded-DB set, so the expensive 'M.unions' + UUID collision scan
-runs once per DB-set mutation instead of per LCIA call (previously the
-dominant source of garbage in 27-wide 'mapConcurrently' characterization).
-
-Detects UUID collisions with divergent metadata. 'M.unions' is first-wins;
-collisions should never happen (same UUID ⇒ same flow by construction),
-but if data drift produces them, surface via log rather than hide.
--}
-
 {- | The parsed geographies in the shape every consumer reads them: a
 @Map ChildLocation [ParentLocation]@, walked by the LCIA regionalized scoring
 path (see 'Method.Mapping.computeRegionalizedLCIAScore') and by supplier
@@ -6070,45 +6055,56 @@ end up reading the same table two different ways.
 managerGeographies :: DatabaseManager -> Geographies
 managerGeographies = readGeographies . dmLocationHierarchy
 
-{- | Merged biosphere flow metadata + units across all loaded DBs. Technosphere
-flows are not merged here because characterization (the only consumer of
-this cache) targets biosphere flows exclusively.
+{- | The biosphere flows and units of every loaded database, read for a
+calculation rooted at one of them: a cross-database inventory carries flows of
+any of them, and read through the root's alone it would lose the others
+without a word. A UUID two databases declare is the root's flow, then its
+dependencies', as in 'flowClosure': a flow corrected in the root is the one its
+scores read, whatever another loaded database says of it.
+
+Memoized, since a calculation asks for it once per method. Two databases that
+describe one UUID differently are named in the log rather than hidden.
+Technosphere flows are not merged here because characterization (the only
+consumer of this cache) targets biosphere flows exclusively.
 -}
-getMergedFlowMetadata :: DatabaseManager -> IO (BioFlowDB, UnitDB)
-getMergedFlowMetadata manager = do
-    cached <- readTVarIO (dmMergedFlowMetadataCache manager)
-    case cached of
-        Just snap -> pure snap
-        Nothing -> do
-            loaded <- readTVarIO (dmLoadedDbs manager)
-            let dbs = map ldDatabase (M.elems loaded)
-                bioMaps = map dbBioFlows dbs
-                unitMaps = map dbUnits dbs
-                !mergedBios = M.unions bioMaps
-                !mergedUnits = M.unions unitMaps
-                bioHits = collisions bioFingerprint bioMaps
-                unitHits = collisions unitFingerprint unitMaps
-            unless (null bioHits) $
-                reportProgress Warning $
-                    "[merged BioFlowDB] "
-                        <> show (length bioHits)
-                        <> " UUID collision(s) with divergent biosphere flow metadata; keeping first. Samples: "
-                        <> show (take 3 bioHits)
-            unless (null unitHits) $
-                reportProgress Warning $
-                    "[merged UnitDB] "
-                        <> show (length unitHits)
-                        <> " UUID collision(s) with divergent unit metadata; keeping first. Samples: "
-                        <> show (take 3 unitHits)
-            let !snap = (mergedBios, mergedUnits)
-            atomically $ writeTVar (dmMergedFlowMetadataCache manager) (Just snap)
-            pure snap
+getMergedFlowMetadata :: DatabaseManager -> Text -> IO (BioFlowDB, UnitDB)
+getMergedFlowMetadata manager root = do
+    (snap, toCompare) <- atomically $ do
+        cached <- readTVar (dmMergedFlowMetadataCache manager)
+        case M.lookup root cached of
+            Just snap -> pure (snap, [])
+            Nothing -> do
+                -- Built inside the transaction that publishes it, as a flow closure is.
+                loaded <- readTVar (dmLoadedDbs manager)
+                let names = nubOrd (root : dependencyNames loaded root <> M.keys loaded)
+                    dbs = mapMaybe (fmap ldDatabase . (`M.lookup` loaded)) names
+                    !bios = M.unions (map dbBioFlows dbs)
+                    !units = M.unions (map dbUnits dbs)
+                    snap = (bios, units)
+                modifyTVar' (dmMergedFlowMetadataCache manager) (M.insert root snap)
+                pure (snap, if M.null cached then dbs else [])
+    warnCollisions "BioFlowDB" "biosphere flow" (collisions bioFingerprint (map dbBioFlows toCompare))
+    warnCollisions "UnitDB" "unit" (collisions unitFingerprint (map dbUnits toCompare))
+    pure snap
   where
     bioFingerprint :: BiosphereFlow -> (Text, Text, Maybe Text)
     bioFingerprint f = (bfName f, bfCompartmentName f, bfCompartmentSub f)
 
     unitFingerprint :: Unit -> Text
     unitFingerprint = unitName
+
+    warnCollisions :: String -> String -> [UUID] -> IO ()
+    warnCollisions table kind hits =
+        unless (null hits) $
+            reportProgress Warning $
+                "[merged "
+                    <> table
+                    <> "] "
+                    <> show (length hits)
+                    <> " UUID collision(s) with divergent "
+                    <> kind
+                    <> " metadata; keeping the asked database's, then its dependencies'. Samples: "
+                    <> show (take 3 hits)
 
     collisions :: (Ord fp) => (v -> fp) -> [Map UUID v] -> [UUID]
     collisions fp ms =
@@ -6278,7 +6274,7 @@ that per-kind dispatch adds no observable value.
 invalidateMergedRefCaches :: DatabaseManager -> STM ()
 invalidateMergedRefCaches manager = do
     writeTVar (dmMergedSynonymCache manager) Nothing
-    writeTVar (dmMergedFlowMetadataCache manager) Nothing
+    writeTVar (dmMergedFlowMetadataCache manager) M.empty
     writeTVar (dmMergedUnitConfigCache manager) Nothing
 
 addRefDataG :: RefDataOps a -> DatabaseManager -> RefDataConfig -> IO ()

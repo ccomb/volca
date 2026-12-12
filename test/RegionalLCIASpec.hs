@@ -18,6 +18,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import Method.Explain (flowMatchKind)
@@ -82,7 +83,7 @@ testFlow =
         , bfName = "Carbon dioxide"
         , bfUnitId = unitId kgUnit
         , bfSynonyms = M.empty
-        , bfCAS = Nothing
+        , bfCAS = CasAbsent
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment Air Nothing)
         }
@@ -166,7 +167,7 @@ regionalMappings = map (\(loc, v) -> (cf loc v, Just (Resolution testFlow ByName
             , mcfDirection = Output
             , mcfValue = v
             , mcfCompartment = Nothing
-            , mcfCAS = Nothing
+            , mcfCAS = CasAbsent
             , mcfUnit = "kg"
             , mcfConsumerLocation = Just loc
             }
@@ -227,7 +228,7 @@ universalMapping v =
             , mcfDirection = Output
             , mcfValue = v
             , mcfCompartment = Just (Compartment "air" "" "")
-            , mcfCAS = Nothing
+            , mcfCAS = CasAbsent
             , mcfUnit = "kg"
             , mcfConsumerLocation = Nothing
             }
@@ -344,9 +345,9 @@ spec = do
             -- gives it. Factors linked to it by its CAS number fill the grid;
             -- unlinked, they reach it as the copy projected from its name.
             -- Both read France, then its parent when France has none.
-            let named name = testFlow{bfName = name, bfCAS = Just "124-38-9"}
+            let named name = testFlow{bfName = name, bfCAS = readCas "124-38-9"}
                 hier = M.fromList [(Location "DE", [Location "EU"])]
-                cf loc v = MethodCF{mcfFlowRef = mkUUID 77, mcfFlowName = "Carbon dioxide", mcfDirection = Output, mcfValue = v, mcfCompartment = Just (Compartment "air" "" ""), mcfCAS = Just "124-38-9", mcfUnit = "kg", mcfConsumerLocation = loc}
+                cf loc v = MethodCF{mcfFlowRef = mkUUID 77, mcfFlowName = "Carbon dioxide", mcfDirection = Output, mcfValue = v, mcfCompartment = Just (Compartment "air" "" ""), mcfCAS = readCas "124-38-9", mcfUnit = "kg", mcfConsumerLocation = loc}
                 tables name place how =
                     let flow = named name
                         db = (mkDB [("PL", 10)]){dbBioFlows = M.singleton flowUUID flow, dbBiosphereOrder = V.singleton (VT.BioRow flowUUID (Just place))}

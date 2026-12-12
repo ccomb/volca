@@ -29,6 +29,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day, fromGregorian)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas, statedCas)
 import System.Directory (makeAbsolute)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -215,7 +216,7 @@ soloDb :: Text -> UUID -> [Exchange] -> TechFlowDB -> BioFlowDB -> WasteFlowDB -
 soloDb name prodU extra techs bios wastes =
     SimpleDatabase
         { sdbActivities = M.singleton (prodU, prodU) act
-        , sdbTechFlows = M.insert prodU (TechnosphereFlow prodU name kgUnit M.empty Nothing Nothing) techs
+        , sdbTechFlows = M.insert prodU (TechnosphereFlow prodU name kgUnit M.empty CasAbsent Nothing) techs
         , sdbBioFlows = bios
         , sdbWasteFlows = wastes
         , sdbUnits = units1
@@ -244,8 +245,8 @@ linkedDb link =
         { sdbActivities = M.fromList [((supU, supU), supplier), ((conU, conU), consumer)]
         , sdbTechFlows =
             M.fromList
-                [ (supU, TechnosphereFlow supU "aaa supplier" kgUnit M.empty Nothing Nothing)
-                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty Nothing Nothing)
+                [ (supU, TechnosphereFlow supU "aaa supplier" kgUnit M.empty CasAbsent Nothing)
+                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -320,9 +321,9 @@ coproductDb =
                 ]
         , sdbTechFlows =
             M.fromList
-                [ (prodAU, TechnosphereFlow prodAU "aaa product a" kgUnit M.empty Nothing Nothing)
-                , (prodBU, TechnosphereFlow prodBU "aaa product b" kgUnit M.empty Nothing Nothing)
-                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty Nothing Nothing)
+                [ (prodAU, TechnosphereFlow prodAU "aaa product a" kgUnit M.empty CasAbsent Nothing)
+                , (prodBU, TechnosphereFlow prodBU "aaa product b" kgUnit M.empty CasAbsent Nothing)
+                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -359,11 +360,11 @@ twinsDb =
                 ]
         , sdbTechFlows =
             M.fromList
-                [ (biogasU, TechnosphereFlow biogasU "biogas" kgUnit M.empty Nothing Nothing)
-                , (digestateA, TechnosphereFlow digestateA "digestate a" kgUnit M.empty Nothing Nothing)
-                , (digestateB, TechnosphereFlow digestateB "digestate b" kgUnit M.empty Nothing Nothing)
-                , (engineC, TechnosphereFlow engineC "ccc engine" kgUnit M.empty Nothing Nothing)
-                , (engineD, TechnosphereFlow engineD "ddd engine" kgUnit M.empty Nothing Nothing)
+                [ (biogasU, TechnosphereFlow biogasU "biogas" kgUnit M.empty CasAbsent Nothing)
+                , (digestateA, TechnosphereFlow digestateA "digestate a" kgUnit M.empty CasAbsent Nothing)
+                , (digestateB, TechnosphereFlow digestateB "digestate b" kgUnit M.empty CasAbsent Nothing)
+                , (engineC, TechnosphereFlow engineC "ccc engine" kgUnit M.empty CasAbsent Nothing)
+                , (engineD, TechnosphereFlow engineD "ddd engine" kgUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -402,9 +403,9 @@ tapWaterDb nlWaterU =
                 ]
         , sdbTechFlows =
             M.fromList
-                [ (waterU, TechnosphereFlow waterU "tap water" kgUnit M.empty Nothing Nothing)
-                , (nlWaterU, TechnosphereFlow nlWaterU "tap water" kgUnit M.empty Nothing Nothing)
-                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty Nothing Nothing)
+                [ (waterU, TechnosphereFlow waterU "tap water" kgUnit M.empty CasAbsent Nothing)
+                , (nlWaterU, TechnosphereFlow nlWaterU "tap water" kgUnit M.empty CasAbsent Nothing)
+                , (conU, TechnosphereFlow conU "bbb consumer" kgUnit M.empty CasAbsent Nothing)
                 ]
         , sdbBioFlows = M.empty
         , sdbWasteFlows = M.empty
@@ -512,9 +513,9 @@ exchangeView sdb ex = case ex of
     bioName fid = maybe "" bfName (M.lookup fid (sdbBioFlows sdb))
     wasteName fid = maybe "" wfName (M.lookup fid (sdbWasteFlows sdb))
     casOf e = case e of
-        TechnosphereExchange{techFlowId = fid} -> M.lookup fid (sdbTechFlows sdb) >>= tfCAS
-        BiosphereExchange{bioFlowId = fid} -> M.lookup fid (sdbBioFlows sdb) >>= bfCAS
-        WasteExchange{waFlowId = fid} -> M.lookup fid (sdbWasteFlows sdb) >>= wfCAS
+        TechnosphereExchange{techFlowId = fid} -> M.lookup fid (sdbTechFlows sdb) >>= statedCas . tfCAS
+        BiosphereExchange{bioFlowId = fid} -> M.lookup fid (sdbBioFlows sdb) >>= statedCas . bfCAS
+        WasteExchange{waFlowId = fid} -> M.lookup fid (sdbWasteFlows sdb) >>= statedCas . wfCAS
     roleText r = case r of
         ReferenceProduct -> "ref"
         ReferenceInput -> "ref"
@@ -665,19 +666,19 @@ spec = do
         forM_ [("0", False), ("124-38-9", True)] $ \(cas, kept) ->
             it ("writes " <> T.unpack cas <> (if kept then "" else " as no CAS number")) $ do
                 sdb <- fixtureDb
-                let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
+                let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = readCas cas}) (sdbBioFlows sdb)}
                 xml <- writeOk (canonicalWriterOptions exportDay) stated
                 (T.isInfixOf "CASNumber=" xml, T.isInfixOf ("CASNumber=\"" <> cas <> "\"") xml) `shouldBe` (kept, kept)
 
         it "writes a zero-padded number in its canonical spelling" $ do
             sdb <- fixtureDb
-            let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just "000124-38-9"}) (sdbBioFlows sdb)}
+            let stated = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = readCas "000124-38-9"}) (sdbBioFlows sdb)}
             xml <- writeOk (canonicalWriterOptions exportDay) stated
             T.isInfixOf "CASNumber=\"124-38-9\"" xml `shouldBe` True
 
         it "says it leaves out a text that is not a CAS number, a 0 or a wrong check digit included" $ do
             sdb <- fixtureDb
-            let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = Just cas}) (sdbBioFlows sdb)}
+            let stated cas = sdb{sdbBioFlows = M.map (\f -> f{bfCAS = readCas cas}) (sdbBioFlows sdb)}
             forM_ ["64-17-5; 67-56-1", "0", "124-38-8"] $ \cas ->
                 blockLines (canonicalWriterOptions exportDay) (stated cas) `shouldSatisfy` any (T.isInfixOf (": " <> cas))
 
@@ -1180,7 +1181,7 @@ spec = do
             let prodU = read "55555555-0000-4000-8000-000000000001" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a0" :: UUID
                 wasteEx = WasteExchange wasteU 0.3 kgUnit False Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing
-                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
+                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty CasAbsent Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             case roundTrip sdb of
                 Left err -> expectationFailure ("round-trip failed: " ++ err)
@@ -1196,7 +1197,7 @@ spec = do
             let prodU = read "55555555-0000-4000-8000-000000000002" :: UUID
                 wasteU = read "55555555-0000-4000-8000-0000000000a1" :: UUID
                 wasteEx = WasteExchange wasteU 0.3 kgUnit True Nothing ClaimByProduct "" Nothing Nothing Nothing Nothing
-                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
+                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty CasAbsent Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             case roundTrip sdb of
                 Left err -> expectationFailure ("round-trip failed: " ++ err)
@@ -1213,7 +1214,7 @@ spec = do
                 wasteU = read "55555555-0000-4000-8000-0000000000a2" :: UUID
                 treatU = read "55555555-0000-4000-8000-0000000000b2" :: UUID
                 wasteEx = WasteExchange wasteU 0.3 kgUnit False (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing Nothing
-                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
+                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty CasAbsent Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
 
@@ -1224,7 +1225,7 @@ spec = do
                 wasteU = read "55555555-0000-4000-8000-0000000000a3" :: UUID
                 treatU = read "55555555-0000-4000-8000-0000000000b3" :: UUID
                 wasteEx = WasteExchange wasteU 0.3 kgUnit True (Just treatU) (ClaimById treatU) "" Nothing Nothing Nothing Nothing
-                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty Nothing Nothing)
+                wastes = M.singleton wasteU (WasteFlow wasteU "spent solvent" kgUnit M.empty CasAbsent Nothing)
                 sdb = soloDb "solvent user" prodU [wasteEx] M.empty M.empty wastes
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
 
@@ -1233,7 +1234,7 @@ spec = do
             let prodU = read "66666666-0000-4000-8000-000000000001" :: UUID
                 bioU = read "66666666-0000-4000-8000-0000000000c0" :: UUID
                 bioEx = BiosphereExchange bioU (1 / 0) kgUnit Emission "" Nothing Nothing Nothing Nothing
-                bios = M.singleton bioU (BiosphereFlow bioU "Carbon dioxide" kgUnit M.empty Nothing Nothing Nothing)
+                bios = M.singleton bioU (BiosphereFlow bioU "Carbon dioxide" kgUnit M.empty CasAbsent Nothing Nothing)
                 sdb = soloDb "leaky process" prodU [bioEx] M.empty bios M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
 
@@ -1244,7 +1245,7 @@ spec = do
             let prodU = read "77777777-0000-4000-8000-000000000001" :: UUID
                 refInU = read "77777777-0000-4000-8000-0000000000a0" :: UUID
                 refInEx = TechnosphereExchange refInU 1.0 kgUnit ReferenceInput Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
-                techs = M.singleton refInU (TechnosphereFlow refInU "waste to treat" kgUnit M.empty Nothing Nothing)
+                techs = M.singleton refInU (TechnosphereFlow refInU "waste to treat" kgUnit M.empty CasAbsent Nothing)
                 sdb = soloDb "treatment process" prodU [refInEx] techs M.empty M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isLeft
 
@@ -1255,7 +1256,7 @@ spec = do
             let prodU = read "88888888-0000-4000-8000-000000000001" :: UUID
                 bioU = read "88888888-0000-4000-8000-0000000000c0" :: UUID
                 bioEx = BiosphereExchange bioU 3.3e-20 kgUnit Emission "" Nothing Nothing Nothing Nothing
-                bios = M.singleton bioU (BiosphereFlow bioU "dioxin" kgUnit M.empty Nothing Nothing Nothing)
+                bios = M.singleton bioU (BiosphereFlow bioU "dioxin" kgUnit M.empty CasAbsent Nothing Nothing)
                 sdb = soloDb "trace emitter" prodU [bioEx] M.empty bios M.empty
             case roundTrip sdb of
                 Left err -> expectationFailure ("round-trip failed: " ++ err)
@@ -1271,7 +1272,7 @@ spec = do
             let prodU = read "aaaa0000-0000-4000-8000-000000000001" :: UUID
                 bioU = read "aaaa0000-0000-4000-8000-0000000000c0" :: UUID
                 bioEx = BiosphereExchange bioU 5e-324 kgUnit Emission "" Nothing Nothing Nothing Nothing
-                bios = M.singleton bioU (BiosphereFlow bioU "trace" kgUnit M.empty Nothing Nothing Nothing)
+                bios = M.singleton bioU (BiosphereFlow bioU "trace" kgUnit M.empty CasAbsent Nothing Nothing)
                 sdb = soloDb "subnormal emitter" prodU [bioEx] M.empty bios M.empty
             checkEcoSpold1Exportable (canonicalWriterOptions exportDay) sdb `shouldSatisfy` isRight
 
@@ -1302,7 +1303,7 @@ spec = do
                 sdb =
                     SimpleDatabase
                         { sdbActivities = M.singleton (prodU, prodU) act
-                        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "documented process" kgUnit M.empty Nothing Nothing)
+                        , sdbTechFlows = M.singleton prodU (TechnosphereFlow prodU "documented process" kgUnit M.empty CasAbsent Nothing)
                         , sdbBioFlows = M.empty
                         , sdbWasteFlows = M.empty
                         , sdbUnits = units1

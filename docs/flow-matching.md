@@ -113,6 +113,24 @@ name) reaches the first three, the places an author wrote: never a guessed
 place on top of a borrowed name. The same rule decides which database flow a
 method line is attached to.
 
+A flow shares a CAS number with a line only when its source states a valid one.
+A text that is not a CAS number (a `0`, a wrong check digit) stays with the
+flow, for the quality report to show, and matches nothing, until the database
+corrects it (`POST /db/{db}/flows`, `edit_flows`): the number it is given then
+matches like one the source stated. When several loaded databases declare the
+same flow, a score reads it, CAS number included, as the database it is asked
+of describes it, then as its dependencies do.
+
+The table of substances the configuration may name (`substance-edges`) gives a
+flow that states no CAS number the one its name is bound to. It leaves a wrong
+text in place: that one is corrected by hand.
+
+The line's side follows the same rule. A factor meets a flow, and a proxy edge
+of the substance table, by its CAS number read as a number: a padded
+`007446-09-5` is `7446-09-5`. A factor whose CAS field holds a text that is not
+a number keeps it, for the collection to show and export, but meets no flow by
+it, and a pattern row stating one selects no flow at all.
+
 A region-suffixed name the method's collection writes itself, in any category,
 is never lent another name's factor. Ecological Scarcity 2021 writes
 `Water, river, RER` in "Water resources, net balance" and only `Water, river`

@@ -11,6 +11,7 @@ import EcoSpold.Common (decodeXmlEntities, decodeXmlEntitiesFull)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory, parseFlowXML, splitIlcdSynonyms)
 import Method.Types (Compartment (..))
 import Progress (LogLine (..), getLogLines)
+import SubstanceRegistry (readCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -132,7 +133,7 @@ spec = do
         it "extracts CAS number (with leading-zero normalization)" $ do
             case parseFlowXML flowWithCAS of
                 Nothing -> expectationFailure "Expected Just result"
-                Just (_, info) -> ilcdCAS info `shouldBe` Just "124-38-9"
+                Just (_, info) -> ilcdCAS info `shouldBe` readCas "124-38-9"
 
         it "extracts compartment from category levels" $ do
             case parseFlowXML flowWithCompartment of

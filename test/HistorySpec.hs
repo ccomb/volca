@@ -11,7 +11,8 @@ import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
 import Database.History
-import Database.Journal (Change (..), EditLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
+import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
+import SubstanceRegistry (Cas (..), readCas, validCas)
 import TestHelpers (modelDividingBy)
 import Types (AllocationProperty (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
 
@@ -69,6 +70,18 @@ spec = describe "Database.History" $ do
                        , ("Edited \"a_b\"", ["Flow 00000000-0000-0000-0000-000000000000: amount from 1.2 set to 3.0", "Input from \"c_d\": removed", "Product 00000000-0000-0000-0000-000000000000: price set to 0.42 EUR2005", "Product 00000000-0000-0000-0000-000000000000: price removed"])
                        , ("Changed 2 database parameters", ["distance changed from 120.0 km to 90.0 km", "new added: 1.0 km"])
                        , ("Deleted 1 process", ["\"a_b\""])
+                       ]
+
+    it "says the CAS number a flow was given, and the one it replaced when there was one" $ do
+        cas <- maybe (fail "not a CAS number") pure (validCas (readCas "7446-09-5"))
+        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [FlowLine flowId cas (readCas "0"), FlowLine flowId cas CasAbsent]))])
+            `shouldBe` [
+                           ( "Corrected 2 flows"
+                           ,
+                               [ "CAS number of 00000000-0000-0000-0000-000000000000 changed from 0 to 7446-09-5"
+                               , "CAS number of 00000000-0000-0000-0000-000000000000 set to 7446-09-5"
+                               ]
+                           )
                        ]
 
     it "names each value a process states about itself that an edit sets or removes" $ do
