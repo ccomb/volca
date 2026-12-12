@@ -5,6 +5,7 @@ module Geographies (
     parseGeographies,
     shippedTable,
     shippedPlaces,
+    shippedPlacesFingerprint,
     extractLocationSuffix,
     placeInName,
     dashParent,
@@ -12,9 +13,10 @@ module Geographies (
 
 import Builtin (builtinGeographies)
 import Data.Bifunctor (first)
+import Data.Bits (xor)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAsciiLower, isAsciiUpper)
+import Data.Char (isAsciiLower, isAsciiUpper, ord)
 import qualified Data.Csv as Csv
 import Data.Indexing (uniqueIndex)
 import Data.List.NonEmpty (NonEmpty)
@@ -26,6 +28,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
+import Data.Word (Word64)
 
 {- | The hierarchy a geographies table describes. The label names the source in
 messages: a path, or the built-in table. Decodes the bytes as UTF-8 itself:
@@ -70,6 +73,16 @@ shippedTable = parseGeographies "the built-in geographies" (BL.toStrict builtinG
 -- | The place codes of the table the binary carries: none when it does not parse, which the engine reports as it starts.
 shippedPlaces :: S.Set Text
 shippedPlaces = either (const S.empty) M.keysSet shippedTable
+
+{- | A number that changes with the codes of 'shippedPlaces'. A cached
+database placed each flow named with a place on that place's row, so a cache
+built against other codes must be rebuilt: read against today's codes, a line
+would look for a row the cache does not hold.
+-}
+shippedPlacesFingerprint :: Word64
+shippedPlacesFingerprint = T.foldl' step 14695981039346656037 (T.intercalate "\n" (S.toAscList shippedPlaces))
+  where
+    step h c = (h `xor` fromIntegral (ord c)) * 1099511628211
 
 {- | SimaPro encodes regional variants of a flow as a suffix on the flow name:
 @"Nitrogen dioxide, FR"@. Split that suffix off, returning the base name and

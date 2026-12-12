@@ -186,6 +186,7 @@ import EcoSpold.Parser2 (parseUnitConversions, streamParseActivityAndFlowsFromFi
 import qualified Expr
 import GHC.Conc (getNumCapabilities)
 import GHC.Fingerprint (Fingerprint (..))
+import Geographies (shippedPlacesFingerprint)
 import qualified ILCD.Parser as ILCD
 import Method.Types (Location)
 import qualified OlcaSchema.Package as OlcaPackage
@@ -766,9 +767,9 @@ History of manual bumps:
 - 112: a flow's CAS is valid, invalid or absent (tfCAS, bfCAS, wfCAS hold a
      Cas).
 - 113: an elementary line that states no place, or the globe, takes the row of
-     the place its flow's name ends in ("Ammonia, FR"), and the geographies
-     table the binary carries, which decides what such a place is, gains OECD.
-     Nothing changes type.
+     the place its flow's name ends in ("Ammonia, FR"). The geographies table
+     the binary carries decides what such a place is, so the signature also
+     follows its codes. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -776,7 +777,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 113
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 113
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

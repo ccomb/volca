@@ -351,7 +351,6 @@ spec = do
             let rowOf name = map brPlace . V.toList . dbBiosphereOrder <$> placedLines "DE" name [("", 1)]
             rowOf "Nickel, Ni" `shouldReturn` [Nothing]
             rowOf "Particulates, SPM" `shouldReturn` [Nothing]
-            rowOf "Water, lake, OECD" `shouldReturn` [Just "OECD"]
             rowOf "Ammonia, ES-CN" `shouldReturn` [Just "ES-CN"]
             rowOf "Water, river, GLO" `shouldReturn` [Just "GLO"]
 

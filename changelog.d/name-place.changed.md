@@ -8,5 +8,4 @@
   places the geographies table gives it, nearest first, on both ways: a flow
   named after a North American grid region reads the United States. A name
   ends in a place only when its last part is a code of the geographies table,
-  or one whose part before a hyphen is ("ES-CN"); the table gains OECD.
-  Built-in data version 25.
+  or one whose part before a hyphen is ("ES-CN").

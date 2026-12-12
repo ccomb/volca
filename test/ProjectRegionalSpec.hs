@@ -93,9 +93,13 @@ spec = describe "projectRegionalFlows" $ do
     it "falls an untabulated region back to the method's location-less CF through the synonym bridge" $ do
         let cfGeneric = mkLocatedCF "river water" 42.95 Nothing
             rowFlow = mkResourceFlow 16 "Water, river, RoW"
-            flows = M.fromList [(bfId f, f) | f <- [baseFlow, rowFlow]]
+            -- A code the geographies table does not hold still names a
+            -- region here: the withdrawal keeps the world average, as its
+            -- release does by its base name.
+            eftaFlow = mkResourceFlow 18 "Water, river, EFTA"
+            flows = M.fromList [(bfId f, f) | f <- [baseFlow, rowFlow, eftaFlow]]
         projected (projectRegionalFlows M.empty synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
-            `shouldContain` [("Water, river, RoW", Nothing, 42.95)]
+            `shouldContain` [("Water, river, RoW", Nothing, 42.95), ("Water, river, EFTA", Nothing, 42.95)]
 
     it "prefers the exact located region over the parent and generic fallbacks" $ do
         let cfSC = mkLocatedCF "river water" 39.9 (Just "CN-SC")

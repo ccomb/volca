@@ -3411,9 +3411,10 @@ class InventoryFlow:
     extraction). ``flow_id`` is the database UUID; ``compartment`` is the
     medium label (e.g. ``"air/urban air"``) when the source dataset declared
     one. ``category`` is the engine-normalised category used for grouping.
-    ``location`` is the place the flow's lines state when it is not their
-    process's: a process that lists its ammonia country by country gives one
-    row per country.
+    ``location`` is the place the flow's lines are read at when they have one
+    of their own: the place a line states apart from its process's, else the
+    one the flow's name ends in (``"Ammonia, FR"`` gives ``"FR"``). A process
+    that lists its ammonia country by country gives one row per country.
     """
 
     flow_id: str

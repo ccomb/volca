@@ -1719,15 +1719,15 @@ line built to read it.
 exchangeFlowIds :: Activity -> [UUID]
 exchangeFlowIds = unpackWith exchangeFlowId (\flow _ _ -> flow) . activityLines
 
-{- | The flow, the place it states and the amount of every biosphere line of
-an activity, in order, with no plain line built to read them. 'BioRows'
-gives each its row.
+{- | What the given function makes of the flow and the place of every
+biosphere line of an activity, with the line's amount, in order, with no
+plain line built to read them. 'BioRows' makes each its row.
 -}
-elementaryLinesOf :: Activity -> [(UUID, ExchangeLocation, Double)]
-elementaryLinesOf act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ place _) -> Just (flow, place, amount)) (activityLines act))
+elementaryLinesWith :: (UUID -> ExchangeLocation -> a) -> Activity -> [(a, Double)]
+elementaryLinesWith rowOf act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ place _) -> Just (rowOf flow place, amount)) (activityLines act))
   where
     ofKept = \case
-        BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (flow, place, amount)
+        BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (rowOf flow place, amount)
         TechnosphereExchange{} -> Nothing
         WasteExchange{} -> Nothing
 
@@ -2410,7 +2410,7 @@ data Database = Database
       dbTechnosphereTriples :: !(VU.Vector SparseTriple) -- A matrix: activities × activities (sparse, unboxed)
     , dbBiosphere :: !ByColumn -- B matrix: biosphere flows × activities, column after column
     , dbActivityIndex :: !(V.Vector Int32) -- ProcessId → matrix index mapping (direct vector indexing)
-    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line states for it
+    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line of it is read at ('BioRows.bioRowAt')
     , dbActivityCount :: !Int32 -- Number of activities (matrix dimension)
     , dbBiosphereCount :: !Int32 -- Number of biosphere flows (matrix dimension)
     -- Cross-database linking (serialized to cache)

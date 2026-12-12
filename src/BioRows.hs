@@ -17,7 +17,7 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 
 import Geographies (placeInName)
-import Types (Activity (..), BioRow (..), BiosphereFlow (..), ExchangeLocation (..), elementaryLinesOf)
+import Types (Activity (..), BioRow (..), BiosphereFlow (..), ExchangeLocation (..), elementaryLinesWith)
 
 {- | The place each flow's name ends in, for the flows whose name ends in one
 ('placeInName'). Built only from a flow table, once per database.
@@ -44,4 +44,4 @@ bioRowAt (NamePlaces named) home flow = \case
 
 -- | The row and the amount of every biosphere line of an activity, in order.
 biosphereAmounts :: NamePlaces -> Activity -> [(BioRow, Double)]
-biosphereAmounts named act = [(bioRowAt named (activityLocation act) flow place, amount) | (flow, place, amount) <- elementaryLinesOf act]
+biosphereAmounts named act = elementaryLinesWith (bioRowAt named (activityLocation act)) act

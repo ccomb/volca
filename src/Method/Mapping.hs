@@ -169,7 +169,7 @@ import Data.Word (Word8)
 import GHC.Generics (Generic)
 
 import qualified Data.Set as Set
-import Geographies (dashParent, placeInName)
+import Geographies (dashParent)
 import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
@@ -1371,7 +1371,7 @@ table does reach (by its CAS number) is read there at its row's place, which
 the load sets to the place its name ends in ('BioRows.bioRowAt'), so both
 answers are that place's.
 
-For each such flow ('placeInName'), if located CFs of the same substance (by name or synonym
+For each such flow, if located CFs of the same substance (by name or synonym
 group) and medium carry that region, emit them as GLOBAL mappings (location
 nulled), so the flow resolves to its region's factor in 'mtExactCF' – exactly
 as a name-regionalized @"Ammonia, FR"@ CF (the SimaPro convention) does. The
@@ -1460,8 +1460,7 @@ projectRegionalFlows hier synDB bioFlows mappings =
         | otherwise =
             [ (cf{mcfConsumerLocation = Nothing}, Just (Resolution flow BySynonym))
             | flow <- M.elems bioFlows
-            , Just loc <- [placeInName (bfName flow)]
-            , (base, _) <- [extractLocationSuffix (bfName flow)]
+            , (base, Just loc) <- [extractLocationSuffix (bfName flow)]
             , let med = flowMedium flow
                   bname = normalizeName base
                   grp = lookupSynonymGroup (dirView med) base
@@ -2330,8 +2329,9 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     grid :: U.Vector (Double, Bool)
     grid = U.fromList [cellAt r loc | r <- regionalRows, loc <- M.keys locationSlot]
 
-    -- A row whose line states its own place meets the factor of that place,
-    -- whichever column it sits in; any other row, its column's.
+    -- A row with a place of its own (the one its line states, or the one its
+    -- flow's name ends in) meets the factor of that place, whichever column
+    -- it sits in; any other row, its column's.
     cellAt :: Int -> Location -> (Double, Bool)
     cellAt r column = case regionalByRow V.! r of
         -- Unreachable: 'regionalRows' kept only the rows that have a locMap.
