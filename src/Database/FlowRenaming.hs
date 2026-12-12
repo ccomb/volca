@@ -137,10 +137,10 @@ data Kept
       states apart from its process's.
       -}
       PlaceNotWritten Text
-    | {- | The source's name ends in a place the target's lacks, and a line of
-      it states this place of its own.
+    | {- | The place the source's name ends in, which the target's lacks, and
+      the other places lines of the source state.
       -}
-      LinePlaceApart Text
+      LinePlaceApart Text (NonEmpty Text)
     deriving (Show)
 
 -- | The identity and place of a source flow's one target, or why there is none.
@@ -275,6 +275,7 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
                 base
         _ -> bfName source
       where
+        whole :: [(BiosphereFlow, NonEmpty Rule)]
         whole = candidatesFor (bfName source)
     namePlace :: Maybe Text
     namePlace = placeInName (bfName source)
@@ -435,7 +436,7 @@ passesOn = \case
     TargetIdHeld _ -> True
     NoSimaProSpelling _ -> True
     PlaceNotWritten _ -> True
-    LinePlaceApart _ -> True
+    LinePlaceApart _ _ -> True
 
 {- | The place a source's name ends in that its target's name lacks, which
 the renamed lines must then state for scoring to read them where it did.
@@ -509,9 +510,9 @@ renameElementaryFlows writesPlace contexts sdb =
     lineUnits :: M.Map UUID (S.Set UUID)
     lineUnits = M.fromListWith S.union [(bioFlowId ex, S.singleton (bioUnitId ex)) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
 
-    -- A place some line of each flow states of its own, for the flows that have one.
-    statedPlaces :: M.Map UUID Text
-    statedPlaces = M.fromList [(bioFlowId ex, code) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{bioLocation = LocationCode code} <- exchanges act]
+    -- The places the lines of each flow state of their own, for the flows that state any.
+    statedPlaces :: M.Map UUID (S.Set Text)
+    statedPlaces = M.fromListWith S.union [(bioFlowId ex, S.singleton code) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{bioLocation = LocationCode code} <- exchanges act]
 
     -- Later targets are asked only when an earlier one passes the flow on.
     route :: NonEmpty RenameContext -> BiosphereFlow -> S.Set UUID -> Route
@@ -532,7 +533,8 @@ renameElementaryFlows writesPlace contexts sdb =
             case carried of
                 Just p
                     | not (writesPlace p) || readExchangeLocation p /= LocationCode p -> Left (PlaceNotWritten p)
-                    | Just own <- M.lookup (bfId f) statedPlaces -> Left (LinePlaceApart own)
+                    -- A line stating the name's place is read there either way.
+                    | Just others <- NE.nonEmpty (S.toAscList (S.delete p (M.findWithDefault S.empty (bfId f) statedPlaces))) -> Left (LinePlaceApart p others)
                 _ -> Right ()
             stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
             factors <- traverse (\uid -> (,) uid <$> factorInto ctx [f, t] (unitName stated) uid) (S.toAscList us)
@@ -742,11 +744,17 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         TargetIdHeld _ -> "target identifier held"
         NoSimaProSpelling _ -> "no SimaPro subcompartment"
         PlaceNotWritten _ -> "place not written"
-        LinePlaceApart _ -> "a line states its own place"
+        LinePlaceApart _ others -> "a line states another place: " <> T.intercalate ";" (NE.toList others)
+    placeKept :: Kept -> Text
     placeKept = \case
         PlaceNotWritten p -> p
-        LinePlaceApart p -> p
-        _ -> ""
+        LinePlaceApart p _ -> p
+        NoCandidate -> ""
+        Several{} -> ""
+        UnknownConversion{} -> ""
+        TargetUnitUnknown -> ""
+        TargetIdHeld _ -> ""
+        NoSimaProSpelling _ -> ""
     candidatesOf = \case
         Several a b more -> named (a : b : more)
         TargetIdHeld t -> named [t]
@@ -755,6 +763,6 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         TargetUnitUnknown -> ""
         NoSimaProSpelling _ -> ""
         PlaceNotWritten _ -> ""
-        LinePlaceApart _ -> ""
+        LinePlaceApart _ _ -> ""
     named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]
     number k = let written = T.pack (showFFloatTrim k) in fromMaybe written (T.stripSuffix ".0" written)

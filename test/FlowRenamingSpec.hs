@@ -11,6 +11,7 @@ import Control.Monad (forM_)
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (isInfixOf, isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as S
@@ -92,7 +93,7 @@ seen = \case
     Unmatched (TargetIdHeld _) -> error "decideRename sees no database"
     Unmatched (NoSimaProSpelling _) -> error "no SimaPro target here"
     Unmatched (PlaceNotWritten _) -> error "decideRename writes no format"
-    Unmatched (LinePlaceApart _) -> error "decideRename sees no line"
+    Unmatched (LinePlaceApart _ _) -> error "decideRename sees no line"
 
 air :: Maybe Text
 air = Just "urban air close to ground"
@@ -305,7 +306,7 @@ decisions = map (\r -> (bfName (rrSource r), said (rrDecision r)))
         Kept (TargetIdHeld t) -> "id held, " <> bfName t
         Kept (NoSimaProSpelling (Subcompartment sub)) -> "no SimaPro subcompartment for " <> sub
         Kept (PlaceNotWritten p) -> "place not written, " <> p
-        Kept (LinePlaceApart p) -> "a line states " <> p
+        Kept (LinePlaceApart p others) -> "a line states " <> T.intercalate ";" (NE.toList others) <> ", not " <> p
 
 -- | The places SimaPro spells its own way, and the canonical place each spelling leads to.
 simaProCompartments :: CompartmentMap
@@ -652,9 +653,15 @@ namePlaceSpec = do
         let globe = flow 74 "Ammonia, GLO" Air air ammonia
         decisions (snd3 (renameWith (const True) [ammoniaT] (inventory [globe] [line globe "kg" 1])))
             `shouldBe` [("Ammonia, GLO", "place not written, GLO")]
-    it "keeps the name when a line states a place of its own" $
-        decisions (snd3 (renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1, at "DE" (line source "kg" 2)])))
-            `shouldBe` [("Ammonia, FR", "a line states DE")]
+    it "keeps the name when a line states another place, and reports the name's place and every other" $ do
+        let rows = snd3 (renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1, at "ES" (line source "kg" 2), at "DE" (line source "kg" 3), at "FR" (line source "kg" 4)]))
+        decisions rows `shouldBe` [("Ammonia, FR", "a line states DE;ES, not FR")]
+        drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
+            `shouldBe` ["\"Ammonia, FR\",air,urban air close to ground,kg,,,,,,,,,,a line states another place: DE;ES,,,FR"]
+    it "renames a flow whose lines state the name's own place, read there either way" $ do
+        let (sdb, rows, _) = renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1, at "FR" (line source "kg" 2)])
+        decisions rows `shouldBe` [("Ammonia, FR", "renamed ammonia")]
+        placesOf sdb `shouldBe` [("ammonia", "FR"), ("ammonia", "FR")]
     it "reads every renamed line at the place it was read at before, in a process anywhere" $
         forM_ ["DE", "FR"] $ \home -> do
             let lines' = [line source "kg" 1, at "GLO" (line source "kg" 2)]

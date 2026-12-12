@@ -55,8 +55,9 @@ then the list of flows of the software that reads the export, say. A flow
 takes the first target that gives it exactly one candidate it can be written
 in. A target with no candidate passes it on to the next, as does one whose
 candidate is in a unit the line does not convert into, one SimaPro has no word
-for the flow's place in, or one whose identifier a flow that keeps its name
-holds, or an earlier target gave another flow. Two candidates in one target it
+for the flow's place in, one whose identifier a flow that keeps its name
+holds, or an earlier target gave another flow, or one that cannot carry the
+place the flow's name ends in (below). Two candidates in one target it
 cannot tell apart (below) stop the search: the flow keeps its name,
 since a later target cannot settle which of the two the earlier one meant. The
 renaming report says which target renamed each flow (`target_list`, such as
@@ -87,15 +88,18 @@ of each of the flow's lines that states none, or the globe (below). A target
 named after another place is never the source (`Ammonia, DE`), nor is a target
 named after a place the source's name lacks. When nothing but a CAS number
 reaches a target under the whole name, the name is looked for without its
-place: `Ammonia, FR` finds `ammonia`. A flow renamed into a target whose name
+place: `Ammonia, FR` finds `ammonia`; a SimaPro substance list is searched
+under the whole name only. A flow renamed into a target whose name
 lacks the place writes the place on those lines, so that they are read where
-they were: `ammonia`, at `FR`. The flow keeps its name instead, and the
-renaming report says why with the place in `name_place`, when that place
-cannot be written so: the format leaves it off a line (EcoSpold 1 and 2,
+they were: `ammonia`, at `FR`. The target cannot take the flow, and passes it
+on to the next target if any, else the flow keeps its name, when that place
+cannot be written so; the renaming report says why, with the name's place in
+`name_place`: the format leaves it off a line (EcoSpold 1 and 2,
 SimaPro, or ILCD under an EF profile for a place the profile does not take),
 the place is `GLO`, which a line cannot state apart from its process's, or a
-line of the flow states a place of its own (« a line states its own place »),
-which the target would be read at where the source was read at its name's.
+line of the flow states another place (« a line states another place », with
+the places), which the target would be read at where the source was read at
+its name's.
 A renamed flow's `name_place` is the place its lines took.
 
 A SimaPro export writes every elementary flow's place through the same table,
