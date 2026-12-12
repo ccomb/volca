@@ -28,6 +28,7 @@ import Method.Types (
     Location (..),
     MethodCF (..),
  )
+import SynonymDB (emptySynonymDB)
 import TestHelpers (unitDef)
 import Types (
     Activity (..),
@@ -337,6 +338,23 @@ spec = do
                 Just raw = mtRegionalActivityWeights tables
             U.toList (rawWeights raw) `shouldBe` [58]
             U.toList (rawWeights raw) `shouldBe` U.toList (oracleWeights db M.empty tables)
+
+        it "reads a flow named with its place there, whichever way the located factors reached it" $ do
+            -- "Carbon dioxide, FR" from a process at DE, on the row the load
+            -- gives it. Factors linked to it by its CAS number fill the grid;
+            -- unlinked, they reach it as the copy projected from its name.
+            -- Both read France, then its parent when France has none.
+            let named name = testFlow{bfName = name, bfCAS = Just "124-38-9"}
+                hier = M.fromList [(Location "DE", [Location "EU"])]
+                cf loc v = MethodCF{mcfFlowRef = mkUUID 77, mcfFlowName = "Carbon dioxide", mcfDirection = Output, mcfValue = v, mcfCompartment = Just (Compartment "air" "" ""), mcfCAS = Just "124-38-9", mcfUnit = "kg", mcfConsumerLocation = loc}
+                tables name place how =
+                    let flow = named name
+                        db = (mkDB [("PL", 10)]){dbBioFlows = M.singleton flowUUID flow, dbBiosphereOrder = V.singleton (VT.BioRow flowUUID (Just place))}
+                     in (flow, buildTables db hier (projectRegionalFlows hier emptySynonymDB (dbBioFlows db) [(c, how flow) | c <- [cf (Just "FR") 2, cf (Just "EU") 7, cf (Just "PL") 3, cf Nothing 1]]))
+                inGrid name place = fmap (U.toList . rawWeights) (mtRegionalActivityWeights (snd (tables name place (\f -> Just (Resolution f ByCAS)))))
+                projected name place = let (flow, t) = tables name place (const Nothing) in cfValue <$> lookupCFForFlow M.empty t flowUUID (Just flow)
+            (inGrid "Carbon dioxide, FR" "FR", projected "Carbon dioxide, FR" "FR") `shouldBe` (Just [20], Just 2)
+            (inGrid "Carbon dioxide, DE" "DE", projected "Carbon dioxide, DE" "DE") `shouldBe` (Just [70], Just 7)
 
         it "walks the parents of a line's own place, and names that place in a gap" $ do
             let hier = M.fromList [(Location "DE", [Location "EU"])]

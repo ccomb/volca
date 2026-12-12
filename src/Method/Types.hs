@@ -57,7 +57,6 @@ import Control.Monad (unless)
 import Data.Aeson (FromJSON, ToJSON)
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
-import Data.Char (isAsciiLower, isAsciiUpper)
 import Data.Csv (HasHeader (..), decode)
 import Data.Indexing (collisions, uniqueIndex)
 import Data.List (intercalate)
@@ -72,6 +71,7 @@ import Data.UUID (UUID)
 import qualified Data.Vector as V
 import qualified Expr
 import GHC.Generics (Generic)
+import Geographies (extractLocationSuffix)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
 import Types (Medium, mediumText, parseMedium)
@@ -663,41 +663,3 @@ lookupEnergyDensity densities name =
     regionBase = case extractLocationSuffix name of
         (base, Just _) -> M.lookup (normalizeName base) densities
         (_, Nothing) -> Nothing
-
-{- | SimaPro encodes regional variants of a flow as a suffix on the flow name:
-@"Nitrogen dioxide, FR"@. Split that suffix off, returning the base name and
-the region code. Two layers use it: the CF parser, to index a CF by
-@(flow, location)@ instead of an opaque concatenated name; and the read-side
-score lookup, to fall a region-suffixed database flow back to the base
-substance's CF when the method doesn't tag that region.
-
-Heuristic: the trailing token must start with an uppercase ASCII letter,
-contain only letters or hyphens, and be 2–6 characters long. This catches:
-
-  * ISO-2 country codes: @FR@, @DE@, @AD@
-  * Regional aggregates: @RER@, @GLO@
-  * @RoW@ (rest of world; mixed case)
-  * Sub-national codes: @FR-IDF@ (if a database adopts them)
-
-But not @"change"@ (lowercase first), @"indoor"@, @"fossil"@, @"ion"@, which
-are legitimate parts of compound flow names. If nothing matches, the original
-name is returned unchanged with no location.
--}
-extractLocationSuffix :: Text -> (Text, Maybe Text)
-extractLocationSuffix name =
-    case T.breakOnEnd (T.pack ", ") name of
-        (prefixWithSep, candidate)
-            | T.null prefixWithSep -> (name, Nothing) -- no ", " separator
-            | isLocationCode candidate
-            , let cleaned = T.dropEnd 2 prefixWithSep -- drop trailing ", "
-            , not (T.null cleaned) ->
-                (cleaned, Just candidate)
-            | otherwise -> (name, Nothing)
-  where
-    isLocationCode t = case T.uncons t of
-        Nothing -> False
-        Just (firstC, rest) ->
-            T.length t >= 2
-                && T.length t <= 6
-                && isAsciiUpper firstC
-                && T.all (\c -> isAsciiUpper c || isAsciiLower c || c == '-') rest

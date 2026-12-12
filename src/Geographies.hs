@@ -5,12 +5,16 @@ module Geographies (
     parseGeographies,
     shippedTable,
     shippedPlaces,
+    extractLocationSuffix,
+    placeInName,
+    dashParent,
 ) where
 
 import Builtin (builtinGeographies)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Char (isAsciiLower, isAsciiUpper)
 import qualified Data.Csv as Csv
 import Data.Indexing (uniqueIndex)
 import Data.List.NonEmpty (NonEmpty)
@@ -66,3 +70,58 @@ shippedTable = parseGeographies "the built-in geographies" (BL.toStrict builtinG
 -- | The place codes of the table the binary carries: none when it does not parse, which the engine reports as it starts.
 shippedPlaces :: S.Set Text
 shippedPlaces = either (const S.empty) M.keysSet shippedTable
+
+{- | SimaPro encodes regional variants of a flow as a suffix on the flow name:
+@"Nitrogen dioxide, FR"@. Split that suffix off, returning the base name and
+the region code. Two layers use it: the CF parser, to index a CF by
+@(flow, location)@ instead of an opaque concatenated name; and the read-side
+score lookup, to fall a region-suffixed database flow back to the base
+substance's CF when the method doesn't tag that region.
+
+Heuristic: the trailing token must start with an uppercase ASCII letter,
+contain only letters or hyphens, and be 2–6 characters long. This catches:
+
+  * ISO-2 country codes: @FR@, @DE@, @AD@
+  * Regional aggregates: @RER@, @GLO@
+  * @RoW@ (rest of world; mixed case)
+  * Sub-national codes: @FR-IDF@ (if a database adopts them)
+
+But not @"change"@ (lowercase first), @"indoor"@, @"fossil"@, @"ion"@, which
+are legitimate parts of compound flow names. If nothing matches, the original
+name is returned unchanged with no location.
+-}
+extractLocationSuffix :: Text -> (Text, Maybe Text)
+extractLocationSuffix name =
+    case T.breakOnEnd (T.pack ", ") name of
+        (prefixWithSep, candidate)
+            | T.null prefixWithSep -> (name, Nothing) -- no ", " separator
+            | isLocationCode candidate
+            , let cleaned = T.dropEnd 2 prefixWithSep -- drop trailing ", "
+            , not (T.null cleaned) ->
+                (cleaned, Just candidate)
+            | otherwise -> (name, Nothing)
+  where
+    isLocationCode t = case T.uncons t of
+        Nothing -> False
+        Just (firstC, rest) ->
+            T.length t >= 2
+                && T.length t <= 6
+                && isAsciiUpper firstC
+                && T.all (\c -> isAsciiUpper c || isAsciiLower c || c == '-') rest
+
+{- | The place a flow's name ends in, when it is one: a code of the table the
+binary carries (@"Ammonia, FR"@, @"Water, river, GLO"@), or a code whose part
+before its hyphen is (@"Ammonia, ES-CN"@). @"Nickel, Ni"@ and
+@"Particulates, SPM"@ name no place. The score reads an elementary line that
+states no place of its own at this one, whichever way its factor was found.
+-}
+placeInName :: Text -> Maybe Text
+placeInName name = case extractLocationSuffix name of
+    (_, Just code) | S.member code shippedPlaces || maybe False (`S.member` shippedPlaces) (dashParent code) -> Just code
+    _ -> Nothing
+
+-- | @"CN-SC"@ → @"CN"@; a code without a hyphen has no parent this way.
+dashParent :: Text -> Maybe Text
+dashParent code = case T.breakOn "-" code of
+    (parent, rest) | not (T.null rest), not (T.null parent) -> Just parent
+    _ -> Nothing

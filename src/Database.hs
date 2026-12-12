@@ -4,6 +4,7 @@
 
 module Database where
 
+import BioRows (namePlaces)
 import Control.Applicative ((<|>))
 import Control.Monad (forM_)
 import Data.Char (isDigit)
@@ -68,8 +69,9 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
             reportMatrixOperation ("Technosphere matrix: " ++ show (VU.length techTriples) ++ " non-zero entries")
 
             reportMatrixOperation "Building biosphere matrix triplets"
-            let !bioFlowUUIDs = collectBioFlowOrder (itActivities tables)
-                !bioTriples = buildBioTriples bioFlowUUIDs tables
+            let named = namePlaces bioFlowDB
+                !bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
+                !bioTriples = buildBioTriples named bioFlowUUIDs tables
                 bioFlowCount = fromIntegral (V.length bioFlowUUIDs)
 
             reportMatrixOperation ("Biosphere matrix: " ++ show (VU.length bioTriples) ++ " non-zero entries")

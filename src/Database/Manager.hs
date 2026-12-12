@@ -1147,7 +1147,7 @@ effectiveMethodMappings manager dbName collection db method = do
     pure $
         dropExcludedMappings (filter isExclusionCF (methodFactors method)) $
             expandProxyEdges proxyTargets (dmSubstanceEdges manager) $
-                projectRegionalFlows synDB (clByUUID closure) $
+                projectRegionalFlows (dmLocationHierarchy manager) synDB (clByUUID closure) $
                     expandSynonymMappings synDB (clByName closure) $
                         spreadLocatedRows (clByName closure) mappings
 

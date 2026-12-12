@@ -138,7 +138,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
                 ]
             tables =
                 buildMethodTables mempty defaultUnitConfig M.empty $
-                    projectRegionalFlows emptySynonymDB bioFlows mappings
+                    projectRegionalFlows M.empty emptySynonymDB bioFlows mappings
 
         it "the projected copies veto both CAS bridges" $ do
             [cas | (cas, _, _) <- M.keys (mtCasCF tables), cas == CASNumber "7732-18-5"] `shouldBe` []
@@ -167,7 +167,7 @@ spec = describe "CAS bridge ambiguity guard" $ do
             -- The registry knows "Ammonia", so the copy reaches "Ammonia, FR"
             -- through the group of the flow the line resolved to.
             synDB = buildFromPairs [("Ammonia", "Ammonia, anhydrous")]
-            tables = buildMethodTables mempty defaultUnitConfig M.empty (projectRegionalFlows synDB bioFlows mappings)
+            tables = buildMethodTables mempty defaultUnitConfig M.empty (projectRegionalFlows M.empty synDB bioFlows mappings)
             scoreOf f = fmap cfValue (lookupCFForFlow M.empty tables (bfId f) (Just f))
 
         it "keeps the unsuffixed flow on the bridged factor" $

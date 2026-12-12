@@ -763,6 +763,10 @@ History of manual bumps:
      place. Nothing changes type.
 - 111: the openLCA and Brightway readers keep what a process documents about
      itself, with its dates, its years and its version. Nothing changes type.
+- 112: an elementary line that states no place, or the globe, takes the row of
+     the place its flow's name ends in ("Ammonia, FR"), and the geographies
+     table the binary carries, which decides what such a place is, gains OECD.
+     Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -770,7 +774,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` 111
+     in hi `xor` lo `xor` 112
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

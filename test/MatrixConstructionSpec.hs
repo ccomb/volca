@@ -11,7 +11,8 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Database (buildDatabaseWithMatrices)
-import Matrix (Demand (..), applyBiosphereMatrix, buildDemandVector, computeInventoryMatrix)
+import Database.MatrixBuild (LineRows (..), lineRows)
+import Matrix (Demand (..), applyBiosphereMatrix, applyBiosphereMatrixByRow, buildDemandVector, computeInventoryMatrix)
 import Test.Hspec
 import TestHelpers
 import Types
@@ -331,77 +332,32 @@ spec = do
             -- A process at RER emits one flow on four lines: stating no place,
             -- the globe, its own place, and FR. Only the FR line stands apart;
             -- the inventory still holds the flow once, all four amounts summed.
-            let actUUID = mkUUID "11111111-2222-3333-4444-999999999999"
-                prodUUID = mkUUID "22222222-3333-4444-5555-999999999999"
-                bioFlowUUID = mkUUID "aaaaaaaa-bbbb-cccc-dddd-999999999999"
-                kgUnitId = mkUUID "00000000-0000-0000-0000-00000000000b"
-                line place amount =
-                    BiosphereExchange
-                        { bioFlowId = bioFlowUUID
-                        , bioAmount = amount
-                        , bioUnitId = kgUnitId
-                        , bioDirection = Emission
-                        , bioLocation = place
-                        , bioComment = Nothing
-                        , bioPedigree = Nothing
-                        , bioFormula = Nothing
-                        , bioSpread = Nothing
-                        }
-                refExchange =
-                    TechnosphereExchange
-                        { techFlowId = prodUUID
-                        , techAmount = 1.0
-                        , techUnitId = kgUnitId
-                        , techRole = ReferenceProduct
-                        , techActivityLinkId = Nothing
-                        , techSupplierClaim = ClaimByProduct
-                        , techLocation = ""
-                        , techComment = Nothing
-                        , techPedigree = Nothing
-                        , techFormula = Nothing
-                        , techShare = Nothing
-                        , techClassification = M.empty
-                        , techProperties = noProperties
-                        , techSpread = Nothing
-                        }
-                activity =
-                    Activity
-                        { activityName = "process listing its emissions by country"
-                        , activityDescription = []
-                        , activityDocumentation = []
-                        , activitySynonyms = M.empty
-                        , activityClassification = M.empty
-                        , activityLocation = "RER"
-                        , activityLocationSource = LocationDeclared
-                        , activityUnit = "kg"
-                        , activityLines = packExchanges [refExchange, line "" 1, line "GLO" 2, line "RER" 4, line "FR" 8]
-                        , activityParameters = M.empty
-                        , activityNativeType = Nothing
-                        , activityNativeId = Nothing
-                        , activityFormulaCheck = Nothing
-                        , activityDates = noDates
-                        , activityEdition = noEdition
-                        }
-            result <-
-                buildDatabaseWithMatrices
-                    (BuildInputs defaultUnitConfig mempty ReadDeclared [])
-                    SimpleDatabase
-                        { sdbActivities = M.singleton (actUUID, prodUUID) activity
-                        , sdbTechFlows = M.singleton prodUUID (TechnosphereFlow prodUUID "product" kgUnitId M.empty Nothing Nothing)
-                        , sdbBioFlows = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID "ammonia" kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
-                        , sdbWasteFlows = M.empty
-                        , sdbUnits = M.singleton kgUnitId (Unit kgUnitId "kg" "kg" "")
-                        , sdbDocumentation = noDocumentation
-                        , sdbParameters = M.empty
-                        , sdbProductSystems = []
-                        , sdbReferenceConvention = SignedReferences
-                        }
-            case result of
-                Left err -> expectationFailure $ "buildDatabaseWithMatrices failed: " <> T.unpack err
-                Right db -> do
-                    V.toList (dbBiosphereOrder db) `shouldBe` [BioRow bioFlowUUID Nothing, BioRow bioFlowUUID (Just "FR")]
-                    biosphereFlowIds db `shouldBe` [bioFlowUUID]
-                    applyBiosphereMatrix db (VU.singleton 1) `shouldBe` M.singleton bioFlowUUID 15
+            db <- placedLines "RER" "ammonia" [("", 1), ("GLO", 2), ("RER", 4), ("FR", 8)]
+            V.toList (dbBiosphereOrder db) `shouldBe` [BioRow placedFlow Nothing, BioRow placedFlow (Just "FR")]
+            biosphereFlowIds db `shouldBe` [placedFlow]
+            applyBiosphereMatrix db (VU.singleton 1) `shouldBe` M.singleton placedFlow 15
+
+        it "reads a line that states no place, or the globe, at the place its flow's name ends in" $ do
+            -- "Ammonia, FR" from a process at DE: the unplaced and the global
+            -- lines are French, a line stating a place keeps it.
+            db <- placedLines "DE" "Ammonia, FR" [("", 1), ("GLO", 2), ("DE", 4), ("IT", 8)]
+            applyBiosphereMatrixByRow db (VU.singleton 1)
+                `shouldBe` M.fromList [(BioRow placedFlow Nothing, 4), (BioRow placedFlow (Just "FR"), 3), (BioRow placedFlow (Just "IT"), 8)]
+            atHome <- placedLines "FR" "Ammonia, FR" [("", 1)]
+            V.toList (dbBiosphereOrder atHome) `shouldBe` [BioRow placedFlow (Just "FR")]
+
+        it "reads a place only in a name ending in a code of the geographies table, or of a part of one" $ do
+            let rowOf name = map brPlace . V.toList . dbBiosphereOrder <$> placedLines "DE" name [("", 1)]
+            rowOf "Nickel, Ni" `shouldReturn` [Nothing]
+            rowOf "Particulates, SPM" `shouldReturn` [Nothing]
+            rowOf "Water, lake, OECD" `shouldReturn` [Just "OECD"]
+            rowOf "Ammonia, ES-CN" `shouldReturn` [Just "ES-CN"]
+            rowOf "Water, river, GLO" `shouldReturn` [Just "GLO"]
+
+        it "takes for the lines of one process the rows the matrix holds" $ do
+            db <- placedLines "DE" "Ammonia, FR" [("", 1), ("GLO", 2), ("DE", 4), ("IT", 8)]
+            let act = V.head (dbActivities db)
+            fmap (length . biosphereLines) (lineRows defaultUnitConfig db 0 act) `shouldBe` Right 4
 
     describe "Waste-treatment scoring sign (negative reference)" $ do
         -- A waste-treatment / market-for-waste activity's reference flow is a
@@ -545,3 +501,79 @@ spec = do
                         inv <- either (fail . show) pure =<< computeInventoryMatrix db (fromIntegral ix)
                         -- 3 kg waste × 2 kg CO2/kg treated = +6 kg CO2 (positive!)
                         withinTolerance 1.0e-9 6.0 (M.findWithDefault 0.0 co2 inv) `shouldBe` True
+
+-- | The flow 'placedLines' emits.
+placedFlow :: UUID.UUID
+placedFlow = mkUUID "aaaaaaaa-bbbb-cccc-dddd-999999999999"
+
+{- | A database of one process at the given place, emitting the named flow on
+lines stating the given places ("" for none), with the given amounts.
+-}
+placedLines :: T.Text -> T.Text -> [(T.Text, Double)] -> IO Database
+placedLines home flowName placed = do
+    let actUUID = mkUUID "11111111-2222-3333-4444-999999999999"
+        prodUUID = mkUUID "22222222-3333-4444-5555-999999999999"
+        bioFlowUUID = placedFlow
+        kgUnitId = mkUUID "00000000-0000-0000-0000-00000000000b"
+        line place amount =
+            BiosphereExchange
+                { bioFlowId = bioFlowUUID
+                , bioAmount = amount
+                , bioUnitId = kgUnitId
+                , bioDirection = Emission
+                , bioLocation = place
+                , bioComment = Nothing
+                , bioPedigree = Nothing
+                , bioFormula = Nothing
+                , bioSpread = Nothing
+                }
+        refExchange =
+            TechnosphereExchange
+                { techFlowId = prodUUID
+                , techAmount = 1.0
+                , techUnitId = kgUnitId
+                , techRole = ReferenceProduct
+                , techActivityLinkId = Nothing
+                , techSupplierClaim = ClaimByProduct
+                , techLocation = ""
+                , techComment = Nothing
+                , techPedigree = Nothing
+                , techFormula = Nothing
+                , techShare = Nothing
+                , techClassification = M.empty
+                , techProperties = noProperties
+                , techSpread = Nothing
+                }
+        activity =
+            Activity
+                { activityName = "process listing its emissions by country"
+                , activityDescription = []
+                , activityDocumentation = []
+                , activitySynonyms = M.empty
+                , activityClassification = M.empty
+                , activityLocation = home
+                , activityLocationSource = LocationDeclared
+                , activityUnit = "kg"
+                , activityLines = packExchanges (refExchange : [line (readExchangeLocation place) amount | (place, amount) <- placed])
+                , activityParameters = M.empty
+                , activityNativeType = Nothing
+                , activityNativeId = Nothing
+                , activityFormulaCheck = Nothing
+                , activityDates = noDates
+                , activityEdition = noEdition
+                }
+    result <-
+        buildDatabaseWithMatrices
+            (BuildInputs defaultUnitConfig mempty ReadDeclared [])
+            SimpleDatabase
+                { sdbActivities = M.singleton (actUUID, prodUUID) activity
+                , sdbTechFlows = M.singleton prodUUID (TechnosphereFlow prodUUID "product" kgUnitId M.empty Nothing Nothing)
+                , sdbBioFlows = M.singleton bioFlowUUID (BiosphereFlow bioFlowUUID flowName kgUnitId M.empty Nothing Nothing (Just (Compartment Air Nothing)))
+                , sdbWasteFlows = M.empty
+                , sdbUnits = M.singleton kgUnitId (Unit kgUnitId "kg" "kg" "")
+                , sdbDocumentation = noDocumentation
+                , sdbParameters = M.empty
+                , sdbProductSystems = []
+                , sdbReferenceConvention = SignedReferences
+                }
+    either (fail . T.unpack) pure result
