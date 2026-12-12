@@ -175,7 +175,7 @@ data AggRow = AggRow
     , rowIsReference :: !(Maybe Bool)
     , rowTargetName :: !(Maybe Text) -- direct technosphere / consumption (supplier)
     , rowConsumerName :: !(Maybe Text) -- only consumption
-    , rowLocation :: !(Maybe Text) -- supply_chain / consumption, or the place a biosphere line states apart from its process's
+    , rowLocation :: !(Maybe Text) -- supply_chain / consumption, or the place a biosphere line is read at apart from its process's (the one it states, else the one its flow's name ends in)
     , rowExchangeType :: !(Maybe ExchangeKind) -- only direct / biosphere
     , rowClassifications :: !(M.Map Text Text)
     }

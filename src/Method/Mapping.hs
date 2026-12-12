@@ -106,6 +106,7 @@ module Method.Mapping (
     spreadLocatedRows,
     directionExcludedCFs,
     projectRegionalFlows,
+    placeChain,
     ProxyTargets (..),
     expandProxyEdges,
 
@@ -168,6 +169,7 @@ import Data.Word (Word8)
 import GHC.Generics (Generic)
 
 import qualified Data.Set as Set
+import Geographies (dashParent)
 import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
@@ -1364,8 +1366,10 @@ the GLOBAL name tables. An ILCD method whose CFs carry a consumer location
 keeps them out of the broadcast tables – they reach 'mtRegionalizedCF', keyed by
 the ACTIVITY location. But a flow that encodes its region in the NAME
 (@"Water, river, FR"@, @"Ammonia, FR"@) never reaches that table: the region
-survives 'normalizeName', so the match to the unregioned base fails, and the
-regional path keys by activity location, not the flow's own origin region.
+survives 'normalizeName', so the match to the unregioned base fails. A flow the
+table does reach (by its CAS number) is read there at its row's place, which
+the load sets to the place its name ends in ('BioRows.bioRowAt'), so both
+answers are that place's.
 
 For each such flow, if located CFs of the same substance (by name or synonym
 group) and medium carry that region, emit them as GLOBAL mappings (location
@@ -1379,8 +1383,9 @@ A method with no located CF – all-unlocated, like the name-regionalized SimaPr
 one – is left alone.
 
 The flow's region resolves through a fallback chain, picked once per
-substance: its exact located CFs, then the parent country's (@"CN-SC"@ →
-@"CN"@), then – for water and resources only – the method's own location-less
+substance: its exact located CFs, then those of the wider places
+'placeChain' gives, nearest first, as the regionalized grid walks them
+(@"CN-SC"@ → @"CN"@, @"SERC"@ → the United States), then – for water and resources only – the method's own location-less
 (world-average) factor. A sibling region's factor is never borrowed. The lines
 of the chosen step are then emitted at each of their compartments: an air
 substance carries one factor per subcompartment (indoor, urban, high stacks),
@@ -1397,11 +1402,12 @@ use. Outside water, an untabulated region is left to the score-time region
 fallback, which declines to borrow a name the collection writes itself.
 -}
 projectRegionalFlows ::
+    M.Map Location [Location] ->
     SynonymDB ->
     M.Map UUID BiosphereFlow ->
     [(MethodCF, Maybe Resolution)] ->
     [(MethodCF, Maybe Resolution)]
-projectRegionalFlows synDB bioFlows mappings =
+projectRegionalFlows hier synDB bioFlows mappings =
     mappings ++ projected
   where
     flowMedium :: BiosphereFlow -> MediumKey
@@ -1440,10 +1446,6 @@ projectRegionalFlows synDB bioFlows mappings =
             [ ((normalizeName (mcfFlowName cf), cfMedium cf, mcfConsumerLocation cf), cf)
             | (cf, _) <- mappings
             ]
-    -- @"CN-SC"@ → @"CN"@; a region without a hyphen has no parent.
-    parentRegion loc = case T.breakOn "-" loc of
-        (parent, rest) | not (T.null rest), not (T.null parent) -> Just parent
-        _ -> Nothing
     isWaterMedium med = med == Just NaturalResource || med == Just Water
     -- The world-average step opens only for a method with located CFs in the
     -- water media: a location on an air CF alone must not hand a water flow
@@ -1468,7 +1470,7 @@ projectRegionalFlows synDB bioFlows mappings =
                   worldAverage
                     | isWaterMedium med && hasLocatedWaterCF = atLoc Nothing
                     | otherwise = Nothing
-            , Just regionLines <- [atLoc (Just loc) <|> (parentRegion loc >>= atLoc . Just) <|> worldAverage]
+            , Just regionLines <- [asum [atLoc (Just place) | Location place <- placeChain hier (Location loc)] <|> worldAverage]
             , cf <- M.elems regionLines
             ]
 
@@ -1857,8 +1859,8 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
     -- that writes its regions into flow names,
     -- 'projectRegionalFlows' has already materialized them into
     -- region-less copies upstream, and in water and resources those copies
-    -- do vote: no location can dispatch the variance on that pairing, so
-    -- both CAS bridges must refuse instead. An emission's copy does not: an
+    -- do vote: the flows the bridges would serve may name no place at all
+    -- (turbine water), so both CAS bridges must refuse instead. An emission's copy does not: an
     -- unsuffixed air flow is already read at its activity's place, so its
     -- copy proves no distinction by name, and its vote would take the
     -- bridged factor away from every flow that names no region. Values compare without
@@ -2191,6 +2193,19 @@ zeroedMatchedCFs unitConfig unitDB flowDB tables =
             , cfValue cf /= 0
             ]
 
+{- | A place, then the wider places its factor may be read at, nearest first:
+the hierarchy's parents of the place, or, for a code the hierarchy does not
+hold, its part before the hyphen and that part's parents (@"ES-CN"@ reads
+@"ES"@). The regionalized grid and the projection of a place written in a
+flow's name walk this one chain, so a flow is read at the same factor whether
+its place comes from its line or from its name.
+-}
+placeChain :: M.Map Location [Location] -> Location -> [Location]
+placeChain hier place@(Location code) = place : M.findWithDefault viaHyphen place hier
+  where
+    viaHyphen :: [Location]
+    viaHyphen = foldMap (\parent -> Location parent : M.findWithDefault [] (Location parent) hier) (dashParent code)
+
 {- | Precompute per-activity-column contributions for a regionalized method.
 
 This is the regionalized analogue of 'fillBroadcastVector': it walks the
@@ -2314,13 +2329,14 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     grid :: U.Vector (Double, Bool)
     grid = U.fromList [cellAt r loc | r <- regionalRows, loc <- M.keys locationSlot]
 
-    -- A row whose line states its own place meets the factor of that place,
-    -- whichever column it sits in; any other row, its column's.
+    -- A row with a place of its own (the one its line states, or the one its
+    -- flow's name ends in) meets the factor of that place, whichever column
+    -- it sits in; any other row, its column's.
     cellAt :: Int -> Location -> (Double, Bool)
     cellAt r column = case regionalByRow V.! r of
         -- Unreachable: 'regionalRows' kept only the rows that have a locMap.
         Nothing -> (U.unsafeIndex universal r, False)
-        Just locMap -> case M.lookup loc locMap <|> lookupParents locMap (M.findWithDefault [] loc hier) of
+        Just locMap -> case lookupParents locMap (placeChain hier loc) of
             Just cf -> (perUnitOf r cf, False)
             Nothing -> case M.lookup (bioFlows V.! r) broadcast of
                 Just preMultipliedCF -> (preMultipliedCF, False)

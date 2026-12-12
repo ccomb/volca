@@ -655,7 +655,7 @@ withFinalWastes :: WasteFlowDB -> ActivityMap -> BioFlowDB -> BioFlowDB
 withFinalWastes wastes activities bios = M.union bios (asElementary <$> M.restrictKeys wastes given)
   where
     given :: S.Set UUID
-    given = S.fromList [brFlow row | act <- M.elems activities, (row, _) <- biosphereAmounts act]
+    given = S.fromList [flow | act <- M.elems activities, (flow, _) <- elementaryLinesWith const act]
 
     asElementary :: WasteFlow -> BiosphereFlow
     asElementary w = BiosphereFlow{bfId = wfId w, bfName = wfName w, bfUnitId = wfUnitId w, bfSynonyms = wfSynonyms w, bfCAS = wfCAS w, bfSubstanceId = wfSubstanceId w, bfCompartment = Just (Compartment Waste Nothing)}

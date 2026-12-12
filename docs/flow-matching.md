@@ -149,14 +149,26 @@ instead, wherever its activity is: the JRC's own processes at `EU+EFTA+UK`
 list their ammonia country by country, and their published scores read each
 line at its country. A line stating no place, or `GLO`, keeps its activity's.
 Such a line is a row of its own in the inventory, which names its place. A
-flow that names its country, `Ammonia, FR`, takes that
-country's line whichever activity emits it, in every medium: the name says
-where the emission happens. A region the method does not locate falls back
-to its country (`CN-SC` reads `CN`), and otherwise to the steps above, where a
-name the collection writes itself is still declined. For water and
+flow that names its place, `Ammonia, FR`, is read in that place whichever
+activity emits it, in every medium: a line of it stating no place, or `GLO`,
+is a line in France, the same row as an `ammonia` line stating `FR`, and it
+takes the same factor whichever way the method's lines reached the flow (by
+its name, its CAS number or a synonym). A line of it that states another place keeps
+that place where the method's lines reached the flow by its CAS number;
+reached by name, every line of the flow reads the place of its name. The end
+of a name is a place when it is a short code, two to six letters or hyphens
+after a capital, that the geographies table holds, or whose part before its
+hyphen the table holds (`ES-CN`): `Nickel, Ni` names none, and neither does
+`Water, US-SERC`, which the table does not hold, nor `Water, ENTSO-E`, too
+long. A place the method does not locate falls back to the wider places the
+geographies table gives it, nearest first (`CN-SC` reads `CN`, `SERC` the
+United States), or, when the table does not hold that place, to the part of
+its code before a hyphen. This holds for an activity's place and a line's as
+well as a name's. Otherwise the steps above answer, where a name the
+collection writes itself is still declined. For water and
 resources only, the line without a place answers last, so that both sides of
 a water balance are counted. The same holds in a collection listed in
-`global-methods`: the name keeps its country even when the activity's place
+`global-methods`: the name keeps its place even when the activity's place
 no longer counts.
 
 A flow that states no subcompartment is an `unspecified` emission. The engine

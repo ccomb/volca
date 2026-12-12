@@ -1719,23 +1719,25 @@ line built to read it.
 exchangeFlowIds :: Activity -> [UUID]
 exchangeFlowIds = unpackWith exchangeFlowId (\flow _ _ -> flow) . activityLines
 
-{- | The flow and the amount of every biosphere line of an activity, in order,
-with no plain line built to read them.
+{- | What the given function makes of the flow and the place of every
+biosphere line of an activity, with the line's amount, in order, with no
+plain line built to read them. 'BioRows' makes each its row.
 -}
-biosphereAmounts :: Activity -> [(BioRow, Double)]
-biosphereAmounts act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ place _) -> Just (rowAt flow place, amount)) (activityLines act))
+elementaryLinesWith :: (UUID -> ExchangeLocation -> a) -> Activity -> [(a, Double)]
+elementaryLinesWith rowOf act = catMaybes (unpackWith ofKept (\flow amount (BioShape _ _ place _) -> Just (rowOf flow place, amount)) (activityLines act))
   where
-    rowAt = bioRowAt (activityLocation act)
     ofKept = \case
-        BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (rowAt flow place, amount)
+        BiosphereExchange{bioFlowId = flow, bioAmount = amount, bioLocation = place} -> Just (rowOf flow place, amount)
         TechnosphereExchange{} -> Nothing
         WasteExchange{} -> Nothing
 
-{- | A row of the biosphere matrix: a flow, and the place its line states when
-that is neither its process's place nor the globe. A process at @EU+EFTA+UK@
-that lists its ammonia country by country has one row per country, so a method
-that locates its factors reads each line where it happens, as the published
-results of such data are computed.
+{- | A row of the biosphere matrix: a flow, and the place its line is read at
+when that is not its process's ('BioRows.bioRowAt'): the place the line states
+apart from its process's and the globe, else the place the flow's name ends
+in. A process at @EU+EFTA+UK@ that lists its ammonia country by country has
+one row per country, so a method that locates its factors reads each line where
+it happens, as the published results of such data are computed; an
+@"Ammonia, FR"@ line is read in France wherever its process is.
 -}
 data BioRow = BioRow
     { brFlow :: !UUID
@@ -1752,14 +1754,6 @@ biosphereFlowIds = map NE.head . NE.group . map brFlow . V.toList . dbBiosphereO
 -- | A row as a table that has no column for a place names it: @ammonia (FR)@.
 bioRowName :: BiosphereFlow -> BioRow -> Text
 bioRowName flow row = bfName flow <> maybe "" (\place -> " (" <> place <> ")") (brPlace row)
-
--- | The row a biosphere line of a process at the given place takes.
-bioRowAt :: Text -> UUID -> ExchangeLocation -> BioRow
-bioRowAt home flow = \case
-    LocationCode place | place /= home -> BioRow flow (Just place)
-    LocationCode _ -> BioRow flow Nothing
-    LocationGlobal -> BioRow flow Nothing
-    LocationNone -> BioRow flow Nothing
 
 -- | How a filter's value is compared with the one an activity carries, both lowercased.
 data ClassificationMatch
@@ -2416,7 +2410,7 @@ data Database = Database
       dbTechnosphereTriples :: !(VU.Vector SparseTriple) -- A matrix: activities × activities (sparse, unboxed)
     , dbBiosphere :: !ByColumn -- B matrix: biosphere flows × activities, column after column
     , dbActivityIndex :: !(V.Vector Int32) -- ProcessId → matrix index mapping (direct vector indexing)
-    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line states for it
+    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line of it is read at ('BioRows.bioRowAt')
     , dbActivityCount :: !Int32 -- Number of activities (matrix dimension)
     , dbBiosphereCount :: !Int32 -- Number of biosphere flows (matrix dimension)
     -- Cross-database linking (serialized to cache)

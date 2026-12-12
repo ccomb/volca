@@ -32,6 +32,7 @@ module Database.MatrixBuild (
     linkedProducer,
 ) where
 
+import BioRows (NamePlaces, bioRowAt, biosphereAmounts, namePlaces)
 import Control.Applicative ((<|>))
 import Data.Bifunctor (first)
 import Data.Foldable (fold)
@@ -97,10 +98,10 @@ buildSupplierRefUnits unitDB = V.map refUnit
             [] -> ""
 
 -- | Ascending vector of every biosphere row the activity set's lines take.
-collectBioFlowOrder :: V.Vector Activity -> V.Vector BioRow
-collectBioFlowOrder activities =
+collectBioFlowOrder :: NamePlaces -> V.Vector Activity -> V.Vector BioRow
+collectBioFlowOrder named activities =
     V.fromList . S.toAscList . S.fromList $
-        [row | act <- V.toList activities, (row, _) <- biosphereAmounts act]
+        [row | act <- V.toList activities, (row, _) <- biosphereAmounts named act]
 
 {- | Divide-by-zero guard for normalization factors. Activities with no
 reference output normalize by 1.0 instead of a near-zero denominator. Guards on
@@ -292,9 +293,9 @@ techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j consumer
 {- | Biosphere sparse triplets. No unit conversion or producer cascade – each
 biosphere exchange maps directly to its row via 'collectBioFlowOrder'.
 -}
-buildBioTriples :: V.Vector BioRow -> InterningTables -> VU.Vector SparseTriple
-buildBioTriples bioOrder tables =
-    VU.fromList $ concatMap step (snd (perActivity biosphereAmounts tables))
+buildBioTriples :: NamePlaces -> V.Vector BioRow -> InterningTables -> VU.Vector SparseTriple
+buildBioTriples named bioOrder tables =
+    VU.fromList $ concatMap step (snd (perActivity (biosphereAmounts named) tables))
   where
     bioIndex = bioRows bioOrder
     step (normFactor, j, _act, line) = bioTriple bioIndex normFactor j line
@@ -342,11 +343,14 @@ lineRows unitConfig db = rowsOf
     bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
 
+    named :: NamePlaces
+    named = namePlaces (dbBioFlows db)
+
     rowsOf :: ProcessId -> Activity -> Either Text LineRows
     rowsOf j act = do
         (_, allocated) <- first T.pack (columnSource (dbProcessIdTable db V.! fromIntegral j) act)
         tech <- traverse (techRows allocated) numbered
-        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (bioRowAt (activityLocation act) (exchangeFlowId ex) (exchangeStatedLocation ex), 1)])
+        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (bioRowAt named (activityLocation act) (exchangeFlowId ex) (exchangeStatedLocation ex), 1)])
       where
         numbered = zip [0 ..] (exchanges act)
         techRows allocated (n, ex) =
@@ -541,6 +545,9 @@ withActivities unitConfig db changed
     bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
 
+    named :: NamePlaces
+    named = namePlaces (dbBioFlows db)
+
     elsewhere :: SparseTriple -> Bool
     elsewhere (SparseTriple _ j _) = M.notMember j changed
 
@@ -549,4 +556,4 @@ withActivities unitConfig db changed
         (normFactor, allocated) <- first T.pack (columnSource (dbProcessIdTable db V.! fromIntegral j) act)
         -- The warnings name links the load already could not resolve: amounts do not change them.
         (tech, _) <- fold <$> traverse (techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) supplierRefUnits (dbActivityCount db) normFactor j (allocatedActivity allocated)) (nonPlainExchanges act)
-        pure (tech, concatMap (bioTriple bioIndex normFactor j) (biosphereAmounts act))
+        pure (tech, concatMap (bioTriple bioIndex normFactor j) (biosphereAmounts named act))

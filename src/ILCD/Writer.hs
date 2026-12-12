@@ -186,7 +186,7 @@ defaultWriteOptions = WriteOptions{woDependencies = noDependencies, woUnits = de
 
 {- | What a process's whole chain computes for one unit of its product, as
 its aggregated dataset states it: the emissions and resources, by flow and
-by the place a line states, and the impact scores.
+by the place a line is read at ('BioRows.bioRowAt'), and the impact scores.
 -}
 data Aggregate = Aggregate
     { agInventory :: !(M.Map BioRow Double)

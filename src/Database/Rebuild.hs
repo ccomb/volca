@@ -43,6 +43,7 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 
+import BioRows (namePlaces)
 import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
@@ -212,8 +213,9 @@ rebuildFromActivities unitConfig db activities =
     let tables = buildInterningTables activities
         supplierRefUnits = buildSupplierRefUnits (dbUnits db) (itActivities tables)
         indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
-        bioFlowUUIDs = collectBioFlowOrder (itActivities tables)
-        bioTriples = buildBioTriples bioFlowUUIDs tables
+        named = namePlaces (dbBioFlows db)
+        bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
+        bioTriples = buildBioTriples named bioFlowUUIDs tables
         productIndex = buildProductIndex (itActivities tables) (itProcessIdTable tables) (dbTechFlows db)
      in case buildTechTriples unitConfig (dbUnits db) tables supplierRefUnits of
             Left err -> Left err
