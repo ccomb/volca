@@ -99,6 +99,17 @@ spec = describe "Database.Export dispatcher" $ do
             Left err -> expectationFailure (T.unpack err)
             Right (Exported _ _ report) -> fmap (map (\r -> case rrDecision r of Renamed{rnTarget = t} -> bfCompartment t; Kept _ -> Nothing)) report `shouldBe` Just [Just (Compartment Air (Just "high. pop."))]
 
+    it "renames a flow named with its place only into a format that writes that place on its lines" $ do
+        fixture <- buildFixture (Compartment Air (Just "unspecified"))
+        let db = fixture{dbBioFlows = M.map (\f -> f{bfName = "Carbon dioxide, FR"}) (dbBioFlows fixture)}
+            co2 = head (M.elems (dbBioFlows db))
+            target = FlowTarget{ftName = "list", ftFlows = [co2{bfId = UUID.nil, bfName = "Carbon dioxide"}], ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
+            decided fmt = case serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond (Just (pure (renameContext (tablesOf defaultUnitConfig) target))) Nothing) Nothing M.empty) db of
+                Left err -> Left err
+                Right (Exported _ _ report) -> Right (fmap (map (\r -> case rrDecision r of Renamed{rnNamePlace = p} -> p; Kept _ -> Nothing)) report)
+        map decided [ILCDProcess, OpenLcaPackage, BrightwayExcel, EcoSpold1, EcoSpold2, SimaProCSV]
+            `shouldBe` map Right [Just [Just "FR"], Just [Just "FR"], Just [Just "FR"], Just [Nothing], Just [Nothing], Just [Nothing]]
+
     it "names a Brightway workbook after the database it exports" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
         case serializeDatabase (tablesOf defaultUnitConfig) exportDay BrightwayExcel M.empty (Right noDependencies) (ExportedAs "Kitchen inventory" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) db of
