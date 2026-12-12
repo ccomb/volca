@@ -21,6 +21,18 @@ the renamed flow keeps the source's place. An @if_absent@ row lends a
 factor between two places neither of which contains the other, so it never
 moves a flow: a groundwater emission written « surface water » would tell the
 reading tool it went to a river.
+
+A name may end in a place (@"Ammonia, FR"@, 'placeInName'), which scoring
+reads as the place of each of its lines that states none. A target named after
+another place is never one, nor is a target named after a place the source's
+name does not end in. When nothing but a CAS number reaches a target under the
+source's whole name, the name without its place is looked for instead. A flow
+renamed into a target whose name lacks the place carries it onto its lines that
+state none, or the globe, so that scoring reads them where it read them before;
+the flow keeps its name instead when the format written leaves that place out,
+when the place is the globe, which a line cannot state apart from its process's,
+or when a line of it states a place of its own, which the target would read
+where the source read the name's.
 -}
 module Database.FlowRenaming (
     RenameContext,
@@ -63,6 +75,7 @@ import qualified Data.UUID as UUID
 import Data.Indexing (groupInOrder)
 import Database.FlowTarget (FactorRow, FlowTarget (..), Subcompartments (..), simaProFlowId)
 import EcoSpold.Common (showFFloatTrim)
+import Geographies (extractLocationSuffix, placeInName)
 import Method.Mapping (flowMediumSub, viewFor)
 import Method.Types (CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Redirect (..), Subcompartment (..), lookupEnergyDensity)
 import SimaPro.Substances (simaProPlace)
@@ -74,6 +87,7 @@ import Types (
     BiosphereFlow (..),
     Compartment (..),
     Exchange (..),
+    ExchangeLocation (..),
     Medium (..),
     SimpleDatabase (..),
     Unit (..),
@@ -82,6 +96,7 @@ import Types (
     exchanges,
     mediumText,
     packExchanges,
+    readExchangeLocation,
     scaleExchange,
  )
 import UnitConversion (UnitConfig, convertUnit, unitKey)
@@ -117,6 +132,15 @@ data Kept
       the software of its list has no word for the source's place.
       -}
       NoSimaProSpelling Subcompartment
+    | {- | The place the source's name ends in, which the target's name lacks
+      and the format written leaves off a line, or the globe, which no line
+      states apart from its process's.
+      -}
+      PlaceNotWritten Text
+    | {- | The source's name ends in a place the target's lacks, and a line of
+      it states this place of its own.
+      -}
+      LinePlaceApart Text
     deriving (Show)
 
 -- | The identity and place of a source flow's one target, or why there is none.
@@ -190,11 +214,8 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     (Nothing, _) -> Unmatched NoCandidate
     (Just _, AnyOfTheirMedium spelling) -> inTheirMedium spelling
     (Just _, AtTheirPlace)
-        | not (null exact) -> settle (placeOf source) (ownPlaceWins (ownNameWins exact))
-        | S.notMember place (rcPlaces ctx)
-        , Just wider <- widened ->
-            settle (const Widened) [c | c@(f, _) <- candidates, flowMediumSub cmap f == wider]
-        | otherwise -> Unmatched NoCandidate
+        | not (null (exactIn candidates)) -> settle (placeOf source) (ownPlaceWins (ownNameWins (exactIn candidates)))
+        | otherwise -> settle (const Widened) (widenedIn candidates)
   where
     -- A list placing its substances at no subcompartment is matched on the
     -- medium alone, and the renamed flow keeps the source's place, spelt as
@@ -211,8 +232,14 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     cmap = rcCompartments ctx
     place :: (Maybe Medium, Subcompartment)
     place = flowMediumSub cmap source
-    exact :: [(BiosphereFlow, NonEmpty Rule)]
-    exact = [c | c@(f, _) <- candidates, flowMediumSub cmap f == place]
+    exactIn :: [(BiosphereFlow, NonEmpty Rule)] -> [(BiosphereFlow, NonEmpty Rule)]
+    exactIn cs = [c | c@(f, _) <- cs, flowMediumSub cmap f == place]
+    -- The targets at the place containing the source's, when the target list
+    -- has none at the source's own.
+    widenedIn :: [(BiosphereFlow, NonEmpty Rule)] -> [(BiosphereFlow, NonEmpty Rule)]
+    widenedIn cs = case widened of
+        Just wider | S.notMember place (rcPlaces ctx) -> [c | c@(f, _) <- cs, flowMediumSub cmap f == wider]
+        _ -> []
     -- A name the target spells as the source does outweighs a CAS number or
     -- a table row, which a family of substances can share ("Carbon dioxide,
     -- fossil" and "Carbon dioxide"); only among the targets at the source's
@@ -236,15 +263,35 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
             Nothing -> Nothing
         (Nothing, _) -> Nothing
     candidates :: [(BiosphereFlow, NonEmpty Rule)]
-    candidates = M.elems (M.fromListWith merge [(bfId f, (f, rule :| [])) | (rule, f) <- reached])
+    candidates = candidatesFor searched
+    -- The source's name, or the name without the place it ends in when
+    -- nothing but a CAS number reaches a target under the whole name there:
+    -- "Ammonia, FR" is then looked for as "Ammonia".
+    searched :: Text
+    searched = case (rcSubcompartments ctx, extractLocationSuffix (bfName source)) of
+        (AtTheirPlace, (base, Just _))
+            | isJust namePlace
+            , all (all (== SameCAS) . snd) (exactIn whole <> widenedIn whole) ->
+                base
+        _ -> bfName source
+      where
+        whole = candidatesFor (bfName source)
+    namePlace :: Maybe Text
+    namePlace = placeInName (bfName source)
+    candidatesFor :: Text -> [(BiosphereFlow, NonEmpty Rule)]
+    candidatesFor name = M.elems (M.fromListWith merge [(bfId f, (f, rule :| [])) | (rule, f) <- reached name, samePlaceNamed f])
+    -- A target whose name ends in a place is the source only if the source's
+    -- name ends in the same: "Ammonia, DE" is never "Ammonia, FR", nor "Ammonia".
+    samePlaceNamed :: BiosphereFlow -> Bool
+    samePlaceNamed f = maybe True ((== namePlace) . Just) (placeInName (bfName f))
     merge :: (BiosphereFlow, NonEmpty Rule) -> (BiosphereFlow, NonEmpty Rule) -> (BiosphereFlow, NonEmpty Rule)
     merge (f, a) (_, b) = (f, NE.sort (NE.nub (a <> b)))
-    reached :: [(Rule, BiosphereFlow)]
-    reached =
+    reached :: Text -> [(Rule, BiosphereFlow)]
+    reached name =
         [(SameId, f) | f <- maybeToList (M.lookup (bfId source) (rcById ctx))]
-            <> [(SameName, f) | f <- byName (normalizeName (bfName source))]
-            <> [(SameCAS, f) | cas <- maybeToList (validCas (bfCAS source)), f <- foldMap NE.toList (M.lookup cas (rcByCAS ctx)), sameSubstance f]
-            <> [(SynonymPair, f) | (other, dir) <- fromMaybe [] (M.lookup (normalizeName (bfName source)) (rcPairs ctx)), allows dir, f <- byName other]
+            <> [(SameName, f) | f <- byName (normalizeName name)]
+            <> [(SameCAS, f) | cas <- maybeToList (validCas (bfCAS source)), f <- foldMap NE.toList (M.lookup cas (rcByCAS ctx)), sameSubstance name f]
+            <> [(SynonymPair, f) | (other, dir) <- fromMaybe [] (M.lookup (normalizeName name) (rcPairs ctx)), allows dir, f <- byName other]
     byName :: Text -> [BiosphereFlow]
     byName n = foldMap NE.toList (M.lookup n (rcByName ctx))
     direction :: FlowDirection
@@ -257,8 +304,8 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
     -- The guard the method mapping keeps for CAS numbers several substances
     -- share (fossil and biogenic methane): two names the table files apart
     -- are two substances.
-    sameSubstance :: BiosphereFlow -> Bool
-    sameSubstance f = case (substanceOf (bfName source), substanceOf (bfName f)) of
+    sameSubstance :: Text -> BiosphereFlow -> Bool
+    sameSubstance name f = case (substanceOf name, substanceOf (bfName f)) of
         (Just a, Just b) -> a == b
         _ -> True
     substanceOf :: Text -> Maybe Int
@@ -293,7 +340,7 @@ decideRename ctx source = case (bfCompartment source, rcSubcompartments ctx) of
         characterised :: [(BiosphereFlow, NonEmpty Rule, FactorRow)]
         characterised = [(f, rules, row) | (f, rules) <- proven, Just row <- [M.lookup (bfId f) (rcFactors ctx)]]
         pickOrder :: (BiosphereFlow, NonEmpty Rule, FactorRow) -> (Bool, Bool, UUID)
-        pickOrder (f, rules, _) = (SameId `notElem` rules, bfName f /= bfName source, bfId f)
+        pickOrder (f, rules, _) = (SameId `notElem` rules, bfName f /= searched, bfId f)
         taken :: BiosphereFlow -> NonEmpty Rule -> (NonEmpty BiosphereFlow -> Settled) -> Maybe Match
         taken f rules how = Matched f rules (placed f) . how <$> NE.nonEmpty [o | (o, _) <- sortOn (bfName . fst) found, bfId o /= bfId f]
     sameFactors :: FactorRow -> FactorRow -> Bool
@@ -318,6 +365,8 @@ data Decision
         , rnSettled :: Settled
         , rnTargetList :: Text
         -- ^ The target the flow was renamed after.
+        , rnNamePlace :: Maybe Text
+        -- ^ The place the source's name ends in, which its lines now state ('namePlaceCarried').
         }
     | Kept Kept
     deriving (Show)
@@ -385,6 +434,16 @@ passesOn = \case
     TargetUnitUnknown -> True
     TargetIdHeld _ -> True
     NoSimaProSpelling _ -> True
+    PlaceNotWritten _ -> True
+    LinePlaceApart _ -> True
+
+{- | The place a source's name ends in that its target's name lacks, which
+the renamed lines must then state for scoring to read them where it did.
+-}
+namePlaceCarried :: BiosphereFlow -> BiosphereFlow -> Maybe Text
+namePlaceCarried source t = case placeInName (bfName source) of
+    Just p | placeInName (bfName t) /= Just p -> Just p
+    _ -> Nothing
 
 -- | What 'renameElementaryFlows' gives.
 data RenamingOutcome = RenamingOutcome
@@ -403,11 +462,14 @@ aggregated inventory, the database at a scenario's values).
 -}
 newtype Renaming = Renaming (M.Map UUID Move)
 
--- | Where a renamed flow's lines go: the target, its unit, and each line unit's factor into it.
+{- | Where a renamed flow's lines go: the target, its unit, each line unit's
+factor into it, and the place its lines that state none take.
+-}
 data Move = Move
     { mvTarget :: !BiosphereFlow
     , mvUnit :: !Unit
     , mvFactors :: !(M.Map UUID Double)
+    , mvNamePlace :: !(Maybe Text)
     }
 
 -- | The report's name beside the export.
@@ -427,9 +489,11 @@ since half its lines under another flow would split one substance in two. A
 target never overwrites a flow that keeps its name and holds the target's
 identifier, nor the flow an earlier target gave that identifier to: the flows
 heading there go on to the next target, or keep theirs.
+
+The format written says which places a line can state ('PlaceNotWritten').
 -}
-renameElementaryFlows :: NonEmpty RenameContext -> SimpleDatabase -> RenamingOutcome
-renameElementaryFlows contexts sdb =
+renameElementaryFlows :: (Text -> Bool) -> NonEmpty RenameContext -> SimpleDatabase -> RenamingOutcome
+renameElementaryFlows writesPlace contexts sdb =
     RenamingOutcome
         { roWritten = movedBy moves sdb
         , roReport = sortOn (bfName . rrSource) [ReportRow f (unitNameOf (bfUnitId f)) (either Kept fst d) passed | (f, (d, passed)) <- M.elems settled]
@@ -444,6 +508,10 @@ renameElementaryFlows contexts sdb =
     -- Every unit the lines of each flow are written in.
     lineUnits :: M.Map UUID (S.Set UUID)
     lineUnits = M.fromListWith S.union [(bioFlowId ex, S.singleton (bioUnitId ex)) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+
+    -- A place some line of each flow states of its own, for the flows that have one.
+    statedPlaces :: M.Map UUID Text
+    statedPlaces = M.fromList [(bioFlowId ex, code) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{bioLocation = LocationCode code} <- exchanges act]
 
     -- Later targets are asked only when an earlier one passes the flow on.
     route :: NonEmpty RenameContext -> BiosphereFlow -> S.Set UUID -> Route
@@ -460,14 +528,20 @@ renameElementaryFlows contexts sdb =
     decide ctx f us = case decideRename ctx f of
         Unmatched why -> Left why
         Matched t rules place how -> do
+            let carried = namePlaceCarried f t
+            case carried of
+                Just p
+                    | not (writesPlace p) || readExchangeLocation p /= LocationCode p -> Left (PlaceNotWritten p)
+                    | Just own <- M.lookup (bfId f) statedPlaces -> Left (LinePlaceApart own)
+                _ -> Right ()
             stated <- maybe (Left TargetUnitUnknown) Right (M.lookup (bfUnitId t) (rcTargetUnits ctx))
             factors <- traverse (\uid -> (,) uid <$> factorInto ctx [f, t] (unitName stated) uid) (S.toAscList us)
             -- The database's own unit of that name, else the first target's, so no unit is written twice.
             let written = M.findWithDefault stated (unitName stated) unitsByName
                 target' = t{bfUnitId = unitId written}
             pure
-                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place how (rcName ctx)
-                , Move target' written (M.fromDistinctAscList factors)
+                ( Renamed target' (unitName written) (M.fromListWith (\_ kept -> kept) [(unitNameOf uid, k) | (uid, k) <- factors]) rules place how (rcName ctx) carried
+                , Move target' written (M.fromDistinctAscList factors) carried
                 )
 
     -- A line of another dimension than the target (water in kg against m3)
@@ -547,11 +621,18 @@ movedBy moves sdb =
     moved :: Exchange -> Exchange
     moved ex@BiosphereExchange{bioFlowId = fid, bioUnitId = uid}
         | Just mv <- M.lookup fid moves =
-            let pointed = ex{bioFlowId = bfId (mvTarget mv), bioUnitId = unitId (mvUnit mv)}
+            let pointed = ex{bioFlowId = bfId (mvTarget mv), bioUnitId = unitId (mvUnit mv), bioLocation = placed (mvNamePlace mv) (bioLocation ex)}
              in case M.lookup uid (mvFactors mv) of
                     Just k | k /= 1 -> scaleExchange k pointed
                     _ -> pointed
     moved ex = ex
+    -- Scoring read a line that states none, or the globe, at the name's place.
+    placed :: Maybe Text -> ExchangeLocation -> ExchangeLocation
+    placed (Just p) = \case
+        LocationNone -> readExchangeLocation p
+        LocationGlobal -> readExchangeLocation p
+        own@(LocationCode _) -> own
+    placed Nothing = id
 
 {- | Another view of the lines the renaming was decided on (the database at a
 scenario's values) written under the same decisions, never decided again on a
@@ -609,10 +690,11 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         , "kept_because"
         , "passed_over"
         , "candidates"
+        , "name_place"
         ]
     row (ReportRow source sourceUnit decision passed) =
         [bfName source, medium source, sub source, sourceUnit] <> case decision of
-            Renamed t unit factors rules place settled list ->
+            Renamed t unit factors rules place settled list namePlace ->
                 [ bfName t
                 , medium t
                 , sub t
@@ -628,10 +710,11 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
                     Alone -> ""
                     Characterised others -> named (NE.toList others)
                     SameFactors others -> named (NE.toList others)
+                , fromMaybe "" namePlace
                 ]
             -- A line unit that does not convert is written with no factor.
-            Kept (UnknownConversion from to) -> ["", "", "", to, "", "", from <> "=", "", "", keptText (UnknownConversion from to), passedOver, ""]
-            Kept why -> replicate 9 "" <> [keptText why, passedOver, candidatesOf why]
+            Kept (UnknownConversion from to) -> ["", "", "", to, "", "", from <> "=", "", "", keptText (UnknownConversion from to), passedOver, "", ""]
+            Kept why -> replicate 9 "" <> [keptText why, passedOver, candidatesOf why, placeKept why]
       where
         passedOver :: Text
         passedOver = T.intercalate ";" [psTarget p <> ": " <> keptText (psWhy p) | p <- passed]
@@ -658,6 +741,12 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         TargetUnitUnknown -> "target unit unknown"
         TargetIdHeld _ -> "target identifier held"
         NoSimaProSpelling _ -> "no SimaPro subcompartment"
+        PlaceNotWritten _ -> "place not written"
+        LinePlaceApart _ -> "a line states its own place"
+    placeKept = \case
+        PlaceNotWritten p -> p
+        LinePlaceApart p -> p
+        _ -> ""
     candidatesOf = \case
         Several a b more -> named (a : b : more)
         TargetIdHeld t -> named [t]
@@ -665,5 +754,7 @@ renamingReportCSV rows = Csv.encode (header : map row rows)
         UnknownConversion{} -> ""
         TargetUnitUnknown -> ""
         NoSimaProSpelling _ -> ""
+        PlaceNotWritten _ -> ""
+        LinePlaceApart _ -> ""
     named fs = T.intercalate ";" [bfName f <> " (" <> placeOf f <> ")" | f <- fs]
     number k = let written = T.pack (showFFloatTrim k) in fromMaybe written (T.stripSuffix ".0" written)

@@ -58,7 +58,7 @@ import Database.Loader (lineInLinkUnit)
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
-import ILCD.Declarations (Declarations)
+import ILCD.Declarations (Declarations, regionalisedLocation)
 import qualified ILCD.Writer as ILCD
 import Method.Mapping (isExclusionCF)
 import Method.Types (Method (..), MethodCollection (..))
@@ -246,7 +246,20 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     modelled :: Database -> SimpleDatabase
     modelled at = simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems asked), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]]
     decided :: Maybe RenamingOutcome
-    decided = (`renameElementaryFlows` linked) <$> byRenaming beyond
+    decided = (\targets -> renameElementaryFlows writesPlace targets linked) <$> byRenaming beyond
+    -- The places the format writes on an elementary line. EcoSpold 1 writes
+    -- one number per flow, which two places of one flow would share.
+    writesPlace :: Text -> Bool
+    writesPlace = case fmt of
+        ILCDProcess -> if isJust declarations then regionalisedLocation else const True
+        OpenLcaPackage -> const True
+        BrightwayExcel -> const True
+        EcoSpold1 -> const False
+        EcoSpold2 -> const False
+        SimaProCSV -> const False
+        OpenLcaImpactCategory -> const False
+        ColumnarCSV -> const False
+        UnknownFormat -> const False
     named :: SimpleDatabase
     named = maybe linked roWritten decided
     renamedReport :: Maybe [ReportRow]

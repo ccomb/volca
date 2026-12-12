@@ -82,6 +82,22 @@ everywhere there. The renaming report says how the flow was chosen
 (`characterised` or `same factors` in `rules`) and names the other candidates
 in `candidates`. Factors that differ, or none at all, leave the flow its name.
 
+A name can end in a place, `Ammonia, FR`, which scoring reads as the place
+of each of the flow's lines that states none, or the globe (below). A target
+named after another place is never the source (`Ammonia, DE`), nor is a target
+named after a place the source's name lacks. When nothing but a CAS number
+reaches a target under the whole name, the name is looked for without its
+place: `Ammonia, FR` finds `ammonia`. A flow renamed into a target whose name
+lacks the place writes the place on those lines, so that they are read where
+they were: `ammonia`, at `FR`. The flow keeps its name instead, and the
+renaming report says why with the place in `name_place`, when that place
+cannot be written so: the format leaves it off a line (EcoSpold 1 and 2,
+SimaPro, or ILCD under an EF profile for a place the profile does not take),
+the place is `GLO`, which a line cannot state apart from its process's, or a
+line of the flow states a place of its own (« a line states its own place »),
+which the target would be read at where the source was read at its name's.
+A renamed flow's `name_place` is the place its lines took.
+
 A SimaPro export writes every elementary flow's place through the same table,
 whatever renamed the flow or none: a flow a method collection renamed, or one
 an EcoSpold database places in `high population density`, is written in

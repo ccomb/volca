@@ -7,11 +7,12 @@ table, at the same place, and only when exactly one target qualifies.
 -}
 module FlowRenamingSpec (spec) where
 
+import Control.Monad (forM_)
 import qualified Data.ByteString.Lazy.Char8 as BL8
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isSuffixOf)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -22,6 +23,7 @@ import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
 
+import BioRows (bioRowAt, namePlaces)
 import BrightwayExcel.Parser (Workbook (..), parseBrightwayExcel)
 import qualified BrightwayExcel.Writer as BE
 import Database.FlowRenaming
@@ -89,6 +91,8 @@ seen = \case
     Unmatched (UnknownConversion _ _) -> error "decideRename converts no unit"
     Unmatched (TargetIdHeld _) -> error "decideRename sees no database"
     Unmatched (NoSimaProSpelling _) -> error "no SimaPro target here"
+    Unmatched (PlaceNotWritten _) -> error "decideRename writes no format"
+    Unmatched (LinePlaceApart _) -> error "decideRename sees no line"
 
 air :: Maybe Text
 air = Just "urban air close to ground"
@@ -103,34 +107,35 @@ spec = do
     describe "renameElementaryFlows" renameSpec
     describe "a SimaPro substance list as target" simaProSpec
     describe "several targets, in order" orderedSpec
+    describe "a name that ends in a place" namePlaceSpec
     describe "renamingReportCSV" $ do
         it "writes the header the report promises" $
             takeWhile (/= '\r') (BL8.unpack (renamingReportCSV []))
-                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,target_list,unit_factors,rules,place,kept_because,passed_over,candidates"
+                `shouldBe` "source_name,source_compartment,source_subcompartment,source_unit,target_name,target_compartment,target_subcompartment,target_unit,target_id,target_list,unit_factors,rules,place,kept_because,passed_over,candidates,name_place"
         it "writes what each flow became, or why it kept its name" $ do
             let radon = inUnit "kBq" (flow 13 "Radon-222" Air air Nothing)
                 radonT = inUnit "Bq" (flow 23 "Radon-222" Water (Just "surface water") Nothing)
                 zinc = flow 14 "Zinc" Air air Nothing
                 rows =
-                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt Alone "list") [Passed "method" NoCandidate]
+                    [ ReportRow radon "kBq" (Renamed radonT "Bq" (M.fromList [("kBq", 1000), ("Bq", 1)]) (SameName :| [SynonymPair]) Respelt Alone "list" Nothing) [Passed "method" NoCandidate]
                     , ReportRow zinc "kg" (Kept (Several (flow 1 "Zinc" Air air Nothing) (flow 2 "Zinc II" Air Nothing Nothing) [])) []
                     , ReportRow zinc "kg" (Kept (UnknownConversion "m3" "kg")) []
                     ]
             drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
-                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,list,Bq=1;kBq=1000,name;synonym table,respelt,,method: no candidate,"
-                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,,several candidates,,\"Zinc (air, urban air close to ground);Zinc II (air)\""
-                           , "Zinc,air,urban air close to ground,kg,,,,kg,,,m3=,,,unknown unit conversion,,"
+                `shouldBe` [ "Radon-222,air,urban air close to ground,kBq,Radon-222,water,surface water,Bq,00000000-0000-0000-0000-000000000017,list,Bq=1;kBq=1000,name;synonym table,respelt,,method: no candidate,,"
+                           , "Zinc,air,urban air close to ground,kg,,,,,,,,,,several candidates,,\"Zinc (air, urban air close to ground);Zinc II (air)\","
+                           , "Zinc,air,urban air close to ground,kg,,,,kg,,,m3=,,,unknown unit conversion,,,"
                            ]
         it "says a target was told from the others by its factors, and names the others" $ do
             let tin = flow 15 "Tin" Air air Nothing
                 twin = flow 2 "Tin" Air air (Just "007440-31-5")
                 rows =
-                    [ ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (SameFactors (twin :| [])) "list") []
-                    , ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (Characterised (twin :| [])) "list") []
+                    [ ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (SameFactors (twin :| [])) "list" Nothing) []
+                    , ReportRow tin "kg" (Renamed (flow 1 "Tin" Air air Nothing) "kg" (M.fromList [("kg", 1)]) (SameName :| []) SamePlace (Characterised (twin :| [])) "list" Nothing) []
                     ]
             drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows))))
-                `shouldBe` [ "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;same factors,same,,,\"Tin (air, urban air close to ground)\""
-                           , "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;characterised,same,,,\"Tin (air, urban air close to ground)\""
+                `shouldBe` [ "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;same factors,same,,,\"Tin (air, urban air close to ground)\","
+                           , "Tin,air,urban air close to ground,kg,Tin,air,urban air close to ground,kg,00000000-0000-0000-0000-000000000001,list,kg=1,name;characterised,same,,,\"Tin (air, urban air close to ground)\","
                            ]
 
 decideSpec :: Spec
@@ -259,11 +264,11 @@ inUnit unit f = f{bfUnitId = generateUnitUUID unit}
 
 -- | What 'renameInto' gives with no synonym, and the decisions it took.
 renamingWith :: [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow], Renaming)
-renamingWith targets = (\o -> (roWritten o, roReport o, roDecisions o)) . renameElementaryFlows (renameContext (RenamingTables unitTable densities compartments (synonyms [])) (target targets) :| [])
+renamingWith targets = (\o -> (roWritten o, roReport o, roDecisions o)) . renameElementaryFlows (const True) (renameContext (RenamingTables unitTable densities compartments (synonyms [])) (target targets) :| [])
 
 -- | The database 'renameElementaryFlows' writes, and its report.
 renamedAndReported :: NonEmpty RenameContext -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
-renamedAndReported contexts = (\o -> (roWritten o, roReport o)) . renameElementaryFlows contexts
+renamedAndReported contexts = (\o -> (roWritten o, roReport o)) . renameElementaryFlows (const True) contexts
 
 renameInto :: [String] -> [BiosphereFlow] -> SimpleDatabase -> (SimpleDatabase, [ReportRow])
 renameInto rows targets = renamedAndReported (renameContext (RenamingTables unitTable densities compartments (synonyms rows)) (target targets) :| [])
@@ -299,6 +304,8 @@ decisions = map (\r -> (bfName (rrSource r), said (rrDecision r)))
         Kept TargetUnitUnknown -> "target unit unknown"
         Kept (TargetIdHeld t) -> "id held, " <> bfName t
         Kept (NoSimaProSpelling (Subcompartment sub)) -> "no SimaPro subcompartment for " <> sub
+        Kept (PlaceNotWritten p) -> "place not written, " <> p
+        Kept (LinePlaceApart p) -> "a line states " <> p
 
 -- | The places SimaPro spells its own way, and the canonical place each spelling leads to.
 simaProCompartments :: CompartmentMap
@@ -607,3 +614,57 @@ factorSpec = do
 -- A flow's row in an inventory, at no place of its own.
 here :: BiosphereFlow -> BioRow
 here flow = BioRow (bfId flow) Nothing
+
+namePlaceSpec :: Spec
+namePlaceSpec = do
+    let ammonia = Just "7664-41-7"
+        ammoniaT = flow 1 "ammonia" Air air ammonia
+        source = flow 71 "Ammonia, FR" Air air ammonia
+        at place ex = ex{bioLocation = readExchangeLocation place}
+        placesOf sdb = [(maybe "?" bfName (M.lookup (bioFlowId ex) (sdbBioFlows sdb)), locationCode (bioLocation ex)) | ex <- elementaryLines sdb]
+        renameWith writes targets = (\o -> (roWritten o, roReport o, roDecisions o)) . renameElementaryFlows writes (renameContext (RenamingTables unitTable densities compartments (synonyms [])) (target targets) :| [])
+    it "looks for the name without its place when nothing but a CAS number reaches a target under the whole name" $
+        seen (decide [] [ammoniaT] source) `shouldBe` SeenMatched "ammonia" (SameName :| [SameCAS]) SamePlace
+    it "takes the target bearing the whole name, place included, when there is one" $
+        seen (decide [] [ammoniaT, flow 2 "Ammonia, FR" Air air ammonia] source) `shouldBe` SeenMatched "Ammonia, FR" (SameName :| [SameCAS]) SamePlace
+    it "never takes a target named after another place, nor one named after a place the source's name lacks" $ do
+        seen (decide [] [flow 2 "Ammonia, DE" Air air ammonia] source) `shouldBe` SeenNone
+        seen (decide [] [flow 2 "Ammonia, FR" Air air ammonia] (flow 72 "Ammonia" Air air ammonia)) `shouldBe` SeenNone
+    it "reads no place in a name ending in a code the geographies table lacks" $
+        seen (decide [] [flow 1 "Nickel" Air air Nothing] (flow 73 "Nickel, Ni" Air air Nothing)) `shouldBe` SeenNone
+    it "writes the name's place on the lines that state none, or the globe" $ do
+        let (sdb, rows, _) = renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1, at "GLO" (line source "kg" 2)])
+        decisions rows `shouldBe` [("Ammonia, FR", "renamed ammonia")]
+        placesOf sdb `shouldBe` [("ammonia", "FR"), ("ammonia", "FR")]
+        map (rnNamePlace . rrDecision) rows `shouldSatisfy` \case
+            [Just "FR"] -> True
+            _ -> False
+        drop 1 (lines (filter (/= '\r') (BL8.unpack (renamingReportCSV rows)))) `shouldSatisfy` all (",FR" `isSuffixOf`)
+    it "carries the place through a target reached by its CAS number alone" $ do
+        let (sdb, rows, _) = renameWith (const True) [flow 1 "NH3" Air air ammonia] (inventory [source] [line source "kg" 1])
+        decisions rows `shouldBe` [("Ammonia, FR", "renamed NH3")]
+        placesOf sdb `shouldBe` [("NH3", "FR")]
+    it "keeps the name when the format leaves the place off a line" $ do
+        let (sdb, rows, _) = renameWith (const False) [ammoniaT] (inventory [source] [line source "kg" 1])
+        decisions rows `shouldBe` [("Ammonia, FR", "place not written, FR")]
+        placesOf sdb `shouldBe` [("Ammonia, FR", "")]
+    it "keeps the name of a flow named after the globe, which no line states apart from its process's" $ do
+        let globe = flow 74 "Ammonia, GLO" Air air ammonia
+        decisions (snd3 (renameWith (const True) [ammoniaT] (inventory [globe] [line globe "kg" 1])))
+            `shouldBe` [("Ammonia, GLO", "place not written, GLO")]
+    it "keeps the name when a line states a place of its own" $
+        decisions (snd3 (renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1, at "DE" (line source "kg" 2)])))
+            `shouldBe` [("Ammonia, FR", "a line states DE")]
+    it "reads every renamed line at the place it was read at before, in a process anywhere" $
+        forM_ ["DE", "FR"] $ \home -> do
+            let lines' = [line source "kg" 1, at "GLO" (line source "kg" 2)]
+                (sdb, _, _) = renameWith (const True) [ammoniaT] (inventory [source] lines')
+                readAt db ex = case bioRowAt (namePlaces (sdbBioFlows db)) home (bioFlowId ex) (bioLocation ex) of
+                    BioRow _ place -> fromMaybe home place
+            map (readAt (inventory [source] lines')) lines' `shouldBe` map (readAt sdb) (elementaryLines sdb)
+    it "keeps, in an aggregated inventory, the row of the name's place" $ do
+        let (_, _, renaming) = renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1])
+            row = bioRowAt (namePlaces (M.singleton (bfId source) source)) "DE" (bfId source) LocationNone
+        inventoryRenamed renaming (M.singleton row 3) `shouldBe` Right (M.singleton (BioRow (bfId ammoniaT) (Just "FR")) 3)
+  where
+    snd3 (_, b, _) = b
