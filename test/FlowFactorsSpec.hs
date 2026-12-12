@@ -31,7 +31,7 @@ import Config (DatabaseConfig (..), defaultConfig)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, clearMethodMappingCacheForDb, getMergedFlowMetadata, initDatabaseManager, loadDatabase)
 import FlowContributionSpec (payloadOf, sampleConfig)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits)
-import SubstanceRegistry (readCas)
+import SubstanceRegistry (Cas (..), readCas)
 import Types (BiosphereFlow (..), Database (..), addFlowNameIndexToDatabase)
 import Usage (anonymous)
 
@@ -56,7 +56,7 @@ carbonDioxideIn unit value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Just (Compartment "air" "unspecified" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unit
         , mcfConsumerLocation = Nothing
         }
@@ -149,7 +149,7 @@ spec = describe "the factors of one flow" $ do
         fid <- carbonDioxide manager
         let stating cas loaded = loaded{ldDatabase = addFlowNameIndexToDatabase (restated cas (ldDatabase loaded))}
             restated cas db = db{dbBioFlows = M.adjust (\f -> f{bfCAS = readCas cas}) fid (dbBioFlows db)}
-            byCas = (carbonDioxideIn "kg" 27){mcfFlowName = "Some gas", mcfCAS = Just "74-82-8"}
+            byCas = (carbonDioxideIn "kg" 27){mcfFlowName = "Some gas", mcfCAS = readCas "74-82-8"}
         atomically $ do
             modifyTVar' (dmLoadedDbs manager) (M.adjust (stating "74-82-8") "sample" . M.adjust (stating "7732-18-5") "a-sample")
             modifyTVar' (dmLoadedMethods manager) (M.insert "broad" (MethodCollection [methodNamed 5 "By CAS" "kg CO2 eq" [byCas]] [] [] noFlowUnits))

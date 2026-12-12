@@ -65,7 +65,7 @@ mkCF flowRef val =
         , mcfDirection = MT.Output
         , mcfValue = val
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

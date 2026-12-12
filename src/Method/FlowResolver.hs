@@ -51,7 +51,7 @@ import EcoSpold.Common (bsToText, decodeXmlEntitiesFull, distributeFiles, isElem
 import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile)
 import Method.Types (Compartment (..))
 import Progress (ProgressLevel (..), reportProgress)
-import SubstanceRegistry (normalizeCAS)
+import SubstanceRegistry (Cas, readCas)
 
 -- The on-disk flow cache below serializes a 'UUID', whose 'Store' instance is
 -- an orphan living in "Types", imported along with the media.
@@ -61,7 +61,7 @@ import Types (Medium (NaturalResource), mediumText, parseMedium)
 data ILCDFlowInfo = ILCDFlowInfo
     { ilcdBaseName :: !Text
     , ilcdCompartment :: !(Maybe Compartment)
-    , ilcdCAS :: !(Maybe Text) -- normalized CAS
+    , ilcdCAS :: !Cas
     , ilcdSynonyms :: ![Text] -- from <common:synonyms xml:lang="en">, semicolon-split
     , ilcdFlowType :: !Text -- "Elementary flow" / "Product flow" / "Waste flow"
     , ilcdFlowPropertyRef :: !(Maybe UUID) -- reference flow property UUID (for unit resolution)
@@ -152,10 +152,11 @@ The name carries the shape of what is inside it. A cache written before the
 directory read learnt to arbitrate between two files holds a flow that was
 picked by the machine's core count, and it must not be read back as though the
 arbitration had happened; one written before the categories openLCA writes for
-SimaPro's flows were read holds those flows without a compartment.
+SimaPro's flows were read holds those flows without a compartment; one written
+before a flow's CAS was told apart from a text that is not one holds it as text.
 -}
 flowCacheFile :: FilePath -> FilePath
-flowCacheFile dir = dir </> ".volca.flows.v3.cache.zst"
+flowCacheFile dir = dir </> ".volca.flows.v4.cache.zst"
 
 -- | Load flow info from cache if valid (file exists and is newer than directory)
 loadFlowCache :: FilePath -> FilePath -> IO (Maybe CachedFlows)
@@ -192,7 +193,7 @@ loadFlowCache cacheFile dir = do
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst"] $ \name ->
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst"] $ \name ->
         catch
             ( do
                 let old = dir </> name
@@ -359,10 +360,7 @@ parseFlowXML bytes =
                     , ILCDFlowInfo
                         { ilcdBaseName = baseName
                         , ilcdCompartment = parseCompartment (fpsCategories s)
-                        , ilcdCAS =
-                            if T.null (fpsCAS s)
-                                then Nothing
-                                else Just (normalizeCAS (fpsCAS s))
+                        , ilcdCAS = readCas (fpsCAS s)
                         , ilcdSynonyms = fpsSynonyms s
                         , ilcdFlowType = fpsFlowType s
                         , ilcdFlowPropertyRef = fpsFlowPropRef s

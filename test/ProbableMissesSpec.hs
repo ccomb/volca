@@ -36,7 +36,7 @@ line name medium sub val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment medium sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -101,7 +101,7 @@ spec = describe "probableMisses" $ do
         let cas = Just "7553-56-2"
             named = (flowAt 2 "Iodine, in brine" NaturalResource (Just "unspecified")){bfCAS = foldMap readCas cas}
             asked = (flowAt 3 "Iodine" NaturalResource (Just "in water")){bfCAS = foldMap readCas cas}
-            cfs = [((line "Iodine, in brine" "natural resource" "unspecified" 3.0){mcfCAS = cas}, Just (Resolution named ByCAS))]
+            cfs = [((line "Iodine, in brine" "natural resource" "unspecified" 3.0){mcfCAS = foldMap readCas cas}, Just (Resolution named ByCAS))]
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(asked, 1)]) `shouldBe` [3.0]
 
     it "names nothing through a CAS the method tells apart by name" $ do
@@ -127,6 +127,6 @@ spec = describe "probableMisses" $ do
         it "keeps every miss beside a zero score" $
             map pmUpTo (missesWorthSaying 0 found) `shouldBe` [0.02 * 3.02]
   where
-    withCas cf = cf{mcfCAS = Just "7664-41-7"}
-    withWater cf = cf{mcfCAS = Just "7732-18-5", mcfDirection = Input}
+    withCas cf = cf{mcfCAS = readCas "7664-41-7"}
+    withWater cf = cf{mcfCAS = readCas "7732-18-5", mcfDirection = Input}
     waterAt i name = (flowAt i name NaturalResource (Just "in water")){bfCAS = readCas "7732-18-5"}

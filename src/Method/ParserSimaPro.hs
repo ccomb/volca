@@ -25,7 +25,7 @@ import qualified Data.UUID.V5 as UUID5
 
 import Method.SimaProScoring (DamageCategory (..), NormWeightSet (..), SimaProMethodFile (..))
 import Method.Types
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (readCas)
 
 import SimaPro.Parser (
     SimaProConfig (..),
@@ -327,7 +327,7 @@ parseCFRow cfg line =
                         , mcfDirection = direction comp
                         , mcfValue = parseAmount (spDecimal cfg) (stripBytes cfVal)
                         , mcfCompartment = mkCompartment comp sub
-                        , mcfCAS = nonEmptyCAS (decodeBS (stripBytes cas))
+                        , mcfCAS = readCas (decodeBS (stripBytes cas))
                         , mcfUnit = cfUnitT
                         , mcfConsumerLocation = Nothing
                         }

@@ -28,7 +28,7 @@ turpentineCF sub val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "soil" sub "")
-        , mcfCAS = Just "008006-64-2"
+        , mcfCAS = readCas "008006-64-2"
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

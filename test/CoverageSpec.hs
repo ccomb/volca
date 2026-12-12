@@ -48,7 +48,7 @@ cfNamed name mCas =
         , mcfDirection = Output
         , mcfValue = 1.0
         , mcfCompartment = Nothing
-        , mcfCAS = mCas
+        , mcfCAS = foldMap readCas mCas
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

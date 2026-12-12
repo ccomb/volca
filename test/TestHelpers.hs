@@ -40,6 +40,7 @@ module TestHelpers (
     techInput,
     wasteInput,
     drained,
+    casNumber,
 ) where
 
 import API.Types (StreamedContent (..))
@@ -55,6 +56,7 @@ import Data.Either (fromRight)
 import Data.List (sortOn)
 import qualified Data.Map as M
 import qualified Data.Map.Strict as MS
+import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -70,7 +72,7 @@ import Draw (Iteration, Seed, drawFactor, drawKey, drawnLineAt, factorValue, ite
 import Geographies (shippedTable)
 import PackedLines (pack)
 import qualified SharedSolver as SS
-import SubstanceRegistry (Cas (..))
+import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -475,3 +477,7 @@ lostFrom sections db =
     , section <- sections
     , not (docText section `T.isInfixOf` said)
     ]
+
+-- | The CAS registry number a test means.
+casNumber :: Text -> CASNumber
+casNumber text = fromMaybe (error ("not a CAS number: " <> T.unpack text)) (validCas (readCas text))

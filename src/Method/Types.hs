@@ -72,6 +72,7 @@ import Data.UUID (UUID)
 import qualified Data.Vector as V
 import qualified Expr
 import GHC.Generics (Generic)
+import SubstanceRegistry (Cas)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
 import Types (Medium, mediumText, parseMedium)
@@ -122,8 +123,8 @@ data MethodCF = MethodCF
     -- ^ Characterization factor value
     , mcfCompartment :: !(Maybe Compartment)
     -- ^ Compartment from ILCD flow XML
-    , mcfCAS :: !(Maybe Text)
-    -- ^ CAS number (normalized, no leading zeros)
+    , mcfCAS :: !Cas
+    -- ^ What the method's source says of the flow's CAS number
     , mcfUnit :: !Text
     -- ^ CF reference unit (e.g., "kg", "kBq")
     , mcfConsumerLocation :: !(Maybe Text)

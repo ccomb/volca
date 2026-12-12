@@ -24,6 +24,7 @@ import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import CrossDBRegionalLCIAFixture
@@ -430,7 +431,7 @@ spec = describe "cross-DB regional LCIA" $ do
                         , mcfDirection = Output
                         , mcfValue = 3.0
                         , mcfCompartment = Nothing
-                        , mcfCAS = Nothing
+                        , mcfCAS = CasAbsent
                         , mcfUnit = "kg"
                         , mcfConsumerLocation = Nothing -- key: makes it non-regional
                         }
@@ -534,7 +535,7 @@ spec = describe "cross-DB regional LCIA" $ do
                         , mcfDirection = Output
                         , mcfValue = v
                         , mcfCompartment = Just (MT.Compartment "air" "" "")
-                        , mcfCAS = Nothing
+                        , mcfCAS = CasAbsent
                         , mcfUnit = "kg"
                         , mcfConsumerLocation = Nothing
                         }

@@ -10,7 +10,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID, fromWords, nil)
 import Data.UUID.V4 (nextRandom)
-import SubstanceRegistry (CASNumber (..), Cas (..), readCas)
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import Data.Either (isLeft)
@@ -21,7 +21,7 @@ import Method.Mapping
 import Method.ParserCSV (parseMethodCSVBytes)
 import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), FlowDirection (..), Method (..), MethodCF (..), Redirect (..), Subcompartment (..), buildCompartmentMapFromCSV)
 import SynonymDB (BridgeDirection (..), SynEdge (..), buildFromEdges, buildFromPairs, emptySynonymDB, normalizeName)
-import TestHelpers (unitDef)
+import TestHelpers (casNumber, unitDef)
 import Types (
     BiosphereFlow (..),
     FlowsByCAS (..),
@@ -56,7 +56,7 @@ mkCF name mCas val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Nothing
-        , mcfCAS = mCas
+        , mcfCAS = foldMap readCas mCas
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -298,20 +298,20 @@ spec = do
         it "finds flow by CAS number" $ do
             fid <- nextRandom
             let flow = mkFlow fid "Carbon dioxide" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton (CASNumber "124-38-9") [flow]
-            fmap bfId (findFlowByCAS mempty byCAS "co2" "124-38-9" Nothing) `shouldBe` Just fid
+                byCAS = FlowsByCAS $ M.singleton (casNumber "124-38-9") [flow]
+            fmap bfId (findFlowByCAS mempty byCAS "co2" (readCas "124-38-9") Nothing) `shouldBe` Just fid
 
         it "returns Nothing for unknown CAS" $
-            fmap bfId (findFlowByCAS mempty (FlowsByCAS M.empty) "co2" "000-00-0" Nothing) `shouldBe` Nothing
+            fmap bfId (findFlowByCAS mempty (FlowsByCAS M.empty) "co2" (readCas "124-38-9") Nothing) `shouldBe` Nothing
 
         it "attaches no resource row written at unspecified to a flow of another name filed in water" $ do
             -- The flow reads that line only by its own name, so a row found by
             -- its CAS would be counted matched and read by nothing.
             fid <- nextRandom
             let iodine = mkFlow fid "Iodine" NaturalResource (Just "in water")
-                byCAS = FlowsByCAS $ M.singleton (CASNumber "7553-56-2") [iodine]
+                byCAS = FlowsByCAS $ M.singleton (casNumber "7553-56-2") [iodine]
                 comp = Compartment "natural resource" "unspecified" ""
-            fmap bfId (findFlowByCAS mempty byCAS "Iodine, in brine" "7553-56-2" (Just comp)) `shouldBe` Nothing
+            fmap bfId (findFlowByCAS mempty byCAS "Iodine, in brine" (readCas "7553-56-2") (Just comp)) `shouldBe` Nothing
 
         -- The index is keyed canonically; a method whose parser kept the
         -- source's zero-padding still has to reach the same flow, or its
@@ -319,16 +319,8 @@ spec = do
         it "meets a canonically indexed flow from a zero-padded query" $ do
             fid <- nextRandom
             let flow = mkFlow fid "Carbon dioxide" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton (CASNumber "124-38-9") [flow]
-            fmap bfId (findFlowByCAS mempty byCAS "co2" "000124-38-9" Nothing) `shouldBe` Just fid
-
-        -- An all-zeros placeholder is not a substance anchor: indexing it
-        -- would collide every CAS-less flow onto one key.
-        it "refuses an all-zeros placeholder rather than treating it as a CAS" $ do
-            fid <- nextRandom
-            let flow = mkFlow fid "Unknown" Air Nothing
-                byCAS = FlowsByCAS $ M.singleton (CASNumber "0-00-0") [flow]
-            fmap bfId (findFlowByCAS mempty byCAS "co2" "000-00-0" Nothing) `shouldBe` Nothing
+                byCAS = FlowsByCAS $ M.singleton (casNumber "124-38-9") [flow]
+            fmap bfId (findFlowByCAS mempty byCAS "co2" (readCas "000124-38-9") Nothing) `shouldBe` Just fid
 
     describe "findFlowByName" $ do
         it "finds a flow by name (case-insensitive via normalization)" $ do
@@ -871,8 +863,8 @@ spec = do
         -- explicit zero for long-term groundwater, as the SimaPro export of EF
         -- does, both carrying the CAS. Only the second names long-term
         -- groundwater, so every other subcompartment reads the first.
-        let cfUns = (mkCFComp "Iron, ion" "water" "" 2108.5){mcfCAS = Just "7439-89-6"}
-            cfLt = (mkCFComp "Iron, ion" "water" "groundwater, long-term" 0.0){mcfCAS = Just "7439-89-6"}
+        let cfUns = (mkCFComp "Iron, ion" "water" "" 2108.5){mcfCAS = readCas "7439-89-6"}
+            cfLt = (mkCFComp "Iron, ion" "water" "groundwater, long-term" 0.0){mcfCAS = readCas "7439-89-6"}
             scoreFor name mCas sub = do
                 fid <- nextRandom
                 mid <- nextRandom
@@ -1430,7 +1422,7 @@ spec = do
             fid <- nextRandom
             let oddName =
                     (mkCFComp "Some weird IUPAC name" "air" "" 1.0)
-                        { mcfCAS = Just "124-38-9"
+                        { mcfCAS = readCas "124-38-9"
                         , mcfCompartment = airComp
                         }
                 idx = buildMethodIndex (mkMethod [oddName])
@@ -1594,8 +1586,14 @@ spec = do
             expandedIds (expandPatternCF flowDB [] atUnspecified) `shouldBe` [Just (bfId waterRiver)]
 
         it "a bare * with a CAS expands by CAS, filtered by the row's compartment" $ do
-            let cf = (mkCFComp "*" "air" "" 1.0){mcfCAS = Just "74-82-8"}
+            let cf = (mkCFComp "*" "air" "" 1.0){mcfCAS = readCas "74-82-8"}
             expandedIds (expandPatternCF flowDB [] cf) `shouldBe` [Just (bfId methaneAir)]
+
+        it "a pattern whose CAS is not a CAS number selects nothing, rather than its whole prefix" $ do
+            let cf = (mkCFComp "Water*" "natural resource" "" 1.0){mcfCAS = readCas "0"}
+                (rows, warnings) = expandPatternCF flowDB [] cf
+            map (fmap (bfId . resFlow) . snd) rows `shouldBe` [Nothing]
+            length warnings `shouldBe` 1
 
         it "a pattern matching no flow surfaces one unmatched row and a warning" $ do
             let cf = mkCFComp "Uranium*" "natural resource" "" 1.0

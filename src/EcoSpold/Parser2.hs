@@ -6,7 +6,7 @@ module EcoSpold.Parser2 (streamParseActivityAndFlowsFromFile, parseUnitConversio
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Control.Monad (mfilter, (<=<))
+import Control.Monad ((<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
@@ -1462,8 +1462,7 @@ data MasterFlow = MasterFlow
     , mfCompartment :: !Text
     , mfSubcompartment :: !Text
     , mfUnit :: !Text
-    , mfCAS :: !(Maybe Text)
-    -- ^ As the file writes it, padding included; 'Nothing' when it states none.
+    , mfCAS :: !Cas
     }
     deriving (Eq, Show)
 
@@ -1486,7 +1485,7 @@ parseElementaryExchanges bytes = do
                 , mfCompartment = top
                 , mfSubcompartment = fromMaybe "" (englishText "subcompartment" compartment)
                 , mfUnit = unit
-                , mfCAS = mfilter (not . T.null) (T.strip . bsToText <$> lookup "casNumber" (XD.attributes node))
+                , mfCAS = foldMap (readCas . bsToText) (lookup "casNumber" (XD.attributes node))
                 }
     required element node = maybe (Left ("elementary exchange without an English " <> show element)) Right (englishText element node)
 

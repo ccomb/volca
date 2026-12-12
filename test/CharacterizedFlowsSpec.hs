@@ -38,7 +38,7 @@ airCF name val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

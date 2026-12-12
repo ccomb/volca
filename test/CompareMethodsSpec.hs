@@ -11,6 +11,7 @@ module CompareMethodsSpec (spec) where
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import API.Types
@@ -68,7 +69,7 @@ factor name value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -126,24 +127,24 @@ compareCategoriesSpec = describe "compareCategories" $ do
     it "pairs on a CAS number a name the registry does not know" $ do
         let c =
                 compared
-                    [(factor "carbon dioxide" 1){mcfCAS = Just "124-38-9"}]
-                    [(factor "CO2" 1){mcfCAS = Just "124-38-9"}]
+                    [(factor "carbon dioxide" 1){mcfCAS = readCas "124-38-9"}]
+                    [(factor "CO2" 1){mcfCAS = readCas "124-38-9"}]
         counts c `shouldBe` [0, 0, 0, 1, 0, 0]
 
     it "never pairs on a CAS two names the registry keeps apart" $ do
         let c =
                 compared
-                    [(factor "methane, fossil" 29.7){mcfCAS = Just "74-82-8"}]
-                    [(factor "methane, biogenic" 27){mcfCAS = Just "74-82-8"}]
+                    [(factor "methane, fossil" 29.7){mcfCAS = readCas "74-82-8"}]
+                    [(factor "methane, biogenic" 27){mcfCAS = readCas "74-82-8"}]
         counts c `shouldBe` [1, 1, 0, 0, 0, 0]
 
     it "never lets a CAS number several known names share make them ambiguous" $ do
-        let methane name = (factor name 1){mcfCAS = Just "74-82-8"}
+        let methane name = (factor name 1){mcfCAS = readCas "74-82-8"}
             c = compared [methane "methane, fossil", methane "methane, biogenic"] [methane "methane, from soil"]
         counts c `shouldBe` [1, 2, 0, 0, 0, 0]
 
     it "reports a name whose CAS numbers point to two other factors as ambiguous, naming all four" $ do
-        let paraquat name value cas = (factor name value){mcfCAS = Just cas}
+        let paraquat name value cas = (factor name value){mcfCAS = readCas cas}
             c =
                 compared
                     [paraquat "paraquat" 17530 "1910-42-5", paraquat "1,1'-dimethyl-4,4'-bipyridinium" 190600 "4685-14-7"]
@@ -154,8 +155,8 @@ compareCategoriesSpec = describe "compareCategories" $ do
     it "keeps a pair of one name whose CAS numbers differ when neither points elsewhere" $ do
         let c =
                 compared
-                    [(factor "lead dioxide" 1){mcfCAS = Just "1309-60-0"}]
-                    [(factor "lead dioxide" 2){mcfCAS = Just "60525-54-4"}]
+                    [(factor "lead dioxide" 1){mcfCAS = readCas "1309-60-0"}]
+                    [(factor "lead dioxide" 2){mcfCAS = readCas "60525-54-4"}]
         map cfxMatch (ccpChanged c) `shouldBe` [SameName]
 
     it "reads a region the geography table holds at the end of a name as the factor's location" $ do

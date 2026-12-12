@@ -36,6 +36,7 @@ import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.UUID as UUID
 import Servant (ServerError, errBody, errHTTPCode, runHandler)
+import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.MCP (callTool, noRequestId)
@@ -87,7 +88,7 @@ climateChange =
                 , mcfDirection = Output
                 , mcfValue = 27
                 , mcfCompartment = Just (Compartment "air" "unspecified" "")
-                , mcfCAS = Nothing
+                , mcfCAS = CasAbsent
                 , mcfUnit = "kg"
                 , mcfConsumerLocation = Nothing
                 }

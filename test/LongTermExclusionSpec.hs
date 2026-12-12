@@ -100,7 +100,7 @@ cfFor flow =
         , mcfDirection = Output
         , mcfValue = 1.0
         , mcfCompartment = Just (Compartment "water" "" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }

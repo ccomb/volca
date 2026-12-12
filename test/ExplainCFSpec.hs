@@ -79,7 +79,7 @@ cfLine name sub unit val =
         , mcfDirection = Output
         , mcfValue = val
         , mcfCompartment = Just (Compartment "air" sub "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = unit
         , mcfConsumerLocation = Nothing
         }
@@ -375,7 +375,7 @@ spec = do
                 let cas = Just "7553-56-2"
                     asked = (flowIn 34 "Iodine" VT.NaturalResource (Just "in water")){bfCAS = foldMap readCas cas}
                     named = (flowIn 35 "Iodine, in brine" VT.NaturalResource (Just "unspecified")){bfCAS = foldMap readCas cas}
-                    line = (resourceLine "Iodine, in brine" "unspecified" 3){mcfCAS = cas}
+                    line = (resourceLine "Iodine, in brine" "unspecified" 3){mcfCAS = foldMap readCas cas}
                     tables = tablesFor M.empty [(line, Just (Resolution named ByCAS))] [asked, named]
                 ceResolution (explainOf defaultUnitConfig tables asked) `shouldBe` Uncharacterized
 

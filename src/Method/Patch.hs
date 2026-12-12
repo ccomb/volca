@@ -22,7 +22,7 @@ import Data.List (mapAccumL)
 import Data.Maybe (maybeToList)
 import qualified Data.Text as T
 import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..))
-import SubstanceRegistry (nonEmptyCAS)
+import SubstanceRegistry (Cas (..), statedCas)
 import Types (applyPatchOp, describePatchOp)
 
 {- | Apply every patch, in order, to a method collection. Each patch scans
@@ -67,18 +67,8 @@ cfMatches sel category cf =
     maybe True (== category) (mpmCategory sel)
         && maybe True (== mcfFlowName cf) (mpmFlowName sel)
         && maybe True (`T.isPrefixOf` mcfFlowName cf) (mpmFlowNamePrefix sel)
-        && maybe True (casMatches (mcfCAS cf)) (mpmCAS sel)
+        && (mpmCAS sel == CasAbsent || mpmCAS sel == mcfCAS cf)
         && maybe True (subcompartmentMatches (mcfCompartment cf)) (mpmSubcompartmentContains sel)
-
-{- | Compare CAS numbers with both sides canonicalized, so a selector matches
-whichever way the method's parser spelled the padding. A selector that states
-no CAS (empty, or all zeros and dashes) matches nothing rather than matching
-every CAS-less CF.
--}
-casMatches :: Maybe T.Text -> T.Text -> Bool
-casMatches mcfCas want = case nonEmptyCAS want of
-    Nothing -> False
-    Just wanted -> (nonEmptyCAS =<< mcfCas) == Just wanted
 
 subcompartmentMatches :: Maybe Compartment -> T.Text -> Bool
 subcompartmentMatches Nothing _ = False
@@ -100,6 +90,6 @@ describeMatch sel =
             [ ["category=" <> c | c <- maybeToList (mpmCategory sel)]
             , ["flow-name=" <> f | f <- maybeToList (mpmFlowName sel)]
             , ["flow-name-prefix=" <> f | f <- maybeToList (mpmFlowNamePrefix sel)]
-            , ["cas=" <> c | c <- maybeToList (mpmCAS sel)]
+            , ["cas=" <> c | c <- maybeToList (statedCas (mpmCAS sel))]
             , ["subcompartment-contains=" <> s | s <- maybeToList (mpmSubcompartmentContains sel)]
             ]

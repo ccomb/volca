@@ -68,9 +68,10 @@ import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
+import Data.Foldable (fold)
 import Data.List (find, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isNothing, mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import Data.Scientific (toRealFloat)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -83,6 +84,7 @@ import Data.Word (Word8)
 
 import Method.SimaProScoring (NormWeightSet (..))
 import Method.Types
+import SubstanceRegistry (Cas (..), readCas)
 
 {- | Quick structural sniff: a JSON object with @\"@type\": \"ImpactCategory\"@.
 Used by 'Database.Manager' to dispatch @.json@ files to this parser.
@@ -101,19 +103,19 @@ to reach a database spelling the substance otherwise: the package's
 CFC-114" elsewhere.
 -}
 flowsWithoutCas :: [Method] -> [UUID]
-flowsWithoutCas methods = nubOrd [mcfFlowRef cf | m <- methods, cf <- methodFactors m, isNothing (mcfCAS cf)]
+flowsWithoutCas methods = nubOrd [mcfFlowRef cf | m <- methods, cf <- methodFactors m, mcfCAS cf == CasAbsent]
 
--- | The CAS number of one openLCA @Flow@ document, if it gives one.
-parseOlcaFlowCas :: BS.ByteString -> Maybe Text
+-- | What one openLCA @Flow@ document says of its CAS number.
+parseOlcaFlowCas :: BS.ByteString -> Cas
 parseOlcaFlowCas bytes = case eitherDecodeStrict bytes of
-    Right (Object o) -> T.strip <$> lookupText o "cas"
-    _ -> Nothing
+    Right (Object o) -> foldMap readCas (lookupText o "cas")
+    _ -> CasAbsent
 
 -- | Give each factor without a CAS number the one its flow has.
-withFlowCas :: M.Map UUID Text -> Method -> Method
+withFlowCas :: M.Map UUID Cas -> Method -> Method
 withFlowCas cas m = m{methodFactors = map fill (methodFactors m)}
   where
-    fill cf = cf{mcfCAS = mcfCAS cf <|> M.lookup (mcfFlowRef cf) cas}
+    fill cf = cf{mcfCAS = mcfCAS cf <> fold (M.lookup (mcfFlowRef cf) cas)}
 
 -- | Parse one openLCA @ImpactCategory@ JSON-LD document into a 'Method'.
 parseOlcaImpactCategoryBytes :: BS.ByteString -> Either String Method
@@ -224,7 +226,7 @@ parseImpactFactor docDirection (Object o) = do
     flow <- objectField o "flow"
     let flowName = fromMaybe "" (lookupText flow "name")
         flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
-        flowCas = lookupText flow "cas"
+        flowCas = foldMap readCas (lookupText flow "cas")
         unitName = case objectField o "unit" of
             Just u -> fromMaybe "" (lookupText u "name")
             Nothing -> ""

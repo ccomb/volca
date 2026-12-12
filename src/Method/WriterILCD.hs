@@ -68,7 +68,7 @@ import qualified Data.UUID as UUID
 import ILCD.Writer (escapeXml, formatDouble)
 import Method.FlowResolver (parseCompartment)
 import Method.Types
-import SubstanceRegistry (normalizeCAS)
+import SubstanceRegistry (Cas, statedCas)
 
 --------------------------------------------------------------------------------
 -- Entry points
@@ -193,7 +193,7 @@ firstError = maybe (Right ()) Left . listToMaybe . catMaybes
 data FlowDef = FlowDef
     { fdName :: !Text
     , fdCompartment :: !(Maybe Compartment)
-    , fdCAS :: !(Maybe Text)
+    , fdCAS :: !Cas
     }
     deriving (Eq, Show)
 
@@ -296,12 +296,8 @@ flowXml u fd =
            , "</flowDataSet>"
            ]
 
-{- | Emit the CAS in the canonical form the reader normalizes to, so a source
-with a non-canonical CAS (leading zeros, stray space) re-exports byte-stable.
--}
-casBlock :: Maybe Text -> [Text]
-casBlock (Just cas) | not (T.null (T.strip cas)) = [tag "CASNumber" (normalizeCAS cas)]
-casBlock _ = []
+casBlock :: Cas -> [Text]
+casBlock cas = [tag "CASNumber" stated | Just stated <- [statedCas cas]]
 
 compartmentBlock :: Maybe Compartment -> [Text]
 compartmentBlock Nothing = []

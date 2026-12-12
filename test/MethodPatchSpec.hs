@@ -17,6 +17,7 @@ import Method.Types (
     MethodCollection (..),
     noFlowUnits,
  )
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import Types (PatchOp (..))
 
@@ -29,7 +30,7 @@ mkCF name value =
         , mcfDirection = Input
         , mcfValue = value
         , mcfCompartment = Nothing
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -56,7 +57,7 @@ emptyMatch =
         { mpmCategory = Nothing
         , mpmFlowName = Nothing
         , mpmFlowNamePrefix = Nothing
-        , mpmCAS = Nothing
+        , mpmCAS = CasAbsent
         , mpmSubcompartmentContains = Nothing
         }
 
@@ -87,21 +88,22 @@ spec = do
             cfMatches sel "any" cf `shouldBe` False
 
         it "matches CAS after normalizing leading zeros on both sides" $ do
-            let cfWithCas = cf{mcfCAS = Just "7440-61-1"}
-                sel = emptyMatch{mpmCAS = Just "007440-61-1"}
+            let cfWithCas = cf{mcfCAS = readCas "7440-61-1"}
+                sel = emptyMatch{mpmCAS = readCas "007440-61-1"}
             cfMatches sel "any" cfWithCas `shouldBe` True
 
         -- The other direction: a parser that stores the source spelling as it
         -- came still has to meet a selector written canonically.
         it "matches a padded CF CAS against a canonical selector" $ do
-            let cfWithCas = cf{mcfCAS = Just "007440-61-1"}
-                sel = emptyMatch{mpmCAS = Just "7440-61-1"}
+            let cfWithCas = cf{mcfCAS = readCas "007440-61-1"}
+                sel = emptyMatch{mpmCAS = readCas "7440-61-1"}
             cfMatches sel "any" cfWithCas `shouldBe` True
 
-        it "never matches an all-zeros placeholder selector" $ do
-            let cfWithCas = cf{mcfCAS = Just "7440-61-1"}
-                sel = emptyMatch{mpmCAS = Just "000-00-0"}
-            cfMatches sel "any" cfWithCas `shouldBe` False
+        -- A journal may hold one, recorded before a request was refused it.
+        it "matches a text that is not a CAS number by that text alone" $ do
+            let sel = emptyMatch{mpmCAS = readCas "000-00-0"}
+            map (cfMatches sel "any") [cf{mcfCAS = readCas "7440-61-1"}, cf, cf{mcfCAS = readCas "000-00-0"}]
+                `shouldBe` [False, False, True]
 
     describe "applyMethodPatches" $ do
         let uranium = mkCF "Uranium" 560000

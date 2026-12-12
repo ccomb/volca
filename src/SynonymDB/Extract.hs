@@ -15,7 +15,6 @@ module SynonymDB.Extract (
     synonymCandidate,
 ) where
 
-import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BLC
@@ -29,6 +28,7 @@ import Data.UUID (UUID)
 import GHC.Generics (Generic)
 
 import Method.FlowResolver (ILCDFlowInfo (..))
+import SubstanceRegistry (statedCas)
 import SynonymDB (excludeJunkSynonyms, excludeOverFrequentSynonyms, normalizeName, oversizedClasses)
 import Types (BioFlowDB, BiosphereFlow (..))
 
@@ -87,7 +87,7 @@ extractFromILCDFlows flowInfo =
     identityOfName =
         M.fromListWith
             S.union
-            [ (normalizeName nm, S.singleton (mfilter (not . T.null) (ilcdCAS info)))
+            [ (normalizeName nm, S.singleton (statedCas (ilcdCAS info)))
             | info <- M.elems flowInfo
             , nm <- ilcdBaseName info : ilcdSynonyms info
             ]

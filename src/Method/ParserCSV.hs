@@ -74,6 +74,7 @@ import Data.Indexing (collisions)
 import Method.CSV (detectDelimiter, parseDouble, quotedCells, splitRow)
 import Method.Mapping (foldSub)
 import Method.Types
+import SubstanceRegistry (readCas)
 import SynonymDB (normalizeNameKeepUnit)
 import Types (mediumText)
 import UnitConversion (UnitConfig, UnitReading (..), readUnit)
@@ -304,7 +305,7 @@ cellFactor keys col cells
                     , mcfDirection = directionFromCompartment comp compartment
                     , mcfValue = v
                     , mcfCompartment = compartment
-                    , mcfCAS = nonBlank (keyedCell cells (kcCAS keys))
+                    , mcfCAS = readCas (keyedCell cells (kcCAS keys))
                     , mcfUnit = fromMaybe (columnUnit col) (nonBlank (keyedCell cells (kcUnit keys)))
                     , mcfConsumerLocation = nonBlank (keyedCell cells (kcLocation keys))
                     }

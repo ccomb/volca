@@ -13,6 +13,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.UUID (UUID, fromWords)
 import qualified Data.UUID as UUID
+import SubstanceRegistry (Cas (..), readCas)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -33,7 +34,7 @@ mkCF name comp v =
         , mcfDirection = Output
         , mcfValue = v
         , mcfCompartment = comp
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -70,7 +71,7 @@ spec :: Spec
 spec = describe "Method.WriterOlcaSchema" $ do
     describe "round-trip with the openLCA parser" $ do
         it "write → parse reproduces each method exactly (UUIDs, order, factors)" $ do
-            let cfA = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = Just "124-38-9"}
+            let cfA = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = readCas "124-38-9"}
                 cfB =
                     (mkCF "Water" (Just (Compartment "natural resource" "in water" "")) 42.95)
                         { mcfDirection = Input
@@ -210,7 +211,7 @@ spec = describe "Method.WriterOlcaSchema" $ do
 
     describe "zip archive end to end" $ do
         it "the exported zip loads back through the method-collection loader" $ do
-            let cfA = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = Just "124-38-9"}
+            let cfA = (mkCF "Carbon dioxide" (Just (Compartment "air" "" "")) 1.0){mcfCAS = readCas "124-38-9"}
                 cfB = (mkCF "Occupation, arable" (Just (Compartment "resource" "land" "")) 50){mcfDirection = Input, mcfUnit = "m2a"}
                 ms = [mkMethod 2 "Climate change" [cfA], mkMethod 1 "Land use" [cfB]]
             case serializeMethodCollection MethodOpenLcaJsonLd "x" (collection ms) of

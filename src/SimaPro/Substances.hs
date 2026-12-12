@@ -23,7 +23,6 @@ import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (fromRight)
 import Data.Indexing (uniqueIndex)
-import Data.List (find)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -34,12 +33,13 @@ import Builtin (builtinSimaProSubcompartments)
 import Method.Mapping (flowMediumSub)
 import Method.Types (CompartmentMap, Subcompartment (..))
 import SimaPro.Parser (SimaProConfig (..), decodeBS, ensureUtf8, extractConfig, splitCSV, stripBytes)
+import SubstanceRegistry (Cas, readCas)
 import Types (BiosphereFlow, Compartment (..), Medium (..), mediumText, parseMedium)
 
 data SimaProSubstance = SimaProSubstance
     { ssName :: !Text
     , ssUnit :: !Text
-    , ssCAS :: !(Maybe Text)
+    , ssCAS :: !Cas
     , ssMedium :: !Medium
     }
     deriving (Show, Eq)
@@ -87,7 +87,7 @@ parseSimaProSubstances raw = case spTool cfg of
     substance :: Text -> Medium -> BS.ByteString -> Either Text SimaProSubstance
     substance header medium row = case map (decodeBS . stripBytes) (splitCSV (spDelimiter cfg) row) of
         name : unit : rest
-            | not (T.null name) -> Right (SimaProSubstance name unit (find (not . T.null) (take 1 rest)) medium)
+            | not (T.null name) -> Right (SimaProSubstance name unit (foldMap readCas (take 1 rest)) medium)
         _ -> Left ("a row of its section \"" <> header <> "\" gives no name and unit, split on the separator its header names (" <> T.singleton (spDelimiter cfg) <> "): " <> decodeBS row)
 
 {- | Each section runs from its header line to its @End@; blank lines are no

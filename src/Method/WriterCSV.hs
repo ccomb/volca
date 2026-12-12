@@ -43,6 +43,7 @@ import Method.CSV (joinRow)
 import Method.ParserCSV (knownTops)
 import Method.Types
 import SimaPro.Writer (formatAmount)
+import SubstanceRegistry (statedCas)
 
 delim :: Char
 delim = ';'
@@ -104,7 +105,7 @@ rowKey cf =
     RowKey
         { rkSubstance = T.strip (mcfFlowName cf)
         , rkCompartment = compartmentCell (mcfCompartment cf)
-        , rkCAS = maybe "" T.strip (mcfCAS cf)
+        , rkCAS = maybe "" T.strip (statedCas (mcfCAS cf))
         , rkUnit = T.strip (mcfUnit cf)
         , rkLocation = maybe "" T.strip (mcfConsumerLocation cf)
         }
@@ -217,7 +218,7 @@ checkColumnarExportable mc
         finite ("characterization factor for '" <> mcfFlowName cf <> "' in '" <> cat <> "'") (mcfValue cf)
         mapM_ (noLineBreak "flow name") [mcfFlowName cf]
         mapM_ (noLineBreak "flow unit") [mcfUnit cf]
-        mapM_ (noLineBreak "CAS number") (mcfCAS cf)
+        mapM_ (noLineBreak "CAS number") (statedCas (mcfCAS cf))
         mapM_ (noLineBreak "consumer location") (mcfConsumerLocation cf)
         mapM_ checkCompartment (mcfCompartment cf)
     checkCompartment (Compartment top sub qualifier) = do

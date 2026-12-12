@@ -14,6 +14,7 @@ import qualified Data.UUID as UUID
 import Method.Journal
 import Method.Scoring (NumberEntry (..), ScoringChange (..), ScoringGesture (..), TextEntry (..))
 import Method.Types
+import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import Types (PatchOp (..))
 
@@ -28,7 +29,7 @@ cf flow name value =
         , mcfDirection = Output
         , mcfValue = value
         , mcfCompartment = Just (Compartment "soil" "agricultural" "")
-        , mcfCAS = Nothing
+        , mcfCAS = CasAbsent
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
@@ -69,7 +70,7 @@ line :: MethodOp -> Entry MethodLine
 line op = Entry "2026-10-02T09:00:00Z" Nothing Nothing (MethodLine op Change)
 
 ammoniaPatch :: MethodPatch
-ammoniaPatch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing Nothing Nothing) (ScaleBy 2)
+ammoniaPatch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") Nothing CasAbsent Nothing) (ScaleBy 2)
 
 refusal :: Either T.Text a -> String
 refusal = either T.unpack (const "applied")
@@ -120,6 +121,22 @@ spec = describe "a method collection's journal" $ do
         fmap factorsOf (applyMethodOp collection (RestoreFactors [Restore (uuid 100) 1 ammonia 1.5]))
             `shouldBe` Right [turpentineA, ammonia{mcfValue = 1.5}, turpentineB]
         refusal (applyMethodOp collection (RestoreFactors [Restore (uuid 100) 0 ammonia 1.5])) `shouldContain` "position"
+
+    -- A source's "000-00-0" was read as no CAS number, and recorded as none.
+    it "meets a factor recorded before its text was told apart from a CAS number" $ do
+        let placeholder f = f{mcfCAS = readCas "000-00-0"}
+            category = ecotox{methodFactors = map placeholder (methodFactors ecotox)}
+            stated = collection{mcMethods = [category]}
+        fmap factorsOf (applyMethodOp stated (SetFactor (uuid 100) ammonia 1.5))
+            `shouldBe` Right (map placeholder [turpentineA, ammonia{mcfValue = 1.5}, turpentineB])
+        fmap factorsOf (applyMethodOp stated (RestoreFactors [Restore (uuid 100) 1 ammonia 1.5]))
+            `shouldBe` Right (map placeholder [turpentineA, ammonia{mcfValue = 1.5}, turpentineB])
+        fmap factorsOf (applyMethodOp stated (RemoveFactor (uuid 100) 1 ammonia))
+            `shouldBe` Right (map placeholder [turpentineA, turpentineB])
+        fmap (length . mcMethods) (applyMethodOp stated (RemoveCategory 0 ecotox Regionalized)) `shouldBe` Right 0
+
+    it "still tells two factors apart by a CAS number" $
+        refusal (applyMethodOp collection (SetFactor (uuid 100) ammonia{mcfCAS = readCas "7664-41-7"} 1)) `shouldContain` "as recorded"
 
     it "sets the unregionalized categories only from what the line found" $ do
         fmap mcUnregionalized (applyMethodOp collection (SetGlobalMethods [] ["Land use"])) `shouldBe` Right ["Land use"]
@@ -189,7 +206,7 @@ spec = describe "a method collection's journal" $ do
                 , PatchFactors ammoniaPatch{mpOp = SetValueTo 0} 0
                 , RestoreFactors [Restore (uuid 100) 1 ammonia 1.5]
                 , SetGlobalMethods [] ["Land use"]
-                , RemoveFactor (uuid 100) 1 ammonia{mcfConsumerLocation = Just "FR", mcfCAS = Just "7664-41-7"}
+                , RemoveFactor (uuid 100) 1 ammonia{mcfConsumerLocation = Just "FR", mcfCAS = readCas "7664-41-7"}
                 , AddFactor (uuid 100) Nothing ammonia{mcfCompartment = Nothing, mcfDirection = Input}
                 , AddFactor (uuid 100) (Just 0) ammonia
                 , CreateScoringSet set

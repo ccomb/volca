@@ -75,6 +75,7 @@ import Method.Mapping (
     flowToCFOutcome,
  )
 import Method.Types (Compartment (..), EnergyDensity (..), Location (..), MethodCF (..), isEnergyUnit)
+import SubstanceRegistry (casText, validCas)
 import Types (BiosphereFlow, UUID, UnitDB)
 import UnitConversion (UnitConfig)
 
@@ -336,9 +337,7 @@ rungSentence (CFMatch rung _ provenance) = case rung of
     source = bpSource provenance
     lineName = quoted (mcfFlowName source)
     sourceSub = maybe T.empty (\(Compartment _ sub _) -> sub) (mcfCompartment source)
-    casClause = case mcfCAS source of
-        Just cas | not (T.null cas) -> " (CAS " <> cas <> ")"
-        _ -> ""
+    casClause = maybe "" (\cas -> " (CAS " <> casText cas <> ")") (validCas (mcfCAS source))
 
 {- | How the method line reached the key the rung looked under. Silent for a
 direct match, where the rung sentence already says it.

@@ -51,7 +51,7 @@ landTransformation =
         , mcfDirection = Output
         , mcfValue = 29.8
         , mcfCompartment = Just (Compartment "air" "" "")
-        , mcfCAS = methane
+        , mcfCAS = foldMap readCas methane
         , mcfUnit = "kg"
         , mcfConsumerLocation = Nothing
         }
