@@ -2547,8 +2547,8 @@ countAnsweredDemands db links =
     demands =
         M.fromListWith
             (+)
-            [ (exchangeDemandSite consumer ex, 1 :: Int)
-            | (consumer, act) <- M.toList (sdbActivities db)
+            [ (exchangeDemandSite (uncurry ProcessRef key) ex, 1 :: Int)
+            | (key, act) <- M.toList (sdbActivities db)
             , ex <- nonPlainExchanges act
             , isSupplierDemand ex
             , not (hasInternalProducer db ex)
@@ -2591,9 +2591,9 @@ data DemandSite
 linkDemandSite :: CrossDBLink -> DemandSite
 linkDemandSite l = DemandSite (ProcessRef (cdlConsumerActUUID l) (cdlConsumerProdUUID l)) (cdlConsumerFlowId l)
 
--- | The site an exchange of the consumer @(activityUUID, productUUID)@ makes its demand at.
-exchangeDemandSite :: (UUID.UUID, UUID.UUID) -> Exchange -> DemandSite
-exchangeDemandSite (actUUID, prodUUID) ex = DemandSite (ProcessRef actUUID prodUUID) (exchangeFlowId ex)
+-- | The site an exchange of the consumer makes its demand at.
+exchangeDemandSite :: ProcessRef -> Exchange -> DemandSite
+exchangeDemandSite consumer ex = DemandSite consumer (exchangeFlowId ex)
 
 {- | How many cross-DB links resolve each demand site. The engine resolves a
 demand by @(activityLinkId, flowId)@, so one activity can consume the same
@@ -2645,8 +2645,8 @@ collectDanglingProductNames :: Database -> M.Map T.Text Int
 collectDanglingProductNames db =
     tallyDangling
         (crossDBCoveredCounts (dbCrossDBLinks db))
-        [ (exchangeDemandSite consumer ex, name)
-        | (consumer, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
+        [ (exchangeDemandSite (uncurry ProcessRef key) ex, name)
+        | (key, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
         , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
@@ -2675,8 +2675,8 @@ unsuppliedDemands db wanted named =
   where
     demands :: [(DemandSite, Exchange)]
     demands =
-        [ (exchangeDemandSite consumer ex, ex)
-        | (consumer, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
+        [ (exchangeDemandSite (uncurry ProcessRef key) ex, ex)
+        | (key, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
         , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
@@ -2704,8 +2704,8 @@ collectStagedDanglingProductNames :: SimpleDatabase -> [CrossDBLink] -> M.Map T.
 collectStagedDanglingProductNames db links =
     tallyDangling
         (crossDBCoveredCounts links)
-        [ (exchangeDemandSite consumer ex, name)
-        | (consumer, act) <- M.toList (sdbActivities db)
+        [ (exchangeDemandSite (uncurry ProcessRef key) ex, name)
+        | (key, act) <- M.toList (sdbActivities db)
         , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (hasInternalProducer db ex)
@@ -2813,12 +2813,13 @@ gapEdgesWith hasProducer db links stats =
     bySite =
         NE.toList
             <$> groupInOrder
-                [ (exchangeDemandSite (actUUID, prodUUID) ex, edge)
-                | ((actUUID, prodUUID), act) <- M.toList (sdbActivities db)
+                [ (exchangeDemandSite consumer ex, edge)
+                | (key, act) <- M.toList (sdbActivities db)
+                , let consumer = uncurry ProcessRef key
                 , ex <- nonPlainExchanges act
                 , isSupplierDemand ex
                 , not (hasProducer ex)
-                , Just edge <- [mkGapEdge db stats actUUID prodUUID ex]
+                , Just edge <- [mkGapEdge db stats consumer ex]
                 ]
 
 {- | Describe one unsupplied demand. Biosphere exchanges are never demands
@@ -2828,11 +2829,10 @@ edge: the flow UUID stands in for the name so the report stays countable.
 mkGapEdge ::
     SimpleDatabase ->
     CrossDBLinkingStats ->
-    UUID.UUID ->
-    UUID.UUID ->
+    ProcessRef ->
     Exchange ->
     Maybe GapEdge
-mkGapEdge db stats actUUID prodUUID ex = case ex of
+mkGapEdge db stats consumer ex = case ex of
     TechnosphereExchange{} -> Just (demandEdge (flowNameOr tfName (sdbTechFlows db)))
     -- A waste naming its treatment, sent as an input or an output, is a demand on it ('findExchangeCrossDBLink').
     WasteExchange{waSupplierClaim = ClaimById _} -> Just (demandEdge (flowNameOr wfName (sdbWasteFlows db)))
@@ -2864,8 +2864,8 @@ mkGapEdge db stats actUUID prodUUID ex = case ex of
                  in if T.null loc then extractBracketedLocation name else loc
             , gapUnit = getUnitNameForExchange (sdbUnits db) ex
             , gapAmount = exchangeAmount ex
-            , gapConsumerAct = actUUID
-            , gapConsumerProd = prodUUID
+            , gapConsumerAct = prActivity consumer
+            , gapConsumerProd = prProduct consumer
             , gapReason = reason
             }
 
@@ -2890,7 +2890,7 @@ gapEntries db edges =
     strongerReason a b = if reasonRank a <= reasonRank b then a else b
     entry ((name, activity, loc, unit), es) =
         let consumers =
-                M.fromListWith (+) [((gapConsumerAct e, gapConsumerProd e), 1 :: Int) | e <- es]
+                M.fromListWith (+) [(ProcessRef (gapConsumerAct e) (gapConsumerProd e), 1 :: Int) | e <- es]
          in GapEntry
                 { geFlowName = name
                 , geSupplierActivity = activity
@@ -2901,11 +2901,11 @@ gapEntries db edges =
                 , geConsumers = M.size consumers
                 , geDemandSum = sum (map gapAmount es)
                 , geTopConsumers =
-                    [ consumerOf a p n
-                    | ((a, p), n) <- take topConsumerCap (sortOn (Down . snd) (M.toList consumers))
+                    [ consumerOf consumer n
+                    | (consumer, n) <- take topConsumerCap (sortOn (Down . snd) (M.toList consumers))
                     ]
                 }
-    consumerOf a p n =
+    consumerOf (ProcessRef a p) n =
         GapConsumer
             { gcActUUID = a
             , gcProdUUID = p
@@ -3010,18 +3010,18 @@ findAllCrossDBLinks :: LinkingContext -> SimpleDatabase -> CrossDBLinkingStats
 findAllCrossDBLinks ctx db =
     let activities = sdbActivities db
         !scan = LinkScan ctx (sdbReferenceConvention db) activities (sdbTechFlows db) (sdbWasteFlows db) (sdbUnits db)
-        results = M.mapWithKey (findActivityCrossDBLinks scan) activities
+        results = M.mapWithKey (findActivityCrossDBLinks scan . uncurry ProcessRef) activities
      in mconcat (M.elems results)
 
 -- | Find cross-database links for one activity's exchanges
 findActivityCrossDBLinks ::
     LinkScan ->
-    -- | Consumer activity key (actUUID, prodUUID)
-    (UUID.UUID, UUID.UUID) ->
+    -- | The consumer: the activity whose exchanges are read
+    ProcessRef ->
     Activity ->
     CrossDBLinkingStats
-findActivityCrossDBLinks scan (consumerActUUID, consumerProdUUID) act =
-    (mconcat [findExchangeCrossDBLink scan consumerActUUID consumerProdUUID (atPosition line) (atLine line) | line <- kept])
+findActivityCrossDBLinks scan consumer act =
+    (mconcat [findExchangeCrossDBLink scan consumer (atPosition line) (atLine line) | line <- kept])
         { cdlTotalInputs = length (filter (isSupplierDemand . atLine) kept)
         }
   where
@@ -3060,22 +3060,21 @@ no widening in either.
 -}
 findExchangeCrossDBLink ::
     LinkScan ->
-    UUID.UUID ->
-    UUID.UUID ->
+    ProcessRef ->
     -- | The exchange's position among its activity's
     Int ->
     Exchange ->
     CrossDBLinkingStats
-findExchangeCrossDBLink scan@LinkScan{lsTechFlows = techFlowDb} consumerActUUID consumerProdUUID position ex@TechnosphereExchange{techFlowId = fid} =
-    maybe mempty (findDemandCrossDBLink scan consumerActUUID consumerProdUUID position ex) (M.lookup fid techFlowDb)
+findExchangeCrossDBLink scan@LinkScan{lsTechFlows = techFlowDb} consumer position ex@TechnosphereExchange{techFlowId = fid} =
+    maybe mempty (findDemandCrossDBLink scan consumer position ex) (M.lookup fid techFlowDb)
 -- An EcoSpold 2 file sends its waste to treatment as an input of a negative
 -- amount naming the treatment, which is a demand like any input: a cut-off
 -- marker names none and stays below.
-findExchangeCrossDBLink scan@LinkScan{lsWasteFlows = wasteFlowDb} consumerActUUID consumerProdUUID position ex@WasteExchange{waIsInput = True, waFlowId = fid, waSupplierClaim = ClaimById _} =
-    maybe mempty (findDemandCrossDBLink scan consumerActUUID consumerProdUUID position ex . asTechnosphereFlow) (M.lookup fid wasteFlowDb)
+findExchangeCrossDBLink scan@LinkScan{lsWasteFlows = wasteFlowDb} consumer position ex@WasteExchange{waIsInput = True, waFlowId = fid, waSupplierClaim = ClaimById _} =
+    maybe mempty (findDemandCrossDBLink scan consumer position ex . asTechnosphereFlow) (M.lookup fid wasteFlowDb)
   where
     asTechnosphereFlow WasteFlow{..} = TechnosphereFlow{tfId = wfId, tfName = wfName, tfUnitId = wfUnitId, tfSynonyms = wfSynonyms, tfCAS = wfCAS, tfSubstanceId = wfSubstanceId}
-findExchangeCrossDBLink _ _ _ _ BiosphereExchange{} = mempty
+findExchangeCrossDBLink _ _ _ BiosphereExchange{} = mempty
 -- Cross-DB linking for waste OUTPUTS the internal matrix does not route:
 -- strict match only. No synonym, no fuzzy name match, no location widening.
 -- Multi-DB matches stay orphan as 'cdlWasteAmbiguous'. Which matcher applies
@@ -3084,7 +3083,7 @@ findExchangeCrossDBLink _ _ _ _ BiosphereExchange{} = mempty
 -- other – substituting a treatment found by name for the one the author named
 -- would link the waste to an activity nobody asked for.
 -- A waste input naming no treatment is a cut-off marker and is left alone.
-findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsWasteFlows = wasteFlowDb, lsUnits = unitDb} consumerActUUID consumerProdUUID position ex@WasteExchange{waFlowId = fid, waAmount = amt, waActivityLinkId = lid, waSupplierClaim = claim, waIsInput = isInp, waLocation = waLoc}
+findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsWasteFlows = wasteFlowDb, lsUnits = unitDb} consumer position ex@WasteExchange{waFlowId = fid, waAmount = amt, waActivityLinkId = lid, waSupplierClaim = claim, waIsInput = isInp, waLocation = waLoc}
     | not isInp && not resolvesInternally =
         case treatmentMatch of
             WasteMatched entry dbN
@@ -3100,8 +3099,8 @@ findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsW
                         -- scores the treated waste's burden with a flipped sign.
                         !crossLink =
                             CrossDBLink
-                                { cdlConsumerActUUID = consumerActUUID
-                                , cdlConsumerProdUUID = consumerProdUUID
+                                { cdlConsumerActUUID = prActivity consumer
+                                , cdlConsumerProdUUID = prProduct consumer
                                 , cdlConsumerFlowId = fid
                                 , cdlSupplierActUUID = seActivityUUID entry
                                 , cdlSupplierProdUUID = seProductUUID entry
@@ -3137,8 +3136,8 @@ findExchangeCrossDBLink LinkScan{lsCtx = ctx, lsOwnProcesses = ownProcesses, lsW
     flowName = maybe "" wfName (M.lookup fid wasteFlowDb)
 
 -- | The supplier of a line that asks for one, read as the flow @flow@.
-findDemandCrossDBLink :: LinkScan -> UUID.UUID -> UUID.UUID -> Int -> Exchange -> TechnosphereFlow -> CrossDBLinkingStats
-findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProcesses = ownProcesses, lsUnits = unitDb} consumerActUUID consumerProdUUID position ex techFlow
+findDemandCrossDBLink :: LinkScan -> ProcessRef -> Int -> Exchange -> TechnosphereFlow -> CrossDBLinkingStats
+findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProcesses = ownProcesses, lsUnits = unitDb} consumer position ex techFlow
     | namesASupplier ex && not resolvesInternally = resolveTechInput techFlow
     | otherwise = mempty
   where
@@ -3153,8 +3152,8 @@ findDemandCrossDBLink LinkScan{lsCtx = ctx, lsConvention = convention, lsOwnProc
     resolvesInternally = maybe False (\supplier -> isJust (producerKeyOf ownProcesses (supplier, fid))) linkId
     mkTechLink supAct supProd supName supLoc srcDb tied factor (coefficient, exchangeUnit) =
         CrossDBLink
-            { cdlConsumerActUUID = consumerActUUID
-            , cdlConsumerProdUUID = consumerProdUUID
+            { cdlConsumerActUUID = prActivity consumer
+            , cdlConsumerProdUUID = prProduct consumer
             , cdlConsumerFlowId = fid
             , cdlSupplierActUUID = supAct
             , cdlSupplierProdUUID = supProd
