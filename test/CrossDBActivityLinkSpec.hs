@@ -194,6 +194,16 @@ spec = do
             -- Exact identity is not a cross-version stitch.
             cdlAttributeFallbacks stats `shouldBe` []
 
+        it "writes on each link the consumer that made the demand, its activity and its product" $ do
+            -- Two consumers, one found by identity and one by attributes, so a
+            -- link carrying the other consumer, or its two halves swapped, fails.
+            let byIdentity = mkActivity "consumer" "GLO" [refEx cProd, inputEx supProd (Just supAct)]
+                byAttributes = mkActivity "other consumer" "GLO" [refEx supProd2, inputEx supProd Nothing]
+                fg = mkDB [((cAct, cProd), byIdentity), ((oldAct, supProd2), byAttributes)] [mkFlow cProd "consumer-product", mkFlow supProd2 "other-product", mkFlow supProd "widget"]
+                bg = indexBg (mkDB [((supAct, supProd), mkActivity "widget" "GLO" [refEx supProd])] [mkFlow supProd "widget"])
+            map (\l -> (cdlConsumerActUUID l, cdlConsumerProdUUID l, cdlSupplierActUUID l)) (cdlLinks (runLinks fg [bg]))
+                `shouldBe` [(oldAct, supProd2, supAct), (cAct, cProd, supAct)]
+
         it "does not emit a cross-DB link when the target resolves internally" $ do
             let consumer = mkActivity "consumer" "GLO" [refEx cProd, inputEx supProd (Just supAct)]
                 supplier = mkActivity "widget" "GLO" [refEx supProd]
