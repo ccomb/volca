@@ -2905,6 +2905,7 @@ gapEntries db edges =
                     | (consumer, n) <- take topConsumerCap (sortOn (Down . snd) (M.toList consumers))
                     ]
                 }
+    consumerOf :: ProcessRef -> Int -> GapConsumer
     consumerOf (ProcessRef a p) n =
         GapConsumer
             { gcActUUID = a
