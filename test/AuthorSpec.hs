@@ -545,6 +545,49 @@ spec = do
                     "restate it in one of them"
                     (baseActivity{aaExchanges = fromCall [bioOf (FlowByName "Carbon dioxide" air "item") 1 Nothing]})
 
+            describe "a biosphere flow found in the database or a dependency" $ do
+                it "lists the units on offer, each once, in the refusal" $
+                    refusalOf
+                        (withTwinFlow fixtureDb)
+                        "the flows carrying this name are recorded in \"kg\" and \"m\" but the exchange states \"item\"; emission and resource amounts are not converted, so restate it in one of them"
+                        (baseActivity{aaExchanges = fromCall [bioOf (FlowByName "Carbon dioxide" air "item") 1 Nothing]})
+
+                it "names each identifier with its unit when one unit cannot tell them apart" $
+                    refusalOf
+                        (withSameUnitFlow fixtureDb)
+                        ("more than one flow carries this name in air: " <> UUID.toText co2Id <> " (kg), " <> UUID.toText sameUnitFlowId <> " (kg); name the one this exchange means by its identifier")
+                        (baseActivity{aaExchanges = fromCall [bioOf (FlowByName "Carbon dioxide" air "kg") 1 Nothing]})
+
+                it "copies a flow named in words that only a dependency declares" $ do
+                    bare <- buildBareFixture
+                    dep <- buildFixture
+                    let ctx = AuthorContext{acDb = bare, acDeps = [dep], acUnitConfig = defaultUnitConfig}
+                    case validateAuthored ctx [baseActivity{aaExchanges = fromCall [bioOf (FlowByName "Carbon dioxide" air "kg") 1 Nothing]}] of
+                        Right ([r], _) -> map bfUnitId (riNewBioFlows r) `shouldBe` [kgUnitId]
+                        other -> expectationFailure ("expected one insert, got " <> show (fmap (length . fst) other))
+
+                it "refuses a dependency's flow stated in a unit the edited database lacks" $ do
+                    bare <- buildBareFixture
+                    dep <- buildFixture
+                    let furlongId = mkUUID 40
+                        inFurlongs =
+                            dep
+                                { dbUnits = M.insert furlongId Unit{unitId = furlongId, unitName = "furlong", unitSymbol = "fur", unitComment = ""} (dbUnits dep)
+                                , dbBioFlows = M.adjust (\f -> f{bfUnitId = furlongId}) co2Id (dbBioFlows dep)
+                                }
+                        ctx = AuthorContext{acDb = bare, acDeps = [inFurlongs], acUnitConfig = defaultUnitConfig}
+                    case validateAuthored ctx [baseActivity{aaExchanges = fromCall [bioOf (FlowById co2Id) 1 Nothing]}] of
+                        Right _ -> expectationFailure "expected a refusal"
+                        Left errs -> errs `shouldSatisfy` any (isInfixOf "emission or resource flow \"Carbon dioxide\" from a dependency is stated in \"furlong\", a unit this database does not have")
+
+                it "labels an added biosphere line with its flow's unit, or the one stated" $ do
+                    bare <- buildBareFixture
+                    dep <- buildFixture
+                    nameAdded (contextOf fixtureDb) (bioOf (FlowById co2Id) 1 Nothing) `shouldBe` "Carbon dioxide (air), kg"
+                    nameAdded (contextOf fixtureDb) (bioOf (FlowById co2Id) 1 (Just "m")) `shouldBe` "Carbon dioxide (air), m"
+                    nameAdded AuthorContext{acDb = bare, acDeps = [dep], acUnitConfig = defaultUnitConfig} (bioOf (FlowById co2Id) 1 Nothing) `shouldBe` "Carbon dioxide (air), kg"
+                    nameAdded (contextOf fixtureDb) (bioOf (FlowById (mkUUID 999)) 1 Nothing) `shouldBe` UUID.toText (mkUUID 999)
+
         describe "insertActivities" $ do
             it "adds the activity, its product flow and its new biosphere flow together" $ do
                 let authored =
