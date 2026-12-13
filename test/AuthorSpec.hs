@@ -548,7 +548,7 @@ spec = do
             describe "a biosphere flow found in the database or a dependency" $ do
                 it "lists the units on offer, each once, in the refusal" $
                     refusalOf
-                        (withTwinFlow fixtureDb)
+                        (withSameUnitFlow (withTwinFlow fixtureDb))
                         "the flows carrying this name are recorded in \"kg\" and \"m\" but the exchange states \"item\"; emission and resource amounts are not converted, so restate it in one of them"
                         (baseActivity{aaExchanges = fromCall [bioOf (FlowByName "Carbon dioxide" air "item") 1 Nothing]})
 
