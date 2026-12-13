@@ -146,7 +146,6 @@ import Control.Exception (evaluate)
 import Control.Monad (guard, join, mfilter, unless, when)
 import Control.Monad.ST (runST)
 import Data.Aeson (ToJSON)
-import Data.Bifunctor (first)
 import Data.Either (lefts, rights)
 import Data.Foldable (asum)
 import Data.Int (Int32)
@@ -471,11 +470,10 @@ cfMedium cf = do
     Compartment med _ _ <- mcfCompartment cf
     mediumKey med
 
-{- | The medium axis of a lookup key: the medium a source stated, or 'Nothing'
-where it stated none. A flow whose file gave it no compartment keys on
-'Nothing' and meets no factor, which is also what a factor without one gets:
-'cfMediumSub' leaves such a factor out of these tables rather than filing it
-under a medium it never claimed.
+{- | The medium a source stated, or 'Nothing' where it stated none. The
+scoring tables key on 'Medium' alone: 'cfMediumSub' leaves a factor without one
+out of them rather than filing it under a medium it never claimed, so a flow
+whose file gave it no compartment meets no factor there.
 -}
 type MediumKey = Maybe Medium
 
@@ -799,7 +797,7 @@ pickByCompartment _ _ _ (f : _) Nothing = Just f
 pickByCompartment strategy (Placing cmap vocabulary) name flows (Just stated) =
     snd <$> listToMaybe (sortOn fst (mapMaybe reading flows))
   where
-    inForce :: M.Map (MediumKey, Subcompartment) Subcompartment
+    inForce :: M.Map (Medium, Subcompartment) Subcompartment
     inForce = ifAbsentInForce cmap vocabulary
     Compartment statedMed statedSub _ = normalizeCompartment cmap stated
     -- False sorts first: at one reading rank, the flow bearing the row's name.
@@ -880,7 +878,7 @@ should be computed once per method and reused across inventories.
 data MethodTables = MethodTables
     { mtUuidCF :: !(M.Map UUID TableEntry)
     -- ^ UUID-matched CFs: exact flow id → CF
-    , mtUnitVariantCF :: !(M.Map (SR.NormName, MediumKey, Subcompartment) TableEntry)
+    , mtUnitVariantCF :: !(M.Map (SR.NormName, Medium, Subcompartment) TableEntry)
     {- ^ (unit-suffix-preserving normalized name, medium, subcompartment) → CF, holding only
     rows whose name carries a SimaPro unit suffix (@"Gas, natural\/m3"@).
     'normalizeName' strips that suffix, so a method's own per-unit rows
@@ -894,12 +892,12 @@ data MethodTables = MethodTables
     Consulted before the collapsed-name tables; same-key rows that disagree are
     dropped ('agreedValue' – never guess).
     -}
-    , mtExactCF :: !(M.Map (SR.NormName, MediumKey, Subcompartment) TableEntry)
+    , mtExactCF :: !(M.Map (SR.NormName, Medium, Subcompartment) TableEntry)
     {- ^ (normalized name, medium, subcompartment) → CF. A line written with no
     subcompartment is keyed at the empty one: it is the substance's factor for
     every subcompartment it has no line of its own for (see 'subReadings').
     -}
-    , mtCasCF :: !(M.Map (SR.CASNumber, MediumKey, Subcompartment) (Maybe TableEntry))
+    , mtCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) (Maybe TableEntry))
     {- ^ (CAS, normalized medium, subcompartment) → CF, from non-regionalized
     CFs. Read-path fallback after UUID and name. Without it, a CF resolves to a
     single database flow at build time, so when many flows share one CAS in a
@@ -913,7 +911,7 @@ data MethodTables = MethodTables
     stops there rather than reading the substance's line for the whole medium
     over it. Empty for methods whose CFs carry no CAS.
     -}
-    , mtRegionalCasCF :: !(M.Map (SR.CASNumber, MediumKey, Subcompartment) (M.Map Location CF))
+    , mtRegionalCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) (M.Map Location CF))
     {- ^ (CAS, normalized medium, subcompartment) → (location → CF), from regionalized
     CFs. The regionalized analogue of 'mtCasCF': lets the regionalized build
     characterize every same-CAS flow per location, not just the one a CF
@@ -924,7 +922,7 @@ data MethodTables = MethodTables
     Empty for non-regionalized methods. When non-empty, callers should dispatch
     to the regionalized scoring path (see 'Matrix.computeRegionalizedLCIAScore').
     -}
-    , mtIfAbsent :: !(M.Map (MediumKey, Subcompartment) Subcompartment)
+    , mtIfAbsent :: !(M.Map (Medium, Subcompartment) Subcompartment)
     {- ^ The @if_absent@ rows of the compartment table that hold for this
     method: a flow at the key reads the factor written at the value, because
     the method's collection never writes the key's subcompartment. Keys are
@@ -1588,12 +1586,12 @@ wants its own change and its own test.
 foldSub :: Subcompartment -> Subcompartment
 foldSub (Subcompartment s) = Subcompartment (T.toLower (T.strip s))
 
-cfMediumSub :: CompartmentMap -> MethodCF -> Maybe (MediumKey, Subcompartment)
+cfMediumSub :: CompartmentMap -> MethodCF -> Maybe (Medium, Subcompartment)
 cfMediumSub cmap cf = do
     comp <- mcfCompartment cf
     let Compartment normMedRaw normSub _ = normalizeCompartment cmap comp
     medium <- mediumKey normMedRaw
-    pure (Just medium, Subcompartment normSub)
+    pure (medium, Subcompartment normSub)
 
 {- | Whether a method says what one unit of energy costs, and what it costs.
 
@@ -1662,7 +1660,7 @@ energyPriceOf cmap mappings = case priced of
         [ entryOf cf mflow
         | (cf, mflow) <- mappings
         , isEnergyUnit (mcfUnit cf)
-        , Just (Just NaturalResource, _) <- [cfMediumSub cmap cf]
+        , Just (NaturalResource, _) <- [cfMediumSub cmap cf]
         ]
 
 {- | The rank at which a flow reads a line's subcompartment, among the places
@@ -1887,7 +1885,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
     -- A copy 'projectRegionalFlows' made for an emission: the line names no
     -- region, the flow it serves does.
     isEmissionCopy medium cf (Just (Resolution flow BySynonym)) =
-        medium `notElem` [Just NaturalResource, Just Water]
+        medium `notElem` [NaturalResource, Water]
             && isNothing (snd (extractLocationSuffix (mcfFlowName cf)))
             && isJust (snd (extractLocationSuffix (bfName flow)))
     isEmissionCopy _ _ _ = False
@@ -1916,7 +1914,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
     servedOver pick (Just a) (Just b) = Just (pick a b)
     servedOver _ a b = a <|> b
 
-    ifAbsent :: M.Map (MediumKey, Subcompartment) Subcompartment
+    ifAbsent :: M.Map (Medium, Subcompartment) Subcompartment
     ifAbsent = ifAbsentInForce cmap vocabulary
 
     -- Rank two CFs competing for one (flow, location) key. 'mtRegionalizedCF'
@@ -1994,7 +1992,7 @@ contestedFactors cmap unitDB tables mappings =
     , S.member kept values
     ]
   where
-    byPlace :: M.Map (UUID, Maybe (MediumKey, Subcompartment)) (BiosphereFlow, MethodCF, S.Set Double)
+    byPlace :: M.Map (UUID, Maybe (Medium, Subcompartment)) (BiosphereFlow, MethodCF, S.Set Double)
     byPlace =
         M.fromListWith
             (\(flow, cf, new) (_, _, old) -> (flow, cf, S.union new old))
@@ -2280,8 +2278,9 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
             regionalCasFor :: BiosphereFlow -> Maybe (M.Map Location CF)
             regionalCasFor flow = do
                 casNo <- SR.validCas (bfCAS flow)
-                let (medium, sub) = flowMediumSub cmap flow
-                located <- asum [M.lookup (casNo, medium, at) regionalCas | (_, at) <- writtenReadings (mtIfAbsent tables) medium sub]
+                let (flowMed, sub) = flowMediumSub cmap flow
+                medium <- flowMed
+                located <- asum [M.lookup (casNo, medium, at) regionalCas | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
                 if M.null located then Nothing else Just located
          in V.map lookupRow bioFlows
 
@@ -3038,7 +3037,11 @@ cascadeTrail unitDB tables flowDB fid =
         redirected = listToMaybe [sub | (SubIfAbsent, sub) <- readings]
         resourceUnspecified = listToMaybe [sub | (SubResourceUnspecified, sub) <- readings]
 
-        nameAt sub = M.lookup (name, baseMed, sub) (mtExactCF tables)
+        -- No factor is filed without a medium, so a flow no medium places reads none.
+        at :: (Ord k) => k -> Subcompartment -> M.Map (k, Medium, Subcompartment) v -> Maybe v
+        at key sub table = baseMed >>= \medium -> M.lookup (key, medium, sub) table
+
+        nameAt sub = at name sub (mtExactCF tables)
 
         -- A proxy line keys under the flow's name but lends another's factor.
         ownLineAt sub = mfilter (not . lendsAnotherName . bpStrategy . teProvenance) (nameAt sub)
@@ -3064,7 +3067,7 @@ cascadeTrail unitDB tables flowDB fid =
             kname = SR.NormName (normalizeNameKeepUnit (bfName flow))
 
         variantAt :: SR.NormName -> Maybe TableEntry
-        variantAt key = firstAt readings (\sub -> M.lookup (key, baseMed, sub) (mtUnitVariantCF tables))
+        variantAt key = firstAt readings (\sub -> at key sub (mtUnitVariantCF tables))
 
         -- A flow whose name carries no unit ("Gas, natural, in ground", in m3)
         -- reads the per-unit line its own unit converts to ("Gas, natural/m3")
@@ -3090,7 +3093,7 @@ cascadeTrail unitDB tables flowDB fid =
 
         casOutcome = case SR.validCas (bfCAS flow) of
             Nothing -> RungNotApplicable
-            Just casNo -> lend (join (firstWritten (\sub -> M.lookup (casNo, baseMed, sub) (mtCasCF tables))))
+            Just casNo -> lend (join (firstWritten (\sub -> at casNo sub (mtCasCF tables))))
 
         -- A method collection that writes "Water, river, RER" in one category
         -- and only "Water, river" in another has said the regional flow counts
@@ -3098,7 +3101,7 @@ cascadeTrail unitDB tables flowDB fid =
         -- line, or a line sharing its CAS number, would count it where its
         -- author chose not to.
         namedByCollection = case ownRegion of
-            (base, Just region) -> S.member (SR.NormName (normalizeName base), T.toCaseFold region, baseMed) (mvRegionalNames (mtVocabulary tables))
+            (base, Just region) -> any (\medium -> S.member (SR.NormName (normalizeName base), T.toCaseFold region, medium) (mvRegionalNames (mtVocabulary tables))) baseMed
             (_, Nothing) -> False
 
         ownRegion = extractLocationSuffix (bfName flow)
@@ -3163,7 +3166,7 @@ cascadeTrail unitDB tables flowDB fid =
             pure entry{teCF = CF (value / nativePerUnit / edValue content) (CFUnit (edTargetUnit content))}
 
         -- Another name's factor, read at the places an author wrote.
-        resourceCF rname = firstWritten (\sub -> M.lookup (rname, baseMed, sub) (mtExactCF tables))
+        resourceCF rname = firstWritten (\sub -> at rname sub (mtExactCF tables))
 
         -- An ecoinvent metal-ore resource flow ("Copper, 0.99% in sulfide, Cu 0.36%
         -- …, in ground", "Gold, Au 7.1E-4%, in ore") carries no CAS and matches no CF
@@ -3247,11 +3250,11 @@ The rungs that lend a flow another name's factor (CAS, region base name)
 read these three only: their lookup is already a guess about the substance,
 and it is never made at a place the engine guessed as well.
 -}
-writtenReadings :: M.Map (MediumKey, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
+writtenReadings :: M.Map (Medium, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
 writtenReadings inForce medium sub =
     (SubOwn, sub)
         : [(SubMediumWide, mediumWide) | sub /= mediumWide]
-        ++ [(SubIfAbsent, target) | Just target <- [M.lookup (medium, foldSub sub) inForce]]
+        ++ [(SubIfAbsent, target) | Just placed <- [medium], Just target <- [M.lookup (placed, foldSub sub) inForce]]
 
 {- | Every place a flow may read a factor by its own name: the three
 'writtenReadings', then, for a natural resource, its substance's line at
@@ -3269,7 +3272,7 @@ included, still comes first.
 Nothing else: no emission reads another subcompartment, and no factor is
 borrowed across subcompartments because a substance happens to have one.
 -}
-subReadings :: M.Map (MediumKey, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
+subReadings :: M.Map (Medium, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
 subReadings inForce medium sub =
     writtenReadings inForce medium sub
         ++ [(SubResourceUnspecified, unspec) | medium == Just NaturalResource, foldSub sub /= unspec]
@@ -3293,7 +3296,7 @@ lendsAnotherName (Just ByProxy) = True
 'subReadings' lists when it names the flow itself, only those
 'writtenReadings' lists when it lends another name's factor.
 -}
-placesFor :: Maybe MatchStrategy -> M.Map (MediumKey, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
+placesFor :: Maybe MatchStrategy -> M.Map (Medium, Subcompartment) Subcompartment -> MediumKey -> Subcompartment -> [(SubReading, Subcompartment)]
 placesFor strategy
     | lendsAnotherName strategy = writtenReadings
     | otherwise = subReadings
@@ -3312,8 +3315,8 @@ name may lend a factor to ('cascadeTrail'): a collection that writes
 regional flow counts in the first only.
 -}
 data MethodVocabulary = MethodVocabulary
-    { mvPlaces :: !(S.Set (MediumKey, Subcompartment))
-    , mvRegionalNames :: !(S.Set (SR.NormName, Text, MediumKey))
+    { mvPlaces :: !(S.Set (Medium, Subcompartment))
+    , mvRegionalNames :: !(S.Set (SR.NormName, Text, Medium))
     {- ^ Normalized base name, case-folded region, medium: the key the
     cascade splits a flow's own name into.
     -}
@@ -3369,9 +3372,9 @@ withSynonymNames synDB vocabulary =
         }
 
 -- | The @if_absent@ rows that hold for a method whose collection writes the given places.
-ifAbsentInForce :: CompartmentMap -> MethodVocabulary -> M.Map (MediumKey, Subcompartment) Subcompartment
+ifAbsentInForce :: CompartmentMap -> MethodVocabulary -> M.Map (Medium, Subcompartment) Subcompartment
 ifAbsentInForce cmap vocabulary =
-    M.filterWithKey (\key _ -> not (S.member key (mvPlaces vocabulary))) (M.mapKeysMonotonic (first Just) (redirectTarget <$> cmRedirects cmap))
+    M.filterWithKey (\key _ -> not (S.member key (mvPlaces vocabulary))) (redirectTarget <$> cmRedirects cmap)
 
 {- | Whether delayed long-term (> 100 yr) biosphere emissions count toward the
 impact score. 'IncludeLongTerm' is the default and preserves the standard
@@ -4170,15 +4173,15 @@ siblingLines unitConfig unitDB tables flow
     cas = maybeToList (SR.validCas (bfCAS flow))
     name = SR.NormName (normalizeName (bfName flow))
 
-    placeKnown = S.member (med, foldSub own) (mvPlaces (mtVocabulary tables))
+    placeKnown = any (\medium -> S.member (medium, foldSub own) (mvPlaces (mtVocabulary tables))) med
 
     regional =
         maybe False ((== bfId flow) . fst . fst) (M.lookupGE (bfId flow, Location T.empty) (mtRegionalizedCF tables))
-            || any (`M.member` mtRegionalCasCF tables) [(c, med, sub) | c <- cas, sub <- byCas]
+            || any (`M.member` mtRegionalCasCF tables) [(c, medium, sub) | medium <- maybeToList med, c <- cas, sub <- byCas]
 
     written =
-        [(sub, teCF e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
-            ++ [(sub, teCF e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` byCas]
+        [(sub, teCF e) | medium <- maybeToList med, ((_, _, sub), e) <- atMedium (name, medium) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
+            ++ [(sub, teCF e) | medium <- maybeToList med, c <- cas, ((_, _, sub), Just e) <- atMedium (c, medium) (mtCasCF tables), sub `notElem` byCas]
     found =
         [ (sub, f)
         | (sub, cf) <- written
@@ -4187,7 +4190,7 @@ siblingLines unitConfig unitDB tables flow
         ]
 
     -- Every key of a table naming one substance in one medium.
-    atMedium :: (Ord k) => (k, MediumKey) -> M.Map (k, MediumKey, Subcompartment) v -> [((k, MediumKey, Subcompartment), v)]
+    atMedium :: (Ord k) => (k, Medium) -> M.Map (k, Medium, Subcompartment) v -> [((k, Medium, Subcompartment), v)]
     atMedium at = M.toList . M.takeWhileAntitone (\(k, m, _) -> (k, m) == at) . M.dropWhileAntitone (\(k, m, _) -> (k, m) < at)
 
 {- | The probable misses worth saying beside a score: those that could move it

@@ -476,9 +476,9 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "routes a location-bearing CAS-matched CF to mtRegionalCasCF only" $ do
             mappings <- mapMethodFlows mapCtx regionalCasMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            M.lookup (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtRegionalCasCF tables)
+            M.lookup (casNumber waterCAS, NaturalResource, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 9 (CFUnit "m3"))])
-            M.member (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables) `shouldBe` False
+            M.member (casNumber waterCAS, NaturalResource, Subcompartment "") (mtCasCF tables) `shouldBe` False
 
         it "keeps regionalized UUID-matched rows out of mtUuidCF" $ do
             mappings <- mapMethodFlows mapCtx uuidRegionalMethod
@@ -522,9 +522,9 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
                 Right coll -> do
                     mappings <- concat <$> mapM (mapMethodFlows mapCtx) (smfMethods coll)
                     let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-                    M.lookup (casNumber waterCAS, Just NaturalResource, Subcompartment "") (mtCasCF tables)
+                    M.lookup (casNumber waterCAS, NaturalResource, Subcompartment "") (mtCasCF tables)
                         `shouldBe` Nothing
-                    M.lookup (casNumber waterCAS, Just Water, Subcompartment "") (mtCasCF tables)
+                    M.lookup (casNumber waterCAS, Water, Subcompartment "") (mtCasCF tables)
                         `shouldBe` Nothing
 
     describe "a line written for the whole medium covers what the substance leaves unwritten" $ do
@@ -564,8 +564,8 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
                         }
             mappings <- mapMethodFlows ctx acrMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Just Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
-            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Just Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
 
         it "reaches an urban flow with the line for the whole medium, not the indoor one" $ do
             mappings <- mapMethodFlows acrCtx acrMethod
@@ -576,5 +576,5 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "the regional bridge keeps each subcompartment apart per location too" $ do
             mappings <- mapMethodFlows acrCtx acrRegionalMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            M.lookup (casNumber acrCAS, Just Air, Subcompartment "") (mtRegionalCasCF tables)
+            M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 1 (CFUnit "kg"))])
