@@ -1,6 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : Database.Author
@@ -507,7 +506,7 @@ nameAdded ctx = \case
     AuthoredTechInput{atiProvider = provider, atiUnit = unit} -> supplied provider unit
     AuthoredWasteOutput{awProvider = provider, awUnit = unit} -> supplied provider unit
     AuthoredBio{abFlow = FlowById flowId, abUnit = unit} -> case findBioFlow ctx flowId of
-        Just (flow, units, _) -> labelled (bioFlowName flow) (fromMaybe (unitNameOf units (bfUnitId flow)) unit)
+        Just found -> labelled (bioFlowName (fbFlow found)) (fromMaybe (fbUnit found) unit)
         Nothing -> UUID.toText flowId
     AuthoredBio{abFlow = FlowByName name compartment unit} -> labelled (name <> " (" <> renderCompartment compartment <> ")") unit
   where
@@ -1424,11 +1423,9 @@ resolveBio ctx flowRef direction amount mUnit comment
                         <> UUID.toText flowId
                         <> " in this database or its dependencies"
                     ]
-            Just (flow, ownerUnits, local) ->
-                let flowUnit = unitNameOf ownerUnits (bfUnitId flow)
-                 in case mUnit of
-                        Just stated | not (sameUnitAs stated flowUnit) -> Left [mismatch stated flowUnit]
-                        _ -> emitKnown flowId flow flowUnit local
+            Just found -> case mUnit of
+                Just stated | not (sameUnitAs stated (fbUnit found)) -> Left [mismatch stated (fbUnit found)]
+                _ -> emitKnown flowId found
         FlowByName name comp unit -> case findBioFlowsByName ctx name comp of
             [] -> introduce name comp unit
             [found] -> attach unit found
@@ -1446,16 +1443,15 @@ resolveBio ctx flowRef direction amount mUnit comment
     -- minting a second one under it: an introduced flow matches no
     -- characterization factor by identity, so the twin of a curated flow
     -- would score as zero next to the original.
-    attach stated (flow, ownerUnits, local) =
-        let flowUnit = unitNameOf ownerUnits (bfUnitId flow)
-         in if not (sameUnitAs stated flowUnit)
-                then Left [mismatch stated flowUnit]
-                else emitKnown (bfId flow) flow flowUnit local
+    attach :: Text -> FoundBioFlow -> Either [Text] ResolvedExchange
+    attach stated found
+        | not (sameUnitAs stated (fbUnit found)) = Left [mismatch stated (fbUnit found)]
+        | otherwise = emitKnown (bfId (fbFlow found)) found
     -- One name and compartment in two units (an energy carrier recorded in
     -- kg and in MJ) is told apart by the unit the exchange states, which the
     -- author has already written. Nothing else is guessed at.
-    statedIn stated (flow, ownerUnits, _) =
-        sameUnitAs stated (unitNameOf ownerUnits (bfUnitId flow))
+    statedIn :: Text -> FoundBioFlow -> Bool
+    statedIn stated found = sameUnitAs stated (fbUnit found)
     introduce name comp unit = case lookupUnit ctx unit of
         Nothing -> Left [unitRefusal ctx unit <> " for flow \"" <> name <> "\""]
         Just (unitRef, unitLabel) ->
@@ -1473,7 +1469,7 @@ resolveBio ctx flowRef direction amount mUnit comment
     -- would send the author to identifiers that refuse for the same reason.
     unitAmong stated cands =
         "the flows carrying this name are recorded in "
-            <> T.intercalate " and " (map quoted (nub (map unitOfCandidate cands)))
+            <> T.intercalate " and " (map quoted (nub (map fbUnit cands)))
             <> " but the exchange states \""
             <> stated
             <> "\"; emission and resource amounts are not converted, so restate it in one of them"
@@ -1485,26 +1481,25 @@ resolveBio ctx flowRef direction amount mUnit comment
             <> ": "
             <> T.intercalate ", " (map describeFlow several)
             <> "; name the one this exchange means by its identifier"
-    describeFlow (flow, ownerUnits, _) =
-        UUID.toText (bfId flow) <> " (" <> unitNameOf ownerUnits (bfUnitId flow) <> ")"
-    unitOfCandidate (flow, ownerUnits, _) = unitNameOf ownerUnits (bfUnitId flow)
+    describeFlow :: FoundBioFlow -> Text
+    describeFlow found = UUID.toText (bfId (fbFlow found)) <> " (" <> fbUnit found <> ")"
     quoted u = "\"" <> u <> "\""
     -- A flow found in a dependency is copied into the edited database with
     -- its unit remapped: characterization resolves flows through the edited
     -- database's own vocabulary ('dbBioFlows'), so an exchange must never
     -- reference a flow only a dependency declares.
-    emitKnown flowId flow flowUnit local
-        | local = emit flowId (bfUnitId flow) Nothing []
-        | otherwise = case lookupUnit ctx flowUnit of
-            Nothing ->
-                Left
-                    [ "emission or resource flow \""
-                        <> bfName flow
-                        <> "\" from a dependency is stated in \""
-                        <> flowUnit
-                        <> "\", a unit this database does not have"
-                    ]
-            Just (unitRef, _) -> emit flowId unitRef (Just flow{bfUnitId = unitRef}) []
+    emitKnown :: UUID -> FoundBioFlow -> Either [Text] ResolvedExchange
+    emitKnown flowId FoundBioFlow{fbFlow = flow, fbHome = InEditedDatabase} = emit flowId (bfUnitId flow) Nothing []
+    emitKnown flowId FoundBioFlow{fbFlow = flow, fbUnit = flowUnit, fbHome = InDependency} = case lookupUnit ctx flowUnit of
+        Nothing ->
+            Left
+                [ "emission or resource flow \""
+                    <> bfName flow
+                    <> "\" from a dependency is stated in \""
+                    <> flowUnit
+                    <> "\", a unit this database does not have"
+                ]
+        Just (unitRef, _) -> emit flowId unitRef (Just flow{bfUnitId = unitRef}) []
     emit flowId unitRef mNew warnings =
         Right
             ( ResolvedExchange
@@ -1760,7 +1755,7 @@ refUnitOf db act keep = case filter keep (exchanges act) of
     [] -> ""
 
 {- | Every biosphere flow the edited database or a dependency declares under
-this name and compartment, with what 'findBioFlow' returns beside each.
+this name and compartment, as 'findBioFlow' finds each.
 
 Matched on the flow's own name, case and spacing aside, and never on a
 synonym: an author writing a name in words means the flow that name belongs
@@ -1773,15 +1768,16 @@ carries, because that index is a runtime attachment a rebuild drops: replaying
 a journal against a database that has lost it would resolve a name differently
 than the write that recorded it did.
 -}
-findBioFlowsByName :: AuthorContext -> Text -> Compartment -> [(BiosphereFlow, UnitDB, Bool)]
-findBioFlowsByName ctx name comp = case matchesIn True (acDb ctx) of
-    [] -> concatMap (matchesIn False) (acDeps ctx)
+findBioFlowsByName :: AuthorContext -> Text -> Compartment -> [FoundBioFlow]
+findBioFlowsByName ctx name comp = case matchesIn InEditedDatabase (acDb ctx) of
+    [] -> concatMap (matchesIn InDependency) (acDeps ctx)
     found -> found
   where
     wantedName = foldName name
     wantedCompartment = compartmentKey comp
-    matchesIn local db =
-        [ (flow, dbUnits db, local)
+    matchesIn :: FlowHome -> Database -> [FoundBioFlow]
+    matchesIn home db =
+        [ foundIn home db flow
         | flow <- M.elems (dbBioFlows db)
         , foldName (bfName flow) == wantedName
         , Just flowComp <- [bfCompartment flow]
@@ -1798,16 +1794,30 @@ compartmentKey comp = (compartmentName comp, foldName (fromMaybe "" (compartment
 renderCompartment :: Compartment -> Text
 renderCompartment comp = mediumText (compartmentName comp) <> maybe "" ("/" <>) (compartmentSub comp)
 
-{- | Find a biosphere flow, with the unit table that can name its unit and
-whether it lives in the edited database itself.
--}
-findBioFlow :: AuthorContext -> UUID -> Maybe (BiosphereFlow, UnitDB, Bool)
+-- | Find a biosphere flow by its identifier, and where it lives.
+findBioFlow :: AuthorContext -> UUID -> Maybe FoundBioFlow
 findBioFlow ctx flowId =
-    case mapMaybe look (zip (True : repeat False) (acDb ctx : acDeps ctx)) of
+    case mapMaybe look (zip (InEditedDatabase : repeat InDependency) (acDb ctx : acDeps ctx)) of
         [] -> Nothing
         (found : _) -> Just found
   where
-    look (local, db) = (,dbUnits db,local) <$> M.lookup flowId (dbBioFlows db)
+    look :: (FlowHome, Database) -> Maybe FoundBioFlow
+    look (home, db) = foundIn home db <$> M.lookup flowId (dbBioFlows db)
+
+-- | A biosphere flow an author names, the name of the unit it is recorded in, and where it lives.
+data FoundBioFlow = FoundBioFlow
+    { fbFlow :: BiosphereFlow
+    , fbUnit :: Text
+    , fbHome :: FlowHome
+    }
+
+{- | Whether a flow lives in the database being written or only in a
+dependency, which obliges it to be copied in.
+-}
+data FlowHome = InEditedDatabase | InDependency
+
+foundIn :: FlowHome -> Database -> BiosphereFlow -> FoundBioFlow
+foundIn home db flow = FoundBioFlow{fbFlow = flow, fbUnit = unitNameOf (dbUnits db) (bfUnitId flow), fbHome = home}
 
 {- | Resolve a unit the author names to the identifier an exchange carries,
 plus the canonical name of that unit. Names and symbols both resolve, so
