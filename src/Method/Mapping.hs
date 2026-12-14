@@ -4155,39 +4155,43 @@ water, whose one CAS covers flows a method tells apart, is never a candidate.
 A flow a regionalized table holds is characterized, and has none.
 -}
 siblingLines :: UnitConfig -> UnitDB -> MethodTables -> BiosphereFlow -> Maybe SiblingLines
-siblingLines unitConfig unitDB tables flow
-    | placeKnown || regional = Nothing
-    | f : fs <- map snd found =
-        Just
-            SiblingLines
-                { slWrittenAt = S.toAscList (S.fromList (map fst found))
-                , slFactor = foldl' (\a b -> if abs b > abs a then b else a) f fs
-                }
-    | otherwise = Nothing
+siblingLines unitConfig unitDB tables flow =
+    -- No factor is filed without a medium, so a flow no medium places has none.
+    flowMed >>= linesAt
   where
-    (med, own) = flowMediumSub (mtCompartmentMap tables) flow
+    linesAt med
+        | placeKnown || regional = Nothing
+        | f : fs <- map snd found =
+            Just
+                SiblingLines
+                    { slWrittenAt = S.toAscList (S.fromList (map fst found))
+                    , slFactor = foldl' (\a b -> if abs b > abs a then b else a) f fs
+                    }
+        | otherwise = Nothing
+      where
+        placeKnown = S.member (med, foldSub own) (mvPlaces (mtVocabulary tables))
+
+        regional =
+            maybe False ((== bfId flow) . fst . fst) (M.lookupGE (bfId flow, Location T.empty) (mtRegionalizedCF tables))
+                || any (`M.member` mtRegionalCasCF tables) [(c, med, sub) | c <- cas, sub <- byCas]
+
+        written =
+            [(sub, teCF e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
+                ++ [(sub, teCF e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` byCas]
+        found =
+            [ (sub, f)
+            | (sub, cf) <- written
+            , let f = convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just flow) cf 1
+            , f /= 0
+            ]
+
+    (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
     -- The places the flow reads a line at, by how the line was attached: the
     -- same split as the cascade's ('placesFor').
-    readsAt strategy = map snd (placesFor strategy (mtIfAbsent tables) med own)
+    readsAt strategy = map snd (placesFor strategy (mtIfAbsent tables) flowMed own)
     byCas = readsAt (Just ByCAS)
     cas = maybeToList (SR.validCas (bfCAS flow))
     name = SR.NormName (normalizeName (bfName flow))
-
-    placeKnown = any (\medium -> S.member (medium, foldSub own) (mvPlaces (mtVocabulary tables))) med
-
-    regional =
-        maybe False ((== bfId flow) . fst . fst) (M.lookupGE (bfId flow, Location T.empty) (mtRegionalizedCF tables))
-            || any (`M.member` mtRegionalCasCF tables) [(c, medium, sub) | medium <- maybeToList med, c <- cas, sub <- byCas]
-
-    written =
-        [(sub, teCF e) | medium <- maybeToList med, ((_, _, sub), e) <- atMedium (name, medium) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
-            ++ [(sub, teCF e) | medium <- maybeToList med, c <- cas, ((_, _, sub), Just e) <- atMedium (c, medium) (mtCasCF tables), sub `notElem` byCas]
-    found =
-        [ (sub, f)
-        | (sub, cf) <- written
-        , let f = convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just flow) cf 1
-        , f /= 0
-        ]
 
     -- Every key of a table naming one substance in one medium.
     atMedium :: (Ord k) => (k, Medium) -> M.Map (k, Medium, Subcompartment) v -> [((k, Medium, Subcompartment), v)]
