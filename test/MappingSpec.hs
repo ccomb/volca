@@ -1,4 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module MappingSpec (spec) where
@@ -1784,16 +1783,23 @@ spec = do
             units = M.singleton uidKg Unit{unitId = uidKg, unitName = "kg", unitSymbol = "kg", unitComment = ""}
             placeless = (mkFlow (uuidFromInt 901) "zinc" Soil Nothing){bfCompartment = Nothing, bfUnitId = uidKg, bfCAS = CasValid (casNumber "7440-66-6")}
             inSoil = (mkFlow (uuidFromInt 902) "zinc" Soil (Just "unspecified")){bfUnitId = uidKg, bfCAS = CasValid (casNumber "7440-66-6")}
+            inForest = (mkFlow (uuidFromInt 903) "zinc" Soil (Just "forestry")){bfUnitId = uidKg, bfCAS = CasValid (casNumber "7440-66-6")}
             line = (mkCFComp "zinc" "soil" "unspecified" 1.0){mcfCAS = CasValid (casNumber "7440-66-6")}
+            agricultural = (mkCFComp "zinc" "soil" "agricultural" 2.0){mcfCAS = CasValid (casNumber "7440-66-6")}
             byUuid = buildMethodTables mempty defaultUnitConfig M.empty [(line, Just (Resolution placeless ByUUID))]
-            byNameOnly = buildMethodTables mempty defaultUnitConfig M.empty [(line, Just (Resolution inSoil ByName))]
-            flowDB = M.fromList [(bfId placeless, placeless), (bfId inSoil, inSoil)]
-            kind = \case
-                RungHit _ -> "hit" :: Text
-                RungMiss -> "miss"
-                RungNotApplicable -> "not applicable"
-                RungAmbiguous -> "ambiguous"
-                RungDeclined -> "declined"
+            -- Lines filed in soil only, by name and by CAS, at two subcompartments.
+            inSoilOnly =
+                buildMethodTables
+                    mempty
+                    defaultUnitConfig
+                    M.empty
+                    [ (line, Just (Resolution inSoil ByName))
+                    , (line, Just (Resolution inSoil ByCAS))
+                    , (agricultural, Just (Resolution inSoil ByName))
+                    ]
+            flowDB = M.fromList [(bfId f, f) | f <- [placeless, inSoil, inForest]]
+            trailOf f = cascadeTrail units inSoilOnly flowDB (bfId f)
+            siblings = mtSiblingLines (fillBroadcastVector defaultUnitConfig units flowDB inSoilOnly)
         it "keeps the line its UUID names" $
             length (readMappings mempty [(line, Just (Resolution placeless ByUUID))]) `shouldBe` 1
         it "is picked by name only under a line that states no medium" $ do
@@ -1801,22 +1807,25 @@ spec = do
             fmap bfId (findFlowByNameComp mempty (byName [placeless]) "zinc" (Just (Compartment "soil" "" ""))) `shouldBe` Nothing
         it "is served by its UUID and by nothing else" $ do
             fmap cfValue (lookupCFForFlow units byUuid (bfId placeless) (Just placeless)) `shouldBe` Just 1.0
-            lookupCFForFlow units byNameOnly (bfId placeless) (Just placeless) `shouldBe` Nothing
+            lookupCFForFlow units inSoilOnly (bfId placeless) (Just placeless) `shouldBe` Nothing
         it "misses the rungs that look a place up and skips the ones that need a medium" $
-            [(rung, kind outcome) | (rung, outcome) <- cascadeTrail units byNameOnly flowDB (bfId placeless)]
-                `shouldBe` [ (RungUuid, "miss")
-                           , (RungUnitVariant, "not applicable")
-                           , (RungExactName, "miss")
-                           , (RungMediumDefault, "miss")
-                           , (RungIfAbsent, "not applicable")
-                           , (RungResourceUnspecified, "not applicable")
-                           , (RungCasBridge, "miss")
-                           , (RungRegionBase, "not applicable")
-                           , (RungEnergyResource, "not applicable")
-                           , (RungOreGradeBase, "not applicable")
+            trailOf placeless
+                `shouldBe` [ (RungUuid, RungMiss)
+                           , (RungUnitVariant, RungNotApplicable)
+                           , (RungExactName, RungMiss)
+                           , (RungMediumDefault, RungMiss)
+                           , (RungIfAbsent, RungNotApplicable)
+                           , (RungResourceUnspecified, RungNotApplicable)
+                           , (RungCasBridge, RungMiss)
+                           , (RungRegionBase, RungNotApplicable)
+                           , (RungEnergyResource, RungNotApplicable)
+                           , (RungOreGradeBase, RungNotApplicable)
                            ]
-        it "is offered no line of its name filed elsewhere" $
-            M.member (bfId placeless) (mtSiblingLines (fillBroadcastVector defaultUnitConfig units flowDB byNameOnly)) `shouldBe` False
+        it "misses the CAS line a flow placed in soil reads" $
+            [() | Just (RungHit _) <- [lookup RungCasBridge (trailOf inSoil)]] `shouldBe` [()]
+        it "is offered none of the lines a flow placed in soil is offered" $ do
+            M.member (bfId inForest) siblings `shouldBe` True
+            M.member (bfId placeless) siblings `shouldBe` False
 
 tShow :: (Show a) => a -> Text
 tShow = T.pack . show
