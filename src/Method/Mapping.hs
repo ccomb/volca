@@ -392,7 +392,8 @@ as one rule instead of a per-database list that silently goes stale.
 isPatternCF :: MethodCF -> Bool
 isPatternCF cf = case lineSubject cf of
     Factor (Prefixed _) -> True
-    _ -> False
+    Factor (Named _) -> False
+    Exception _ -> False
 
 {- | A row whose substance starts with @!@: an exception carved out of the
 patterns declared for the same impact category. Some open families have members
@@ -424,7 +425,9 @@ data LineSubject
 
 -- | The text of a substance cell once its markers are read, in the case it was written.
 data Selector
-    = -- | No trailing @*@: one flow's name.
+    = {- | No trailing @*@: a whole flow name. An exception still reads it as a
+      prefix, which a whole name is of nothing else (see 'isExclusionCF').
+      -}
       Named !Text
     | -- | A trailing @*@: the prefix of a family of names, see 'isPatternCF'.
       Prefixed !Text
@@ -436,7 +439,9 @@ with @"!Foo"@ and @"Foo**"@ selects names starting with @"Foo*"@.
 lineSubject :: MethodCF -> LineSubject
 lineSubject cf = maybe (Factor (selector cell)) (Exception . selector) (T.stripPrefix "!" cell)
   where
+    cell :: Text
     cell = mcfFlowName cf
+    selector :: Text -> Selector
     selector text = maybe (Named text) Prefixed (T.stripSuffix "*" text)
 
 {- | The case-insensitive name prefix a pattern or exclusion row selects on:
