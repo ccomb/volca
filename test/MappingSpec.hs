@@ -11,6 +11,7 @@ import qualified Data.Text as T
 import Data.UUID (UUID, fromWords, nil)
 import Data.UUID.V4 (nextRandom)
 import SubstanceRegistry (Cas (..), readCas)
+import qualified SubstanceRegistry as SR
 import Test.Hspec
 
 import Data.Either (isLeft)
@@ -1613,6 +1614,19 @@ spec = do
             -- An exclusion ends in a star too; whichever test runs first must
             -- not claim it, or the row would be expanded instead of subtracted.
             isPatternCF (mkCF "!Occupation, sea*" Nothing 1.0) `shouldBe` False
+
+        it "strips one marker at each end, and only one" $ do
+            let line name = mkCF name Nothing 1.0
+            map (patternPrefix . line) ["Foo**", "!!Foo", "!*", "!OCC*", "*"] `shouldBe` ["foo*", "!foo", "", "occ", ""]
+            map (isExclusionCF . line) ["!", "!*", "!!Foo", "Foo**"] `shouldBe` [True, True, True, False]
+            map (isPatternCF . line) ["!", "!*", "!!Foo", "Foo**"] `shouldBe` [False, False, False, True]
+
+        it "records a regional name for a literal and an unstarred exception, never for a family" $ do
+            let line name = mkCFComp name "air" "" 1.0
+                lines' = map line ["Ammonia, FR", "Ammonia, RER*", "!Ammonia, RER*", "!Ammonia, DE", "!!Ammonia, IT"]
+                regional base region = (SR.NormName (normalizeName base), region, VT.Air)
+            mvRegionalNames (methodVocabulary mempty lines')
+                `shouldBe` S.fromList [regional "Ammonia" "fr", regional "Ammonia" "de", regional "!Ammonia" "it"]
 
         it "an exclusion takes its flows back out of the family the pattern opened" $ do
             let cf = mkCFComp "Occupation*" "natural resource" "" 1.0

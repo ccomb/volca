@@ -33,7 +33,7 @@ module Method.Mapping (
     CF (..),
     CFUnit (..),
     MethodTables (..),
-    MethodVocabulary,
+    MethodVocabulary (..),
     methodVocabulary,
     withSynonymNames,
     SubReading (..),
