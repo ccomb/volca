@@ -1732,9 +1732,9 @@ elementaryLinesWith rowOf act = catMaybes (unpackWith ofKept (\flow amount (BioS
         WasteExchange{} -> Nothing
 
 {- | A row of the biosphere matrix: a flow, and the place its line is read at
-when that is not its process's ('BioRows.bioRowAt'): the place the line states
-apart from its process's and the globe, else the place the flow's name ends
-in. A process at @EU+EFTA+UK@ that lists its ammonia country by country has
+when that is not left to its process ('BioRows.bioRowAt'): the place the line
+states, its process's included, unless it is the globe; else the place the
+flow's name ends in. A process at @EU+EFTA+UK@ that lists its ammonia country by country has
 one row per country, so a method that locates its factors reads each line where
 it happens, as the published results of such data are computed; an
 @"Ammonia, FR"@ line is read in France wherever its process is.

@@ -224,6 +224,7 @@ spec = do
                     , mtCasCF = M.empty
                     , mtRegionalCasCF = M.empty
                     , mtRegionalizedCF = M.empty
+                    , mtStatedPlaceCF = M.empty
                     , mtIfAbsent = M.empty
                     , mtCompartmentMap = mempty
                     , mtEnergyPrice = NoEnergyLines

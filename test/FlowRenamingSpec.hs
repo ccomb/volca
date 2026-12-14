@@ -666,12 +666,12 @@ namePlaceSpec = do
         forM_ ["DE", "FR"] $ \home -> do
             let lines' = [line source "kg" 1, at "GLO" (line source "kg" 2)]
                 (sdb, _, _) = renameWith (const True) [ammoniaT] (inventory [source] lines')
-                readAt db ex = case bioRowAt (namePlaces (sdbBioFlows db)) home (bioFlowId ex) (bioLocation ex) of
+                readAt db ex = case bioRowAt (namePlaces (sdbBioFlows db)) (bioFlowId ex) (bioLocation ex) of
                     BioRow _ place -> fromMaybe home place
             map (readAt (inventory [source] lines')) lines' `shouldBe` map (readAt sdb) (elementaryLines sdb)
     it "keeps, in an aggregated inventory, the row of the name's place" $ do
         let (_, _, renaming) = renameWith (const True) [ammoniaT] (inventory [source] [line source "kg" 1])
-            row = bioRowAt (namePlaces (M.singleton (bfId source) source)) "DE" (bfId source) LocationNone
+            row = bioRowAt (namePlaces (M.singleton (bfId source) source)) (bfId source) LocationNone
         inventoryRenamed renaming (M.singleton row 3) `shouldBe` Right (M.singleton (BioRow (bfId ammoniaT) (Just "FR")) 3)
   where
     snd3 (_, b, _) = b

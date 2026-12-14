@@ -226,3 +226,15 @@ line is in a unit the flow cannot be converted to, the flow reads instead
 the per-unit line its own unit converts to, here the one in m3. Two such
 lines that would give it different factors give it none (`explain-cf` says
 `ambiguous`), and the cascade goes on.
+
+A method can write the place in the name of a factor, as a SimaPro method
+does: "Ammonia" at 3.02 without a place, "Ammonia, FR" at 0.857 and
+"Ammonia, DE" at 1.5. A flow named "Ammonia, FR" reads 0.857 by its name.
+A flow named "ammonia" reads 0.857 only on a line that states FR, or a place
+within FR such as FR-IDF, whatever its process's place; a line that states no
+place reads 3.02, even in a process at FR, as the method's own software reads
+it. A line that states a place the method names no factor at, for a
+substance it names places for, also reads 3.02, and the log says so. A factor
+the method writes at a place (an ILCD factor with a location) comes before
+one named with the same place; one named with a place comes before one written
+at a wider place. `GLO` and `RoW` in a name are not places a line reads.

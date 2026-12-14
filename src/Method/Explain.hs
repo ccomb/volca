@@ -147,7 +147,7 @@ explainFlowCF unitCfg unitDB tables fid flow =
     CFExplanation
         { ceResolution = resolution
         , ceTrail = [StepTried rung (stepResult outcome) | (rung, outcome) <- walked]
-        , ceRegionalCFCount = M.size (M.filterWithKey (\(f, _) _ -> f == fid) (mtRegionalizedCF tables))
+        , ceRegionalCFCount = M.size (M.filterWithKey (\(f, _) _ -> f == fid) (mtRegionalizedCF tables <> mtStatedPlaceCF tables))
         }
   where
     -- A singleton flow DB is what the cascade needs to reach the name, CAS and
@@ -204,9 +204,9 @@ flowMatchKind tables fid = case M.lookup fid (mtResolution tables) of
     -- O(log n) where 'ceRegionalCFCount' scans: this annotates a whole table
     -- of contributing flows, one lookup per row.
     regionalKind :: Maybe Text
-    regionalKind = case M.lookupGE (fid, Location T.empty) (mtRegionalizedCF tables) of
-        Nothing -> Nothing
-        Just ((f, _), _) -> if f == fid then Just regionalName else Nothing
+    regionalKind
+        | any (maybe False ((== fid) . fst . fst) . M.lookupGE (fid, Location T.empty)) [mtRegionalizedCF tables, mtStatedPlaceCF tables] = Just regionalName
+        | otherwise = Nothing
 
 --------------------------------------------------------------------------------
 -- Wire names

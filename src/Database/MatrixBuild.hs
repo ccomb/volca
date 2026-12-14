@@ -350,7 +350,7 @@ lineRows unitConfig db = rowsOf
     rowsOf j act = do
         (_, allocated) <- first T.pack (columnSource (dbProcessIdTable db V.! fromIntegral j) act)
         tech <- traverse (techRows allocated) numbered
-        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (bioRowAt named (activityLocation act) (exchangeFlowId ex) (exchangeStatedLocation ex), 1)])
+        pure (LineRows (concat tech) [LineRow n ex i 1 | (n, ex) <- numbered, isBiosphereExchange ex, SparseTriple i _ _ <- bioTriple bioIndex 1 j (bioRowAt named (exchangeFlowId ex) (exchangeStatedLocation ex), 1)])
       where
         numbered = zip [0 ..] (exchanges act)
         techRows allocated (n, ex) =

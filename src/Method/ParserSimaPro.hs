@@ -308,6 +308,9 @@ parseCFRow cfg line =
                 -- region living in its name, not the activity's location –
                 -- fell back to the region-less default (AWARE water 42.95 for
                 -- every region instead of e.g. CH's 1.34, a ~54x over-count).
+                -- A flow of the name without its place reads the line only
+                -- where a line of it states the place
+                -- ('Mapping.statedPlaceFactors').
                 !cfUnitT = decodeBS (stripBytes cfUnit)
                 -- UUID hashed via the shared 'generateFlowUUID' +
                 -- 'normalizeSimaProCompartment' so the CF side and

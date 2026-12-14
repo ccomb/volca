@@ -9,9 +9,12 @@ the regional CF map directly to compute expected weights.
 -}
 module RegionalLCIASpec (spec) where
 
+import BioRows (namePlaces, placeStatedByLine)
 import Data.Int (Int32)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
@@ -29,12 +32,13 @@ import Method.Types (
     Location (..),
     MethodCF (..),
  )
-import SynonymDB (emptySynonymDB)
+import SynonymDB (SynonymDB, buildFromPairs, emptySynonymDB, normalizeName)
 import TestHelpers (unitDef)
 import Types (
     Activity (..),
     BiosphereFlow (..),
     Database (..),
+    FlowsByName (..),
     Indexes (..),
     LocationSource (..),
     Medium (..),
@@ -562,3 +566,92 @@ spec = do
                         (U.fromList [1, 0, 4])
                         tables
             fmap M.keys quiet `shouldBe` Right [0, 2]
+
+    describe "a factor named with a place (statedPlaceFactors)" $ do
+        -- The method writes ammonia as SimaPro does: "Ammonia" 3.02 without a
+        -- place, "Ammonia, FR" 0.857 and "Ammonia, DE" 1.5, places in the name.
+        let ammoniaLines = [namedCF "Ammonia" 3.02, namedCF "Ammonia, FR" 0.857, namedCF "Ammonia, DE" 1.5]
+        it "is read by a line that states that place, and by nothing else" $ do
+            scoreOf (namedTables ammoniaLines [] M.empty (asAmmonia (withLineAt "FR" 4 (mkDB [("RER", 10)])))) `shouldBe` 10 * 3.02 + 4 * 0.857
+            scoreOf (namedTables ammoniaLines [] M.empty (asAmmonia (withLineAt "DE" 4 (mkDB [("RER", 10)])))) `shouldBe` 10 * 3.02 + 4 * 1.5
+            scoreOf (namedTables ammoniaLines [] M.empty (asAmmonia (withLineAt "IT" 4 (mkDB [("RER", 10)])))) `shouldBe` 14 * 3.02
+        it "is read by a line that states its own process's place" $
+            scoreOf (namedTables ammoniaLines [] M.empty (asAmmonia (withLineAt "FR" 4 (mkDB [("FR", 10)])))) `shouldBe` 10 * 3.02 + 4 * 0.857
+        it "leaves a database whose lines state no place as it was, off the regional path" $ do
+            let (_, tables) = namedTables ammoniaLines [] M.empty (asAmmonia (mkDB [("FR", 10), ("DE", 10)]))
+            mtStatedPlaceCF tables `shouldBe` M.empty
+            isJust (mtRegionalActivityWeights tables) `shouldBe` False
+            M.lookup flowUUID (mtBroadcast tables) `shouldBe` Just 3.02
+        it "gives way to a factor written at the place, and is read before a wider place's" $ do
+            let located v loc = (namedCF "Ammonia" v){mcfConsumerLocation = Just loc}
+                hier = M.fromList [(Location "FR", [Location "RER"])]
+                db = asAmmonia (withLineAt "FR" 4 (mkDB [("DE", 10)]))
+            scoreOf (namedTables ammoniaLines [located 2 "FR"] hier db) `shouldBe` 10 * 3.02 + 4 * 2
+            scoreOf (namedTables ammoniaLines [located 7 "RER"] hier db) `shouldBe` 10 * 3.02 + 4 * 0.857
+        it "walks up from a line's place to the place a name carries" $ do
+            let hier = M.fromList [(Location "FR-IDF", [Location "FR"])]
+            scoreOf (namedTables ammoniaLines [] hier (asAmmonia (withLineAt "FR-IDF" 4 (mkDB [("RER", 10)])))) `shouldBe` 10 * 3.02 + 4 * 0.857
+        it "names no place for GLO or RoW, nor for a flow an exception takes back" $ do
+            let stated = S.singleton flowUUID
+                tableOf = statedPlaceFactors mempty emptySynonymDB (byNameOf (M.singleton flowUUID ammoniaFlow)) stated
+            tableOf [namedCF "Ammonia, GLO" 1, namedCF "Ammonia, RoW" 1] `shouldBe` M.empty
+            tableOf [namedCF "Ammonia, FR" 0.857, namedCF "!ammonia*" 0] `shouldBe` M.empty
+        it "reaches the flows of the name, else of its synonyms, at every subcompartment that reads the line" $ do
+            let urban = ammoniaFlow{bfId = mkUUID 2, bfCompartment = Just (VT.Compartment Air (Just "urban air close to ground"))}
+                nh3 = ammoniaFlow{bfId = mkUUID 3, bfName = "NH3"}
+                both = M.fromList [(bfId f, f) | f <- [ammoniaFlow, urban]]
+                tableOf syn flows = M.keys (statedPlaceFactors mempty syn (byNameOf flows) (M.keysSet flows) [namedCF "Ammonia, FR" 0.857])
+            tableOf emptySynonymDB both `shouldBe` [(flowUUID, Location "FR"), (mkUUID 2, Location "FR")]
+            tableOf (buildFromPairs [("Ammonia", "NH3")]) (M.singleton (bfId nh3) nh3) `shouldBe` [(mkUUID 3, Location "FR")]
+        it "takes no place from a line of a flow whose name carries one" $ do
+            let named = ammoniaFlow{bfName = "Ammonia, FR"}
+            placeStatedByLine (namePlaces (M.singleton flowUUID named)) (VT.BioRow flowUUID (Just "DE")) `shouldBe` Nothing
+            placeStatedByLine (namePlaces (M.singleton flowUUID ammoniaFlow)) (VT.BioRow flowUUID (Just "DE")) `shouldBe` Just "DE"
+        it "says which stated places the method names no factor at, for a substance it names places for" $ do
+            let unnamedAt place = statedPlacesUnnamed M.empty db (snd (namedTables ammoniaLines [] M.empty db))
+                  where
+                    db = asAmmonia (withLineAt place 4 (mkDB [("RER", 10)]))
+            unnamedAt "IT" `shouldBe` [(flowUUID, Location "IT")]
+            unnamedAt "FR" `shouldBe` []
+  where
+    namedCF :: Text -> Double -> MethodCF
+    namedCF name v =
+        MethodCF
+            { mcfFlowRef = mkUUID 77
+            , mcfFlowName = name
+            , mcfDirection = Output
+            , mcfValue = v
+            , mcfCompartment = Just (Compartment "air" "" "")
+            , mcfCAS = readCas "7664-41-7"
+            , mcfUnit = "kg"
+            , mcfConsumerLocation = Nothing
+            }
+
+ammoniaFlow :: BiosphereFlow
+ammoniaFlow = testFlow{bfName = "ammonia", bfCAS = readCas "7664-41-7"}
+
+asAmmonia :: Database -> Database
+asAmmonia db = db{dbBioFlows = M.singleton flowUUID ammoniaFlow}
+
+byNameOf :: M.Map UUID BiosphereFlow -> FlowsByName
+byNameOf flows = FlowsByName (M.fromListWith (<>) [(normalizeName (bfName f), [f]) | f <- M.elems flows])
+
+{- | The tables a database is scored with under a method that names places:
+the lines without a place matched to the flows of their name, the located
+lines given, and the factors the lines that state a place read.
+-}
+namedTables :: [MethodCF] -> [MethodCF] -> M.Map Location [Location] -> Database -> (Database, MethodTables)
+namedTables cfs located hier db =
+    let flows = dbBioFlows db
+        byName = byNameOf flows
+        named = namePlaces flows
+        stated = S.fromList [VT.brFlow r | r <- V.toList (dbBiosphereOrder db), isJust (placeStatedByLine named r)]
+        matched = [(cf, Just (Resolution f ByName)) | cf <- cfs <> located, f <- M.findWithDefault [] (normalizeName (mcfFlowName cf)) (unFlowsByName byName)]
+        raw = (buildMethodTables mempty defaultUnitConfig M.empty matched){mtStatedPlaceCF = statedPlaceFactors mempty (emptySynonymDB :: SynonymDB) byName stated cfs}
+     in (db, fillRegionalActivityWeights kgUnitConfig (dbUnits db) flows db hier (fillBroadcastVector kgUnitConfig (dbUnits db) flows raw))
+
+-- | What a database's one column scores: the regional weights if it has any, else the broadcast over its rows.
+scoreOf :: (Database, MethodTables) -> Double
+scoreOf (db, tables) = case mtRegionalActivityWeights tables of
+    Just raw -> U.sum (rawWeights raw)
+    Nothing -> sum [v * M.findWithDefault 0 (VT.brFlow (dbBiosphereOrder db V.! fromIntegral r)) (mtBroadcast tables) | SparseTriple r _ v <- U.toList (dbBiosphereTriples db)]

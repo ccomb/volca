@@ -211,7 +211,7 @@ match is a **first-hit-wins cascade** (`Method.Mapping`, default `UUID → Name
        first strategy that hits wins → (Flow, MatchStrategy)
                                      │  computeMappingStats → coverage %
                                      ▼
-   MethodTables   mtExactCF · mtFallbackCF · mtRegionalizedCF · mtBroadcast
+   MethodTables   mtExactCF · mtFallbackCF · mtRegionalizedCF · mtStatedPlaceCF · mtBroadcast
        │  built once by buildMethodTables, memoised in dmMethodTablesCache
        ▼
    score = Σ  CF(flow) · g(flow)
