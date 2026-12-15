@@ -177,6 +177,7 @@ familyCollections masterFlows table = do
                 , mcScoringSets = []
                 , mcUnregionalized = []
                 , mcFlowUnits = noFlowUnits
+                , mcPackageFlows = noPackageFlows
                 }
             )
 

@@ -15,7 +15,7 @@ import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 
 import API.Types
-import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Redirect (..), Subcompartment (..), noFlowUnits)
+import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Redirect (..), Subcompartment (..), noFlowUnits, noPackageFlows)
 import Service.Compare (Sides (..))
 import Service.CompareMethods (CollectionSide (..), CompareMethodsContext (..), CompareMethodsRefusal (..), ForcedPair (..), Scope (..), compareCollections, factorReading, parseForcedPair, profileCollection)
 import SynonymDB (buildFromPairs)
@@ -265,7 +265,7 @@ compareCategoriesSpec = describe "compareCategories" $ do
         counts (compared [factor "zinc" 1] [factor "zinc" (1 + 1e-12)]) `shouldBe` [0, 0, 0, 1, 0, 0]
 
 collection :: [Method] -> MethodCollection
-collection ms = MethodCollection{mcMethods = ms, mcScoringSets = [], mcUnregionalized = [], mcFlowUnits = noFlowUnits}
+collection ms = MethodCollection{mcMethods = ms, mcScoringSets = [], mcUnregionalized = [], mcFlowUnits = noFlowUnits, mcPackageFlows = noPackageFlows}
 
 collections :: [ForcedPair] -> [Method] -> [Method] -> Either CompareMethodsRefusal MethodCollectionComparison
 collections forced = scoped forced EveryCategory

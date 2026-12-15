@@ -12,6 +12,7 @@ import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -74,7 +75,7 @@ method :: Text -> [MethodCF] -> Method
 method name = Method (uuid idB) name Nothing "kg CO2 eq" name Nothing
 
 collection :: [Method] -> MethodCollection
-collection ms = MethodCollection ms [] [] noFlowUnits
+collection ms = MethodCollection ms [] [] noFlowUnits noPackageFlows
 
 spec :: Spec
 spec = do
@@ -199,6 +200,10 @@ spec = do
         it "gives each flow its reference property's unit, whatever unit comes first in its group" $
             withIlcdMethod WithUnitGroups $ \loaded ->
                 fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (FlowUnits (M.fromList [(uuid massFlow, Just "kg"), (uuid volumeFlow, Just "m3"), (uuid strayFlow, Nothing)]))
+        it "keeps every flow of the package, charged or not, for the categories read from it" $
+            withIlcdMethod WithUnitGroups $ \loaded ->
+                fmap (mcPackageFlows . mrCollection) loaded
+                    `shouldBe` Right (PackageFlows (S.fromList (map uuid [massFlow, volumeFlow, strayFlow, unchargedFlow])) (S.singleton (uuid "aaaaaaaa-0000-0000-0000-000000000001")))
         it "loads a package without unit groups, stating no flow's unit" $
             withIlcdMethod WithoutUnitGroups $ \loaded ->
                 fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (FlowUnits (M.fromList [(uuid f, Nothing) | f <- [massFlow, volumeFlow, strayFlow]]))
@@ -213,10 +218,13 @@ spec = do
             fmap (map (\cf -> (mcfFlowName cf, mcfUnit cf)) . methodFactors) (parseOlcaImpactCategoryBytes bytes)
                 `shouldBe` Right (replicate 3 ("Occupation, agriculture", "m2*year") <> [("Water consumption", "m3")])
 
-massFlow, volumeFlow, strayFlow :: Text
+massFlow, volumeFlow, strayFlow, unchargedFlow :: Text
 massFlow = "aaaaaaaa-0000-0000-0000-00000000000a"
 volumeFlow = "aaaaaaaa-0000-0000-0000-00000000000b"
 strayFlow = "aaaaaaaa-0000-0000-0000-00000000000c"
+
+-- | A flow the package defines and its one method does not charge.
+unchargedFlow = "aaaaaaaa-0000-0000-0000-00000000000d"
 
 -- | Which unit groups 'withIlcdMethod' writes.
 data UnitGroups = WithUnitGroups | WithoutUnitGroups | WithASupersededUnitGroup
@@ -249,7 +257,7 @@ withIlcdMethod groups check =
                     <> ["</characterisationFactors></LCIAMethodDataSet>"]
         mapM_
             (\(f, name, property) -> write "flows" f (flowXml f name property))
-            [(massFlow, "Carbon dioxide", "aaaaaaaa-0000-0000-0000-000000000002"), (volumeFlow, "Methane", "aaaaaaaa-0000-0000-0000-000000000003"), (strayFlow, "Ozone", "aaaaaaaa-0000-0000-0000-000000000009")]
+            [(massFlow, "Carbon dioxide", "aaaaaaaa-0000-0000-0000-000000000002"), (volumeFlow, "Methane", "aaaaaaaa-0000-0000-0000-000000000003"), (strayFlow, "Ozone", "aaaaaaaa-0000-0000-0000-000000000009"), (unchargedFlow, "Butene", "aaaaaaaa-0000-0000-0000-000000000002")]
         write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000002" (propertyXml "aaaaaaaa-0000-0000-0000-000000000002" "aaaaaaaa-0000-0000-0000-000000000004")
         write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000003" (propertyXml "aaaaaaaa-0000-0000-0000-000000000003" "aaaaaaaa-0000-0000-0000-000000000005")
         case groups of

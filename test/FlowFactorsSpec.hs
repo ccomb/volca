@@ -30,7 +30,7 @@ import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..), defaultConfig)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, clearMethodMappingCacheForDb, getMergedFlowMetadata, initDatabaseManager, loadDatabase)
 import FlowContributionSpec (payloadOf, sampleConfig)
-import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits)
+import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import SubstanceRegistry (Cas (..), readCas)
 import Types (BiosphereFlow (..), Database (..), addFlowNameIndexToDatabase)
 import Usage (anonymous)
@@ -81,8 +81,8 @@ loadedManager = do
     loadDatabase manager "sample" >>= either (fail . T.unpack) (const (pure ()))
     atomically $
         modifyTVar' (dmLoadedMethods manager) $
-            M.insert "broad" (MethodCollection [climate, energy, water, scarcity] [] [] noFlowUnits)
-                . M.insert "water-only" (MethodCollection [water] [] [] noFlowUnits)
+            M.insert "broad" (MethodCollection [climate, energy, water, scarcity] [] [] noFlowUnits noPackageFlows)
+                . M.insert "water-only" (MethodCollection [water] [] [] noFlowUnits noPackageFlows)
     pure manager
 
 -- | The sample's carbon dioxide, as the database names it.
@@ -152,7 +152,7 @@ spec = describe "the factors of one flow" $ do
             byCas = (carbonDioxideIn "kg" 27){mcfFlowName = "Some gas", mcfCAS = readCas "74-82-8"}
         atomically $ do
             modifyTVar' (dmLoadedDbs manager) (M.adjust (stating "74-82-8") "sample" . M.adjust (stating "7732-18-5") "a-sample")
-            modifyTVar' (dmLoadedMethods manager) (M.insert "broad" (MethodCollection [methodNamed 5 "By CAS" "kg CO2 eq" [byCas]] [] [] noFlowUnits))
+            modifyTVar' (dmLoadedMethods manager) (M.insert "broad" (MethodCollection [methodNamed 5 "By CAS" "kg CO2 eq" [byCas]] [] [] noFlowUnits noPackageFlows))
         mapM_ (clearMethodMappingCacheForDb manager) ["sample", "a-sample"]
         let outcomes db =
                 run manager (flowFactorsHandler db (UUID.toText fid) (Just "broad"))
