@@ -26,7 +26,7 @@ import Data.Either (isRight)
 import Data.JournalFile (noOrigin)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Set as Set
 import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
@@ -41,7 +41,7 @@ import Test.Hspec
 
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -110,6 +110,7 @@ import Types (
     Licence (..),
     LocationSource (..),
     Medium (..),
+    NamedSubcompartment (..),
     ProcessRef (..),
     Reading (..),
     ReferenceConvention (..),
@@ -698,7 +699,7 @@ spec = describe "persisting an edit" $ do
             withEcoSpold1Datasets sulfur $ \manager home -> do
                 flow <- co2Of manager
                 flowCas manager "bafu-like" flow `shouldReturn` [CasInvalid "0" NotACasShape]
-                outcome <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                outcome <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide]
                 fmap frCasSet (first refusalMessage outcome) `shouldBe` Right [flow]
                 flowCas manager "bafu-like" flow `shouldReturn` [CasValid sulfurDioxide]
                 removeFile (home </> "journal.applied")
@@ -710,7 +711,7 @@ spec = describe "persisting an edit" $ do
                 flow <- co2Of manager
                 -- Read once before the edit, so an answer kept from then would show.
                 _ <- getMergedFlowMetadata manager "bafu-like"
-                _ <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide]
                 (merged, _) <- getMergedFlowMetadata manager "bafu-like"
                 fmap bfCAS (M.lookup flow merged) `shouldBe` Just (CasValid sulfurDioxide)
                 loadedDbs <- readTVarIO (dmLoadedDbs manager)
@@ -720,18 +721,58 @@ spec = describe "persisting an edit" $ do
         it "writes nothing when the flow has that number already" $
             withEcoSpold1Datasets sulfur $ \manager home -> do
                 flow <- co2Of manager
-                _ <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
-                again <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide)]
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide]
+                again <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide]
                 fmap (\report -> (frCasSet report, frCasUnchanged report)) (first refusalMessage again) `shouldBe` Right ([], [flow])
                 fmap length <$> readJournal home `shouldReturn` Right 1
 
         it "refuses a flow the database does not hold, and one named twice" $
             withEcoSpold1Datasets sulfur $ \manager home -> do
                 flow <- co2Of manager
-                unknown <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide), (mkUUID 999, sulfurDioxide)]
+                unknown <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide, SetCas (mkUUID 999) sulfurDioxide]
                 void (first refusalMessage unknown) `shouldSatisfy` failsWith (UUID.toText (mkUUID 999))
-                twice <- editFlows manager "bafu-like" noOrigin nothingStated [(flow, sulfurDioxide), (flow, sulfurDioxide)]
+                twice <- editFlows manager "bafu-like" noOrigin nothingStated [SetCas flow sulfurDioxide, SetCas flow sulfurDioxide]
                 void (first refusalMessage twice) `shouldSatisfy` failsWith "more than once"
+                readJournal home `shouldReturn` Right []
+
+    describe "a flow filed at a subcompartment" $ do
+        it "hands its exchanges to the flow filed there, and keeps that across a restart" $
+            withEcoSpold1Datasets coalTwins $ \manager home -> do
+                (unplaced, inGround) <- coalPair manager
+                outcome <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "In ground")]
+                fmap frSubcompartmentSet (first refusalMessage outcome) `shouldBe` Right [unplaced]
+                coalFlows manager `shouldReturn` [inGround, inGround, inGround]
+                removeFile (home </> "journal.applied")
+                _ <- reloadOf manager "bafu-like"
+                coalFlows manager `shouldReturn` [inGround, inGround, inGround]
+
+        it "writes nothing for a flow already filed there" $
+            withEcoSpold1Datasets coalTwins $ \manager home -> do
+                (_, inGround) <- coalPair manager
+                again <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment inGround (NamedSubcompartment "in ground")]
+                fmap (\report -> (frSubcompartmentSet report, frSubcompartmentUnchanged report)) (first refusalMessage again) `shouldBe` Right ([], [inGround])
+                readJournal home `shouldReturn` Right []
+
+        it "refuses a subcompartment the database files no such flow at, saying where it does" $
+            withEcoSpold1Datasets coalTwins $ \manager home -> do
+                (unplaced, _) <- coalPair manager
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in water")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "it files it \"in ground\""
+                readJournal home `shouldReturn` Right []
+
+        it "refuses a subcompartment two flows of that name are filed at" $
+            withEcoSpold1Datasets (coalTwins <> [coalAt "coal, hard" "in ground" 4 "electricity production, coal"]) $ \manager home -> do
+                (unplaced, _) <- coalPair manager
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "2 flows"
+                readJournal home `shouldReturn` Right []
+
+        it "refuses a flow that is not an elementary flow" $
+            withEcoSpold1Datasets farm $ \manager home -> do
+                loadedDbs <- readTVarIO (dmLoadedDbs manager)
+                product' <- maybe (fail "the fixture has products") pure (listToMaybe (maybe [] (M.keys . dbTechFlows . ldDatabase) (M.lookup "bafu-like" loadedDbs)))
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment product' (NamedSubcompartment "in ground")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "not an elementary flow"
                 readJournal home `shouldReturn` Right []
 
     describe "a missing product given a supplier" $ do
@@ -835,6 +876,39 @@ threeDatasets = ["electricity production, wind", "electricity production, solar"
 -- | A dataset whose one emission carries a number that is not a CAS number.
 sulfur :: [Text]
 sulfur = [T.replace "name=\"Carbon dioxide, fossil\"" "name=\"Sulfur gas\" CASNumber=\"0\"" (dataset 1 "electricity production, wind")]
+
+-- | A resource drawn under a name, at a subcompartment, by one dataset.
+coalAt :: Text -> Text -> Int -> Text -> Text
+coalAt name sub number product' =
+    T.replace "<outputGroup>4</outputGroup>" "<inputGroup>4</inputGroup>" $
+        T.replace
+            "name=\"Carbon dioxide, fossil\" category=\"air\" subCategory=\"low population density\""
+            ("name=\"" <> name <> "\" category=\"resource\" subCategory=\"" <> sub <> "\"")
+            (dataset number product')
+
+-- | Two processes drawing coal filed nowhere in the ground, one drawing it filed in ground.
+coalTwins :: [Text]
+coalTwins =
+    [ coalAt "Coal, hard" "unspecified" 1 "electricity production, wind"
+    , coalAt "Coal, hard" "in ground" 2 "electricity production, solar"
+    , coalAt "Coal, hard" "unspecified" 3 "electricity production, hydro"
+    ]
+
+-- | The coal filed nowhere, and the coal filed in ground.
+coalPair :: DatabaseManager -> IO (UUID, UUID)
+coalPair manager = do
+    loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    let flows = maybe [] (M.elems . dbBioFlows . ldDatabase) (M.lookup "bafu-like" loadedDbs)
+        at sub = [bfId flow | flow <- flows, bfName flow == "Coal, hard", (compartmentSub =<< bfCompartment flow) == Just sub]
+    case (at "unspecified", at "in ground") of
+        ([unplaced], [inGround]) -> pure (unplaced, inGround)
+        other -> fail ("the fixture should file one coal nowhere and one in ground, not " <> show other)
+
+-- | The flow of every biosphere exchange, process after process.
+coalFlows :: DatabaseManager -> IO [UUID]
+coalFlows manager = do
+    loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    pure [bioFlowId ex | Just loaded <- [M.lookup "bafu-like" loadedDbs], activity <- V.toList (dbActivities (ldDatabase loaded)), ex@BiosphereExchange{} <- exchanges activity]
 
 sulfurDioxide :: CASNumber
 sulfurDioxide = casNumber "7446-09-5"

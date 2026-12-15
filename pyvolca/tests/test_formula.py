@@ -106,6 +106,20 @@ def test_edit_flows_needs_revision_145(mocked_client):
     session.post.assert_not_called()
 
 
+def test_edit_flows_subcompartment_dispatch_and_revision(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 146
+    with pytest.raises(VoLCAError, match="wire revision >= 147"):
+        client.edit_flows(set_subcompartment={"f1": "in ground"})
+    session.post.assert_not_called()
+    client._server_wire = 147
+    session.post.return_value = make_response({"casSet": [], "casUnchanged": [], "subcompartmentSet": ["f1"], "subcompartmentUnchanged": [], "transient": False, "warnings": []})
+    answer = client.edit_flows(set_subcompartment={"f1": "in ground"})
+    assert session.post.call_args[1]["json"] == {"setSubcompartment": [{"flow": "f1", "subcompartment": "in ground"}]}
+    assert answer["subcompartmentSet"] == ["f1"]
+
+
 def test_database_parameters_need_revision_74(mocked_client):
     client, session = mocked_client
     client._checked = True

@@ -60,6 +60,7 @@ import Types (
     FormulaCheck (..),
     LocationSource (..),
     Medium (..),
+    NamedSubcompartment (..),
     ProcessRef (..),
     Severity (..),
     SimpleDatabase (..),
@@ -76,6 +77,7 @@ import Types (
     exchangePedigree,
     exchangeUnitId,
     exchanges,
+    flowSubcompartment,
     nonPlainExchanges,
     processRefText,
  )
@@ -254,16 +256,6 @@ waterCubicMetres :: Text -> Double -> Maybe Double
 waterCubicMetres unit amount = (* amount) <$> lookup (T.toLower unit) perUnit
   where
     perUnit = [("m3", 1), ("l", 1e-3), ("kg", 1e-3), ("g", 1e-6), ("t", 1), ("ton", 1), ("tonne", 1)]
-
-{- | The subcompartment a flow states, if it states one. The words that mean
-the whole medium state none: blank, @unspecified@ as ILCD and EcoSpold write
-it, @(unspecified)@ as SimaPro does.
--}
-statedSub :: BiosphereFlow -> Maybe Text
-statedSub flow = do
-    sub <- T.strip <$> (compartmentSub =<< bfCompartment flow)
-    guard (T.toCaseFold sub `notElem` ["", "unspecified", "(unspecified)"])
-    pure sub
 
 -- | Run every check over a database.
 qualityReport :: Text -> SimpleDatabase -> QualityReport
@@ -889,7 +881,7 @@ qualityReport dbName db =
             S.union
             [ (T.toCaseFold (bfName flow), S.singleton sub)
             | (flow, _) <- usedResources
-            , Just sub <- [statedSub flow]
+            , Just sub <- [subcompartmentText <$> flowSubcompartment flow]
             ]
     withoutSubOffenders =
         [ QualityOffender WarningSev pid name loc (Just (bfName flow)) $
@@ -899,6 +891,6 @@ qualityReport dbName db =
                 <> T.intercalate ", " (map (\sub -> "\"" <> sub <> "\"") (S.toAscList subs))
                 <> " elsewhere; an impact category that writes it only there gives it no factor"
         | (flow, (pid, name, loc)) <- usedResources
-        , isNothing (statedSub flow)
+        , isNothing (flowSubcompartment flow)
         , Just subs <- [M.lookup (T.toCaseFold (bfName flow)) resourceSubs]
         ]

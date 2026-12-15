@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 146** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 147** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1124,7 +1124,7 @@ carries. Needs wire revision 79.
 "page": 7, "passage": ...}`` (page and passage are optional): it is
 kept beside the reason. Needs wire revision 111.
 
-##### `Client.edit_flows(set_cas: Mapping[str, str], *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.edit_flows(set_cas: Mapping[str, str] | None = None, *, set_subcompartment: Mapping[str, str] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Give flows of the database a CAS number, by flow id::
 
@@ -1137,6 +1137,16 @@ the flow to the factors of methods that name the same substance
 otherwise, so scores may move. Refused: a text that is not a CAS
 number, a flow of a database this one depends on (correct it there),
 and a database the engine reads from its configuration, copy it first.
+
+``set_subcompartment`` files a flow at a subcompartment, by flow id, for a resource the
+quality report finds filed nowhere in its medium::
+
+    client.edit_flows(set_subcompartment={"9c1f...": "in ground"})
+    # {"subcompartmentSet": ["9c1f..."], "subcompartmentUnchanged": [], ...}
+
+Every exchange of the flow goes to the flow of the same name, medium
+and unit the database files there; one must exist, and only
+one. Needs wire revision 147.
 
 ``note`` and ``source`` are those of `edit_exchanges`. Needs
 wire revision 145.

@@ -2624,6 +2624,25 @@ flowCasIn db fid =
         , wfCAS <$> M.lookup fid (dbWasteFlows db)
         ]
 
+{- | A subcompartment that names one. Blank, @unspecified@ as ILCD and
+EcoSpold write it and @(unspecified)@ as SimaPro does name the whole medium,
+so they have no 'NamedSubcompartment'. Two are the same whatever their case
+('sameSubcompartment'); the text keeps the spelling it was written in.
+-}
+newtype NamedSubcompartment = NamedSubcompartment {subcompartmentText :: Text}
+    deriving (Eq, Show)
+
+-- | The subcompartment a text names, if it names one.
+readSubcompartment :: Text -> Maybe NamedSubcompartment
+readSubcompartment stated = NamedSubcompartment <$> mfilter (\sub -> T.toCaseFold sub `notElem` ["", "unspecified", "(unspecified)"]) (Just (T.strip stated))
+
+-- | The subcompartment a flow states, if it states one.
+flowSubcompartment :: BiosphereFlow -> Maybe NamedSubcompartment
+flowSubcompartment = readSubcompartment <=< bfCompartmentSub
+
+sameSubcompartment :: NamedSubcompartment -> NamedSubcompartment -> Bool
+sameSubcompartment a b = T.toCaseFold (subcompartmentText a) == T.toCaseFold (subcompartmentText b)
+
 -- | The database with a flow's CAS number set, on every side that holds it.
 setFlowCas :: UUID -> Cas -> Database -> Database
 setFlowCas fid cas db =

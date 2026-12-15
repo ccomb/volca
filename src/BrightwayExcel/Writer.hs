@@ -104,7 +104,7 @@ import qualified Data.IntMap.Strict as IM
 import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -832,7 +832,7 @@ renderCategories :: Maybe Compartment -> Text
 renderCategories = \case
     Nothing -> ""
     Just (Compartment comp sub) -> case sub of
-        Just s | T.toLower (T.strip s) `notElem` ["", "unspecified", "(unspecified)"] -> mediumText comp <> "::" <> s
+        Just s | isJust (readSubcompartment s) -> mediumText comp <> "::" <> s
         _ -> mediumText comp
 
 -- ---------------------------------------------------------------------------

@@ -133,6 +133,15 @@ name) reaches the first three, the places an author wrote: never a guessed
 place on top of a borrowed name. The same rule decides which database flow a
 method line is attached to.
 
+A resource that states no subcompartment reads no factor an impact category
+writes only at one: `Coal, hard` with no subcompartment reads nothing from an
+impact category that writes it only `in ground`. The engine does not guess the
+subcompartment. The quality report names such a resource when the same
+database files it at one (`resourcesWithoutSubcompartment`), and the database
+corrects it (`POST /db/{db}/flows`, `edit_flows`, `setSubcompartment`): every
+exchange of the flow goes to the flow of the same name, medium and unit the
+database files there, which then reads its factors.
+
 A flow shares a CAS number with a line only when its source states a valid one.
 A text that is not a CAS number (a `0`, a wrong check digit) stays with the
 flow, for the quality report to show, and matches nothing, until the database

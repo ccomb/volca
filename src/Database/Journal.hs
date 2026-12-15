@@ -53,6 +53,8 @@ module Database.Journal (
     EditLine (..),
     ParameterLine (..),
     FlowLine (..),
+    flowLineFlow,
+    handedOver,
     Prior (..),
     Note,
     noteFrom,
@@ -100,6 +102,7 @@ import qualified Data.ByteString.Char8 as BS
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -144,7 +147,9 @@ import Database.Rebuild (
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
-import Types (Activity, AllocationProperty (..), BioDirection (..), Compartment (..), Database (..), ExchangeLocation, Parameter (..), ParameterDefinition (..), ProcessRef (..), flowCasIn, getActivity, locationCode, parseProcessRef, processRefText, propertyName, readExchangeLocation, setFlowCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import qualified Types
+import UnitConversion (UnitConfig)
 
 -- ---------------------------------------------------------------------------
 -- What a journal records
@@ -215,15 +220,47 @@ data ParameterLine = ParameterLine
     }
     deriving (Eq, Show)
 
-{- | The CAS number a flow of the database was given, and what the database
-said of it before.
--}
-data FlowLine = FlowLine
-    { flFlow :: UUID.UUID
-    , flCas :: CASNumber
-    , flBefore :: Cas
-    }
+-- | One flow of the database corrected.
+data FlowLine
+    = {- | The CAS number the flow was given, and what the database said of it
+      before.
+      -}
+      CasLine !UUID.UUID !CASNumber !Cas
+    | {- | The flow's exchanges handed to the flow the database files at that
+      subcompartment, the one named second, and how many exchanges there were.
+      The flow is not edited in place: a SimaPro flow's identity is its name and
+      its compartment, so one moved in place would keep the identity of the
+      subcompartment it left, and two flows would then describe the same
+      substance at the same subcompartment.
+      -}
+      SubcompartmentLine !UUID.UUID !NamedSubcompartment !UUID.UUID !Int
     deriving (Eq, Show)
+
+-- | The flow a line corrects.
+flowLineFlow :: FlowLine -> UUID.UUID
+flowLineFlow = \case
+    CasLine flow _ _ -> flow
+    SubcompartmentLine flow _ _ _ -> flow
+
+{- | Every biosphere exchange of the given flows handed to the flow each is
+mapped to, in each process that has one: the process, its activity
+rewritten, and the flow of every exchange handed over. One row per process,
+whatever number of flows it exchanges, because a rewrite of the same process
+written twice keeps only the last ('replaceActivities').
+-}
+handedOver :: Database -> M.Map UUID.UUID UUID.UUID -> [(ProcessId, Activity, [UUID.UUID])]
+handedOver db targets =
+    [ (pid, act{activityLines = packExchanges (map fst lines')}, [flow | (_, Just flow) <- lines'])
+    | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))
+    , let lines' = map handOver (Types.exchanges act)
+    , any (isJust . snd) lines'
+    ]
+  where
+    handOver :: Exchange -> (Exchange, Maybe UUID.UUID)
+    handOver = \case
+        ex@BiosphereExchange{bioFlowId = flow}
+            | Just target <- M.lookup flow targets -> (ex{bioFlowId = target}, Just flow)
+        ex -> (ex, Nothing)
 
 {- | The ways a database changes. Each carries what the edit produced, so a
 replay can check that it still produces it: an identity for the operations
@@ -503,8 +540,10 @@ applyOne ctx = \case
         let withParameters = (acDb ctx){dbParameters = parameters}
         restatedRows <- traverse (restatedRow withParameters) (M.toList moved)
         replaceActivities (acUnitConfig ctx) restatedRows withParameters
-    FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flFlow flowLines) of
-        [] -> Right (foldl' (\db line -> setFlowCas (flFlow line) (CasValid (flCas line)) db) (acDb ctx) flowLines)
+    FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flowLineFlow flowLines) of
+        [] -> do
+            let numbered = foldl' (\db (flow, cas) -> setFlowCas flow (CasValid cas) db) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
+            refiled (acUnitConfig ctx) numbered [(flow, place, target, moved) | SubcompartmentLine flow place target moved <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
   where
     processes :: Database -> [(ProcessRef, Activity)]
@@ -513,6 +552,36 @@ applyOne ctx = \case
         key <- processKey db pid
         pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
     resolve = bimap (T.intercalate "; ") fst . validateRecorded ctx
+
+{- | The database with the exchanges of each flow handed to the flow its line
+names, every line checked first: both flows still elementary flows of the
+database, the receiving one still at the subcompartment, in the same medium and unit,
+and as many exchanges handed over as when the change was made.
+-}
+refiled :: UnitConfig -> Database -> [(UUID.UUID, NamedSubcompartment, UUID.UUID, Int)] -> Either Text Database
+refiled _ db [] = Right db
+refiled unitConfig db moves = do
+    mapM_ stillHolds moves
+    let rows = handedOver db (M.fromList [(flow, target) | (flow, _, target, _) <- moves])
+        counted = M.fromListWith (+) [(flow, 1 :: Int) | (_, _, flows) <- rows, flow <- flows]
+    case [flow | (flow, _, _, moved) <- moves, M.findWithDefault 0 flow counted /= moved] of
+        [] -> pure ()
+        drifted -> Left ("the processes exchanging " <> T.intercalate ", " (map UUID.toText drifted) <> " are not the ones they were")
+    inserts <- traverse insertOf rows
+    replaceActivities unitConfig inserts db
+  where
+    stillHolds :: (UUID.UUID, NamedSubcompartment, UUID.UUID, Int) -> Either Text ()
+    stillHolds (flow, place, target, _) = case (M.lookup flow (dbBioFlows db), M.lookup target (dbBioFlows db)) of
+        (Just from, Just to)
+            | (compartmentName <$> bfCompartment from) == (compartmentName <$> bfCompartment to)
+            , bfUnitId from == bfUnitId to
+            , maybe False (sameSubcompartment place) (flowSubcompartment to) ->
+                Right ()
+        _ -> Left ("the flow " <> UUID.toText target <> " is no longer where " <> UUID.toText flow <> " was filed: " <> subcompartmentText place)
+    insertOf :: (ProcessId, Activity, [UUID.UUID]) -> Either Text ResolvedInsert
+    insertOf (pid, act, _) = do
+        key <- processKey db pid
+        pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
 {- | The rows an edit writes: the edited activity, and its siblings when the
 edit changes what belongs to the activity rather than to one product.
@@ -650,7 +719,7 @@ databaseOpFields = \case
     ParametersEdited parameterLines ->
         ["op" .= ("parameters" :: Text), "edits" .= map parameterLineJSON parameterLines]
     FlowsEdited flowLines ->
-        ["op" .= ("flows" :: Text), "edits" .= [object ["flow" .= UUID.toText flow, "cas" .= casText cas, "before" .= before] | FlowLine flow cas before <- flowLines]]
+        ["op" .= ("flows" :: Text), "edits" .= map flowLineJSON flowLines]
 
 {- | The verb of a write, another one when a process states something about
 itself: an engine too old to keep that would drop the unknown field without a
@@ -791,12 +860,25 @@ parseParameterLine = withObject "parameter edit" $ \e ->
             Just Null -> pure (Prior Nothing)
             Just earlier -> Prior . Just <$> parseParameter earlier
 
+flowLineJSON :: FlowLine -> Value
+flowLineJSON = \case
+    CasLine flow cas before -> object ["flow" .= UUID.toText flow, "cas" .= casText cas, "before" .= before]
+    SubcompartmentLine flow place target moved -> object ["flow" .= UUID.toText flow, "subcompartment" .= subcompartmentText place, "into" .= UUID.toText target, "moved" .= moved]
+
+-- | A line says one thing: a CAS number or a subcompartment, never both.
 parseFlowLine :: Value -> Parser FlowLine
 parseFlowLine = withObject "flow edit" $ \e -> do
     flow <- e .: "flow" >>= flowIn
-    stated <- e .: "cas"
-    cas <- maybe (fail ("not a CAS number: " <> T.unpack stated)) pure (validCas (readCas stated))
-    FlowLine flow cas <$> e .:? "before" .!= CasAbsent
+    case (KM.member "cas" e, KM.member "subcompartment" e) of
+        (True, False) -> do
+            stated <- e .: "cas"
+            cas <- maybe (fail ("not a CAS number: " <> T.unpack stated)) pure (validCas (readCas stated))
+            CasLine flow cas <$> e .:? "before" .!= CasAbsent
+        (False, True) -> do
+            stated <- e .: "subcompartment"
+            place <- maybe (fail ("not a subcompartment: " <> T.unpack stated)) pure (readSubcompartment stated)
+            SubcompartmentLine flow place <$> (e .: "into" >>= flowIn) <*> e .: "moved"
+        _ -> fail "a flow edit gives a CAS number or a subcompartment, and only one of them"
 
 {- | A parameter as the journal keeps it: a value or a formula, never both. A
 formula's value is not kept: it is computed again from the formula on replay.

@@ -66,6 +66,7 @@ module Database.Author (
     -- * Editing an inventory in place
     ExchangeSelector (..),
     ExchangeEdit (..),
+    FlowEdit (..),
     AmountFrom (..),
     SpreadEdit (..),
     ActivityText (..),
@@ -109,7 +110,7 @@ import qualified Data.Vector as V
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
-import SubstanceRegistry (Cas (..))
+import SubstanceRegistry (CASNumber, Cas (..))
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -122,6 +123,7 @@ import Types (
     ExchangeLocation (..),
     ExchangeProperties (..),
     Medium (..),
+    NamedSubcompartment,
     Parameter (..),
     ParameterDefinition (..),
     Price (..),
@@ -650,6 +652,15 @@ replacing one is stated in the numbers of the new amount.
 -}
 data SpreadEdit = KeepSpread | ReplaceSpread Uncertainty | RemoveSpread
     deriving (Eq, Show)
+
+-- | One correction of a flow, as the domain takes it.
+data FlowEdit
+    = -- | Give the flow this CAS number.
+      SetCas UUID.UUID CASNumber
+    | {- | File the flow's exchanges at this subcompartment: hand them to the flow the
+      database files there under the same name, medium and unit.
+      -}
+      SetSubcompartment UUID.UUID NamedSubcompartment
 
 {- | One change to an activity: a line of its inventory, one of its texts, or
 one of its parameters. Edits apply in the order given, so removing a line and

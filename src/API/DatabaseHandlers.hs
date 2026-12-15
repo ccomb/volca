@@ -1070,7 +1070,7 @@ parametersReportToAPI report =
         , prsWarnings = prWarnings report
         }
 
--- | Give flows of a database a CAS number.
+-- | Give flows of a database a CAS number, or file them at a subcompartment.
 editFlowsHandler :: Text -> FlowsEditRequest -> AppM FlowsEditResponse
 editFlowsHandler dbName req = do
     guardMutation
@@ -1085,6 +1085,8 @@ flowsReportToAPI report =
     FlowsEditResponse
         { fosCasSet = map UUID.toText (frCasSet report)
         , fosCasUnchanged = map UUID.toText (frCasUnchanged report)
+        , fosSubcompartmentSet = map UUID.toText (frSubcompartmentSet report)
+        , fosSubcompartmentUnchanged = map UUID.toText (frSubcompartmentUnchanged report)
         , fosTransient = not (frPersisted report)
         , fosWarnings = frWarnings report
         }

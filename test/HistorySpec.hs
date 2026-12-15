@@ -14,7 +14,7 @@ import Database.History
 import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
 import SubstanceRegistry (Cas (..), readCas, validCas)
 import TestHelpers (modelDividingBy)
-import Types (AllocationProperty (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
+import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
 
 bread :: AuthoredActivity
 bread =
@@ -72,9 +72,13 @@ spec = describe "Database.History" $ do
                        , ("Deleted 1 process", ["\"a_b\""])
                        ]
 
+    it "says where a flow was filed, and in how many exchanges" $
+        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine flowId (NamedSubcompartment "in ground") flowId 3]))])
+            `shouldBe` [("Corrected 1 flow", [UUID.toText flowId <> " filed in ground, in 3 exchanges"])]
+
     it "says the CAS number a flow was given, and the one it replaced when there was one" $ do
         cas <- maybe (fail "not a CAS number") pure (validCas (readCas "7446-09-5"))
-        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [FlowLine flowId cas (readCas "0"), FlowLine flowId cas CasAbsent]))])
+        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [CasLine flowId cas (readCas "0"), CasLine flowId cas CasAbsent]))])
             `shouldBe` [
                            ( "Corrected 2 flows"
                            ,

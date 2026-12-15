@@ -106,7 +106,7 @@ import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), 
 import Service.Compare (Cascade (..), Rung (..), Sides (..), cascadeWith, close, pairOn, refusing)
 import SubstanceRegistry (CASNumber, statedCas, validCas)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeNameKeepUnit)
-import Types (Medium, mediumText)
+import Types (Medium, mediumText, readSubcompartment)
 import UnitConversion (UnitConfig, UnitReading (..), canonicalUnitFor, convertOntoFactorBasis, isKnownUnit, readUnit)
 
 -- | The reference data a comparison reads names and units through.
@@ -648,9 +648,7 @@ compartmentKey cmap c =
     folded :: Text -> Text
     folded = T.toCaseFold . T.strip
     wholeMedium :: Text -> Text
-    wholeMedium s
-        | s `elem` ["unspecified", "(unspecified)"] = T.empty
-        | otherwise = s
+    wholeMedium s = maybe T.empty (const s) (readSubcompartment s)
 
 judge :: UnitConfig -> Sides MethodCF -> Verdict
 judge cfg pair = maybe Unconvertible verdictOn (comparedValues cfg pair)

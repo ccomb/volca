@@ -88,6 +88,7 @@ import Types (
     FileReading (..),
     LocationSource (..),
     Medium (..),
+    NamedSubcompartment (..),
     Parameter (..),
     ParameterDefinition (..),
     Price (..),
@@ -408,13 +409,23 @@ spec = do
                 Right db -> M.member supplierProdId (dbWasteFlows db) `shouldBe` True
 
         it "gives a flow its CAS number" $
-            case replayJournal ctx [event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent])] of
+            case replayJournal ctx [event (FlowsEdited [CasLine co2Id co2Cas CasAbsent])] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> flowCasIn db co2Id `shouldBe` [CasValid co2Cas]
 
         it "refuses a CAS number for a flow the database no longer holds" $
-            replayOutcome ctx [event (FlowsEdited [FlowLine methaneId methaneCas CasAbsent])]
+            replayOutcome ctx [event (FlowsEdited [CasLine methaneId methaneCas CasAbsent])]
                 `shouldSatisfy` failsWith (UUID.toText methaneId)
+
+        it "refuses a subcompartment line whose receiving flow is not filed there" $
+            replayOutcome ctx [event (FlowsEdited [SubcompartmentLine co2Id (NamedSubcompartment "in ground") methaneId 1])]
+                `shouldSatisfy` failsWith "is no longer where"
+
+        it "refuses a journal line giving both a CAS number and a subcompartment, or a subcompartment that names none" $ do
+            (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"cas\":\"124-38-9\",\"subcompartment\":\"in ground\",\"into\":\"00000000-0000-0000-0000-000000000064\",\"moved\":1}]}" :: Maybe JournalEvent)
+                `shouldBe` Nothing
+            (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"subcompartment\":\"(unspecified)\",\"into\":\"00000000-0000-0000-0000-000000000064\",\"moved\":1}]}" :: Maybe JournalEvent)
+                `shouldBe` Nothing
 
         it "refuses a journal line whose CAS number is not one" $
             (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"cas\":\"0\"}]}" :: Maybe JournalEvent)
@@ -685,7 +696,8 @@ richEvents =
     , event retexted
     , event parametrised
     , event databaseParameters
-    , event (FlowsEdited [FlowLine co2Id co2Cas CasAbsent, FlowLine methaneId methaneCas (readCas "0")])
+    , event (FlowsEdited [CasLine co2Id co2Cas CasAbsent, CasLine methaneId methaneCas (readCas "0")])
+    , event (FlowsEdited [SubcompartmentLine co2Id (NamedSubcompartment "in ground") methaneId 2])
     , event repriced
     , event dryMassed
     , event wetMassed

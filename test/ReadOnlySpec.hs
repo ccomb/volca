@@ -146,7 +146,7 @@ mutatingHandlers =
     , ("edit-activities", run (editActivitiesHandler "nope" (ActivitiesEditRequest [] Nothing Nothing)))
     , ("supply-missing", run (supplyMissingHandler "nope" (SupplyMissingRequest "barley" Nothing "a_b" Nothing Nothing)))
     , ("edit-database-parameters", run (editDatabaseParametersHandler "nope" (ParametersEditRequest [] [] Nothing Nothing)))
-    , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] Nothing Nothing)))
+    , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] [] Nothing Nothing)))
     , ("save-scenario", run (saveScenarioHandler "nope" "high salt" (ScenarioSaveRequest [])))
     , ("drop-scenario", run (dropScenarioHandler "nope" "high salt"))
     , ("set-data-path", run (setDataPathHandler "nope" Null))
