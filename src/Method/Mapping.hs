@@ -21,6 +21,10 @@ module Method.Mapping (
     viewFor,
     flowMediumSub,
     isExclusionCF,
+    isLiteralCF,
+    LineSubject (..),
+    Selector (..),
+    lineSubject,
     expandPatternCF,
     dropExcludedMappings,
     exclusionWarning,
@@ -422,6 +426,13 @@ isExclusionCF :: MethodCF -> Bool
 isExclusionCF cf = case lineSubject cf of
     Exception _ -> True
     Factor _ -> False
+
+-- | A line that gives a factor to one flow by its name: neither a family nor an exception.
+isLiteralCF :: MethodCF -> Bool
+isLiteralCF cf = case lineSubject cf of
+    Factor (Named _) -> True
+    Factor (Prefixed _) -> False
+    Exception _ -> False
 
 -- | What a method line's substance cell selects, read from its markers.
 data LineSubject

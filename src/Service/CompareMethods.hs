@@ -101,7 +101,7 @@ import API.Types (
     UnconvertibleFactor (..),
     ValueReading (..),
  )
-import Method.Mapping (isExclusionCF, isPatternCF, patternPrefix, viewFor)
+import Method.Mapping (LineSubject (..), Selector (..), isExclusionCF, isLiteralCF, lineSubject, patternPrefix, viewFor)
 import Method.Types (Compartment (..), CompartmentMap (..), FlowDirection (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), Subcompartment (..), normalizeCompartment, redirectTarget)
 import Service.Compare (Cascade (..), Rung (..), Sides (..), cascadeWith, close, pairOn, refusing)
 import SubstanceRegistry (CASNumber, statedCas, validCas)
@@ -252,7 +252,7 @@ profileCategory ctx m =
         , cpfLocatedInNameCount = length (filter ((== InName) . rlFrom) located)
         , cpfLocationCount = S.size (S.fromList (map rlCode located))
         , cpfZeroCount = length (filter ((== 0) . mcfValue) cfs)
-        , cpfPatternCount = length (filter (\cf -> isPatternCF cf || isExclusionCF cf) cfs)
+        , cpfPatternCount = length (filter (not . isLiteralCF) cfs)
         , cpfDuplicates = [DuplicateFactors{dfxMatch = afxMatch a, dfxFactors = afxBase a} | a <- ccpAmbiguous (compareCategories ctx (Sides noCrossing noCrossing) SameMethodName (Sides m m))]
         }
   where
@@ -463,12 +463,12 @@ keyedFactor ctx crossing cf =
     place = placeOf (cmcCompartments ctx) crossing (rlCode <$> location) cf
     -- Pattern and exclusion rows select flows rather than name a substance: only their prefix keys them.
     ordinary :: Maybe Substance -> Maybe FactorKey
-    ordinary substance = guard (not (isPatternCF cf || isExclusionCF cf)) >> (`FactorKey` place) <$> substance
+    ordinary substance = guard (isLiteralCF cf) >> (`FactorKey` place) <$> substance
     byPrefix :: Maybe Substance
-    byPrefix
-        | isExclusionCF cf = Just (ByPrefix Exclusion (patternPrefix cf))
-        | isPatternCF cf = Just (ByPrefix Pattern (patternPrefix cf))
-        | otherwise = Nothing
+    byPrefix = case lineSubject cf of
+        Exception _ -> Just (ByPrefix Exclusion (patternPrefix cf))
+        Factor (Prefixed _) -> Just (ByPrefix Pattern (patternPrefix cf))
+        Factor (Named _) -> Nothing
 
 factorRung :: FactorMatch -> Sides [Keyed] -> Rung Keyed
 factorRung rung = case rung of
