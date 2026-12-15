@@ -236,6 +236,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
 
+import BioRows (flowsStatingPlace)
 import Builtin (BuiltinMethod, BuiltinTable (BuiltinFlowSynonyms), builtinContent, builtinMethodContent, builtinMethodName, builtinMethods, builtinName)
 import Config
 import qualified Data.ByteString as BS
@@ -266,6 +267,7 @@ import Method.Mapping (
     RefusalReason,
     RegionalActivityWeights (..),
     Resolution,
+    SynonymSearch (..),
     buildMethodIndex,
     buildMethodSetTables,
     buildMethodTables,
@@ -283,10 +285,13 @@ import Method.Mapping (
     methodVocabulary,
     mtRegionalActivityWeights,
     mtRegionalizedCF,
+    mtStatedPlaceCF,
     projectRegionalFlows,
     readMappings,
     reweigh,
     spreadLocatedRows,
+    statedPlaceFactors,
+    statedPlacesUnnamed,
     withSynonymNames,
     zeroedMatchedCFs,
  )
@@ -1249,17 +1254,20 @@ buildMethodTablesFor manager dbName collection db method = do
     -- question; a method whose CFs are all region-tagged would be left with none.
     -- The loader warns when such a name matches no method.
     globalMethods <- maybe [] mcUnregionalized <$> getMethodCollection manager (unCollectionName collection)
-    let !raw0 = buildMethodTables (Placing cmap (withSynonymNames (fromMaybe emptySynonymDB (dbSynonymDB db)) vocabulary)) unitConfig energyDensities expanded
+    let synDB = fromMaybe emptySynonymDB (dbSynonymDB db)
+        placing = Placing cmap (withSynonymNames synDB vocabulary)
+        !raw0 = buildMethodTables placing unitConfig energyDensities expanded
         !raw =
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
-                else raw0
+                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace db) (methodFactors method)}
         !withBroadcast = fillBroadcastVector unitConfig mUnits mFlows raw
         -- Precompute per-activity weights for regionalized methods so subsequent
         -- scoring is a dot product instead of one biosphere-triple walk per pid.
         !tables = fillRegionalActivityWeights unitConfig mUnits mFlows db hier withBroadcast
     mapM_ (reportProgress Warning) (contestedWarning (contestedFactors cmap mUnits raw expanded))
     mapM_ (reportProgress Warning) (regionalGapWarning (mtRegionalActivityWeights tables))
+    mapM_ (reportProgress Warning) (unnamedPlaceWarning (statedPlacesUnnamed hier db tables))
     mapM_
         (reportProgress Warning)
         (zeroedWarning mUnits (zeroedMatchedCFs unitConfig mUnits mFlows withBroadcast))
@@ -1309,6 +1317,15 @@ buildMethodTablesFor manager dbName collection db method = do
                     <> "(after walking parent regions and universal broadcast). "
                     <> "Samples: "
                     <> show (take 3 [(show fid, T.unpack loc) | (fid, Location loc) <- missing])
+
+    unnamedPlaceWarning :: [(UUID, Location)] -> Maybe String
+    unnamedPlaceWarning [] = Nothing
+    unnamedPlaceWarning unnamed =
+        Just . lcia $
+            show (length unnamed)
+                <> " (flow, place) pair(s) where a line states a place the method names no factor at, "
+                <> "for a substance it names places for: those lines read no factor named with a place. Samples: "
+                <> show (take 3 [(show fid, T.unpack loc) | (fid, Location loc) <- unnamed])
 
     -- A CF that matched (broadcast or regionalized) but cannot be
     -- unit-converted scores an (intentional) 0 - refusing wrong-dimension data

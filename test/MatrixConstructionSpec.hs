@@ -329,12 +329,13 @@ spec = do
                     VU.length (dbBiosphereTriples db) `shouldBe` 0
 
     describe "Biosphere rows of lines that state a place" $ do
-        it "gives a line stating a place other than its process's a row of its own" $ do
+        it "gives a line stating a place, its process's included, a row of its own" $ do
             -- A process at RER emits one flow on four lines: stating no place,
-            -- the globe, its own place, and FR. Only the FR line stands apart;
+            -- the globe, its own place, and FR. The two that state a place stand
+            -- apart, since a method naming its places reads a stated place only;
             -- the inventory still holds the flow once, all four amounts summed.
             db <- placedLines "RER" "ammonia" [("", 1), ("GLO", 2), ("RER", 4), ("FR", 8)]
-            V.toList (dbBiosphereOrder db) `shouldBe` [BioRow placedFlow Nothing, BioRow placedFlow (Just "FR")]
+            V.toList (dbBiosphereOrder db) `shouldBe` [BioRow placedFlow Nothing, BioRow placedFlow (Just "FR"), BioRow placedFlow (Just "RER")]
             biosphereFlowIds db `shouldBe` [placedFlow]
             applyBiosphereMatrix db (VU.singleton 1) `shouldBe` M.singleton placedFlow 15
 
@@ -343,7 +344,7 @@ spec = do
             -- lines are French, a line stating a place keeps it.
             db <- placedLines "DE" "Ammonia, FR" [("", 1), ("GLO", 2), ("DE", 4), ("IT", 8)]
             applyBiosphereMatrixByRow db (VU.singleton 1)
-                `shouldBe` M.fromList [(BioRow placedFlow Nothing, 4), (BioRow placedFlow (Just "FR"), 3), (BioRow placedFlow (Just "IT"), 8)]
+                `shouldBe` M.fromList [(BioRow placedFlow (Just "DE"), 4), (BioRow placedFlow (Just "FR"), 3), (BioRow placedFlow (Just "IT"), 8)]
             atHome <- placedLines "FR" "Ammonia, FR" [("", 1)]
             V.toList (dbBiosphereOrder atHome) `shouldBe` [BioRow placedFlow (Just "FR")]
 

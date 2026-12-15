@@ -86,6 +86,7 @@ import Method.Mapping (
     applyLongTermMode,
     computeLCIAScoreFromTables,
     inventoryContributions,
+    placedFactors,
     processContributionsFromTables,
     regionalizedContributionsCrossDB,
     regionalizedProcessContributions,
@@ -388,7 +389,7 @@ a flow occurs. One that carries none is not evidence that the method has none:
 it is evidence about that database's flows.
 -}
 anyRegionalized :: [Participant MethodTables] -> Bool
-anyRegionalized = not . all (M.null . mtRegionalizedCF . partTables)
+anyRegionalized = any (placedFactors . partTables)
 
 {- | The activities that made that score, each with what it contributed.
 

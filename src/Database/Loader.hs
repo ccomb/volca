@@ -770,6 +770,8 @@ History of manual bumps:
      the place its flow's name ends in ("Ammonia, FR"). The geographies table
      the binary carries decides what such a place is, so the signature also
      follows its codes. Nothing changes type.
+- 114: an elementary line that states its process's place keeps it on its row,
+     which a method naming its places reads. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -777,7 +779,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 113
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 114
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
