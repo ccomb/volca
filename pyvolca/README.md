@@ -1188,7 +1188,8 @@ release declared (see `set_release`) is named as such.
 
 ``metadata=False`` returns the file alone. A modified database (see
 `DatabaseInfo.modified`) keeps its metadata, which carry
-``CHANGES.md``, the report of every change and its reason: pyvolca
+``CHANGES.md``, the report of every change and its reason, and
+``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
 asks for them anyway and warns that it did. ``package="ro-crate"``
 asks for the default by name, with a `DeprecationWarning`; it
 keeps working until pyvolca 1.0 removes it.

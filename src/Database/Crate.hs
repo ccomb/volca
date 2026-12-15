@@ -15,6 +15,9 @@ module Database.Crate (
     CrateInput (..),
     RenamedFlows (..),
     Changes (..),
+    Shipped (..),
+    Replays (..),
+    journalFile,
     MadeFrom (..),
     Identity (..),
     Division (..),
@@ -141,10 +144,12 @@ data RenamedFlows = RenamedFlows
     }
 
 {- | What a database was made from, named by digest so a reader can tell two
-deliveries of it apart: its own files, or a parent and the model dividing it.
+deliveries of it apart: its own files, with the journal of its changes when it
+ships one, or a parent and the model dividing it. A child ships no journal: its
+package gives its parent and its model.
 -}
 data MadeFrom
-    = ReadFrom !Identity
+    = ReadFrom !Identity !(Maybe Shipped)
     | DividedFrom !Division
 
 {- | A database read from files, by SHA-256 digest: the files, the patches its
@@ -183,18 +188,40 @@ data Changes = Changes
     , chOriginalRelease :: !(Maybe Release)
     }
 
+{- | A database's journal of changes as its package ships it: the lines as
+the engine wrote them, the engine that exported them, and what they replay
+on. Another engine makes the database again from them, where it holds what
+they replay on.
+-}
+data Shipped = Shipped
+    { shLines :: !BL.ByteString
+    -- ^ As written, a line cut short by a crash included: the arrival drops it as this engine does
+    , shEngine :: !Text
+    , shReplays :: !Replays
+    }
+
+{- | What a journal replays on: nothing, for a database its journal wrote
+whole, or the files of the original it changes, by the original's name in the
+engine that exported it. The arrival must hold them read and patched as the
+package's identity says.
+-}
+data Replays
+    = OnNothing
+    | OnOriginal !Text
+
 metadataFile :: FilePath
 metadataFile = "ro-crate-metadata.json"
 
 -- | The files a package may carry beside its export, which the export's own name must not take.
 reservedFiles :: [FilePath]
-reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile, renamingFile]
+reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, journalFile, modelFile, traceFile, renamingFile]
 
-previewFile, reportFile, changesFile, licenceFile, modelFile, traceFile :: FilePath
+previewFile, reportFile, changesFile, licenceFile, journalFile, modelFile, traceFile :: FilePath
 previewFile = "ro-crate-preview.html"
 reportFile = "EXPORT-REPORT.json"
 changesFile = "CHANGES.md"
 licenceFile = "LICENCE.txt"
+journalFile = "journal.jsonl"
 modelFile = "system-model.toml"
 traceFile = "allocation.csv"
 
@@ -227,19 +254,22 @@ licenceText = \case
     LicenceOwn own -> Just (ownText own)
 
 -- | The files beside the export and its description, each with its content.
-companions :: CrateInput -> [(FilePath, Text)]
-companions input = (reportFile, report) : changed <> divided <> [(renamingFile, rfReport renamed) | Just renamed <- [ciRenamedAfter input]]
+companions :: CrateInput -> [(FilePath, BL.ByteString)]
+companions input = (reportFile, report) : changed <> made <> [(renamingFile, utf8 (rfReport renamed)) | Just renamed <- [ciRenamedAfter input]]
   where
     -- Every note, every item: the answer's headers keep only what fits in them.
-    report = T.decodeUtf8 (BL.toStrict (encodePretty (ExportReport (ciNotes input) 0)))
+    report = encodePretty (ExportReport (ciNotes input) 0)
     changed = case ciChanges input of
         -- An unchanged database's package keeps the one file engines already read.
         Nothing -> []
-        Just changes -> (changesFile, chReport changes) : [(licenceFile, text) | Just text <- [licenceText (ciLicence input)]]
-    -- The model as its author wrote it, comments and all, never written again from what was read.
-    divided = case ciMadeFrom input of
-        ReadFrom _ -> []
-        DividedFrom division -> [(modelFile, smText (dvModel division)), (traceFile, traceCsv (dvTrace division))]
+        Just changes -> (changesFile, utf8 (chReport changes)) : [(licenceFile, utf8 text) | Just text <- [licenceText (ciLicence input)]]
+    made = case ciMadeFrom input of
+        ReadFrom _ shipped -> [(journalFile, shLines s) | Just s <- [shipped]]
+        -- The model as its author wrote it, comments and all, never written again from what was read.
+        DividedFrom division -> [(modelFile, utf8 (smText (dvModel division))), (traceFile, utf8 (traceCsv (dvTrace division)))]
+
+utf8 :: Text -> BL.ByteString
+utf8 = BL.fromStrict . T.encodeUtf8
 
 -- | Where the export sits in the package, and what kind of file it is.
 data Payload = Payload
@@ -341,6 +371,7 @@ cratePreview name input =
             <> ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
             <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [ciRenamedAfter input]]
             <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made to the original, and its reason.</li>" | Just _ <- [ciChanges input]]
+            <> ["<li><code>" <> T.pack journalFile <> "</code>: the same changes as VoLCA replays them, so another VoLCA makes the database again with its history.</li>" | Just _ <- [shippedOf input]]
             <> ["</ul>", "</body>", "</html>"]
   where
     licenceLine :: Licence -> Text
@@ -399,7 +430,7 @@ packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> Extent -> 
 packageExport name input extent payload = zipStreamed (ciPublished input) extent $ do
     measuring <- lift (newMutVar (Measuring hashInit 0))
     yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
-    yieldMany [(file, ZipDataByteString (BL.fromStrict (T.encodeUtf8 text))) | (file, text) <- companions input <> [(previewFile, cratePreview name input)]]
+    yieldMany [(file, ZipDataByteString bytes) | (file, bytes) <- companions input <> [(previewFile, utf8 (cratePreview name input))]]
     Measuring context size <- lift (readMutVar measuring)
     yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input (Measured size (T.pack (show (hashFinalize context)))))))
   where
@@ -414,7 +445,7 @@ crateMetadata :: Text -> CrateInput -> Measured -> Value
 crateMetadata name input measured =
     object
         [ "@context" .= [A.String "https://w3id.org/ro/crate/1.2/context", object ["sha256" .= ("https://w3id.org/ro/terms#sha256" :: Text)]]
-        , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap originalEntities (ciChanges input) <> madeFromEntities)
+        , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap (originalEntities replayedOriginal replaysOn) (ciChanges input) <> madeFromEntities)
         ]
   where
     Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (ciFormat input)
@@ -443,18 +474,52 @@ crateMetadata name input measured =
                 <> ["citation" .= ref originalId | Just _ <- [ciChanges input]]
                 <> maybe [] (\l -> ["license" .= ref l]) (licenceId (ciLicence input))
                 <> case ciMadeFrom input of
-                    ReadFrom identity -> ["additionalProperty" .= refs (fst (identityProperties "#" identity))]
+                    ReadFrom identity _ -> ["additionalProperty" .= refs (fst (identityProperties "#" identity))]
                     DividedFrom division ->
                         ["conformsTo" .= ref processRunCrate, "mentions" .= ref divisionId]
                             <> ["additionalProperty" .= ref ownJournalId | Just _ <- [dvJournal division]]
 
     madeFromEntities :: [Value]
     madeFromEntities = case ciMadeFrom input of
-        ReadFrom identity -> snd (identityProperties "#" identity)
+        ReadFrom identity shipped' -> snd (identityProperties "#" identity) <> foldMap (\s -> [engineEntity (shEngine s), replaysEntity s]) shipped'
         DividedFrom division -> divisionEntities path division <> [property ownJournalId "journal sha256" (A.String digest) | Just digest <- [dvJournal division]]
 
     ownJournalId :: Text
     ownJournalId = "#journal-sha256"
+
+    shipped :: Maybe Shipped
+    shipped = shippedOf input
+
+    replayedOriginal :: Maybe Text
+    replayedOriginal = case shReplays <$> shipped of
+        Just (OnOriginal registered) -> Just registered
+        Just OnNothing -> Nothing
+        Nothing -> Nothing
+
+    -- Read and patched as the root's identity says: one property each, which the original refers to.
+    replaysOn :: [Text]
+    replaysOn = case ciMadeFrom input of
+        ReadFrom identity _ -> "#reading" : ["#patches-sha256" | Just _ <- [idPatches identity]]
+        DividedFrom _ -> []
+
+    journalFields :: Shipped -> [(A.Key, Value)]
+    journalFields s =
+        [ "description" .= ("The journal of changes this database is made of, one line per change, as VoLCA writes it. Replayed on " <> replayedOn <> ", it makes the database again, with its history. A relink mapping the database was loaded with is not part of it." :: Text)
+        , "creator" .= ref engineId
+        , "additionalProperty" .= ref replaysId
+        ]
+            <> ["isBasedOn" .= ref originalId | OnOriginal _ <- [shReplays s], Just _ <- [ciChanges input]]
+      where
+        replayedOn :: Text
+        replayedOn = case shReplays s of
+            OnNothing -> "an empty database, its dependencies loaded"
+            OnOriginal _ -> "the files of the original, read as the original says, its dependencies loaded"
+
+    replaysEntity :: Shipped -> Value
+    replaysEntity s = property replaysId "replays on" (A.String (case shReplays s of OnNothing -> "nothing"; OnOriginal _ -> "original"))
+
+    replaysId :: Text
+    replaysId = "#journal-replays-on"
 
     file :: Value
     file =
@@ -481,21 +546,20 @@ crateMetadata name input measured =
             <> T.pack changesFile
             <> " lists every change and its reason."
 
-    companion :: (FilePath, Text) -> Value
-    companion (companionPath, text) =
+    companion :: (FilePath, BL.ByteString) -> Value
+    companion (companionPath, bytes) =
         object $
             [ "@id" .= companionPath
             , "@type" .= ("File" :: Text)
             , "encodingFormat" .= mediaTypeOf companionPath
-            , "contentSize" .= show (BS.length bytes)
-            , "sha256" .= digestOf (BL.fromStrict bytes)
+            , "contentSize" .= show (BL.length bytes)
+            , "sha256" .= digestOf bytes
             ]
                 <> ["about" .= ref (T.pack path) | companionPath == reportFile]
                 <> ["description" .= ("Every note the export made, each with every item it names, by level." :: Text) | companionPath == reportFile]
                 <> ["description" .= traceDescription | companionPath == traceFile]
                 <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [ciRenamedAfter input]]
-      where
-        bytes = T.encodeUtf8 text
+                <> concat [journalFields s | companionPath == journalFile, Just s <- [shipped]]
 
     mediaTypeOf :: FilePath -> Text
     mediaTypeOf companionPath
@@ -504,6 +568,7 @@ crateMetadata name input measured =
         | companionPath == modelFile = "application/toml"
         | companionPath == traceFile = "text/csv"
         | companionPath == renamingFile = "text/csv"
+        | companionPath == journalFile = "application/jsonl"
         | otherwise = "text/plain"
 
     renamedSentence :: RenamedFlows -> Text
@@ -520,13 +585,29 @@ crateMetadata name input measured =
 originalId :: Text
 originalId = "#original"
 
--- | The original a modified database was made from, as its package cites it.
-originalEntities :: Changes -> [Value]
-originalEntities changes =
-    [ object $
-        ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (chOriginal changes) releaseName (chOriginalRelease changes)]
+{- | The original a modified database was made from, as its package cites it.
+When the journal replays on it, the original also gives its name in the engine
+that exported it, its system model, and the reading and patches of the root,
+which it is read with.
+-}
+originalEntities :: Maybe Text -> [Text] -> Changes -> [Value]
+originalEntities registered readWith changes =
+    object
+        ( ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (chOriginal changes) releaseName (chOriginalRelease changes)]
             <> ["version" .= releaseVersion release | Just release <- [chOriginalRelease changes]]
-    ]
+            <> ["identifier" .= name | Just name <- [registered]]
+            <> ["additionalProperty" .= refs (map fst model <> readWith) | Just _ <- [registered]]
+        )
+        : [property propertyId "system model" (A.String value) | Just _ <- [registered], (propertyId, value) <- model]
+  where
+    model :: [(Text, Text)]
+    model = [(originalId <> "-system-model", value) | Just value <- [releaseSystemModel =<< chOriginalRelease changes]]
+
+-- | The journal a package ships, which only a database read from its own files or journal has.
+shippedOf :: CrateInput -> Maybe Shipped
+shippedOf input = case ciMadeFrom input of
+    ReadFrom _ shipped -> shipped
+    DividedFrom _ -> Nothing
 
 {- | An identity as properties, each id under the prefix, and the ids the
 holder refers to them by.
@@ -565,13 +646,7 @@ divisionEntities payloadPath division =
         , "result" .= refs [T.pack payloadPath, T.pack traceFile]
         ]
             <> ["startTime" .= iso8601Show made | Just made <- [dvMade division]]
-    , object
-        [ "@id" .= engineId
-        , "@type" .= ("SoftwareApplication" :: Text)
-        , "name" .= ("VoLCA" :: Text)
-        , "url" .= ("https://volca.run" :: Text)
-        , "softwareVersion" .= dvEngine division
-        ]
+    , engineEntity (dvEngine division)
     , object
         [ "@id" .= parentId
         , "@type" .= ("Dataset" :: Text)
@@ -587,6 +662,17 @@ divisionEntities payloadPath division =
     model = dvModel division
 
     (ids, parentProperties) = identityProperties (parentId <> "-") (dvParentIdentity division)
+
+-- | The engine that made what a package holds, by its version.
+engineEntity :: Text -> Value
+engineEntity version =
+    object
+        [ "@id" .= engineId
+        , "@type" .= ("SoftwareApplication" :: Text)
+        , "name" .= ("VoLCA" :: Text)
+        , "url" .= ("https://volca.run" :: Text)
+        , "softwareVersion" .= version
+        ]
 
 ref :: Text -> Value
 ref target = object ["@id" .= target]

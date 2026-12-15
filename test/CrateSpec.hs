@@ -47,7 +47,7 @@ input licence =
         , ciRequires = [Declared ecoinvent]
         , ciFormat = EcoSpold2
         , ciChanges = Nothing
-        , ciMadeFrom = ReadFrom sources
+        , ciMadeFrom = ReadFrom sources Nothing
         , ciRenamedAfter = Nothing
         , ciNotes = []
         , ciSoftware = Nothing
@@ -283,6 +283,41 @@ spec = do
         it "reads back as its export alone, requiring no more than it did" $ do
             bytes <- packaged
             fmap (fmap (\p -> (oPayload p, oLicence p, oRequires p))) <$> opened bytes `shouldReturn` Right (Just (payload, own, [Declared ecoinvent]))
+
+    describe "a package shipping its journal" $ do
+        let original = Release{releaseName = "Bakery data", releaseVersion = "2025", releaseSystemModel = Just "cut-off"}
+            -- The last line was cut by a crash inside a character: it goes as written.
+            journal = "{\"v\":1,\"at\":\"2026-12-01T10:00:00Z\",\"op\":\"edit\"}\n{\"note\":\"caf\195"
+            shipping replays = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Just original}, ciMadeFrom = ReadFrom sources{idPatches = Just "a1b2"} (Just (Shipped journal "0.21.0 (abc)" replays))}
+            onFiles = shipping (OnOriginal "bakery-2025")
+            onNothing = shipping OnNothing
+            replaysOn metadata = entity "#journal-replays-on" metadata >>= field "value"
+        it "carries the journal as written, beside the changes report" $ do
+            archive <- toArchive <$> packed "bread" onFiles
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "journal.jsonl", "EXPORT-REPORT.json", "ro-crate-preview.html"]
+            fromEntry <$> findEntryByPath "journal.jsonl" archive `shouldBe` Just journal
+
+        it "says what the journal replays on, and the engine that exported it" $ do
+            let metadata = crateMetadata "bread" onFiles measuredPayload
+                blank = crateMetadata "bread" onNothing measuredPayload
+            replaysOn metadata `shouldBe` Just (String "original")
+            replaysOn blank `shouldBe` Just (String "nothing")
+            (entity "journal.jsonl" metadata >>= field "isBasedOn") `shouldBe` Just (toJSON (KM.singleton "@id" (String "#original")))
+            (entity "journal.jsonl" blank >>= field "isBasedOn") `shouldBe` Nothing
+            (entity "#engine" metadata >>= field "softwareVersion") `shouldBe` Just (String "0.21.0 (abc)")
+
+        it "names the original as the arrival must read it, with the root's reading" $ do
+            let metadata = crateMetadata "bread" onFiles measuredPayload
+                blank = crateMetadata "bread" onNothing measuredPayload
+            (entity "#original" metadata >>= field "identifier") `shouldBe` Just (String "bakery-2025")
+            (entity "#original-system-model" metadata >>= field "value") `shouldBe` Just (String "cut-off")
+            (entity "#original" metadata >>= field "additionalProperty")
+                `shouldBe` Just (toJSON (map (KM.singleton "@id" . String) ["#original-system-model", "#reading", "#patches-sha256"]))
+            (entity "#original" blank >>= field "identifier") `shouldBe` Nothing
+
+        it "reads back as its export alone, the journal left in the package" $ do
+            bytes <- packed "bread" onNothing
+            fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
     describe "a child's package" $ do
         let modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = "bakery", chOriginalRelease = Nothing}}

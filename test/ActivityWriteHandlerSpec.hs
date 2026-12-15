@@ -60,9 +60,9 @@ import API.Types (
  )
 import App.Env (AppEnv (..), runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
-import Data.JournalFile (Author (..), sourceFrom)
+import Data.JournalFile (Author (..), journalPath, sourceFrom)
 import Database (buildDatabaseWithMatrices)
-import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, getDatabase, initDatabaseManager)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, editHome, getDatabase, initDatabaseManager)
 import Database.Upload (DatabaseFormat (..))
 import SharedSolver (createSharedSolver)
 import TestHelpers (drained, withDataDirAt)
@@ -706,6 +706,17 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                     let report = maybe "" (BSL.unpack . fromEntry) (findEntryByPath "CHANGES.md" (toArchive bytes))
                     report `shouldSatisfy` isInfixOf "not endorsed by the publisher of the original"
                     report `shouldSatisfy` isInfixOf "Reason: Measured on site"
+
+    it "ships the journal of a modified database in its package, as written" $
+        withWritableDb $ \env -> do
+            void (edit env "authored" supplierPid (setCo2 3 (Just "Measured on site")))
+            configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
+            home <- maybe (fail "no home") pure =<< maybe (pure Nothing) editHome (M.lookup "authored" configs)
+            written <- BSL.readFile (journalPath home)
+            packaged <- export env Nothing
+            case getResponse <$> packaged of
+                Left err -> expectationFailure ("expected a package: " <> showErr err)
+                Right bytes -> fromEntry <$> findEntryByPath "journal.jsonl" (toArchive bytes) `shouldBe` Just written
 
     it "exports a database nobody changed as it always did" $
         withWritableDb $ \env -> do
