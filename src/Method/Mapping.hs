@@ -397,7 +397,10 @@ them against the database – so a method can declare an open family of flows
 as one rule instead of a per-database list that silently goes stale.
 -}
 isPatternCF :: MethodCF -> Bool
-isPatternCF cf = not (isExclusionCF cf) && T.isSuffixOf "*" (mcfFlowName cf)
+isPatternCF cf = case lineSubject cf of
+    Factor (Prefixed _) -> True
+    Factor (Named _) -> False
+    Exception _ -> False
 
 {- | A row whose substance starts with @!@: an exception carved out of the
 patterns declared for the same impact category. Some open families have members
@@ -416,16 +419,50 @@ one flow, so excluding it would be the method contradicting itself rather than
 qualifying an open family.
 -}
 isExclusionCF :: MethodCF -> Bool
-isExclusionCF = T.isPrefixOf "!" . mcfFlowName
+isExclusionCF cf = case lineSubject cf of
+    Exception _ -> True
+    Factor _ -> False
+
+-- | What a method line's substance cell selects, read from its markers.
+data LineSubject
+    = -- | A line that gives a factor.
+      Factor !Selector
+    | -- | A line written with a leading @!@, see 'isExclusionCF'.
+      Exception !Selector
+
+-- | The text of a substance cell once its markers are read, in the case it was written.
+data Selector
+    = {- | No trailing @*@: a whole flow name. An exception still reads it as a
+      prefix, which a whole name is of nothing else (see 'isExclusionCF').
+      -}
+      Named !Text
+    | -- | A trailing @*@: the prefix of a family of names, see 'isPatternCF'.
+      Prefixed !Text
+
+{- | The one reading of a substance cell's markers. Exactly one @!@ is taken
+from its start and one @*@ from its end, so @"!!Foo"@ excepts names starting
+with @"!Foo"@ and @"Foo**"@ selects names starting with @"Foo*"@.
+-}
+lineSubject :: MethodCF -> LineSubject
+lineSubject cf = maybe (Factor (selector cell)) (Exception . selector) (T.stripPrefix "!" cell)
+  where
+    cell :: Text
+    cell = mcfFlowName cf
+    selector :: Text -> Selector
+    selector text = maybe (Named text) Prefixed (T.stripSuffix "*" text)
 
 {- | The case-insensitive name prefix a pattern or exclusion row selects on:
 the substance cell without its @!@ marker and without its trailing @*@.
 -}
 patternPrefix :: MethodCF -> Text
-patternPrefix = T.toCaseFold . dropStar . dropBang . mcfFlowName
-  where
-    dropBang t = fromMaybe t (T.stripPrefix "!" t)
-    dropStar t = fromMaybe t (T.stripSuffix "*" t)
+patternPrefix cf = T.toCaseFold $ case selectorOf (lineSubject cf) of
+    Named text -> text
+    Prefixed text -> text
+
+-- | What a line selects, whether it gives a factor or takes one back.
+selectorOf :: LineSubject -> Selector
+selectorOf (Factor s) = s
+selectorOf (Exception s) = s
 
 -- | The CAS registry number a flow states, if it states one.
 flowCas :: BiosphereFlow -> Maybe SR.CASNumber
@@ -3512,8 +3549,7 @@ methodVocabulary cmap cfs =
             S.fromList
                 [ (SR.NormName (normalizeName base), T.toCaseFold region, medium)
                 | cf <- cfs
-                , not (T.isSuffixOf "*" (mcfFlowName cf))
-                , let written = fromMaybe (mcfFlowName cf) (T.stripPrefix "!" (mcfFlowName cf))
+                , Named written <- [selectorOf (lineSubject cf)]
                 , (base, Just region) <- [extractLocationSuffix written]
                 , Just (medium, _) <- [cfMediumSub cmap cf]
                 ]
