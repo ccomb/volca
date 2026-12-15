@@ -1188,7 +1188,8 @@ release declared (see `set_release`) is named as such.
 
 ``metadata=False`` returns the file alone. A modified database (see
 `DatabaseInfo.modified`) keeps its metadata, which carry
-``CHANGES.md``, the report of every change and its reason: pyvolca
+``CHANGES.md``, the report of every change and its reason, and
+``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
 asks for them anyway and warns that it did. ``package="ro-crate"``
 asks for the default by name, with a `DeprecationWarning`; it
 keeps working until pyvolca 1.0 removes it.
@@ -2432,7 +2433,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None)`
 
 #### Properties
 

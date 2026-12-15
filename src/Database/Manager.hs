@@ -133,7 +133,6 @@ module Database.Manager (
     parentOf,
     systemModelOf,
     madeFrom,
-    shippedJournal,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -227,7 +226,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
-import Database.Crate (Division (..), Identity (..), MadeFrom (..), OriginalFiles (..), Replays (..), Shipped (..))
+import Database.Crate (Division (..), Identity (..), MadeFrom (..), Replays (..), Shipped (..))
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
@@ -3557,14 +3556,14 @@ modelOnParent manager configs config model = case parentOf configs config of
 
 {- | What a loaded database was made from, as its package names it: a child,
 its parent, model and the trace of each process back to the parent's blocks;
-any other database, its own sources.
+any other database, its own sources and the journal of its changes.
 -}
 madeFrom :: DatabaseManager -> LoadedDatabase -> IO (Either Text MadeFrom)
 madeFrom manager ld = runExceptT $ do
     configs <- liftIO $ readTVarIO (dmAvailableDbs manager)
     case dcReading config of
-        FromFiles _ -> ReadFrom <$> ExceptT (sourcesIdentity configs config)
-        FromJournal -> ReadFrom <$> liftIO (journalIdentity config)
+        FromFiles _ -> ReadFrom <$> ExceptT (sourcesIdentity configs config) <*> liftIO (shippedJournal (filesReplays configs config) config)
+        FromJournal -> ReadFrom <$> liftIO (journalIdentity config) <*> liftIO (shippedJournal OnNothing config)
         ByModel model -> do
             -- The parent may have been unloaded since the child was divided: loaded again, it is the one the child was divided from.
             mapM_ (ExceptT . loadDatabase manager) (parentOf configs config)
@@ -3633,46 +3632,30 @@ engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
 {- | The journal a database's package ships, so another engine can make the
-database again, with what it replays on: the files of the original, read as
-this database reads them, or nothing for a database its journal wrote whole,
-a copy of one included. A child ships none: its package gives its parent and
-its model. Nor does a database whose journal records no change.
+database again, with what it replays on. Nothing, when the journal records no
+change.
 -}
-shippedJournal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe Shipped))
-shippedJournal configs config = case dcReading config of
-    ByModel _ -> pure (Right Nothing)
-    FromJournal -> shipped OnNothing
-    FromFiles _ -> shipped $ case dcReading original of
-        FromJournal -> OnNothing
-        FromFiles _ -> onOriginal
-        ByModel _ -> onOriginal
+shippedJournal :: Replays -> DatabaseConfig -> IO (Maybe Shipped)
+shippedJournal replays config =
+    editHome config >>= \case
+        Nothing -> pure Nothing
+        Just home -> do
+            edited <- Journal.journalHasEntries home
+            if edited
+                then (\lines' -> Just (Shipped (BL.fromStrict lines') engineVersion replays)) <$> BS.readFile (Journal.journalPath home)
+                else pure Nothing
+
+{- | What the journal of a database read from files replays on: the files of
+the original, or nothing for a copy of a database its journal wrote whole.
+-}
+filesReplays :: M.Map Text DatabaseConfig -> DatabaseConfig -> Replays
+filesReplays configs config = case dcReading original of
+    FromJournal -> OnNothing
+    FromFiles _ -> OnOriginal (dcName original)
+    ByModel _ -> OnOriginal (dcName original)
   where
     original :: DatabaseConfig
     original = filesOwner configs config
-
-    -- Read and patched as 'sourcesIdentity' names them, so the arrival can tell its copy of the original apart.
-    onOriginal :: Replays
-    onOriginal =
-        OnOriginal
-            OriginalFiles
-                { ofName = dcName original
-                , ofReading = allocationKeyText (readingKey (dcReading config))
-                , ofPatches = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
-                }
-
-    shipped :: Replays -> IO (Either Text (Maybe Shipped))
-    shipped replays =
-        editHome config >>= \case
-            Nothing -> pure (Right Nothing)
-            Just home -> do
-                edited <- Journal.journalHasEntries home
-                if not edited
-                    then pure (Right Nothing)
-                    else do
-                        bytes <- BS.readFile (Journal.journalPath home)
-                        pure $ case TE.decodeUtf8' bytes of
-                            Left err -> Left ("The journal of " <> dcName config <> " is not valid UTF-8 (" <> T.pack (show err) <> "): its package cannot ship it.")
-                            Right lines' -> Right (Just (Shipped lines' engineVersion replays))
 
 -- | The digest of a database's journal, when it records a change.
 journalDigest :: DatabaseConfig -> IO (Maybe Text)
