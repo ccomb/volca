@@ -133,6 +133,7 @@ module Database.Manager (
     parentOf,
     systemModelOf,
     madeFrom,
+    shippedJournal,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -226,7 +227,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
-import Database.Crate (Division (..), Identity (..), MadeFrom (..))
+import Database.Crate (Division (..), Identity (..), MadeFrom (..), OriginalFiles (..), Replays (..), Shipped (..))
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
@@ -3316,7 +3317,7 @@ scoreBasis manager names (CollectionName collection) asked = do
     let (databases, methods) = basisOf (BasisSources configs (S.fromList journaled) methodConfigs methodEdited) names collection
     pure
         ScoreBasis
-            { sbEngine = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
+            { sbEngine = engineVersion
             , sbDatabases = databases
             , sbMethods = methods
             , sbSubstitutions = askedSubstitutions asked
@@ -3577,7 +3578,7 @@ madeFrom manager ld = runExceptT $ do
                         , dvParentIdentity = parentIdentity
                         , dvJournal = journal
                         , dvModel = model
-                        , dvEngine = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
+                        , dvEngine = engineVersion
                         , dvMade = (\(AddedAt at) -> at) <$> dcAdded config
                         , dvTrace = traceOf onParent (ldDatabase parent) (ldDatabase ld)
                         }
@@ -3624,6 +3625,54 @@ journalIdentity config = do
             , idJournal = journal
             , idReading = allocationKeyText (readingKey (dcReading config))
             }
+
+{- | This engine, as a package or a score names it: its version and the commit
+it was built from.
+-}
+engineVersion :: Text
+engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
+
+{- | The journal a database's package ships, so another engine can make the
+database again, with what it replays on: the files of the original, read as
+this database reads them, or nothing for a database its journal wrote whole,
+a copy of one included. A child ships none: its package gives its parent and
+its model. Nor does a database whose journal records no change.
+-}
+shippedJournal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe Shipped))
+shippedJournal configs config = case dcReading config of
+    ByModel _ -> pure (Right Nothing)
+    FromJournal -> shipped OnNothing
+    FromFiles _ -> shipped $ case dcReading original of
+        FromJournal -> OnNothing
+        FromFiles _ -> onOriginal
+        ByModel _ -> onOriginal
+  where
+    original :: DatabaseConfig
+    original = filesOwner configs config
+
+    -- Read and patched as 'sourcesIdentity' names them, so the arrival can tell its copy of the original apart.
+    onOriginal :: Replays
+    onOriginal =
+        OnOriginal
+            OriginalFiles
+                { ofName = dcName original
+                , ofReading = allocationKeyText (readingKey (dcReading config))
+                , ofPatches = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
+                }
+
+    shipped :: Replays -> IO (Either Text (Maybe Shipped))
+    shipped replays =
+        editHome config >>= \case
+            Nothing -> pure (Right Nothing)
+            Just home -> do
+                edited <- Journal.journalHasEntries home
+                if not edited
+                    then pure (Right Nothing)
+                    else do
+                        bytes <- BS.readFile (Journal.journalPath home)
+                        pure $ case TE.decodeUtf8' bytes of
+                            Left err -> Left ("The journal of " <> dcName config <> " is not valid UTF-8 (" <> T.pack (show err) <> "): its package cannot ship it.")
+                            Right lines' -> Right (Just (Shipped lines' engineVersion replays))
 
 -- | The digest of a database's journal, when it records a change.
 journalDigest :: DatabaseConfig -> IO (Maybe Text)

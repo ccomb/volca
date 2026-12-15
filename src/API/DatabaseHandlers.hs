@@ -249,7 +249,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Shipped, exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (chainRefusalSentence)
 import Database.Edit (
@@ -359,6 +359,7 @@ import Database.Manager (
     setUploadLicence,
     setUploadRelease,
     setupErrorMessage,
+    shippedJournal,
     systemModelOf,
     unitDefsUploadsDir,
     unloadCompartmentMappings,
@@ -1186,11 +1187,15 @@ exportDatabaseHandler dbName req = do
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req) (maybe M.empty idbOpenLcaProducts (M.lookup dbName indexed))) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
-            (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
+            (Just input, _) -> (Zipped, packageExport dbName input{ciChanges = keptJournal <$> ciChanges input, ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
         notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
+        -- Data renamed for another software, or holding aggregates, are no longer what the journal replays to.
+        keptJournal changes
+            | isJust targets || isJust aggregated = changes{chJournal = Nothing}
+            | otherwise = changes
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
@@ -1501,9 +1506,11 @@ crateInput manager ld fmt today modification = do
     licence <- fromMaybe LicenceUnstated <$> databaseLicence manager name
     history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
     made <- madeFrom manager ld
+    journal <- shippedJournal configs config
     pure $ do
         let requires = requiredReleases configs (dbDependsOn (ldDatabase ld))
-        changes <- fmap (changesOf (databaseProvenance configs config)) <$> history
+        shipped <- journal
+        changes <- fmap (changesOf (databaseProvenance configs config) shipped) <$> history
         madeFrom' <- made
         Right
             CrateInput
@@ -1523,8 +1530,8 @@ crateInput manager ld fmt today modification = do
     config :: DatabaseConfig
     config = ldConfig ld
 
-    changesOf :: Provenance -> Carried (Journal DatabaseConfig) -> Changes
-    changesOf provenance carried = Changes (changesReport provenance (fmap dcDisplayName <$> carried)) (pvOriginal provenance) (pvRelease provenance)
+    changesOf :: Provenance -> Maybe Shipped -> Carried (Journal DatabaseConfig) -> Changes
+    changesOf provenance shipped carried = Changes (changesReport provenance (fmap dcDisplayName <$> carried)) (pvOriginal provenance) (pvRelease provenance) shipped
 
     name :: Text
     name = dcName config
