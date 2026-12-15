@@ -41,7 +41,7 @@ revision only matter to a client that opted out of that check with
 
 KNOWN_WIRE = 146
 """The newest wire revision this pyvolca understands (revision 146 added the
-``unplacedResources`` check of the quality report, which this client hands
+``resourcesWithoutSubcompartment`` check of the quality report, which this client hands
 over as it reads it; revision 145 gave a flow
 its CAS number, which ``edit_flows()`` sets and ``Flow.cas`` and the lines of
 a process read; revision 144 added the

@@ -64,7 +64,7 @@ everyCheck =
         , qraLandTransformationBalance = finding "land transformation balance"
         , qraOxygenDemandOrder = finding "oxygen demand order"
         , qraInvalidCas = finding "invalid cas"
-        , qraUnplacedResources = finding "unplaced resources"
+        , qraResourcesWithoutSubcompartment = finding "resources without subcompartment"
         , qraAllocationOutOfRange = finding "allocation out of range"
         , qraUnallocated = finding "unallocated"
         , qraUnmeasurableAmounts = finding "unmeasurable amounts"
@@ -93,7 +93,7 @@ oneFinding detail =
         , qraLandTransformationBalance = quiet
         , qraOxygenDemandOrder = quiet
         , qraInvalidCas = quiet
-        , qraUnplacedResources = quiet
+        , qraResourcesWithoutSubcompartment = quiet
         , qraAllocationOutOfRange = quiet
         , qraUnallocated = quiet
         , qraUnmeasurableAmounts = quiet
@@ -163,7 +163,7 @@ spec = describe "Quality report CSV" $ do
                        , "land_transformation_balance"
                        , "oxygen_demand_order"
                        , "invalid_cas"
-                       , "unplaced_resources"
+                       , "resources_without_subcompartment"
                        , "allocation_out_of_range"
                        , "unallocated"
                        , "unmeasurable_amounts"

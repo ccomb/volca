@@ -65,7 +65,7 @@ qualityReportCsv r =
         , ("land_transformation_balance", qraLandTransformationBalance r)
         , ("oxygen_demand_order", qraOxygenDemandOrder r)
         , ("invalid_cas", qraInvalidCas r)
-        , ("unplaced_resources", qraUnplacedResources r)
+        , ("resources_without_subcompartment", qraResourcesWithoutSubcompartment r)
         , ("allocation_out_of_range", qraAllocationOutOfRange r)
         , ("unallocated", qraUnallocated r)
         , ("unmeasurable_amounts", qraUnmeasurableAmounts r)

@@ -40,8 +40,6 @@ import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Char (isAlphaNum)
 import Data.List (sortOn)
-import Data.List.NonEmpty (NonEmpty (..))
-import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Semigroup (First (..), Min (..), Sum (..))
@@ -135,7 +133,7 @@ data QualityReport = QualityReport
     , qrLandTransformationBalance :: !QualityCheck
     , qrOxygenDemandOrder :: !QualityCheck
     , qrInvalidCas :: !QualityCheck
-    , qrUnplacedResources :: !QualityCheck
+    , qrResourcesWithoutSubcompartment :: !QualityCheck
     , qrAllocationOutOfRange :: !QualityCheck
     , qrUnallocated :: !QualityCheck
     , qrUnmeasurableAmounts :: !QualityCheck
@@ -165,7 +163,7 @@ qualityChecks r =
     , qrLandTransformationBalance r
     , qrOxygenDemandOrder r
     , qrInvalidCas r
-    , qrUnplacedResources r
+    , qrResourcesWithoutSubcompartment r
     , qrAllocationOutOfRange r
     , qrUnallocated r
     , qrUnmeasurableAmounts r
@@ -261,8 +259,8 @@ waterCubicMetres unit amount = (* amount) <$> lookup (T.toLower unit) perUnit
 the whole medium state none: blank, @unspecified@ as ILCD and EcoSpold write
 it, @(unspecified)@ as SimaPro does.
 -}
-statedPlace :: BiosphereFlow -> Maybe Text
-statedPlace flow = do
+statedSub :: BiosphereFlow -> Maybe Text
+statedSub flow = do
     sub <- T.strip <$> (compartmentSub =<< bfCompartment flow)
     guard (T.toCaseFold sub `notElem` ["", "unspecified", "(unspecified)"])
     pure sub
@@ -289,7 +287,7 @@ qualityReport dbName db =
         , qrLandTransformationBalance = QualityCheck landBalanceApplicable (worstFirst landBalanceOffenders)
         , qrOxygenDemandOrder = QualityCheck oxygenApplicable (worstFirst oxygenOffenders)
         , qrInvalidCas = QualityCheck casApplicable (worstFirst casOffenders)
-        , qrUnplacedResources = QualityCheck (not (M.null resourcePlaces)) (worstFirst unplacedOffenders)
+        , qrResourcesWithoutSubcompartment = QualityCheck (not (M.null resourceSubs)) (worstFirst withoutSubOffenders)
         , qrAllocationOutOfRange = QualityCheck allocationApplicable (worstFirst allocationRangeOffenders)
         , qrUnallocated = QualityCheck True (worstFirst unallocatedOffenders)
         , qrUnmeasurableAmounts = QualityCheck True (worstFirst unmeasurableOffenders)
@@ -870,36 +868,37 @@ qualityReport dbName db =
         , Just (pid, name, loc) <- [M.lookup fid flowRep]
         ]
 
-    -- A resource written with no place beside the same resource written at
-    -- one. Agribalyse files "Coal, hard" "in ground" on thousands of lines and
-    -- with no subcompartment on three; a method that writes hard coal only "in
-    -- ground" gives those three no factor, and the engine guesses no place for
-    -- them. The place is the database's to state, so the finding names the
-    -- places its own lines use. Emissions are left out: an emission stated
-    -- nowhere in particular is a valid statement, and its place changes the
-    -- damage. A flow no activity exchanges is inert, on either side.
+    -- A resource written with no subcompartment beside the same resource
+    -- written at one. A database may file "Coal, hard" "in ground" on most of
+    -- its lines and with no subcompartment on a few; an impact category that
+    -- writes hard coal only "in ground" gives those few no factor, and the
+    -- engine guesses no subcompartment for them. It is the database's to
+    -- state, so the finding names the subcompartments its own lines use.
+    -- Emissions are left out: an emission stated nowhere in particular is a
+    -- valid statement, and its subcompartment changes the damage. A flow no
+    -- activity exchanges is inert, on either side.
     usedResources =
         [ (flow, rep)
         | flow <- M.elems (sdbBioFlows db)
         , (compartmentName <$> bfCompartment flow) == Just NaturalResource
         , Just rep <- [M.lookup (bfId flow) flowRep]
         ]
-    resourcePlaces :: M.Map Text (NonEmpty Text)
-    resourcePlaces =
+    resourceSubs :: M.Map Text (S.Set Text)
+    resourceSubs =
         M.fromListWith
-            (<>)
-            [ (T.toCaseFold (bfName flow), place :| [])
+            S.union
+            [ (T.toCaseFold (bfName flow), S.singleton sub)
             | (flow, _) <- usedResources
-            , Just place <- [statedPlace flow]
+            , Just sub <- [statedSub flow]
             ]
-    unplacedOffenders =
+    withoutSubOffenders =
         [ QualityOffender WarningSev pid name loc (Just (bfName flow)) $
             "\""
                 <> bfName flow
                 <> "\" states no subcompartment, while this database files the same resource "
-                <> T.intercalate ", " (map (\p -> "\"" <> p <> "\"") (NE.toList (NE.nub (NE.sort places))))
-                <> " elsewhere; a method that writes it only there gives it no factor"
+                <> T.intercalate ", " (map (\sub -> "\"" <> sub <> "\"") (S.toAscList subs))
+                <> " elsewhere; an impact category that writes it only there gives it no factor"
         | (flow, (pid, name, loc)) <- usedResources
-        , isNothing (statedPlace flow)
-        , Just places <- [M.lookup (T.toCaseFold (bfName flow)) resourcePlaces]
+        , isNothing (statedSub flow)
+        , Just subs <- [M.lookup (T.toCaseFold (bfName flow)) resourceSubs]
         ]

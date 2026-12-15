@@ -284,7 +284,7 @@ casDbWith cas =
         }
 
 {- | A one-activity database whose biosphere holds the given flows, the
-activity exchanging those listed, for the unplaced-resource check.
+activity exchanging those listed, for the check of resources without subcompartment.
 -}
 placesDb :: [(UUID, Text, Maybe Compartment)] -> [UUID] -> SimpleDatabase
 placesDb flows used =
@@ -292,8 +292,8 @@ placesDb flows used =
         { sdbBioFlows = M.fromList [(fid, BiosphereFlow fid name kgUnit M.empty CasAbsent Nothing comp) | (fid, name, comp) <- flows]
         }
 
-unplacedCheck :: [(UUID, Text, Maybe Compartment)] -> [UUID] -> QualityCheck
-unplacedCheck flows used = qrUnplacedResources (qualityReport "testdb" (placesDb flows used))
+withoutSubCheck :: [(UUID, Text, Maybe Compartment)] -> [UUID] -> QualityCheck
+withoutSubCheck flows used = qrResourcesWithoutSubcompartment (qualityReport "testdb" (placesDb flows used))
 
 -- | A natural resource at that subcompartment, or none.
 resourceAt :: Maybe Text -> Maybe Compartment
@@ -803,13 +803,13 @@ spec = do
             qcApplicable check `shouldBe` False
             qcOffenders check `shouldBe` []
 
-    describe "unplaced resource check" $ do
+    describe "resources without subcompartment check" $ do
         let inGround = (coalInGround, "Coal, hard", resourceAt (Just "in ground"))
             unplaced = (coalUnplaced, "Coal, hard", resourceAt Nothing)
         it "flags a resource with no place that the database files at one" $ do
-            let check = unplacedCheck [inGround, unplaced] [coalInGround, coalUnplaced]
+            let check = withoutSubCheck [inGround, unplaced] [coalInGround, coalUnplaced]
             details check
-                `shouldBe` ["\"Coal, hard\" states no subcompartment, while this database files the same resource \"in ground\" elsewhere; a method that writes it only there gives it no factor"]
+                `shouldBe` ["\"Coal, hard\" states no subcompartment, while this database files the same resource \"in ground\" elsewhere; an impact category that writes it only there gives it no factor"]
             map qoProductName (qcOffenders check) `shouldBe` [Just "Coal, hard"]
             severities check `shouldBe` [WarningSev]
             processIds check `shouldBe` [pidOf actA prodA]
@@ -817,33 +817,33 @@ spec = do
         it "reads the words for the whole medium as no place" $ do
             let sibling = (coalUnplaced, "Coal, hard", resourceAt (Just "(unspecified)"))
                 spelled = (coalInWater, "Coal, hard", resourceAt (Just "Unspecified"))
-            length (qcOffenders (unplacedCheck [inGround, sibling] [coalInGround, coalUnplaced])) `shouldBe` 1
-            length (qcOffenders (unplacedCheck [inGround, spelled] [coalInGround, coalInWater])) `shouldBe` 1
-            qcApplicable (unplacedCheck [unplaced, spelled] [coalUnplaced, coalInWater]) `shouldBe` False
+            length (qcOffenders (withoutSubCheck [inGround, sibling] [coalInGround, coalUnplaced])) `shouldBe` 1
+            length (qcOffenders (withoutSubCheck [inGround, spelled] [coalInGround, coalInWater])) `shouldBe` 1
+            qcApplicable (withoutSubCheck [unplaced, spelled] [coalUnplaced, coalInWater]) `shouldBe` False
 
         it "says nothing when no activity exchanges the placed resource" $
-            qcOffenders (unplacedCheck [inGround, unplaced] [coalUnplaced]) `shouldBe` []
+            qcOffenders (withoutSubCheck [inGround, unplaced] [coalUnplaced]) `shouldBe` []
 
         it "says nothing about a resource with no place that no activity exchanges" $
-            qcOffenders (unplacedCheck [inGround, unplaced] [coalInGround]) `shouldBe` []
+            qcOffenders (withoutSubCheck [inGround, unplaced] [coalInGround]) `shouldBe` []
 
         it "says nothing about an emission with no place" $ do
             let urban = (coalInGround, "Particulates", Just (Compartment Air (Just "high. pop.")))
                 anywhere = (coalUnplaced, "Particulates", Just (Compartment Air Nothing))
-            qcOffenders (unplacedCheck [urban, anywhere] [coalInGround, coalUnplaced]) `shouldBe` []
+            qcOffenders (withoutSubCheck [urban, anywhere] [coalInGround, coalUnplaced]) `shouldBe` []
 
         it "matches the names whatever their case" $
-            length (qcOffenders (unplacedCheck [inGround, (coalUnplaced, "coal, hard", resourceAt Nothing)] [coalInGround, coalUnplaced]))
+            length (qcOffenders (withoutSubCheck [inGround, (coalUnplaced, "coal, hard", resourceAt Nothing)] [coalInGround, coalUnplaced]))
                 `shouldBe` 1
 
         it "names every place the database files the resource at, once each" $ do
             let inWater = (coalInWater, "Coal, hard", resourceAt (Just "in water"))
                 twin = (coalTwin, "Coal, hard", resourceAt (Just "in ground"))
-            details (unplacedCheck [inGround, inWater, twin, unplaced] [coalInGround, coalInWater, coalTwin, coalUnplaced])
-                `shouldBe` ["\"Coal, hard\" states no subcompartment, while this database files the same resource \"in ground\", \"in water\" elsewhere; a method that writes it only there gives it no factor"]
+            details (withoutSubCheck [inGround, inWater, twin, unplaced] [coalInGround, coalInWater, coalTwin, coalUnplaced])
+                `shouldBe` ["\"Coal, hard\" states no subcompartment, while this database files the same resource \"in ground\", \"in water\" elsewhere; an impact category that writes it only there gives it no factor"]
 
         it "is not applicable to a database where no resource states a place" $ do
-            let check = unplacedCheck [unplaced] [coalUnplaced]
+            let check = withoutSubCheck [unplaced] [coalUnplaced]
             qcApplicable check `shouldBe` False
             qcOffenders check `shouldBe` []
 

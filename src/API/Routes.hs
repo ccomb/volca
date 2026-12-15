@@ -1981,8 +1981,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 146: the @unplacedResources@ check of the quality report, a
-resource that states no place while the same database files it at one;
+(revision 146: the @resourcesWithoutSubcompartment@ check of the quality
+report, a resource that states no subcompartment while the same database
+files it at one;
 revision 145: giving a flow its CAS number, at @db/{dbName}/flows@, and the
 @cas@ a flow search and the lines of a process give;
 revision 144: the @SameActivityId@ rung of a comparison of two databases,
