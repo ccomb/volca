@@ -304,7 +304,7 @@ import Method.Types (
     Method (..),
     MethodCF (..),
     MethodCollection (..),
-    PackageFlows (..),
+    PackageFlow (..),
     ScoringSet (..),
     ScoringSetOrigin (..),
     buildCompartmentMapFromCSV,
@@ -313,6 +313,9 @@ import Method.Types (
     energyDensityMapSize,
     noFlowUnits,
     noPackageFlows,
+    packageFlows,
+    pfFlows,
+    pfMethods,
  )
 import Parametric (Setting, parameterised)
 import Progress (ProgressLevel (..), reportCacheOperation, reportError, reportProgress, reportProgressWithTiming, withLogScope)
@@ -417,7 +420,7 @@ import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirec
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
 import ILCD.Common (Indexed (..))
-import ILCD.Parser (propertyReferenceUnits)
+import ILCD.Parser (FlowClass (..), classifyFlowType, propertyReferenceUnits)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
 import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..))
 import qualified Method.FlowResolver as FlowResolver
@@ -5573,7 +5576,7 @@ readMethodPath packageMethod path = runExceptT $ do
         let collection =
                 read'
                     { mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) (ixByUUID properties)
-                    , mcPackageFlows = PackageFlows (M.keysSet (cfByUUID flows)) (S.fromList (map methodId (pmfXmlMethods parsed)))
+                    , mcPackageFlows = packageFlows (M.map (described (ixByUUID properties)) (cfByUUID flows)) (S.fromList (map methodId (pmfXmlMethods parsed)))
                     }
         liftIO $ reportProgress Info (parseCounts parsed)
         liftIO $ mapM_ (reportProgress Info) (nwCounts collection)
@@ -5662,6 +5665,14 @@ readMethodPath packageMethod path = runExceptT $ do
     {- A factor read from ILCD is stated in its indicator's unit, so each flow an
     ILCD method charges takes its reference property's unit, or none when the
     package does not state it. -}
+    -- An elementary flow as its file states it, its unit through its
+    -- reference flow property; a product or waste flow is not described.
+    described :: M.Map UUID Text -> ILCDFlowInfo -> Maybe PackageFlow
+    described propertyUnits info = case classifyFlowType (ilcdFlowType info) of
+        BioClass -> Just (PackageFlow (ilcdBaseName info) (ilcdCompartment info) (ilcdCAS info) (ilcdFlowPropertyRef info >>= (`M.lookup` propertyUnits)))
+        TechClass -> Nothing
+        WasteClass -> Nothing
+
     flowUnitsOf :: ParsedMethodFiles -> M.Map UUID ILCDFlowInfo -> M.Map UUID Text -> FlowUnits
     flowUnitsOf parsed flowInfo propertyUnits =
         FlowUnits . M.fromList $

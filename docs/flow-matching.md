@@ -64,6 +64,16 @@ renaming report says which target renamed each flow (`target_list`, such as
 « flow list SimaPro »), and which targets it passed over and why
 (`passed_over`). A unit two targets name alike is written once.
 
+A method collection read from an ILCD package is two targets in one: the flows
+its categories charge, then the package's other elementary flows, which the
+package's tools read as well (`target_list` « method collection EF-JRC, its
+flows no category charges »). A flow renamed after a charged flow keeps it,
+and a flow that matches one only by its CAS number is never made doubtful by
+an uncharged flow sharing the number: `Cooling water` still goes to `Water`
+by CAS, though the package also defines an uncharged `water vapour` there.
+Only a flow the charged ones leave with no candidate reaches the others:
+`Americium-241` or `Argon` in the JRC EF 3.1 package.
+
 Within one target, two candidates at the source's place are told apart by the
 source's name first (the one bearing it, if only one does), then by the
 spelling of the place. A target that holds the factors of a method (a method

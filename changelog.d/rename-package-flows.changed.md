@@ -1,0 +1,1 @@
+- An export renamed after a method collection read from an ILCD package now also takes the package's elementary flows no category charges, after the flows its categories charge. A flow the charged flows leave with no candidate can be renamed into one of them; a flow renamed before keeps its target, and the renaming report names the second list in `target_list`.

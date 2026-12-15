@@ -10,6 +10,8 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as BL8
 import Data.List (sort)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
@@ -33,7 +35,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import TestHelpers (loadSampleDatabase)
 import Types (BiosphereFlow (..), Database (..), Medium (..), Unit (..))
 import qualified Types as VT
-import UnitConversion (defaultUnitConfig)
+import UnitConversion (UnitConfig, defaultUnitConfig)
 
 idA, idB :: Text
 idA = "0d9f52b2-f2d5-46a3-90a3-e22ef252cc37"
@@ -73,6 +75,10 @@ factor ref name unit =
 
 method :: Text -> [MethodCF] -> Method
 method name = Method (uuid idB) name Nothing "kg CO2 eq" name Nothing
+
+-- | The first list a collection gives: the flows it charges.
+chargedTarget :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> FlowTarget
+chargedTarget cfg cmap name c = let first :| _ = flowTargetsFromCollection cfg cmap name c in first
 
 collection :: [Method] -> MethodCollection
 collection ms = MethodCollection ms [] [] noFlowUnits noPackageFlows
@@ -153,47 +159,59 @@ spec = do
         it "holds one flow per identifier, whatever the methods characterising it" $ do
             let exclusion = (factor idB "!Carbon dioxide" "kg"){mcfFlowRef = uuid idB}
                 target =
-                    flowTargetFromCollection defaultUnitConfig mempty "c" $
+                    chargedTarget defaultUnitConfig mempty "c" $
                         collection [method "one" [factor idA "Carbon dioxide" "kg", exclusion], method "two" [factor idA "Carbon dioxide" "kg"]]
             map bfId (ftFlows target) `shouldBe` [uuid idA]
         it "leaves out pattern rows" $
-            map bfName (ftFlows (flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Occupation, *" "m2*year"]])))
+            map bfName (ftFlows (chargedTarget defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Occupation, *" "m2*year"]])))
                 `shouldBe` []
         it "holds no unit for a factor stated in a result's unit" $ do
             let target =
-                    flowTargetFromCollection defaultUnitConfig mempty "c" $
+                    chargedTarget defaultUnitConfig mempty "c" $
                         collection [method "one" [factor idA "Carbon dioxide" "kg CO2 eq", factor idB "Methane" "kg"]]
             [(bfName f, M.member (bfUnitId f) (ftUnits target)) | f <- ftFlows target] `shouldBe` [("Carbon dioxide", False), ("Methane", True)]
         it "places a factor through the compartment table, as scoring does" $ do
             let land = (factor idA "Occupation, forest" "m2*year"){mcfCompartment = Just (Compartment "land occupation" "" "")}
                 table = either error id (buildCompartmentMapFromCSV (BL8.pack "a,b,c,d,e,f\nland occupation,,,natural resource,land,\n"))
-            map VT.bfCompartment (ftFlows (flowTargetFromCollection defaultUnitConfig table "c" (collection [method "one" [land]])))
+            map VT.bfCompartment (ftFlows (chargedTarget defaultUnitConfig table "c" (collection [method "one" [land]])))
                 `shouldBe` [Just (VT.Compartment NaturalResource (Just "land"))]
         it "leaves out a factor whose compartment names no medium, and says so" $ do
             let odd' = (factor idA "Odd" "kg"){mcfCompartment = Just (Compartment "nonsense" "" "")}
-                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [odd', factor idB "Methane" "kg"]])
+                target = chargedTarget defaultUnitConfig mempty "c" (collection [method "one" [odd', factor idB "Methane" "kg"]])
             (map bfName (ftFlows target), ftLeftOut target) `shouldSatisfy` \(names, why) -> names == ["Methane"] && any (\s -> "nonsense" `T.isInfixOf` s && "Odd" `T.isInfixOf` s) why
         it "holds the unit of every flow" $ do
-            let target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
+            let target = chargedTarget defaultUnitConfig mempty "c" (collection [method "one" [factor idA "Carbon dioxide" "kg"]])
             map (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` [True]
         it "holds the factors of each flow, patterns and exclusions aside" $ do
             let exclusion = (factor idB "!Methane" "kg"){mcfFlowRef = uuid idB}
-                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [(factor idA "Carbon dioxide" "kg"){mcfValue = 2}, exclusion]])
+                target = chargedTarget defaultUnitConfig mempty "c" (collection [method "one" [(factor idA "Carbon dioxide" "kg"){mcfValue = 2}, exclusion]])
             M.map M.elems (ftFactors target) `shouldBe` M.fromList [(uuid idA, [2])]
         it "states an ILCD factor's flow in the flow's own unit, and leaves out one the package gives none" $ do
             -- MJ is a unit the engine knows: an indicator in MJ must not pass for the unit of the flows it charges.
             let ilcd = (collection [method "one" [factor idA "Carbon dioxide" "MJ", factor idB "Methane" "MJ"]]){mcFlowUnits = FlowUnits (M.fromList [(uuid idA, Just "kg"), (uuid idB, Nothing)])}
-                target = flowTargetFromCollection defaultUnitConfig mempty "c" ilcd
+                target = chargedTarget defaultUnitConfig mempty "c" ilcd
             [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits target)) | f <- ftFlows target] `shouldBe` [("Carbon dioxide", Just "kg")]
             ftLeftOut target `shouldSatisfy` any (\why -> "Methane" `T.isInfixOf` why && "no unit" `T.isInfixOf` why)
             map (map fkUnit . M.keys) (M.elems (ftFactors target)) `shouldBe` [["kg"]]
         it "states a flow no ILCD method charges in its factor's unit, as one added by hand" $ do
             let mixed = (collection [method "one" [factor idA "Carbon dioxide" "MJ", factor idB "Methane" "kg"]]){mcFlowUnits = FlowUnits (M.singleton (uuid idA) (Just "kg"))}
-            [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits (flowTargetFromCollection defaultUnitConfig mempty "c" mixed))) | f <- ftFlows (flowTargetFromCollection defaultUnitConfig mempty "c" mixed)]
+            [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits (chargedTarget defaultUnitConfig mempty "c" mixed))) | f <- ftFlows (chargedTarget defaultUnitConfig mempty "c" mixed)]
                 `shouldBe` [("Carbon dioxide", Just "kg"), ("Methane", Just "kg")]
+        it "asks the package's flows no category charges after the charged ones, each as its file states it" $ do
+            let water = Just (Compartment "water" "surface water" "")
+                described = M.fromList [(uuid idA, Just (PackageFlow "Carbon dioxide (file)" water CasAbsent (Just "kg"))), (uuid idB, Just (PackageFlow "Plastic litter" water CasAbsent (Just "item")))]
+                withPackage = (collection [method "one" [factor idA "Carbon dioxide" "kg"]]){mcPackageFlows = packageFlows described S.empty}
+                listed t = (ftName t, [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits t)) | f <- ftFlows t], M.keys (ftFactors t))
+            map listed (NE.toList (flowTargetsFromCollection defaultUnitConfig mempty "c" withPackage))
+                `shouldBe` [("c", [("Carbon dioxide", Just "kg")], [uuid idA]), ("c, its flows no category charges", [("Plastic litter", Just "item")], [])]
+        it "asks no second list when the package charges every elementary flow it holds, or holds only products" $ do
+            let charged = M.singleton (uuid idA) (Just (PackageFlow "Carbon dioxide" Nothing CasAbsent (Just "kg")))
+                products = M.singleton (uuid idB) Nothing
+                lists described = length (flowTargetsFromCollection defaultUnitConfig mempty "c" ((collection [method "one" [factor idA "Carbon dioxide" "kg"]]){mcPackageFlows = packageFlows described S.empty}))
+            map lists [charged, products, M.empty] `shouldBe` [1, 1, 1]
         it "keeps a long-term qualifier in the subcompartment" $ do
             let longTerm = (factor idA "Zinc" "kg"){mcfCompartment = Just (Compartment "water" "groundwater" "long-term")}
-                target = flowTargetFromCollection defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])
+                target = chargedTarget defaultUnitConfig mempty "c" (collection [method "one" [longTerm]])
             map VT.bfCompartment (ftFlows target) `shouldBe` [Just (VT.Compartment Water (Just "groundwater, long-term"))]
 
     describe "a method collection read from an ILCD package" $ do
@@ -201,9 +219,14 @@ spec = do
             withIlcdMethod WithUnitGroups $ \loaded ->
                 fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (FlowUnits (M.fromList [(uuid massFlow, Just "kg"), (uuid volumeFlow, Just "m3"), (uuid strayFlow, Nothing)]))
         it "keeps every flow of the package, charged or not, for the categories read from it" $
+            withIlcdMethod WithUnitGroups $ \loaded -> do
+                let package = mcPackageFlows . mrCollection <$> loaded
+                fmap pfFlows package `shouldBe` Right (S.fromList (map uuid [massFlow, volumeFlow, strayFlow, unchargedFlow, productFlow]))
+                fmap pfMethods package `shouldBe` Right (S.singleton (uuid "aaaaaaaa-0000-0000-0000-000000000001"))
+        it "describes each elementary flow of the package as its file states it, and no product flow" $
             withIlcdMethod WithUnitGroups $ \loaded ->
-                fmap (mcPackageFlows . mrCollection) loaded
-                    `shouldBe` Right (PackageFlows (S.fromList (map uuid [massFlow, volumeFlow, strayFlow, unchargedFlow])) (S.singleton (uuid "aaaaaaaa-0000-0000-0000-000000000001")))
+                fmap (M.map (\f -> (pkName f, pkUnit f)) . pfElementary . mcPackageFlows . mrCollection) loaded
+                    `shouldBe` Right (M.fromList [(uuid massFlow, ("Carbon dioxide", Just "kg")), (uuid volumeFlow, ("Methane", Just "m3")), (uuid strayFlow, ("Ozone", Nothing)), (uuid unchargedFlow, ("Butene", Just "kg"))])
         it "loads a package without unit groups, stating no flow's unit" $
             withIlcdMethod WithoutUnitGroups $ \loaded ->
                 fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (FlowUnits (M.fromList [(uuid f, Nothing) | f <- [massFlow, volumeFlow, strayFlow]]))
@@ -218,13 +241,16 @@ spec = do
             fmap (map (\cf -> (mcfFlowName cf, mcfUnit cf)) . methodFactors) (parseOlcaImpactCategoryBytes bytes)
                 `shouldBe` Right (replicate 3 ("Occupation, agriculture", "m2*year") <> [("Water consumption", "m3")])
 
-massFlow, volumeFlow, strayFlow, unchargedFlow :: Text
+massFlow, volumeFlow, strayFlow, unchargedFlow, productFlow :: Text
 massFlow = "aaaaaaaa-0000-0000-0000-00000000000a"
 volumeFlow = "aaaaaaaa-0000-0000-0000-00000000000b"
 strayFlow = "aaaaaaaa-0000-0000-0000-00000000000c"
 
 -- | A flow the package defines and its one method does not charge.
 unchargedFlow = "aaaaaaaa-0000-0000-0000-00000000000d"
+
+-- | A product flow the package holds, which no export renames a flow into.
+productFlow = "aaaaaaaa-0000-0000-0000-00000000000e"
 
 -- | Which unit groups 'withIlcdMethod' writes.
 data UnitGroups = WithUnitGroups | WithoutUnitGroups | WithASupersededUnitGroup
@@ -256,8 +282,13 @@ withIlcdMethod groups check =
                         ]
                     <> ["</characterisationFactors></LCIAMethodDataSet>"]
         mapM_
-            (\(f, name, property) -> write "flows" f (flowXml f name property))
-            [(massFlow, "Carbon dioxide", "aaaaaaaa-0000-0000-0000-000000000002"), (volumeFlow, "Methane", "aaaaaaaa-0000-0000-0000-000000000003"), (strayFlow, "Ozone", "aaaaaaaa-0000-0000-0000-000000000009"), (unchargedFlow, "Butene", "aaaaaaaa-0000-0000-0000-000000000002")]
+            (\(f, name, property, kind) -> write "flows" f (flowXml f name property kind))
+            [ (massFlow, "Carbon dioxide", "aaaaaaaa-0000-0000-0000-000000000002", "Elementary flow")
+            , (volumeFlow, "Methane", "aaaaaaaa-0000-0000-0000-000000000003", "Elementary flow")
+            , (strayFlow, "Ozone", "aaaaaaaa-0000-0000-0000-000000000009", "Elementary flow")
+            , (unchargedFlow, "Butene", "aaaaaaaa-0000-0000-0000-000000000002", "Elementary flow")
+            , (productFlow, "Electricity", "aaaaaaaa-0000-0000-0000-000000000002", "Product flow")
+            ]
         write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000002" (propertyXml "aaaaaaaa-0000-0000-0000-000000000002" "aaaaaaaa-0000-0000-0000-000000000004")
         write "flowproperties" "aaaaaaaa-0000-0000-0000-000000000003" (propertyXml "aaaaaaaa-0000-0000-0000-000000000003" "aaaaaaaa-0000-0000-0000-000000000005")
         case groups of
@@ -268,15 +299,15 @@ withIlcdMethod groups check =
                 write "unitgroups" "old-mass" (unitGroupXml "aaaaaaaa-0000-0000-0000-000000000004" "<common:dataSetVersion>01.00.000</common:dataSetVersion>" 0 ["g"])
         check =<< loadMethodCollectionFromPath Nothing Nothing root
   where
-    flowXml :: Text -> String -> Text -> String
-    flowXml f name property =
+    flowXml :: Text -> String -> Text -> String -> String
+    flowXml f name property kind =
         concat
             [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?><flowDataSet xmlns=\"http://lca.jrc.it/ILCD/Flow\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\">"
             , "<flowInformation><dataSetInformation><common:UUID>" <> T.unpack f <> "</common:UUID>"
             , "<name><baseName xml:lang=\"en\">" <> name <> "</baseName></name>"
             , "<classificationInformation><common:elementaryFlowCategorization><common:category level=\"0\">Emissions</common:category><common:category level=\"1\">Emissions to air</common:category></common:elementaryFlowCategorization></classificationInformation>"
             , "</dataSetInformation><quantitativeReference><referenceToReferenceFlowProperty>0</referenceToReferenceFlowProperty></quantitativeReference></flowInformation>"
-            , "<modellingAndValidation><LCIMethod><typeOfDataSet>Elementary flow</typeOfDataSet></LCIMethod></modellingAndValidation>"
+            , "<modellingAndValidation><LCIMethod><typeOfDataSet>" <> kind <> "</typeOfDataSet></LCIMethod></modellingAndValidation>"
             , "<flowProperties><flowProperty dataSetInternalID=\"0\"><referenceToFlowPropertyDataSet refObjectId=\"" <> T.unpack property <> "\"/><meanValue>1</meanValue></flowProperty></flowProperties></flowDataSet>"
             ]
     propertyXml :: Text -> Text -> String

@@ -22,7 +22,12 @@ module Method.Types (
     FlowUnits (..),
     noFlowUnits,
     flowUnitIn,
-    PackageFlows (..),
+    PackageFlows,
+    pfFlows,
+    pfElementary,
+    pfMethods,
+    PackageFlow (..),
+    packageFlows,
     noPackageFlows,
 
     -- * Scoring sets (formula-based N/W)
@@ -192,14 +197,37 @@ an openLCA package (whose flows keep lending, as they did).
 -}
 data PackageFlows = PackageFlows
     { pfFlows :: !(S.Set UUID)
+    , pfElementary :: !(M.Map UUID PackageFlow)
+    {- ^ Each elementary flow of the package as its own file describes it,
+    charged or not: the flows an export renamed after the collection can be
+    ('Database.FlowTarget.flowTargetFromCollection'). A product or waste flow
+    is in 'pfFlows' only.
+    -}
     , pfMethods :: !(S.Set UUID)
     -- ^ The 'methodId's of the categories read from the package's own files.
     }
     deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
 
+-- | An elementary flow as its package's flow file states it.
+data PackageFlow = PackageFlow
+    { pkName :: !Text
+    , pkCompartment :: !(Maybe Compartment)
+    , pkCas :: !Cas
+    , pkUnit :: !(Maybe Text)
+    -- ^ The reference unit of its reference flow property, when the package states one.
+    }
+    deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
+
+{- | The flows of a package, each described when it is elementary, and the
+categories read from it. The only way to build 'PackageFlows', so a described
+flow is always one of the package's.
+-}
+packageFlows :: M.Map UUID (Maybe PackageFlow) -> S.Set UUID -> PackageFlows
+packageFlows flows = PackageFlows (M.keysSet flows) (M.mapMaybe id flows)
+
 -- | A collection no package defines the flows of.
 noPackageFlows :: PackageFlows
-noPackageFlows = PackageFlows S.empty S.empty
+noPackageFlows = packageFlows M.empty S.empty
 
 {- | The flows a collection's ILCD methods charge, each with the reference unit
 of its reference property when the package states it. A factor read from ILCD

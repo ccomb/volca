@@ -23,6 +23,8 @@ module ILCD.Parser (
     ReferenceSide (..),
     fixActivityExchanges,
     propertyReferenceUnits,
+    FlowClass (..),
+    classifyFlowType,
 ) where
 
 import Amount (readAmount)

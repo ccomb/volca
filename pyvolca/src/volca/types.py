@@ -4755,7 +4755,9 @@ class DatabaseTarget:
 @dataclass(frozen=True)
 class MethodCollectionTarget:
     """Name the export's flows after those a loaded method collection
-    characterises (``"EF-3.1"`` for the flows of the Environmental Footprint)."""
+    characterises (``"EF-3.1"`` for the flows of the Environmental Footprint),
+    then, for a collection read from an ILCD package, after the package's
+    other elementary flows, for a flow the first leave with no candidate."""
 
     name: str
 
