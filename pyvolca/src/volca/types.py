@@ -3412,7 +3412,7 @@ class InventoryFlow:
     medium label (e.g. ``"air/urban air"``) when the source dataset declared
     one. ``category`` is the engine-normalised category used for grouping.
     ``location`` is the place the flow's lines are read at when they have one
-    of their own: the place a line states apart from its process's, else the
+    of their own: the place a line states, its process's included, else the
     one the flow's name ends in (``"Ammonia, FR"`` gives ``"FR"``). A process
     that lists its ammonia country by country gives one row per country.
     """

@@ -147,7 +147,7 @@ explainFlowCF unitCfg unitDB tables fid flow =
     CFExplanation
         { ceResolution = resolution
         , ceTrail = [StepTried rung (stepResult outcome) | (rung, outcome) <- walked]
-        , ceRegionalCFCount = M.size (M.filterWithKey (\(f, _) _ -> f == fid) (mtRegionalizedCF tables <> mtStatedPlaceCF tables))
+        , ceRegionalCFCount = M.size (M.filterWithKey (\(f, _) _ -> f == fid) (mtRegionalizedCF tables))
         }
   where
     -- A singleton flow DB is what the cascade needs to reach the name, CAS and

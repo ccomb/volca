@@ -11,14 +11,19 @@ module BioRows (
     bioRowAt,
     biosphereAmounts,
     placeStatedByLine,
+    statedRowPlaces,
+    flowsStatingPlace,
 ) where
 
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
+import qualified Data.Set as S
 import Data.Text (Text)
 import Data.UUID (UUID)
+import qualified Data.Vector as V
 
 import Geographies (placeInName)
-import Types (Activity, BioRow (..), BiosphereFlow (..), ExchangeLocation (..), elementaryLinesWith)
+import Types (Activity, BioRow (..), BiosphereFlow (..), Database (..), ExchangeLocation (..), elementaryLinesWith)
 
 {- | The place each flow's name ends in, for the flows whose name ends in one
 ('placeInName'). Built only from a flow table, once per database.
@@ -51,6 +56,15 @@ placeStatedByLine :: NamePlaces -> BioRow -> Maybe Text
 placeStatedByLine (NamePlaces named) (BioRow flow place)
     | M.member flow named = Nothing
     | otherwise = place
+
+-- | For each row of a database's biosphere, in order, the place its line stated ('placeStatedByLine').
+statedRowPlaces :: Database -> V.Vector (Maybe Text)
+statedRowPlaces db = V.map (placeStatedByLine (namePlaces (dbBioFlows db))) (dbBiosphereOrder db)
+
+-- | The flows of a database some line of which states a place.
+flowsStatingPlace :: Database -> S.Set UUID
+flowsStatingPlace db =
+    S.fromList [brFlow row | (row, place) <- V.toList (V.zip (dbBiosphereOrder db) (statedRowPlaces db)), isJust place]
 
 -- | The row and the amount of every biosphere line of an activity, in order.
 biosphereAmounts :: NamePlaces -> Activity -> [(BioRow, Double)]

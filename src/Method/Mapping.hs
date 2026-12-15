@@ -170,7 +170,7 @@ import qualified Data.Vector.Unboxed.Mutable as MU
 import Data.Word (Word8)
 import GHC.Generics (Generic)
 
-import BioRows (namePlaces, placeStatedByLine)
+import BioRows (statedRowPlaces)
 import qualified Data.Set as Set
 import Geographies (dashParent, placeInName)
 import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
@@ -1012,7 +1012,8 @@ data MethodTables = MethodTables
     When present, regionalized LCIA score collapses to a single dot product
     @w · s@ instead of walking the whole biosphere triples for every pid.
     Built by 'fillRegionalActivityWeights' against a specific 'Database'; Nothing
-    when 'mtRegionalizedCF' is empty or precomputation hasn't been run.
+    when no factor depends on where a flow occurs ('placedFactors') or
+    precomputation hasn't been run.
     -}
     }
 
@@ -1647,73 +1648,72 @@ database whose lines state no place gets none.
 
 A literal line only: a pattern or an exception selects flows by the start of
 their name. Not at @GLO@ or @RoW@, which every place reaches up to. The flows of
-the name itself in the line's medium, else those of its synonyms; by name,
+the name itself in the line's medium, and those of its synonyms, as every other
+line reaches them; a flow both reach reads the line of its own name. By name,
 never by CAS, which reaches the first flow of a number, maybe one the method
 leaves out. The method's exceptions take a flow back as everywhere else.
 -}
 statedPlaceFactors ::
-    Placing ->
-    SynonymDB ->
-    FlowsByName ->
+    SynonymSearch ->
     -- | The flows some row of the database is at a place its line states.
     S.Set UUID ->
     -- | The category's lines.
     [MethodCF] ->
     M.Map (UUID, Location) CF
-statedPlaceFactors placing synDB flowsByName stated cfs
+statedPlaceFactors (SynonymSearch synDB flowsByName placing) stated cfs
     | S.null stated = M.empty
-    | otherwise =
+    | otherwise = M.union (tableOf (named . base)) (tableOf synonyms)
+  where
+    tableOf :: (MethodCF -> [BiosphereFlow]) -> M.Map (UUID, Location) CF
+    tableOf flowsOf =
         M.map snd $
             M.fromListWith
                 preferRegional
                 [ ((bfId flow, Location place), (m, cfOf cf))
-                | (cf, Just (Resolution flow strategy)) <- dropExcludedMappings (filter isExclusionCF cfs) pairs
+                | (cf, Just (Resolution flow strategy)) <- dropExcludedMappings (filter isExclusionCF cfs) (pairs flowsOf)
                 , Just place <- [placeInName (mcfFlowName cf)]
                 , Just m <- [readsLine placing strategy cf flow]
                 ]
-  where
-    pairs :: [(MethodCF, Maybe Resolution)]
-    pairs =
+    pairs :: (MethodCF -> [BiosphereFlow]) -> [(MethodCF, Maybe Resolution)]
+    pairs flowsOf =
         [ (cf, Just (Resolution flow ByName))
         | cf <- cfs
         , isNothing (mcfConsumerLocation cf)
         , not (isPatternCF cf || isExclusionCF cf)
         , Just place <- [placeInName (mcfFlowName cf)]
         , place `notElem` ["GLO", "RoW"]
-        , flow <- baseFlows cf
+        , flow <- flowsOf cf
+        , fmap VT.compartmentName (bfCompartment flow) == cfMedium cf
         ]
-    baseFlows :: MethodCF -> [BiosphereFlow]
-    baseFlows cf = case named (normalizeName base) of
-        [] -> concatMap (named . normalizeName) (synonymClass (viewFor (mcfDirection cf) synDB) base)
-        exact -> exact
-      where
-        base = fst (extractLocationSuffix (mcfFlowName cf))
-        named name =
-            [ flow
-            | flow <- M.findWithDefault [] name (unFlowsByName flowsByName)
-            , S.member (bfId flow) stated
-            , fmap VT.compartmentName (bfCompartment flow) == cfMedium cf
-            ]
+    base :: MethodCF -> Text
+    base = fst . extractLocationSuffix . mcfFlowName
+    synonyms :: MethodCF -> [BiosphereFlow]
+    synonyms cf = concatMap named (synonymClass (viewFor (mcfDirection cf) synDB) (base cf))
+    named :: Text -> [BiosphereFlow]
+    named name =
+        [ flow
+        | flow <- M.findWithDefault [] (normalizeName name) (unFlowsByName flowsByName)
+        , S.member (bfId flow) stated
+        ]
 
-{- | The places lines state for a substance the method names places for, at
-none of which, nor up their chain, the method writes or names a factor: those
-lines read the factor without a place. Said at build time, since a withdrawal
-and a release of one water read at two different places net to a sign nobody
-wrote.
+{- | The places lines state for a substance the method names places for, none
+of which, nor up their chain, the method names: those lines do not read a
+factor named with a place. Said at build time, since a withdrawal and a release
+of one water read at two different places net to a sign nobody wrote. @RoW@ is
+not a place a name carries, so a line stating it is not one of these.
 -}
 statedPlacesUnnamed :: M.Map Location [Location] -> Database -> MethodTables -> [(UUID, Location)]
 statedPlacesUnnamed hier db tables =
     S.toAscList $
         S.fromList
             [ (flow, Location place)
-            | row@(BioRow flow _) <- V.toList (dbBiosphereOrder db)
+            | (BioRow flow _, Just place) <- V.toList (V.zip (dbBiosphereOrder db) (statedRowPlaces db))
             , S.member flow namedFlows
-            , Just place <- [placeStatedByLine named row]
-            , let chain = placeChain hier (Location place)
-            , not (any (\at -> M.member (flow, at) (mtStatedPlaceCF tables) || M.member (flow, at) (mtRegionalizedCF tables)) chain)
+            , place /= "RoW"
+            , not (any (\at -> M.member (flow, at) (mtStatedPlaceCF tables)) (placeChain hier (Location place)))
             ]
   where
-    named = namePlaces (dbBioFlows db)
+    namedFlows :: S.Set UUID
     namedFlows = S.map fst (M.keysSet (mtStatedPlaceCF tables))
 
 -- | Whether some factor of the method depends on where a flow occurs.
@@ -2327,7 +2327,7 @@ gap is surfaced once via 'rawMissingPairs' + the build-time WARN, not by
 every other column's valid contribution as soon as one (flow, location)
 pair was uncovered.
 
-No-op when 'mtRegionalizedCF tables' is empty – non-regionalized methods
+No-op when no factor depends on where a flow occurs ('placedFactors') – non-regionalized methods
 keep 'mtRegionalActivityWeights = Nothing' so the broadcast fast path stays
 the right answer.
 -}
@@ -2419,8 +2419,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     statedByRow =
         let perFlow =
                 M.fromListWith M.union [(f, M.singleton loc cf) | ((f, loc), cf) <- M.toList (mtStatedPlaceCF tables)]
-            named = namePlaces (dbBioFlows db)
-         in V.map (\row -> placeStatedByLine named row >> M.lookup (brFlow row) perFlow) (dbBiosphereOrder db)
+         in V.zipWith (\row place -> place >> M.lookup (brFlow row) perFlow) (dbBiosphereOrder db) (statedRowPlaces db)
 
     regionalRows :: [Int]
     regionalRows = [r | r <- [0 .. nRows - 1], isJust (regionalByRow V.! r) || isJust (statedByRow V.! r)]
@@ -2614,7 +2613,7 @@ computeLCIAScore unitConfig unitDB flowDB inventory mappings =
 
 {- | LCIA score with automatic dispatch.
 
-If the method has no regionalized CFs ('mtRegionalizedCF' empty), uses the
+If no factor depends on where a flow occurs ('placedFactors'), uses the
 classic vector path ('computeLCIAScoreFromTables'). Otherwise switches to
 the matrix path ('computeRegionalizedLCIAScore').
 
@@ -2717,7 +2716,7 @@ Where @C[f, l]@ is resolved by hierarchical fallback:
 The hierarchy is the same one used by 'Database.CrossLinking.isSubregionOf':
 @Map ChildLocation [ParentLocation]@ from broader to broadest.
 
-This path is selected by 'Service' when 'mtRegionalizedCF' is non-empty;
+This path is selected by 'Service' when 'placedFactors' holds;
 non-regionalized methods continue to use 'computeLCIAScoreFromTables'.
 -}
 computeRegionalizedLCIAScore ::

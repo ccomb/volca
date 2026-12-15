@@ -236,7 +236,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
 
-import BioRows (namePlaces, placeStatedByLine)
+import BioRows (flowsStatingPlace)
 import Builtin (BuiltinMethod, BuiltinTable (BuiltinFlowSynonyms), builtinContent, builtinMethodContent, builtinMethodName, builtinMethods, builtinName)
 import Config
 import qualified Data.ByteString as BS
@@ -267,6 +267,7 @@ import Method.Mapping (
     RefusalReason,
     RegionalActivityWeights (..),
     Resolution,
+    SynonymSearch (..),
     buildMethodIndex,
     buildMethodSetTables,
     buildMethodTables,
@@ -325,7 +326,6 @@ import Types (
     AllocationKey (..),
     AttributeFallback (..),
     BioFlowDB,
-    BioRow (..),
     BiosphereFlow (..),
     BlockerReason (..),
     BuildInputs (..),
@@ -1257,12 +1257,10 @@ buildMethodTablesFor manager dbName collection db method = do
     let synDB = fromMaybe emptySynonymDB (dbSynonymDB db)
         placing = Placing cmap (withSynonymNames synDB vocabulary)
         !raw0 = buildMethodTables placing unitConfig energyDensities expanded
-        named = namePlaces (dbBioFlows db)
-        statedFlows = S.fromList [brFlow row | row <- V.toList (dbBiosphereOrder db), isJust (placeStatedByLine named row)]
         !raw =
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
-                else raw0{mtStatedPlaceCF = statedPlaceFactors placing synDB (clByName closure) statedFlows (methodFactors method)}
+                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace db) (methodFactors method)}
         !withBroadcast = fillBroadcastVector unitConfig mUnits mFlows raw
         -- Precompute per-activity weights for regionalized methods so subsequent
         -- scoring is a dot product instead of one biosphere-triple walk per pid.
@@ -1326,7 +1324,7 @@ buildMethodTablesFor manager dbName collection db method = do
         Just . lcia $
             show (length unnamed)
                 <> " (flow, place) pair(s) where a line states a place the method names no factor at, "
-                <> "for a substance it names places for: those lines read the factor without a place. Samples: "
+                <> "for a substance it names places for: those lines read no factor named with a place. Samples: "
                 <> show (take 3 [(show fid, T.unpack loc) | (fid, Location loc) <- unnamed])
 
     -- A CF that matched (broadcast or regionalized) but cannot be

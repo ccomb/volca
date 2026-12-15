@@ -9,7 +9,7 @@ the regional CF map directly to compute expected weights.
 -}
 module RegionalLCIASpec (spec) where
 
-import BioRows (namePlaces, placeStatedByLine)
+import BioRows (flowsStatingPlace, namePlaces, placeStatedByLine)
 import Data.Int (Int32)
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
@@ -32,7 +32,7 @@ import Method.Types (
     Location (..),
     MethodCF (..),
  )
-import SynonymDB (SynonymDB, buildFromPairs, emptySynonymDB, normalizeName)
+import SynonymDB (buildFromPairs, emptySynonymDB, normalizeName)
 import TestHelpers (unitDef)
 import Types (
     Activity (..),
@@ -593,16 +593,21 @@ spec = do
             scoreOf (namedTables ammoniaLines [] hier (asAmmonia (withLineAt "FR-IDF" 4 (mkDB [("RER", 10)])))) `shouldBe` 10 * 3.02 + 4 * 0.857
         it "names no place for GLO or RoW, nor for a flow an exception takes back" $ do
             let stated = S.singleton flowUUID
-                tableOf = statedPlaceFactors mempty emptySynonymDB (byNameOf (M.singleton flowUUID ammoniaFlow)) stated
+                tableOf = statedPlaceFactors (SynonymSearch emptySynonymDB (byNameOf (M.singleton flowUUID ammoniaFlow)) mempty) stated
             tableOf [namedCF "Ammonia, GLO" 1, namedCF "Ammonia, RoW" 1] `shouldBe` M.empty
             tableOf [namedCF "Ammonia, FR" 0.857, namedCF "!ammonia*" 0] `shouldBe` M.empty
-        it "reaches the flows of the name, else of its synonyms, at every subcompartment that reads the line" $ do
+        it "reaches the flows of the name and of its synonyms, at every subcompartment that reads the line" $ do
             let urban = ammoniaFlow{bfId = mkUUID 2, bfCompartment = Just (VT.Compartment Air (Just "urban air close to ground"))}
                 nh3 = ammoniaFlow{bfId = mkUUID 3, bfName = "NH3"}
                 both = M.fromList [(bfId f, f) | f <- [ammoniaFlow, urban]]
-                tableOf syn flows = M.keys (statedPlaceFactors mempty syn (byNameOf flows) (M.keysSet flows) [namedCF "Ammonia, FR" 0.857])
-            tableOf emptySynonymDB both `shouldBe` [(flowUUID, Location "FR"), (mkUUID 2, Location "FR")]
-            tableOf (buildFromPairs [("Ammonia", "NH3")]) (M.singleton (bfId nh3) nh3) `shouldBe` [(mkUUID 3, Location "FR")]
+                tableOf syn flows = statedPlaceFactors (SynonymSearch syn (byNameOf flows) mempty) (M.keysSet flows)
+                allThree = M.insert (bfId nh3) nh3 both
+            M.keys (tableOf emptySynonymDB both [namedCF "Ammonia, FR" 0.857]) `shouldBe` [(flowUUID, Location "FR"), (mkUUID 2, Location "FR")]
+            M.map cfValue (tableOf (buildFromPairs [("Ammonia", "NH3")]) allThree [namedCF "Ammonia, FR" 0.857])
+                `shouldBe` M.fromList [((flowUUID, Location "FR"), 0.857), ((mkUUID 2, Location "FR"), 0.857), ((mkUUID 3, Location "FR"), 0.857)]
+            -- A flow both reach reads the line of its own name.
+            M.lookup (mkUUID 3, Location "FR") (M.map cfValue (tableOf (buildFromPairs [("Ammonia", "NH3")]) allThree [namedCF "Ammonia, FR" 0.857, namedCF "NH3, FR" 0.5]))
+                `shouldBe` Just 0.5
         it "takes no place from a line of a flow whose name carries one" $ do
             let named = ammoniaFlow{bfName = "Ammonia, FR"}
             placeStatedByLine (namePlaces (M.singleton flowUUID named)) (VT.BioRow flowUUID (Just "DE")) `shouldBe` Nothing
@@ -644,10 +649,8 @@ namedTables :: [MethodCF] -> [MethodCF] -> M.Map Location [Location] -> Database
 namedTables cfs located hier db =
     let flows = dbBioFlows db
         byName = byNameOf flows
-        named = namePlaces flows
-        stated = S.fromList [VT.brFlow r | r <- V.toList (dbBiosphereOrder db), isJust (placeStatedByLine named r)]
         matched = [(cf, Just (Resolution f ByName)) | cf <- cfs <> located, f <- M.findWithDefault [] (normalizeName (mcfFlowName cf)) (unFlowsByName byName)]
-        raw = (buildMethodTables mempty defaultUnitConfig M.empty matched){mtStatedPlaceCF = statedPlaceFactors mempty (emptySynonymDB :: SynonymDB) byName stated cfs}
+        raw = (buildMethodTables mempty defaultUnitConfig M.empty matched){mtStatedPlaceCF = statedPlaceFactors (SynonymSearch emptySynonymDB byName mempty) (flowsStatingPlace db) cfs}
      in (db, fillRegionalActivityWeights kgUnitConfig (dbUnits db) flows db hier (fillBroadcastVector kgUnitConfig (dbUnits db) flows raw))
 
 -- | What a database's one column scores: the regional weights if it has any, else the broadcast over its rows.
