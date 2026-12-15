@@ -310,6 +310,7 @@ data QualityReportAPI = QualityReportAPI
     , qraLandTransformationBalance :: QualityCheckAPI
     , qraOxygenDemandOrder :: QualityCheckAPI
     , qraInvalidCas :: QualityCheckAPI
+    , qraUnplacedResources :: QualityCheckAPI
     , qraAllocationOutOfRange :: QualityCheckAPI
     , qraUnallocated :: QualityCheckAPI
     , qraUnmeasurableAmounts :: QualityCheckAPI
