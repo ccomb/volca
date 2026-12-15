@@ -1730,7 +1730,7 @@ statedPlaceFactors (SynonymSearch synDB flowsByName placing) stated cfs
         [ (cf, Just (Resolution flow ByName))
         | cf <- cfs
         , isNothing (mcfConsumerLocation cf)
-        , not (isPatternCF cf || isExclusionCF cf)
+        , isLiteralCF cf
         , Just place <- [placeInName (mcfFlowName cf)]
         , place `notElem` ["GLO", "RoW"]
         , flow <- flowsOf cf
