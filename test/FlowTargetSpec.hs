@@ -155,7 +155,12 @@ spec = do
             length (ftFlows target) `shouldBe` M.size (dbBioFlows db)
             all (\f -> M.member (bfUnitId f) (ftUnits target)) (ftFlows target) `shouldBe` True
 
-    describe "flowTargetFromCollection" $ do
+    describe "inAskingOrder" $
+        it "asks every target's first list, in the order named, before the lists after them" $ do
+            let named n = FlowTarget n [] M.empty [] AtTheirPlace M.empty
+                lists = (named "EF" :| [named "EF, its other emissions and resources"]) :| [named "SimaPro" :| []]
+            map ftName (NE.toList (inAskingOrder lists)) `shouldBe` ["EF", "SimaPro", "EF, its other emissions and resources"]
+    describe "flowTargetsFromCollection" $ do
         it "holds one flow per identifier, whatever the methods characterising it" $ do
             let exclusion = (factor idB "!Carbon dioxide" "kg"){mcfFlowRef = uuid idB}
                 target =
@@ -203,7 +208,7 @@ spec = do
                 withPackage = (collection [method "one" [factor idA "Carbon dioxide" "kg"]]){mcPackageFlows = packageFlows described S.empty}
                 listed t = (ftName t, [(bfName f, unitName <$> M.lookup (bfUnitId f) (ftUnits t)) | f <- ftFlows t], M.keys (ftFactors t))
             map listed (NE.toList (flowTargetsFromCollection defaultUnitConfig mempty "c" withPackage))
-                `shouldBe` [("c", [("Carbon dioxide", Just "kg")], [uuid idA]), ("c, its flows no category charges", [("Plastic litter", Just "item")], [])]
+                `shouldBe` [("c", [("Carbon dioxide", Just "kg")], [uuid idA]), ("c, its other emissions and resources", [("Plastic litter", Just "item")], [])]
         it "asks no second list when the package charges every elementary flow it holds, or holds only products" $ do
             let charged = M.singleton (uuid idA) (Just (PackageFlow "Carbon dioxide" Nothing CasAbsent (Just "kg")))
                 products = M.singleton (uuid idB) Nothing

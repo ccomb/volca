@@ -200,7 +200,7 @@ data PackageFlows = PackageFlows
     , pfElementary :: !(M.Map UUID PackageFlow)
     {- ^ Each elementary flow of the package as its own file describes it,
     charged or not: the flows an export renamed after the collection can be
-    ('Database.FlowTarget.flowTargetFromCollection'). A product or waste flow
+    ('Database.FlowTarget.flowTargetsFromCollection'). A product or waste flow
     is in 'pfFlows' only.
     -}
     , pfMethods :: !(S.Set UUID)

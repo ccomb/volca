@@ -19,6 +19,7 @@ module Database.FlowTarget (
     flowTargetFromPackage,
     flowTargetFromDatabase,
     flowTargetsFromCollection,
+    inAskingOrder,
     flowTargetFromSimaPro,
     simaProFlowId,
 ) where
@@ -28,6 +29,7 @@ import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 
@@ -215,10 +217,20 @@ Pattern and exclusion rows characterise families of flows, not a flow, and
 give none. A flow is placed as scoring places it, through the compartment
 table; one whose compartment still names no medium is left out, and said.
 -}
+
+{- | The lists of the targets an export names, in the order it asks them:
+each target's first list in the order named, then the lists that come after
+them. A package's other emissions and resources are thus asked only once every
+target named passes a flow on: the flow list named after a method collection
+still renames what it renamed before.
+-}
+inAskingOrder :: NonEmpty (NonEmpty FlowTarget) -> NonEmpty FlowTarget
+inAskingOrder lists = fmap NE.head lists `NE.appendList` concatMap NE.tail (NE.toList lists)
+
 flowTargetsFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> NonEmpty FlowTarget
 flowTargetsFromCollection cfg cmap name collection =
     targetOf name charged (factorRows (flowUnitIn collection) (mcMethods collection))
-        :| [targetOf (name <> ", its flows no category charges") uncharged M.empty | not (M.null uncharged)]
+        :| [targetOf (name <> ", its other emissions and resources") uncharged M.empty | not (M.null uncharged)]
   where
     charged :: M.Map UUID PackageFlow
     charged = M.map fromFactor firstById

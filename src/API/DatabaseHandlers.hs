@@ -284,7 +284,7 @@ import Database.Edit (
 import Database.Export (AggregatedDatasets (..), Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
-import Database.FlowTarget (FlowTarget (..), flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, flowTargetsFromCollection, readPackageFactors)
+import Database.FlowTarget (FlowTarget (..), flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, flowTargetsFromCollection, inAskingOrder, readPackageFactors)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -1172,14 +1172,14 @@ exportDatabaseHandler dbName req = do
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
-    targets <- traverse (fmap (>>= id) . traverse (\like -> NE.zipWith (labelled like) (likeLabel like :| repeat (likeLabel like <> ", its flows no category charges")) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
+    targets <- traverse (fmap inAskingOrder . traverse (\like -> fmap (kindNamed like) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
     (aggregated, aggregateNotes) <- case derAggregates req of
         Nothing -> pure (Nothing, [])
         Just asked
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
             | otherwise -> (\a -> (Just (AggregatedDatasets (agnMade a) (agnScenario a) (agnUnitScores a)), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
-    let beyond = Beyond (fmap (renameContext tables . snd) <$> targets) aggregated
+    let beyond = Beyond (fmap (renameContext tables) <$> targets) aggregated
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
@@ -1189,15 +1189,15 @@ exportDatabaseHandler dbName req = do
             (Just input, _) -> (Zipped, packageExport dbName input{ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
-        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+        notes = map changed (foldMap (foldMap ftLeftOut) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
 
-    labelled :: FlowsLike -> Text -> FlowTarget -> (FlowsLike, FlowTarget)
-    labelled like label t = (like, t{ftName = label})
+    kindNamed :: FlowsLike -> FlowTarget -> FlowTarget
+    kindNamed like t = t{ftName = likeKind like <> " " <> ftName t}
 
     -- 400 for a software the engine does not list, or one that does not read the format asked.
     softwareFor :: [SoftwareConfig] -> WritableFormat -> Text -> Either Text SoftwareConfig
@@ -1209,10 +1209,19 @@ exportDatabaseHandler dbName req = do
             | otherwise -> Left (name <> " does not read " <> writableKeyword format <> ": it reads " <> T.intercalate ", " (map writableKeyword (NE.toList (swFormats sw))) <> ".")
 
     likeLabel :: FlowsLike -> Text
-    likeLabel = \case
-        LikeFlowList name -> "flow list " <> name
-        LikeDatabase name -> "database " <> name
-        LikeMethodCollection name -> "method collection " <> name
+    likeLabel like = likeKind like <> " " <> likeName like
+
+    likeKind :: FlowsLike -> Text
+    likeKind = \case
+        LikeFlowList _ -> "flow list"
+        LikeDatabase _ -> "database"
+        LikeMethodCollection _ -> "method collection"
+
+    likeName :: FlowsLike -> Text
+    likeName = \case
+        LikeFlowList name -> name
+        LikeDatabase name -> name
+        LikeMethodCollection name -> name
 
     unread :: WriteRefusal -> [ExportNote]
     unread refusal = [changed $ "the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]

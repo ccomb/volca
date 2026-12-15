@@ -5662,9 +5662,6 @@ readMethodPath packageMethod path = runExceptT $ do
     propertyUnitsFor (MethodDirectory _) dir =
         FlowResolver.resolveFlowDirectory dir >>= maybe (pure (Right (Indexed M.empty []))) (propertyReferenceUnits . takeDirectory)
 
-    {- A factor read from ILCD is stated in its indicator's unit, so each flow an
-    ILCD method charges takes its reference property's unit, or none when the
-    package does not state it. -}
     -- An elementary flow as its file states it, its unit through its
     -- reference flow property; a product or waste flow is not described.
     described :: M.Map UUID Text -> ILCDFlowInfo -> Maybe PackageFlow
@@ -5672,6 +5669,10 @@ readMethodPath packageMethod path = runExceptT $ do
         BioClass -> Just (PackageFlow (ilcdBaseName info) (ilcdCompartment info) (ilcdCAS info) (ilcdFlowPropertyRef info >>= (`M.lookup` propertyUnits)))
         TechClass -> Nothing
         WasteClass -> Nothing
+
+    {- A factor read from ILCD is stated in its indicator's unit, so each flow an
+    ILCD method charges takes its reference property's unit, or none when the
+    package does not state it. -}
 
     flowUnitsOf :: ParsedMethodFiles -> M.Map UUID ILCDFlowInfo -> M.Map UUID Text -> FlowUnits
     flowUnitsOf parsed flowInfo propertyUnits =
