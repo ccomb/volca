@@ -33,7 +33,7 @@ module Method.Mapping (
     CF (..),
     CFUnit (..),
     MethodTables (..),
-    MethodVocabulary,
+    MethodVocabulary (..),
     methodVocabulary,
     withSynonymNames,
     SubReading (..),
@@ -90,6 +90,9 @@ module Method.Mapping (
     lookupCascadeEntry,
     RungId (..),
     RungOutcome (..),
+    LoanDeclined (..),
+    lendsToPackageFlow,
+    definedByPackage,
     TableEntry (..),
     BuildProvenance (..),
     convertForCharacterization,
@@ -1776,8 +1779,9 @@ subcompartment can't desynchronise this from the broadcast tables and the
 'lookupCascadeCF' read path, and both are case-folded.
 -}
 readsLine :: Placing -> MatchStrategy -> MethodCF -> BiosphereFlow -> Maybe SubReading
-readsLine (Placing cmap vocabulary) strategy cf flow =
-    listToMaybe [r | (r, s) <- placesFor (Just strategy) (ifAbsentInForce cmap vocabulary) flowMed flowSub, foldSub s == foldSub cfSub]
+readsLine (Placing cmap vocabulary) strategy cf flow
+    | lendsToPackageFlow vocabulary strategy cf flow = Nothing
+    | otherwise = listToMaybe [r | (r, s) <- placesFor (Just strategy) (ifAbsentInForce cmap vocabulary) flowMed flowSub, foldSub s == foldSub cfSub]
   where
     cfSub :: Subcompartment
     cfSub = maybe mediumWide snd (cfMediumSub cmap cf)
@@ -2373,6 +2377,8 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
                     <|> (M.lookup fid flowDB >>= regionalCasFor)
             regionalCasFor :: BiosphereFlow -> Maybe (M.Map Location CF)
             regionalCasFor flow = do
+                -- Another flow's located lines, read by CAS: never for a flow its package defines.
+                guard (not (definedByPackage (mtVocabulary tables) (bfId flow)))
                 casNo <- SR.validCas (bfCAS flow)
                 let (flowMed, sub) = flowMediumSub cmap flow
                 medium <- flowMed
@@ -3091,13 +3097,20 @@ data RungOutcome
       guess" rule.
       -}
       RungAmbiguous
-    | {- | The rung would lend this region-suffixed flow another name's factor,
-      but the method's collection writes the flow's own name, region included,
-      in some category: where a category writes nothing for it, it counts
-      nothing.
-      -}
-      RungDeclined
+    | -- | The rung would lend the flow another flow's factor, and may not ('LoanDeclined').
+      RungDeclined !LoanDeclined
     deriving (Eq, Show)
+
+-- | Why a rung that found another flow's factor did not lend it.
+data LoanDeclined
+    = {- | The flow is region-suffixed and the method's collection writes its
+      own name, region included, in some category: where a category writes
+      nothing for it, it counts nothing.
+      -}
+      WrittenByCollection
+    | -- | The flow is one its category's package defines ('definedByPackage', 'lendsToPackageFlow').
+      DefinedByPackage
+    deriving (Eq, Ord, Show)
 
 {- | Every rung's verdict for one flow, in cascade order. Lazy in each
 outcome: 'lookupCascadeEntry' forces outcomes only until the first hit – the
@@ -3122,9 +3135,21 @@ only fire when every direct lookup misses.
 cascadeTrail :: UnitDB -> MethodTables -> BioFlowDB -> UUID -> [(RungId, RungOutcome)]
 cascadeTrail unitDB tables flowDB fid =
     (RungUuid, plain (M.lookup fid (mtUuidCF tables)))
-        : maybe [] namedRungs (M.lookup fid flowDB)
+        : maybe [] (map (fmap ownLinesOnly) . namedRungs) (M.lookup fid flowDB)
   where
     plain = maybe RungMiss RungHit
+
+    -- 'mtUuidCF' holds a flow's own lines only; a later rung reaches a flow
+    -- its package defines with another flow's line, unless an author wrote
+    -- that line for it (a proxy edge, a wildcard).
+    ownLinesOnly :: RungOutcome -> RungOutcome
+    ownLinesOnly (RungHit entry)
+        | definedByPackage (mtVocabulary tables) fid && not (any writtenForTheFlow (bpStrategy (teProvenance entry))) = RungDeclined DefinedByPackage
+        | otherwise = RungHit entry
+    ownLinesOnly RungMiss = RungMiss
+    ownLinesOnly RungNotApplicable = RungNotApplicable
+    ownLinesOnly RungAmbiguous = RungAmbiguous
+    ownLinesOnly (RungDeclined why) = RungDeclined why
 
     namedRungs flow =
         [ (RungUnitVariant, unitVariantOutcome)
@@ -3215,7 +3240,7 @@ cascadeTrail unitDB tables flowDB fid =
 
         lend Nothing = RungMiss
         lend (Just entry)
-            | namedByCollection = RungDeclined
+            | namedByCollection = RungDeclined WrittenByCollection
             | otherwise = RungHit entry
 
         -- A SimaPro region-suffixed flow ("Ammonia, FR") whose region the method
@@ -3427,14 +3452,48 @@ data MethodVocabulary = MethodVocabulary
     {- ^ Normalized base name, case-folded region, medium: the key the
     cascade splits a flow's own name into.
     -}
+    , mvPackageFlows :: !(S.Set UUID)
+    {- ^ The flows the package this category was read from defines
+    ('Method.Types.PackageFlows'): each reads its own lines alone
+    ('definedByPackage', 'lendsToPackageFlow'). Empty for a category no package wrote.
+    -}
     }
     deriving (Eq, Show)
 
 instance Semigroup MethodVocabulary where
-    MethodVocabulary a b <> MethodVocabulary c d = MethodVocabulary (S.union a c) (S.union b d)
+    MethodVocabulary a b e <> MethodVocabulary c d f = MethodVocabulary (S.union a c) (S.union b d) (S.union e f)
 
 instance Monoid MethodVocabulary where
-    mempty = MethodVocabulary S.empty S.empty
+    mempty = MethodVocabulary S.empty S.empty S.empty
+
+-- | Whether the package this category was read from defines the flow.
+definedByPackage :: MethodVocabulary -> UUID -> Bool
+definedByPackage vocabulary fid = S.member fid (mvPackageFlows vocabulary)
+
+{- | Whether a line would lend its factor to a flow its package defines under
+another identifier. The package's author placed that flow in the method's own
+flow list; where a category writes no line for it, it counts nothing there,
+however its name or CAS number reads ("butene", whose synonyms say
+"1-butene", is not charged as 1-butene). A line written for the flow on
+purpose still reaches it ('writtenForTheFlow').
+-}
+lendsToPackageFlow :: MethodVocabulary -> MatchStrategy -> MethodCF -> BiosphereFlow -> Bool
+lendsToPackageFlow vocabulary strategy cf flow =
+    definedByPackage vocabulary (bfId flow) && mcfFlowRef cf /= bfId flow && not (writtenForTheFlow strategy)
+
+{- | Whether a line attached this way was written for the flow it reaches,
+rather than found by a likeness: a proxy edge an operator wrote from one
+substance to the other, or a wildcard line naming the flow's family. Its
+identifier is not one of them: a copy of a line onto a namesake keeps the
+strategy of the line it was copied from ('spreadLocatedRows').
+-}
+writtenForTheFlow :: MatchStrategy -> Bool
+writtenForTheFlow ByProxy = True
+writtenForTheFlow ByPattern = True
+writtenForTheFlow ByUUID = False
+writtenForTheFlow ByName = False
+writtenForTheFlow BySynonym = False
+writtenForTheFlow ByCAS = False
 
 methodVocabulary :: CompartmentMap -> [MethodCF] -> MethodVocabulary
 methodVocabulary cmap cfs =
@@ -3458,6 +3517,7 @@ methodVocabulary cmap cfs =
                 , (base, Just region) <- [extractLocationSuffix written]
                 , Just (medium, _) <- [cfMediumSub cmap cf]
                 ]
+        , mvPackageFlows = S.empty
         }
 
 {- | The regional names a database's synonyms give the same substances: a

@@ -46,7 +46,7 @@ mkMethod name cfs =
         }
 
 collection :: [Method] -> MethodCollection
-collection ms = MethodCollection ms [] [] noFlowUnits
+collection ms = MethodCollection ms [] [] noFlowUnits noPackageFlows
 
 -- | Serialize, decoding the bytes for inspection.
 serialize :: MethodCollection -> Either Text (Text, [Text])
@@ -214,7 +214,7 @@ spec = describe "Method.WriterCSV" $ do
         it "warns about descriptions and scoring sets" $ do
             let m = (mkMethod "Climate change" []){methodDescription = Just "GWP100"}
                 ss = ScoringSet "EF score" "Pt" M.empty M.empty M.empty M.empty M.empty M.empty Nothing M.empty DeclaredInConfig
-                mc = MethodCollection [m] [ss] [] noFlowUnits
+                mc = MethodCollection [m] [ss] [] noFlowUnits noPackageFlows
             case serialize mc of
                 Left err -> expectationFailure (T.unpack err)
                 Right (_, warnings) -> do

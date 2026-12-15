@@ -10,7 +10,7 @@ import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MatchStrategy (..), MethodTables, Placing (..), Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow, methodVocabulary, withSynonymNames)
+import Method.Mapping (LoanDeclined (..), MatchStrategy (..), MethodTables, Placing (..), Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow, methodVocabulary, withSynonymNames)
 import Method.Types (Compartment (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), MethodCF (..), extractLocationSuffix, lookupEnergyDensity)
 import SynonymDB (buildFromPairs, normalizeName)
 import Types (
@@ -105,7 +105,7 @@ spec = do
         it "gets no factor lent by its base substance" $
             scoreIn named "Ammonia, FR" `shouldBe` Nothing
         it "says the loan was declined, not that the step did not apply" $
-            regionStep named "Ammonia, FR" `shouldBe` Just RungDeclined
+            regionStep named "Ammonia, FR" `shouldBe` Just (RungDeclined WrittenByCollection)
         it "leaves the base substance its own factor" $
             scoreIn named "Ammonia" `shouldBe` Just 11.5
         it "leaves another region of the same substance its loan" $

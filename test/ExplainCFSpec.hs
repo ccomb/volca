@@ -26,6 +26,7 @@ import Method.Mapping (
     CF (..),
     CFUnit (..),
     DensityDirection (..),
+    LoanDeclined (..),
     MatchStrategy (..),
     MethodTables,
     Placing (..),
@@ -126,8 +127,13 @@ resultsFor e = [(stRung s, stResult s) | s <- ceTrail e]
 spec :: Spec
 spec = do
     describe "renderExplanation" $ do
+        it "says a flow its category's package defines reads no other flow's factor" $
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungExactName (StepDeclined DefinedByPackage), StepTried RungCasBridge (StepDeclined DefinedByPackage)] 0)
+                `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
+                           , "The package this impact category was read from defines this flow, and the category writes no factor for it, so no other flow lends it one: it counts nothing here."
+                           ]
         it "says why a declined loan left the flow without a factor" $
-            renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase StepDeclined] 0)
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase (StepDeclined WrittenByCollection)] 0)
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
                            , "The method collection writes this flow's own name, region included, in another impact category, so no other name lends it a factor here."
                            ]

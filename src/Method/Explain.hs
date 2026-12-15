@@ -52,6 +52,7 @@ module Method.Explain (
     refusalName,
 ) where
 
+import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -64,6 +65,7 @@ import Method.Mapping (
     ConversionOutcome (..),
     DensityDirection (..),
     FlowCFTag (..),
+    LoanDeclined (..),
     MatchStrategy (..),
     MethodTables (..),
     RefusalReason (..),
@@ -114,10 +116,8 @@ data StepResult
       StepNotApplicable
     | -- | Candidates disagreed and the rung refused to pick one.
       StepAmbiguous
-    | {- | The rung would have lent another name's factor, but the method's
-      collection writes this flow's own name elsewhere.
-      -}
-      StepDeclined
+    | -- | The rung would have lent another flow's factor, and the rule named may not.
+      StepDeclined !LoanDeclined
     deriving (Eq, Show)
 
 data StepTried = StepTried
@@ -163,13 +163,13 @@ explainFlowCF unitCfg unitDB tables fid flow =
     isHit RungMiss = False
     isHit RungNotApplicable = False
     isHit RungAmbiguous = False
-    isHit RungDeclined = False
+    isHit (RungDeclined _) = False
 
     stepResult (RungHit _) = StepHit
     stepResult RungMiss = StepMiss
     stepResult RungNotApplicable = StepNotApplicable
     stepResult RungAmbiguous = StepAmbiguous
-    stepResult RungDeclined = StepDeclined
+    stepResult (RungDeclined why) = StepDeclined why
 
     resolution = case [(rung, entry) | (rung, RungHit entry) <- walked] of
         [] -> Uncharacterized
@@ -260,7 +260,7 @@ stepName StepHit = "hit"
 stepName StepMiss = "miss"
 stepName StepNotApplicable = "not_applicable"
 stepName StepAmbiguous = "ambiguous"
-stepName StepDeclined = "declined"
+stepName (StepDeclined _) = "declined"
 
 {- | Stable name for how the amount reached the factor's basis. The numbers
 behind it live in the sentences; this is what a client groups or filters on.
@@ -286,10 +286,13 @@ refusalName (EnergyBridgeRefused _) = "energy_bridge_failed"
 renderExplanation :: CFExplanation -> [Text]
 renderExplanation explanation =
     renderResolution (ceResolution explanation)
-        ++ [declinedSentence | any ((== StepDeclined) . stResult) (ceTrail explanation)]
+        ++ map declinedSentence (nubOrd [why | StepDeclined why <- map stResult (ceTrail explanation)])
   where
-    declinedSentence =
+    declinedSentence :: LoanDeclined -> Text
+    declinedSentence WrittenByCollection =
         "The method collection writes this flow's own name, region included, in another impact category, so no other name lends it a factor here."
+    declinedSentence DefinedByPackage =
+        "The package this impact category was read from defines this flow, and the category writes no factor for it, so no other flow lends it one: it counts nothing here."
 
 {- | The explanation in plain sentences, written here so no consumer has to
 invent a meaning for a code. Every branch below is exhaustive on purpose: a

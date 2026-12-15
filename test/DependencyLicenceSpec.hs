@@ -60,7 +60,7 @@ import FlowContributionSpec (payloadOf)
 import Groups (maxGroups)
 import Impact (LicencedSolution (..), WithheldPart (..), checkSolution, partitionByLicence, scoreSolution)
 import Method.Mapping (MethodTables (..), RegionalActivityWeights (..))
-import Method.Types (FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits)
+import Method.Types (FlowDirection (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import qualified SharedSolver as SS
 import System.Mem.StableName (makeStableName)
 import Types
@@ -183,7 +183,7 @@ managerOn rootDb depDb licence = do
     DM.addDatabase manager (configFor "dep" licence)
     install manager "dep" depDb
     install manager "root" rootDb
-    atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [climate] [] [] noFlowUnits))
+    atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [climate] [] [] noFlowUnits noPackageFlows))
     pure manager
 
 callOn :: DM.DatabaseManager -> Text -> [(Key, Value)] -> IO Value
@@ -459,7 +459,7 @@ spec = do
     describe "MCP, a group keeping a substance, under a method read where each process stands" $ do
         it "lists the group's processes and flows first, caches the factors summed over the database as loaded, and adds up" $ do
             manager <- managerOn twoFlowRoot dependency LicenceUnstated
-            atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [regionalClimate] [] [] noFlowUnits))
+            atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [regionalClimate] [] [] noFlowUnits noPackageFlows))
             let co2 = Array (V.singleton (Object (KM.fromList [("name", String "CO2"), ("filter", Object (KM.singleton "flow" (Object (KM.singleton "name" (String "Carbon dioxide")))))])))
                 regional = ("method_id", String (UUID.toText (methodId regionalClimate)))
                 flows group = do
@@ -551,7 +551,7 @@ spec = do
 
         it "splits a group keeping a substance by emission, under a method read where each process stands" $ do
             manager <- managerOn twoFlowRoot dependency LicenceUnstated
-            atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [regionalClimate] [] [] noFlowUnits))
+            atomically $ modifyTVar' (DM.dmLoadedMethods manager) (M.insert collection (MethodCollection [regionalClimate] [] [] noFlowUnits noPackageFlows))
             split manager [("method_id", String (UUID.toText (methodId regionalClimate))), ("groups", co2)]
                 `shouldReturn` SubstanceSplit
                     { ssTotal = Just 29

@@ -22,6 +22,8 @@ module Method.Types (
     FlowUnits (..),
     noFlowUnits,
     flowUnitIn,
+    PackageFlows (..),
+    noPackageFlows,
 
     -- * Scoring sets (formula-based N/W)
     ScoringSet (..),
@@ -64,6 +66,7 @@ import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Maybe
+import qualified Data.Set as S
 import Data.Store (Store)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -172,8 +175,31 @@ data MethodCollection = MethodCollection
     and by its journal for one that keeps a journal.
     -}
     , mcFlowUnits :: !FlowUnits
+    , mcPackageFlows :: !PackageFlows
     }
     deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
+
+{- | The flows an ILCD package defines (its @flows/@ directory), charged in some
+category or not, and the categories read from that package. A flow the package
+defines is one its author placed in the method's own flow list: where a
+category of the package writes no factor for it, the author chose it counts
+nothing there, so no other flow lends it one. Only those categories carry the
+rule: a category imported into a copy, or read from a CSV beside the package,
+names flows by other means and was never written against this list.
+
+Empty for a collection read from SimaPro, a CSV, a factor table, a journal, or
+an openLCA package (whose flows keep lending, as they did).
+-}
+data PackageFlows = PackageFlows
+    { pfFlows :: !(S.Set UUID)
+    , pfMethods :: !(S.Set UUID)
+    -- ^ The 'methodId's of the categories read from the package's own files.
+    }
+    deriving (Eq, Show, Generic, NFData, Store, ToJSON, FromJSON)
+
+-- | A collection no package defines the flows of.
+noPackageFlows :: PackageFlows
+noPackageFlows = PackageFlows S.empty S.empty
 
 {- | The flows a collection's ILCD methods charge, each with the reference unit
 of its reference property when the package states it. A factor read from ILCD

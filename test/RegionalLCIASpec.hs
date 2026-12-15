@@ -618,6 +618,53 @@ spec = do
                     db = asAmmonia (withLineAt place 4 (mkDB [("RER", 10)]))
             unnamedAt "IT" `shouldBe` [(flowUUID, Location "IT")]
             unnamedAt "FR" `shouldBe` []
+
+    describe "a flow the method's package defines (lendsToPackageFlow)" $ do
+        -- "butene" stands for a flow the package lists and no category charges
+        -- in air; "1-butene" is another flow of the package, with a factor.
+        let butene = mkUUID 81
+            oneButene = mkUUID 82
+            flowNamed uid name = testFlow{bfId = uid, bfName = name, bfCAS = readCas "106-98-9"}
+            line ref name loc = MethodCF{mcfFlowRef = ref, mcfFlowName = name, mcfDirection = Output, mcfValue = 2, mcfCompartment = Just (Compartment "air" "" ""), mcfCAS = readCas "106-98-9", mcfUnit = "kg", mcfConsumerLocation = loc}
+            inPackage uids = Placing mempty mempty{mvPackageFlows = S.fromList uids}
+            universal placing flow how = buildMethodTables placing defaultUnitConfig M.empty [(line oneButene "1-butene" Nothing, Just (Resolution flow how))]
+            readBy tables flow = cfValue <$> lookupCFForFlow M.empty tables (bfId flow) (Just flow)
+        it "reads no other flow's factor by name, and says the loan was declined" $ do
+            let namesake = flowNamed butene "1-butene"
+                tables = universal (inPackage [butene, oneButene]) (flowNamed oneButene "1-butene") ByUUID
+            readBy tables namesake `shouldBe` Nothing
+            [rung | (rung, RungHit _) <- cascadeTrail M.empty tables (M.singleton butene namesake) butene] `shouldBe` []
+            [rung | (rung, RungDeclined DefinedByPackage) <- cascadeTrail M.empty tables (M.singleton butene namesake) butene] `shouldNotBe` []
+        it "keeps its own line, and leaves a flow outside the package its loan" $ do
+            let tables = universal (inPackage [butene, oneButene]) (flowNamed oneButene "1-butene") ByUUID
+            readBy tables (flowNamed oneButene "1-butene") `shouldBe` Just 2
+            readBy tables (flowNamed (mkUUID 83) "1-butene") `shouldBe` Just 2
+            readBy (universal mempty (flowNamed oneButene "1-butene") ByUUID) (flowNamed butene "1-butene") `shouldBe` Just 2
+        it "still reads a line written for it on purpose: a proxy edge, a wildcard" $ do
+            let flow = flowNamed butene "butene"
+                attached how = buildMethodTables (inPackage [butene]) defaultUnitConfig M.empty [(line oneButene "1-butene" Nothing, Just (Resolution flow how))]
+            readBy (attached ByProxy) flow `shouldBe` Just 2
+            readBy (attached ByPattern) flow `shouldBe` Just 2
+            readBy (attached BySynonym) flow `shouldBe` Nothing
+        it "reads no other flow's located line, whatever strategy attached it" $ do
+            let flow = flowNamed butene "butene"
+                located how ref = buildMethodTables (inPackage [butene]) defaultUnitConfig M.empty [(line ref "1-butene" (Just "FR"), Just (Resolution flow how))]
+            -- A namesake copy keeps the strategy of the line it was copied from ('spreadLocatedRows').
+            M.keys (mtRegionalizedCF (located ByUUID oneButene)) `shouldBe` []
+            M.keys (mtRegionalizedCF (located BySynonym oneButene)) `shouldBe` []
+            M.keys (mtRegionalizedCF (located ByUUID butene)) `shouldBe` [(butene, Location "FR")]
+        it "reads no other flow's located lines through its CAS number" $ do
+            -- Methane's own located line keeps the database on the regional
+            -- path, where butene's row falls back on the lines its CAS reaches.
+            let flow = flowNamed flowUUID "butene"
+                db = withUniversalFlow (mkDB [("FR", 10)]){dbBioFlows = M.singleton flowUUID flow}
+                methaneAt = (line methaneUUID "Methane" (Just "FR")){mcfValue = 3, mcfCAS = CasAbsent}
+                mappings = [(line oneButene "1-butene" (Just "FR"), Just (Resolution flow ByCAS)), (methaneAt, Just (Resolution methaneFlow ByUUID))]
+                weights placing =
+                    let raw = buildMethodTables placing defaultUnitConfig M.empty mappings
+                     in fmap (U.toList . rawWeights) (mtRegionalActivityWeights (fillRegionalActivityWeights kgUnitConfig (dbUnits db) (dbBioFlows db) db M.empty (fillBroadcastVector kgUnitConfig (dbUnits db) (dbBioFlows db) raw)))
+            weights mempty `shouldBe` Just [23]
+            weights (inPackage [flowUUID]) `shouldBe` Just [3]
   where
     namedCF :: Text -> Double -> MethodCF
     namedCF name v =

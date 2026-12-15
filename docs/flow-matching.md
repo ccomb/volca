@@ -161,6 +161,24 @@ why. A name an exclusion line writes counts as written, and so does one a
 synonym of the written name gives. A line located at a region rather than
 named with it does not.
 
+A flow that a method category's own ILCD package defines, in its `flows/`
+directory, reads only the lines that name it by its identifier. Where the
+category writes none, it counts nothing there, whatever its name, synonyms or
+CAS number would reach: the author placed it in the method's flow list and
+chose not to charge it. The EF 3.1 package of the JRC defines `butene`, whose
+synonyms say `1-butene`, and charges only `1-butene` for photochemical ozone;
+a process emitting `butene` scores what the JRC publishes for it, nothing.
+`explain-cf` marks the step `declined` and says why. A line written for the
+flow on purpose still reaches it: a `ProxyFor` row of the substance table
+from another substance, or a wildcard line naming its family. A category read from
+elsewhere (a factor table, a CSV, an openLCA package, one added to a copy of
+the collection) keeps every other way in, and so does a flow the package does
+not define: an ecoinvent or SimaPro database scored with the same package is
+not touched. The package's identifiers are what is kept, so an ILCD export of
+the collection, which writes only the flows its categories charge, does not
+carry the list of the others back. A database renamed into the collection's
+flows takes those identifiers, and reads by them alone.
+
 A method can also locate its lines rather than name them: the EF 3.1 package
 of the JRC writes `ammonia` at 3.02 mol H+ eq/kg without a place and at 0.857
 in France. An `Ammonia` emitted by a French activity takes 0.857 from the

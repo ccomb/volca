@@ -261,7 +261,7 @@ import Method.Mapping (
     MethodSetEntry (..),
     MethodSetTables (..),
     MethodTables,
-    MethodVocabulary,
+    MethodVocabulary (..),
     Placing (..),
     ProxyTargets (..),
     RefusalReason,
@@ -304,6 +304,7 @@ import Method.Types (
     Method (..),
     MethodCF (..),
     MethodCollection (..),
+    PackageFlows (..),
     ScoringSet (..),
     ScoringSetOrigin (..),
     buildCompartmentMapFromCSV,
@@ -311,6 +312,7 @@ import Method.Types (
     compartmentMapSize,
     energyDensityMapSize,
     noFlowUnits,
+    noPackageFlows,
  )
 import Parametric (Setting, parameterised)
 import Progress (ProgressLevel (..), reportCacheOperation, reportError, reportProgress, reportProgressWithTiming, withLogScope)
@@ -1207,18 +1209,26 @@ weighedFor db tables = case mtRegionalActivityWeights tables of
 rows its tables follow; computed once per collection ('dmMethodVocabularyCache').
 A method is only ever built from a loaded collection; were it not, its own
 lines are the one place left to read.
+
+The flows the collection's package defines come with it for a category read
+from that package, and for no other ('PackageFlows').
 -}
 collectionVocabulary :: DatabaseManager -> CollectionName -> CompartmentMap -> Method -> IO MethodVocabulary
 collectionVocabulary manager collection cmap method = do
+    loaded <- getMethodCollection manager (unCollectionName collection)
+    let package = maybe noPackageFlows mcPackageFlows loaded
+        forMethod vocabulary
+            | S.member (methodId method) (pfMethods package) = vocabulary{mvPackageFlows = pfFlows package}
+            | otherwise = vocabulary
     cached <- M.lookup collection <$> readTVarIO (dmMethodVocabularyCache manager)
-    case cached of
+    fmap forMethod $ case cached of
         Just vocabulary -> pure vocabulary
         Nothing -> do
-            siblings <- maybe [method] mcMethods <$> getMethodCollection manager (unCollectionName collection)
-            -- Published before it is computed, and never over another's: the
-            -- methods of a collection prepared together then share one pass
-            -- over its factors, where each used to make its own.
-            let mine = methodVocabulary cmap (concatMap methodFactors siblings)
+            let siblings = maybe [method] mcMethods loaded
+                -- Published before it is computed, and never over another's: the
+                -- methods of a collection prepared together then share one pass
+                -- over its factors, where each used to make its own.
+                mine = methodVocabulary cmap (concatMap methodFactors siblings)
                 cache = dmMethodVocabularyCache manager
             atomically $ do
                 cacheIfCurrent manager collection siblings (modifyTVar cache (ML.insertWith (\_ theirs -> theirs) collection mine))
@@ -5452,7 +5462,7 @@ loadMethodCollectionFromConfig policy mc = (>>= \reading -> reading <$ namedOnce
     parsed = case mcOrigin mc of
         MethodBuiltIn builtin -> pure (builtinMethodCollection builtin)
         MethodFromFile path -> loadMethodCollectionFromPath (methodCacheStamp policy) (mcPackageMethod mc) path
-        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] [] noFlowUnits) [] Nothing))
+        MethodFromJournal -> pure (Right (MethodRead (MethodCollection [] [] [] noFlowUnits noPackageFlows) [] Nothing))
 
 {- | The stamp method caches are kept under, for a run that keeps caches. A
 database with a journal reads its cache and writes none; no method is loaded
@@ -5479,7 +5489,7 @@ it with its file), so a failure says so.
 -}
 builtinMethodCollection :: BuiltinMethod -> Either Text MethodRead
 builtinMethodCollection builtin =
-    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] [] noFlowUnits) [] Nothing) $
+    bimap unreadable (\methods -> MethodRead (MethodCollection methods [] [] noFlowUnits noPackageFlows) [] Nothing) $
         parseMethodCSVBytes (BL.toStrict (builtinMethodContent builtin))
   where
     unreadable :: String -> Text
@@ -5560,7 +5570,11 @@ readMethodPath packageMethod path = runExceptT $ do
         properties <- ExceptT $ propertyUnitsFor source (mfDirectory files)
         parsed <- liftIO $ parseMethodFiles (cfByUUID flows) files
         (read', scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
-        let collection = read'{mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) (ixByUUID properties)}
+        let collection =
+                read'
+                    { mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) (ixByUUID properties)
+                    , mcPackageFlows = PackageFlows (M.keysSet (cfByUUID flows)) (S.fromList (map methodId (pmfXmlMethods parsed)))
+                    }
         liftIO $ reportProgress Info (parseCounts parsed)
         liftIO $ mapM_ (reportProgress Info) (nwCounts collection)
         pure

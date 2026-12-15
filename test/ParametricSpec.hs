@@ -56,7 +56,7 @@ import Draw (Iteration (..), LineKey (..), Seed (..))
 import qualified Expr
 import FlowContributionSpec (payloadOf)
 import Method.Mapping (LongTermMode (..))
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits)
+import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits, noPackageFlows)
 import qualified Method.Types as MT
 import Parametric (Check (..), ParameterRefusal (..), Setting (..), checkFormula, describeParameterRefusal, editedParameters, instantiate, parameterised)
 import Servant (ServerError (..), runHandler)
@@ -762,8 +762,8 @@ scoringManagerWith bakery grid = do
     manager <- bakeryManager
     install manager "grid" grid
     install manager "bakery" bakery
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "co2" (MethodCollection [climate] [] [] noFlowUnits))
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "model" (MethodCollection [located, climate] [single, circular] [] noFlowUnits))
+    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "co2" (MethodCollection [climate] [] [] noFlowUnits noPackageFlows))
+    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "model" (MethodCollection [located, climate] [single, circular] [] noFlowUnits noPackageFlows))
     pure manager
   where
     -- Only the grid has German electricity, so only the grid's tables find a located factor.
