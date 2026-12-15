@@ -39,7 +39,7 @@ import qualified Data.UUID as UUID
 import Data.Indexing (groupInOrder)
 import EcoSpold.Parser1 (generateUnitUUID)
 import EcoSpold.Parser2 (MasterFlow (..))
-import Method.Mapping (isExclusionCF, isPatternCF)
+import Method.Mapping (isLiteralCF)
 import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
 import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..), flowUnitIn)
 import qualified Method.Types as MT
@@ -101,7 +101,7 @@ factorRows unitOf methods =
         | m <- methods
         , cf <- methodFactors m
         , mcfValue cf /= 0 || isJust (mcfConsumerLocation cf)
-        , not (isExclusionCF cf || isPatternCF cf)
+        , isLiteralCF cf
         , Just unit <- [unitOf cf]
         ]
 
@@ -225,7 +225,7 @@ flowTargetFromCollection cfg cmap name collection =
             [ (mcfFlowRef cf, cf)
             | m <- mcMethods collection
             , cf <- methodFactors m
-            , not (isExclusionCF cf || isPatternCF cf)
+            , isLiteralCF cf
             ]
     toFlow :: MethodCF -> Either (LeftOut, Text) BiosphereFlow
     toFlow cf = case mcfCompartment cf of
