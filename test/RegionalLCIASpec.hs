@@ -640,6 +640,12 @@ spec = do
             readBy tables (flowNamed oneButene "1-butene") `shouldBe` Just 2
             readBy tables (flowNamed (mkUUID 83) "1-butene") `shouldBe` Just 2
             readBy (universal mempty (flowNamed oneButene "1-butene") ByUUID) (flowNamed butene "1-butene") `shouldBe` Just 2
+        it "still reads a line written for it on purpose: a proxy edge, a wildcard" $ do
+            let flow = flowNamed butene "butene"
+                attached how = buildMethodTables (inPackage [butene]) defaultUnitConfig M.empty [(line oneButene "1-butene" Nothing, Just (Resolution flow how))]
+            readBy (attached ByProxy) flow `shouldBe` Just 2
+            readBy (attached ByPattern) flow `shouldBe` Just 2
+            readBy (attached BySynonym) flow `shouldBe` Nothing
         it "reads no other flow's located line, whatever strategy attached it" $ do
             let flow = flowNamed butene "butene"
                 located how ref = buildMethodTables (inPackage [butene]) defaultUnitConfig M.empty [(line ref "1-butene" (Just "FR"), Just (Resolution flow how))]

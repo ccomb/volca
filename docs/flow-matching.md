@@ -168,7 +168,9 @@ CAS number would reach: the author placed it in the method's flow list and
 chose not to charge it. The EF 3.1 package of the JRC defines `butene`, whose
 synonyms say `1-butene`, and charges only `1-butene` for photochemical ozone;
 a process emitting `butene` scores what the JRC publishes for it, nothing.
-`explain-cf` marks the step `declined` and says why. A category read from
+`explain-cf` marks the step `declined` and says why. A line written for the
+flow on purpose still reaches it: a `ProxyFor` row of the substance table
+from another substance, or a wildcard line naming its family. A category read from
 elsewhere (a factor table, a CSV, an openLCA package, one added to a copy of
 the collection) keeps every other way in, and so does a flow the package does
 not define: an ecoinvent or SimaPro database scored with the same package is
