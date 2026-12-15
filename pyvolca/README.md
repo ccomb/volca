@@ -190,7 +190,7 @@ for c_flow in score.top_contributors:
 
 `method_id` takes a method UUID or its name: a name is resolved against the loaded methods, which also settles which collection carries it. Pass `collection=` only to pin one when several are loaded.
 
-`LCIAResult` carries the score, unit, and the top contributing biosphere flows with their `share_pct`.
+`LCIAResult` carries the score, unit, and the top contributing biosphere flows with their `share_pct`. The score is for one unit of the activity's reference product. An aggregated ILCD dataset states its own `LCIAResults` for its reference amount as written instead: one whose reference flow is 8 m2·a states eight times `score`, and the activity's `product_amount` is that 8.
 
 > *Compute every impact category in one go: climate, water, land use, …*
 
