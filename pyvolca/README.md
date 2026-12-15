@@ -301,7 +301,7 @@ print(band_shares([p.right / p.left for p in points]), "left out:", dict(left_ou
 scatter_grid({"Climate change": points}, "clouds.png", labels=("before", "after"))
 ```
 
-A score is per one unit of its activity's reference product, whatever the sign that reference is written with, so only the units need putting on one basis: `per_left_unit` gives the scale, or says why there is none (an unknown unit, or two measures without a `factor`). `ratio` refuses a zero and a burden against a credit, rather than drawing them. Only `scatter_grid` needs matplotlib (``pip install 'pyvolca[plot]'``).
+A score is per one unit of its activity's reference product, whatever the sign that reference is written with. The results a dataset states itself may not be: an ILCD dataset's `LCIAResults` are for its reference amount as written, so a dataset whose reference flow is 8 m2·a states eight times the engine's score. Between two engine scores, only the units need putting on one basis: `per_left_unit` gives the scale, or says why there is none (an unknown unit, or two measures without a `factor`). `ratio` refuses a zero and a burden against a credit, rather than drawing them. Only `scatter_grid` needs matplotlib (``pip install 'pyvolca[plot]'``).
 
 ## Compare two implementations of a method
 
