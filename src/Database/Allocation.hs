@@ -67,9 +67,9 @@ module Database.Allocation (
 import Control.Applicative ((<|>))
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import qualified Data.IntMap.Strict as IM
 import Data.List (find, partition)
 import Data.List.NonEmpty (NonEmpty)
-import qualified Data.IntMap.Strict as IM
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import Data.Maybe (fromMaybe, isJust, isNothing)

@@ -249,10 +249,10 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Author (RestatedLine (..))
+import qualified Database.Child as Child
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
-import qualified Database.Child as Child
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -310,6 +310,7 @@ import Database.Manager (
     addFlowSynonyms,
     addMethodCollection,
     addUnitDefs,
+    buildMethodTablesFor,
     compartmentMappingsUploadsDir,
     databaseCoverageReport,
     databaseGapReport,
@@ -319,6 +320,7 @@ import Database.Manager (
     finalizeDatabase,
     flowListNamed,
     flowSynonymsUploadsDir,
+    gapIndexOf,
     getBuiltinSynonymDB,
     getDatabase,
     getDatabaseSetupInfo,
@@ -366,11 +368,9 @@ import Database.Manager (
     unloadDatabase,
     unloadFlowSynonyms,
     unloadUnitDefs,
+    withBlocksDivided,
     withExtracted,
     withSettings,
-    withBlocksDivided,
-    gapIndexOf,
-    buildMethodTablesFor,
     workPackage,
     workRefusal,
  )

@@ -250,8 +250,8 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time (diffUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
-import qualified Database.Child as Child
 import Database.Allocation (dividedAsWritten)
+import qualified Database.Child as Child
 import Database.Cutoffs (GapIndex, gapIndexMoved, linkCheckIn, refusesSomewhere, scannedGaps, withLinksAnswered)
 import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)

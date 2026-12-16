@@ -785,13 +785,13 @@ lifeCycleModels opts formulas db (AtValues scenario) =
             AsInput -> "an input"
             AsOutput -> "an output"
 
-    -- A block states its shares as numbers: values moving them leave its written process divided otherwise than the chain.
+    -- A block states its shares as numbers: values moving them leave its written process divided otherwise than the chain. The scenario holds the processes the values move.
     sharesFollow :: (UUID, UUID) -> Either Text ()
     sharesFollow member =
         let key = writtenKey member
-            sharesAt from = weighedShares (blockShares (woUnits opts) (sdbUnits from) =<< M.lookup key (sdbActivities from))
-         in case M.lookup key (sdbActivities db) of
-                Just act | sharesAt db /= sharesAt scenario -> Left ("the values move the shares of the products of " <> activityName act <> ", which its written process states as numbers")
+            sharesOf act = weighedShares (blockShares (woUnits opts) (sdbUnits db) act)
+         in case (M.lookup key (sdbActivities db), M.lookup key (sdbActivities scenario)) of
+                (Just act, Just moved) | sharesOf act /= sharesOf moved -> Left ("the values move the shares of the products of " <> activityName act <> ", which its written process states as numbers")
                 _ -> Right ()
 
     {- The values of the scenario that differ from the written process's own,
