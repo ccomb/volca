@@ -48,6 +48,7 @@ import Database.Journal (
     Note,
     ParameterLine (..),
     Prior (..),
+    Refiling (..),
     Stated (..),
     noteText,
  )
@@ -59,6 +60,7 @@ import Types (
     ExchangeLocation (..),
     FileReading (..),
     ModelParameter (..),
+    NamedSubcompartment (..),
     Parameter (..),
     ParameterDefinition (..),
     Reading (..),
@@ -234,8 +236,11 @@ describeParameterLine (ParameterLine name parameter before) = case (before, para
     (Prior (Just earlier), Nothing) -> name <> " removed (was " <> parameterValue earlier <> ")"
 
 describeFlowLine :: Namer -> FlowLine -> Text
-describeFlowLine namer (FlowLine flow cas before) =
-    "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
+describeFlowLine namer = \case
+    CasLine flow cas before ->
+        "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
+    SubcompartmentLine (Refiling flow place _ moved) ->
+        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> counted moved "exchange" "exchanges"
 
 parameterValue :: Parameter -> Text
 parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" " <>) (parameterUnit parameter)

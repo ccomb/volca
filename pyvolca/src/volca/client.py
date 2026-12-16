@@ -3898,8 +3898,9 @@ class Client:
 
     def edit_flows(
         self,
-        set_cas: Mapping[str, str],
+        set_cas: Mapping[str, str] | None = None,
         *,
+        set_subcompartment: Mapping[str, str] | None = None,
         note: str | None = None,
         source: dict | None = None,
         db_name: str | None = None,
@@ -3916,12 +3917,23 @@ class Client:
         number, a flow of a database this one depends on (correct it there),
         and a database the engine reads from its configuration, copy it first.
 
+        ``set_subcompartment`` files a flow at a subcompartment, by flow id, for a resource the
+        quality report finds filed nowhere in its medium::
+
+            client.edit_flows(set_subcompartment={"9c1f...": "in ground"})
+            # {"subcompartmentSet": ["9c1f..."], "subcompartmentUnchanged": [], ...}
+
+        Every exchange of the flow goes to the flow of the same name, medium
+        and unit the database files there; one must exist, and only
+        one. Needs wire revision 147.
+
         ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
         wire revision 145.
         """
-        self._require_wire(145, "edit_flows", engine_hint="0.21.0")
+        self._require_wire(147 if set_subcompartment else 145, "edit_flows", engine_hint="0.21.0")
         body = {
-            "setCas": [{"flow": flow, "cas": cas} for flow, cas in set_cas.items()],
+            **({"setCas": [{"flow": flow, "cas": cas} for flow, cas in set_cas.items()]} if set_cas else {}),
+            **({"setSubcompartment": [{"flow": flow, "subcompartment": sub} for flow, sub in set_subcompartment.items()]} if set_subcompartment else {}),
             **self._stated(note, source, "edit_flows"),
         }
         return self._call("edit_flows", body=body, db_name=self._db(db_name))

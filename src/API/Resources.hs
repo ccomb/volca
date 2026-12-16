@@ -1319,12 +1319,17 @@ description r = case r of
         \removing a name a formula reads, moving an allocation share. Refused on \
         \databases read from the engine's configuration, as edit_exchanges."
     EditFlows ->
-        "Correct flows of a database. Today: their CAS number, which links a flow \
-        \to the factors of methods that name the same substance otherwise, so \
-        \scores may move. Holds for every process exchanging the flow. Answer: \
-        \casSet, casUnchanged (already that number), by flow id. Refused: a text \
-        \that is not a CAS number, a flow of a database this one depends on \
-        \(correct it there), databases read from the engine's configuration."
+        "Correct flows of a database: their CAS number, which links a flow to the \
+        \factors of methods that name the same substance otherwise, or their \
+        \subcompartment, for a resource filed nowhere in its medium (the quality \
+        \report's resourcesWithoutSubcompartment) that impact categories write \
+        \only at one. Filing hands every exchange of the flow to the flow of the \
+        \same name, medium and unit the database files there. Scores may move. \
+        \Holds for every process exchanging the flow. Answer: casSet, \
+        \casUnchanged, subcompartmentSet, subcompartmentUnchanged, by flow id. \
+        \Refused: a text that is not a CAS number, a subcompartment the database \
+        \files no such flow at (the answer lists those it does), a flow of a database this one depends on (correct it there), \
+        \databases read from the engine's configuration."
     ListScenarios ->
         "A database's scenarios: name and parameter values, as {process?, name, \
         \value}. To score one, send its values as a scoring request's parameters. \
@@ -2057,7 +2062,8 @@ params r = case r of
         ]
     EditFlows ->
         [ pDatabase
-        , Param "set_cas" "array" Required "One {flow, cas} per flow: its id (search_flows gives it, with the CAS it has) and its CAS number, as 7446-09-5."
+        , Param "set_cas" "array" Optional "One {flow, cas} per flow: its id (search_flows gives it, with the CAS it has) and its CAS number, as 7446-09-5."
+        , Param "set_subcompartment" "array" Optional "One {flow, subcompartment} per flow: its id and the subcompartment to file it at, as in ground. The database must file a flow of the same name, medium and unit there (search_flows lists them): every exchange of the flow goes to that one."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

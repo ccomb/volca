@@ -35,6 +35,7 @@ import Database.Author (
     AuthoredLine (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
+    FlowEdit (..),
     FlowRef (..),
     SpreadEdit (..),
  )
@@ -44,6 +45,7 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     Compartment (..),
+    NamedSubcompartment,
     Parameter (..),
     ParameterDefinition (..),
     StatedAmount,
@@ -53,6 +55,7 @@ import Types (
     parseMedium,
     propertyName,
     readExchangeLocation,
+    readSubcompartment,
     unknownMedium,
  )
 
@@ -765,16 +768,34 @@ toParameterEdits req = case partitionEithers (map toParameter (pqSetParameters r
     ([], set) -> Right (map (fmap Just) set <> map (,Nothing) (pqRemoveParameters req))
     (errs, _) -> Left (concat errs)
 
--- | The flows of a database to give a CAS number.
+{- | The flows of a database to give a CAS number, and those to file at a
+subcompartment. A list left unstated is a list of nothing.
+-}
 data FlowsEditRequest = FlowsEditRequest
     { fqSetCas :: [SetCasAPI]
+    , fqSetSubcompartment :: [SetSubcompartmentAPI]
     , fqNote :: Maybe Text
     -- ^ Why the change was made, kept in the database's history
     , fqSource :: Maybe Source
     -- ^ Where the numbers come from, kept beside the reason
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowsEditRequest)
+    deriving (ToJSON, ToSchema) via (Stripped FlowsEditRequest)
+
+instance FromJSON FlowsEditRequest where
+    parseJSON = withObject "FlowsEditRequest" $ \o ->
+        FlowsEditRequest <$> o .:? "setCas" .!= [] <*> o .:? "setSubcompartment" .!= [] <*> o .:? "note" <*> o .:? "source"
+
+{- | The subcompartment to file one resource that states none at, for every
+process that exchanges it: a subcompartment where the database files a
+resource of the same name and unit, which then takes the exchanges.
+-}
+data SetSubcompartmentAPI = SetSubcompartmentAPI
+    { ssFlow :: Text
+    , ssSubcompartment :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetSubcompartmentAPI)
 
 -- | The CAS number of one flow, for every process that exchanges it.
 data SetCasAPI = SetCasAPI
@@ -784,24 +805,32 @@ data SetCasAPI = SetCasAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetCasAPI)
 
--- | What an edit of a database's flows produced: the flows whose CAS number changed, and those that already had it.
+-- | What an edit of a database's flows produced: the flows whose CAS number or subcompartment changed, and those that already had it.
 data FlowsEditResponse = FlowsEditResponse
     { fosCasSet :: [Text]
     , fosCasUnchanged :: [Text]
+    , fosSubcompartmentSet :: [Text]
+    , fosSubcompartmentUnchanged :: [Text]
     , fosTransient :: Bool
     , fosWarnings :: [Text]
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped FlowsEditResponse)
 
--- | The numbers to give, as the domain takes them, or everything wrong with what was sent.
-toFlowEdits :: FlowsEditRequest -> Either [Text] [(UUID, CASNumber)]
-toFlowEdits req = case partitionEithers (map toFlowEdit (fqSetCas req)) of
+-- | The corrections to make, as the domain takes them, or everything wrong with what was sent.
+toFlowEdits :: FlowsEditRequest -> Either [Text] [FlowEdit]
+toFlowEdits req = case partitionEithers (map toCas (fqSetCas req) <> map toSub (fqSetSubcompartment req)) of
     ([], edits) -> Right edits
     (errs, _) -> Left errs
   where
-    toFlowEdit :: SetCasAPI -> Either Text (UUID, CASNumber)
-    toFlowEdit asked = (,) <$> flowNamed (stFlow asked) <*> numberOf (stCas asked)
+    toCas :: SetCasAPI -> Either Text FlowEdit
+    toCas asked = SetCas <$> flowNamed (stFlow asked) <*> numberOf (stCas asked)
+
+    toSub :: SetSubcompartmentAPI -> Either Text FlowEdit
+    toSub asked = SetSubcompartment <$> flowNamed (ssFlow asked) <*> subOf (ssSubcompartment asked)
+
+    subOf :: Text -> Either Text NamedSubcompartment
+    subOf stated = maybe (Left ("not a subcompartment: \"" <> stated <> "\" names the whole medium; give the subcompartment to file the flow at")) Right (readSubcompartment stated)
 
     flowNamed :: Text -> Either Text UUID
     flowNamed flow = maybe (Left ("not a flow identifier: " <> flow)) Right (UUID.fromText flow)

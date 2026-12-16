@@ -104,6 +104,7 @@ import Database.Author (
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector,
+    FlowEdit (..),
     ResolvedInsert (..),
     RestatedLine (..),
     WithIdentity (..),
@@ -120,12 +121,15 @@ import Database.Journal (
     Change (..),
     EditLine (..),
     FlowLine (..),
+    HandedOver (..),
     JournalOp (..),
     ParameterLine (..),
     Prior (..),
+    Refiling (..),
     Stated,
     appendEvents,
     applyOps,
+    handedOver,
     journalPath,
     journalStamp,
     readJournal,
@@ -167,17 +171,21 @@ import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import qualified Search.BM25 as BM25
 import Service (ActivityFilterCore (..), Exclusions, SearchFilter (..), SortOrder (..), activityMatches, idleExclusions, noExclusions, placeReading)
-import SubstanceRegistry (CASNumber, Cas (..))
+import SubstanceRegistry (Cas (..))
 import Types (
     Activity,
     AddedAt,
     AllocationKey (..),
     AllocationProperty (..),
+    BiosphereFlow (..),
     ClassificationFilter,
+    Compartment (..),
     Database (..),
     Exchange,
     FileReading (..),
     Licence (..),
+    Medium (..),
+    NamedSubcompartment (..),
     Parameter,
     ProcessId,
     ProcessRef (..),
@@ -190,6 +198,7 @@ import Types (
     exchangeFlowId,
     findProcessIdByActivityUUID,
     flowCasIn,
+    flowSubcompartment,
     getActivity,
     initializeRuntimeFields,
     modelOf,
@@ -198,6 +207,7 @@ import Types (
     processIdToRef,
     processRefText,
     readingKey,
+    sameSubcompartment,
  )
 import UnitConversion (UnitConfig)
 
@@ -1132,15 +1142,27 @@ data FlowsReport = FlowsReport
     { frCasSet :: [UUID.UUID]
     , frCasUnchanged :: [UUID.UUID]
     -- ^ The flows that already had the number asked
+    , frSubcompartmentSet :: [UUID.UUID]
+    -- ^ The flows whose exchanges went to the flow filed at the subcompartment asked
+    , frSubcompartmentUnchanged :: [UUID.UUID]
+    -- ^ The flows already filed at the subcompartment asked
     , frPersisted :: Bool
     , frWarnings :: [Text]
     }
 
-{- | Give flows of a loaded database a CAS number, for every process that
-exchanges them. Checked whole before anything is written; a database whose
-flows already have the numbers asked is left as it is.
+-- | Why a correction of one flow cannot be made.
+data FlowProblem
+    = -- | The database has no such flow.
+      FlowMissing Text
+    | -- | It has the flow, and the correction does not apply to it.
+      FlowRefused Text
+
+{- | Correct flows of a loaded database, for every process that exchanges
+them: give one a CAS number, or file one at a subcompartment. Checked whole before
+anything is written; a database whose flows already are as asked is left as
+it is.
 -}
-editFlows :: DatabaseManager -> Text -> Origin -> Stated -> [(UUID.UUID, CASNumber)] -> IO (Either WriteRefusal FlowsReport)
+editFlows :: DatabaseManager -> Text -> Origin -> Stated -> [FlowEdit] -> IO (Either WriteRefusal FlowsReport)
 editFlows _ _ _ _ [] = pure (Left (Malformed ["There is nothing to change: the edit names no flow."]))
 editFlows manager dbName origin stated edits = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
@@ -1148,18 +1170,65 @@ editFlows manager dbName origin stated edits = do
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded
             | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
-            | twice@(_ : _) <- repeated (map fst edits) ->
-                pure (Left (Malformed ["The flow " <> UUID.toText flow <> " is named more than once; give each flow one CAS number." | flow <- twice]))
+            | twice@(_ : _) <- repeated [flow | SetCas flow _ <- edits] <> repeated [flow | SetSubcompartment flow _ <- edits] ->
+                pure (Left (Malformed ["The flow " <> UUID.toText flow <> " is named more than once for the same correction; ask it once." | flow <- twice]))
             | otherwise -> case partitionEithers (map (judged loadedDbs (ldDatabase loaded)) edits) of
-                (missing@(_ : _), _) -> pure (Left (NotPresent missing))
-                ([], found) -> record (partitionEithers found)
+                ([], found) -> record found
+                (problems, _) -> pure (Left (refusalOf problems))
   where
-    judged :: M.Map Text LoadedDatabase -> Database -> (UUID.UUID, CASNumber) -> Either Text (Either UUID.UUID FlowLine)
-    judged loadedDbs db (flow, cas) = case flowCasIn db flow of
-        [] -> Left (UUID.toText flow <> elsewhere loadedDbs flow)
-        now
-            | all (== CasValid cas) now -> Right (Left flow)
-            | otherwise -> Right (Right (FlowLine flow cas (mconcat now)))
+    refusalOf :: [FlowProblem] -> WriteRefusal
+    refusalOf problems = case [missing | FlowMissing missing <- problems] of
+        [] -> Malformed [refused | FlowRefused refused <- problems]
+        missing -> NotPresent missing
+
+    -- A correction already true: the flow, as unchanged. Otherwise its line.
+    judged :: M.Map Text LoadedDatabase -> Database -> FlowEdit -> Either FlowProblem (Either FlowEdit FlowLine)
+    judged loadedDbs db edit = case edit of
+        SetCas flow cas -> case flowCasIn db flow of
+            [] -> Left (FlowMissing (UUID.toText flow <> elsewhere loadedDbs flow))
+            now
+                | all (== CasValid cas) now -> Right (Left edit)
+                | otherwise -> Right (Right (CasLine flow cas (mconcat now)))
+        SetSubcompartment flow place -> case M.lookup flow (dbBioFlows db) of
+            Nothing
+                | null (flowCasIn db flow) -> Left (FlowMissing (UUID.toText flow <> elsewhere loadedDbs flow))
+                | otherwise -> Left (FlowRefused ("The flow " <> UUID.toText flow <> " is not a resource: " <> onlyUnfiledResources))
+            Just found ->
+                subcompartmentLine db found place
+                    >>= maybe (Right (Left edit)) (Right . Right)
+
+    {- The flow the database files at that subcompartment, under the flow's name, in
+    its medium and unit, takes its exchanges. Never one the edit names:
+    another description of the substance would then exist there. -}
+    subcompartmentLine :: Database -> BiosphereFlow -> NamedSubcompartment -> Either FlowProblem (Maybe FlowLine)
+    subcompartmentLine db flow place
+        | maybe False (sameSubcompartment place) (flowSubcompartment flow) = Right Nothing
+        | Just filed <- flowSubcompartment flow = Left (FlowRefused (quoted (bfName flow) <> " is filed " <> quoted (subcompartmentText filed) <> ": " <> onlyUnfiledResources))
+        | (compartmentName <$> bfCompartment flow) /= Just NaturalResource = Left (FlowRefused (quoted (bfName flow) <> " is not a resource: " <> onlyUnfiledResources))
+        | otherwise = case filter (maybe False (sameSubcompartment place) . flowSubcompartment) kin of
+            -- asked again once its exchanges are gone: nothing is left to hand over
+            [_] | moved == 0 -> Right Nothing
+            [target] -> Right (Just (SubcompartmentLine (Refiling (bfId flow) place (bfId target) moved)))
+            [] -> Left (FlowRefused (filedNowhere (S.toAscList (S.fromList (mapMaybe (fmap subcompartmentText . flowSubcompartment) kin)))))
+            several -> Left (FlowRefused ("This database files " <> T.pack (show (length several)) <> " flows " <> quoted (bfName flow) <> " " <> quoted (subcompartmentText place) <> " in this medium and unit, so which one takes the exchanges is not said."))
+      where
+        kin = [other | other <- M.elems (dbBioFlows db), bfId other /= bfId flow, T.toCaseFold (bfName other) == T.toCaseFold (bfName flow), (compartmentName <$> bfCompartment other) == Just NaturalResource, bfUnitId other == bfUnitId flow]
+        moved = length [() | row <- handedOver db (M.singleton (bfId flow) (bfId flow)), _ <- hoFlows row]
+        filedNowhere places =
+            "This database files no "
+                <> quoted (bfName flow)
+                <> " "
+                <> quoted (subcompartmentText place)
+                <> " in this medium and unit"
+                <> case places of
+                    [] -> ", nor anywhere else: there is no flow to hand its exchanges to."
+                    _ -> "; it files it " <> T.intercalate ", " (map quoted places) <> "."
+
+    onlyUnfiledResources :: Text
+    onlyUnfiledResources = "only a resource that states no subcompartment is filed at one."
+
+    quoted :: Text -> Text
+    quoted t = "\"" <> t <> "\""
 
     elsewhere :: M.Map Text LoadedDatabase -> UUID.UUID -> Text
     elsewhere loadedDbs flow =
@@ -1167,11 +1236,20 @@ editFlows manager dbName origin stated edits = do
             [] -> ""
             name : _ -> " (a flow of " <> name <> ", which this database depends on: correct it there)"
 
-    record :: ([UUID.UUID], [FlowLine]) -> IO (Either WriteRefusal FlowsReport)
-    record (unchanged, []) = pure (Right (FlowsReport [] unchanged True []))
-    record (unchanged, flowLines) = do
-        outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (FlowsEdited flowLines)))
-        pure (bimap WriteFailed (\done -> FlowsReport (map flFlow flowLines) unchanged (moPersisted done) (moWarnings done)) outcome)
+    record :: [Either FlowEdit FlowLine] -> IO (Either WriteRefusal FlowsReport)
+    record found = case partitionEithers found of
+        (unchanged, []) -> pure (Right (report unchanged [] True []))
+        (unchanged, flowLines) -> do
+            outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (FlowsEdited flowLines)))
+            pure (bimap WriteFailed (\done -> report unchanged flowLines (moPersisted done) (moWarnings done)) outcome)
+
+    report :: [FlowEdit] -> [FlowLine] -> Bool -> [Text] -> FlowsReport
+    report unchanged flowLines =
+        FlowsReport
+            [flow | CasLine flow _ _ <- flowLines]
+            [flow | SetCas flow _ <- unchanged]
+            [rfFlow refiling | SubcompartmentLine refiling <- flowLines]
+            [flow | SetSubcompartment flow _ <- unchanged]
 
 -- | A parameter by name, spelt in any case, as an edit names it.
 lookupParameter :: Text -> M.Map Text Parameter -> Maybe Parameter

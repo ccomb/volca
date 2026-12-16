@@ -300,6 +300,7 @@ knownDivergences =
     , ("edit_flows", "database")
     , ("edit_flows", "note")
     , ("edit_flows", "set_cas")
+    , ("edit_flows", "set_subcompartment")
     , ("edit_flows", "source")
     , ("score_activity", "top_flows")
     , ("search_activities", "classification_match")

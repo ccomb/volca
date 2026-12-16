@@ -680,6 +680,7 @@ paramsToSchema ps =
         "set_wet_masses" -> setWetMassItemSchema
         "set_suppliers" -> setSupplierItemSchema
         "set_cas" -> setCasItemSchema
+        "set_subcompartment" -> setSubcompartmentItemSchema
         "set_parameters" -> setParameterItemSchema
         "add_inputs" -> providerLineSchema "Supplier of what is consumed"
         "add_waste_outputs" -> providerLineSchema "Treatment the waste is handed to"
@@ -811,6 +812,13 @@ paramsToSchema ps =
             [ "type" .= ("object" :: Text)
             , "properties" .= object ["flow" .= stringField "Flow id, as search_flows gives it", "cas" .= stringField "Its CAS number, as 7446-09-5"]
             , "required" .= (["flow", "cas"] :: [Text])
+            ]
+
+    setSubcompartmentItemSchema =
+        object
+            [ "type" .= ("object" :: Text)
+            , "properties" .= object ["flow" .= stringField "Flow id, as search_flows gives it", "subcompartment" .= stringField "The subcompartment to file it at, as in ground"]
+            , "required" .= (["flow", "subcompartment"] :: [Text])
             ]
 
     setFormulaItemSchema =
@@ -3193,7 +3201,7 @@ callEditDatabaseParameters dbManager origin rid args = runTool rid $ do
 callEditFlows :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
 callEditFlows dbManager origin rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
-    request <- except (FlowsEditRequest <$> parseArrayArg "set_cas" Nothing args <*> optionalText "note" args <*> optionalSource args)
+    request <- except (FlowsEditRequest <$> parseArrayArg "set_cas" Nothing args <*> parseArrayArg "set_subcompartment" Nothing args <*> optionalText "note" args <*> optionalSource args)
     edits <- except (first (T.intercalate "\n") (toFlowEdits request))
     report <- ExceptT (first refusalMessage <$> editFlows dbManager dbName origin (statedFrom (fqNote request) (fqSource request)) edits)
     return $ toolSuccessJson rid (toJSON (flowsReportToAPI report))
