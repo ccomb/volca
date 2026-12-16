@@ -217,7 +217,9 @@ its code before a hyphen. This holds for an activity's place and a line's as
 well as a name's. Otherwise the steps above answer, where a name the
 collection writes itself is still declined. For water and
 resources only, the line without a place answers last, so that both sides of
-a water balance are counted. The same holds in a collection listed in
+a water balance are counted. The name without its place is enough to reach the
+method's lines, directly or by a synonym `data/flows.csv` writes: the database
+need not hold a flow of that bare name. The same holds in a collection listed in
 `global-methods`: the name keeps its place even when the activity's place
 no longer counts.
 

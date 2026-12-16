@@ -1489,19 +1489,21 @@ projectRegionalFlows hier synDB bioFlows mappings =
     linesAt keyed =
         M.fromListWith (M.unionWith preferHigherCF) [(k, M.singleton (mcfCompartment cf) cf) | (k, cf) <- keyed]
     preferHigherCF a b = if mcfValue a >= mcfValue b then a else b
-    -- CFs reached two ways: by the matched flow's synonym GROUP – a CF whose
-    -- name is bridged to the flow (withdrawal @"river water"@ → @"Water,
-    -- river"@) – and by the CF's own NAME – a CF whose name equals the flow's
-    -- region-stripped base (the bare @"Water"@ release CF → @"Water, FR"@).
+    -- CFs reached two ways: by synonym GROUP – a CF whose name is bridged to
+    -- the flow (withdrawal @"river water"@ → @"Water, river"@) – and by the
+    -- CF's own NAME – a CF whose name equals the flow's region-stripped base
+    -- (the bare @"Water"@ release CF → @"Water, FR"@). The group is read from
+    -- the CF's own name as well as from the flow it matched: a database that
+    -- names a substance only with a region holds no flow for it to match.
     -- Keyed by 'Maybe' region: 'Just' entries are the located factors,
     -- 'Nothing' the method's own location-less (world-average) ones.
     byGroup :: M.Map (Int, MediumKey, Maybe Text) (M.Map (Maybe Compartment) MethodCF)
     byGroup =
         linesAt
             [ ((grp, med, mcfConsumerLocation cf), cf)
-            | (cf, Just (Resolution flow _)) <- mappings
-            , let med = flowMedium flow
-            , Just grp <- [lookupSynonymGroup (dirView med) (bfName flow)]
+            | (cf, resolved) <- mappings
+            , (med, name) <- (cfMedium cf, mcfFlowName cf) : [(flowMedium flow, bfName flow) | Just (Resolution flow _) <- [resolved]]
+            , Just grp <- [lookupSynonymGroup (dirView med) name]
             ]
     byName :: M.Map (Text, MediumKey, Maybe Text) (M.Map (Maybe Compartment) MethodCF)
     byName =
