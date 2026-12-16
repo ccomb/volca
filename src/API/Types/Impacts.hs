@@ -165,7 +165,7 @@ data LCIAResult = LCIAResult
     , lrCutoffInputs :: [CutoffInput] -- The cut-off inputs: the product inputs this calculation counted as zero, no loaded database supplying them
     , lrWithheldCutoffs :: [WithheldCutoffs] -- The cut-off inputs inside each database whose licence keeps its detail to itself, the one asked included, counted
     , lrExchangeContributions :: [ExchangeContribution] -- When asked: what each line of the activity adds to the score, largest first; empty otherwise, and when the licence keeps the detail or the inventory to itself
-    , lrProbableMisses :: Maybe ProbableMisses -- The flows the score read no factor for although the method writes their substance elsewhere in their medium; null in a batch of activities, which does not look for them
+    , lrProbableMisses :: Maybe ProbableMisses -- The flows the score read no factor for although the method writes their substance elsewhere in their medium or under a synonym; null in a batch of activities, which does not look for them
     , lrBasis :: Maybe ScoreBasis -- What the score rests on, when this result is the whole answer; null inside a collection's results or a batch, which carry it once above
     }
     deriving (Generic)
@@ -175,7 +175,8 @@ data LCIAResult = LCIAResult
 factor of its own subcompartment, of its whole medium, or of the one an
 @if_absent@ row sends it to, and a resource then the line its name has at
 @unspecified@; one whose substance the method writes only at other
-subcompartments scores nothing.
+subcompartments scores nothing. One the method writes where the flow reads, but
+under a synonym that did not reach it, scores nothing either.
 -}
 data ProbableMisses = ProbableMisses
     { pmsShown :: [ProbableMissEntry] -- The ten biggest, each able to move the score by a thousandth or more; all of them when the score is zero
@@ -193,6 +194,7 @@ data ProbableMissEntry = ProbableMissEntry
     , pmeCompartment :: Maybe Text -- Sub-compartment (e.g. "indoor")
     , pmeQuantity :: Double -- In the inventory, in the flow's unit
     , pmeUnit :: Text
+    , pmeWrittenAs :: [Text] -- The names the method gives the substance on the lines the flow does not read
     , pmeWrittenAt :: [Text] -- The subcompartments of the medium the method writes the substance at
     , pmeFactor :: Double -- The largest of those factors, in the score's unit per unit of the flow
     , pmeUpTo :: Double -- What the flow would add to the score at that factor, in the score's unit

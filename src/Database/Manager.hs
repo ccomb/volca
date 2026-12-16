@@ -268,6 +268,7 @@ import Method.Mapping (
     RefusalReason,
     RegionalActivityWeights (..),
     Resolution,
+    SiblingLines (..),
     SynonymSearch (..),
     buildMethodIndex,
     buildMethodSetTables,
@@ -286,6 +287,7 @@ import Method.Mapping (
     methodVocabulary,
     mtRegionalActivityWeights,
     mtRegionalizedCF,
+    mtSiblingLines,
     mtStatedPlaceCF,
     projectRegionalFlows,
     readMappings,
@@ -293,6 +295,7 @@ import Method.Mapping (
     spreadLocatedRows,
     statedPlaceFactors,
     statedPlacesUnnamed,
+    synonymLines,
     withSynonymNames,
     zeroedMatchedCFs,
  )
@@ -1275,7 +1278,9 @@ buildMethodTablesFor manager dbName collection db method = do
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
                 else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace db) (methodFactors method)}
-        !withBroadcast = fillBroadcastVector unitConfig mUnits mFlows raw
+        !filled = fillBroadcastVector unitConfig mUnits mFlows raw
+        unreadSynonyms = synonymLines synDB unitConfig mUnits filled (clByUUID closure)
+        !withBroadcast = filled{mtSiblingLines = M.union unreadSynonyms (mtSiblingLines filled)}
         -- Precompute per-activity weights for regionalized methods so subsequent
         -- scoring is a dot product instead of one biosphere-triple walk per pid.
         !tables = fillRegionalActivityWeights unitConfig mUnits mFlows db hier withBroadcast
@@ -1285,6 +1290,7 @@ buildMethodTablesFor manager dbName collection db method = do
     mapM_
         (reportProgress Warning)
         (zeroedWarning mUnits (zeroedMatchedCFs unitConfig mUnits mFlows withBroadcast))
+    mapM_ (reportProgress Warning) (synonymWarning (M.elems (M.intersectionWith (,) (clByUUID closure) unreadSynonyms)))
     pure tables
   where
     -- One "[LCIA <method>] ..." line per warning, or nothing when there is
@@ -1358,6 +1364,17 @@ buildMethodTablesFor manager dbName collection db method = do
       where
         flowUnitOf :: BiosphereFlow -> String
         flowUnitOf f = maybe "<unknown unit>" (T.unpack . unitName) (M.lookup (bfUnitId f) units)
+
+    -- The synonyms hold a line of the method as the flow's, and the flow read
+    -- none: one side of a balance left out flips the sign of a score.
+    synonymWarning :: [(BiosphereFlow, SiblingLines)] -> Maybe String
+    synonymWarning [] = Nothing
+    synonymWarning unread =
+        Just . lcia $
+            show (length unread)
+                <> " flow(s) read no factor although the method writes their substance under a synonym. "
+                <> "Samples (flow, name in the method): "
+                <> show (take 3 [(T.unpack (bfName f), map T.unpack (slWrittenAs sl)) | (f, sl) <- unread])
 
 {- | Run @build@ at most once per @key@ across concurrent callers. The first
 caller installs a slot and runs the build; others block on the same result

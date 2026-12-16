@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 148** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 149** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2444,7 +2444,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib._local.Path] | None = None)`
 
 #### Properties
 
@@ -2913,7 +2913,7 @@ that lowers the score.
 ### `ProbableMiss`
 
 A flow a score read no factor for, although its method writes the same
-substance elsewhere in the flow's medium.
+substance elsewhere in the flow's medium, or under a synonym.
 
 A flow reads the factor of its own subcompartment, of its whole medium, or
 of the one an ``if_absent`` row of the compartment table sends it to, and a
@@ -2921,7 +2921,9 @@ resource then the line its name has at ``unspecified``. Ammonia
 emitted indoors scores nothing under a method that writes ammonia only for
 urban and non-urban air, and that collection writes nothing for indoor air.
 ``up_to`` is what the flow would add to the score at the largest of the
-factors in ``written_at``, in the score's unit.
+factors in ``written_at``, in the score's unit. ``written_as`` is the names
+the method gives the substance on those lines, empty from an engine before
+wire revision 149.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -2935,6 +2937,7 @@ factors in ``written_at``, in the score's unit.
 | `factor` | `float` | _required_ |
 | `up_to` | `float` | _required_ |
 | `up_to_share_pct` | `float` | _required_ |
+| `written_as` | `list[str]` | list() |
 
 ### `ProbableMisses`
 

@@ -469,7 +469,7 @@ class ExchangeContribution:
 @dataclass
 class ProbableMiss:
     """A flow a score read no factor for, although its method writes the same
-    substance elsewhere in the flow's medium.
+    substance elsewhere in the flow's medium, or under a synonym.
 
     A flow reads the factor of its own subcompartment, of its whole medium, or
     of the one an ``if_absent`` row of the compartment table sends it to, and a
@@ -477,7 +477,9 @@ class ProbableMiss:
     emitted indoors scores nothing under a method that writes ammonia only for
     urban and non-urban air, and that collection writes nothing for indoor air.
     ``up_to`` is what the flow would add to the score at the largest of the
-    factors in ``written_at``, in the score's unit.
+    factors in ``written_at``, in the score's unit. ``written_as`` is the names
+    the method gives the substance on those lines, empty from an engine before
+    wire revision 149.
     """
 
     flow_id: str
@@ -490,6 +492,7 @@ class ProbableMiss:
     factor: float
     up_to: float
     up_to_share_pct: float
+    written_as: list[str] = field(default_factory=list)
 
     @classmethod
     def from_json(cls, d: dict) -> "ProbableMiss":
@@ -504,6 +507,7 @@ class ProbableMiss:
             factor=d["factor"],
             up_to=d["upTo"],
             up_to_share_pct=d["upToSharePct"],
+            written_as=list(d.get("writtenAs", [])),
         )
 
 

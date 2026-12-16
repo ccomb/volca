@@ -1981,7 +1981,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 148: the @original@ of a database's @modification@, the name of the database
+(revision 149: the @writtenAs@ of a probable miss, the names the method gives
+the substance, and the misses whose substance it writes under a synonym;
+revision 148: the @original@ of a database's @modification@, the name of the database
 whose data a modified one modifies, @null@ for an unmodified database and for
 one written from an empty database, whose export alone is no longer refused;
 revision 147: filing a flow at a subcompartment, the @setSubcompartment@ of a request at
@@ -2344,7 +2346,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 148
+currentWireVersion = 149
 
 getVersion :: AppM Value
 getVersion = do

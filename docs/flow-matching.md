@@ -229,7 +229,11 @@ collection writes itself is still declined. For water and
 resources only, the line without a place answers last, so that both sides of
 a water balance are counted. The name without its place is enough to reach the
 method's lines, directly or by a synonym `data/flows.csv` writes: the database
-need not hold a flow of that bare name. The same holds in a collection listed in
+need not hold a flow of that bare name. A flow left without a factor although
+the method writes its substance under such a synonym, where the flow reads, is
+named in the log when the tables are built and among the probable misses of a
+score (`probableMisses`), unless the collection or its package means to leave
+it out. The same holds in a collection listed in
 `global-methods`: the name keeps its place even when the activity's place
 no longer counts.
 

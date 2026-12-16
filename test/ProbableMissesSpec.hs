@@ -1,20 +1,23 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | The flows a score probably missed: those it read no factor for, although
-the method writes the same substance in the flow's medium at another
-subcompartment, where a flow never reads.
+the method writes the same substance in the flow's medium, at another
+subcompartment, where a flow never reads, or where the flow reads but under
+another of the substance's names.
 -}
 module ProbableMissesSpec (spec) where
 
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import SubstanceRegistry (Cas (..), readCas)
+import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, buildFromEdges)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MatchStrategy (..), MethodTables, Placing (..), ProbableMiss (..), Resolution (..), SiblingLines (..), buildMethodTables, fillBroadcastVector, methodVocabulary, missesWorthSaying, pmUpTo, probableMisses)
+import Method.Mapping (MatchStrategy (..), MethodTables, MethodVocabulary (..), Placing (..), ProbableMiss (..), Resolution (..), SiblingLines (..), buildMethodTables, fillBroadcastVector, methodVocabulary, missesWorthSaying, pmUpTo, probableMisses, synonymLines)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..), Subcompartment (..))
 import Types (BioFlowDB, BiosphereFlow (..), Medium (..), Unit (..), UnitDB)
 import qualified Types as VT
@@ -69,11 +72,34 @@ missesOf tables inventory = probableMisses flows (fillBroadcastVector defaultUni
 urbanAndRural :: [MethodCF]
 urbanAndRural = [line "Ammonia" "air" "urban" 3.02, line "Ammonia" "air" "non-urban" 3.02]
 
+-- Water a turbine withdraws, named only with its region.
+turbined :: BiosphereFlow
+turbined = flowAt 5 "Water, turbine use, unspecified natural origin, RER" NaturalResource (Just "unspecified")
+
+waterToTurbine :: MethodCF
+waterToTurbine = (line "Water to turbine" "natural resource" "unspecified" 42.95){mcfDirection = Input}
+
+turbineTables :: MethodTables
+turbineTables = tablesOf [waterToTurbine]
+
+synonymOf :: MethodTables -> [BiosphereFlow] -> [(UUID, SiblingLines)]
+synonymOf = linesThrough BridgeInput
+
+-- The lines found when the registry holds the two names as one in this direction.
+linesThrough :: BridgeDirection -> MethodTables -> [BiosphereFlow] -> [(UUID, SiblingLines)]
+linesThrough direction tables flows = M.toList (synonymLines synonyms defaultUnitConfig units (fillBroadcastVector defaultUnitConfig units flowDB tables) flowDB)
+  where
+    synonyms :: SynonymDB
+    synonyms = buildFromEdges [SynEdge "Water to turbine" "Water, turbine use, unspecified natural origin" direction]
+    flowDB :: BioFlowDB
+    flowDB = M.fromList [(bfId f, f) | f <- flows]
+
 spec :: Spec
 spec = describe "probableMisses" $ do
     it "names a flow whose substance the method writes at other subcompartments of its medium" $ do
         let found = missesOf (tablesOf urbanAndRural) [(indoor, 0.02)]
         map (slWrittenAt . pmLines) found `shouldBe` [[Subcompartment "non-urban", Subcompartment "urban"]]
+        map (slWrittenAs . pmLines) found `shouldBe` [["Ammonia"]]
         map (slFactor . pmLines) found `shouldBe` [3.02]
         map pmUpTo found `shouldBe` [0.02 * 3.02]
 
@@ -117,6 +143,34 @@ spec = describe "probableMisses" $ do
         let located = (line "Ammonia" "air" "indoor" 5.0){mcfConsumerLocation = Just "FR"}
             cfs = [(cf, Nothing) | cf <- urbanAndRural] ++ [(located, Just (Resolution indoor ByUUID))]
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(indoor, 0.02)]) `shouldBe` []
+
+    describe "synonymLines" $ do
+        it "names a regional flow whose substance the method writes under a synonym" $ do
+            let found = synonymOf turbineTables [turbined]
+            map (slWrittenAs . snd) found `shouldBe` [["Water to turbine"]]
+            map (slWrittenAt . snd) found `shouldBe` [[Subcompartment "unspecified"]]
+            map (slFactor . snd) found `shouldBe` [42.95]
+
+        it "names nothing for a release, which an input-only synonym does not reach" $ do
+            let released = turbined{bfCompartment = Just (VT.Compartment Water (Just "unspecified"))}
+                releaseTables = tablesOf [line "Water to turbine" "water" "unspecified" 42.95]
+            synonymOf releaseTables [released] `shouldBe` []
+            map (slWrittenAs . snd) (linesThrough BridgeBoth releaseTables [released]) `shouldBe` [["Water to turbine"]]
+
+        it "names nothing for a flow that reads a factor" $
+            synonymOf (tablesOf [waterToTurbine, waterToTurbine{mcfFlowName = bfName turbined, mcfValue = 1}]) [turbined] `shouldBe` []
+
+        it "names nothing for a flow a regionalized table characterizes" $ do
+            let located = waterToTurbine{mcfConsumerLocation = Just "FR"}
+            synonymOf (buildMethodTables mempty defaultUnitConfig M.empty [(waterToTurbine, Nothing), (located, Just (Resolution turbined BySynonym))]) [turbined] `shouldBe` []
+
+        it "names nothing for a regional name the method's collection writes in another category" $ do
+            let placing = Placing mempty (methodVocabulary mempty [waterToTurbine{mcfFlowName = bfName turbined}])
+            synonymOf (buildMethodTables placing defaultUnitConfig M.empty [(waterToTurbine, Nothing)]) [turbined] `shouldBe` []
+
+        it "names nothing for a flow the method's package defines" $ do
+            let placing = Placing mempty mempty{mvPackageFlows = S.singleton (bfId turbined)}
+            synonymOf (buildMethodTables placing defaultUnitConfig M.empty [(waterToTurbine, Nothing)]) [turbined] `shouldBe` []
 
     describe "missesWorthSaying" $ do
         let found = missesOf (tablesOf urbanAndRural) [(indoor, 0.02)]
