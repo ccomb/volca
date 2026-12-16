@@ -64,6 +64,16 @@ renaming report says which target renamed each flow (`target_list`, such as
 « flow list SimaPro »), and which targets it passed over and why
 (`passed_over`). A unit two targets name alike is written once.
 
+A method collection read from an ILCD package also offers the package's other
+emissions and resources, those no impact category characterises, which the
+package's tools read as well (`target_list` « method collection EF-JRC, its
+other emissions and resources »). They are asked last, after every target the
+export names, so a flow renamed before keeps its target: `Cooling water` still
+goes to `Water` by its CAS number, though the package also defines `water
+vapour`, which no impact category characterises, with that number. Only a
+flow every target named passes on reaches them: `Americium-241` or `Argon` in
+the JRC EF 3.1 package.
+
 Within one target, two candidates at the source's place are told apart by the
 source's name first (the one bearing it, if only one does), then by the
 spelling of the place. A target that holds the factors of a method (a method

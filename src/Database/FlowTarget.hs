@@ -18,7 +18,8 @@ module Database.FlowTarget (
     flowTargetFromMaster,
     flowTargetFromPackage,
     flowTargetFromDatabase,
-    flowTargetFromCollection,
+    flowTargetsFromCollection,
+    inAskingOrder,
     flowTargetFromSimaPro,
     simaProFlowId,
 ) where
@@ -28,6 +29,7 @@ import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, mapMaybe)
 
@@ -41,7 +43,7 @@ import EcoSpold.Parser1 (generateUnitUUID)
 import EcoSpold.Parser2 (MasterFlow (..))
 import Method.Mapping (isLiteralCF)
 import Method.Parser.OlcaSchema (parseOlcaImpactCategoryBytes)
-import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..), flowUnitIn)
+import Method.Types (CompartmentMap, Method (..), MethodCF (..), MethodCollection (..), PackageFlow (..), flowUnitIn, pfElementary)
 import qualified Method.Types as MT
 import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
@@ -198,26 +200,55 @@ leftOutSentences name leftOut =
 flowTargetFromDatabase :: Text -> Database -> FlowTarget
 flowTargetFromDatabase name db = FlowTarget{ftName = name, ftFlows = M.elems (dbBioFlows db), ftUnits = dbUnits db, ftLeftOut = [], ftSubcompartments = AtTheirPlace, ftFactors = M.empty}
 
-{- | One flow per identifier a method collection characterises, named, placed
+{- | The flows of a method collection, in two lists an export asks in turn.
+
+First, one flow per identifier the collection characterises, named, placed
 and stated as the first of its factors writes it, in the unit the collection
-gives its flow ('flowUnitIn'). A flow an ILCD package gives no unit is left
-out, and said, as is one of an openLCA package. Pattern and exclusion rows
-characterise families of flows, not a flow, and give none. A factor is placed
-as scoring places it, through the compartment table; one whose compartment
-still names no medium is left out, and said.
+gives its flow ('flowUnitIn'), with its factors. Then, for a collection read
+from an ILCD package, the package's other elementary flows, as their files
+state them: the package is the flow list its tools read, charged or not. They
+come second, so they only take a flow the charged ones leave with no
+candidate: a flow renamed after a charged one keeps it, and a flow sharing
+only a CAS number with one is never made doubtful by a namesake no category
+charges.
+
+A flow given no unit is left out, and said, as is one of an openLCA package.
+Pattern and exclusion rows characterise families of flows, not a flow, and
+give none. A flow is placed as scoring places it, through the compartment
+table; one whose compartment still names no medium is left out, and said.
 -}
-flowTargetFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> FlowTarget
-flowTargetFromCollection cfg cmap name collection =
-    FlowTarget
-        { ftName = name
-        , ftFlows = flows
-        , ftUnits = unitsOf (filter (isKnownUnit cfg) (mapMaybe (flowUnitIn collection) (M.elems firstById)))
-        , ftLeftOut = leftOutSentences name leftOut
-        , ftSubcompartments = AtTheirPlace
-        , ftFactors = factorRows (flowUnitIn collection) (mcMethods collection)
-        }
+
+{- | The lists of the targets an export names, in the order it asks them:
+each target's first list in the order named, then the lists that come after
+them. A package's other emissions and resources are thus asked only once every
+target named passes a flow on: the flow list named after a method collection
+still renames what it renamed before.
+-}
+inAskingOrder :: NonEmpty (NonEmpty FlowTarget) -> NonEmpty FlowTarget
+inAskingOrder lists = fmap NE.head lists `NE.appendList` concatMap NE.tail (NE.toList lists)
+
+flowTargetsFromCollection :: UnitConfig -> CompartmentMap -> Text -> MethodCollection -> NonEmpty FlowTarget
+flowTargetsFromCollection cfg cmap name collection =
+    targetOf name charged (factorRows (flowUnitIn collection) (mcMethods collection))
+        :| [targetOf (name <> ", its other emissions and resources") uncharged M.empty | not (M.null uncharged)]
   where
-    (leftOut, flows) = partitionEithers (map toFlow (M.elems firstById))
+    charged :: M.Map UUID PackageFlow
+    charged = M.map fromFactor firstById
+    uncharged :: M.Map UUID PackageFlow
+    uncharged = pfElementary (mcPackageFlows collection) `M.difference` firstById
+    targetOf :: Text -> M.Map UUID PackageFlow -> M.Map UUID FactorRow -> FlowTarget
+    targetOf label described factors =
+        let (leftOut, flows) = partitionEithers (map toFlow (M.toList described))
+         in FlowTarget
+                { ftName = label
+                , ftFlows = flows
+                , ftUnits = unitsOf (filter (isKnownUnit cfg) (mapMaybe pkUnit (M.elems described)))
+                , ftLeftOut = leftOutSentences label leftOut
+                , ftSubcompartments = AtTheirPlace
+                , ftFactors = factors
+                }
+    fromFactor :: MethodCF -> PackageFlow
+    fromFactor cf = PackageFlow (mcfFlowName cf) (mcfCompartment cf) (mcfCAS cf) (flowUnitIn collection cf)
     firstById :: M.Map UUID MethodCF
     firstById =
         M.fromListWith
@@ -227,21 +258,21 @@ flowTargetFromCollection cfg cmap name collection =
             , cf <- methodFactors m
             , isLiteralCF cf
             ]
-    toFlow :: MethodCF -> Either (LeftOut, Text) BiosphereFlow
-    toFlow cf = case mcfCompartment cf of
-        Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\", with no compartment")
+    toFlow :: (UUID, PackageFlow) -> Either (LeftOut, Text) BiosphereFlow
+    toFlow (fid, f) = case pkCompartment f of
+        Nothing -> Left (NoMedium, "\"" <> pkName f <> "\", with no compartment")
         Just stated@(MT.Compartment medium _ _) -> case placed (MT.normalizeCompartment cmap stated) of
-            Nothing -> Left (NoMedium, "\"" <> mcfFlowName cf <> "\" at \"" <> medium <> "\"")
-            Just place -> case flowUnitIn collection cf of
-                Nothing -> Left (NoUnit, "\"" <> mcfFlowName cf <> "\"")
+            Nothing -> Left (NoMedium, "\"" <> pkName f <> "\" at \"" <> medium <> "\"")
+            Just place -> case pkUnit f of
+                Nothing -> Left (NoUnit, "\"" <> pkName f <> "\"")
                 Just unit ->
                     Right
                         BiosphereFlow
-                            { bfId = mcfFlowRef cf
-                            , bfName = mcfFlowName cf
+                            { bfId = fid
+                            , bfName = pkName f
                             , bfUnitId = generateUnitUUID unit
                             , bfSynonyms = M.empty
-                            , bfCAS = mcfCAS cf
+                            , bfCAS = pkCas f
                             , bfSubstanceId = Nothing
                             , bfCompartment = Just place
                             }

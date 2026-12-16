@@ -4986,6 +4986,8 @@ the aggregated datasets are computed at too. None given: the defaults.
 
 Name the export's flows after those a loaded method collection
 characterises (``"EF-3.1"`` for the flows of the Environmental Footprint).
+A method collection read from an ILCD package also offers its other
+emissions and resources, asked after every target the export names.
 
 | Field | Type | Default |
 |-------|------|---------|

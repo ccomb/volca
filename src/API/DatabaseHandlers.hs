@@ -284,7 +284,7 @@ import Database.Edit (
 import Database.Export (AggregatedDatasets (..), Beyond (..), Exported (..), ExportedAs (..), bytesOf, extentOf, parseMethodExportFormat, serializeDatabase, serializeMethodCollection)
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
-import Database.FlowTarget (FlowTarget (..), flowTargetFromCollection, flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, readPackageFactors)
+import Database.FlowTarget (FlowTarget (..), flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, flowTargetsFromCollection, inAskingOrder, readPackageFactors)
 import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
@@ -1175,24 +1175,24 @@ exportDatabaseHandler dbName req = do
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
-    targets <- traverse (traverse (\like -> (\t -> (like, t{ftName = likeLabel like})) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
+    targets <- traverse (fmap inAskingOrder . traverse (\like -> fmap (kindNamed like) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
     tables <- liftIO (RenamingTables units <$> getMergedEnergyDensities dbManager <*> getMergedCompartmentMap dbManager <*> getBuiltinSynonymDB dbManager)
     (aggregated, aggregateNotes) <- case derAggregates req of
         Nothing -> pure (Nothing, [])
         Just asked
             | fmt /= ILCDProcess -> failWith err400 "Aggregated datasets are written by the ILCD export only."
             | otherwise -> (\a -> (Just (AggregatedDatasets (agnMade a) (agnScenario a) (agnUnitScores a)), agnNotes a)) <$> aggregatesFor dbManager dbName ld asked
-    let beyond = Beyond (fmap (renameContext tables . snd) <$> targets) aggregated
+    let beyond = Beyond (fmap (renameContext tables) <$> targets) aggregated
     scenarios <- liftIO (listScenarios dbManager dbName)
     let (saved, problems) = either (const (M.empty, [])) (savedForExport (ldDatabase ld)) scenarios
     indexed <- liftIO (readTVarIO (dmIndexedDbs dbManager))
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req) (maybe M.empty idbOpenLcaProducts (M.lookup dbName indexed))) (ldDatabase ld))
-    let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map (likeSentence . fst) . NE.toList) targets <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
+    let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map likeSentence . NE.toList . unFlowsLikeTargets) (derFlowsLike req) <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
             (Just input, _) -> (Zipped, packageExport dbName input{ciMadeFrom = keptJournal (ciMadeFrom input), ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
-        notes = map changed (foldMap (foldMap (ftLeftOut . snd)) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
+        notes = map changed (foldMap (foldMap ftLeftOut) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
         -- Data renamed for another software, or holding aggregates, are no longer what the journal replays to.
         keptJournal made = case made of
@@ -1204,6 +1204,9 @@ exportDatabaseHandler dbName req = do
     likeSentence :: FlowsLike -> Text
     likeSentence = ("the " <>) . likeLabel
 
+    kindNamed :: FlowsLike -> FlowTarget -> FlowTarget
+    kindNamed like t = t{ftName = likeKind like <> " " <> ftName t}
+
     -- 400 for a software the engine does not list, or one that does not read the format asked.
     softwareFor :: [SoftwareConfig] -> WritableFormat -> Text -> Either Text SoftwareConfig
     softwareFor [] _ name = Left ("The engine lists no software: an export cannot be for " <> name <> ".")
@@ -1214,10 +1217,19 @@ exportDatabaseHandler dbName req = do
             | otherwise -> Left (name <> " does not read " <> writableKeyword format <> ": it reads " <> T.intercalate ", " (map writableKeyword (NE.toList (swFormats sw))) <> ".")
 
     likeLabel :: FlowsLike -> Text
-    likeLabel = \case
-        LikeFlowList name -> "flow list " <> name
-        LikeDatabase name -> "database " <> name
-        LikeMethodCollection name -> "method collection " <> name
+    likeLabel like = likeKind like <> " " <> likeName like
+
+    likeKind :: FlowsLike -> Text
+    likeKind = \case
+        LikeFlowList _ -> "flow list"
+        LikeDatabase _ -> "database"
+        LikeMethodCollection _ -> "method collection"
+
+    likeName :: FlowsLike -> Text
+    likeName = \case
+        LikeFlowList name -> name
+        LikeDatabase name -> name
+        LikeMethodCollection name -> name
 
     unread :: WriteRefusal -> [ExportNote]
     unread refusal = [changed $ "the saved scenarios could not be read (" <> refusalMessage refusal <> "): any there are not in the export"]
@@ -1437,24 +1449,26 @@ not hold; 403 for a database whose licence keeps its inventory, since its
 flows are what an export would carry away; 400 naming the file of a flow list
 that cannot be read.
 -}
-flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> FlowsLike -> AppM FlowTarget
-flowTargetOf manager configs units = \case
+flowTargetOf :: DatabaseManager -> M.Map Text DatabaseConfig -> UnitConfig -> FlowsLike -> AppM (NonEmpty FlowTarget)
+flowTargetOf manager configs units like = case like of
     LikeFlowList name -> do
         list <- maybe (failWith err404 ("No flow list is named " <> name <> " in this engine's configuration.")) pure (flowListNamed manager name)
-        flowsAt name (flPath list)
+        alone <$> flowsAt name (flPath list)
     LikeDatabase name -> do
         refuseUnlessGranted ReadInventory name
         master <- liftIO (maybe (pure Nothing) masterDataOf (M.lookup name configs))
         case master of
-            Just path -> flowsAt name path
+            Just path -> alone <$> flowsAt name path
             Nothing -> do
                 loaded <- liftIO (getDatabase manager name)
-                maybe (failWith err404 ("Database not loaded: " <> name)) (pure . flowTargetFromDatabase name . ldDatabase) loaded
+                maybe (failWith err404 ("Database not loaded: " <> name)) (pure . alone . flowTargetFromDatabase name . ldDatabase) loaded
     LikeMethodCollection name -> do
         collection <- liftIO (getMethodCollection manager name)
         cmap <- liftIO (getMergedCompartmentMap manager)
-        maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . flowTargetFromCollection units cmap name) collection
+        maybe (failWith err404 ("Method collection not loaded: " <> name)) (pure . flowTargetsFromCollection units cmap name) collection
   where
+    alone :: FlowTarget -> NonEmpty FlowTarget
+    alone = (:| [])
     {- A master data file, an openLCA package of reference flows (a zip, or
     its extracted folder), or SimaPro's substance list (a CSV, alone or in a
     zip, or the folder holding it).

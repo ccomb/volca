@@ -1,0 +1,1 @@
+- An export renamed after a method collection read from an ILCD package now also takes the package's emissions and resources no impact category characterises, asked after every target the export names. A flow every target passes on can be renamed into one of them; a flow renamed before keeps its target, and the renaming report names that list in `target_list`.
