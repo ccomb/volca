@@ -25,6 +25,7 @@ module Service.ScoreDifference (
     Split (..),
     Core,
     Measures (..),
+    Weighing (..),
     Opening (..),
     UnsplitReason (..),
     core,
@@ -43,6 +44,7 @@ module Service.ScoreDifference (
     summarise,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (guard, unless)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.List as L
@@ -69,6 +71,8 @@ data SideLines = SideLines
     , slContributionAt :: M.Map Int Double
     , slSupplierAt :: M.Map Int Drawn
     -- ^ The supplier a technosphere line draws on
+    , slFactorAt :: M.Map Int Double
+    -- ^ What one unit of an emission line adds to the score, as the method weighs it
     , slLinkOnly :: M.Map ProcessAt LinkOnlyLine
     , slPerUnit :: Double
     {- ^ The reference sign over the normalization of the level's process; the
@@ -119,7 +123,15 @@ data Split = TechSplit Core (Maybe Opening) | EmissionSplit Core
     deriving (Eq, Show)
 
 -- | A line drawn in one unit on both sides, with a nonzero amount on each.
-data Core = Core Text Measures
+data Core = Core Text Weighing Measures
+    deriving (Eq, Show)
+
+{- | Whether the two sides weigh one unit of the line the same, known from what
+weighs it rather than read back from the contributions, which floats would not
+divide back to one weight: the same supplier at the same conversion, or an
+emission at the same factor.
+-}
+data Weighing = SameWeight | OwnWeights
     deriving (Eq, Show)
 
 -- | A line's amounts and its contributions, on each side.
@@ -136,23 +148,25 @@ data UnsplitReason = SeveralSuppliers | SeveralUnits [Text] [Text] | DifferentUn
     deriving (Eq, Show)
 
 -- | A unit, the amounts and the contributions; nothing when an amount is 0, which has no weight.
-core :: Text -> Measures -> Maybe Core
-core unit measures = Core unit measures <$ guard (0 `notElem` meAmounts measures)
+core :: Text -> Weighing -> Measures -> Maybe Core
+core unit weighing measures = Core unit weighing measures <$ guard (0 `notElem` meAmounts measures)
 
 coreUnit :: Core -> Text
-coreUnit (Core unit _) = unit
+coreUnit (Core unit _ _) = unit
 
 coreAmounts, coreContributions :: Core -> Sides Double
-coreAmounts (Core _ measures) = meAmounts measures
-coreContributions (Core _ measures) = meContributions measures
+coreAmounts (Core _ _ measures) = meAmounts measures
+coreContributions (Core _ _ measures) = meContributions measures
 
 -- | What the change of amount makes, at the mean weight.
 amountPart :: Core -> Double
-amountPart (Core _ (Measures (Sides q0 q1) (Sides c0 c1))) = (q1 - q0) * (c0 / q0 + c1 / q1) / 2
+amountPart (Core _ SameWeight (Measures _ (Sides c0 c1))) = c1 - c0
+amountPart (Core _ OwnWeights (Measures (Sides q0 q1) (Sides c0 c1))) = (q1 - q0) * (c0 / q0 + c1 / q1) / 2
 
 -- | What the change of weight makes, at the mean amount.
 supplierPart :: Core -> Double
-supplierPart (Core _ (Measures (Sides q0 q1) (Sides c0 c1))) = (q0 + q1) / 2 * (c1 / q1 - c0 / q0)
+supplierPart (Core _ SameWeight _) = 0
+supplierPart (Core _ OwnWeights (Measures (Sides q0 q1) (Sides c0 c1))) = (q0 + q1) / 2 * (c1 / q1 - c0 / q0)
 
 -- | What a part adds to the gap, the other's score minus the base's.
 partDelta :: Part -> Double
@@ -192,8 +206,12 @@ data Reading = Reading
     , rdAmounts :: M.Map Text Double
     , rdContribution :: Double
     , rdDraws :: [Drawn] -- the distinct suppliers drawn on
-    , rdAllDraw :: Bool -- every line of the group draws on a supplier
+    , rdWeight :: Maybe Weight -- what weighs every line of the group, when one thing weighs them all
     }
+
+-- | What weighs one unit of a line: the supplier it draws on, or the factor on an emission.
+data Weight = ByDraw Drawn | ByFactor Double
+    deriving (Eq, Ord)
 
 data Kind = Consumed | Emitted
 
@@ -204,12 +222,16 @@ groupReading lines' g =
         , rdKind = kindOf (lgRole g)
         , rdAmounts = M.map (* slPerUnit lines') (lgAmounts g)
         , rdContribution = sum [M.findWithDefault 0 n (slContributionAt lines') | n <- lgPositions g]
-        , rdDraws = nubOrd draws
-        , rdAllDraw = length draws == length (lgPositions g)
+        , rdDraws = nubOrd (mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g))
+        , rdWeight = traverse weightAt (lgPositions g) >>= sole . nubOrd
         }
   where
-    draws :: [Drawn]
-    draws = mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g)
+    weightAt :: Int -> Maybe Weight
+    weightAt n = ByDraw <$> M.lookup n (slSupplierAt lines') <|> ByFactor <$> M.lookup n (slFactorAt lines')
+    sole :: [Weight] -> Maybe Weight
+    sole = \case
+        [w] -> Just w
+        _ -> Nothing
 
 kindOf :: LineRole -> Kind
 kindOf (TechLine _) = Consumed
@@ -227,7 +249,7 @@ linkReadings lines' = M.map reading (slLinkOnly lines')
             , rdAmounts = M.singleton (llUnit l) (llStored l * slPerUnit lines')
             , rdContribution = llContribution l
             , rdDraws = []
-            , rdAllDraw = False
+            , rdWeight = Nothing
             }
 
 oneSided :: (M.Map Text Double -> Double -> PartBody) -> Reading -> Part
@@ -265,11 +287,15 @@ splitOf scaleOf readings = do
     unless (all ((<= 1) . length . nubOrd . map dnSupplier . rdDraws) readings) (Left SeveralSuppliers)
     Sides (u0, q0) (u1, q1) <- maybe (Left (SeveralUnits (units (baseSide readings)) (units (otherSide readings)))) Right (traverse soleUnit readings)
     unless (u0 == u1) (Left (DifferentUnits u0 u1))
-    k <- maybe (Left ZeroAmount) Right (core u0 Measures{meAmounts = Sides q0 q1, meContributions = fmap rdContribution readings})
+    k <- maybe (Left ZeroAmount) Right (core u0 weighing Measures{meAmounts = Sides q0 q1, meContributions = fmap rdContribution readings})
     pure $ case rdKind (baseSide readings) of
         Consumed -> TechSplit k (opening scaleOf k readings)
         Emitted -> EmissionSplit k
   where
+    weighing :: Weighing
+    weighing = case fmap rdWeight readings of
+        Sides (Just w0) (Just w1) | w0 == w1 -> SameWeight
+        _ -> OwnWeights
     units :: Reading -> [Text]
     units = M.keys . rdAmounts
     soleUnit :: Reading -> Maybe (Text, Double)
@@ -290,8 +316,8 @@ opening scaleOf k readings = do
     pure (Opening (Sides p0 p1) (sum (coreAmounts k) / 2 * k0))
   where
     soleDraw :: Reading -> Maybe Drawn
-    soleDraw r = case rdDraws r of
-        [draw] | rdAllDraw r -> Just draw
+    soleDraw r = case rdWeight r of
+        Just (ByDraw draw) -> Just draw
         _ -> Nothing
 
 {- | A part that moves nothing: no contribution on any side it has, or a split

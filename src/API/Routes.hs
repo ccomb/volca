@@ -1144,10 +1144,13 @@ data LinePlace = AtLine !Int | LinkOnly !RM.Supplier
 supplier, so that the places add up to the score.
 -}
 linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace [Double])
-linePlaces frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
+linePlaces frame process = emissionFactors frame >>= \factorsAt -> linePlacesWith factorsAt frame process
+
+-- | 'linePlaces', with the frame's emission factors already read.
+linePlacesWith :: (Int32 -> ProcessId -> [Double]) -> SupplierFrame -> ProcessId -> AppM (M.Map LinePlace [Double])
+linePlacesWith factorsAt frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process >>= emissionsOnLines)
-    factorsAt <- emissionFactors frame
     -- A line of zero adds nothing whatever its supplier gives, so its supplier is neither solved nor checked.
     let (zeroLines, lines') = partition ((== 0) . RM.entryStored . snd) (RM.columnTechnosphere column)
         nothingAdded = M.fromList [(s, SupplierAnswer 1 (map (const 0) methods) []) | (s, _) <- zeroLines]
@@ -1366,7 +1369,8 @@ sideLines :: Double -> Level -> AppM Diff.SideLines
 sideLines scale Level{lvFrame = frame, lvProcess = p} = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process)
-    places <- linePlaces frame process
+    factorsAt <- emissionFactors frame
+    places <- linePlacesWith factorsAt frame process
     held <- M.fromList . catMaybes <$> traverse (\s -> fmap (s,) <$> supplierHeld unitCfg db s) (nubOrd (map fst (RM.columnTechnosphere column)))
     links <- either unprocessable pure (linkOnlyLines (sfName frame) db held places column)
     pure
@@ -1375,6 +1379,8 @@ sideLines scale Level{lvFrame = frame, lvProcess = p} = do
             , -- One method in the frame, so one score per place.
               Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, scores) <- M.toList places]
             , Diff.slSupplierAt = M.fromList [(n, Diff.Drawn (supplierAt (sfName frame) db s) (RM.entryFactor e * heWorth h)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just h <- [M.lookup s held]]
+            , -- One method in the frame, so one factor per emission.
+              Diff.slFactorAt = M.fromList [(n, RM.entryFactor e * sum (factorsAt row process)) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
             , Diff.slLinkOnly = M.map (\l -> l{Diff.llContribution = scale * Diff.llContribution l}) links
             , Diff.slPerUnit = scale * Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
             }

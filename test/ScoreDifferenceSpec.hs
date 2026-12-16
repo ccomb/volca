@@ -45,6 +45,7 @@ side groups contributions suppliers =
         { slGroups = groups
         , slContributionAt = M.fromList contributions
         , slSupplierAt = M.fromList suppliers
+        , slFactorAt = M.empty
         , slLinkOnly = M.empty
         , slPerUnit = 1
         }
@@ -153,6 +154,23 @@ spec = describe "Service.ScoreDifference" $ do
                 EmissionSplit k -> within 1e-12 1 (amountPart k)
                 TechSplit _ _ -> expectationFailure "an emission split as a consumed product"
 
+        -- 3 kg and 7 kg at a weight of 0.1: the contributions do not divide back to the same weight in floats.
+        it "gives a line weighed the same on both sides no supplier part, the whole change to its amount" $ do
+            let (c0, c1) = (3 * 0.1, 7 * 0.1)
+                sameDraw =
+                    Sides
+                        (side [group "steel" input [("kg", 3)] [0]] [(0, c0)] [(0, Drawn s0 1)])
+                        (side [group "steel" input [("kg", 7)] [0]] [(0, c1)] [(0, Drawn s0 1)])
+            split <- soleSplit (explain atScaleOne (shown sameDraw))
+            (supplierPart (splitCore split), amountPart (splitCore split), openingOf split) `shouldBe` (0, c1 - c0, Nothing)
+            let co2 = BioLine Emission
+                emission =
+                    Sides
+                        ((side [group "carbon dioxide" co2 [("kg", 3)] [0]] [(0, c0)] []){slFactorAt = M.fromList [(0, 0.1)]})
+                        ((side [group "carbon dioxide" co2 [("kg", 7)] [0]] [(0, c1)] []){slFactorAt = M.fromList [(0, 0.1)]})
+            emitted <- soleSplit (explain atScaleOne (shown emission))
+            (supplierPart (splitCore emitted), amountPart (splitCore emitted)) `shouldBe` (0, c1 - c0)
+
     describe "lines without a pair" $ do
         it "lists a line on one side only as added or removed" $ do
             let lines' =
@@ -214,7 +232,7 @@ spec = describe "Service.ScoreDifference" $ do
             parts = [part (Added M.empty 0.5), part (Removed M.empty 0.2), part (Added M.empty 0.1)]
         it "keeps a split whose two halves cancel among the largest" $ do
             -- 1 kg adding 1, then 2 kg adding 1: amount part 0.75, supplier part -0.75, nothing to the gap.
-            cancelling <- maybe (fail "no core") pure (core "kg" Measures{meAmounts = Sides 1 2, meContributions = Sides 1 1})
+            cancelling <- maybe (fail "no core") pure (core "kg" OwnWeights Measures{meAmounts = Sides 1 2, meContributions = Sides 1 1})
             let split = part (SplitPart (EmissionSplit cancelling))
                 summary = summarise 2 (Ends 1.0 1.6 1) (parts ++ [split])
             map ptBody (suParts summary) `shouldBe` [ptBody split, Added M.empty 0.5]
