@@ -47,7 +47,13 @@ ANSWER = {
     "sum": 5.4,
     "rest": 0.0,
     "parts": [
-        _part(_tech("electricity"), "unsplit", [1.0, 5.0], reason="A side draws the line on more than one supplier."),
+        _part(
+            _tech("electricity"),
+            "unsplit",
+            [1.0, 5.0],
+            amounts=[{"amount": 1.0, "unit": "kg"}, {"amount": 1.4, "unit": "kg"}],
+            reason="A side draws the line on more than one supplier.",
+        ),
         _part(
             {"tag": "OnFlow", "flowName": "carbon dioxide", "compartment": {"name": "air", "sub": None}, "role": {"tag": "BioLine", "direction": "Emission"}},
             "split",
@@ -86,6 +92,7 @@ def test_every_field_of_an_answer_is_read():
     unsplit, co2, flour = d.parts
     assert unsplit.kind == "unsplit" and unsplit.reason.startswith("A side draws") and unsplit.amount_part is None and unsplit.open is None
     assert unsplit.line == FlowLine("electricity", None, "technosphere", "Input")
+    assert [(a.amount, a.unit) for a in unsplit.amounts] == [(1.0, "kg"), (1.4, "kg")]
     assert co2.line == FlowLine("carbon dioxide", Compartment("air", None), "biosphere", "Emission")
     assert co2.amounts[1].amount == 1.5 and co2.amounts[1].unit == "kg"
     assert (co2.amount_part, co2.supplier_part, co2.open) == (0.5, 0.0, None)

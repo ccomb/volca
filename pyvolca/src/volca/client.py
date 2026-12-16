@@ -3270,13 +3270,13 @@ class Client:
         ``method`` is the impact category's id; a scoring set's total is not
         split. ``other_database`` names the loaded database holding the other
         process when it is not this one, and ``collection`` the method
-        collection the impact category is read from (the engine's default when
-        omitted; the answer names the one used). The gap is split onto the
-        lines the two processes pair, as :meth:`compare_activities` pairs
-        them; a line on both sides splits into what its amount changed and what
-        its supplier changed. ``limit`` (default 20) keeps the largest parts
-        and sums the rest in ``others``; ``exclude_long_term`` is as in
-        :meth:`score_activities`.
+        collection the impact category is read from (when omitted, the only
+        loaded one that carries it; the answer names the one used). The gap is
+        split onto the lines the two processes pair, as
+        :meth:`compare_activities` pairs them; a line on both sides splits into
+        what its amount changed and what its supplier changed. ``limit``
+        (default 20) keeps the largest parts and sums the rest in ``others``;
+        ``exclude_long_term`` is as in :meth:`score_activities`.
 
         A split part whose two suppliers differ carries an ``open``: ask again
         with ``open=part.open.pair`` to split those two suppliers' own gap,

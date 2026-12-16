@@ -1186,13 +1186,13 @@ Why one process's score differs from another's, for one impact category.
 ``method`` is the impact category's id; a scoring set's total is not
 split. ``other_database`` names the loaded database holding the other
 process when it is not this one, and ``collection`` the method
-collection the impact category is read from (the engine's default when
-omitted; the answer names the one used). The gap is split onto the
-lines the two processes pair, as `compare_activities` pairs
-them; a line on both sides splits into what its amount changed and what
-its supplier changed. ``limit`` (default 20) keeps the largest parts
-and sums the rest in ``others``; ``exclude_long_term`` is as in
-`score_activities`.
+collection the impact category is read from (when omitted, the only
+loaded one that carries it; the answer names the one used). The gap is
+split onto the lines the two processes pair, as
+`compare_activities` pairs them; a line on both sides splits into
+what its amount changed and what its supplier changed. ``limit``
+(default 20) keeps the largest parts and sums the rest in ``others``;
+``exclude_long_term`` is as in `score_activities`.
 
 A split part whose two suppliers differ carries an ``open``: ask again
 with ``open=part.open.pair`` to split those two suppliers' own gap,
@@ -3735,7 +3735,8 @@ comparison asked for with a ``limit`` smaller than a list.
 
 A process whose lines are split, the root's or an opened one, and its score.
 
-``score`` is per one unit of the process's own reference product, ``unit``.
+``score`` is per one unit of the base's reference product; ``unit`` is the
+process's own reference unit.
 
 | Field | Type | Default |
 |-------|------|---------|
@@ -3793,11 +3794,12 @@ One line's share of the gap.
 change of its amount is ``amount_part`` of the share, and the change of its
 supplier's score ``supplier_part``), ``"unsplit"`` (``reason`` says why
 not), ``"added"`` or ``"removed"`` (a line on one side only), or
-``"withheld"`` (the lines of ``database``, kept by its licence).
-``contributions`` and ``amounts`` are the base's, then the other's, per one
-unit of the base's reference product; an amount is None on a side that
-lacks the line or writes it in several units. ``open`` is set on a split
-consumed product whose two suppliers differ.
+``"withheld"`` (the lines of ``database``, kept by its licence, on one side
+or on both). ``contributions`` and ``amounts`` are the base's, then the
+other's, per one unit of the base's reference product; an amount is None
+on a side that lacks the line, writes it in several units, or withholds its
+lines. ``open`` is set on a split consumed product whose two suppliers
+differ.
 
 | Field | Type | Default |
 |-------|------|---------|

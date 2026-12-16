@@ -4645,7 +4645,8 @@ class DifferenceMethod:
 class DifferenceEnd(FromJson):
     """A process whose lines are split, the root's or an opened one, and its score.
 
-    ``score`` is per one unit of the process's own reference product, ``unit``.
+    ``score`` is per one unit of the base's reference product; ``unit`` is the
+    process's own reference unit.
     """
 
     database: str
@@ -4740,11 +4741,12 @@ class DifferencePart:
     change of its amount is ``amount_part`` of the share, and the change of its
     supplier's score ``supplier_part``), ``"unsplit"`` (``reason`` says why
     not), ``"added"`` or ``"removed"`` (a line on one side only), or
-    ``"withheld"`` (the lines of ``database``, kept by its licence).
-    ``contributions`` and ``amounts`` are the base's, then the other's, per one
-    unit of the base's reference product; an amount is None on a side that
-    lacks the line or writes it in several units. ``open`` is set on a split
-    consumed product whose two suppliers differ.
+    ``"withheld"`` (the lines of ``database``, kept by its licence, on one side
+    or on both). ``contributions`` and ``amounts`` are the base's, then the
+    other's, per one unit of the base's reference product; an amount is None
+    on a side that lacks the line, writes it in several units, or withholds its
+    lines. ``open`` is set on a split consumed product whose two suppliers
+    differ.
     """
 
     line: DifferenceLine
