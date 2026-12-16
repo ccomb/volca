@@ -122,6 +122,25 @@ def fixture_spec() -> dict[str, Any]:
             "/api/v1/presets": {
                 "get": {"operationId": "list_presets", "parameters": []},
             },
+            "/api/v1/db/{dbName}/activity/{processId}/score-difference": {
+                "get": {
+                    "operationId": "explain_score_difference",
+                    "parameters": [
+                        {"name": "dbName", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "processId", "in": "path", "required": True, "schema": {"type": "string"}},
+                        {"name": "other_process_id", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "other_database", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "collection", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "method", "in": "query", "required": True, "schema": {"type": "string"}},
+                        {"name": "limit", "in": "query", "required": False, "schema": {"type": "integer"}},
+                        {"name": "exclude-long-term", "in": "query", "required": False, "schema": {"type": "boolean"}},
+                        {"name": "open_database", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "open_process_id", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "other_open_database", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "other_open_process_id", "in": "query", "required": False, "schema": {"type": "string"}},
+                    ],
+                },
+            },
             "/api/v1/db/{dbName}/activity/{processId}/sensitivity/{collection}/{methodId}": {
                 "post": {
                     "operationId": "compute_sensitivity",

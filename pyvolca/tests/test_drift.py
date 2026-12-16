@@ -34,6 +34,7 @@ WRAPPER_OPERATIONS = [
     "get_consumers",
     "get_path_to",
     "compare_activities",
+    "explain_score_difference",
     "compare_databases",
     "compare_method_collections",
     "profile_method_collection",

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 150** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 151** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1178,6 +1178,26 @@ show them as they are. The structured fields say the same thing in a
 form you can compare or filter on, and ``result.steps_tried`` lists the
 rungs the cascade walked before the one that answered. ``collection``
 names the collection to read when several carry the method.
+
+##### `Client.explain_score_difference(process_id: str, other_process_id: str, *, method: str, other_database: str | None = None, collection: str | None = None, limit: int | None = None, exclude_long_term: bool = False, open: tuple[tuple[str, str], tuple[str, str]] | None = None) -> ScoreDifference`
+
+Why one process's score differs from another's, for one impact category.
+
+``method`` is the impact category's id; a scoring set's total is not
+split. ``other_database`` names the loaded database holding the other
+process when it is not this one, and ``collection`` the method
+collection the impact category is read from (the engine's default when
+omitted; the answer names the one used). The gap is split onto the
+lines the two processes pair, as `compare_activities` pairs
+them; a line on both sides splits into what its amount changed and what
+its supplier changed. ``limit`` (default 20) keeps the largest parts
+and sums the rest in ``others``; ``exclude_long_term`` is as in
+`score_activities`.
+
+A split part whose two suppliers differ carries an ``open``: ask again
+with ``open=part.open.pair`` to split those two suppliers' own gap,
+weighed on the same two roots. ``open`` is
+``((database, process_id), (other_database, other_process_id))``.
 
 ##### `Client.export_database(fmt: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None, flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None, software: str | None = None, aggregates: Aggregates | None = None, declarations: ComplianceDeclarations | None = None) -> bytes`
 
@@ -3710,6 +3730,144 @@ Every pair the cascade made, changed, redated or not.
 Raises ``ValueError`` when a list is incomplete, so missing pairs never
 pass for the whole pairing: an engine older than wire revision 86, or a
 comparison asked for with a ``limit`` smaller than a list.
+
+### `DifferenceEnd`
+
+A process whose lines are split, the root's or an opened one, and its score.
+
+``score`` is per one unit of the process's own reference product, ``unit``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `database` | `str` | _required_ |
+| `process_id` | `str` | _required_ |
+| `name` | `str` | _required_ |
+| `unit` | `str` | _required_ |
+| `score` | `float` | _required_ |
+
+### `DifferenceMethod`
+
+The impact category a `ScoreDifference` is for.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `method_id` | `str` | _required_ |
+| `name` | `str` | _required_ |
+| `unit` | `str` | _required_ |
+
+### `DifferenceOpening`
+
+The two suppliers whose own gap a part's supplier part comes from.
+
+``base`` and ``other`` are ``(database, process_id)``. ``pair`` is what
+``open`` of `Client.explain_score_difference` takes, to split those
+two suppliers the same way; ``factor`` times the gap that answer gives is
+the part's ``supplier_part``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `base` | `tuple[str, str]` | _required_ |
+| `other` | `tuple[str, str]` | _required_ |
+| `factor` | `float` | _required_ |
+
+#### Properties
+
+##### `pair`
+
+``(base, other)``, as ``open`` of `Client.explain_score_difference` takes it.
+
+### `DifferenceOthers`
+
+The parts left out by the limit, ``count`` of them, summed in ``contribution``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `count` | `int` | _required_ |
+| `contribution` | `float` | _required_ |
+
+### `DifferencePart`
+
+One line's share of the gap.
+
+``kind`` is ``"split"`` (the line is on both sides, in one unit: the
+change of its amount is ``amount_part`` of the share, and the change of its
+supplier's score ``supplier_part``), ``"unsplit"`` (``reason`` says why
+not), ``"added"`` or ``"removed"`` (a line on one side only), or
+``"withheld"`` (the lines of ``database``, kept by its licence).
+``contributions`` and ``amounts`` are the base's, then the other's, per one
+unit of the base's reference product; an amount is None on a side that
+lacks the line or writes it in several units. ``open`` is set on a split
+consumed product whose two suppliers differ.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `line` | `Union[FlowLine, SupplierLine, SideLine]` | _required_ |
+| `kind` | `str` | _required_ |
+| `contributions` | `tuple[float, float]` | _required_ |
+| `amounts` | `tuple[Quantity \| None, Quantity \| None]` | _required_ |
+| `amount_part` | `float \| None` | _required_ |
+| `supplier_part` | `float \| None` | _required_ |
+| `reason` | `str \| None` | _required_ |
+| `open` | `DifferenceOpening \| None` | _required_ |
+| `database` | `str \| None` | _required_ |
+
+#### Properties
+
+##### `delta`
+
+The part's share of the gap: the other's contribution minus the base's.
+
+### `FlowLine`
+
+A part's line, found by its flow: ``kind`` is ``"technosphere"``, ``"biosphere"`` or ``"waste"``, and ``role`` what the line does within it.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `flow_name` | `str` | _required_ |
+| `compartment` | `Compartment \| None` | _required_ |
+| `kind` | `str` | _required_ |
+| `role` | `str` | _required_ |
+
+### `ScoreDifference`
+
+Why two processes' scores differ for one impact category, as `Client.explain_score_difference` returns it.
+
+The gap is ``other.score`` minus ``base.score``, the other's score put per
+one unit of the base's reference product (``scale`` is what it was
+multiplied by). It is split onto the lines the two processes pair: ``parts``
+lists the largest, up to the limit asked, and ``others`` sums the rest of
+them. ``sum`` adds every part, those in ``others`` included, and ``rest``
+is the gap that no part accounts for, ``gap - sum``. ``collection`` is the
+method collection the impact category was read from.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `method` | `DifferenceMethod` | _required_ |
+| `collection` | `str` | _required_ |
+| `base` | `DifferenceEnd` | _required_ |
+| `other` | `DifferenceEnd` | _required_ |
+| `scale` | `float` | _required_ |
+| `gap` | `float` | _required_ |
+| `sum` | `float` | _required_ |
+| `rest` | `float` | _required_ |
+| `parts` | `list[DifferencePart]` | _required_ |
+| `others` | `DifferenceOthers \| None` | _required_ |
+
+### `SideLine`
+
+A whole side, kept apart because the licence of ``database`` withholds its lines.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `database` | `str` | _required_ |
+
+### `SupplierLine`
+
+A part's line, found by the supplier it names: a link to another database that answers no line.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `supplier` | `str` | _required_ |
 
 ### `DatabaseInfo`
 
