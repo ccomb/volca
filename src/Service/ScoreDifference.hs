@@ -75,11 +75,11 @@ data SideLines = SideLines
     -}
     }
 
-{- | A link to another database that answers no line of the process. Its
-conversion is unknown when no loaded database holds its supplier, or when its
-entries disagree on one.
+{- | A link to another database that answers no line of the process. Two
+sides pair such links by their supplier, the same on both, so none opens onto
+a pair of suppliers and its conversion is not read.
 -}
-data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double, llConversion :: Maybe Double}
+data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double}
     deriving (Eq, Show)
 
 -- | A side whose lines are shown, or whose licence withholds them: the database, and the side's end.
@@ -206,17 +206,17 @@ kindOf (WasteLine _) = Consumed
 kindOf (BioLine _) = Emitted
 
 linkReadings :: SideLines -> M.Map ProcessAt Reading
-linkReadings lines' = M.mapWithKey reading (slLinkOnly lines')
+linkReadings lines' = M.map reading (slLinkOnly lines')
   where
-    reading :: ProcessAt -> LinkOnlyLine -> Reading
-    reading supplier l =
+    reading :: LinkOnlyLine -> Reading
+    reading l =
         Reading
             { rdName = OnLink (llName l)
             , rdKind = Consumed
             , rdAmounts = M.singleton (llUnit l) (llStored l * slPerUnit lines')
             , rdContribution = llContribution l
-            , rdDraws = [(supplier, conversion) | Just conversion <- [llConversion l]]
-            , rdAllDraw = isJust (llConversion l)
+            , rdDraws = []
+            , rdAllDraw = False
             }
 
 oneSided :: (M.Map Text Double -> Double -> PartBody) -> Reading -> Part

@@ -72,6 +72,8 @@ module ScoreDifferenceFixture (
     pBreadT,
     aBreadM,
     pBreadM,
+    aBreadU,
+    pBreadU,
 ) where
 
 import Config (DatabaseConfig (..), defaultConfig)
@@ -370,6 +372,7 @@ bakeryV2Activities =
             , ((aBin, pWaste), activity "bin" [line pWaste (-1) ReferenceProduct, (emission "" 3){bioFormula = Nothing}])
             , ((aBreadT, pBreadT), (laterBread (statedIn tonne (reference pBreadT))){activityName = "bread, t", activityUnit = "t"})
             , ((aBreadM, pBreadM), (laterBread (statedIn cubicMetre (reference pBreadM))){activityName = "bread, m3", activityUnit = "m3"})
+            , ((aBreadU, pBreadU), (laterBread (statedIn unregistered (reference pBreadU))){activityName = "bread, unregistered"})
             , ((aSandwich, pSandwich), activity "sandwich" [reference pSandwich, (line pBread 500 Input){techActivityLinkId = Just aBread, techUnitId = g}, (line pElectricity 2000 Input){techLocation = "DE", techUnitId = g}, (emission "" 0.1){bioFormula = Nothing}])
             , ((aToast, pToast), toast "DE")
             ]
@@ -386,9 +389,9 @@ laterBread referenceLine =
     flourLine = withFormula (formulaOf "3 * yield") (line pFlour 3 Input){techActivityLinkId = Just aFlour}
     power location formula amount = withFormula (formulaOf formula) (line pElectricity amount Input){techLocation = location}
 
--- | The flows of the later release: the bakery's, and the bread in tonnes and in cubic metres.
+-- | The flows of the later release: the bakery's, and the bread in tonnes, in cubic metres and in a unit the release does not register.
 laterFlows :: M.Map UUID TechnosphereFlow
-laterFlows = M.union techFlows (M.fromList [(product', TechnosphereFlow product' "bread" unit M.empty CasAbsent Nothing) | (product', unit) <- [(pBreadT, tonne), (pBreadM, cubicMetre)]])
+laterFlows = M.union techFlows (M.fromList [(product', TechnosphereFlow product' "bread" unit M.empty CasAbsent Nothing) | (product', unit) <- [(pBreadT, tonne), (pBreadM, cubicMetre), (pBreadU, unregistered)]])
 
 {- | The later release, linked to this grid as a load links it. Its bread also
 buys half a unit of the grid's French electricity that no line of it states: a
@@ -425,14 +428,17 @@ licencedDifferenceManager = do
     licenced :: DatabaseConfig -> DatabaseConfig
     licenced config = config{dcLicence = LicenceOwn OwnLicence{ownText = "Inventory kept private", ownRefused = S.fromList [ReadInventory], ownAttribution = AttributionRequired, ownAcceptance = NoAcceptance}}
 
--- | The units the later release states a bread in.
-tonne, cubicMetre :: UUID
+-- | The units the later release states a bread in; it registers no unit by the last.
+tonne, cubicMetre, unregistered :: UUID
 tonne = UUID.fromWords 0 0 0 4
 cubicMetre = UUID.fromWords 0 0 0 5
+unregistered = UUID.fromWords 0 0 0 6
 
--- | The bread of the later release in tonnes and in cubic metres.
-aBreadT, pBreadT, aBreadM, pBreadM :: UUID
+-- | The bread of the later release in tonnes, in cubic metres and in a unit it does not register.
+aBreadT, pBreadT, aBreadM, pBreadM, aBreadU, pBreadU :: UUID
 aBreadT = UUID.fromWords 10 0 0 1
 pBreadT = UUID.fromWords 10 0 0 2
 aBreadM = UUID.fromWords 10 0 0 3
 pBreadM = UUID.fromWords 10 0 0 4
+aBreadU = UUID.fromWords 10 0 0 5
+pBreadU = UUID.fromWords 10 0 0 6

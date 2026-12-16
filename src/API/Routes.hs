@@ -36,7 +36,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isAscii, isControl)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers)
-import Data.Foldable (asum, toList)
+import Data.Foldable (asum, toList, traverse_)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
@@ -1131,20 +1131,19 @@ lineScores frame@SupplierFrame{sfMethods = methods} process = do
     rows <- either unprocessable pure (traverse atLine (M.toList places))
     pure (foldr (\(n, cs) -> zipWith (:) (map (n,) cs)) (map (const []) methods) rows)
   where
-    atLine :: (LinePlace, (Double, [Double])) -> Either Text (Int, [Double])
+    atLine :: (LinePlace, [Double]) -> Either Text (Int, [Double])
     atLine = \case
-        (AtLine n, (_, scores)) -> Right (n, scores)
+        (AtLine n, scores) -> Right (n, scores)
         (LinkOnly _, _) -> Left "A link to another database answers no line of the process."
 
 -- | Where a share of a score is put: at a line of the process, or, for a link that answers no line, at its supplier.
 data LinePlace = AtLine !Int | LinkOnly !RM.Supplier
     deriving (Eq, Ord, Show)
 
-{- | What each place of a process adds to each method's score, with the amount
-it states. Every line is a place, and a link that answers none is placed as its
+{- | What each place of a process adds to each method's score. Every line is a place, and a link that answers none is placed as its
 supplier, so that the places add up to the score.
 -}
-linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace (Double, [Double]))
+linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace [Double])
 linePlaces frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process >>= emissionsOnLines)
@@ -1165,21 +1164,21 @@ emissionsOnLines column
     | any (isNothing . RM.entryLine . snd) (RM.columnBiosphere column) = Left "An emission of the process has no line."
     | otherwise = Right column
 
-{- | Each place of a column with its stored amount and what it adds to each
-method's score: that amount times what one unit of it adds to the column, times
+{- | Each place of a column with what it adds to each method's score: its
+stored amount times what one unit of it adds to the column, times
 @perUnit@, times the score of one unit of what it feeds. A line whose supplier
 no loaded database holds adds nothing.
 -}
-lineContributions :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> M.Map LinePlace (Double, [Double])
+lineContributions :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> M.Map LinePlace [Double]
 lineContributions perUnit column answers factorsOf =
-    M.fromListWith (\(a, xs) (b, ys) -> (a + b, zipWith (+) xs ys)) (technosphere <> biosphere)
+    M.fromListWith (zipWith (+)) (technosphere <> biosphere)
   where
     technosphere = [placed (maybe (LinkOnly s) AtLine (RM.entryLine e)) e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
     -- The emissions' lines are checked by 'emissionsOnLines'.
     biosphere = [placed (AtLine n) e (factorsOf row) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
 
-    placed :: LinePlace -> RM.Entry -> [Double] -> (LinePlace, (Double, [Double]))
-    placed place e perAmount = (place, (RM.entryStored e, map (* (perUnit * RM.entryFactor e * RM.entryStored e)) perAmount))
+    placed :: LinePlace -> RM.Entry -> [Double] -> (LinePlace, [Double])
+    placed place e perAmount = (place, map (* (perUnit * RM.entryFactor e * RM.entryStored e)) perAmount)
 
 -- | A score with what each line adds to it, largest first.
 withLines :: [(Int, Double)] -> LCIAResult -> LCIAResult
@@ -1213,15 +1212,27 @@ scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCatego
         resolved <- traverse (\r -> (r,) <$> levelProcess r) roots
         unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
         -- Before any solve: two processes with no common basis have no gap to split.
-        scale <- either (unprocessable . noCommonBasis) pure (Compare.perBaseUnit unitCfg (fmap snd resolved))
+        scale <- either unprocessable pure (commonBasis unitCfg (fmap levelName resolved) (fmap snd resolved))
         levels <- traverse (uncurry (levelAt collectionName method ltMode)) resolved
         sides <- traverse (uncurry sideAt) (Compare.Sides (1, Compare.baseSide levels) (scale, Compare.otherSide levels))
         scaleOf <- supplierScales unitCfg sides
         let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
         pure (differenceAnswer collectionName method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
   where
-    noCommonBasis :: PairRefusal -> Text
-    noCommonBasis refusal = "The two scores have no common basis: " <> Compare.pairRefusalSentence refusal <> "."
+    levelName :: ((Diff.ProcessAt, Maybe Diff.ProcessAt), Compare.ProcessIn) -> Text
+    levelName ((root, toOpen), p) = activityName (Compare.inActivity p) <> " in " <> Diff.paDatabase (fromMaybe root toOpen)
+
+{- | What a score per one unit of the other's reference product is multiplied
+by to be per one unit of the base's, or why the two have no common basis. Each
+process is read alone first, so that a refusal about one names that one.
+-}
+commonBasis :: UnitConfig -> Compare.Sides Text -> Compare.Sides Compare.ProcessIn -> Either Text Double
+commonBasis units names processes = do
+    traverse_ (\(name, p) -> refusedFor [name] (Compare.perBaseUnit units (Compare.Sides p p))) (zip (toList names) (toList processes))
+    refusedFor (toList names) (Compare.perBaseUnit units processes)
+  where
+    refusedFor :: [Text] -> Either PairRefusal Double -> Either Text Double
+    refusedFor named = first (\refusal -> "The two scores have no common basis: for " <> T.intercalate " and " named <> ", " <> Compare.pairRefusalSentence refusal <> ".")
 
 requiredQuery :: Text -> Maybe a -> AppM a
 requiredQuery name = maybe (badRequest ("Missing required '" <> name <> "' query parameter")) pure
@@ -1318,7 +1329,7 @@ sideLines scale Level{lvFrame = frame, lvProcess = p} = do
         Diff.SideLines
             { Diff.slGroups = Compare.linesOf p
             , -- One method in the frame, so one score per place.
-              Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, (_, scores)) <- M.toList places]
+              Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, scores) <- M.toList places]
             , Diff.slSupplierAt = M.fromList [(n, (supplierAt (sfName frame) db s, RM.entryFactor e * worth)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just (worth, _) <- [M.lookup s held]]
             , Diff.slLinkOnly = M.map (\l -> l{Diff.llContribution = scale * Diff.llContribution l}) links
             , Diff.slPerUnit = scale * Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
@@ -1353,7 +1364,7 @@ supplierHeld unitCfg db = \case
 the link out. Two links to one supplier in two units are refused: neither unit
 reads as the other's.
 -}
-linkOnlyLines :: Text -> Database -> M.Map RM.Supplier (Double, Text) -> M.Map LinePlace (Double, [Double]) -> RM.Column -> Either Text (M.Map Diff.ProcessAt Diff.LinkOnlyLine)
+linkOnlyLines :: Text -> Database -> M.Map RM.Supplier (Double, Text) -> M.Map LinePlace [Double] -> RM.Column -> Either Text (M.Map Diff.ProcessAt Diff.LinkOnlyLine)
 linkOnlyLines levelName db held places column =
     traverse singleLink (M.fromListWith (<>) [(supplierAt levelName db s, [lineOf s es]) | (s, es) <- M.toList bySupplier])
   where
@@ -1366,14 +1377,8 @@ linkOnlyLines levelName db held places column =
             { Diff.llName = maybe (supplierText db s) snd (M.lookup s held)
             , Diff.llUnit = statedUnit s
             , Diff.llStored = sum (map RM.entryStored es)
-            , Diff.llContribution = maybe 0 (sum . snd) (M.lookup (LinkOnly s) places)
-            , Diff.llConversion = M.lookup s held >>= \(worth, _) -> soleConversion (map ((* worth) . RM.entryFactor) es)
+            , Diff.llContribution = maybe 0 sum (M.lookup (LinkOnly s) places)
             }
-
-    soleConversion :: [Double] -> Maybe Double
-    soleConversion conversions = case nubOrd conversions of
-        [conversion] -> Just conversion
-        _ -> Nothing
 
     statedUnit :: RM.Supplier -> Text
     statedUnit = \case

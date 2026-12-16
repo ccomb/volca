@@ -35,7 +35,7 @@ import FlowContributionSpec (payloadOf)
 import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
-import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aDE, aFR, aFlour, aLoaf, aMixFR, aSandwich, aToast, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pElectricity, pFlour, pLoaf, pMix, pSandwich, pToast, pWaste)
+import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aBreadU, aDE, aFR, aFlour, aLoaf, aMixFR, aSandwich, aToast, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pBreadU, pElectricity, pFlour, pLoaf, pMix, pSandwich, pToast, pWaste)
 import Servant (ServerError (..), runHandler)
 import Test.Hspec
 import TestHelpers (withinTolerance)
@@ -53,11 +53,8 @@ placesSpec = describe "the places of a process score" $ do
         let grid = RM.Elsewhere "grid" (aFR, pElectricity) "kg"
         -- Line 2 is the real link to the same supplier: the two stay apart.
         M.keys places `shouldBe` [AtLine 1, AtLine 2, AtLine 3, AtLine 4, LinkOnly grid]
-        let stored = fst <$> M.lookup (LinkOnly grid) places
-            contribution = concatMap snd (M.lookup (LinkOnly grid) places)
-        stored `shouldBe` Just 0.5
-        map (withinTolerance 1e-9 0.5) contribution `shouldBe` [True]
-        let total = sum (concatMap snd (M.elems places))
+        map (withinTolerance 1e-9 0.5) (concat (M.lookup (LinkOnly grid) places)) `shouldBe` [True]
+        let total = sum (concat (M.elems places))
         (total, withinTolerance 1e-9 7.9 total) `shouldBe` (total, True)
 
     it "keeps refusing the lines of a score that holds such a link" $ do
@@ -92,7 +89,7 @@ placesSpec = describe "the places of a process score" $ do
                 let atRoot = SupplierFrame{sfName = "bakery", sfRootName = "bakery", sfDatabase = bakery, sfSolver = bakerySolver, sfCollection = CollectionName "model", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root}
                 answered <- supplierAnswers atRoot [] [RM.Elsewhere "grid" (act, pElectricity) "kg"]
                 places <- linePlaces atRoot{sfName = "grid", sfDatabase = grid, sfSolver = gridSolver} opened
-                pure (foldr (zipWith (+) . snd) (map (const 0) methods) (M.elems places), [map (* referenceSign grid opened) (saScores a) | (_, a) <- answered])
+                pure (foldr (zipWith (+)) (map (const 0) methods) (M.elems places), [map (* referenceSign grid opened) (saScores a) | (_, a) <- answered])
             -- « Climate change, located », then « Climate change ».
             scores `shouldSatisfy` ((== 1) . length)
             zipWith (\s e -> (e, withinTolerance (1e-9 * max 1 (abs e)) e s)) sums (concat scores) `shouldBe` map (,True) (concat scores)
@@ -131,10 +128,13 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
     it "refuses two processes with no common basis, before solving either" $ do
         manager <- differenceManager
         (code, body) <- refused manager (ask climate ("bakery2", bread) ("bakery2", (aBreadM, pBreadM)) Nothing)
-        (code, "kg and m3 measure different things" `isInfixOf` body) `shouldBe` (422, True)
+        (code, body) `shouldBe` (422, "The two scores have no common basis: for bread in bakery2 and bread, m3 in bakery2, kg and m3 measure different things.")
         -- The flour of the later release is off the path of the first bakery's bread, which only a solve would tell.
         (offPath, offPathBody) <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery2", flour), ("bakery2", (aBreadM, pBreadM)))))
-        (offPath, "kg and m3 measure different things" `isInfixOf` offPathBody) `shouldBe` (422, True)
+        (offPath, offPathBody) `shouldBe` (422, "The two scores have no common basis: for flour in bakery2 and bread, m3 in bakery2, kg and m3 measure different things.")
+        -- A refusal about one process names that one alone, whichever side it is on.
+        (unregisteredCode, unregisteredBody) <- refused manager (ask climate ("bakery2", bread) ("bakery2", (aBreadU, pBreadU)) Nothing)
+        (unregisteredCode, unregisteredBody) `shouldBe` (422, "The two scores have no common basis: for bread, unregistered in bakery2, a reference product in a unit its own database does not register.")
 
     it "gives no part between a process and itself" $ do
         manager <- differenceManager
@@ -408,7 +408,7 @@ interned :: Database -> (UUID.UUID, UUID.UUID) -> AppM ProcessId
 interned db key = maybe (liftIO (fail "process not interned")) pure (uncurry (findProcessId db) key)
 
 -- | The places of a process of a loaded database, scored by the one method of the « co2 » collection.
-placesOf :: Text -> (UUID.UUID, UUID.UUID) -> AppM (M.Map LinePlace (Double, [Double]))
+placesOf :: Text -> (UUID.UUID, UUID.UUID) -> AppM (M.Map LinePlace [Double])
 placesOf dbName (act, prod) = do
     (db, solver) <- requireDatabaseByName dbName
     (methods, _) <- loadCollection (CollectionName "co2")
