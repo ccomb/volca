@@ -3271,8 +3271,8 @@ class Client:
         split. ``other_database`` names the loaded database holding the other
         process when it is not this one, and ``collection`` the method
         collection the impact category is read from (when omitted, the only
-        loaded one that carries it; the answer names the one used). The gap is
-        split onto the lines the two processes pair, as
+        loaded one that carries it, refused when several do; the answer names
+        the one used). The gap is split onto the lines the two processes pair, as
         :meth:`compare_activities` pairs them; a line on both sides splits into
         what its amount changed and what its supplier changed. ``limit``
         (default 20) keeps the largest parts and sums the rest in ``others``;
