@@ -115,6 +115,11 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     , dsaLicence :: Licence -- What it is served under, its source's for a copy
     , dsaRelease :: Maybe Release -- Which published database it is, as its owner declared
     , dsaModification :: Modification -- How its data differs from the files it reads
+    , dsaPackageRefusal :: Maybe Text
+    {- ^ Why the database has no package for another VoLCA (@POST /db/{name}/package@):
+    its files are the whole of it, or it is divided by a system model. None
+    when it has one: its journal records a change.
+    -}
     , dsaAdded :: Maybe Text
     {- ^ When the engine made it, as @2026-10-28T13:30:59Z@ (UTC, to the
     second, so the text sorts in the order of time). None for a database the
