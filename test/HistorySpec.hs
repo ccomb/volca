@@ -11,7 +11,7 @@ import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
 import Database.History
-import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Stated (..), noteFrom, nothingStated)
+import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Refiling (..), Stated (..), noteFrom, nothingStated)
 import SubstanceRegistry (Cas (..), readCas, validCas)
 import TestHelpers (modelDividingBy)
 import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
@@ -73,7 +73,7 @@ spec = describe "Database.History" $ do
                        ]
 
     it "says where a flow was filed, and in how many exchanges" $
-        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine flowId (NamedSubcompartment "in ground") flowId 3]))])
+        map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine (Refiling flowId (NamedSubcompartment "in ground") flowId 3)]))])
             `shouldBe` [("Corrected 1 flow", [UUID.toText flowId <> " filed in ground, in 3 exchanges"])]
 
     it "says the CAS number a flow was given, and the one it replaced when there was one" $ do

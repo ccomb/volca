@@ -786,9 +786,9 @@ instance FromJSON FlowsEditRequest where
     parseJSON = withObject "FlowsEditRequest" $ \o ->
         FlowsEditRequest <$> o .:? "setCas" .!= [] <*> o .:? "setSubcompartment" .!= [] <*> o .:? "note" <*> o .:? "source"
 
-{- | The subcompartment to file one flow at, for every process that exchanges it: a
-subcompartment where the database files a flow of the same name, medium and
-unit, which then takes the exchanges.
+{- | The subcompartment to file one resource that states none at, for every
+process that exchanges it: a subcompartment where the database files a
+resource of the same name and unit, which then takes the exchanges.
 -}
 data SetSubcompartmentAPI = SetSubcompartmentAPI
     { ssFlow :: Text

@@ -767,12 +767,28 @@ spec = describe "persisting an edit" $ do
                 void (first refusalMessage refused) `shouldSatisfy` failsWith "2 flows"
                 readJournal home `shouldReturn` Right []
 
-        it "refuses a flow that is not an elementary flow" $
+        it "answers unchanged when asked again, once the exchanges are gone" $
+            withEcoSpold1Datasets coalTwins $ \manager home -> do
+                (unplaced, _) <- coalPair manager
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
+                again <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
+                fmap (\report -> (frSubcompartmentSet report, frSubcompartmentUnchanged report)) (first refusalMessage again) `shouldBe` Right ([], [unplaced])
+                fmap (fmap length) (readJournal home) `shouldReturn` Right 1
+
+        it "refuses an emission, whose subcompartment changes its damage" $
+            withEcoSpold1Datasets farm $ \manager home -> do
+                loadedDbs <- readTVarIO (dmLoadedDbs manager)
+                emission <- maybe (fail "the fixture has an emission") pure (listToMaybe (maybe [] (M.keys . dbBioFlows . ldDatabase) (M.lookup "bafu-like" loadedDbs)))
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment emission (NamedSubcompartment "high population density")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "only a resource that states no subcompartment"
+                readJournal home `shouldReturn` Right []
+
+        it "refuses a flow that is not a resource" $
             withEcoSpold1Datasets farm $ \manager home -> do
                 loadedDbs <- readTVarIO (dmLoadedDbs manager)
                 product' <- maybe (fail "the fixture has products") pure (listToMaybe (maybe [] (M.keys . dbTechFlows . ldDatabase) (M.lookup "bafu-like" loadedDbs)))
                 refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment product' (NamedSubcompartment "in ground")]
-                void (first refusalMessage refused) `shouldSatisfy` failsWith "not an elementary flow"
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "is not a resource"
                 readJournal home `shouldReturn` Right []
 
     describe "a missing product given a supplier" $ do

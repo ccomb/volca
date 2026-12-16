@@ -121,9 +121,11 @@ import Database.Journal (
     Change (..),
     EditLine (..),
     FlowLine (..),
+    HandedOver (..),
     JournalOp (..),
     ParameterLine (..),
     Prior (..),
+    Refiling (..),
     Stated,
     appendEvents,
     applyOps,
@@ -182,6 +184,7 @@ import Types (
     Exchange,
     FileReading (..),
     Licence (..),
+    Medium (..),
     NamedSubcompartment (..),
     Parameter,
     ProcessId,
@@ -1134,12 +1137,6 @@ editDatabaseParameters manager dbName origin stated edits =
                                     , prWarnings = moWarnings done
                                     }
 
--- | The flow an edit corrects, and which of its two things it corrects.
-flowEditKey :: FlowEdit -> (Bool, UUID.UUID)
-flowEditKey = \case
-    SetCas flow _ -> (False, flow)
-    SetSubcompartment flow _ -> (True, flow)
-
 -- | What an edit of a database's flows produced.
 data FlowsReport = FlowsReport
     { frCasSet :: [UUID.UUID]
@@ -1173,8 +1170,8 @@ editFlows manager dbName origin stated edits = do
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded
             | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
-            | twice@(_ : _) <- repeated (map flowEditKey edits) ->
-                pure (Left (Malformed ["The flow " <> UUID.toText flow <> " is named more than once for the same correction; ask it once." | (_, flow) <- twice]))
+            | twice@(_ : _) <- repeated [flow | SetCas flow _ <- edits] <> repeated [flow | SetSubcompartment flow _ <- edits] ->
+                pure (Left (Malformed ["The flow " <> UUID.toText flow <> " is named more than once for the same correction; ask it once." | flow <- twice]))
             | otherwise -> case partitionEithers (map (judged loadedDbs (ldDatabase loaded)) edits) of
                 ([], found) -> record found
                 (problems, _) -> pure (Left (refusalOf problems))
@@ -1195,7 +1192,7 @@ editFlows manager dbName origin stated edits = do
         SetSubcompartment flow place -> case M.lookup flow (dbBioFlows db) of
             Nothing
                 | null (flowCasIn db flow) -> Left (FlowMissing (UUID.toText flow <> elsewhere loadedDbs flow))
-                | otherwise -> Left (FlowRefused ("The flow " <> UUID.toText flow <> " is not an elementary flow: only an elementary flow is filed at a subcompartment."))
+                | otherwise -> Left (FlowRefused ("The flow " <> UUID.toText flow <> " is not a resource: " <> onlyUnfiledResources))
             Just found ->
                 subcompartmentLine db found place
                     >>= maybe (Right (Left edit)) (Right . Right)
@@ -1206,26 +1203,29 @@ editFlows manager dbName origin stated edits = do
     subcompartmentLine :: Database -> BiosphereFlow -> NamedSubcompartment -> Either FlowProblem (Maybe FlowLine)
     subcompartmentLine db flow place
         | maybe False (sameSubcompartment place) (flowSubcompartment flow) = Right Nothing
-        | otherwise = case bfCompartment flow of
-            Nothing -> Left (FlowRefused (quoted (bfName flow) <> " states no medium, so it has no subcompartment in one."))
-            Just (Compartment medium _) ->
-                let kin = [other | other <- M.elems (dbBioFlows db), bfId other /= bfId flow, T.toCaseFold (bfName other) == T.toCaseFold (bfName flow), (compartmentName <$> bfCompartment other) == Just medium, bfUnitId other == bfUnitId flow]
-                    moved = length [() | (_, _, flows) <- handedOver db (M.singleton (bfId flow) (bfId flow)), _ <- flows]
-                 in case [other | other <- kin, maybe False (sameSubcompartment place) (flowSubcompartment other)] of
-                        [target]
-                            | moved == 0 -> Left (FlowRefused ("No process of this database exchanges " <> quoted (bfName flow) <> ": there is nothing to file elsewhere."))
-                            | otherwise -> Right (Just (SubcompartmentLine (bfId flow) place (bfId target) moved))
-                        [] ->
-                            Left . FlowRefused $
-                                "This database files no "
-                                    <> quoted (bfName flow)
-                                    <> " "
-                                    <> quoted (subcompartmentText place)
-                                    <> " in this medium and unit"
-                                    <> case S.toAscList (S.fromList [subcompartmentText p | Just p <- map flowSubcompartment kin]) of
-                                        [] -> ", nor anywhere else: there is no flow to hand its exchanges to."
-                                        places -> "; it files it " <> T.intercalate ", " (map quoted places) <> "."
-                        several -> Left (FlowRefused ("This database files " <> T.pack (show (length several)) <> " flows " <> quoted (bfName flow) <> " " <> quoted (subcompartmentText place) <> " in this medium and unit, so which one takes the exchanges is not said."))
+        | Just filed <- flowSubcompartment flow = Left (FlowRefused (quoted (bfName flow) <> " is filed " <> quoted (subcompartmentText filed) <> ": " <> onlyUnfiledResources))
+        | (compartmentName <$> bfCompartment flow) /= Just NaturalResource = Left (FlowRefused (quoted (bfName flow) <> " is not a resource: " <> onlyUnfiledResources))
+        | otherwise = case filter (maybe False (sameSubcompartment place) . flowSubcompartment) kin of
+            -- asked again once its exchanges are gone: nothing is left to hand over
+            [_] | moved == 0 -> Right Nothing
+            [target] -> Right (Just (SubcompartmentLine (Refiling (bfId flow) place (bfId target) moved)))
+            [] -> Left (FlowRefused (filedNowhere (S.toAscList (S.fromList (mapMaybe (fmap subcompartmentText . flowSubcompartment) kin)))))
+            several -> Left (FlowRefused ("This database files " <> T.pack (show (length several)) <> " flows " <> quoted (bfName flow) <> " " <> quoted (subcompartmentText place) <> " in this medium and unit, so which one takes the exchanges is not said."))
+      where
+        kin = [other | other <- M.elems (dbBioFlows db), bfId other /= bfId flow, T.toCaseFold (bfName other) == T.toCaseFold (bfName flow), (compartmentName <$> bfCompartment other) == Just NaturalResource, bfUnitId other == bfUnitId flow]
+        moved = length [() | row <- handedOver db (M.singleton (bfId flow) (bfId flow)), _ <- hoFlows row]
+        filedNowhere places =
+            "This database files no "
+                <> quoted (bfName flow)
+                <> " "
+                <> quoted (subcompartmentText place)
+                <> " in this medium and unit"
+                <> case places of
+                    [] -> ", nor anywhere else: there is no flow to hand its exchanges to."
+                    _ -> "; it files it " <> T.intercalate ", " (map quoted places) <> "."
+
+    onlyUnfiledResources :: Text
+    onlyUnfiledResources = "only a resource that states no subcompartment is filed at one."
 
     quoted :: Text -> Text
     quoted t = "\"" <> t <> "\""
@@ -1248,7 +1248,7 @@ editFlows manager dbName origin stated edits = do
         FlowsReport
             [flow | CasLine flow _ _ <- flowLines]
             [flow | SetCas flow _ <- unchanged]
-            [flow | SubcompartmentLine flow _ _ _ <- flowLines]
+            [rfFlow refiling | SubcompartmentLine refiling <- flowLines]
             [flow | SetSubcompartment flow _ <- unchanged]
 
 -- | A parameter by name, spelt in any case, as an edit names it.

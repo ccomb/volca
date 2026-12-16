@@ -48,6 +48,7 @@ import Database.Journal (
     Note,
     ParameterLine (..),
     Prior (..),
+    Refiling (..),
     Stated (..),
     noteText,
  )
@@ -238,7 +239,7 @@ describeFlowLine :: Namer -> FlowLine -> Text
 describeFlowLine namer = \case
     CasLine flow cas before ->
         "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
-    SubcompartmentLine flow place _ moved ->
+    SubcompartmentLine (Refiling flow place _ moved) ->
         flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> counted moved "exchange" "exchanges"
 
 parameterValue :: Parameter -> Text

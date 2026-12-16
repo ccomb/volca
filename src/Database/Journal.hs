@@ -53,7 +53,9 @@ module Database.Journal (
     EditLine (..),
     ParameterLine (..),
     FlowLine (..),
+    Refiling (..),
     flowLineFlow,
+    HandedOver (..),
     handedOver,
     Prior (..),
     Note,
@@ -147,7 +149,7 @@ import Database.Rebuild (
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
-import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
 import qualified Types
 import UnitConversion (UnitConfig)
 
@@ -233,14 +235,32 @@ data FlowLine
       subcompartment it left, and two flows would then describe the same
       substance at the same subcompartment.
       -}
-      SubcompartmentLine !UUID.UUID !NamedSubcompartment !UUID.UUID !Int
+      SubcompartmentLine !Refiling
+    deriving (Eq, Show)
+
+-- | A flow's exchanges handed to the flow the database files at a subcompartment.
+data Refiling = Refiling
+    { rfFlow :: !UUID.UUID
+    , rfSubcompartment :: !NamedSubcompartment
+    , rfInto :: !UUID.UUID
+    -- ^ The flow filed there, which takes the exchanges
+    , rfMoved :: !Int
+    -- ^ How many exchanges were handed over
+    }
     deriving (Eq, Show)
 
 -- | The flow a line corrects.
 flowLineFlow :: FlowLine -> UUID.UUID
 flowLineFlow = \case
     CasLine flow _ _ -> flow
-    SubcompartmentLine flow _ _ _ -> flow
+    SubcompartmentLine refiling -> rfFlow refiling
+
+-- | A process whose exchanges were handed over: its activity rewritten, and the flow of each exchange handed over.
+data HandedOver = HandedOver
+    { hoProcess :: !ProcessId
+    , hoActivity :: !Activity
+    , hoFlows :: ![UUID.UUID]
+    }
 
 {- | Every biosphere exchange of the given flows handed to the flow each is
 mapped to, in each process that has one: the process, its activity
@@ -248,10 +268,12 @@ rewritten, and the flow of every exchange handed over. One row per process,
 whatever number of flows it exchanges, because a rewrite of the same process
 written twice keeps only the last ('replaceActivities').
 -}
-handedOver :: Database -> M.Map UUID.UUID UUID.UUID -> [(ProcessId, Activity, [UUID.UUID])]
+handedOver :: Database -> M.Map UUID.UUID UUID.UUID -> [HandedOver]
 handedOver db targets =
-    [ (pid, act{activityLines = packExchanges (map fst lines')}, [flow | (_, Just flow) <- lines'])
+    [ HandedOver pid act{activityLines = packExchanges (map fst lines')} [flow | (_, Just flow) <- lines']
     | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))
+    , -- the packed flow ids first: unpacking every line of every process is the costly part
+    any (`M.member` targets) (exchangeFlowIds act)
     , let lines' = map handOver (Types.exchanges act)
     , any (isJust . snd) lines'
     ]
@@ -543,7 +565,7 @@ applyOne ctx = \case
     FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flowLineFlow flowLines) of
         [] -> do
             let numbered = foldl' (\db (flow, cas) -> setFlowCas flow (CasValid cas) db) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
-            refiled (acUnitConfig ctx) numbered [(flow, place, target, moved) | SubcompartmentLine flow place target moved <- flowLines]
+            refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
   where
     processes :: Database -> [(ProcessRef, Activity)]
@@ -558,28 +580,28 @@ names, every line checked first: both flows still elementary flows of the
 database, the receiving one still at the subcompartment, in the same medium and unit,
 and as many exchanges handed over as when the change was made.
 -}
-refiled :: UnitConfig -> Database -> [(UUID.UUID, NamedSubcompartment, UUID.UUID, Int)] -> Either Text Database
+refiled :: UnitConfig -> Database -> [Refiling] -> Either Text Database
 refiled _ db [] = Right db
 refiled unitConfig db moves = do
     mapM_ stillHolds moves
-    let rows = handedOver db (M.fromList [(flow, target) | (flow, _, target, _) <- moves])
-        counted = M.fromListWith (+) [(flow, 1 :: Int) | (_, _, flows) <- rows, flow <- flows]
-    case [flow | (flow, _, _, moved) <- moves, M.findWithDefault 0 flow counted /= moved] of
+    let rows = handedOver db (M.fromList [(rfFlow move, rfInto move) | move <- moves])
+        counted = M.fromListWith (+) [(flow, 1 :: Int) | row <- rows, flow <- hoFlows row]
+    case [rfFlow move | move <- moves, M.findWithDefault 0 (rfFlow move) counted /= rfMoved move] of
         [] -> pure ()
         drifted -> Left ("the processes exchanging " <> T.intercalate ", " (map UUID.toText drifted) <> " are not the ones they were")
     inserts <- traverse insertOf rows
     replaceActivities unitConfig inserts db
   where
-    stillHolds :: (UUID.UUID, NamedSubcompartment, UUID.UUID, Int) -> Either Text ()
-    stillHolds (flow, place, target, _) = case (M.lookup flow (dbBioFlows db), M.lookup target (dbBioFlows db)) of
+    stillHolds :: Refiling -> Either Text ()
+    stillHolds (Refiling flow place target _) = case (M.lookup flow (dbBioFlows db), M.lookup target (dbBioFlows db)) of
         (Just from, Just to)
             | (compartmentName <$> bfCompartment from) == (compartmentName <$> bfCompartment to)
             , bfUnitId from == bfUnitId to
             , maybe False (sameSubcompartment place) (flowSubcompartment to) ->
                 Right ()
         _ -> Left ("the flow " <> UUID.toText target <> " is no longer where " <> UUID.toText flow <> " was filed: " <> subcompartmentText place)
-    insertOf :: (ProcessId, Activity, [UUID.UUID]) -> Either Text ResolvedInsert
-    insertOf (pid, act, _) = do
+    insertOf :: HandedOver -> Either Text ResolvedInsert
+    insertOf (HandedOver pid act _) = do
         key <- processKey db pid
         pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
@@ -863,7 +885,7 @@ parseParameterLine = withObject "parameter edit" $ \e ->
 flowLineJSON :: FlowLine -> Value
 flowLineJSON = \case
     CasLine flow cas before -> object ["flow" .= UUID.toText flow, "cas" .= casText cas, "before" .= before]
-    SubcompartmentLine flow place target moved -> object ["flow" .= UUID.toText flow, "subcompartment" .= subcompartmentText place, "into" .= UUID.toText target, "moved" .= moved]
+    SubcompartmentLine (Refiling flow place target moved) -> object ["flow" .= UUID.toText flow, "subcompartment" .= subcompartmentText place, "into" .= UUID.toText target, "moved" .= moved]
 
 -- | A line says one thing: a CAS number or a subcompartment, never both.
 parseFlowLine :: Value -> Parser FlowLine
@@ -877,7 +899,7 @@ parseFlowLine = withObject "flow edit" $ \e -> do
         (False, True) -> do
             stated <- e .: "subcompartment"
             place <- maybe (fail ("not a subcompartment: " <> T.unpack stated)) pure (readSubcompartment stated)
-            SubcompartmentLine flow place <$> (e .: "into" >>= flowIn) <*> e .: "moved"
+            fmap SubcompartmentLine (Refiling flow place <$> (e .: "into" >>= flowIn) <*> e .: "moved")
         _ -> fail "a flow edit gives a CAS number or a subcompartment, and only one of them"
 
 {- | A parameter as the journal keeps it: a value or a formula, never both. A

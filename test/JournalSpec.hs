@@ -61,6 +61,7 @@ import Database.Journal (
     JournalOp (..),
     ParameterLine (..),
     Prior (..),
+    Refiling (..),
     Stated (..),
     appendEvent,
     applyOp,
@@ -418,7 +419,7 @@ spec = do
                 `shouldSatisfy` failsWith (UUID.toText methaneId)
 
         it "refuses a subcompartment line whose receiving flow is not filed there" $
-            replayOutcome ctx [event (FlowsEdited [SubcompartmentLine co2Id (NamedSubcompartment "in ground") methaneId 1])]
+            replayOutcome ctx [event (FlowsEdited [SubcompartmentLine (Refiling co2Id (NamedSubcompartment "in ground") methaneId 1)])]
                 `shouldSatisfy` failsWith "is no longer where"
 
         it "refuses a journal line giving both a CAS number and a subcompartment, or a subcompartment that names none" $ do
@@ -697,7 +698,7 @@ richEvents =
     , event parametrised
     , event databaseParameters
     , event (FlowsEdited [CasLine co2Id co2Cas CasAbsent, CasLine methaneId methaneCas (readCas "0")])
-    , event (FlowsEdited [SubcompartmentLine co2Id (NamedSubcompartment "in ground") methaneId 2])
+    , event (FlowsEdited [SubcompartmentLine (Refiling co2Id (NamedSubcompartment "in ground") methaneId 2)])
     , event repriced
     , event dryMassed
     , event wetMassed
