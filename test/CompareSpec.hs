@@ -50,7 +50,7 @@ import API.Types (
  )
 import Database (buildDatabaseWithMatrices)
 import Database.Author (AuthorContext (..), EditedActivity (..), ExchangeEdit, applyExchangeEdits, authoredActivityUUID)
-import Service.Compare (ProcessIn (..), Sides (..), applicableChanges, changesPresent, compareActivities, compareDatabases, limitComparison, resolveProcess, scorePairs, scoreUnits)
+import Service.Compare (ProcessIn (..), Sides (..), applicableChanges, changesPresent, compareActivities, compareDatabases, limitComparison, pairRefusalSentence, resolveProcess, scorePairs, scoreUnits)
 import TestHelpers (unitDef)
 import Types (
     Activity (..),
@@ -461,6 +461,9 @@ spec = describe "Service.Compare" $ do
         it "sets apart a pair whose product names a unit its database does not register" $ do
             pairs <- scorePairsOf (producedIn kg) (producedIn strayUnit)
             map sapReason (spsSetApart pairs) `shouldBe` [UnregisteredUnit]
+
+        it "words each pair refusal" $
+            pairRefusalSentence (DifferentMeasures "kg" "m3") `shouldBe` "kg and m3 measure different things"
 
         it "counts the activities left without a pair" $ do
             pairs <- scorePairsOf (producedIn kg ++ [row 2 rye "rye production" []]) (producedIn kg)

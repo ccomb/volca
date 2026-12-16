@@ -22,8 +22,7 @@ import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, batchImpa
 import API.Types (ActivityForAPI (..), BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), ComputedQualityReportAPI (..), ExchangeContribution (..), ExchangeWithUnit (..), FreeParameter (..), FunctionalUnit (..), LCIABatchResult (..), LCIAResult (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI (..), ParameterName (..), ParameterValue (..), QualityCheckAPI (..), QualityOffenderAPI (..), ReducedModel (..), ReducedModelRequest (..), Substitution (..), SubstitutionRequest (..), SubstitutionScope (..), UnsolvableEntry (..), toSelector)
 import qualified API.Types.MonteCarlo as MC
 import App.Env (AppEnv (..), AppM, runApp)
-import Config (defaultConfig)
-import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
+import Control.Concurrent.STM (readTVarIO)
 import Control.Exception (evaluate)
 import Control.Monad (foldM, forM_)
 import Data.Aeson (Value (..), decode, toJSON)
@@ -42,34 +41,29 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Database (buildDatabaseWithMatrices)
 import Database.Allocation (Allocating (..), allocate)
 import Database.Author (AmountFrom (..), AuthorContext (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), RestatedLine (..), SpreadEdit (..), applyExchangeEdits)
-import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Cutoffs (gapIndexOf)
 import Database.Journal (EditLine (..), JournalOp (..), ParameterLine (..), Prior (..), applyOp)
-import Database.Loader (findAllCrossDBLinks)
-import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), getGapIndex, initDatabaseManager, withSettings)
+import Database.Manager (CollectionName (..), DatabaseManager (..), getGapIndex, getMergedUnitConfig, refusingDatabases, withSettings)
 import Database.MatrixBuild (technosphereChange, withActivities)
 import Database.Rebuild (rebuildFromActivities)
 import Draw (Iteration (..), LineKey (..), Seed (..))
 import qualified Expr
 import FlowContributionSpec (payloadOf)
 import Method.Mapping (LongTermMode (..))
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), noFlowUnits, noPackageFlows)
-import qualified Method.Types as MT
 import Parametric (Check (..), ParameterRefusal (..), Setting (..), checkFormula, describeParameterRefusal, editedParameters, instantiate, parameterised)
+import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aCake, aFlour, aJam, aLoaf, aMill, aSandwich, activity, bakeryManager, bakeryUnits, build, co2, databases, differenceManager, emission, formulaOf, gridActivities, input, kg, licencedDifferenceManager, line, pBran, pBread, pBreadM, pBreadT, pCake, pFlour, pJam, pLoaf, pMeal, pSandwich, pWaste, parameter, reference, scoringManagerWith, techFlows, units)
 import Servant (ServerError (..), runHandler)
 import Service (convertActivityForAPI, withholdBatch)
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached, computeScalingVectorCached, getFactorization)
 import SubstanceRegistry (Cas (..))
-import SynonymDB (emptySynonymDB)
 import System.Mem.StableName (makeStableName)
 import qualified TOML
 import Test.Hspec
 import TestHelpers (drawnByHand, install, mkDepLookupFromMap, mkSolverFromDb, spreadLinesWith, withinTolerance)
 import Types
-import UnitConversion (UnitConfig, UnitDef (..), defaultDimensionOrder, defaultUnitConfig, mergeUnitConfigs, mkUnitConfig)
+import UnitConversion (convertUnit)
 import Usage (anonymous)
 
 spec :: Spec
@@ -599,6 +593,32 @@ spec = describe "a database at other values of its parameters" $ do
         fst <$> refusedWith (ReducedModelRequest []) (processIdText (aLoaf, pLoaf)) `shouldReturn` 400
         refusedWith (ReducedModelRequest [ParameterName Nothing "share_pct"]) (processIdText (aJam, pJam)) `shouldReturn` (400, T.unpack (describeParameterRefusal (ShareMoves "jam" "share_pct")))
         fst <$> refusedWith (ReducedModelRequest [ParameterName Nothing "nope"]) (processIdText (aLoaf, pLoaf)) `shouldReturn` 400
+
+    describe "two releases of the bakery" $ do
+        let climateOf manager database process = do
+                batch <- answer manager (batchImpactsH database (CollectionName "model") Nothing Nothing IncludeLongTerm (BatchImpactsRequest [processIdText process] []))
+                case [(lrScore r, bieProductUnit entry) | entry <- birResults batch, r <- lbrResults (bieImpacts entry), lrMethodName r == "Climate change"] of
+                    [scored] -> pure scored
+                    other -> fail ("one Climate change score expected, got " <> show (length other))
+
+        it "loads two bakery versions whose breads score differently" $ do
+            manager <- differenceManager
+            (fst <$> climateOf manager "bakery" (aBread, pBread)) `shouldReturn'` 2.5
+            -- 3 kg of flour at 0.3, French electricity 1, German 0.4 at 10, smoke 1.5, and the fixed half unit of French electricity
+            (fst <$> climateOf manager "bakery2" (aBread, pBread)) `shouldReturn'` (3 * 0.3 + 1 + 0.4 * 10 + 1.5 + 0.5)
+
+        it "states the bread of the later release per tonne and per cubic metre, scored per its own unit" $ do
+            manager <- differenceManager
+            tonnes <- climateOf manager "bakery2" (aBreadT, pBreadT)
+            cubic <- climateOf manager "bakery2" (aBreadM, pBreadM)
+            -- the bread's lines but the fixed half unit, which only the bread in kilograms holds
+            (map (withinTolerance 1e-9 7.4 . fst) [tonnes, cubic], map snd [tonnes, cubic]) `shouldBe` ([True, True], [Just "t", Just "m3"])
+            table <- getMergedUnitConfig manager
+            (convertUnit table "t" "kg" 1, convertUnit table "m3" "kg" 1) `shouldBe` (Just 1000, Nothing)
+
+        it "keeps the inventory of the second release private when its licence refuses it" $ do
+            (differenceManager >>= (`refusingDatabases` ReadInventory)) `shouldReturn` S.empty
+            (licencedDifferenceManager >>= (`refusingDatabases` ReadInventory)) `shouldReturn` S.singleton "bakery2"
   where
     shouldReturn' :: IO Double -> Double -> Expectation
     shouldReturn' action expected = action >>= \got -> (got, withinTolerance 1e-9 expected got) `shouldBe` (got, True)
@@ -756,69 +776,6 @@ drawnDatabases = do
     grid <- build "grid" techFlows (M.map (spreadLinesWith [either (error "a spread the test states") id (lognormalSpread 1.4)]) gridActivities) M.empty
     pure (bakery, grid)
 
--- | 'scoringManager' holding these two.
-scoringManagerWith :: Database -> Database -> IO DatabaseManager
-scoringManagerWith bakery grid = do
-    manager <- bakeryManager
-    install manager "grid" grid
-    install manager "bakery" bakery
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "co2" (MethodCollection [climate] [] [] noFlowUnits noPackageFlows))
-    atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "model" (MethodCollection [located, climate] [single, circular] [] noFlowUnits noPackageFlows))
-    pure manager
-  where
-    -- Only the grid has German electricity, so only the grid's tables find a located factor.
-    -- Declared before 'climate', whose identifier sorts first, and weighing carbon dioxide otherwise.
-    located :: Method
-    located =
-        climate
-            { methodId = UUID.fromWords 7 0 0 2
-            , methodName = "Climate change, located"
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 3 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing, MethodCF co2 "carbon dioxide" MT.Output 5 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" (Just "DE")]
-            }
-
-    single :: ScoringSet
-    single =
-        ScoringSet
-            { ssName = "Single"
-            , ssUnit = "mPt"
-            , ssVariables = M.fromList [("CC", "Climate change"), ("cl", "Climate change, located")]
-            , ssComputed = M.fromList [("Both", "CC + 2 * cl")]
-            , ssLabels = M.empty
-            , ssNormalization = M.fromList [("Both", 4)]
-            , ssWeighting = M.fromList [("Both", 1), ("CC", 0.5)]
-            , ssScores = M.fromList [("Total", "both + cc")]
-            , ssDisplayMultiplier = Just 1000
-            , ssUnits = M.empty
-            , ssOrigin = DeclaredInConfig
-            }
-
-    -- The engine leaves out a set it cannot compute; so must the model.
-    circular :: ScoringSet
-    circular = single{ssName = "Circular", ssComputed = M.fromList [("A", "B + 1"), ("B", "A + 1")], ssScores = M.fromList [("Total", "a")]}
-
-    climate :: Method
-    climate =
-        Method
-            { methodId = UUID.fromWords 7 0 0 1
-            , methodName = "Climate change"
-            , methodDescription = Nothing
-            , methodUnit = "kg CO2 eq"
-            , methodCategory = "Climate change"
-            , methodMethodology = Nothing
-            , methodFactors = [MethodCF co2 "carbon dioxide" MT.Output 1 (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing]
-            }
-
--- | The units the fixture states amounts in: the kilogram and the gram.
-bakeryUnits :: UnitConfig
-bakeryUnits = mergeUnitConfigs [defaultUnitConfig, mkUnitConfig defaultDimensionOrder (M.singleton "g" (UnitDef [if d == "mass" then 1 else 0 | d <- defaultDimensionOrder] 0.001))]
-
--- | A manager that reads those units.
-bakeryManager :: IO DatabaseManager
-bakeryManager = do
-    manager <- initDatabaseManager defaultConfig NoCache
-    atomically $ modifyTVar' (dmLoadedUnitDefs manager) (M.insert "bakery" bakeryUnits)
-    pure manager
-
 envOf :: DatabaseManager -> AppEnv
 envOf manager =
     AppEnv
@@ -857,45 +814,6 @@ co2Of bakery grid name = do
     bread <- pidOf bakery (aBread, pBread)
     result <- computeInventoryMatrixWithDepsCached bakeryUnits (mkDepLookupFromMap (M.singleton "grid" (grid, gridSolver))) bakery name solver bread
     either (fail . T.unpack) (pure . M.findWithDefault 0 co2 . csInventory) result
-
--- | The bakery, linked to the grid the way a load links it, and the grid.
-databases :: IO (Database, Database)
-databases = do
-    grid <- build "grid" techFlows gridActivities M.empty
-    bakery <- build "bakery" techFlows bakeryActivities bakeryParameters
-    let context =
-            LinkingContext
-                { lcIndexedDatabases = [buildIndexedDatabaseFromDB "grid" emptySynonymDB grid]
-                , lcSynonymDB = emptySynonymDB
-                , lcUnitConfig = bakeryUnits
-                , lcThreshold = defaultLinkingThreshold
-                , lcLocationHierarchy = M.empty
-                , lcGeographyPolicy = GeoExact
-                , lcSupplierAliases = emptyAliasMap
-                }
-        links = cdlLinks (findAllCrossDBLinks context (toSimpleDatabase bakery))
-    pure (bakery{dbCrossDBLinks = links}, grid)
-
--- | Electricity in France and in Germany, the second ten times as carbonated.
-gridActivities :: M.Map (UUID, UUID) Activity
-gridActivities = M.fromList [((aFR, pElectricity), electricity "FR" 1), ((aDE, pElectricity), electricity "DE" 10)]
-
-build :: Text -> M.Map UUID TechnosphereFlow -> M.Map (UUID, UUID) Activity -> M.Map Text Parameter -> IO Database
-build name flows acts parameters =
-    either (\e -> fail (T.unpack name <> ": " <> T.unpack e)) pure
-        =<< buildDatabaseWithMatrices
-            (BuildInputs bakeryUnits M.empty ReadDeclared [])
-            SimpleDatabase
-                { sdbActivities = acts
-                , sdbTechFlows = flows
-                , sdbBioFlows = M.singleton co2 (BiosphereFlow co2 "carbon dioxide" kg M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
-                , sdbWasteFlows = M.empty
-                , sdbUnits = units
-                , sdbDocumentation = noDocumentation
-                , sdbParameters = parameters
-                , sdbProductSystems = []
-                , sdbReferenceConvention = SignedReferences
-                }
 
 -- | The activity and product of the chain's link @i@.
 link :: Int -> (UUID, UUID)
@@ -947,143 +865,8 @@ withCheckParameters db =
                 (dbParameters db)
         }
 
-bakeryParameters :: M.Map Text Parameter
-bakeryParameters =
-    M.fromList
-        [ ("yield", input 1)
-        , ("ratio", parameter (CalculatedParameter "yield * 4" (Just 4)))
-        , ("share_pct", input 100)
-        , ("hydration", input 1)
-        ]
-
-bakeryActivities :: M.Map (UUID, UUID) Activity
-bakeryActivities =
-    M.fromList
-        [ ((aBread, pBread), (activity "bread" [reference pBread, flourLine, power "FR" "mix_fr" 1, power "DE" "mix_de" 0, emission "smoke" 1]){activityParameters = M.fromList [("mix_fr", input 1), ("mix_de", input 0), ("smoke", input 1)]})
-        , ((aFlour, pFlour), activity "flour" [reference pFlour, emission "0.25 / yield" 0.25])
-        , ((aCake, pCake), (activity "cake" [reference pCake, emission "ratio" 12]){activityParameters = M.singleton "yield" (input 3)})
-        , ((aMill, pMeal), milled pMeal)
-        , ((aMill, pBran), milled pBran)
-        , ((aJam, pJam), activity "jam" [(reference pJam){techShare = Just (ShareDeclared DeclaredShare{dsPercent = 100, dsFormula = Just "share_pct", dsBy = Nothing})}])
-        , ((aLoaf, pLoaf), activity "loaf" [withFormula (formulaOf "hydration") (reference pLoaf), from aDough (withFormula (formulaOf "1 + hydration") (line pDough 2 Input)), from aBread (line pBread 1 Input), from aBin (withFormula (formulaOf "-0.2 - 0.3 * hydration") (line pWaste (-0.5) Input)), emission "hydration * hydration" 1])
-        , ((aDough, pDough), activity "dough" [reference pDough, from aLoaf (withFormula (formulaOf "0.1 * hydration") (line pLoaf 0.1 Input)), (emission "" 0.3){bioFormula = Nothing}])
-        , -- A treatment, its reference a negative output.
-          ((aBin, pWaste), activity "bin" [line pWaste (-1) ReferenceProduct, (emission "" 2){bioFormula = Nothing}])
-        , ((aSandwich, pSandwich), activity "sandwich" [reference pSandwich, (from aBread (line pBread 500 Input)){techUnitId = g}, (line pElectricity 2000 Input){techLocation = "FR", techUnitId = g}, (emission "" 0.1){bioFormula = Nothing}])
-        ]
-  where
-    from supplier ex = ex{techActivityLinkId = Just supplier}
-    flourLine = withFormula (formulaOf "2 * yield") (line pFlour 2 Input){techActivityLinkId = Just aFlour}
-    power location formula amount = withFormula (formulaOf formula) (line pElectricity amount Input){techLocation = location}
-    milled product' = (activity "mill" [reference product', emission "grind" 1]){activityParameters = M.singleton "grind" (input 1)}
-
-electricity :: Text -> Double -> Activity
-electricity location amount = (activity "electricity" [reference pElectricity, (emission "" amount){bioFormula = Nothing}]){activityLocation = location}
-
-activity :: Text -> [Exchange] -> Activity
-activity name exs =
-    Activity
-        { activityName = name
-        , activityDescription = []
-        , activityDocumentation = []
-        , activitySynonyms = M.empty
-        , activityClassification = M.empty
-        , activityLocation = "FR"
-        , activityLocationSource = LocationDeclared
-        , activityUnit = "kg"
-        , activityLines = packExchanges exs
-        , activityParameters = M.empty
-        , activityNativeType = Nothing
-        , activityNativeId = Nothing
-        , activityFormulaCheck = Nothing
-        , activityDates = noDates
-        , activityEdition = noEdition
-        }
-
-reference :: UUID -> Exchange
-reference product' = line product' 1 ReferenceProduct
-
-line :: UUID -> Double -> TechRole -> Exchange
-line product' amount role =
-    TechnosphereExchange
-        { techFlowId = product'
-        , techAmount = amount
-        , techUnitId = kg
-        , techRole = role
-        , techActivityLinkId = Nothing
-        , techSupplierClaim = ClaimByProduct
-        , techLocation = ""
-        , techComment = Nothing
-        , techPedigree = Nothing
-        , techFormula = Nothing
-        , techShare = Nothing
-        , techClassification = M.empty
-        , techProperties = noProperties
-        , techSpread = Nothing
-        }
-
-emission :: Text -> Double -> Exchange
-emission formula amount =
-    BiosphereExchange
-        { bioFlowId = co2
-        , bioAmount = amount
-        , bioUnitId = kg
-        , bioDirection = Emission
-        , bioLocation = ""
-        , bioComment = Nothing
-        , bioPedigree = Nothing
-        , bioFormula = formulaOf formula
-        , bioSpread = Nothing
-        }
-
 named :: Text -> Text -> Maybe ExchangeFormula
 named name formula = Just ExchangeFormula{efName = Just name, efText = formula}
 
 declared :: Double -> Exchange -> Exchange
 declared percent ex = ex{techShare = Just (ShareDeclared DeclaredShare{dsPercent = percent, dsFormula = Nothing, dsBy = Nothing})}
-
-formulaOf :: Text -> Maybe ExchangeFormula
-formulaOf formula = Just ExchangeFormula{efName = Nothing, efText = formula}
-
-input :: Double -> Parameter
-input value = parameter (InputParameter value Nothing)
-
-parameter :: ParameterDefinition -> Parameter
-parameter definition = Parameter{parameterDefinition = definition, parameterUnit = Nothing, parameterDescription = ""}
-
-techFlows :: M.Map UUID TechnosphereFlow
-techFlows =
-    M.fromList
-        [ (product', TechnosphereFlow product' name kg M.empty CasAbsent Nothing)
-        | (product', name) <- [(pBread, "bread"), (pFlour, "flour"), (pCake, "cake"), (pMeal, "meal"), (pBran, "bran"), (pJam, "jam"), (pElectricity, "electricity"), (pLoaf, "loaf"), (pDough, "dough"), (pWaste, "waste"), (pSandwich, "sandwich")]
-        ]
-
-units :: M.Map UUID Unit
-units = M.fromList [(kg, Unit kg "kg" "kg" ""), (g, Unit g "g" "g" "")]
-
-kg, g, co2, aBread, pBread, aFlour, pFlour, aCake, pCake, aMill, pMeal, pBran, aJam, pJam, aFR, aDE, pElectricity, aLoaf, pLoaf, aDough, pDough, aBin, pWaste, aSandwich, pSandwich :: UUID
-kg = UUID.fromWords 0 0 0 1
-g = UUID.fromWords 0 0 0 3
-co2 = UUID.fromWords 0 0 0 2
-aBread = UUID.fromWords 1 0 0 1
-pBread = UUID.fromWords 1 0 0 2
-aFlour = UUID.fromWords 2 0 0 1
-pFlour = UUID.fromWords 2 0 0 2
-aCake = UUID.fromWords 3 0 0 1
-pCake = UUID.fromWords 3 0 0 2
-aMill = UUID.fromWords 4 0 0 1
-pMeal = UUID.fromWords 4 0 0 2
-pBran = UUID.fromWords 4 0 0 3
-aJam = UUID.fromWords 5 0 0 1
-pJam = UUID.fromWords 5 0 0 2
-aFR = UUID.fromWords 6 0 0 1
-aDE = UUID.fromWords 6 0 0 2
-pElectricity = UUID.fromWords 6 0 0 3
-aLoaf = UUID.fromWords 8 0 0 1
-pLoaf = UUID.fromWords 8 0 0 2
-aDough = UUID.fromWords 8 0 0 3
-pDough = UUID.fromWords 8 0 0 4
-aBin = UUID.fromWords 8 0 0 5
-pWaste = UUID.fromWords 8 0 0 6
-aSandwich = UUID.fromWords 8 0 0 7
-pSandwich = UUID.fromWords 8 0 0 8

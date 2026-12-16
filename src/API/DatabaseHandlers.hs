@@ -4,7 +4,6 @@
 {-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : API.DatabaseHandlers
@@ -251,9 +250,10 @@ import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
+import qualified Database.Child as Child
 import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
-import Database.Cutoffs (chainRefusalSentence)
+import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
     DeleteOutcome (..),
     DeleteRequest (..),
@@ -315,6 +315,7 @@ import Database.Manager (
     addMethodCollection,
     addUnitDefs,
     arrivalAt,
+    buildMethodTablesFor,
     compartmentMappingsUploadsDir,
     databaseCoverageReport,
     databaseGapReport,
@@ -324,10 +325,12 @@ import Database.Manager (
     finalizeDatabase,
     flowListNamed,
     flowSynonymsUploadsDir,
+    gapIndexOf,
     getBuiltinSynonymDB,
     getDatabase,
     getDatabaseSetupInfo,
     getFlowSynonymGroups,
+    getGapIndex,
     getMergedCompartmentMap,
     getMergedEnergyDensities,
     getMergedFlowMetadata,
@@ -371,6 +374,7 @@ import Database.Manager (
     unloadDatabase,
     unloadFlowSynonyms,
     unloadUnitDefs,
+    withBlocksDivided,
     withExtracted,
     withSettings,
     workPackage,
@@ -409,7 +413,7 @@ import Matrix.Triples (SparseTriple (..), entriesOfColumn)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
-import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), LongTermMode (..), provenanceStrategyText, rowFactorsOf, strategyToText)
+import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), LongTermMode (..), MethodTables, provenanceStrategyText, rowFactorsOf, strategyToText)
 import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
@@ -1285,19 +1289,45 @@ aggregatesFor manager dbName ld asked = do
         (True, Just (collection, methods)) -> do
             (flows, unitDB) <- liftIO (getMergedFlowMetadata manager dbName)
             set <- liftIO (mapMethodSetToTablesCached manager dbName collection db methods)
-            factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db (set :| []) (map methodId methods))
+            factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db set (set :| []) (map methodId methods))
             pure (ownLineScores db factorsAt methods)
     -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
-    let computeAt :: Database -> SharedSolver.SharedSolver -> IO (Either Text [Aggregated])
-        computeAt at solver = sequence <$> acrossCapabilities (\pid -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) at dbName solver pid >>= aggregate detail at pid) pids
-        atDefaults :: IO (Either Text (Either Text ([Aggregated], Maybe Database)))
-        atDefaults = Right . fmap (,Nothing) <$> computeAt db (ldSharedSolver ld)
-    outcome <- withScoringSlot manager $ liftIO $ case detail of
-        Modelled _ _ settings@(_ : _) -> withSettings manager dbName (db, ldSharedSolver ld) settings (\at solver -> fmap (,Just (recorded settings at)) <$> computeAt at solver)
-        Modelled _ _ [] -> atDefaults
-        Scored _ _ -> atDefaults
-        InventoryOnly -> atDefaults
-    (computed, scenario) <- either (failWith err400) (either (failWith err500) pure) outcome
+    let computeOn :: Solving -> IO (Either Text [Aggregated])
+        computeOn solving = sequence <$> acrossCapabilities (computeOne solving) pids
+        computeOne :: Solving -> ProcessId -> IO (Either Text Aggregated)
+        computeOne solving pid = case M.lookup (dbProcessIdTable db V.! fromIntegral pid) (dbProcessIdLookup (svOn solving)) of
+            Just at -> SharedSolver.computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) (svOn solving) dbName (svSolver solving) at >>= aggregate detail solving pid
+            Nothing -> pure (Right (Unaggregated (named pid <> ": it is divided into the processes of its products, none of which is it")))
+        asLoaded :: Database -> SharedSolver.SharedSolver -> Solving
+        asLoaded at solver =
+            Solving
+                { svOn = at
+                , svSolver = solver
+                , svCheck = Impact.checkSolution manager SeeDetailedScores
+                , svTables = \collection m -> mapMethodToTablesCached manager dbName collection db m
+                , svScore = Impact.scoreSolution manager
+                }
+        settings :: [Setting]
+        settings = case detail of
+            Modelled _ _ asked' -> asked'
+            Scored _ _ -> []
+            InventoryOnly -> []
+        scenarioOf :: Database -> Maybe Database
+        scenarioOf at = if null settings then Nothing else Just (recorded settings at)
+        unDivided :: Maybe Text -> IO (Either Text (Either Text Computed))
+        unDivided why
+            | null settings = Right . fmap (\c -> Computed c Nothing why) <$> computeOn (asLoaded db (ldSharedSolver ld))
+            | otherwise = withSettings manager dbName (db, ldSharedSolver ld) settings (\at solver -> fmap (\c -> Computed c (scenarioOf at) why) <$> computeOn (asLoaded at solver))
+    outcome <- withScoringSlot manager $ liftIO $ do
+        divided <- withBlocksDivided manager dbName db settings $ \at (view, solver) -> do
+            solving <- dividedSolving detail view solver
+            fmap (\c -> Computed c (scenarioOf at) Nothing) <$> computeOn solving
+        case divided of
+            Left why -> pure (Left why)
+            Right (Child.Divided computed) -> pure (Right computed)
+            Right Child.NoDivision -> unDivided Nothing
+            Right (Child.DivisionRefused why) -> unDivided (Just why)
+    Computed computed scenario undivided <- either (failWith err400) (either (failWith err500) pure) outcome
     let made = M.fromList [(dbProcessIdTable db V.! fromIntegral pid, a) | (pid, Made a) <- zip pids computed]
         refused = lefts found <> [why | Unaggregated why <- computed]
         -- A collection may hold no method: then no unit process states a score.
@@ -1313,8 +1343,31 @@ aggregatesFor manager dbName ld asked = do
                     <> [changed "The aggregated datasets and their life cycle models are computed at the parameter values asked, and the processes are written at their own." | not (M.null made), Just _ <- [scenario]]
                     <> [changed "The unit processes state the scores of the emissions and resources they write themselves, for their reference amount as written; the scores of each chain are in its aggregated dataset." | unitsScored]
                     <> [itemized Refused (T.pack (show (length unscored)) <> " processes state no scores, since they are not allocated:") unscored | not (null unscored)]
+                    <> [changed ("The blocks of several products are not divided to compute the chains through them, which are refused: " <> why) | Just why <- [undivided]]
             }
   where
+    {- The database with its blocks divided as the export writes them, solved
+    by the solver given: its chains are checked against its own gaps and
+    scored with tables built for it, since those of the database loaded
+    under this name index another set of processes. -}
+    dividedSolving :: Detail -> Database -> SharedSolver.SharedSolver -> IO Solving
+    dividedSolving detail view solver = do
+        tables <- case scoringOf detail of
+            Nothing -> pure M.empty
+            Just (collection, methods) -> M.fromList <$> traverse (\m -> (,) (methodId m) <$> buildMethodTablesFor manager dbName collection view m) methods
+        licences <- Impact.licencesFor manager SeeDetailedScores
+        -- Scanned once for the export, where each chain checked would scan the whole database again.
+        gaps <- gapIndexOf manager dbName view
+        let tablesOf collection m = maybe (buildMethodTablesFor manager dbName collection view m) pure (M.lookup (methodId m) tables)
+        pure
+            Solving
+                { svOn = view
+                , svSolver = solver
+                , svCheck = Impact.checkUnder (\name d -> if name == dbName then pure gaps else getGapIndex manager name d) licences
+                , svTables = tablesOf
+                , svScore = \collection m own checked -> Impact.scoreSolutionWith manager (\name d m' -> if name == dbName then tablesOf collection m' else mapMethodToTablesCached manager name collection d m') m own checked
+                }
+
     db :: Database
     db = ldDatabase ld
 
@@ -1362,21 +1415,24 @@ aggregatesFor manager dbName ld asked = do
     named :: ProcessId -> Text
     named pid = maybe (T.pack (show pid)) activityName (getActivity db pid)
 
-    -- Left for a score that cannot be computed, which fails the export.
-    aggregate :: Detail -> Database -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text Aggregated)
-    aggregate detail at pid = \case
+    -- Left for a score that cannot be computed, which fails the export. The process is named in the database it was asked in.
+    aggregate :: Detail -> Solving -> ProcessId -> Either Text SharedSolver.CrossDBSolution -> IO (Either Text Aggregated)
+    aggregate detail solving pid = \case
         Left err -> pure (Right (Unaggregated (named pid <> ": " <> err)))
         Right sol
             | not (M.null (accumulateDepDemandsWith at [] (scaling sol))) ->
                 pure (Right (Unaggregated (named pid <> ": its chain buys from other databases, which the package does not hold")))
             | otherwise ->
-                Impact.checkSolution manager SeeDetailedScores sol >>= \case
+                svCheck solving sol >>= \case
                     Left refusal -> pure (Right (Unaggregated (chainRefusalSentence (named pid) refusal)))
                     Right checked -> do
                         scores <- case scoringOf detail of
                             Nothing -> pure []
-                            Just (collection, methods) -> traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (mapMethodToTablesCached manager dbName collection db m >>= \tables -> Impact.scoreSolution manager collection m tables checked)) methods
+                            Just (collection, methods) -> traverse (\m -> fmap (ILCD.ImpactResult (methodId m) (methodName m)) <$> (svTables solving collection m >>= \tables -> svScore solving collection m tables checked)) methods
                         pure ((\results -> Made (ILCD.Aggregate (SharedSolver.inventoryByRow (dbBioFlows at) sol) results (factorsWhenModelled detail at sol))) <$> sequence scores)
+      where
+        at :: Database
+        at = svOn solving
 
     scaling :: SharedSolver.CrossDBSolution -> U.Vector Double
     scaling = SharedSolver.reachedScaling . NE.head . SharedSolver.csScalings
@@ -1390,6 +1446,21 @@ aggregatesFor manager dbName ld asked = do
 
     factorsOf :: Database -> SharedSolver.CrossDBSolution -> M.Map (UUID, UUID) Double
     factorsOf at sol = M.fromList [(dbProcessIdTable at V.! j, x / activityNormalizationFactor at (fromIntegral j)) | (j, x) <- zip [0 ..] (U.toList (scaling sol)), x /= 0]
+
+{- | What the chains of an export are solved on, and how they are checked and
+scored there: the database as loaded, at the values asked when any, or with
+its blocks of several products divided as the export writes them.
+-}
+data Solving = Solving
+    { svOn :: !Database
+    , svSolver :: !SharedSolver.SharedSolver
+    , svCheck :: SharedSolver.CrossDBSolution -> IO (Either ChainRefusal CheckedSolution)
+    , svTables :: CollectionName -> Method -> IO MethodTables
+    , svScore :: CollectionName -> Method -> MethodTables -> CheckedSolution -> IO (Either Text Double)
+    }
+
+-- | The aggregated datasets computed, the database at the values asked when any, and why the blocks were not divided when they were not.
+data Computed = Computed ![Aggregated] !(Maybe Database) !(Maybe Text)
 
 -- | The aggregated datasets an export writes, the database at the values their models set when they set any, and the notes.
 data Aggregation = Aggregation

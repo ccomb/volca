@@ -12,16 +12,19 @@ amounts stand at those values.
 -}
 module Database.Child (
     childOf,
+    ExportDivision (..),
+    dividedAsExported,
 ) where
 
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 
-import Database.Allocation (Allocating (..), allocate, describePropertyRefusal, propertyKeyRefusals)
+import Database.Allocation (Allocating (..), allocate, describePropertyRefusal, dividedAsWritten, piecesByKey, propertyKeyRefusals)
 import Database.Loader (getReferenceProductUUID, linkWithinDatabaseByName)
 import Database.Rebuild (rebuildFromActivities)
 import Database.SystemModel (OnParent (..), Resolution (..), Substituted (..), buys, onParent, severalProducts)
@@ -210,7 +213,7 @@ childOf unitConfig model parent = case onParent model parent of
     divide resolution processes whys = do
         mapM_ (refuseIdle (M.fromList whys)) (rsTaken resolution)
         mapM_ (refuseWhole (M.fromList whys)) (rsSubstitutions resolution)
-        keyed
+        piecesByKey
             [ keyedPiece
             | (k@(activityId, _), act) <- M.toList processes
             , keyedPiece <- case M.lookup activityId (rsKeys resolution) of
@@ -260,9 +263,43 @@ childOf unitConfig model parent = case onParent model parent of
                 reportProgress Warning (show (length whys) <> " blocks were not divided: their key names a property they do not carry")
                 mapM_ (reportProgress Warning . T.unpack . snd) (take 10 whys)
 
-    -- Two product rows of one block naming the same flow would key two pieces
-    -- alike, and a map would keep one inventory in silence.
-    keyed :: [((UUID, UUID), Activity)] -> Either Text (M.Map (UUID, UUID) Activity)
-    keyed divided = case M.elems (M.filter ((> 1) . NE.length) (M.fromListWith (<>) [(k, pure act) | (k, act) <- divided])) of
-        [] -> Right (M.fromList divided)
-        clash : _ -> Left (activityName (NE.head clash) <> " names one product on two rows: its pieces cannot be told apart")
+-- | What dividing a database's blocks as an export writes them gave.
+data ExportDivision a
+    = -- | No block to divide, or links to other databases a rebuild would drop: the database computes as loaded.
+      NoDivision
+    | -- | Why the blocks cannot be divided: the database computes as loaded, and refuses a chain through them.
+      DivisionRefused !Text
+    | Divided !a
+
+{- | The database with each block of several products divided by the shares
+an ILCD export writes for it ('dividedAsWritten'), each piece keyed as a child
+keys it: the block's activity, the piece's product, the key its buyers
+already link to. A reader dividing the package by the shares it declares
+computes the same database. An input left unlinked, buying a product of a
+block the database could not answer until it was divided, is linked by name,
+as a child links it.
+
+A database linked to others is not divided: the rebuild would drop those
+links, and a chain through them would be computed without them in silence.
+-}
+dividedAsExported :: UnitConfig -> Database -> IO (ExportDivision Database)
+dividedAsExported unitConfig db
+    | not (null (dbCrossDBLinks db)) = pure NoDivision
+    | not (any (isJust . dividedAsWritten unitConfig (dbUnits db)) (dbActivities db)) = pure NoDivision
+    | otherwise = case piecesByKey pieces of
+        Left why -> pure (DivisionRefused why)
+        Right processes -> do
+            linked <- linkWithinDatabaseByName unitConfig simple{sdbActivities = processes}
+            pure (either DivisionRefused Divided (rebuildFromActivities unitConfig db (sdbActivities linked)))
+  where
+    simple :: SimpleDatabase
+    simple = toSimpleDatabase db
+
+    pieces :: [((UUID, UUID), Activity)]
+    pieces =
+        [ keyedPiece
+        | (k@(activityId, _), act) <- M.toList (sdbActivities simple)
+        , keyedPiece <- case dividedAsWritten unitConfig (sdbUnits simple) act of
+            Just divided -> [((activityId, getReferenceProductUUID piece), piece) | piece <- NE.toList divided]
+            Nothing -> [(k, act)]
+        ]

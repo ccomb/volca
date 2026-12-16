@@ -5,5 +5,5 @@
   registered, not loaded: loading it replays its history, and it links only to
   the databases found. The page of the database says which database stands
   for each one asked, including a release other than the one it was written
-  on (`arrival` in its status, wire revision 151). The package now names each
+  on (`arrival` in its status, wire revision 152). The package now names each
   database by the name it had where it was packaged.

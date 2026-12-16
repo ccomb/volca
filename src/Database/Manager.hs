@@ -191,6 +191,9 @@ module Database.Manager (
     -- * Installing a database the caller built itself
     solverFor,
     withSettings,
+    withBlocksDivided,
+    gapIndexOf,
+    buildMethodTablesFor,
     publishLoaded,
 ) where
 
@@ -248,6 +251,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time (diffUTCTime, getCurrentTime)
 import qualified Data.UUID as UUID
 import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
+import Database.Allocation (dividedAsWritten)
 import qualified Database.Child as Child
 import Database.Cutoffs (GapIndex, gapIndexMoved, linkCheckIn, refusesSomewhere, scannedGaps, withLinksAnswered)
 import qualified Database.Loader as Loader
@@ -1029,12 +1033,7 @@ the clear, and the index is read at that version's process identifiers.
 getGapIndex :: DatabaseManager -> Text -> Database -> IO GapIndex
 getGapIndex manager dbName db = do
     identity <- identityOf db
-    let scanned = do
-            gaps <- Control.Exception.evaluate (scannedGaps db)
-            pure $ do
-                declared <- maybe [] (dependsNames . dcDepends) . M.lookup dbName <$> readTVar (dmAvailableDbs manager)
-                loaded <- readTVar (dmLoadedDbs manager)
-                pure (withLinksAnswered (linkCheckIn (fmap ldDatabase . (`M.lookup` loaded))) declared db gaps)
+    let scanned = answeredGaps manager dbName db <$> Control.Exception.evaluate (scannedGaps db)
     cached <- M.lookup dbName <$> readTVarIO (dmGapIndexCache manager)
     atValues <- M.lookup dbName <$> readTVarIO (dmGapIndexAtValues manager)
     case (cached, atValues) of
@@ -4547,6 +4546,48 @@ withSettings manager dbName (before, loaded) settings act = do
     as k³ where a factorisation does not. -}
     correctable :: Int -> Bool
     correctable k = k <= 128 && k * fromIntegral (dbActivityCount before) * 8 <= 64 * 1024 * 1024
+
+{- | Run with the loaded database at these settings, the same database with
+its blocks of several products divided as an ILCD export writes them
+('Child.dividedAsExported'), and a solver for the divided one; or say why the
+settings give no database. The settings apply before the division, so a block
+is divided as its amounts stand at those values. The division is factorised
+once, under the lock 'withSettings' holds for its own: the action must not
+take it again. 'Child.NoDivision' when there is nothing to divide, without
+applying the settings. The action takes the database at the settings, then
+the divided one with its solver.
+-}
+withBlocksDivided :: DatabaseManager -> Text -> Database -> [Setting] -> (Database -> (Database, SharedSolver) -> IO a) -> IO (Either Text (Child.ExportDivision a))
+withBlocksDivided manager dbName before settings act = do
+    unitConfig <- getMergedUnitConfig manager
+    if not (any (isJust . dividedAsWritten unitConfig (dbUnits before)) (dbActivities before))
+        then pure (Right Child.NoDivision)
+        else case if null settings then Right before else snd <$> parameterised unitConfig before settings of
+            Left why -> pure (Left why)
+            Right at ->
+                Child.dividedAsExported unitConfig at >>= \case
+                    Child.NoDivision -> pure (Right Child.NoDivision)
+                    Child.DivisionRefused why -> pure (Right (Child.DivisionRefused why))
+                    Child.Divided divided -> do
+                        synonymDB <- atomically (mergedSynonyms manager)
+                        withMVar (dmFactorisationLock manager) $ \() -> do
+                            Right . Child.Divided <$> (act at =<< withRuntime dbName synonymDB divided)
+
+{- | The gap index of a database the engine does not hold under its name, such
+as one an export divided for itself, built for the caller and kept nowhere: the
+cache under the name keeps the index of the database loaded there.
+-}
+gapIndexOf :: DatabaseManager -> Text -> Database -> IO GapIndex
+gapIndexOf manager dbName db = do
+    gaps <- Control.Exception.evaluate (scannedGaps db)
+    Control.Exception.evaluate =<< atomically (answeredGaps manager dbName db gaps)
+
+-- | The gaps of a database, the links each answers to the databases it declares and the engine holds.
+answeredGaps :: DatabaseManager -> Text -> Database -> GapIndex -> STM GapIndex
+answeredGaps manager dbName db gaps = do
+    declared <- maybe [] (dependsNames . dcDepends) . M.lookup dbName <$> readTVar (dmAvailableDbs manager)
+    loaded <- readTVar (dmLoadedDbs manager)
+    pure (withLinksAnswered (linkCheckIn (fmap ldDatabase . (`M.lookup` loaded))) declared db gaps)
 
 {- | Install a loaded database and the index built from it under one name.
 

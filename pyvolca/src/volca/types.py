@@ -290,7 +290,7 @@ class DatabaseInfo(FromJson):
     ``{"origin": retained | None, "depends": [retained]}``, each ``retained``
     being ``{"asked": {"name", "release"}, "here": name}``. ``origin`` is the
     database whose files its journal replays on. ``None`` for a database made
-    here, and against an engine older than wire revision 151.
+    here, and against an engine older than wire revision 152.
 
     ``added`` is the moment the engine made it, in UTC to the second
     (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
@@ -4630,6 +4630,205 @@ class ActivityComparison:
             summary=[SummaryChange.from_json(s) for s in d["summary"]],
             exchanges=[ExchangeChange.from_json(e) for e in d["exchanges"]],
             uncompared=[UncomparedLine.from_json(u) for u in d["uncompared"]],
+        )
+
+
+# -- Why two processes' scores differ --
+
+
+@dataclass
+class DifferenceMethod:
+    """The impact category a :class:`ScoreDifference` is for."""
+
+    method_id: str
+    name: str
+    unit: str
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DifferenceMethod":
+        return cls(method_id=d["id"], name=d["name"], unit=d["unit"])
+
+
+@dataclass
+class DifferenceEnd(FromJson):
+    """A process whose lines are split, the root's or an opened one, and its score.
+
+    ``score`` is per one unit of the base's reference product; ``unit`` is the
+    process's own reference unit.
+    """
+
+    database: str
+    process_id: str
+    name: str
+    unit: str
+    score: float
+
+
+@dataclass
+class DifferenceOthers(FromJson):
+    """The parts left out by the limit, ``count`` of them, summed in ``contribution``."""
+
+    count: int
+    contribution: float
+
+
+@dataclass
+class FlowLine:
+    """A part's line, found by its flow: ``kind`` is ``"technosphere"``, ``"biosphere"`` or ``"waste"``, and ``role`` what the line does within it."""
+
+    flow_name: str
+    compartment: Compartment | None
+    kind: str
+    role: str
+
+
+@dataclass
+class SupplierLine:
+    """A part's line, found by the supplier it names: a link to another database that answers no line."""
+
+    supplier: str
+
+
+@dataclass
+class SideLine:
+    """A whole side, kept apart because the licence of ``database`` withholds its lines."""
+
+    database: str
+
+
+DifferenceLine = Union[FlowLine, SupplierLine, SideLine]
+
+
+def _difference_line(d: dict) -> DifferenceLine:
+    if d["tag"] == "OnFlow":
+        kind, role = _kind_and_role(d["role"])
+        return FlowLine(flow_name=d["flowName"], compartment=Compartment.from_json(d.get("compartment")), kind=kind, role=role)
+    if d["tag"] == "OnSupplier":
+        return SupplierLine(supplier=d["supplier"])
+    if d["tag"] == "OnSide":
+        return SideLine(database=d["database"])
+    raise ValueError(f"unknown line tag {d['tag']!r}")
+
+
+_PART_KINDS = ("added", "removed", "split", "unsplit", "withheld")
+
+
+@dataclass
+class DifferenceOpening:
+    """The two suppliers whose own gap a part's supplier part comes from.
+
+    ``base`` and ``other`` are ``(database, process_id)``. ``pair`` is what
+    ``open`` of :meth:`Client.explain_score_difference` takes, to split those
+    two suppliers the same way; ``factor`` times the gap that answer gives is
+    the part's ``supplier_part``.
+    """
+
+    base: tuple[str, str]
+    other: tuple[str, str]
+    factor: float
+
+    @property
+    def pair(self) -> tuple[tuple[str, str], tuple[str, str]]:
+        """``(base, other)``, as ``open`` of :meth:`Client.explain_score_difference` takes it."""
+        return (self.base, self.other)
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DifferenceOpening":
+        return cls(
+            base=(d["base"]["database"], d["base"]["processId"]),
+            other=(d["other"]["database"], d["other"]["processId"]),
+            factor=d["factor"],
+        )
+
+
+@dataclass
+class DifferencePart:
+    """One line's share of the gap.
+
+    ``kind`` is ``"split"`` (the line is on both sides, in one unit: the
+    change of its amount is ``amount_part`` of the share, and the change of its
+    supplier's score ``supplier_part``), ``"unsplit"`` (``reason`` says why
+    not), ``"added"`` or ``"removed"`` (a line on one side only), or
+    ``"withheld"`` (the lines of ``database``, kept by its licence, on one side
+    or on both). ``contributions`` and ``amounts`` are the base's, then the
+    other's, per one unit of the base's reference product; an amount is None
+    on a side that lacks the line, writes it in several units, or withholds its
+    lines. ``open`` is set on a split consumed product whose two suppliers
+    differ.
+    """
+
+    line: DifferenceLine
+    kind: str
+    contributions: tuple[float, float]
+    amounts: tuple[Quantity | None, Quantity | None]
+    amount_part: float | None
+    supplier_part: float | None
+    reason: str | None
+    open: DifferenceOpening | None
+    database: str | None
+
+    @property
+    def delta(self) -> float:
+        """The part's share of the gap: the other's contribution minus the base's."""
+        base, other = self.contributions
+        return other - base
+
+    @classmethod
+    def from_json(cls, d: dict) -> "DifferencePart":
+        if d["kind"] not in _PART_KINDS:
+            raise ValueError(f"unknown part kind {d['kind']!r}")
+        contributions, amounts = d["contributions"], d["amounts"]
+        amount_base, amount_other = (None if amounts.get(side) is None else Quantity.from_json(amounts[side]) for side in ("base", "other"))
+        return cls(
+            line=_difference_line(d["line"]),
+            kind=d["kind"],
+            contributions=(contributions["base"], contributions["other"]),
+            amounts=(amount_base, amount_other),
+            amount_part=d.get("amountPart"),
+            supplier_part=d.get("supplierPart"),
+            reason=d.get("reason"),
+            open=None if d.get("open") is None else DifferenceOpening.from_json(d["open"]),
+            database=d.get("database"),
+        )
+
+
+@dataclass
+class ScoreDifference:
+    """Why two processes' scores differ for one impact category, as :meth:`Client.explain_score_difference` returns it.
+
+    The gap is ``other.score`` minus ``base.score``, the other's score put per
+    one unit of the base's reference product (``scale`` is what it was
+    multiplied by). It is split onto the lines the two processes pair: ``parts``
+    lists the largest, up to the limit asked, and ``others`` sums the rest of
+    them. ``sum`` adds every part, those in ``others`` included, and ``rest``
+    is the gap that no part accounts for, ``gap - sum``. ``collection`` is the
+    method collection the impact category was read from.
+    """
+
+    method: DifferenceMethod
+    collection: str
+    base: DifferenceEnd
+    other: DifferenceEnd
+    scale: float
+    gap: float
+    sum: float
+    rest: float
+    parts: list[DifferencePart]
+    others: DifferenceOthers | None
+
+    @classmethod
+    def from_json(cls, d: dict) -> "ScoreDifference":
+        return cls(
+            method=DifferenceMethod.from_json(d["method"]),
+            collection=d["collection"],
+            base=DifferenceEnd.from_json(d["base"]),
+            other=DifferenceEnd.from_json(d["other"]),
+            scale=d["scale"],
+            gap=d["gap"],
+            sum=d["sum"],
+            rest=d["rest"],
+            parts=[DifferencePart.from_json(p) for p in d["parts"]],
+            others=None if d.get("others") is None else DifferenceOthers.from_json(d["others"]),
         )
 
 
