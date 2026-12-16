@@ -34,15 +34,16 @@ import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
+import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
+import Database.Arrival (Arrival (..), Retained (..))
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
-import Database.Crate (FilesRead (..), Replay (..), Replays (..), Shipped (..))
+import Database.Crate (Dependency (..), FilesRead (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -60,6 +61,7 @@ import Database.Edit (
     dependsOf,
     editActivities,
     editFlows,
+    importWork,
     mutateUploadedDatabase,
     refusalMessage,
     supplyMissing,
@@ -118,6 +120,7 @@ import Types (
     ProcessRef (..),
     Reading (..),
     ReferenceConvention (..),
+    Release (..),
     SimpleDatabase (..),
     SupplierClaim (..),
     TechRole (..),
@@ -704,6 +707,37 @@ spec = describe "persisting an edit" $ do
                 unloadDatabase manager "mill" `shouldReturn` Right ()
                 removeDatabase manager "mill" `shouldReturn` Right ()
 
+        it "is made again from its work package under another name, its processes the same once loaded" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                milled <- head' <$> processKeysOf manager "mill"
+                _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
+                -- Packaged where the mill was named otherwise: found here by its release.
+                let flour = Release{releaseName = "Flour", releaseVersion = "1", releaseSystemModel = Nothing}
+                    work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "flour-mill" (Declared flour)], wkOrigin = Nothing}
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcRelease = Just flour}) "mill")
+                (fmap (map rtHere . arDepends . snd) <$> importWork manager "lyocell again" Nothing (journalFrom (homeOf dataRoot "lyocell")) work) `shouldReturn` Right ["mill"]
+                mustLoad manager "lyocell-again"
+                again <- processKeysOf manager "lyocell-again"
+                again `shouldNotBe` []
+                processKeysOf manager "lyocell" `shouldReturn` again
+
+        it "is made again on its original's files from its work package, its processes the same once loaded" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                milled <- head' <$> processKeysOf manager "mill"
+                _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
+                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "mill" (Undeclared "mill")) "declared")}
+                (fmap (fmap rtHere . arOrigin . snd) <$> importWork manager "mill again" Nothing (journalFrom (homeOf dataRoot "mill")) work) `shouldReturn` Right (Just "mill")
+                mustLoad manager "mill-again"
+                again <- processKeysOf manager "mill-again"
+                processKeysOf manager "mill" `shouldReturn` again
+
+        it "refuses a work package whose dependency this engine does not hold, and writes nothing" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "granary" (Undeclared "Granary")], wkOrigin = Nothing}
+                importWork manager "lyocell" Nothing (const (pure (Right ()))) work >>= (`shouldSatisfy` failsWith "Granary, under the name granary") . void
+                doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
+
         it "does not take over a home left on disk that no registry names" $
             -- A meta.toml this engine cannot read leaves its database out of
             -- the registry, its files and journal still there.
@@ -1160,6 +1194,10 @@ withGranaryAndBakery act =
         writeUpload dataRoot "granary" [] [datasetBuying 1 "barley" "kg" []]
         writeUpload dataRoot "bakery" [] [datasetBuying 1 "bread" "kg" [("barley, output", 2)]]
         initDatabaseManager defaultConfig UseCache >>= act dataRoot
+
+-- | Write the journal of the database at this home where a work package's import puts it, as the package's would be.
+journalFrom :: FilePath -> FilePath -> IO (Either Text ())
+journalFrom source home = Right () <$ copyFile (source </> "journal.jsonl") (home </> "journal.jsonl")
 
 -- | Porridge of the mill's product, written where the mill is a dependency.
 porridge :: Text -> AuthoredActivity

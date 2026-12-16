@@ -189,6 +189,7 @@ library
                      , Database.Crate
                      , Database.Digest
                      , Database.Requirements
+                     , Database.Arrival
                      , Database.DependencyChoices
                      , Database.Export
                      , Database.FlowRenaming
@@ -533,6 +534,7 @@ test-suite lca-tests
                      , CrateSpec
                      , DigestSpec
                      , RequirementsSpec
+                     , ArrivalSpec
                      , DependencyChoicesSpec
                      , ZipSpec
                      , PropertiesSpec

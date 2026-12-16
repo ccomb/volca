@@ -36,3 +36,10 @@ def test_says_why_a_database_has_no_package_for_another_volca():
     assert DatabaseInfo.from_json(_entry(packageRefusal="Db records no change")).package_refusal == "Db records no change"
     # An engine older than wire revision 149 makes none.
     assert "no package" in DatabaseInfo.from_json(_entry()).package_refusal
+
+
+def test_reads_what_a_work_package_asked_for_and_what_stands_for_it_here():
+    asked = {"name": "ei-391", "release": {"name": "base", "version": "3.9.1", "systemModel": "cut-off"}}
+    arrival = {"origin": None, "depends": [{"asked": asked, "here": "ecoinvent"}]}
+    assert DatabaseInfo.from_json(_entry(arrival=arrival)).arrival == arrival
+    assert DatabaseInfo.from_json(_entry()).arrival is None

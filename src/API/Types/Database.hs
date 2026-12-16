@@ -16,6 +16,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchemaRef, fromAesonOptions, genericDeclareNamedSchema, oneOf)
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
+import Database.Arrival (Arrival)
 import GHC.Generics
 import ILCD.Declarations (Declarations)
 import Types (
@@ -125,6 +126,12 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     second, so the text sorts in the order of time). None for a database the
     configuration declares and for one made before the engine kept the
     moment: it is not guessed from the age of a file, which every edit renews.
+    -}
+    , dsaArrival :: Maybe Arrival
+    {- ^ For a database imported from a work package: each database the
+    package asked for (its name where it was packaged, and its release when
+    declared) and the one of this engine that stands for it, the original
+    whose files its journal replays on apart. None for a database made here.
     -}
     }
     deriving (Generic)

@@ -285,6 +285,13 @@ class DatabaseInfo(FromJson):
     one. Against an engine older than wire revision 149, which makes none, it
     says so.
 
+    ``arrival``, for a database made again from such a package, says what the
+    package asked for and what stands for it here:
+    ``{"origin": retained | None, "depends": [retained]}``, each ``retained``
+    being ``{"asked": {"name", "release"}, "here": name}``. ``origin`` is the
+    database whose files its journal replays on. ``None`` for a database made
+    here, and against an engine older than wire revision 151.
+
     ``added`` is the moment the engine made it, in UTC to the second
     (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
     ``None`` for a database the configuration declares and for one made before
@@ -309,6 +316,7 @@ class DatabaseInfo(FromJson):
     modification: dict | None = None
     package_refusal: str | None = None
     added: str | None = None
+    arrival: dict | None = None
 
     @property
     def modified(self) -> bool:

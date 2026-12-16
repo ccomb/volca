@@ -136,6 +136,7 @@ module Database.Manager (
     madeFrom,
     workPackage,
     workRefusal,
+    arrivalAt,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -203,7 +204,7 @@ import Control.Concurrent.STM
 import Control.Exception (IOException, SomeException, try)
 import qualified Control.Exception
 import Control.Lens ((&), (?~))
-import Control.Monad (filterM, forM, forM_, unless, void, when, (<=<))
+import Control.Monad (filterM, forM, forM_, unless, void, when, (<=<), (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
@@ -415,6 +416,7 @@ import qualified UnitConversion
 import API.Types (BasisDatabase (..), BasisMethods (..), DepLoadResult (..), ParameterValue, ScoreBasis (..), Substitution)
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
+import Database.Arrival (Arrival, readArrival)
 import Database.Author (editingContext)
 import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
@@ -668,6 +670,7 @@ data DatabaseStatus = DatabaseStatus
     , dsModification :: !Modification -- How its data differs from the files it reads
     , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another VoLCA; none when it has one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
+    , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
     }
     deriving (Show, Eq, Generic)
 
@@ -692,6 +695,7 @@ instance ToJSON DatabaseStatus where
             , "dsModification" .= dsModification
             , "dsPackageRefusal" .= dsPackageRefusal
             , "dsAdded" .= dsAdded
+            , "dsArrival" .= dsArrival
             ]
 
 instance FromJSON DatabaseStatus where
@@ -726,6 +730,8 @@ instance FromJSON DatabaseStatus where
             <*> (fromMaybe (Just "This engine makes no package for another VoLCA.") <$> v A..:! "dsPackageRefusal")
             -- Before the moment was on the wire none was known.
             <*> v .:? "dsAdded"
+            -- Before imports were on the wire no database came from a work package.
+            <*> v .:? "dsArrival"
 
 -- | Status of a method collection (e.g., EF-3.1) for API responses
 data MethodCollectionStatus = MethodCollectionStatus
@@ -2682,6 +2688,7 @@ listDatabases manager = do
         let !actCount = maybe 0 (V.length . dbActivities . ldDatabase) mLoaded
         modification <- databaseModification availableDbs config
         refusal <- workRefusal availableDbs config
+        arrival <- arrivalAt config
         return
             DatabaseStatus
                 { dsName = name
@@ -2702,6 +2709,7 @@ listDatabases manager = do
                 , dsModification = modification
                 , dsPackageRefusal = refusal
                 , dsAdded = dcAdded config
+                , dsArrival = arrival
                 }
 
 {- | Resolve a database path: if it's an archive, extract it first.
@@ -3713,6 +3721,13 @@ lines, for every database a listing shows.
 -}
 workRefusal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Maybe Text)
 workRefusal configs config = either Just (const Nothing) <$> workHome configs config
+
+{- | What the work package a database was imported from asked for, and what
+stands for it here. A record that no longer reads is said in the log, not taken
+for a database made here.
+-}
+arrivalAt :: DatabaseConfig -> IO (Maybe Arrival)
+arrivalAt config = editHome config >>= maybe (pure Nothing) (readArrival >=> either (\err -> Nothing <$ reportProgress Warning (T.unpack err)) pure)
 
 -- | The home holding a database's journal, which records a change, and what that journal replays on.
 data WorkHome = WorkHome

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 150** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 151** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2348,6 +2348,12 @@ from wire revision 50: its export is checked against the digest it
 states and staged with its licence, and the releases it was built on
 become the ``requiredReleases`` of its setup.
 
+A package of `package_database` makes its database again with its
+history, from wire revision 151: each database it was written on is
+found here by its release, else by its name, and the upload is refused
+naming those this engine lacks. Nothing is staged: `load_database`
+replays it. `DatabaseInfo.arrival` says what was retained.
+
 Returns the ``UploadResponse`` dict
 (``{"success", "message", "slug", "format"}``); ``slug`` is the name
 every later call targets. Then inspect `get_setup`, wire missing
@@ -3755,6 +3761,13 @@ the whole of it, or it is divided by a system model. ``None`` when it has
 one. Against an engine older than wire revision 149, which makes none, it
 says so.
 
+``arrival``, for a database made again from such a package, says what the
+package asked for and what stands for it here:
+``{"origin": retained | None, "depends": [retained]}``, each ``retained``
+being ``{"asked": {"name", "release"}, "here": name}``. ``origin`` is the
+database whose files its journal replays on. ``None`` for a database made
+here, and against an engine older than wire revision 151.
+
 ``added`` is the moment the engine made it, in UTC to the second
 (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
 ``None`` for a database the configuration declares and for one made before
@@ -3780,6 +3793,7 @@ and against an engine older than wire revision 90.
 | `modification` | `dict \| None` | None |
 | `package_refusal` | `str \| None` | None |
 | `added` | `str \| None` | None |
+| `arrival` | `dict \| None` | None |
 
 #### Properties
 

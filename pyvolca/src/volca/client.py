@@ -2531,6 +2531,12 @@ class Client:
         states and staged with its licence, and the releases it was built on
         become the ``requiredReleases`` of its setup.
 
+        A package of :meth:`package_database` makes its database again with its
+        history, from wire revision 151: each database it was written on is
+        found here by its release, else by its name, and the upload is refused
+        naming those this engine lacks. Nothing is staged: :meth:`load_database`
+        replays it. :attr:`DatabaseInfo.arrival` says what was retained.
+
         Returns the ``UploadResponse`` dict
         (``{"success", "message", "slug", "format"}``); ``slug`` is the name
         every later call targets. Then inspect :meth:`get_setup`, wire missing

@@ -13,6 +13,7 @@ import Test.Hspec
 import API.DatabaseHandlers (convertDbStatus)
 import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
+import Database.Arrival (Arrival (..), Asked (..), Retained (..))
 import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, workRefusal)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
@@ -38,6 +39,7 @@ mkStatus _ =
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
         , dsPackageRefusal = Nothing
         , dsAdded = Nothing
+        , dsArrival = Just Arrival{arOrigin = Nothing, arDepends = [Retained (Asked "ei-391" (Just (Release "ecoinvent" "3.9.1" Nothing))) "ecoinvent-3-9-1-adapted"]}
         }
 
 spec :: Spec

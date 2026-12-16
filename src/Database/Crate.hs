@@ -33,6 +33,7 @@ module Database.Crate (
     DownloadName (..),
     Shape (..),
     Required (..),
+    Dependency (..),
     requiredReleases,
     Payload (..),
     payloadOf,
@@ -45,14 +46,20 @@ module Database.Crate (
     packageWork,
     workName,
     savePayload,
+    saveWork,
     Package (..),
+    Opened (..),
+    Work (..),
+    ReplaysOn (..),
     openPackage,
+    described,
+    workDescribed,
 ) where
 
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (ConduitT, MonadThrow, PrimMonad, ZipSink (..), foldlC, iterMC, lift, sinkFile, sourceLazy, yield, yieldMany, (.|))
 import Control.Exception (try)
-import Control.Monad (mfilter, (<=<))
+import Control.Monad (mfilter, (<=<), (>=>))
 import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
 import qualified Data.Aeson as A
@@ -63,6 +70,7 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAscii, toLower)
+import Data.Either (isRight)
 import Data.Int (Int64)
 import Data.List (find)
 import qualified Data.List.NonEmpty as NE
@@ -85,6 +93,7 @@ import Database.FlowRenaming (renamingFile)
 import Database.History (Original (..))
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, supplierMappingFile, writableKeyword, writtenAs)
+import System.FilePath ((</>))
 import qualified System.FilePath.Windows as Windows
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
 import Zip (Extent, directoryFits, zipStreamed)
@@ -113,8 +122,8 @@ parsePackaging package metadata = case (package, metadata) of
 its name when it declares none, so the package says what it was built on as
 far as the engine knows it.
 -}
-requiredReleases :: M.Map Text DatabaseConfig -> [Text] -> [Required]
-requiredReleases configs = map required
+requiredReleases :: M.Map Text DatabaseConfig -> [Text] -> [Dependency]
+requiredReleases configs = map (\dep -> Dependency dep (required dep))
   where
     required :: Text -> Required
     required dep = case M.lookup dep configs of
@@ -127,6 +136,15 @@ data Required
     | Undeclared !Text
     deriving (Eq, Show)
 
+{- | A database a package links to, by its name in the engine that packaged
+it, which another VoLCA finds it by when it holds no database of its release.
+-}
+data Dependency = Dependency
+    { dpName :: !Text
+    , dpRequired :: !Required
+    }
+    deriving (Eq, Show)
+
 {- | What the description of a packaged database says, whichever package it
 is: the database's data written for a software ('Flat'), or the journal
 another VoLCA makes it again from ('Replay').
@@ -136,8 +154,8 @@ data CrateInput = CrateInput
     , ciDescription :: !(Maybe Text)
     , ciPublished :: !Day
     , ciLicence :: !Licence
-    , ciRequires :: ![Required]
-    -- ^ The releases of the databases its exchanges link to
+    , ciRequires :: ![Dependency]
+    -- ^ The databases its exchanges link to, in the order its suppliers are looked for in them
     , ciChanges :: !(Maybe Changes)
     -- ^ What was changed, for a database whose data differ from its original
     }
@@ -476,7 +494,7 @@ previewPage input page =
         , "<p>" <> licenceLine (ciLicence input) <> "</p>"
         , "<h2>Databases it links to</h2>"
         ]
-            <> htmlList (map requiredLine (ciRequires input)) "It links to no other database."
+            <> htmlList (map (requiredLine . dpRequired) (ciRequires input)) "It links to no other database."
             <> pgNotes page
             <> ["<h2>Beside it</h2>", "<ul>"]
             <> pgBeside page
@@ -615,7 +633,7 @@ workMetadata input replay =
         ( root
             : map file (workFiles input replay)
                 <> describedEntities input filesRead
-                <> [engineEntity (shEngine journal), property replaysId "replays on" (A.String (maybe "nothing" (const "original") filesRead))]
+                <> [engineEntity (shEngine journal), property workMarker "replays on" (A.String (maybe "nothing" (const "original") filesRead))]
         )
   where
     journal :: Shipped
@@ -631,7 +649,7 @@ workMetadata input replay =
         object $
             rootFields input (if rpScenariosLeft replay then " Its saved scenarios are not in it." else "")
                 <> [ "hasPart" .= refs (map (T.pack . fst) (workFiles input replay))
-                   , "additionalProperty" .= ref replaysId
+                   , "additionalProperty" .= ref workMarker
                    ]
 
     file :: (FilePath, BL.ByteString) -> Value
@@ -651,9 +669,6 @@ workMetadata input replay =
     replayedOn = case filesRead of
         Nothing -> "an empty database, its dependencies loaded"
         Just _ -> "the files of the original, read as the original says, its dependencies loaded"
-
-    replaysId :: Text
-    replaysId = "#journal-replays-on"
 
 -- | A description's frame: its context, its own descriptor, then the graph.
 crate :: [Value] -> Value
@@ -739,6 +754,10 @@ fileEntity (path, bytes) said =
 
 originalId :: Text
 originalId = "#original"
+
+-- | The property that marks a work package: what its journal replays on.
+workMarker :: Text
+workMarker = "#journal-replays-on"
 
 {- | The original a modified database was made from, as its package cites it.
 When a work package's journal replays on it, the original also gives its name
@@ -843,21 +862,23 @@ releaseId n = "#release-" <> T.pack (show n)
 {- | One database a package requires: the published dataset its release names,
 and its system model; or, with no release declared, a dataset that says so.
 -}
-releaseEntities :: Int -> Required -> [Value]
-releaseEntities n (Undeclared name) =
+releaseEntities :: Int -> Dependency -> [Value]
+releaseEntities n (Dependency registered (Undeclared name)) =
     [ object
         [ "@id" .= releaseId n
         , "@type" .= ("Dataset" :: Text)
         , "name" .= name
+        , "identifier" .= registered
         , "description" .= ("Its release is not declared: a reader's engine cannot check whether it holds this database." :: Text)
         ]
     ]
-releaseEntities n (Declared release) =
+releaseEntities n (Dependency registered (Declared release)) =
     object
         ( [ "@id" .= releaseId n
           , "@type" .= ("Dataset" :: Text)
           , "name" .= releaseName release
           , "version" .= releaseVersion release
+          , "identifier" .= registered
           ]
             <> ["additionalProperty" .= ref modelId | Just _ <- [releaseSystemModel release]]
         )
@@ -929,47 +950,91 @@ data Package = Package
     , pkRequires :: ![Required]
     }
 
+{- | A package as uploaded: a database's data for any software, or a work
+package another VoLCA made for this one to make the database again.
+-}
+data Opened
+    = DataPackage !Package
+    | WorkPackage !Work
+
 {- | Read an upload as a package. 'Nothing' when it is not one: not a zip, or a
 zip with no description at its root, which is any export uploaded as it is. A
 package whose description cannot be read is refused, and so is one whose
-export does not match its digest, which 'savePayload' checks: loaded anyway, it
-would be served under terms it may not carry, or be other data than its
-description says.
+files do not match their digests, which 'savePayload' and 'saveWork' check:
+loaded anyway, it would be served under terms it may not carry, or be other
+data than its description says.
 -}
-openPackage :: FilePath -> IO (Either Text (Maybe Package))
+openPackage :: FilePath -> IO (Either Text (Maybe Opened))
 openPackage archive = directoryFits archive >>= either (pure . Left) (const (either unreadable id <$> try (withArchive archive opened)))
   where
     -- A file that is no zip is no package; a zip that cannot be read is said.
-    unreadable :: ZipException -> Either Text (Maybe Package)
+    unreadable :: ZipException -> Either Text (Maybe Opened)
     unreadable = \case
         ParsingFailed _ _ -> Right Nothing
         e@(EntryDoesNotExist _ _) -> Left ("The package cannot be read: " <> T.pack (show e))
         e@(UnsupportedCompressionMethod _) -> Left ("The package cannot be read: " <> T.pack (show e))
 
-    opened :: ZipArchive (Either Text (Maybe Package))
+    opened :: ZipArchive (Either Text (Maybe Opened))
     opened = do
         entries <- getEntries
         case mfilter (`M.member` entries) (mkEntrySelector metadataFile) of
             Nothing -> pure (Right Nothing)
             Just metadata -> fmap Just . readPackage entries <$> getEntry metadata
 
-    readPackage :: M.Map EntrySelector EntryDescription -> BS.ByteString -> Either Text Package
+    readPackage :: M.Map EntrySelector EntryDescription -> BS.ByteString -> Either Text Opened
     readPackage entries metadata = do
-        Described{..} <- first (("The package description cannot be read: " <>) . T.pack) (parseEither described =<< A.eitherDecodeStrict metadata)
-        payload <- maybe (Left ("The package holds no " <> T.pack dPath <> ", which its description names.")) Right (mfilter (`M.member` entries) (mkEntrySelector dPath))
-        licence <- first ("The package licence cannot be read: " <>) (licenceFromKeys dLicence)
-        Right Package{pkPayload = payload, pkDigest = T.toLower dDigest, pkLicence = licence, pkRequires = dRequires}
+        value <- cannotRead (A.eitherDecodeStrict metadata)
+        -- Marked as a work package by what its journal replays on: one without the mark is read as data, as an engine before work packages reads it.
+        if isRight (parseEither (graphOf >=> (\(graph, _) -> entityOf graph workMarker)) value)
+            then do
+                (keys, work) <- cannotRead (parseEither workDescribed value)
+                licence <- licenceOf keys
+                mapM_ (held . fst) (carriedFiles (work licence))
+                Right (WorkPackage (work licence))
+            else do
+                Described{..} <- cannotRead (parseEither described value)
+                payload <- held dPath
+                licence <- licenceOf dLicence
+                Right (DataPackage Package{pkPayload = payload, pkDigest = T.toLower dDigest, pkLicence = licence, pkRequires = dRequires})
+      where
+        cannotRead :: Either String a -> Either Text a
+        cannotRead = first (("The package description cannot be read: " <>) . T.pack)
+
+        licenceOf :: LicenceKeys -> Either Text Licence
+        licenceOf = first ("The package licence cannot be read: " <>) . licenceFromKeys
+
+        held :: FilePath -> Either Text EntrySelector
+        held path = maybe (Left ("The package holds no " <> T.pack path <> ", which its description names.")) Right (mfilter (`M.member` entries) (mkEntrySelector path))
+
+-- | The files a work package carries for its database, each by its digest.
+carriedFiles :: Work -> [(FilePath, Text)]
+carriedFiles work = (journalFile, wkJournal work) : [(relinkFile, digest) | Just digest <- [wkRelink work]]
 
 {- | Write the export a package carries to a file, its digest checked as it
 passes, so the export is read once and never held whole in memory.
 -}
 savePayload :: FilePath -> Package -> FilePath -> IO (Either Text ())
-savePayload archive Package{pkPayload = payload, pkDigest = expected} file = do
-    context <- withArchive archive (sourceEntry payload (getZipSink (ZipSink (sinkFile file) *> ZipSink (foldlC hashUpdate (hashInit :: Context SHA256)))))
+savePayload archive Package{pkPayload = payload, pkDigest = expected} = saveEntry archive payload expected
+
+{- | Write the files a work package carries into the database's home, under
+the names the engine keeps them by, each digest checked as it passes.
+-}
+saveWork :: FilePath -> Work -> FilePath -> IO (Either Text ())
+saveWork archive work home = foldr saveNext (pure (Right ())) (carriedFiles work)
+  where
+    saveNext :: (FilePath, Text) -> IO (Either Text ()) -> IO (Either Text ())
+    saveNext (file, digest) rest = case mkEntrySelector file of
+        Nothing -> pure (Left ("The package names " <> T.pack file <> ", which no zip entry can be."))
+        Just entry -> saveEntry archive entry digest (home </> file) >>= either (pure . Left) (const rest)
+
+-- | Write one entry of a package to a file, its digest checked as it passes.
+saveEntry :: FilePath -> EntrySelector -> Text -> FilePath -> IO (Either Text ())
+saveEntry archive entry expected file = do
+    context <- withArchive archive (sourceEntry entry (getZipSink (ZipSink (sinkFile file) *> ZipSink (foldlC hashUpdate (hashInit :: Context SHA256)))))
     pure $
         if T.pack (show (hashFinalize context)) == expected
             then Right ()
-            else Left ("The package's " <> getEntryName payload <> " does not match the digest its description gives: it was changed after it was packaged.")
+            else Left ("The package's " <> getEntryName entry <> " does not match the digest its description gives: it was changed after it was packaged.")
 
 -- | The description of a package, as far as loading it needs.
 data Described = Described
@@ -979,33 +1044,61 @@ data Described = Described
     , dRequires :: ![Required]
     }
 
+-- | A package's graph, its entities by @\@id@.
+newtype Graph = Graph [Object]
+
+-- | The entity of that @\@id@, there once.
+entityOf :: Graph -> Text -> Parser Object
+entityOf (Graph graph) target = case filter ((== Just (A.String target)) . KM.lookup "@id") graph of
+    [e] -> pure e
+    [] -> fail ("no entity " <> T.unpack target)
+    _ -> fail ("several entities " <> T.unpack target)
+
+-- | The properties an entity refers to.
+propertiesOf :: Graph -> Object -> Parser [Object]
+propertiesOf graph e = traverse (entityOf graph) =<< maybe (pure []) refsOf =<< e .:? "additionalProperty"
+
+-- | A description's graph and its root.
+graphOf :: Value -> Parser (Graph, Object)
+graphOf = A.withObject "RO-Crate description" $ \o -> do
+    graph <- Graph <$> o .: "@graph"
+    root <- entityOf graph "./"
+    pure (graph, root)
+
+-- | The licence the root points at, as keys.
+licenceKeysOf :: Graph -> Object -> Parser LicenceKeys
+licenceKeysOf graph root = maybe (pure (LicenceKeys Nothing Nothing Nothing Nothing Nothing Nothing)) (licenceOf <=< refOf) =<< root .:? "license"
+  where
+    licenceOf :: Text -> Parser LicenceKeys
+    licenceOf target = case T.stripPrefix spdxPrefix target of
+        Just spdx -> pure (LicenceKeys (Just spdx) Nothing Nothing Nothing Nothing Nothing)
+        Nothing -> do
+            own <- entityOf graph target
+            props <- propertiesOf graph own
+            LicenceKeys Nothing <$> (Just <$> own .: "description") <*> propertyValue "refuses" props <*> propertyValue "attribution" props <*> propertyValue "accept" props <*> propertyValue "usage" props
+
+{- | A database a description names: its release, or its name alone, and its
+name where it was packaged, which packages written before it was said do not
+give.
+-}
+datasetOf :: Graph -> Text -> Parser (Maybe Text, Required)
+datasetOf graph target = do
+    dataset <- entityOf graph target
+    name <- dataset .: "name"
+    version <- dataset .:? "version"
+    registered <- dataset .:? "identifier"
+    (,) registered <$> case version of
+        Just v -> Declared . Release name v <$> (propertyValue "system model" =<< propertiesOf graph dataset)
+        Nothing -> pure (Undeclared name)
+
+-- | The databases the root is based on, in the order it names them.
+basedOn :: Graph -> Object -> Parser [(Maybe Text, Required)]
+basedOn graph root = maybe (pure []) (traverse (datasetOf graph) <=< refsOf) =<< root .:? "isBasedOn"
+
 -- | Read back what 'crateMetadata' writes, following the graph's references.
 described :: Value -> Parser Described
-described = A.withObject "RO-Crate description" $ \o -> do
-    graph <- o .: "@graph"
-    let entity :: Text -> Parser Object
-        entity target = case filter ((== Just (A.String target)) . KM.lookup "@id") graph of
-            [e] -> pure e
-            [] -> fail ("no entity " <> T.unpack target)
-            _ -> fail ("several entities " <> T.unpack target)
-        properties :: Object -> Parser [Object]
-        properties e = traverse entity =<< maybe (pure []) refsOf =<< e .:? "additionalProperty"
-        licenceOf :: Text -> Parser LicenceKeys
-        licenceOf target = case T.stripPrefix spdxPrefix target of
-            Just spdx -> pure (LicenceKeys (Just spdx) Nothing Nothing Nothing Nothing Nothing)
-            Nothing -> do
-                own <- entity target
-                props <- properties own
-                LicenceKeys Nothing <$> (Just <$> own .: "description") <*> propertyValue "refuses" props <*> propertyValue "attribution" props <*> propertyValue "accept" props <*> propertyValue "usage" props
-        releaseOf :: Text -> Parser Required
-        releaseOf target = do
-            dataset <- entity target
-            name <- dataset .: "name"
-            version <- dataset .:? "version"
-            case version of
-                Just v -> Declared . Release name v <$> (propertyValue "system model" =<< properties dataset)
-                Nothing -> pure (Undeclared name)
-    root <- entity "./"
+described value = do
+    (graph, root) <- graphOf value
     -- The export is the root's main entity; a package written before it named one holds it as the one part under payload/.
     mainEntity <- traverse refOf =<< root .:? "mainEntity"
     parts <- filter (T.isPrefixOf "payload/") <$> (refsOf =<< root .: "hasPart")
@@ -1013,11 +1106,63 @@ described = A.withObject "RO-Crate description" $ \o -> do
         (Just named, _) -> pure named
         (Nothing, [one]) -> pure one
         (Nothing, several) -> fail ("expected one file under payload/ in hasPart, found " <> show (length several))
-    file <- entity path
+    file <- entityOf graph path
     Described (T.unpack path)
         <$> file .: "sha256"
-        <*> (maybe (pure (LicenceKeys Nothing Nothing Nothing Nothing Nothing Nothing)) (licenceOf <=< refOf) =<< root .:? "license")
-        <*> (maybe (pure []) (traverse releaseOf <=< refsOf) =<< root .:? "isBasedOn")
+        <*> licenceKeysOf graph root
+        <*> (map snd <$> basedOn graph root)
+
+{- | What a work package says, read back where it is imported: the digests of
+its journal and of its relink mapping, its licence, the databases it links to
+in the order its suppliers are looked for in them, and the original whose
+files its journal replays on, if any.
+-}
+data Work = Work
+    { wkJournal :: !Text
+    -- ^ The journal's SHA-256 digest, in lower case
+    , wkRelink :: !(Maybe Text)
+    -- ^ The relink mapping's digest, when the package carries one
+    , wkLicence :: !Licence
+    , wkDepends :: ![Dependency]
+    , wkOrigin :: !(Maybe ReplaysOn)
+    }
+    deriving (Eq, Show)
+
+-- | The original a work package's journal replays on: which database it is, and how its files are read.
+data ReplaysOn = ReplaysOn
+    { roDatabase :: !Dependency
+    , roReading :: !Text
+    }
+    deriving (Eq, Show)
+
+{- | Read back what 'workMetadata' writes. Every database it names gives its
+name where it was packaged: the arrival finds it by that name when it holds
+none of its release.
+-}
+workDescribed :: Value -> Parser (LicenceKeys, Licence -> Work)
+workDescribed value = do
+    (graph, root) <- graphOf value
+    replays <- (.: "value") =<< entityOf graph workMarker
+    parts <- refsOf =<< root .: "hasPart"
+    let carried :: FilePath -> Parser (Maybe Text)
+        carried file
+            | T.pack file `elem` parts = Just . T.toLower <$> ((.: "sha256") =<< entityOf graph (T.pack file))
+            | otherwise = pure Nothing
+        named :: (Maybe Text, Required) -> Parser Dependency
+        named (registered, required) = maybe (fail "a database it names gives no identifier") (pure . (`Dependency` required)) registered
+    journal <- maybe (fail ("no " <> journalFile <> " in hasPart")) pure =<< carried journalFile
+    relink <- carried relinkFile
+    depends <- traverse named =<< basedOn graph root
+    origin <- case replays :: Text of
+        "nothing" -> pure Nothing
+        "original" -> do
+            entity <- entityOf graph originalId
+            database <- named =<< datasetOf graph originalId
+            reading <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" =<< propertiesOf graph entity
+            pure (Just (ReplaysOn database reading))
+        other -> fail ("its journal replays on " <> T.unpack other <> ", which this engine does not know")
+    keys <- licenceKeysOf graph root
+    pure (keys, \licence -> Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin})
 
 -- | The value of the property of that name, when there is one.
 propertyValue :: (FromJSON a) => Text -> [Object] -> Parser (Maybe a)

@@ -39,8 +39,10 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 150
-"""The newest wire revision this pyvolca understands (revision 150 gave a
+KNOWN_WIRE = 151
+"""The newest wire revision this pyvolca understands (revision 151 let
+``upload_database()`` take a package of :meth:`package_database`, and added
+``DatabaseInfo.arrival``; revision 150 gave a
 probable miss the names its method writes the substance under, which
 ``ProbableMiss.written_as`` reads; revision 149 added
 ``package_database()``, the package another VoLCA makes a database again from,
