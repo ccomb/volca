@@ -1199,27 +1199,27 @@ the two ends are the scores a batch gives.
 scoreDifferenceH :: Text -> Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Int -> Maybe Bool -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM SD.ScoreDifference
 scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCategory mLimit mExcludeLT mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess = do
     otherProcess <- requiredQuery "other_process_id" mOtherProcess
-    collectionName <- DM.CollectionName <$> maybe defaultCollection pure mCollection
     category <- requiredQuery "method" mCategory
     toOpen <- either badRequest pure (pairToOpen mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess)
     -- A limit under one lists no part (a negative one is no count): the whole gap would sit in 'others'.
     when (maybe False (< 1) mLimit) (badRequest "limit must be one or more")
     let otherDb = fromMaybe dbName mOtherDb
         opened = maybe (Compare.Sides Nothing Nothing) (fmap Just) toOpen
+        roots = Compare.Sides (Diff.ProcessAt dbName processIdText, Compare.baseSide opened) (Diff.ProcessAt otherDb otherProcess, Compare.otherSide opened)
     counted Scoring dbName (ProcessKey processIdText) . counted Scoring otherDb (ProcessKey otherProcess) $ do
-        (methods, sets) <- loadCollection collectionName
-        method <- categoryOf collectionName category methods sets
+        refuseScoringTotal mCollection category
+        (collectionName, method) <- loadMethodByUUID mCollection category
         let ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
-        levels <- traverse (levelAt collectionName method ltMode) (Compare.Sides (Diff.ProcessAt dbName processIdText, Compare.baseSide opened) (Diff.ProcessAt otherDb otherProcess, Compare.otherSide opened))
+        resolved <- traverse (\r -> (r,) <$> levelProcess r) roots
         unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
-        scale <- either (unprocessable . noCommonBasis) pure (Compare.perBaseUnit unitCfg (fmap lvProcess levels))
+        -- Before any solve: two processes with no common basis have no gap to split.
+        scale <- either (unprocessable . noCommonBasis) pure (Compare.perBaseUnit unitCfg (fmap snd resolved))
+        levels <- traverse (uncurry (levelAt collectionName method ltMode)) resolved
         sides <- traverse (uncurry sideAt) (Compare.Sides (1, Compare.baseSide levels) (scale, Compare.otherSide levels))
         scaleOf <- supplierScales unitCfg sides
         let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
         pure (differenceAnswer collectionName method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
   where
-    defaultCollection :: AppM Text
-    defaultCollection = maybe (badRequest "Name a method collection: this instance has no default one.") pure =<< liftIO . DM.defaultMethodCollection =<< asks aeDbManager
     noCommonBasis :: PairRefusal -> Text
     noCommonBasis refusal = "The two scores have no common basis: " <> Compare.pairRefusalSentence refusal <> "."
 
@@ -1232,13 +1232,15 @@ pairToOpen db process otherDb otherProcess
     | all isNothing [db, process, otherDb, otherProcess] = Right Nothing
     | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (Compare.Sides <$> (Diff.ProcessAt <$> db <*> process) <*> (Diff.ProcessAt <$> otherDb <*> otherProcess))
 
--- | The impact category a request names by its id; a scoring set's total is not one.
-categoryOf :: DM.CollectionName -> Text -> [Method] -> [ScoringSet] -> AppM Method
-categoryOf collectionName category methods sets
-    | Just method <- find ((== category) . UUID.toText . methodId) methods = pure method
-    | any (\s -> ssName s == category || M.member category (ssScores s)) sets =
+{- | A scoring set's total, named where an impact category is asked, in the
+collection asked or in any loaded one: refused before the name is read as an id.
+-}
+refuseScoringTotal :: Maybe Text -> Text -> AppM ()
+refuseScoringTotal mCollection category = do
+    loaded <- liftIO . readTVarIO . dmLoadedMethods =<< asks aeDbManager
+    let sets = concatMap mcScoringSets (maybe (M.elems loaded) (\c -> toList (M.lookup c loaded)) mCollection)
+    when (any (\s -> ssName s == category || M.member category (ssScores s)) sets) $
         badRequest "The difference is split for one impact category; a scoring set's total is not split."
-    | otherwise = throwError err404{errBody = BSL.fromStrict (T.encodeUtf8 (category <> " is not an impact category of " <> DM.unCollectionName collectionName <> "."))}
 
 -- | Whether a root's solution reaches a database, so its lines can be weighed on the root's path.
 reaches :: SharedSolver.CrossDBSolution -> Text -> Bool
@@ -1258,8 +1260,8 @@ data Level = Level
 batch gives it; an opened supplier's is the score of one more unit of it on the
 root's path, signed as a demand.
 -}
-levelAt :: DM.CollectionName -> Method -> LongTermMode -> (Diff.ProcessAt, Maybe Diff.ProcessAt) -> AppM Level
-levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) = do
+levelAt :: DM.CollectionName -> Method -> LongTermMode -> (Diff.ProcessAt, Maybe Diff.ProcessAt) -> Compare.ProcessIn -> AppM Level
+levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) process = do
     dbManager <- asks aeDbManager
     (db, solver) <- requireDatabaseByName rootName
     (root, activity) <- resolveOrThrow db rootText
@@ -1267,19 +1269,24 @@ levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) 
     checked <- checkedFor (activityName activity) SeeDetailedScores sol
     let frame = SupplierFrame{sfName = rootName, sfRootName = rootName, sfDatabase = db, sfSolver = solver, sfCollection = collectionName, sfMethods = [method], sfLongTerm = ltMode, sfRoot = sol}
     case toOpen of
-        Nothing -> Level frame <$> processIn db rootText <*> (oneScore =<< methodScores frame checked)
-        Just (Diff.ProcessAt openedName openedText) -> do
+        Nothing -> Level frame process <$> (oneScore =<< methodScores frame checked)
+        Just (Diff.ProcessAt openedName _) -> do
             unless (reaches sol openedName) $
                 unprocessable (openedName <> " is not on the path of " <> activityName activity <> " in " <> rootName <> ".")
             (openedDb, openedSolver) <- requireDatabaseByName openedName
-            (opened, _) <- resolveOrThrow openedDb openedText
             let moved = frame{sfName = openedName, sfDatabase = openedDb, sfSolver = openedSolver}
+                opened = Compare.inProcessId process
             answered <- supplierAnswers moved [] [RM.Within opened]
             score <- oneScore (concatMap (saScores . snd) answered)
-            Level moved <$> processIn openedDb openedText <*> pure (Matrix.referenceSign openedDb opened * score)
-  where
-    processIn :: Database -> Text -> AppM Compare.ProcessIn
-    processIn db = either throwServiceError pure . Compare.resolveProcess db
+            pure (Level moved process (Matrix.referenceSign openedDb opened * score))
+
+-- | The process whose lines a level splits: the opened one, else the root, resolved as a score resolves it.
+levelProcess :: (Diff.ProcessAt, Maybe Diff.ProcessAt) -> AppM Compare.ProcessIn
+levelProcess (root, toOpen) = do
+    let Diff.ProcessAt name text = fromMaybe root toOpen
+    (db, _) <- requireDatabaseByName name
+    _ <- resolveOrThrow db text
+    either throwServiceError pure (Compare.resolveProcess db text)
 
 -- | The one score of a frame that holds one method.
 oneScore :: [Double] -> AppM Double

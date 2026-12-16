@@ -126,10 +126,13 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         (M.size (deltas forward) > 1, M.keys (deltas forward)) `shouldBe` (True, M.keys (deltas swapped))
         M.elems (M.intersectionWith agree (deltas forward) (deltas swapped)) `shouldSatisfy` and
 
-    it "refuses two processes with no common basis" $ do
+    it "refuses two processes with no common basis, before solving either" $ do
         manager <- differenceManager
         (code, body) <- refused manager (ask climate ("bakery2", bread) ("bakery2", (aBreadM, pBreadM)) Nothing)
         (code, "kg and m3 measure different things" `isInfixOf` body) `shouldBe` (422, True)
+        -- The flour of the later release is off the path of the first bakery's bread, which only a solve would tell.
+        (offPath, offPathBody) <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery2", flour), ("bakery2", (aBreadM, pBreadM)))))
+        (offPath, "kg and m3 measure different things" `isInfixOf` offPathBody) `shouldBe` (422, True)
 
     it "gives no part between a process and itself" $ do
         manager <- differenceManager
@@ -204,18 +207,26 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         refusal <- refused manager (ask climate ("bakery", bread) ("bakery", bread) (Just (("bakery2", flour), ("bakery2", flour))))
         refusal `shouldBe` (422, "bakery2 is not on the path of bread in bakery.")
 
-    it "names the collection it reads the category from, and refuses to guess one" $ do
+    it "reads the category from the only collection that carries it, and refuses to guess between two" $ do
         manager <- differenceManager
-        answered <- differenceOf manager climate ("bakery", bread) ("bakery2", bread) Nothing
-        -- No collection of this instance is its default.
-        unnamed <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") Nothing (Just (UUID.toText climate)) Nothing Nothing Nothing Nothing Nothing Nothing)
-        (sdCollection answered, unnamed) `shouldBe` ("model", (400, "Name a method collection: this instance has no default one."))
+        let unnamed category = scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") Nothing (Just category) Nothing Nothing Nothing Nothing Nothing Nothing
+        -- Only « model » holds the located category, written here in capitals; both « co2 » and « model » hold the other.
+        alone <- answer manager (unnamed (T.toUpper (UUID.toText located)))
+        named <- differenceOf manager located ("bakery", bread) ("bakery2", bread) Nothing
+        (code, body) <- refused manager (unnamed (UUID.toText climate))
+        (sdCollection alone, sdGap alone, code, "co2, model" `isInfixOf` body) `shouldBe` ("model", sdGap named, 409, True)
 
-    it "refuses an unknown category and a scoring set" $ do
+    it "refuses an unknown category, a malformed one and a scoring set" $ do
         manager <- differenceManager
-        unknown <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing (Just "model") (Just (UUID.toText (UUID.fromWords 9 9 9 9))) Nothing Nothing Nothing Nothing Nothing Nothing)
-        total <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing (Just "model") (Just "Single") Nothing Nothing Nothing Nothing Nothing Nothing)
-        (unknown, total) `shouldBe` ((404, "00000009-0000-0009-0000-000900000009 is not an impact category of model."), (400, "The difference is split for one impact category; a scoring set's total is not split."))
+        let asked collection category = refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing collection (Just category) Nothing Nothing Nothing Nothing Nothing Nothing)
+        unknown <- asked (Just "model") (UUID.toText (UUID.fromWords 9 9 9 9))
+        malformed <- asked (Just "model") "climate"
+        totals <- traverse (`asked` "Single") [Just "model", Nothing]
+        (unknown, malformed, totals)
+            `shouldBe` ( (404, "Impact category 00000009-0000-0009-0000-000900000009 not found in method collection 'model'. Loaded method collections: co2, model, plain-indicators")
+                       , (400, "Invalid impact category UUID format")
+                       , replicate 2 (400, "The difference is split for one impact category; a scoring set's total is not split.")
+                       )
 
     it "withholds a side whose licence keeps its lines" $ do
         manager <- licencedDifferenceManager
@@ -246,7 +257,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
             unknown = String (UUID.toText (UUID.fromWords 9 9 9 9))
         oneSide <- mcpAnswer manager (mcpArgs bread [("open", half)])
         noCategory <- mcpAnswer manager (mcpArgs bread [("method", unknown)])
-        (oneSide, noCategory) `shouldBe` (Left "Name the pair to open on both sides, or neither.", Left "00000009-0000-0009-0000-000900000009 is not an impact category of model.")
+        (oneSide, noCategory) `shouldBe` (Left "Name the pair to open on both sides, or neither.", Left "Impact category 00000009-0000-0009-0000-000900000009 not found in method collection 'model'. Loaded method collections: co2, model, plain-indicators")
 
     it "refuses an open it cannot read, rather than answering without it" $ do
         manager <- differenceManager
