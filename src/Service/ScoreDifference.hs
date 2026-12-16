@@ -86,8 +86,11 @@ data Side = Shown SideLines | Withheld Text Double
 data Part = Part {ptLine :: LineName, ptBody :: PartBody}
     deriving (Eq, Show)
 
--- | A line named as the base side has it, or as the other side has it when only the other holds it.
-data LineName = OnLine Text (Maybe Compartment) LineRole | OnLink Text
+{- | A line named as the base side has it, or as the other side has it when
+only the other holds it; or a whole side, by the database whose licence
+withholds its lines.
+-}
+data LineName = OnLine Text (Maybe Compartment) LineRole | OnLink Text | WholeSide Text
     deriving (Eq, Show)
 
 data PartBody
@@ -164,7 +167,7 @@ explain scaleOf sides = filter (not . addsNothing . ptBody) $ case sides of
 
 -- | A side read alone: its lines all gone or all new, or its withheld end.
 alone :: (M.Map Text Double -> Double -> PartBody) -> (Double -> Double) -> Side -> [Part]
-alone _ sign (Withheld database end) = [Part (OnLink database) (WithheldPart database (sign end))]
+alone _ sign (Withheld database end) = [Part (WholeSide database) (WithheldPart database (sign end))]
 alone kind _ (Shown lines') = map (oneSided kind) (map (groupReading lines') (slGroups lines') ++ M.elems (linkReadings lines'))
 
 -- | A line as the split reads it, from a group of lines or from a link that answers none.
@@ -279,6 +282,8 @@ opening scaleOf k readings = do
 {- | A part that moves nothing: no contribution on any side it has, or a split
 whose two halves are both zero, as a line the two sides share unchanged.
 -}
+
+-- Exact equality is safe: a part dropped here moves the gap by 0 or an ulp, far inside the 1e-9 budget.
 addsNothing :: PartBody -> Bool
 addsNothing = \case
     Added _ c -> c == 0

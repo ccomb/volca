@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Splitting the gap between two processes' scores onto their paired lines.
 
@@ -13,7 +14,7 @@ import qualified Data.Text as T
 import qualified Data.UUID.V5 as V5
 import Test.Hspec
 import Test.Hspec.QuickCheck (prop)
-import Test.QuickCheck (Gen, choose, elements, forAll, listOf1)
+import Test.QuickCheck (Gen, choose, elements, forAll, listOf1, oneof)
 
 import API.Types (LineRole (..))
 import Service.Compare (LineGroup (..), Sides (..))
@@ -196,8 +197,9 @@ spec = describe "Service.ScoreDifference" $ do
 
         it "gives a withheld side as one part and the other side lines as added" $ do
             let other = side [group "steel" input [("kg", 2)] [0], group "zinc" input [("kg", 1)] [1]] [(0, 1.0), (1, 0.5)] []
-            map ptBody (explain atScaleOne (Sides (Withheld "lic" 2.0) (Shown other)))
-                `shouldBe` [WithheldPart "lic" (-2.0), Added (M.fromList [("kg", 2)]) 1.0, Added (M.fromList [("kg", 1)]) 0.5]
+                parts = explain atScaleOne (Sides (Withheld "lic" 2.0) (Shown other))
+            map ptBody parts `shouldBe` [WithheldPart "lic" (-2.0), Added (M.fromList [("kg", 2)]) 1.0, Added (M.fromList [("kg", 1)]) 0.5]
+            take 1 (map ptLine parts) `shouldBe` [WholeSide "lic"]
 
     describe "summary" $ do
         let part = Part (OnLink "x")
@@ -214,22 +216,39 @@ spec = describe "Service.ScoreDifference" $ do
 
     describe "exactness" $
         prop "sums every part to the difference of the two sides contributions" $
-            forAll (listOf1 pairGen) $ \pairs ->
-                let n = length pairs
-                    names = [T.pack ("flow " <> show i) | i <- [1 .. n]]
+            forAll (listOf1 lineGen) $ \generated ->
+                let named = zip [T.pack ("flow " <> show i) | i <- [1 :: Int ..]] generated
                     sideOf pick =
-                        side
-                            [group name input [("kg", q)] [i] | (i, name, p) <- zip3 [0 ..] names pairs, let (q, _) = pick p]
-                            [(i, c) | (i, p) <- zip [0 ..] pairs, let (_, c) = pick p]
-                            []
+                        let held = [(name, l) | (name, entry) <- named, Just l <- [pick entry]]
+                         in side
+                                [group name input [(unit, q)] [i] | (i, (name, (unit, q, _))) <- zip [0 ..] held]
+                                [(i, c) | (i, (_, (_, _, c))) <- zip [0 ..] held]
+                                []
                     lines' = Sides (sideOf fst) (sideOf snd)
-                    halves = [amountPart (splitCore k) + supplierPart (splitCore k) | SplitPart k <- bodies lines']
-                    expected = sum [c1 - c0 | ((_, c0), (_, c1)) <- pairs]
-                    scale = max 1 (sum [abs c0 + abs c1 | ((_, c0), (_, c1)) <- pairs])
-                 in abs (sum halves - expected) <= 1e-12 * scale
+                    parts = explain atScaleOne (shown lines')
+                    contributionsOf pick = sum [c | entry <- generated, Just (_, _, c) <- [pick entry]]
+                    expected = contributionsOf snd - contributionsOf fst
+                    scale = max 1 (sum [abs c | (b, o) <- generated, Just (_, _, c) <- [b, o]])
+                    halvesAgree =
+                        and
+                            [ abs (amountPart k + supplierPart k - (c1 - c0)) <= 1e-12 * max 1 (abs c0 + abs c1)
+                            | SplitPart split <- map ptBody parts
+                            , let k = splitCore split
+                            , let Sides c0 c1 = coreContributions k
+                            ]
+                 in halvesAgree && abs (sum (map partDelta parts) - expected) <= 1e-12 * scale
   where
     -- Amounts kept between 0.5 and 5 in size: the two halves cancel badly as an amount nears 0.
     amountGen :: Gen Double
     amountGen = (*) <$> elements [-1, 1] <*> choose (0.5, 5)
-    pairGen :: Gen ((Double, Double), (Double, Double))
-    pairGen = (\q0 c0 q1 c1 -> ((q0, c0), (q1, c1))) <$> amountGen <*> choose (-10, 10) <*> amountGen <*> choose (-10, 10)
+    lineOn :: Text -> Gen (Text, Double, Double)
+    lineOn unit = (unit,,) <$> amountGen <*> choose (-10, 10)
+    -- A line on both sides in one unit, on both in two units, or on one side only.
+    lineGen :: Gen (Maybe (Text, Double, Double), Maybe (Text, Double, Double))
+    lineGen =
+        oneof
+            [ (,) <$> (Just <$> lineOn "kg") <*> (Just <$> lineOn "kg")
+            , (,) <$> (Just <$> lineOn "kg") <*> (Just <$> lineOn "g")
+            , (\b -> (Just b, Nothing)) <$> lineOn "kg"
+            , (\o -> (Nothing, Just o)) <$> lineOn "kg"
+            ]
