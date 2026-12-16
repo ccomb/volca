@@ -50,6 +50,11 @@ module Database.Allocation (
     blockWeights,
     KeyBasis (..),
     blockBasis,
+    BlockShares (..),
+    blockShares,
+    weighedShares,
+    dividedAsWritten,
+    piecesByKey,
     sharesOverridden,
     PropertyRefusal (..),
     propertyName,
@@ -62,6 +67,7 @@ module Database.Allocation (
 import Control.Applicative ((<|>))
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd, nubOrdOn)
+import qualified Data.IntMap.Strict as IM
 import Data.List (find, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
@@ -446,6 +452,70 @@ blockBasis cfg unitDB products = case blockWeights cfg unitDB products of
         Just (StatedPrice _) -> True
         Just (DeducedFromShare _) -> False
         Nothing -> False
+
+{- | How the products of a block kept whole are weighed in the file, the
+way every writer of such a block weighs them ('blockBasis'): by the prices
+they state, else by the shares they declare. Nothing for an activity whose
+shares are already applied to its lines, which a share written again would
+divide a second time on reading. The shares are written as they are, not
+scaled to 100 %: "ILCD.Parser" applies them as declared.
+-}
+data BlockShares
+    = WeighedBy !KeyBasis !(IM.IntMap Double)
+    | Unweighed !Text
+    deriving (Eq, Show)
+
+blockShares :: UnitConfig -> UnitDB -> Activity -> Maybe BlockShares
+blockShares cfg unitDB act
+    | not (any isCoproduct (nonPlainExchanges act)) = Nothing
+    | otherwise = Just (either Unweighed weighed (blockBasis cfg unitDB (map snd products)))
+  where
+    products :: [(Int, Exchange)]
+    products = filter (exchangeIsProductOutput . snd) (zip [0 ..] (exchanges act))
+
+    weighed :: (KeyBasis, [Double]) -> BlockShares
+    weighed (basis, shares) = WeighedBy basis (IM.fromList (zip (map fst products) shares))
+
+-- | The shares a process writes, by the positions of its lines: none but a weighed block's.
+weighedShares :: Maybe BlockShares -> IM.IntMap Double
+weighedShares found = case found of
+    Just (WeighedBy _ shares) -> shares
+    Just (Unweighed _) -> IM.empty
+    Nothing -> IM.empty
+
+{- | A block weighed in the file ('blockShares'), divided by the shares the
+file states: one process per product, each line taking that product's share.
+This is what a reader dividing the file by its declared shares computes, and
+what an export computes a chain through the block with. Nothing for a process
+that is no weighed block, and for two blocks a division by product would
+misread: a waste treatment, whose pieces would each keep its reference input
+beside their product, and a block one of whose shared products states no
+amount, whose piece would count a run of the block as one unit of nothing.
+-}
+dividedAsWritten :: UnitConfig -> UnitDB -> Activity -> Maybe (NonEmpty Activity)
+dividedAsWritten cfg unitDB act = case blockShares cfg unitDB act of
+    Just (WeighedBy _ shares)
+        | not (any (\ex -> exchangeIsReference ex && exchangeIsInput ex) (exchanges act))
+        , and [exchangeAmount ex /= 0 | (i, ex) <- zip [0 ..] (exchanges act), Just share <- [IM.lookup i shares], share /= 0] ->
+            Just (allocate Allocating{alKey = Declared, alUnitConfig = cfg, alUnitDB = unitDB} act{activityLines = packExchanges (zipWith (declaring shares) [0 ..] (exchanges act))})
+    Just (WeighedBy _ _) -> Nothing
+    Just (Unweighed _) -> Nothing
+    Nothing -> Nothing
+  where
+    -- The share the file states replaces any the product declares: the prices may have weighed it otherwise.
+    declaring :: IM.IntMap Double -> Int -> Exchange -> Exchange
+    declaring shares i ex = case (ex, IM.lookup i shares) of
+        (TechnosphereExchange{}, Just share) -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))}
+        _ -> ex
+
+{- | The pieces of divided blocks by their keys, or the block that names one
+product on two rows: two pieces keyed alike, of which a map would keep one
+inventory in silence.
+-}
+piecesByKey :: [((UUID, UUID), Activity)] -> Either Text (M.Map (UUID, UUID) Activity)
+piecesByKey divided = case M.elems (M.filter ((> 1) . NE.length) (M.fromListWith (<>) [(k, pure act) | (k, act) <- divided])) of
+    [] -> Right (M.fromList divided)
+    clash : _ -> Left (activityName (NE.head clash) <> " names one product on two rows: its pieces cannot be told apart")
 
 -- | Whether a product declares a share the weights written in its place do not give it.
 sharesOverridden :: [Double] -> [Exchange] -> Bool

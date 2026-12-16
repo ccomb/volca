@@ -143,7 +143,7 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Database.Allocation (KeyBasis (..), blockBasis, isCoproduct, productsMade, sharesOverridden)
+import Database.Allocation (BlockShares (..), KeyBasis (..), blockShares, producerKeyOf, productsMade, sharesOverridden, weighedShares)
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
@@ -370,7 +370,7 @@ filesWith opts formulas db = sortOn fst (processes ++ flows ++ flowProps ++ unit
     results = M.fromList [(aggregatedKey key, agResults a) | (key, a) <- M.toList (woAggregates opts)] `M.union` woUnitResults opts
 
     processes =
-        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML ProcessWritten{pwExport = processExport formulas pair, pwImpacts = M.findWithDefault [] pair results, pwDataset = dsUUID, pwDeclarations = woDeclarations opts, pwShares = weighedShares (blockShares (woUnits opts) (sdbUnits db) act)} act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
+        [ ("processes/" <> uuidStr dsUUID <> ".xml", render (processXML ProcessWritten{pwExport = processExport formulas pair, pwImpacts = M.findWithDefault [] pair results, pwDataset = dsUUID, pwDeclarations = woDeclarations opts, pwBlock = blockShares (woUnits opts) (sdbUnits db) act} act{activityLines = packExchanges (zipWith (placed pair) [0 ..] (exchanges act))}))
         | (pair, act) <- M.toAscList (sdbActivities db)
         , let dsUUID = ilcdProcessUUID shared pair
         ]
@@ -662,7 +662,14 @@ lifeCycleModels opts formulas db (AtValues scenario) =
     shared = sharedActivityUUIDs db
 
     placed :: (UUID, UUID) -> Int -> Exchange -> Exchange
-    placed = placedLine opts db
+    placed = placedLine opts db . writtenKey
+
+    {- The process a member of a chain is written as: itself, or the block
+    kept whole whose product it makes, when the chain was computed with the
+    block divided. Its instance keeps the member's own factor, so a block
+    makes each product the chain buys of it by an instance of its own. -}
+    writtenKey :: (UUID, UUID) -> (UUID, UUID)
+    writtenKey key = fromMaybe key (producerKeyOf (sdbActivities db) key)
 
     outcomes :: [((UUID, UUID), Either Text [Text])]
     outcomes = [(key, modelFor key factors) | (key, Aggregate{agModel = Just factors}) <- M.toAscList (woAggregates opts)]
@@ -671,10 +678,10 @@ lifeCycleModels opts formulas db (AtValues scenario) =
     refused = [nameOf key <> ": " <> why | (key, Left why) <- outcomes]
 
     nameOf :: (UUID, UUID) -> Text
-    nameOf key = maybe (processRefText (uncurry ProcessRef key)) activityName (M.lookup key (sdbActivities db))
+    nameOf key = maybe (processRefText (uncurry ProcessRef key)) activityName (M.lookup (writtenKey key) (sdbActivities db))
 
     activityOf :: (UUID, UUID) -> Either Text Activity
-    activityOf key = maybe (Left ("its chain reaches " <> processRefText (uncurry ProcessRef key) <> ", which the package does not hold")) Right (M.lookup key (sdbActivities db))
+    activityOf key = maybe (Left ("its chain reaches " <> processRefText (uncurry ProcessRef key) <> ", which the package does not hold")) Right (M.lookup (writtenKey key) (sdbActivities db))
 
     modelFor :: (UUID, UUID) -> M.Map (UUID, UUID) Double -> Either Text [Text]
     modelFor root factors = do
@@ -683,7 +690,8 @@ lifeCycleModels opts formulas db (AtValues scenario) =
         links <- concat <$> traverse (linksOf root twin index) acts
         mapM_ (aloneOnItsSide (byIdOf twin acts)) links
         allConnected links
-        instances <- traverse (\(key, act) -> Instance (M.findWithDefault 0 key index) (M.findWithDefault 0 key factors) key <$> settingsOf key act) acts
+        mapM_ (sharesFollow . fst) acts
+        instances <- traverse (\(key, act) -> Instance (M.findWithDefault 0 key index) (M.findWithDefault 0 key factors) (writtenKey key) <$> settingsOf key act) acts
         pure (modelXML root (groupInOrder [(cnUpstream c, c) | c <- links]) (withTwin twin acts instances))
       where
         members :: [(UUID, UUID)]
@@ -738,7 +746,8 @@ lifeCycleModels opts formulas db (AtValues scenario) =
                 , Just found <- [M.lookup supplier index]
                 , let there = if supplier == root then fromMaybe found twin else found
                       heres = M.findWithDefault 0 key index : [t | key == root, Just t <- [twin]]
-                      link = case [exchangeIsInput r | Just s <- [M.lookup supplier (sdbActivities db)], r <- nonPlainExchanges s, exchangeIsReference r, exchangeFlowId r == exchangeFlowId ex] of
+                      made = writtenKey supplier
+                      link = case [exchangeIsInput r | Just s <- [M.lookup made (sdbActivities db)], (_, r) <- productsMade (snd made) s, exchangeFlowId r == exchangeFlowId ex] of
                         [supplierInput]
                             | supplierInput == exchangeIsInput ex -> Left ("both ends of " <> EF.flowName db ex <> " between " <> nameOf supplier <> " and " <> activityName act <> " are written as " <> (if supplierInput then "inputs" else "outputs"))
                             | supplierInput -> Right [Connection here (exchangeFlowId ex) there "" | here <- heres]
@@ -776,12 +785,22 @@ lifeCycleModels opts formulas db (AtValues scenario) =
             AsInput -> "an input"
             AsOutput -> "an output"
 
+    -- A block states its shares as numbers: values moving them leave its written process divided otherwise than the chain. The scenario holds the processes the values move.
+    sharesFollow :: (UUID, UUID) -> Either Text ()
+    sharesFollow member =
+        let key = writtenKey member
+            sharesOf act = weighedShares (blockShares (woUnits opts) (sdbUnits db) act)
+         in case (M.lookup key (sdbActivities db), M.lookup key (sdbActivities scenario)) of
+                (Just act, Just moved) | sharesOf act /= sharesOf moved -> Left ("the values move the shares of the products of " <> activityName act <> ", which its written process states as numbers")
+                _ -> Right ()
+
     {- The values of the scenario that differ from the written process's own,
     by the names it writes; refused when a line would not follow them as the
     scenario moves it. -}
     settingsOf :: (UUID, UUID) -> Activity -> Either Text [(Text, Double)]
-    settingsOf key act = do
-        let written = peParameters (processExport formulas key)
+    settingsOf member act = do
+        let key = writtenKey member
+            written = peParameters (processExport formulas key)
             atScenario = maybe M.empty activityParameters (M.lookup key (sdbActivities scenario))
             overrides =
                 M.fromList
@@ -1301,8 +1320,8 @@ data ProcessWritten = ProcessWritten
     , pwDataset :: !UUID
     -- ^ The dataset UUID 'ilcdProcessUUID' assigned it
     , pwDeclarations :: !(Maybe Declarations)
-    , pwShares :: !(IM.IntMap Double)
-    -- ^ The share of each product of a block kept whole, by the position of its line ('blockShares')
+    , pwBlock :: !(Maybe BlockShares)
+    -- ^ How a block kept whole is weighed ('blockShares')
     }
 
 {- | Render one ILCD process dataset for an activity, under the dataset UUID
@@ -1312,7 +1331,7 @@ matching @referenceToReferenceFlow@; remaining exchanges follow in their list
 order, so the parser reads them back in the same order it would re-serialize.
 -}
 processXML :: ProcessWritten -> Activity -> [Text]
-processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations, pwShares = shares} act =
+processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations, pwBlock = block} act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
     , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\"" <> extension <> " version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
@@ -1338,10 +1357,10 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
         ++ parametersBlock (peParameters written)
         ++ [ "  </processInformation>"
            ]
-        ++ modellingBlock (activityNativeType act) declarations
+        ++ modellingBlock (activityNativeType act) (approachOf =<< block) declarations
         ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
-        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) (IM.lookup i shares) i ex) indexedExchanges
+        ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) (allocationOf i) i ex) indexedExchanges
         ++ ["  </exchanges>"]
         ++ impactsBlock impacts
         ++ ["</processDataSet>"]
@@ -1365,6 +1384,20 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
     spellings :: M.Map Text Text
     spellings = M.fromList [(T.toLower name, name) | name <- M.keys (peParameters written)]
 
+    shares :: IM.IntMap Double
+    shares = weighedShares block
+
+    {- A product states its own share; every other line of a weighed block
+    states each product's, so that a reader dividing it line by line divides
+    it as the products' shares do, where a line stating none would go whole to
+    every product. -}
+    allocationOf :: Int -> Allocated
+    allocationOf i = case IM.lookup i shares of
+        Just own -> OwnShare own
+        Nothing
+            | IM.null shares -> NotAllocated
+            | otherwise -> SharedBy (IM.toList shares)
+
     refIdx :: Int
     refIdx = case [i | (i, ex) <- indexedExchanges, exchangeIsReference ex] of
         (i : _) -> i
@@ -1377,8 +1410,8 @@ states its share of the block as allocated to itself, the one form
 "ILCD.Parser" reads, rounded to the schema's percentage and kept whole in the
 extension slot when that changes it.
 -}
-exchangeXML :: Maybe Text -> Maybe Double -> Int -> Exchange -> [Text]
-exchangeXML variable share i ex =
+exchangeXML :: Maybe Text -> Allocated -> Int -> Exchange -> [Text]
+exchangeXML variable allocated i ex =
     [ "    <exchange dataSetInternalID=\"" <> T.pack (show i) <> "\">"
     , attrOnly "referenceToFlowDataSet" [("refObjectId", uuidText (exchangeFlowId ex)), ("type", "flow data set")]
     ]
@@ -1389,7 +1422,7 @@ exchangeXML variable share i ex =
            , elem' "resultingAmount" amount
            ]
         ++ foldMap spreadXML (exchangeILCDSpread variable ex)
-        ++ foldMap (\p -> ["      <allocations>", attrOnly "allocation" [("internalReferenceToCoProduct", T.pack (show i)), ("allocatedFraction", formatDouble (schemaPercent p))], "      </allocations>"]) share
+        ++ allocationsXML
         ++ shown
         ++ extensionBlock (kept ++ [attrElem "volca:allocatedFraction" [("xmlns:volca", extensionNamespace)] (formatDouble p) | Just p <- [share], schemaPercent p /= p])
         ++ ["    </exchange>"]
@@ -1397,6 +1430,38 @@ exchangeXML variable share i ex =
     direction = if exchangeIsInput ex then "Input" else "Output"
     amount = formatDouble (exchangeAmount ex)
     CommentLines{clShown = shown, clKept = kept} = commentBlock (exchangeComment ex)
+
+    share :: Maybe Double
+    share = case allocated of
+        OwnShare p -> Just p
+        SharedBy _ -> Nothing
+        NotAllocated -> Nothing
+
+    allocationsXML :: [Text]
+    allocationsXML = case allocated of
+        OwnShare p -> ["      <allocations>", allocationXML (i, p), "      </allocations>"]
+        SharedBy products -> ["      <allocations>"] ++ map allocationXML products ++ ["      </allocations>"]
+        NotAllocated -> []
+
+    allocationXML :: (Int, Double) -> Text
+    allocationXML (product', p) = attrOnly "allocation" [("internalReferenceToCoProduct", T.pack (show product')), ("allocatedFraction", formatDouble (schemaPercent p))]
+
+-- | What a line of a process states of its block's shares.
+data Allocated
+    = -- | A product's own share of its block, which "ILCD.Parser" reads
+      OwnShare !Double
+    | -- | Each product's share of a line the products share, by the products' positions
+      SharedBy ![(Int, Double)]
+    | NotAllocated
+
+{- | The approach a weighed block declares: shares assigned explicitly, the
+numbers its lines state. Prices are not written, so a block weighed by them
+reads back weighed by its shares, and says so from the first write.
+-}
+approachOf :: BlockShares -> Maybe Text
+approachOf = \case
+    WeighedBy _ _ -> Just "Allocation - other explicit assignment"
+    Unweighed _ -> Nothing
 
 {- | An exchange's distribution as ILCD's fields write it, around its mean
 amount as written: the amount, or 1 for an amount a parameter multiplies.
@@ -1487,36 +1552,6 @@ extensionBlock :: [Text] -> [Text]
 extensionBlock [] = []
 extensionBlock kept = ["      <common:other>"] ++ kept ++ ["      </common:other>"]
 
-{- | How the products of a block kept whole are weighed in the file, the
-way every writer of such a block weighs them ('blockBasis'): by the prices
-they state, else by the shares they declare. Nothing for an activity whose
-shares are already applied to its lines, which a share written again would
-divide a second time on reading. The shares are written as they are, not
-scaled to 100 %: "ILCD.Parser" applies them as declared.
--}
-data BlockShares
-    = WeighedBy !KeyBasis !(IM.IntMap Double)
-    | Unweighed !Text
-    deriving (Eq, Show)
-
-blockShares :: UnitConfig -> UnitDB -> Activity -> Maybe BlockShares
-blockShares cfg unitDB act
-    | not (any isCoproduct (nonPlainExchanges act)) = Nothing
-    | otherwise = Just (either Unweighed weighed (blockBasis cfg unitDB (map snd products)))
-  where
-    products :: [(Int, Exchange)]
-    products = filter (exchangeIsProductOutput . snd) (zip [0 ..] (exchanges act))
-
-    weighed :: (KeyBasis, [Double]) -> BlockShares
-    weighed (basis, shares) = WeighedBy basis (IM.fromList (zip (map fst products) shares))
-
--- | The shares a process writes, by the positions of its lines: none but a weighed block's.
-weighedShares :: Maybe BlockShares -> IM.IntMap Double
-weighedShares = \case
-    Just (WeighedBy _ shares) -> shares
-    Just (Unweighed _) -> IM.empty
-    Nothing -> IM.empty
-
 {- | What writing the blocks kept whole says: those nothing weighs, written
 without shares; those weighed by their prices and not their shares; those
 whose shares do not add up to the 100 % the schema asks; those whose shares
@@ -1530,6 +1565,7 @@ blockNotes cfg db =
         <> noted Changed "blocks of several products state shares adding up to other than the 100 % the schema asks, written as declared:" [name <> " (" <> T.pack (show total) <> " %)" | (_, name, WeighedBy _ shares) <- blocks, let total = sum (IM.elems shares), abs (total - 100) > 0.01]
         <> noted Changed "blocks of several products state a share with more digits than the schema's percentage holds, written rounded and kept whole in an extension that other tools may not read:" [name | (_, name, WeighedBy _ shares) <- blocks, any (\p -> schemaPercent p /= p) (IM.elems shares)]
         <> noted Changed "blocks of several products declare a share by a formula, which the schema has no place for, written at the share's value:" [name | (act, name, WeighedBy basis _) <- blocks, basis /= FromPrices, any (isJust . dsFormula) (mapMaybe exchangeDeclaredShare (productsOf act))]
+        <> noted Changed "blocks of several products take one of their own products, a line that a reader dividing a block line by line may read as a product's share rather than the line's, and keep whole:" [name | (act, name, WeighedBy _ _) <- blocks, any (\ex -> not (exchangeIsProductOutput ex) && exchangeFlowId ex `elem` map exchangeFlowId (productsOf act)) (exchanges act)]
   where
     blocks :: [(Activity, Text, BlockShares)]
     blocks = [(act, activityName act, b) | act <- M.elems (sdbActivities db), Just b <- [blockShares cfg (sdbUnits db) act]]
@@ -1566,16 +1602,19 @@ lists five types; another format's label (SimaPro @Type@, an EcoSpold
 @activityType@) is none of them and is left out rather than written where it
 does not belong. Omitted when there is nothing to write.
 -}
-modellingBlock :: Maybe NativeActivityType -> Maybe Declarations -> [Text]
-modellingBlock nt declarations
+modellingBlock :: Maybe NativeActivityType -> Maybe Text -> Maybe Declarations -> [Text]
+modellingBlock nt approach declarations
     | null inner = []
     | otherwise = ["  <modellingAndValidation>"] ++ inner ++ ["  </modellingAndValidation>"]
   where
     inner :: [Text]
     inner =
-        concat [["    <LCIMethodAndAllocation>", elem' "typeOfDataSet" label, "    </LCIMethodAndAllocation>"] | Just label <- [nativeTypeLabel nt], label `elem` ilcdProcessTypes]
+        (if null method then [] else ["    <LCIMethodAndAllocation>"] ++ method ++ ["    </LCIMethodAndAllocation>"])
             ++ foldMap (foldMap reviewBlock . reviewOf . dcProfile) declarations
             ++ foldMap (complianceBlock . complianceSystems . dcProfile) declarations
+
+    method :: [Text]
+    method = [elem' "typeOfDataSet" label | Just label <- [nativeTypeLabel nt], label `elem` ilcdProcessTypes] ++ [elem' "LCIMethodApproaches" a | Just a <- [approach]]
 
 {- | @<validation>@: the review of a primary dataset, its five quality
 indicators each in words and in a score, its reviewers and its report.

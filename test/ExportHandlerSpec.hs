@@ -57,7 +57,7 @@ import System.FilePath (takeBaseName, takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (buildFromSimple, drained, install, kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
-import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeAmount, exchangeIsReference, exchanges, noDocumentation, packExchanges, withAmount, withFormula)
+import Types (Acceptance (..), Activity (..), Attribution (..), BioDirection (..), BiosphereFlow (..), Compartment (..), DeclaredShare (..), Exchange (..), ExchangeFormula (..), FileReading (..), GeographyPolicy (..), Licence (..), Medium (..), NativeActivityType (..), OwnLicence (..), Parameter (..), ParameterDefinition (..), Permission (..), ProductShare (..), Reading (..), ReferenceConvention (..), Release (..), Requirement (..), SimpleDatabase (..), SupplierClaim (..), TechRole (..), exchangeAmount, exchangeIsReference, exchanges, noDocumentation, packExchanges, withAmount, withFormula)
 import UnitConversion (defaultUnitConfig)
 import Zip (zipFiles)
 
@@ -426,6 +426,62 @@ boxesForWashing db = db{sdbActivities = M.adjust (\a -> a{activityLines = packEx
 takenTwice :: SimpleDatabase -> SimpleDatabase
 takenTwice db = db{sdbActivities = M.adjust (\a -> a{activityLines = packExchanges (exchanges a <> [linked granulate (techInput granulateFlow 0.01)])}) (part, partFlow) (sdbActivities db)}
 
+{- | A mill kept whole, as a database read without allocation holds it: 0.8 kg
+of flour at 80 % and 0.2 kg of bran at 20 %, for 10 kg of carbon dioxide. A
+bakery buys 1 kg of the flour, a feed mill 1 kg of the bran, a mixer both,
+each emitting 1 kg: a kilogram of either product carries 10 kg.
+-}
+millDatabase :: SimpleDatabase
+millDatabase =
+    boxDatabase
+        { sdbActivities =
+            M.fromList
+                [ ((mill, flour), mkActivity (UUID.toText mill) [(reference flour){techAmount = 0.8, techShare = declared 80}, (reference bran){techAmount = 0.2, techRole = Coproduct, techShare = declared 20}, emitting 10])
+                , made bakery bread [linked mill (techInput flour 1), emitting 1]
+                , made feedMill feed [linked mill (techInput bran 1), emitting 1]
+                , made mixer mix [linked mill (techInput flour 1), linked mill (techInput bran 1), emitting 1]
+                ]
+        , sdbTechFlows = M.fromList [(f, mkTechFlow f (UUID.toText f)) | f <- [flour, bran, bread, feed, mix]]
+        }
+  where
+    declared :: Double -> Maybe ProductShare
+    declared p = Just (ShareDeclared (DeclaredShare p Nothing Nothing))
+
+-- | The files of the export of a process of a database, with its aggregated dataset and its model.
+millChain :: SimpleDatabase -> (UUID.UUID, UUID.UUID) -> IO [(FilePath, BL.ByteString)]
+millChain db asked = millChainAt db asked []
+
+-- | 'millChain', the model at the values given.
+millChainAt :: SimpleDatabase -> (UUID.UUID, UUID.UUID) -> [ParameterValue] -> IO [(FilePath, BL.ByteString)]
+millChainAt db asked values = do
+    dbm <- handManager (const db)
+    res <- traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText asked :| []) (Just "plain-indicators") (Just (ModelsRequest values)) Nothing)}))
+    either (\e -> fail ("expected an export, got " <> show (errHTTPCode e) <> " " <> show (errBody e))) (pure . unzipped . getResponse) res
+
+-- | The carbon dioxide the one aggregated dataset of an export emits, to the ninth digit.
+carbonOf :: [(FilePath, BL.ByteString)] -> Maybe Double
+carbonOf files = case [xml | (path, bytes) <- files, "processes/" `isPrefixOf` path, let xml = T.decodeUtf8 (BL.toStrict bytes), "<typeOfDataSet>LCI result</typeOfDataSet>" `T.isInfixOf` xml] of
+    [xml] -> roundedTo 9 . read . T.unpack . T.takeWhile (/= '<') . T.drop (T.length "<meanAmount>") . snd . T.breakOn "<meanAmount>" <$> carbonLine xml
+    _ -> Nothing
+  where
+    carbonLine xml = case filter (T.isInfixOf (UUID.toText carbon)) (drop 1 (T.splitOn "<exchange " xml)) of
+        [line] -> Just line
+        _ -> Nothing
+
+roundedTo :: Int -> Double -> Double
+roundedTo digits x = fromIntegral (round (x * 10 ^ digits) :: Integer) / 10 ^ digits
+
+mill, flour, bran, bakery, bread, feedMill, feed, mixer, mix :: UUID.UUID
+mill = UUID.fromWords 12 0 0 7
+flour = UUID.fromWords 12 0 1 7
+bran = UUID.fromWords 12 0 1 8
+bakery = UUID.fromWords 12 0 0 9
+bread = UUID.fromWords 12 0 1 9
+feedMill = UUID.fromWords 12 0 0 10
+feed = UUID.fromWords 12 0 1 10
+mixer = UUID.fromWords 12 0 0 11
+mix = UUID.fromWords 12 0 1 11
+
 box, boxFlow, part, partFlow, granulate, granulateFlow, washing, washingFlow, credit, creditFlow, bin, wasteFlow, carbon :: UUID.UUID
 box = UUID.fromWords 12 0 0 1
 boxFlow = UUID.fromWords 12 0 1 1
@@ -680,6 +736,48 @@ spec = do
 
         it "refuses a model without the collection that scores its aggregated dataset" $
             (statusOf <$> exportAs (asking "ilcd"){derAggregates = Just (AggregatesRequest (sampleB :| []) Nothing (Just (ModelsRequest [])) Nothing)}) `shouldReturn` Just 400
+
+    describe "a chain through a block of several products kept whole" $ do
+        it "computes the chain with the block divided as its file states its shares" $ do
+            (carbonOf <$> millChain millDatabase (bakery, bread)) `shouldReturn` Just 11
+            (carbonOf <$> millChain millDatabase (feedMill, feed)) `shouldReturn` Just 11
+
+        it "takes the whole block in the model, as many times as the chain runs it, from the product the chain buys" $ do
+            files <- millChain millDatabase (feedMill, feed)
+            let models = [T.decodeUtf8 (BL.toStrict bytes) | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path]
+            [(ref, roundedTo 9 factor) | model <- models, (ref, factor) <- modelInstances model] `shouldBe` [(UUID.toText feedMill, 1), (UUID.toText mill, 5)]
+            [c | model <- models, c <- modelConnections model] `shouldBe` [(Just mill, bran, Just feedMill)]
+            schemaErrors [(path, BL.toStrict bytes) | (path, bytes) <- files] >>= (`shouldBe` "")
+
+        it "takes the block once for each of its products the chain buys" $ do
+            files <- millChain millDatabase (mixer, mix)
+            carbonOf files `shouldBe` Just 21
+            [roundedTo 9 factor | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, (ref, factor) <- modelInstances (T.decodeUtf8 (BL.toStrict bytes)), ref == UUID.toText mill] `shouldBe` [1.25, 5]
+
+        it "divides the block at the values asked, which move what the chain buys of it" $ do
+            let byWeight db = db{sdbActivities = M.insert (feedMill, feed) (snd (made feedMill feed [linked mill (withFormula (Just (ExchangeFormula Nothing "weight")) (techInput bran 1)), emitting 1])){activityParameters = M.singleton "weight" (Parameter (InputParameter 1 Nothing) Nothing "")} (sdbActivities db)}
+            files <- millChainAt (byWeight millDatabase) (feedMill, feed) [ParameterValue (Just (processIdText (feedMill, feed))) "weight" 2]
+            carbonOf files `shouldBe` Just 21
+            [roundedTo 9 factor | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, (ref, factor) <- modelInstances (T.decodeUtf8 (BL.toStrict bytes)), ref == UUID.toText mill] `shouldBe` [10]
+
+        it "refuses values that move a line of the block, which only its division could follow" $ do
+            -- The mill's carbon dioxide follows a parameter of the database.
+            let byYield db = db{sdbParameters = M.singleton "yield" (Parameter (InputParameter 1 Nothing) Nothing ""), sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex || isProduct ex then ex else withFormula (Just (ExchangeFormula Nothing "10 * yield")) ex | ex <- exchanges a]}) (mill, flour) (sdbActivities db)}
+                isProduct ex = case ex of
+                    TechnosphereExchange{techRole = Coproduct} -> True
+                    _ -> False
+            dbm <- handManager (const (byYield millDatabase))
+            res <- runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText (feedMill, feed) :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue Nothing "yield" 2])) Nothing)}))
+            statusOf res `shouldBe` Just 400
+
+        it "declares how the block is divided, and each product's share on every line the products share" $ do
+            files <- millChain millDatabase (feedMill, feed)
+            case [xml | (path, bytes) <- files, path == "processes/" <> UUID.toString mill <> ".xml", let xml = T.decodeUtf8 (BL.toStrict bytes)] of
+                [xml] -> do
+                    T.count "<LCIMethodApproaches>Allocation - other explicit assignment</LCIMethodApproaches>" xml `shouldBe` 1
+                    -- Each product its own share, the carbon dioxide both.
+                    sort [read (T.unpack (T.takeWhile (/= '"') chunk)) :: Double | chunk <- drop 1 (T.splitOn "allocatedFraction=\"" xml)] `shouldBe` [20, 20, 80, 80]
+                other -> expectationFailure ("expected the mill's file, got " <> show (length other))
 
     describe "exportDatabaseHandler (HTTP error mapping)" $ do
         it "returns 404 when the database is not loaded" $ do
