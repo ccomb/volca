@@ -101,9 +101,9 @@ data PartBody
       Added (M.Map Text Double) Double
     | Removed (M.Map Text Double) Double
     | SplitPart Split
-    | -- | The contributions on each side, and why they are not split.
-      Unsplit (Sides Double) UnsplitReason
-    | -- | The database, and the contributions on each side: the end of the side it withholds, 0 on the other.
+    | -- | The amounts by unit and the contributions on each side, and why they are not split.
+      Unsplit (Sides (M.Map Text Double)) (Sides Double) UnsplitReason
+    | -- | The database, and the contributions on each side: the end of a side it withholds, 0 on a side it does not.
       WithheldPart Text (Sides Double)
     deriving (Eq, Show)
 
@@ -149,7 +149,7 @@ partDelta part = case ptBody part of
     Added _ c -> c
     Removed _ c -> negate c
     SplitPart split -> difference (coreContributions (splitCore split))
-    Unsplit contributions _ -> difference contributions
+    Unsplit _ contributions _ -> difference contributions
     WithheldPart _ contributions -> difference contributions
   where
     difference :: Sides Double -> Double
@@ -166,6 +166,7 @@ the base supplier's, when the two have a common basis.
 explain :: (Sides ProcessAt -> Maybe Double) -> Sides Side -> [Part]
 explain scaleOf sides = filter (not . addsNothing . ptBody) $ case sides of
     Sides (Shown base) (Shown other) -> paired scaleOf (Sides base other)
+    Sides (Withheld base end0) (Withheld other end1) | base == other -> [Part (WholeSide base) (WithheldPart base (Sides end0 end1))]
     Sides base other -> alone Removed (`Sides` 0) base ++ alone Added (Sides 0) other
 
 -- | A side read alone: its lines all gone or all new, or its withheld end on its own side.
@@ -246,7 +247,7 @@ paired scaleOf lines' =
 -- | A pair of lines, split when it can be, otherwise with the first reason it cannot.
 judge :: (Sides ProcessAt -> Maybe Double) -> Sides Reading -> Part
 judge scaleOf readings =
-    Part (rdName (baseSide readings)) (either (Unsplit (fmap rdContribution readings)) SplitPart (splitOf scaleOf readings))
+    Part (rdName (baseSide readings)) (either (Unsplit (fmap rdAmounts readings) (fmap rdContribution readings)) SplitPart (splitOf scaleOf readings))
 
 splitOf :: (Sides ProcessAt -> Maybe Double) -> Sides Reading -> Either UnsplitReason Split
 splitOf scaleOf readings = do
@@ -292,7 +293,7 @@ addsNothing = \case
     Added _ c -> c == 0
     Removed _ c -> c == 0
     SplitPart split -> amountPart (splitCore split) == 0 && supplierPart (splitCore split) == 0
-    Unsplit (Sides c0 c1) _ -> c0 == c1
+    Unsplit _ (Sides c0 c1) _ -> c0 == c1
     WithheldPart _ (Sides c0 c1) -> c0 == c1
 
 -- | The two ends of a level, the other's already scaled, and that scale.

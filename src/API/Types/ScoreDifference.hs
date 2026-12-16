@@ -67,6 +67,7 @@ data DifferenceEnd = DifferenceEnd
     , deUnit :: Text
     -- ^ Its own reference unit
     , deScore :: Double
+    -- ^ Per one unit of the base's reference product: the other's is already times the scale
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped DifferenceEnd)
@@ -85,7 +86,7 @@ data DifferencePart = DifferencePart
     , dpContributions :: [Double]
     -- ^ The base's, then the other's
     , dpAmounts :: [Maybe Quantity]
-    -- ^ The base's, then the other's, per one unit of the base's reference product; none on a side that lacks the line, or writes it in several units
+    -- ^ The base's, then the other's, per one unit of the base's reference product; none on a side that lacks the line, writes it in several units, or withholds its lines
     , dpAmountPart :: Maybe Double
     -- ^ On a split only
     , dpSupplierPart :: Maybe Double
@@ -95,7 +96,7 @@ data DifferencePart = DifferencePart
     , dpOpen :: Maybe PartOpening
     -- ^ On a split of a consumed product only, when its two suppliers' gap is what its supplier part comes from
     , dpDatabase :: Maybe Text
-    -- ^ On a withheld part only: the database whose licence keeps the lines
+    -- ^ On a withheld part only: the database whose licence keeps the lines, of one side or of both
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped DifferencePart)

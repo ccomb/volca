@@ -60,6 +60,9 @@ steel =
         (side [group "steel" input [("kg", 2)] [0]] [(0, 0.5)] [(0, (s0, 1))])
         (side [group "steel" input [("kg", 3)] [0]] [(0, 1.2)] [(0, (s1, 1))])
 
+kilos :: Double -> M.Map Text Double
+kilos = M.singleton "kg"
+
 shown :: Sides SideLines -> Sides Side
 shown = fmap Shown
 
@@ -131,13 +134,13 @@ spec = describe "Service.ScoreDifference" $ do
 
         it "names why a line is not split" $ do
             let twoSuppliers = steel{baseSide = side [group "steel" input [("kg", 2)] [0, 1]] [(0, 0.3), (1, 0.2)] [(0, (s0, 1)), (1, (ProcessAt "a" "s2", 1))]}
-            bodies twoSuppliers `shouldBe` [Unsplit (Sides 0.5 1.2) SeveralSuppliers]
+            bodies twoSuppliers `shouldBe` [Unsplit (Sides (kilos 2) (kilos 3)) (Sides 0.5 1.2) SeveralSuppliers]
             let inGrams = steel{otherSide = (otherSide steel){slGroups = [group "steel" input [("g", 3000)] [0]]}}
-            bodies inGrams `shouldBe` [Unsplit (Sides 0.5 1.2) (DifferentUnits "kg" "g")]
+            bodies inGrams `shouldBe` [Unsplit (Sides (kilos 2) (M.fromList [("g", 3000)])) (Sides 0.5 1.2) (DifferentUnits "kg" "g")]
             let twoUnits = steel{otherSide = (otherSide steel){slGroups = [group "steel" input [("g", 3000), ("kg", 1)] [0]]}}
-            bodies twoUnits `shouldBe` [Unsplit (Sides 0.5 1.2) (SeveralUnits ["kg"] ["g", "kg"])]
+            bodies twoUnits `shouldBe` [Unsplit (Sides (kilos 2) (M.fromList [("g", 3000), ("kg", 1)])) (Sides 0.5 1.2) (SeveralUnits ["kg"] ["g", "kg"])]
             let noAmount = steel{baseSide = (baseSide steel){slGroups = [group "steel" input [("kg", 0)] [0]]}}
-            bodies noAmount `shouldBe` [Unsplit (Sides 0.5 1.2) ZeroAmount]
+            bodies noAmount `shouldBe` [Unsplit (Sides (kilos 0) (kilos 3)) (Sides 0.5 1.2) ZeroAmount]
 
         it "splits an emission with no opening" $ do
             let co2 = BioLine Emission
@@ -200,6 +203,11 @@ spec = describe "Service.ScoreDifference" $ do
                 parts = explain atScaleOne (Sides (Withheld "lic" 2.0) (Shown other))
             map ptBody parts `shouldBe` [WithheldPart "lic" (Sides 2.0 0), Added (M.fromList [("kg", 2)]) 1.0, Added (M.fromList [("kg", 1)]) 0.5]
             take 1 (map ptLine parts) `shouldBe` [WholeSide "lic"]
+
+        it "gives two sides one database withholds as one part, none when their ends agree" $ do
+            map ptBody (explain atScaleOne (Sides (Withheld "lic" 2.0) (Withheld "lic" 3.0))) `shouldBe` [WithheldPart "lic" (Sides 2.0 3.0)]
+            explain atScaleOne (Sides (Withheld "lic" 2.0) (Withheld "lic" 2.0)) `shouldBe` []
+            map ptLine (explain atScaleOne (Sides (Withheld "lic" 2.0) (Withheld "own" 3.0))) `shouldBe` [WholeSide "lic", WholeSide "own"]
 
     describe "summary" $ do
         let part = Part (OnLink "x")

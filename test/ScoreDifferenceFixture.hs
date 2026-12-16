@@ -55,6 +55,9 @@ module ScoreDifferenceFixture (
     aFR,
     aDE,
     pElectricity,
+    aMixFR,
+    aMixDE,
+    pMix,
     aLoaf,
     pLoaf,
     aDough,
@@ -63,6 +66,8 @@ module ScoreDifferenceFixture (
     pWaste,
     aSandwich,
     pSandwich,
+    aToast,
+    pToast,
     aBreadT,
     pBreadT,
     aBreadM,
@@ -88,7 +93,7 @@ import TestHelpers (dbConfigFor, install, unitDef)
 import Types
 import UnitConversion (UnitConfig, UnitDef (..), defaultDimensionOrder, defaultUnitConfig, mergeUnitConfigs, mkUnitConfig)
 
--- | 'scoringManager' holding these two.
+-- | A manager holding these two databases, and the « co2 » and « model » method collections.
 scoringManagerWith :: Database -> Database -> IO DatabaseManager
 scoringManagerWith bakery grid = do
     manager <- bakeryManager
@@ -174,9 +179,19 @@ linkedTo grid bakery =
         links = cdlLinks (findAllCrossDBLinks context (toSimpleDatabase bakery))
      in bakery{dbCrossDBLinks = links}
 
--- | Electricity in France and in Germany, the second ten times as carbonated.
+{- | Electricity in France and in Germany, the second ten times as carbonated,
+and each country's grid mix, which buys 1.1 kg of its plant's per kilogram.
+-}
 gridActivities :: M.Map (UUID, UUID) Activity
-gridActivities = M.fromList [((aFR, pElectricity), electricity "FR" 1), ((aDE, pElectricity), electricity "DE" 10)]
+gridActivities =
+    M.fromList
+        [ ((aFR, pElectricity), electricity "FR" 1)
+        , ((aDE, pElectricity), electricity "DE" 10)
+        , ((aMixFR, pMix), mix "FR" aFR)
+        , ((aMixDE, pMix), mix "DE" aDE)
+        ]
+  where
+    mix location plant = (activity "electricity, grid mix" [reference pMix, (line pElectricity 1.1 Input){techActivityLinkId = Just plant}]){activityLocation = location}
 
 build :: Text -> M.Map UUID TechnosphereFlow -> M.Map (UUID, UUID) Activity -> M.Map Text Parameter -> IO Database
 build name flows acts parameters =
@@ -218,12 +233,17 @@ bakeryActivities =
         , -- A treatment, its reference a negative output.
           ((aBin, pWaste), activity "bin" [line pWaste (-1) ReferenceProduct, (emission "" 2){bioFormula = Nothing}])
         , ((aSandwich, pSandwich), activity "sandwich" [reference pSandwich, (from aBread (line pBread 500 Input)){techUnitId = g}, (line pElectricity 2000 Input){techLocation = "FR", techUnitId = g}, (emission "" 0.1){bioFormula = Nothing}])
+        , ((aToast, pToast), toast "FR")
         ]
   where
     from supplier ex = ex{techActivityLinkId = Just supplier}
     flourLine = withFormula (formulaOf "2 * yield") (line pFlour 2 Input){techActivityLinkId = Just aFlour}
     power location formula amount = withFormula (formulaOf formula) (line pElectricity amount Input){techLocation = location}
     milled product' = (activity "mill" [reference product', emission "grind" 1]){activityParameters = M.singleton "grind" (input 1)}
+
+-- | A toast, toasted on 2 kg of one country's grid mix.
+toast :: ExchangeLocation -> Activity
+toast location = activity "toast" [reference pToast, (line pMix 2 Input){techLocation = location}]
 
 electricity :: Text -> Double -> Activity
 electricity location amount = (activity "electricity" [reference pElectricity, (emission "" amount){bioFormula = Nothing}]){activityLocation = location}
@@ -297,13 +317,13 @@ techFlows :: M.Map UUID TechnosphereFlow
 techFlows =
     M.fromList
         [ (product', TechnosphereFlow product' name kg M.empty CasAbsent Nothing)
-        | (product', name) <- [(pBread, "bread"), (pFlour, "flour"), (pCake, "cake"), (pMeal, "meal"), (pBran, "bran"), (pJam, "jam"), (pElectricity, "electricity"), (pLoaf, "loaf"), (pDough, "dough"), (pWaste, "waste"), (pSandwich, "sandwich")]
+        | (product', name) <- [(pBread, "bread"), (pFlour, "flour"), (pCake, "cake"), (pMeal, "meal"), (pBran, "bran"), (pJam, "jam"), (pElectricity, "electricity"), (pLoaf, "loaf"), (pDough, "dough"), (pWaste, "waste"), (pSandwich, "sandwich"), (pMix, "electricity, grid mix"), (pToast, "toast")]
         ]
 
 units :: M.Map UUID Unit
 units = M.fromList [(kg, Unit kg "kg" "kg" ""), (g, Unit g "g" "g" ""), (tonne, Unit tonne "t" "t" ""), (cubicMetre, Unit cubicMetre "m3" "m3" "")]
 
-kg, g, co2, aBread, pBread, aFlour, pFlour, aCake, pCake, aMill, pMeal, pBran, aJam, pJam, aFR, aDE, pElectricity, aLoaf, pLoaf, aDough, pDough, aBin, pWaste, aSandwich, pSandwich :: UUID
+kg, g, co2, aBread, pBread, aFlour, pFlour, aCake, pCake, aMill, pMeal, pBran, aJam, pJam, aFR, aDE, pElectricity, aMixFR, aMixDE, pMix, aLoaf, pLoaf, aDough, pDough, aBin, pWaste, aSandwich, pSandwich, aToast, pToast :: UUID
 kg = UUID.fromWords 0 0 0 1
 g = UUID.fromWords 0 0 0 3
 co2 = UUID.fromWords 0 0 0 2
@@ -321,6 +341,9 @@ pJam = UUID.fromWords 5 0 0 2
 aFR = UUID.fromWords 6 0 0 1
 aDE = UUID.fromWords 6 0 0 2
 pElectricity = UUID.fromWords 6 0 0 3
+aMixFR = UUID.fromWords 6 0 0 4
+aMixDE = UUID.fromWords 6 0 0 5
+pMix = UUID.fromWords 6 0 0 6
 aLoaf = UUID.fromWords 8 0 0 1
 pLoaf = UUID.fromWords 8 0 0 2
 aDough = UUID.fromWords 8 0 0 3
@@ -329,10 +352,13 @@ aBin = UUID.fromWords 8 0 0 5
 pWaste = UUID.fromWords 8 0 0 6
 aSandwich = UUID.fromWords 8 0 0 7
 pSandwich = UUID.fromWords 8 0 0 8
+aToast = UUID.fromWords 8 0 0 9
+pToast = UUID.fromWords 8 0 0 10
 
 {- | The bakery as a later release writes it. The bread buys more flour, German
 electricity and smoke; the flour is heavier; the bin dearer; the bread is also
-stated per tonne and per cubic metre; the sandwich draws German electricity. The bread keeps the position of each of
+stated per tonne and per cubic metre; the sandwich draws German electricity, the
+toast the German grid mix. The bread keeps the position of each of
 its lines, so a line of one release answers the same line of the other.
 -}
 bakeryV2Activities :: M.Map (UUID, UUID) Activity
@@ -345,6 +371,7 @@ bakeryV2Activities =
             , ((aBreadT, pBreadT), (laterBread (statedIn tonne (reference pBreadT))){activityName = "bread, t", activityUnit = "t"})
             , ((aBreadM, pBreadM), (laterBread (statedIn cubicMetre (reference pBreadM))){activityName = "bread, m3", activityUnit = "m3"})
             , ((aSandwich, pSandwich), activity "sandwich" [reference pSandwich, (line pBread 500 Input){techActivityLinkId = Just aBread, techUnitId = g}, (line pElectricity 2000 Input){techLocation = "DE", techUnitId = g}, (emission "" 0.1){bioFormula = Nothing}])
+            , ((aToast, pToast), toast "DE")
             ]
         )
         bakeryActivities

@@ -12,6 +12,7 @@ module ScoreDifferenceRouteSpec (spec) where
 import API.MCP (callTool, noRequestId)
 import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
 import API.Types (LCIABatchResult (..), LCIAResult (..))
+import API.Types.Comparison (Quantity (..))
 import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Control.Monad (forM_)
@@ -32,7 +33,7 @@ import FlowContributionSpec (payloadOf)
 import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
-import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aDE, aFR, aFlour, aLoaf, aSandwich, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pElectricity, pFlour, pLoaf, pSandwich, pWaste)
+import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aDE, aFR, aFlour, aLoaf, aMixFR, aSandwich, aToast, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pElectricity, pFlour, pLoaf, pMix, pSandwich, pToast, pWaste)
 import Servant (ServerError (..), runHandler)
 import Test.Hspec
 import TestHelpers (withinTolerance)
@@ -92,7 +93,7 @@ placesSpec = describe "the places of a process score" $ do
                 pure (foldr (zipWith (+) . snd) (map (const 0) methods) (M.elems places), [map (* referenceSign grid opened) (saScores a) | (_, a) <- answered])
             -- « Climate change, located », then « Climate change ».
             scores `shouldSatisfy` ((== 1) . length)
-            zipWith (\s e -> (s, withinTolerance (1e-9 * max 1 (abs e)) e s)) sums (concat scores) `shouldBe` map (,True) (concat scores)
+            zipWith (\s e -> (e, withinTolerance (1e-9 * max 1 (abs e)) e s)) sums (concat scores) `shouldBe` map (,True) (concat scores)
 
 scoreDifferenceSpec :: Spec
 scoreDifferenceSpec = describe "why two scores differ" $ do
@@ -149,7 +150,9 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         manager <- differenceManager
         top <- differenceOf manager located ("bakery", bread) ("bakery2", bread) Nothing
         electricity <- partOn (flowNamed "electricity") top
-        (dpKind electricity, isJust (dpOpen electricity)) `shouldBe` (Unsplit, False)
+        -- 1 kg of French electricity, then the same and 0.4 kg of German.
+        (dpKind electricity, isJust (dpOpen electricity), map (fmap qtyUnit) (dpAmounts electricity), zipWith (\q a -> near q . qtyAmount <$> a) [1, 1.4] (dpAmounts electricity))
+            `shouldBe` (Unsplit, False, [Just "kg", Just "kg"], [Just True, Just True])
 
     it "opens a supplier pair in another database, under each method" $ do
         manager <- differenceManager
@@ -162,6 +165,19 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
             opened <- openedBy manager category sandwiches electricity
             (deDatabase (sdBase opened), deDatabase (sdOther opened), near b (deScore (sdBase opened)), near o (deScore (sdOther opened)))
                 `shouldBe` ("grid", "grid", True, True)
+
+    it "opens a second level inside another database" $ do
+        manager <- differenceManager
+        -- The toasts buy 2 kg of the French, then the German grid mix, each buying 1.1 kg of its plant's electricity.
+        let toasts = (("bakery", (aToast, pToast)), ("bakery2", (aToast, pToast)))
+        top <- uncurry (differenceOf manager located) toasts Nothing
+        mixes <- partOn (opensOn (aMixFR, pMix)) top
+        level1 <- openedBy manager located toasts mixes
+        plants <- partOn (opensOn (aFR, pElectricity)) level1
+        level2 <- openedBy manager located toasts plants
+        -- Located, the French plant scores 3 and the German one 5 times 10: the mixes 1.1 times that, the toasts twice the mixes.
+        [(deDatabase (sdOther l), near b (deScore (sdBase l)), near o (deScore (sdOther l))) | (l, (b, o)) <- zip [top, level1, level2] [(6.6, 110), (3.3, 55), (3, 50)]]
+            `shouldBe` [("bakery2", True, True), ("grid", True, True), ("grid", True, True)]
 
     it "opens a treatment as a supplier" $ do
         manager <- differenceManager

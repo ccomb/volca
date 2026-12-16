@@ -1421,7 +1421,7 @@ partAnswer (Diff.Part name body) = case body of
     Diff.Removed amounts c -> plain SD.Removed [c, 0] [soleAmount amounts, Nothing]
     Diff.SplitPart (Diff.TechSplit k toOpen) -> (split k){SD.dpOpen = openingAnswer <$> toOpen}
     Diff.SplitPart (Diff.EmissionSplit k) -> split k
-    Diff.Unsplit contributions reason -> (plain SD.Unsplit (toList contributions) [Nothing, Nothing]){SD.dpReason = Just (unsplitSentence reason)}
+    Diff.Unsplit amounts contributions reason -> (plain SD.Unsplit (toList contributions) (map soleAmount (toList amounts))){SD.dpReason = Just (unsplitSentence reason)}
     Diff.WithheldPart database contributions -> (plain SD.Withheld (toList contributions) [Nothing, Nothing]){SD.dpDatabase = Just database}
   where
     plain :: SD.PartKind -> [Double] -> [Maybe Quantity] -> SD.DifferencePart
