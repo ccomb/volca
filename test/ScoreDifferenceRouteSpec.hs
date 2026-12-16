@@ -178,9 +178,16 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
 
     it "refuses a pair to open off the path of a side whose lines are withheld" $ do
         manager <- licencedDifferenceManager
-        -- The later release's bread never draws on the first bakery.
-        refusal <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery", flour), ("bakery", flour))))
-        refusal `shouldBe` (422, "bakery is not on the path of bread in bakery2.")
+        -- The first bakery's bread never draws on the later release, whose lines its licence withholds.
+        refusal <- refused manager (ask climate ("bakery", bread) ("bakery", bread) (Just (("bakery2", flour), ("bakery2", flour))))
+        refusal `shouldBe` (422, "bakery2 is not on the path of bread in bakery.")
+
+    it "names the collection it reads the category from, and refuses to guess one" $ do
+        manager <- differenceManager
+        answered <- differenceOf manager climate ("bakery", bread) ("bakery2", bread) Nothing
+        -- No collection of this instance is its default.
+        unnamed <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") Nothing (Just (UUID.toText climate)) Nothing Nothing Nothing Nothing Nothing Nothing)
+        (sdCollection answered, unnamed) `shouldBe` ("model", (400, "Name a method collection: this instance has no default one."))
 
     it "refuses an unknown category and a scoring set" $ do
         manager <- differenceManager

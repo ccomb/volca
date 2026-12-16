@@ -31,6 +31,8 @@ import Types (Compartment)
 
 data ScoreDifference = ScoreDifference
     { sdMethod :: DifferenceMethod
+    , sdCollection :: Text
+    -- ^ The method collection the category is read from: the one asked for, else this instance's default
     , sdBase :: DifferenceEnd
     , sdOther :: DifferenceEnd
     -- ^ Its score already times the scale

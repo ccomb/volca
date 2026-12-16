@@ -1214,7 +1214,7 @@ scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCatego
         sides <- traverse (uncurry sideAt) (Compare.Sides (1, Compare.baseSide levels) (scale, Compare.otherSide levels))
         scaleOf <- supplierScales unitCfg sides
         let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
-        pure (differenceAnswer method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
+        pure (differenceAnswer collectionName method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
   where
     defaultCollection :: AppM Text
     defaultCollection = maybe (badRequest "Name a method collection: this instance has no default one.") pure =<< liftIO . DM.defaultMethodCollection =<< asks aeDbManager
@@ -1392,10 +1392,11 @@ supplierScales unitCfg sides = do
         pure ((at,) <$> (loaded >>= \l -> either (const Nothing) Just (Compare.resolveProcess (ldDatabase l) (Diff.paProcessId at))))
 
 -- | The answer, from the two levels and the summary of their parts.
-differenceAnswer :: Method -> Compare.Sides Level -> Diff.Summary -> SD.ScoreDifference
-differenceAnswer method levels summary =
+differenceAnswer :: DM.CollectionName -> Method -> Compare.Sides Level -> Diff.Summary -> SD.ScoreDifference
+differenceAnswer collectionName method levels summary =
     SD.ScoreDifference
         { SD.sdMethod = SD.DifferenceMethod (methodId method) (methodName method) (methodUnit method)
+        , SD.sdCollection = DM.unCollectionName collectionName
         , SD.sdBase = endOf (Diff.enBase ends) (Compare.baseSide levels)
         , SD.sdOther = endOf (Diff.enOther ends) (Compare.otherSide levels)
         , SD.sdScale = Diff.enScale ends
