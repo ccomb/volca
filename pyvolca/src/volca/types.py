@@ -267,10 +267,13 @@ class DatabaseInfo(FromJson):
     against an engine older than wire revision 48.
 
     ``modification`` says how its data differ from the files it reads:
-    ``{"edited": bool, "reallocated": bool}``, edited when its history
-    (:meth:`Client.database_history`) holds a change, reallocated when its
-    multi-output processes are divided otherwise than the original's.
-    ``None`` against an engine older than wire revision 79.
+    ``{"edited": bool, "reallocated": bool, "original": str | None}``, edited
+    when its history (:meth:`Client.database_history`) holds a change,
+    reallocated when its multi-output processes are divided otherwise than the
+    original's. ``original`` names the database whose data a modified one
+    modifies, which its data never leave without their changes report; none
+    for one written from an empty database, and against an engine older than
+    wire revision 148. ``None`` against an engine older than wire revision 79.
 
     ``added`` is the moment the engine made it, in UTC to the second
     (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
@@ -300,6 +303,15 @@ class DatabaseInfo(FromJson):
     def modified(self) -> bool:
         """Whether its data differ from the files it reads."""
         return bool(self.modification and any(self.modification.values()))
+
+    @property
+    def keeps_its_changes_report(self) -> bool:
+        """Whether its data leave only with their changes report: they modify an
+        original's. Against an engine older than wire revision 148, which names
+        no original, whether they are modified at all."""
+        if self.modification and "original" in self.modification:
+            return self.modification["original"] is not None
+        return self.modified
 
     @classmethod
     def from_json(cls, d: dict) -> "DatabaseInfo":

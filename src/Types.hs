@@ -3641,19 +3641,24 @@ own edits, kept in its journal, and a division of its multi-output blocks other
 than its source's. The two are independent, and a database with neither is
 unmodified. A copy inherits its source's edits, so it differs from the files
 as much as its source does.
+
+A modified database names the original whose data it modifies, which its
+modified data never leave without the report of their changes. A database
+written in VoLCA from an empty one modifies no one's data, and names none.
 -}
 data Modification = Modification
     { modificationEdited :: !Bool
     , modificationReallocated :: !Bool
+    , modificationOriginal :: !(Maybe Text)
     }
     deriving (Show, Eq, Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped Modification)
 
 unmodified :: Modification
-unmodified = Modification False False
+unmodified = Modification False False Nothing
 
 isModified :: Modification -> Bool
-isModified (Modification edited reallocated) = edited || reallocated
+isModified (Modification edited reallocated _) = edited || reallocated
 
 {- | The moment the engine made a database, a method collection or a reference
 table, to the second. Written as text it sorts in the order of time, which is

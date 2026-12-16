@@ -77,6 +77,7 @@ import Database.Manager (
     SetupError (..),
     addDatabase,
     addDependencyToStaged,
+    databaseModification,
     getDatabaseSetupInfo,
     getMergedFlowMetadata,
     initDatabaseManager,
@@ -110,6 +111,7 @@ import Types (
     Licence (..),
     LocationSource (..),
     Medium (..),
+    Modification (..),
     NamedSubcompartment (..),
     ProcessRef (..),
     Reading (..),
@@ -608,6 +610,17 @@ spec = describe "persisting an edit" $ do
                 removeDatabase manager "lyocell" `shouldReturn` Right ()
                 mustLoad manager "lyocell-v2"
                 processKeysOf manager "lyocell-v2" `shouldReturn` keys
+
+        it "modifies no original's data, where a copy of it modifies its own" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                milled <- head' <$> processKeysOf manager "mill"
+                _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
+                (void <$> copyDatabase manager "lyocell" "lyocell-v2") `shouldReturn` Right ()
+                configs <- readTVarIO (dmAvailableDbs manager)
+                let originalOfDb name = maybe (pure Nothing) (fmap modificationOriginal . databaseModification configs) (M.lookup name configs)
+                originalOfDb "lyocell" `shouldReturn` Nothing
+                originalOfDb "lyocell-v2" `shouldReturn` Just "lyocell"
 
         it "does not take over a home left on disk that no registry names" $
             -- A meta.toml this engine cannot read leaves its database out of

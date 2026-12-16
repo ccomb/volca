@@ -2122,8 +2122,9 @@ class Client:
         ``ro-crate-preview.html``, a page to read first. A dependency with no
         release declared (see :meth:`set_release`) is named as such.
 
-        ``metadata=False`` returns the file alone. A modified database (see
-        :attr:`DatabaseInfo.modified`) keeps its metadata, which carry
+        ``metadata=False`` returns the file alone. A database whose data modify
+        an original's (see :attr:`DatabaseInfo.keeps_its_changes_report`; not
+        one written from an empty database) keeps its metadata, which carry
         ``CHANGES.md``, the report of every change and its reason, and
         ``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
         asks for them anyway and warns that it did. ``package="ro-crate"``
@@ -2204,9 +2205,9 @@ class Client:
         if declarations is not None:
             body["declarations"] = declarations.to_wire()
         target = self._db(db_name)
-        if not metadata and self._is_modified(target):
+        if not metadata and self._keeps_its_changes_report(target):
             warnings.warn(
-                f"{target} was modified: it is exported with its metadata, which carry its changes report",
+                f"{target} modifies an original's data: it is exported with its metadata, which carry its changes report",
                 stacklevel=2,
             )
             metadata = True
@@ -2419,14 +2420,14 @@ class Client:
         """Export a database (see :meth:`export_database`) and write it to a file:
         a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
-        A modified database exports only with its metadata, and an export
-        under other flow names comes with its renaming report, so
-        ``metadata=False`` on either raises VoLCAError rather than write a zip
-        under the file's name."""
+        A database whose data modify an original's exports only with its
+        metadata, and an export under other flow names comes with its renaming
+        report, so ``metadata=False`` on either raises VoLCAError rather than
+        write a zip under the file's name."""
         target = self._db(db_name)
-        if not metadata and self._is_modified(target):
+        if not metadata and self._keeps_its_changes_report(target):
             raise VoLCAError(
-                f"{target} was modified: it exports only with its metadata, which carry its "
+                f"{target} modifies an original's data: it exports only with its metadata, which carry its "
                 f"changes report, so {out_path} would hold a zip, not the file alone"
             )
         if not metadata and flows_like is not None:
@@ -2447,8 +2448,8 @@ class Client:
             )
         )
 
-    def _is_modified(self, db_name: str) -> bool:
-        return any(db.name == db_name and db.modified for db in self.list_databases())
+    def _keeps_its_changes_report(self, db_name: str) -> bool:
+        return any(db.name == db_name and db.keeps_its_changes_report for db in self.list_databases())
 
     def add_dependency(self, dep_name: str, db_name: str | None = None) -> dict:
         """Declare ``dep_name`` as a dependency of the target database.

@@ -116,7 +116,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
-import Database.History (Carried, Journal (..), Provenance (..), describeJournal, namerFor)
+import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
     Change (..),
     EditLine (..),
@@ -152,6 +152,7 @@ import Database.Manager (
     journalsCarried,
     loadDatabase,
     managerGeographies,
+    originalOf,
     parentOf,
     publishLoaded,
     recordDependencies,
@@ -1802,9 +1803,8 @@ databaseProvenance :: M.Map Text DatabaseConfig -> DatabaseConfig -> Provenance
 databaseProvenance configs config =
     Provenance
         { pvDatabase = dcDisplayName config
-        , pvOriginal = dcDisplayName original
-        , pvRelease = dcRelease original
-        , pvReallocated = if dcReading original == dcReading config then Nothing else Just (dcReading config)
+        , pvOriginal = (\original -> Original (dcDisplayName original) (dcRelease original)) <$> originalOf configs config
+        , pvReallocated = if dcReading owner == dcReading config then Nothing else Just (dcReading config)
         }
   where
-    original = filesOwner configs config
+    owner = filesOwner configs config

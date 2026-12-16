@@ -34,7 +34,7 @@ mkStatus _ =
         , dsSource = Just "agribalyse-3-2-declared"
         , dsLicence = membersOnly
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
-        , dsModification = Modification{modificationEdited = True, modificationReallocated = False}
+        , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "Agribalyse 3.2"}
         , dsAdded = Nothing
         }
 

@@ -46,7 +46,7 @@ import Database.Author (ExchangeEdit (..))
 import Database.Child (childOf)
 import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), SpareChoice (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges)
 import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
-import Database.History (Carried (..), HistoryLine (..), Journal (..), Provenance (..), changesReport)
+import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
 import Database.Loader (GapReport (..), countUnlinkedExchanges, gapReportForLoaded)
 import Database.Manager (
@@ -329,7 +329,7 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 history <- either (fail . T.unpack) pure =<< databaseHistory manager childName
                 journalLines (carriedOwn history) `shouldBe` []
                 [(dcName (journalOf journal), map hlNote (journalLines journal)) | journal <- toList (carriedFromParent history)] `shouldBe` [(parentName, [noteFrom "Prices 2026"])]
-                let report = changesReport (Provenance childName "dairy" Nothing Nothing) (fmap dcName <$> history)
+                let report = changesReport (Provenance childName (Just (Original "dairy" Nothing)) Nothing) (fmap dcName <$> history)
                 report `shouldSatisfy` isInfixOf ("Changes made on " <> parentName <> ", the parent this database is divided from")
                 report `shouldSatisfy` isInfixOf "Reason: Prices 2026"
 

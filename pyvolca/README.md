@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 147** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 148** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1196,8 +1196,9 @@ it links to, ``EXPORT-REPORT.json`` with every note of the export, and
 ``ro-crate-preview.html``, a page to read first. A dependency with no
 release declared (see `set_release`) is named as such.
 
-``metadata=False`` returns the file alone. A modified database (see
-`DatabaseInfo.modified`) keeps its metadata, which carry
+``metadata=False`` returns the file alone. A database whose data modify
+an original's (see `DatabaseInfo.keeps_its_changes_report`; not
+one written from an empty database) keeps its metadata, which carry
 ``CHANGES.md``, the report of every change and its reason, and
 ``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
 asks for them anyway and warns that it did. ``package="ro-crate"``
@@ -1255,10 +1256,10 @@ on an HTTP error, including a collection that is not loaded.
 Export a database (see `export_database`) and write it to a file:
 a zip holding the file and its metadata, or with ``metadata=False`` the file alone.
 
-A modified database exports only with its metadata, and an export
-under other flow names comes with its renaming report, so
-``metadata=False`` on either raises VoLCAError rather than write a zip
-under the file's name.
+A database whose data modify an original's exports only with its
+metadata, and an export under other flow names comes with its renaming
+report, so ``metadata=False`` on either raises VoLCAError rather than
+write a zip under the file's name.
 
 ##### `Client.finalize_database(db_name: str | None = None) -> dict`
 
@@ -3718,10 +3719,13 @@ than wire revision 41, which refused no download.
 against an engine older than wire revision 48.
 
 ``modification`` says how its data differ from the files it reads:
-``{"edited": bool, "reallocated": bool}``, edited when its history
-(`Client.database_history`) holds a change, reallocated when its
-multi-output processes are divided otherwise than the original's.
-``None`` against an engine older than wire revision 79.
+``{"edited": bool, "reallocated": bool, "original": str | None}``, edited
+when its history (`Client.database_history`) holds a change,
+reallocated when its multi-output processes are divided otherwise than the
+original's. ``original`` names the database whose data a modified one
+modifies, which its data never leave without their changes report; none
+for one written from an empty database, and against an engine older than
+wire revision 148. ``None`` against an engine older than wire revision 79.
 
 ``added`` is the moment the engine made it, in UTC to the second
 (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
@@ -3749,6 +3753,12 @@ and against an engine older than wire revision 90.
 | `added` | `str \| None` | None |
 
 #### Properties
+
+##### `keeps_its_changes_report`
+
+Whether its data leave only with their changes report: they modify an
+original's. Against an engine older than wire revision 148, which names
+no original, whether they are modified at all.
 
 ##### `modified`
 
