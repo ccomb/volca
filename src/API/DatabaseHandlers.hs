@@ -2159,34 +2159,26 @@ statusText = \case
     PartiallyLinked -> "partially_linked"
     Loaded -> "loaded"
 
--- | The status of a database just loaded, under the terms in force now.
+{- | The status of a database just loaded, under the terms in force now: its
+linking, and its terms, which a copy takes from its source.
+-}
 loadedStatus :: DatabaseManager -> LoadedDatabase -> IO DatabaseStatusAPI
 loadedStatus manager loaded = do
     configs <- readTVarIO (dmAvailableDbs manager)
-    modification <- databaseModification configs (ldConfig loaded)
-    status <- loadStatusOf manager (dcName (ldConfig loaded)) (ldDatabase loaded)
-    refusal <- workRefusal configs (ldConfig loaded)
-    pure (makeStatusFromLoadedDb configs modification refusal status loaded)
-
-{- | Create DatabaseStatusAPI from a loaded database (derives status from linking
-stats). The configurations are there for its terms, which a copy takes from its
-source.
--}
-makeStatusFromLoadedDb :: M.Map Text DatabaseConfig -> Modification -> Maybe Text -> DatabaseLoadStatus -> LoadedDatabase -> DatabaseStatusAPI
-makeStatusFromLoadedDb configs modification refusal loadStatus loaded =
-    let config = ldConfig loaded
-        db = ldDatabase loaded
-        status = statusText loadStatus
-     in DatabaseStatusAPI
+    modification <- databaseModification configs config
+    status <- loadStatusOf manager (dcName config) (ldDatabase loaded)
+    refusal <- workRefusal configs config
+    pure
+        DatabaseStatusAPI
             { dsaName = dcName config
             , dsaDisplayName = dcDisplayName config
             , dsaDescription = dcDescription config
             , dsaLoadAtStartup = dcLoad config
-            , dsaStatus = status
+            , dsaStatus = statusText status
             , dsaIsUploaded = dcIsUploaded config
             , dsaPath = T.pack (dcPath config)
             , dsaFormat = formatDisplayText <$> dcFormat config
-            , dsaActivityCount = V.length (dbActivities db)
+            , dsaActivityCount = V.length (dbActivities (ldDatabase loaded))
             , dsaDependsOn = dependsNames (dcDepends config)
             , dsaAllocation = allocationKeyText (readingKey (dcReading config))
             , dsaSystemModel = modelTitle <$> modelOf (dcReading config)
@@ -2197,6 +2189,9 @@ makeStatusFromLoadedDb configs modification refusal loadStatus loaded =
             , dsaPackageRefusal = refusal
             , dsaAdded = addedText <$> dcAdded config
             }
+  where
+    config :: DatabaseConfig
+    config = ldConfig loaded
 
 -- uploadFormatToMeta removed - types are now unified (UploadedDB re-exports from Upload)
 

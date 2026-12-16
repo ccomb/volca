@@ -701,9 +701,8 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             plain <- export env (Just False)
             either (Just . errHTTPCode) (const Nothing) plain `shouldBe` Just 400
             either bodyOf (const "") plain `shouldSatisfy` isInfixOf "\"metadata\": false"
-            packaged <- package env
             exported <- export env Nothing
-            case getResponse <$> packaged of
+            case getResponse <$> exported of
                 Left err -> expectationFailure ("expected a package: " <> showErr err)
                 Right bytes -> do
                     let report = maybe "" (BSL.unpack . fromEntry) (findEntryByPath "CHANGES.md" (toArchive bytes))

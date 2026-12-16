@@ -304,8 +304,8 @@ spec = do
             relink = "consumer,supplier\r\nBread,Flour\r\n"
             modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
             written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
-            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared"}), rpRelink = Just relink}
-            onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing}
+            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared", frPatches = Just "a1b2"}), rpRelink = Just relink, rpScenariosLeft = True}
+            onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing, rpScenariosLeft = False}
             metadata = workMetadata modified onFiles
             blank = workMetadata written onNothing
             work input' replay = runConduit (packageWork input' replay .| sinkLazy)
@@ -336,6 +336,7 @@ spec = do
             (entity "#original" metadata >>= field "version") `shouldBe` Just (String "2025")
             (entity "#original-system-model" metadata >>= field "value") `shouldBe` Just (String "cut-off")
             (entity "#original-reading" metadata >>= field "value") `shouldBe` Just (String "declared")
+            (entity "#original-patches-sha256" metadata >>= field "value") `shouldBe` Just (String "a1b2")
             entity "#original" blank `shouldBe` Nothing
 
         it "refers only to entities its graph holds" $
@@ -350,6 +351,11 @@ spec = do
             workPreview modified onFiles `shouldSatisfy` T.isInfixOf "import it in VoLCA"
             workPreview modified onFiles `shouldSatisfy` T.isInfixOf "on the files of bakery-2025"
             workPreview written onNothing `shouldSatisfy` T.isInfixOf "from an empty database"
+
+        it "says when the saved scenarios stay behind" $ do
+            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "saved scenarios are not in it"
+            workPreview written onNothing `shouldSatisfy` (not . T.isInfixOf "saved scenarios")
+            (entity "./" metadata >>= field "description" >>= text) `shouldSatisfy` maybe False (T.isInfixOf "saved scenarios are not in it")
 
         it "is refused by an engine reading packages of data" $ do
             bytes <- work modified onFiles

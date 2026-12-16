@@ -161,6 +161,8 @@ it. No data written in a format: the journal is the database.
 data Replay = Replay
     { rpJournal :: !Shipped
     , rpRelink :: !(Maybe BL.ByteString)
+    , rpScenariosLeft :: !Bool
+    -- ^ Whether the database holds saved scenarios, which the package does not carry
     }
 
 -- | The target an export named its elementary flows after, and the report on every flow.
@@ -231,12 +233,15 @@ data Replays
     | OnOriginal !FilesRead
 
 {- | The original's files as a journal replays on them: the original, by its
-name in the engine that exported it, and how its multi-output processes are
-divided, which the arrival must read them under.
+name in the engine that exported it, how its multi-output processes are
+divided, which the arrival must read them under, and the digest of the patches
+the departure applied to them, when it applied any: said for the arrival to
+know, which applies its own.
 -}
 data FilesRead = FilesRead
     { frOriginal :: !Text
     , frReading :: !Text
+    , frPatches :: !(Maybe Text)
     }
 
 metadataFile :: FilePath
@@ -399,11 +404,14 @@ script, everything the data says escaped.
 -}
 cratePreview :: Text -> CrateInput -> Flat -> Text
 cratePreview name input flat =
-    previewPage input intro (concatMap level [minBound .. maxBound]) $
+    previewPage input Page{pgIntro = intro, pgNotes = concatMap level [minBound .. maxBound], pgBeside = beside}
+  where
+    beside :: [Text]
+    beside =
         ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
             <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [flRenamedAfter flat]]
             <> changesLine input
-  where
+
     intro :: Text
     intro = "<p>Import <code>" <> escaped (T.pack (payloadFile (payloadOf name (flFormat flat)))) <> "</code>: " <> escaped (formatDisplayText (flFormat flat)) <> ", written " <> maybe "for no software in particular" (("for " <>) . escaped) (flSoftware flat) <> ".</p>"
 
@@ -426,11 +434,15 @@ another VoLCA makes the database again from it.
 -}
 workPreview :: CrateInput -> Replay -> Text
 workPreview input replay =
-    previewPage input intro [] $
+    previewPage input Page{pgIntro = intro, pgNotes = [], pgBeside = beside}
+  where
+    beside :: [Text]
+    beside =
         ["<li><code>" <> T.pack journalFile <> "</code>: every change, as VoLCA replays them.</li>"]
             <> changesLine input
             <> ["<li><code>" <> T.pack relinkFile <> "</code>: the suppliers the database is relinked to, after its changes.</li>" | Just _ <- [rpRelink replay]]
-  where
+            <> ["<li>Its saved scenarios are not in it.</li>" | rpScenariosLeft replay]
+
     intro :: Text
     intro = "<p>A work package: import it in VoLCA, and VoLCA makes the database again with its history, " <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
 
@@ -443,24 +455,31 @@ workPreview input replay =
 changesLine :: CrateInput -> [Text]
 changesLine input = ["<li><code>" <> T.pack changesFile <> "</code>: every change made" <> foldMap (const " to the original") (chOriginal changes) <> ", and its reason.</li>" | Just changes <- [ciChanges input]]
 
+-- | What a package's first page says of it: what it holds, the notes of its export, and the lines of what lies beside it.
+data Page = Page
+    { pgIntro :: !Text
+    , pgNotes :: ![Text]
+    , pgBeside :: ![Text]
+    }
+
 -- | A package's first page: its name, what it holds, its licence, the databases it links to, and what lies beside it.
-previewPage :: CrateInput -> Text -> [Text] -> [Text] -> Text
-previewPage input intro notes beside =
+previewPage :: CrateInput -> Page -> Text
+previewPage input page =
     T.unlines $
         [ "<!doctype html>"
         , "<html lang=\"en\">"
         , "<head><meta charset=\"utf-8\"><title>" <> escaped (ciName input) <> "</title></head>"
         , "<body>"
         , "<h1>" <> escaped (ciName input) <> "</h1>"
-        , intro
+        , pgIntro page
         , "<h2>Licence</h2>"
         , "<p>" <> licenceLine (ciLicence input) <> "</p>"
         , "<h2>Databases it links to</h2>"
         ]
             <> htmlList (map requiredLine (ciRequires input)) "It links to no other database."
-            <> notes
+            <> pgNotes page
             <> ["<h2>Beside it</h2>", "<ul>"]
-            <> beside
+            <> pgBeside page
             <> ["</ul>", "</body>", "</html>"]
   where
     licenceLine :: Licence -> Text
@@ -610,7 +629,7 @@ workMetadata input replay =
     root :: Value
     root =
         object $
-            rootFields input ""
+            rootFields input (if rpScenariosLeft replay then " Its saved scenarios are not in it." else "")
                 <> [ "hasPart" .= refs (map (T.pack . fst) (workFiles input replay))
                    , "additionalProperty" .= ref replaysId
                    ]
@@ -723,8 +742,9 @@ originalId = "#original"
 
 {- | The original a modified database was made from, as its package cites it.
 When a work package's journal replays on it, the original also gives its name
-in the engine that exported it, its system model, and how its multi-output
-processes are divided, which the arrival reads its files under.
+in the engine that exported it, its system model, how its multi-output
+processes are divided, which the arrival reads its files under, and the digest
+of the patches the departure applied, for the arrival to know.
 -}
 originalEntities :: Maybe FilesRead -> Original -> [Value]
 originalEntities filesRead original =
@@ -742,6 +762,7 @@ originalEntities filesRead original =
         Just files ->
             [(originalId <> "-system-model", ("system model", model)) | Just model <- [releaseSystemModel =<< originalRelease original]]
                 <> [(originalId <> "-reading", ("reading", frReading files))]
+                <> [(originalId <> "-patches-sha256", ("patches sha256", digest)) | Just digest <- [frPatches files]]
 
 {- | An identity as properties, each id under the prefix, and the ids the
 holder refers to them by.

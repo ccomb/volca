@@ -3640,7 +3640,7 @@ sourcesIdentity configs config = do
                 Right
                     Identity
                         { idFiles = files
-                        , idPatches = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
+                        , idPatches = patchesDigest config
                         , idJournal = journal
                         , idReading = allocationKeyText (readingKey (dcReading config))
                         }
@@ -3666,16 +3666,18 @@ engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
 {- | A database's work package, for another VoLCA to make it again with its
-history: its journal as written, what the journal replays on, and the relink
-mapping its home keeps. Refused with the reason 'workRefusal' gives.
+history: its journal as written, what the journal replays on, the relink
+mapping its home keeps, and whether saved scenarios stay behind. Refused with
+the reason 'workRefusal' gives.
 -}
 workPackage :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text Replay)
 workPackage configs config = runExceptT $ do
-    (home, replays) <- ExceptT (workHome configs config)
+    WorkHome{whHome = home, whReplays = replays} <- ExceptT (workHome configs config)
     journal <- liftIO (BS.readFile (Journal.journalPath home))
     let mapping = supplierMappingPath home
     relink <- liftIO (doesFileExist mapping >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile mapping else pure Nothing)
-    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink}
+    scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
+    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
 
 {- | Why a database has no work package, if it has none: its journal records
 no change, so its files are the whole of it, or it is divided by a system
@@ -3685,27 +3687,42 @@ lines, for every database a listing shows.
 workRefusal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Maybe Text)
 workRefusal configs config = either Just (const Nothing) <$> workHome configs config
 
--- | The home holding a database's journal, when it records a change, and what that journal replays on.
-workHome :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (FilePath, Replays))
+-- | The home holding a database's journal, which records a change, and what that journal replays on.
+data WorkHome = WorkHome
+    { whHome :: !FilePath
+    , whReplays :: !Replays
+    }
+
+workHome :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text WorkHome)
 workHome configs config = runExceptT $ do
     replays <- except journalReplays
     home <- maybe (throwE unchanged) pure =<< liftIO (editHome config)
     edited <- liftIO (Journal.journalHasEntries home)
     unless edited (throwE unchanged)
-    pure (home, replays)
+    pure (WorkHome home replays)
   where
     unchanged :: Text
     unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, VoLCA reads them."
 
     -- The files of the original, or nothing for a database its journal wrote whole, or a copy of one.
     journalReplays :: Either Text Replays
-    journalReplays = case (dcReading config, dcReading original) of
-        (ByModel _, _) -> Left (dcDisplayName config <> " is divided from its parent by a system model: its package for any software names its parent and its model.")
-        (_, FromJournal) -> Right OnNothing
-        _ -> Right (OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config))})
+    journalReplays = case dcReading config of
+        ByModel _ -> Left (dcDisplayName config <> " is divided from its parent by a system model: its package for any software names its parent and its model.")
+        FromJournal -> Right OnNothing
+        FromFiles _ -> Right $ case dcReading original of
+            FromJournal -> OnNothing
+            FromFiles _ -> onFiles
+            ByModel _ -> onFiles
+
+    onFiles :: Replays
+    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config}
 
     original :: DatabaseConfig
     original = filesOwner configs config
+
+-- | The digest of the patches a database's configuration applies to its files, when it applies any.
+patchesDigest :: DatabaseConfig -> Maybe Text
+patchesDigest config = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
 
 -- | The digest of a database's journal, when it records a change.
 journalDigest :: DatabaseConfig -> IO (Maybe Text)
