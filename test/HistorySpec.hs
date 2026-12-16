@@ -52,10 +52,14 @@ reportOf :: [JournalEvent] -> [Text]
 reportOf events =
     filter
         (\line -> any (`T.isPrefixOf` line) ["Through:", "Source:"])
-        (T.lines (changesReport Provenance{pvDatabase = "d", pvOriginal = "o", pvRelease = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "d" (describeJournal (namerFor Nothing) events)))))
+        (T.lines (changesReport Provenance{pvDatabase = "d", pvOriginal = Just (Original "o" Nothing), pvReallocated = Nothing} (Carried Nothing (Journal "d" (describeJournal (namerFor Nothing) events)))))
 
 spec :: Spec
 spec = describe "Database.History" $ do
+    it "says a database written from an empty one modifies no original" $ do
+        let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))
+        take 3 (T.lines report) `shouldBe` ["# Changes to duvet", "", "Written in VoLCA from an empty database, change by change."]
+        report `shouldNotSatisfy` T.isInfixOf "publisher of the original"
     it "reports a change made through the assistant tools, and the source it cites" $
         reportOf [Entry "t" Nothing (Just ThroughMcp) (Change (Stated Nothing (either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha")))) (Deleted ["a_b"]))]
             `shouldBe` ["Through: the assistant tools (MCP)", "Source: Camplone 2025, p. 7: \"63 kg N/ha\""]
@@ -113,7 +117,7 @@ spec = describe "Database.History" $ do
             `shouldBe` [["\"bread\" (FR), a_b", "\"bread\" (FR): input from \"c_d\", 0.42 (typed by the user)"]]
 
     it "reports each change with who made it when known, and its reason or that it was given none" $ do
-        let report = changesReport Provenance{pvDatabase = "my bakery", pvOriginal = "bakery", pvRelease = Just (Release "Bakery data" "2025" Nothing), pvReallocated = Just (ByModel (modelDividingBy DryMass))} (Carried Nothing (Journal "my bakery" history))
+        let report = changesReport Provenance{pvDatabase = "my bakery", pvOriginal = Just (Original "bakery" (Just (Release "Bakery data" "2025" Nothing))), pvReallocated = Just (ByModel (modelDividingBy DryMass))} (Carried Nothing (Journal "my bakery" history))
         T.lines report
             `shouldStartWith` [ "# Changes to my bakery"
                               , ""

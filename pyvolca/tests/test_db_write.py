@@ -376,7 +376,7 @@ class TestExport:
         from types import SimpleNamespace
 
         client, session = mocked_client
-        monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", modified=True)])
+        monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", keeps_its_changes_report=True)])
         _raw(session, b"x")
         with pytest.warns(UserWarning, match="changes report"):
             client.export_database("ecospold2", metadata=False)
@@ -577,7 +577,7 @@ class TestExport:
         from types import SimpleNamespace
 
         client, session = mocked_client
-        monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", modified=True)])
+        monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", keeps_its_changes_report=True)])
         _raw(session, b"PK zip")
         out = tmp_path / "export.csv"
         with pytest.raises(VoLCAError, match="changes report"):

@@ -15,6 +15,7 @@ module Database.History (
     Carried (..),
     Journal (..),
     Provenance (..),
+    Original (..),
     changesReport,
 ) where
 
@@ -250,34 +251,42 @@ parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" 
         CalculatedParameter formula _ -> "= " <> formula
 
 {- | Where a modified database's data came from, as its report cites it: the
-database whose files it reads, and the published release those files are,
-when declared, with the division of its multi-output processes when it is not
-theirs.
+original whose data it modifies, none for a database written from an empty
+one, with the division of its multi-output processes when it is not the
+original's.
 -}
 data Provenance = Provenance
     { pvDatabase :: Text
-    , pvOriginal :: Text
-    , pvRelease :: Maybe Release
+    , pvOriginal :: Maybe Original
     , pvReallocated :: Maybe Reading
+    }
+
+-- | The database a modified one's data came from, and the published release it is, when declared.
+data Original = Original
+    { originalName :: Text
+    , originalRelease :: Maybe Release
     }
 
 {- | The report shipped beside a modified database's data: which original it
 was made from, that its publisher did not make these changes, and every change
-with its reason, oldest first.
+with its reason, oldest first. A database written from an empty one has no
+original, and its report says so.
 -}
 changesReport :: Provenance -> Carried (Journal Text) -> Text
 changesReport provenance carried =
     T.unlines $
-        [ "# Changes to " <> pvDatabase provenance
-        , ""
-        , "Modified from " <> pvOriginal provenance <> maybe "" ((", " <>) . releaseTitle) (pvRelease provenance) <> "."
-        , ""
-        , "Modified data; not endorsed by the publisher of the original."
-        ]
+        ["# Changes to " <> pvDatabase provenance, ""]
+            <> maybe ["Written in VoLCA from an empty database, change by change."] modifiedFrom (pvOriginal provenance)
             <> maybe [] (\key -> ["", reallocated key]) (pvReallocated provenance)
             <> foldMap fromParent (carriedFromParent carried)
             <> concatMap section (journalLines (carriedOwn carried))
   where
+    modifiedFrom :: Original -> [Text]
+    modifiedFrom original =
+        [ "Modified from " <> originalName original <> maybe "" ((", " <>) . releaseTitle) (originalRelease original) <> "."
+        , ""
+        , "Modified data; not endorsed by the publisher of the original."
+        ]
     fromParent (Journal _ []) = []
     fromParent (Journal parent lines') =
         ["", "Changes made on " <> parent <> ", the parent this database is divided from, which its data carry:"]

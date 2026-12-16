@@ -689,9 +689,9 @@ documentingSpec = describe "documenting the changes made to a database" $ do
 
     it "says a database is modified once it holds a change" $
         withWritableDb $ \env -> do
-            modification env `shouldReturn` Modification{modificationEdited = False, modificationReallocated = False}
+            modification env `shouldReturn` Modification{modificationEdited = False, modificationReallocated = False, modificationOriginal = Nothing}
             void (edit env "authored" supplierPid (setCo2 3 Nothing))
-            modification env `shouldReturn` Modification{modificationEdited = True, modificationReallocated = False}
+            modification env `shouldReturn` Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "authored"}
 
     it "exports a modified database only with its changes report" $
         withWritableDb $ \env -> do

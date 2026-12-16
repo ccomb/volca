@@ -74,6 +74,7 @@ import "zip" Codec.Archive.Zip (EntryDescription, EntrySelector, ZipArchive, Zip
 import Config (DatabaseConfig (..), SoftwareConfig (..))
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
+import Database.History (Original (..))
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
 import qualified System.FilePath.Windows as Windows
@@ -179,13 +180,12 @@ data Division = Division
 
 {- | What a modified database's package says of its changes: the report listing
 each with its reason, and the original it was made from, which the package
-cites. The original is not a release the package requires: the export holds
-every activity it needs.
+cites; none for a database written from an empty one. The original is not a
+release the package requires: the export holds every activity it needs.
 -}
 data Changes = Changes
     { chReport :: !Text
-    , chOriginal :: !Text
-    , chOriginalRelease :: !(Maybe Release)
+    , chOriginal :: !(Maybe Original)
     }
 
 {- | A database's journal of changes as its package ships it: the lines as
@@ -370,7 +370,7 @@ cratePreview name input =
             <> ["<h2>Beside it</h2>", "<ul>"]
             <> ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
             <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [ciRenamedAfter input]]
-            <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made to the original, and its reason.</li>" | Just _ <- [ciChanges input]]
+            <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made" <> foldMap (const " to the original") (chOriginal changes) <> ", and its reason.</li>" | Just changes <- [ciChanges input]]
             <> ["<li><code>" <> T.pack journalFile <> "</code>: the same changes as VoLCA replays them, so another VoLCA makes the database again with its history.</li>" | Just _ <- [shippedOf input]]
             <> ["</ul>", "</body>", "</html>"]
   where
@@ -445,7 +445,7 @@ crateMetadata :: Text -> CrateInput -> Measured -> Value
 crateMetadata name input measured =
     object
         [ "@context" .= [A.String "https://w3id.org/ro/crate/1.2/context", object ["sha256" .= ("https://w3id.org/ro/terms#sha256" :: Text)]]
-        , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap (originalEntities replayedOriginal replaysOn) (ciChanges input) <> madeFromEntities)
+        , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap (originalEntities replayedOriginal replaysOn) original <> madeFromEntities)
         ]
   where
     Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (ciFormat input)
@@ -471,7 +471,7 @@ crateMetadata name input measured =
             , "mainEntity" .= ref (T.pack path)
             ]
                 <> ["isBasedOn" .= refs (map releaseId [0 .. length (ciRequires input) - 1]) | not (null (ciRequires input))]
-                <> ["citation" .= ref originalId | Just _ <- [ciChanges input]]
+                <> ["citation" .= ref originalId | Just _ <- [original]]
                 <> maybe [] (\l -> ["license" .= ref l]) (licenceId (ciLicence input))
                 <> case ciMadeFrom input of
                     ReadFrom identity _ -> ["additionalProperty" .= refs (fst (identityProperties "#" identity))]
@@ -508,7 +508,7 @@ crateMetadata name input measured =
         , "creator" .= ref engineId
         , "additionalProperty" .= ref replaysId
         ]
-            <> ["isBasedOn" .= ref originalId | OnOriginal _ <- [shReplays s], Just _ <- [ciChanges input]]
+            <> ["isBasedOn" .= ref originalId | OnOriginal _ <- [shReplays s], Just _ <- [original]]
       where
         replayedOn :: Text
         replayedOn = case shReplays s of
@@ -536,15 +536,23 @@ crateMetadata name input measured =
     plainDescription :: Text
     plainDescription = fromMaybe (ciName input <> ", packaged with the licence it is published under and the releases it was built on.") (ciDescription input)
 
+    -- The original modified data came from, which the package cites: none for a database written from an empty one.
+    original :: Maybe Original
+    original = chOriginal =<< ciChanges input
+
     modified :: Changes -> Text
     modified changes =
         ciName input
-            <> ", modified from "
-            <> chOriginal changes
-            <> foldMap ((" " <>) . releaseVersion) (chOriginalRelease changes)
-            <> ". Modified data; not endorsed by the publisher of the original. "
+            <> maybe ", written in VoLCA from an empty database. " modifiedFrom (chOriginal changes)
             <> T.pack changesFile
             <> " lists every change and its reason."
+
+    modifiedFrom :: Original -> Text
+    modifiedFrom from =
+        ", modified from "
+            <> originalName from
+            <> foldMap ((" " <>) . releaseVersion) (originalRelease from)
+            <> ". Modified data; not endorsed by the publisher of the original. "
 
     companion :: (FilePath, BL.ByteString) -> Value
     companion (companionPath, bytes) =
@@ -590,18 +598,18 @@ When the journal replays on it, the original also gives its name in the engine
 that exported it, its system model, and the reading and patches of the root,
 which it is read with.
 -}
-originalEntities :: Maybe Text -> [Text] -> Changes -> [Value]
-originalEntities registered readWith changes =
+originalEntities :: Maybe Text -> [Text] -> Original -> [Value]
+originalEntities registered readWith original =
     object
-        ( ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (chOriginal changes) releaseName (chOriginalRelease changes)]
-            <> ["version" .= releaseVersion release | Just release <- [chOriginalRelease changes]]
+        ( ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (originalName original) releaseName (originalRelease original)]
+            <> ["version" .= releaseVersion release | Just release <- [originalRelease original]]
             <> ["identifier" .= name | Just name <- [registered]]
             <> ["additionalProperty" .= refs (map fst model <> readWith) | Just _ <- [registered]]
         )
         : [property propertyId "system model" (A.String value) | Just _ <- [registered], (propertyId, value) <- model]
   where
     model :: [(Text, Text)]
-    model = [(originalId <> "-system-model", value) | Just value <- [releaseSystemModel =<< chOriginalRelease changes]]
+    model = [(originalId <> "-system-model", value) | Just value <- [releaseSystemModel =<< originalRelease original]]
 
 -- | The journal a package ships, which only a database read from its own files or journal has.
 shippedOf :: CrateInput -> Maybe Shipped

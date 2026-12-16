@@ -18,3 +18,14 @@ def test_reads_which_published_database_it_is():
     release = {"name": "base", "version": "3.12", "systemModel": "cut-off"}
     assert DatabaseInfo.from_json(_entry(release=release)).release == release
     assert DatabaseInfo.from_json(_entry()).release is None
+
+
+def test_only_data_modifying_an_original_keep_their_changes_report():
+    def keeps(modification):
+        return DatabaseInfo.from_json(_entry(modification=modification)).keeps_its_changes_report
+
+    assert keeps({"edited": True, "reallocated": False, "original": "agribalyse"})
+    assert not keeps({"edited": True, "reallocated": False, "original": None})
+    assert not keeps({"edited": False, "reallocated": False, "original": None})
+    # An engine older than wire revision 148 names no original: modified data keep it.
+    assert keeps({"edited": True, "reallocated": False})

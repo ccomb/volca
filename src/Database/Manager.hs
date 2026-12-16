@@ -62,6 +62,7 @@ module Database.Manager (
     databaseModification,
     journalsCarried,
     filesOwner,
+    originalOf,
     Asked (..),
     scoreBasis,
     solutionBasis,
@@ -3284,7 +3285,29 @@ files under its source's key, which is still not the files' own.
 databaseModification :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO Modification
 databaseModification configs config = do
     edited <- or <$> traverse (maybe (pure False) Journal.journalHasEntries <=< editHome) (journalsCarried configs config)
-    pure Modification{modificationEdited = edited, modificationReallocated = dcReading (filesOwner configs config) /= dcReading config}
+    let reallocated = dcReading (filesOwner configs config) /= dcReading config
+    pure
+        Modification
+            { modificationEdited = edited
+            , modificationReallocated = reallocated
+            , modificationOriginal = if edited || reallocated then originalOf configs config else Nothing
+            }
+
+{- | The database whose data this one's are, by name, at the end of its chain
+of sources: none for a database written from an empty one, whose journal is
+all of it. A copy of that one has it as its original, and keeps it by the name
+its chain recorded once it is deleted: the copy carries a snapshot of its
+journal, and its data are still the original's.
+-}
+originalOf :: M.Map Text DatabaseConfig -> DatabaseConfig -> Maybe Text
+originalOf configs config = case dcSource owner of
+    Just deleted -> Just deleted
+    Nothing
+        | dcReading owner == FromJournal && dcName owner == dcName config -> Nothing
+        | otherwise -> Just (dcName owner)
+  where
+    owner :: DatabaseConfig
+    owner = filesOwner configs config
 
 {- | Whether an upload holds work its files do not: edits, its own or those it
 carries from a parent, a division other than its files', or a relink mapping.

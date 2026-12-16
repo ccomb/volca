@@ -428,7 +428,7 @@ import Types (
     ModelException (..),
     ModelParameter (..),
     ModelSubstitution (..),
-    Modification,
+    Modification (..),
     Permission (..),
     ProcessId,
     ProcessRef (..),
@@ -1137,8 +1137,9 @@ written: the same shape the upload endpoint reads, and the only response cheap
 enough for a multi-hundred-MB archive. By default the body is a zip holding the
 export beside its metadata: its RO-Crate description, every note in
 @EXPORT-REPORT.json@ and a page to read first. With @metadata@ @false@ it is the
-export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a modified
-database, whose changes report travels in the package. The notes also ride the
+export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a database
+whose data modify an original's, whose changes report travels in the package;
+one written from an empty database modifies no one's data. The notes also ride the
 @X-Volca-Export-Report@ header: from a package each note's sentence and count,
 its items left to @EXPORT-REPORT.json@ (to which @X-Volca-Export-Warnings@
 ends on a line sending the reader, when a note names any); from the file alone,
@@ -1170,7 +1171,7 @@ exportDatabaseHandler dbName req = do
     modification <- liftIO (databaseModification configs (ldConfig ld))
     crate <- case packaging of
         Plain
-            | isModified modification -> failWith err400 "This database was modified: export it with its metadata, which carry its changes report, rather than with \"metadata\": false."
+            | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
             | otherwise -> pure Nothing
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
@@ -1546,7 +1547,7 @@ crateInput manager ld fmt today modification = do
     config = ldConfig ld
 
     changesOf :: Provenance -> Carried (Journal DatabaseConfig) -> Changes
-    changesOf provenance carried = Changes (changesReport provenance (fmap dcDisplayName <$> carried)) (pvOriginal provenance) (pvRelease provenance)
+    changesOf provenance carried = Changes (changesReport provenance (fmap dcDisplayName <$> carried)) (pvOriginal provenance)
 
     name :: Text
     name = dcName config
