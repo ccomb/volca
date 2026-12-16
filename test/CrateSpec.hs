@@ -376,7 +376,7 @@ spec = do
                                 , wkRelink = Just (showDigest relink)
                                 , wkLicence = LicenceUnstated
                                 , wkDepends = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]
-                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) "declared")
+                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared)
                                 }
                         createDirectoryIfMissing True (dir </> "home")
                         saveWork (dir </> "upload") w (dir </> "home") `shouldReturn` Right ()

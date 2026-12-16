@@ -95,7 +95,7 @@ import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, supplierMappingFile, writableKeyword, writtenAs)
 import System.FilePath ((</>))
 import qualified System.FilePath.Windows as Windows
-import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
+import Types (Attribution (..), FileReading, Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, parseFileReading, permissionCode, processRefText, spdxId, standardTerms)
 import Zip (Extent, directoryFits, zipStreamed)
 import qualified Zip
 
@@ -985,12 +985,11 @@ openPackage archive = directoryFits archive >>= either (pure . Left) (const (eit
     readPackage entries metadata = do
         value <- cannotRead (A.eitherDecodeStrict metadata)
         -- Marked as a work package by what its journal replays on: one without the mark is read as data, as an engine before work packages reads it.
-        if isRight (parseEither (graphOf >=> (\(graph, _) -> entityOf graph workMarker)) value)
+        if isRight (parseEither (graphOf >=> (`entityOf` workMarker)) value)
             then do
-                (keys, work) <- cannotRead (parseEither workDescribed value)
-                licence <- licenceOf keys
-                mapM_ (held . fst) (carriedFiles (work licence))
-                Right (WorkPackage (work licence))
+                work <- cannotRead (parseEither workDescribed value)
+                mapM_ (held . cfPath) (carriedFiles work)
+                Right (WorkPackage work)
             else do
                 Described{..} <- cannotRead (parseEither described value)
                 payload <- held dPath
@@ -1006,9 +1005,14 @@ openPackage archive = directoryFits archive >>= either (pure . Left) (const (eit
         held :: FilePath -> Either Text EntrySelector
         held path = maybe (Left ("The package holds no " <> T.pack path <> ", which its description names.")) Right (mfilter (`M.member` entries) (mkEntrySelector path))
 
--- | The files a work package carries for its database, each by its digest.
-carriedFiles :: Work -> [(FilePath, Text)]
-carriedFiles work = (journalFile, wkJournal work) : [(relinkFile, digest) | Just digest <- [wkRelink work]]
+-- | A file a work package carries for its database, by the name the engine keeps it under and its digest.
+data CarriedFile = CarriedFile
+    { cfPath :: !FilePath
+    , cfDigest :: !Text
+    }
+
+carriedFiles :: Work -> [CarriedFile]
+carriedFiles work = CarriedFile journalFile (wkJournal work) : [CarriedFile relinkFile digest | Just digest <- [wkRelink work]]
 
 {- | Write the export a package carries to a file, its digest checked as it
 passes, so the export is read once and never held whole in memory.
@@ -1022,8 +1026,8 @@ the names the engine keeps them by, each digest checked as it passes.
 saveWork :: FilePath -> Work -> FilePath -> IO (Either Text ())
 saveWork archive work home = foldr saveNext (pure (Right ())) (carriedFiles work)
   where
-    saveNext :: (FilePath, Text) -> IO (Either Text ()) -> IO (Either Text ())
-    saveNext (file, digest) rest = case mkEntrySelector file of
+    saveNext :: CarriedFile -> IO (Either Text ()) -> IO (Either Text ())
+    saveNext CarriedFile{cfPath = file, cfDigest = digest} rest = case mkEntrySelector file of
         Nothing -> pure (Left ("The package names " <> T.pack file <> ", which no zip entry can be."))
         Just entry -> saveEntry archive entry digest (home </> file) >>= either (pure . Left) (const rest)
 
@@ -1044,12 +1048,18 @@ data Described = Described
     , dRequires :: ![Required]
     }
 
--- | A package's graph, its entities by @\@id@.
-newtype Graph = Graph [Object]
+-- | A package's graph, its entities by @\@id@, and its root.
+data Graph = Graph
+    { grEntities :: ![Object]
+    , grRoot :: !Object
+    }
 
 -- | The entity of that @\@id@, there once.
 entityOf :: Graph -> Text -> Parser Object
-entityOf (Graph graph) target = case filter ((== Just (A.String target)) . KM.lookup "@id") graph of
+entityOf = entityIn . grEntities
+
+entityIn :: [Object] -> Text -> Parser Object
+entityIn entities target = case filter ((== Just (A.String target)) . KM.lookup "@id") entities of
     [e] -> pure e
     [] -> fail ("no entity " <> T.unpack target)
     _ -> fail ("several entities " <> T.unpack target)
@@ -1058,16 +1068,15 @@ entityOf (Graph graph) target = case filter ((== Just (A.String target)) . KM.lo
 propertiesOf :: Graph -> Object -> Parser [Object]
 propertiesOf graph e = traverse (entityOf graph) =<< maybe (pure []) refsOf =<< e .:? "additionalProperty"
 
--- | A description's graph and its root.
-graphOf :: Value -> Parser (Graph, Object)
+-- | A description's graph.
+graphOf :: Value -> Parser Graph
 graphOf = A.withObject "RO-Crate description" $ \o -> do
-    graph <- Graph <$> o .: "@graph"
-    root <- entityOf graph "./"
-    pure (graph, root)
+    entities <- o .: "@graph"
+    Graph entities <$> entityIn entities "./"
 
 -- | The licence the root points at, as keys.
-licenceKeysOf :: Graph -> Object -> Parser LicenceKeys
-licenceKeysOf graph root = maybe (pure (LicenceKeys Nothing Nothing Nothing Nothing Nothing Nothing)) (licenceOf <=< refOf) =<< root .:? "license"
+licenceKeysOf :: Graph -> Parser LicenceKeys
+licenceKeysOf graph = maybe (pure (LicenceKeys Nothing Nothing Nothing Nothing Nothing Nothing)) (licenceOf <=< refOf) =<< grRoot graph .:? "license"
   where
     licenceOf :: Text -> Parser LicenceKeys
     licenceOf target = case T.stripPrefix spdxPrefix target of
@@ -1077,28 +1086,31 @@ licenceKeysOf graph root = maybe (pure (LicenceKeys Nothing Nothing Nothing Noth
             props <- propertiesOf graph own
             LicenceKeys Nothing <$> (Just <$> own .: "description") <*> propertyValue "refuses" props <*> propertyValue "attribution" props <*> propertyValue "accept" props <*> propertyValue "usage" props
 
-{- | A database a description names: its release, or its name alone, and its
-name where it was packaged, which packages written before it was said do not
-give.
--}
-datasetOf :: Graph -> Text -> Parser (Maybe Text, Required)
+-- | A database a description names: its release, or its name alone.
+datasetOf :: Graph -> Text -> Parser Required
 datasetOf graph target = do
     dataset <- entityOf graph target
     name <- dataset .: "name"
     version <- dataset .:? "version"
-    registered <- dataset .:? "identifier"
-    (,) registered <$> case version of
+    case version of
         Just v -> Declared . Release name v <$> (propertyValue "system model" =<< propertiesOf graph dataset)
         Nothing -> pure (Undeclared name)
 
--- | The databases the root is based on, in the order it names them.
-basedOn :: Graph -> Object -> Parser [(Maybe Text, Required)]
-basedOn graph root = maybe (pure []) (traverse (datasetOf graph) <=< refsOf) =<< root .:? "isBasedOn"
+-- | A database a work package names, with its name where it was packaged: the arrival finds it by that name when it holds none of its release.
+dependencyOf :: Graph -> Text -> Parser Dependency
+dependencyOf graph target = do
+    registered <- maybe (fail "a database it names gives no identifier") pure =<< (.:? "identifier") =<< entityOf graph target
+    Dependency registered <$> datasetOf graph target
+
+-- | The @\@id@ of each database the root is based on, in the order it names them.
+basedOn :: Graph -> Parser [Text]
+basedOn graph = maybe (pure []) refsOf =<< grRoot graph .:? "isBasedOn"
 
 -- | Read back what 'crateMetadata' writes, following the graph's references.
 described :: Value -> Parser Described
 described value = do
-    (graph, root) <- graphOf value
+    graph <- graphOf value
+    let root = grRoot graph
     -- The export is the root's main entity; a package written before it named one holds it as the one part under payload/.
     mainEntity <- traverse refOf =<< root .:? "mainEntity"
     parts <- filter (T.isPrefixOf "payload/") <$> (refsOf =<< root .: "hasPart")
@@ -1109,8 +1121,8 @@ described value = do
     file <- entityOf graph path
     Described (T.unpack path)
         <$> file .: "sha256"
-        <*> licenceKeysOf graph root
-        <*> (map snd <$> basedOn graph root)
+        <*> licenceKeysOf graph
+        <*> (traverse (datasetOf graph) =<< basedOn graph)
 
 {- | What a work package says, read back where it is imported: the digests of
 its journal and of its relink mapping, its licence, the databases it links to
@@ -1131,38 +1143,34 @@ data Work = Work
 -- | The original a work package's journal replays on: which database it is, and how its files are read.
 data ReplaysOn = ReplaysOn
     { roDatabase :: !Dependency
-    , roReading :: !Text
+    , roReading :: !FileReading
     }
     deriving (Eq, Show)
 
-{- | Read back what 'workMetadata' writes. Every database it names gives its
-name where it was packaged: the arrival finds it by that name when it holds
-none of its release.
--}
-workDescribed :: Value -> Parser (LicenceKeys, Licence -> Work)
+-- | Read back what 'workMetadata' writes.
+workDescribed :: Value -> Parser Work
 workDescribed value = do
-    (graph, root) <- graphOf value
+    graph <- graphOf value
     replays <- (.: "value") =<< entityOf graph workMarker
-    parts <- refsOf =<< root .: "hasPart"
+    parts <- refsOf =<< grRoot graph .: "hasPart"
     let carried :: FilePath -> Parser (Maybe Text)
         carried file
             | T.pack file `elem` parts = Just . T.toLower <$> ((.: "sha256") =<< entityOf graph (T.pack file))
             | otherwise = pure Nothing
-        named :: (Maybe Text, Required) -> Parser Dependency
-        named (registered, required) = maybe (fail "a database it names gives no identifier") (pure . (`Dependency` required)) registered
     journal <- maybe (fail ("no " <> journalFile <> " in hasPart")) pure =<< carried journalFile
     relink <- carried relinkFile
-    depends <- traverse named =<< basedOn graph root
+    depends <- traverse (dependencyOf graph) =<< basedOn graph
     origin <- case replays :: Text of
         "nothing" -> pure Nothing
         "original" -> do
             entity <- entityOf graph originalId
-            database <- named =<< datasetOf graph originalId
-            reading <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" =<< propertiesOf graph entity
+            database <- dependencyOf graph originalId
+            said <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" =<< propertiesOf graph entity
+            reading <- either (fail . T.unpack . ("its original's files are read in a way this engine does not know: " <>)) pure (parseFileReading said)
             pure (Just (ReplaysOn database reading))
         other -> fail ("its journal replays on " <> T.unpack other <> ", which this engine does not know")
-    keys <- licenceKeysOf graph root
-    pure (keys, \licence -> Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin})
+    licence <- either (fail . T.unpack . ("its licence cannot be read: " <>)) pure . licenceFromKeys =<< licenceKeysOf graph
+    pure Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin}
 
 -- | The value of the property of that name, when there is one.
 propertyValue :: (FromJSON a) => Text -> [Object] -> Parser (Maybe a)

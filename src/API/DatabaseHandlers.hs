@@ -260,8 +260,10 @@ import Database.Edit (
     DeleteRun (..),
     EditReport (..),
     FlowsReport (..),
+    Imported (..),
     MissingRequest (..),
     MutationOutcome (..),
+    Naming (..),
     ParametersReport (..),
     SpareChoice (..),
     WriteRefusal (..),
@@ -2030,22 +2032,22 @@ uploadDatabaseHandler mName mDesc src = do
             >>= either
                 (failWith err400)
                 ( \case
-                    Just (WorkPackage work) -> importUploaded name mDescription upload work
+                    Just (WorkPackage work) -> importUploaded (Naming name mDescription) upload work
                     Just (DataPackage package) -> uploadUnpacked name mDescription upload (Just package)
                     Nothing -> uploadUnpacked name mDescription upload Nothing
                 )
   where
     -- A work package makes its database again, with its history, on what this engine holds; nothing is loaded.
-    importUploaded :: Text -> Maybe Text -> FilePath -> Work -> AppM UploadResponse
-    importUploaded name mDescription upload work = do
+    importUploaded :: Naming -> FilePath -> Work -> AppM UploadResponse
+    importUploaded naming upload work = do
         dbManager <- asks aeDbManager
-        (config, arrival) <- either (failWith err400) pure =<< liftIO (importWork dbManager name mDescription (saveWork upload work) work)
+        Imported{imName = slug, imArrival = arrival} <- either (failWith err400) pure =<< liftIO (importWork dbManager naming (saveWork upload work) work)
         configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
         pure $
             UploadResponse
                 True
                 (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival))
-                (Just (dcName config))
+                (Just slug)
                 Nothing
                 []
                 Nothing

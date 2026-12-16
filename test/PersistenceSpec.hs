@@ -50,8 +50,10 @@ import Database.Edit (
     DeleteRequest (..),
     DeleteRun (..),
     FlowsReport (..),
+    Imported (..),
     MissingRequest (..),
     MutationOutcome (..),
+    Naming (..),
     SpareChoice (..),
     WriteReport (..),
     WriteVerb (..),
@@ -716,7 +718,7 @@ spec = describe "persisting an edit" $ do
                 let flour = Release{releaseName = "Flour", releaseVersion = "1", releaseSystemModel = Nothing}
                     work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "flour-mill" (Declared flour)], wkOrigin = Nothing}
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcRelease = Just flour}) "mill")
-                (fmap (map rtHere . arDepends . snd) <$> importWork manager "lyocell again" Nothing (journalFrom (homeOf dataRoot "lyocell")) work) `shouldReturn` Right ["mill"]
+                (fmap (map rtHere . arDepends . imArrival) <$> importWork manager (Naming "lyocell again" Nothing) (journalFrom (homeOf dataRoot "lyocell")) work) `shouldReturn` Right ["mill"]
                 mustLoad manager "lyocell-again"
                 again <- processKeysOf manager "lyocell-again"
                 again `shouldNotBe` []
@@ -726,8 +728,11 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \dataRoot manager -> do
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
-                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "mill" (Undeclared "mill")) "declared")}
-                (fmap (fmap rtHere . arOrigin . snd) <$> importWork manager "mill again" Nothing (journalFrom (homeOf dataRoot "mill")) work) `shouldReturn` Right (Just "mill")
+                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "mill" (Undeclared "mill")) ReadDeclared)}
+                (fmap (fmap rtHere . arOrigin . imArrival) <$> importWork manager (Naming "mill again" Nothing) (journalFrom (homeOf dataRoot "mill")) work) `shouldReturn` Right (Just "mill")
+                -- Written on no database, it links to none, rather than to whatever is loaded beside it.
+                fmap dcDepends . M.lookup "mill-again" <$> readTVarIO (dmAvailableDbs manager) `shouldReturn` Just (Settled Clicked [])
+                keptFor "mill-again" `shouldReturn` Just (Kept ByClick [])
                 mustLoad manager "mill-again"
                 again <- processKeysOf manager "mill-again"
                 processKeysOf manager "mill" `shouldReturn` again
@@ -735,7 +740,14 @@ spec = describe "persisting an edit" $ do
         it "refuses a work package whose dependency this engine does not hold, and writes nothing" $
             withBakeryAndMill $ \dataRoot manager -> do
                 let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "granary" (Undeclared "Granary")], wkOrigin = Nothing}
-                importWork manager "lyocell" Nothing (const (pure (Right ()))) work >>= (`shouldSatisfy` failsWith "Granary, under the name granary") . void
+                importWork manager (Naming "lyocell" Nothing) (const (pure (Right ()))) work >>= (`shouldSatisfy` failsWith "Granary, under the name granary") . void
+                doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
+
+        it "refuses a work package whose journal this engine does not read, and takes its home away" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "mill" (Undeclared "mill")], wkOrigin = Nothing}
+                    newer home = Right () <$ TIO.writeFile (home </> "journal.jsonl") "{\"v\":999,\"at\":\"2026-12-01T10:00:00Z\",\"op\":\"edit\"}\n"
+                importWork manager (Naming "lyocell" Nothing) newer work >>= (`shouldSatisfy` failsWith "journal does not read") . void
                 doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
 
         it "does not take over a home left on disk that no registry names" $

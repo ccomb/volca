@@ -30,6 +30,8 @@ while any copy of it is loaded.
 module Database.Edit (
     copyDatabase,
     createDatabase,
+    Imported (..),
+    Naming (..),
     importWork,
     dependsOf,
     deriveDatabase,
@@ -78,7 +80,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, withExceptT)
 import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
-import Data.Either (isRight, lefts, partitionEithers)
+import Data.Either (isLeft, isRight, lefts, partitionEithers)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntSet as IS
 import Data.List (nub, partition)
@@ -92,15 +94,15 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removeDirectoryRecursive)
+import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removePathForcibly)
 import System.FilePath ((</>))
 
-import Config (DatabaseConfig (..), dependsNames, licenceOf)
+import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
 import Database (Geographies)
 import Database.ActivityEntry (EntryText (..), absentEntry, entryText, kindName)
 import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
-import Database.Arrival (Arrival (..), Retained (..), arrivalOf, writeArrival)
+import Database.Arrival (Arrival (..), Landing (..), OnFiles (..), Retained (..), arrivalOf, writeArrival)
 import Database.Author (
     ActivityText (..),
     AuthorContext (..),
@@ -120,7 +122,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
-import Database.Crate (ReplaysOn (..), Work (..))
+import Database.Crate (Work (..))
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
     Change (..),
@@ -209,7 +211,6 @@ import Types (
     initializeRuntimeFields,
     modelOf,
     nonPlainExchanges,
-    parseFileReading,
     parseProcessRef,
     processIdToRef,
     processRefText,
@@ -312,100 +313,102 @@ loadCreated manager slug depends =
 
 {- | Write the created database's home, and the config a restart reads back
 from it, so the database is the same before and after one.
+-}
+recordCreated :: Text -> NonEmpty Text -> IO (Either Text DatabaseConfig)
+recordCreated slug depends = inNewHome slug $ \home -> do
+    added <- addedNow
+    let meta =
+            UploadedDB.UploadMeta
+                { UploadedDB.umVersion = UploadedDB.metaVersion
+                , UploadedDB.umDisplayName = slug
+                , UploadedDB.umDescription = Nothing
+                , UploadedDB.umFormat = UnknownFormat
+                , UploadedDB.umDataPath = "."
+                , UploadedDB.umDepends = NE.toList depends
+                , UploadedDB.umSource = Nothing
+                , UploadedDB.umReading = FromJournal
+                , UploadedDB.umBuiltIn = Nothing
+                , UploadedDB.umLicence = LicenceUnstated
+                , UploadedDB.umRelease = Nothing
+                , UploadedDB.umRequires = []
+                , UploadedDB.umPackageMethod = Nothing
+                , UploadedDB.umAdded = Just added
+                }
+    UploadedDB.writeUploadMeta home meta
+    pure (Right (uploadMetaToConfig slug home meta))
+
+{- | Run @write@ in a new home for the database @slug@, taken away again when
+it fails: a refused database leaves nothing on disk.
 
 A home already on disk is refused even when no registry names it: a
 @meta.toml@ this engine cannot read leaves its database out of the registry,
 on disk for a binary that reads it, and its journal would be replayed into the
-database said to be empty.
+database written there.
 -}
-recordCreated :: Text -> NonEmpty Text -> IO (Either Text DatabaseConfig)
-recordCreated slug depends = do
+inNewHome :: Text -> (FilePath -> IO (Either Text a)) -> IO (Either Text a)
+inNewHome slug write = do
     home <- (</> T.unpack slug) <$> UploadedDB.getDatabaseUploadsDir
     taken <- doesDirectoryExist home
-    if taken then pure (Left ("Database already exists: " <> slug <> " (its directory is on disk)")) else writeHome home
-  where
-    writeHome :: FilePath -> IO (Either Text DatabaseConfig)
-    writeHome home = do
-        written <- try $ do
-            createDirectoryIfMissing True home
-            added <- addedNow
-            let meta =
-                    UploadedDB.UploadMeta
-                        { UploadedDB.umVersion = UploadedDB.metaVersion
-                        , UploadedDB.umDisplayName = slug
-                        , UploadedDB.umDescription = Nothing
-                        , UploadedDB.umFormat = UnknownFormat
-                        , UploadedDB.umDataPath = "."
-                        , UploadedDB.umDepends = NE.toList depends
-                        , UploadedDB.umSource = Nothing
-                        , UploadedDB.umReading = FromJournal
-                        , UploadedDB.umBuiltIn = Nothing
-                        , UploadedDB.umLicence = LicenceUnstated
-                        , UploadedDB.umRelease = Nothing
-                        , UploadedDB.umRequires = []
-                        , UploadedDB.umPackageMethod = Nothing
-                        , UploadedDB.umAdded = Just added
-                        }
-            UploadedDB.writeUploadMeta home meta
-            pure (uploadMetaToConfig slug home meta)
-        pure $ case written of
-            Right config -> Right config
-            Left (err :: SomeException) ->
-                Left $ "could not record the database " <> slug <> ": " <> T.pack (show err)
+    if taken
+        then pure (Left ("Database already exists: " <> slug <> " (its directory is on disk)"))
+        else do
+            written <- either (\(err :: SomeException) -> Left ("could not record the database " <> slug <> ": " <> T.pack (show err))) id <$> try (createDirectoryIfMissing True home >> write home)
+            written <$ when (isLeft written) (removePathForcibly home)
 
-{- | Make again, under @newName@, the database a work package carries: its
-journal and relink mapping written to a home of its own, replayed on the
-databases of this engine that stand for the ones it was written on, or on
-the files of its original. Nothing is written until each is found: a package
-lacking one is refused whole, naming them all. Registered and not loaded: its
-Load replays it, and refuses while a database it needs is not loaded.
+-- | The name a database is made again under, and its description.
+data Naming = Naming
+    { nmName :: !Text
+    , nmDescription :: !(Maybe Text)
+    }
+
+-- | A database made again from a work package: its name here, and what the package asked for and what stands for it.
+data Imported = Imported
+    { imName :: !Text
+    , imArrival :: !Arrival
+    }
+
+{- | Make again the database a work package carries: its journal and relink
+mapping written to a home of its own, replayed on the databases of this engine
+that stand for the ones it was written on, or on the files of its original.
+Nothing is written until each is found: a package lacking one is refused
+whole, naming them all. Registered and not loaded: its Load replays it, and
+refuses while a database it needs is not loaded.
 
 @save@ writes the package's files into the home, their digests checked.
 -}
-importWork :: DatabaseManager -> Text -> Maybe Text -> (FilePath -> IO (Either Text ())) -> Work -> IO (Either Text (DatabaseConfig, Arrival))
-importWork manager newName description save work = do
+importWork :: DatabaseManager -> Naming -> (FilePath -> IO (Either Text ())) -> Work -> IO (Either Text Imported)
+importWork manager Naming{nmName = newName, nmDescription = description} save work = do
     configs <- readTVarIO (dmAvailableDbs manager)
-    case landing configs of
+    case arrivalOf configs work of
         _ | T.null slug -> pure (Left ("Invalid name (no usable characters): " <> newName))
         Left refusal -> pure (Left refusal)
-        Right (arrival, files) -> withReservedName manager slug (nameIsFree manager slug) $ \() -> do
-            home <- (</> T.unpack slug) <$> UploadedDB.getDatabaseUploadsDir
-            taken <- doesDirectoryExist home
-            if taken
-                then pure (Left ("Database already exists: " <> slug <> " (its directory is on disk)"))
-                else do
-                    written <- either (\(err :: SomeException) -> Left ("could not record the database " <> slug <> ": " <> T.pack (show err))) id <$> try (recordWork home arrival files)
-                    case written of
-                        Right config -> do
-                            atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
-                            pure (Right (config, arrival))
-                        Left err -> Left err <$ removeDirectoryRecursive home
+        Right landing ->
+            withReservedName manager slug (nameIsFree manager slug) $ \() ->
+                inNewHome slug (recordWork configs landing) >>= traverse (register (lnArrival landing))
   where
     slug :: Text
     slug = slugify newName
 
-    -- Where it lands, and the files its journal replays on, if any: the database owning them and how they are read.
-    landing :: M.Map Text DatabaseConfig -> Either Text (Arrival, Maybe (DatabaseConfig, FileReading))
-    landing configs = do
-        arrival <- arrivalOf configs work
-        files <- case (arOrigin arrival, wkOrigin work) of
-            (Just origin, Just ReplaysOn{roReading = said}) -> do
-                config <- maybe (Left (rtHere origin <> " is no longer held here.")) Right (M.lookup (rtHere origin) configs)
-                reading <- first ("The package reads its original's files in a way this engine does not: " <>) (parseFileReading said)
-                Right (Just (filesOwner configs config, reading))
-            _ -> Right Nothing
-        Right (arrival, files)
+    register :: Arrival -> DatabaseConfig -> IO Imported
+    register arrival config = do
+        atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
+        -- It links where the package said, after a restart too: one written on no database links to none.
+        recordDependencies manager slug (dcDepends config)
+            >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+        pure Imported{imName = slug, imArrival = arrival}
 
-    recordWork :: FilePath -> Arrival -> Maybe (DatabaseConfig, FileReading) -> IO (Either Text DatabaseConfig)
-    recordWork home arrival files = do
-        createDirectoryIfMissing True home
+    recordWork :: M.Map Text DatabaseConfig -> Landing -> FilePath -> IO (Either Text DatabaseConfig)
+    recordWork configs Landing{lnArrival = arrival, lnFiles = files} home = do
         units <- getMergedUnitConfig manager
-        dataPath <- maybe (pure ".") (makeAbsolute . dcPath . fst) files
+        -- The files are those of the database at the end of the original's chain of sources, and so are their patches.
+        let owner = filesOwner configs . ofOriginal <$> files
+            depends = map rtHere (arDepends arrival)
+        dataPath <- maybe (pure ".") (makeAbsolute . dcPath) owner
         added <- addedNow
         runExceptT $ do
             ExceptT (save home)
             -- Read now as a load reads them: one that does not read is refused here, not met at the first load.
-            _ <- withExceptT ("The package's journal does not read: " <>) (ExceptT (readJournal (journalPath home)))
+            _ <- withExceptT ("The package's journal does not read: " <>) (ExceptT (readJournal home))
             relinked <- liftIO (doesFileExist (supplierMappingPath home))
             when relinked $ do
                 bytes <- liftIO (BS.readFile (supplierMappingPath home))
@@ -416,13 +419,14 @@ importWork manager newName description save work = do
                         { UploadedDB.umVersion = UploadedDB.metaVersion
                         , UploadedDB.umDisplayName = slug
                         , UploadedDB.umDescription = description
-                        , UploadedDB.umFormat = fromMaybe UnknownFormat (dcFormat . fst =<< files)
+                        , UploadedDB.umFormat = fromMaybe UnknownFormat (dcFormat =<< owner)
                         , UploadedDB.umDataPath = dataPath
-                        , UploadedDB.umDepends = map rtHere (arDepends arrival)
+                        , UploadedDB.umDepends = depends
                         , UploadedDB.umSource = rtHere <$> arOrigin arrival
-                        , UploadedDB.umReading = maybe FromJournal (FromFiles . snd) files
+                        , UploadedDB.umReading = maybe FromJournal (FromFiles . ofReading) files
                         , UploadedDB.umBuiltIn = Nothing
-                        , UploadedDB.umLicence = wkLicence work
+                        , -- The terms in force for the files it reads, kept for the day their database is gone, as a copy keeps them.
+                          UploadedDB.umLicence = maybe (wkLicence work) (licenceOf configs . ofOriginal) files
                         , UploadedDB.umRelease = Nothing
                         , UploadedDB.umRequires = []
                         , UploadedDB.umPackageMethod = Nothing
@@ -431,8 +435,8 @@ importWork manager newName description save work = do
             liftIO $ do
                 UploadedDB.writeUploadMeta home meta
                 writeArrival home arrival
-            -- The patches of the files it reads, which discovery gives it again at the next restart.
-            pure (uploadMetaToConfig slug home meta){dcPatches = foldMap (dcPatches . fst) files}
+            -- Discovery gives it the patches again at the next restart.
+            pure (uploadMetaToConfig slug home meta){dcDepends = Settled Clicked depends, dcPatches = foldMap dcPatches owner}
 
 {- | Make a parent of a database read from its files, or a child of a parent,
 and register it under @newName@.
