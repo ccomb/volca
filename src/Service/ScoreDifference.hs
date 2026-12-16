@@ -44,7 +44,6 @@ module Service.ScoreDifference (
     summarise,
 ) where
 
-import Control.Applicative ((<|>))
 import Control.Monad (guard, unless)
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.List as L
@@ -71,8 +70,11 @@ data SideLines = SideLines
     , slContributionAt :: M.Map Int Double
     , slSupplierAt :: M.Map Int Drawn
     -- ^ The supplier a technosphere line draws on
-    , slFactorAt :: M.Map Int Double
-    -- ^ What one unit of an emission line adds to the score, as the method weighs it
+    , slWeightsAt :: M.Map Int [Double]
+    {- ^ What one unit of a line adds to the score, as this side scores it: its
+    supplier's score, or the method's factor on its emission, times the line's
+    conversion. A line whose supplier no loaded database holds has none.
+    -}
     , slLinkOnly :: M.Map ProcessAt LinkOnlyLine
     , slPerUnit :: Double
     {- ^ The reference sign over the normalization of the level's process; the
@@ -126,10 +128,9 @@ data Split = TechSplit Core (Maybe Opening) | EmissionSplit Core
 data Core = Core Text Weighing Measures
     deriving (Eq, Show)
 
-{- | Whether the two sides weigh one unit of the line the same, known from what
-weighs it rather than read back from the contributions, which floats would not
-divide back to one weight: the same supplier at the same conversion, or an
-emission at the same factor.
+{- | Whether the two sides weigh one unit of the line the same, known from the
+weight each side scores rather than read back from the contributions, which
+floats would not divide back to one number.
 -}
 data Weighing = SameWeight | OwnWeights
     deriving (Eq, Show)
@@ -206,12 +207,9 @@ data Reading = Reading
     , rdAmounts :: M.Map Text Double
     , rdContribution :: Double
     , rdDraws :: [Drawn] -- the distinct suppliers drawn on
-    , rdWeight :: Maybe Weight -- what weighs every line of the group, when one thing weighs them all
+    , rdAllDraw :: Bool -- every line of the group draws on a supplier
+    , rdWeight :: Maybe Double -- what one unit of every line of the group adds, when they all add the same
     }
-
--- | What weighs one unit of a line: the supplier it draws on, or the factor on an emission.
-data Weight = ByDraw Drawn | ByFactor Double
-    deriving (Eq, Ord)
 
 data Kind = Consumed | Emitted
 
@@ -222,16 +220,16 @@ groupReading lines' g =
         , rdKind = kindOf (lgRole g)
         , rdAmounts = M.map (* slPerUnit lines') (lgAmounts g)
         , rdContribution = sum [M.findWithDefault 0 n (slContributionAt lines') | n <- lgPositions g]
-        , rdDraws = nubOrd (mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g))
-        , rdWeight = traverse weightAt (lgPositions g) >>= sole . nubOrd
+        , rdDraws = nubOrd draws
+        , rdAllDraw = length draws == length (lgPositions g)
+        , rdWeight =
+            traverse (`M.lookup` slWeightsAt lines') (lgPositions g) >>= \weights -> case nubOrd (concat weights) of
+                [w] -> Just w
+                _ -> Nothing
         }
   where
-    weightAt :: Int -> Maybe Weight
-    weightAt n = ByDraw <$> M.lookup n (slSupplierAt lines') <|> ByFactor <$> M.lookup n (slFactorAt lines')
-    sole :: [Weight] -> Maybe Weight
-    sole = \case
-        [w] -> Just w
-        _ -> Nothing
+    draws :: [Drawn]
+    draws = mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g)
 
 kindOf :: LineRole -> Kind
 kindOf (TechLine _) = Consumed
@@ -249,6 +247,7 @@ linkReadings lines' = M.map reading (slLinkOnly lines')
             , rdAmounts = M.singleton (llUnit l) (llStored l * slPerUnit lines')
             , rdContribution = llContribution l
             , rdDraws = []
+            , rdAllDraw = False
             , rdWeight = Nothing
             }
 
@@ -316,8 +315,8 @@ opening scaleOf k readings = do
     pure (Opening (Sides p0 p1) (sum (coreAmounts k) / 2 * k0))
   where
     soleDraw :: Reading -> Maybe Drawn
-    soleDraw r = case rdWeight r of
-        Just (ByDraw draw) -> Just draw
+    soleDraw r = case rdDraws r of
+        [draw] | rdAllDraw r -> Just draw
         _ -> Nothing
 
 {- | A part that moves nothing: no contribution on any side it has, or a split

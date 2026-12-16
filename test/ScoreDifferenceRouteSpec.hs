@@ -10,7 +10,7 @@ electricity that no line of its bread states.
 module ScoreDifferenceRouteSpec (spec) where
 
 import API.MCP (callTool, noRequestId)
-import API.Routes (DifferenceAsk (..), LinePlace (..), OpenAsk (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
+import API.Routes (DifferenceAsk (..), LinePlace (..), OpenAsk (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, lineWeights, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
 import API.Types (LCIABatchResult (..), LCIAResult (..))
 import API.Types.Comparison (Quantity (..))
 import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartAmounts (..), PartContributions (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
@@ -89,7 +89,7 @@ placesSpec = describe "the places of a process score" $ do
                 root <- solutionWithDeps "bakery" bakery bakerySolver bread
                 let atRoot = SupplierFrame{sfName = "bakery", sfRootName = "bakery", sfDatabase = bakery, sfSolver = bakerySolver, sfCollection = CollectionName "model", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root}
                 answered <- supplierAnswers atRoot [] [RM.Elsewhere "grid" (act, pElectricity) "kg"]
-                places <- linePlaces atRoot{sfName = "grid", sfDatabase = grid, sfSolver = gridSolver} opened
+                places <- linePlaces <$> lineWeights atRoot{sfName = "grid", sfDatabase = grid, sfSolver = gridSolver} opened
                 pure (foldr (zipWith (+)) (map (const 0) methods) (M.elems places), [map (* referenceSign grid opened) (saScores a) | (_, a) <- answered])
             -- « Climate change, located », then « Climate change ».
             scores `shouldSatisfy` ((== 1) . length)
@@ -113,7 +113,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         -- The two breads of the later release buy the same flour, the second per tonne.
         answered <- differenceOf manager climate ("bakery2", bread) ("bakery2", (aBreadT, pBreadT)) Nothing
         flour' <- partOn (flowNamed "flour") answered
-        (dpKind flour', (< 1e-12) . abs <$> dpSupplierPart flour', isJust (dpOpen flour')) `shouldBe` (Split, Just True, False)
+        (dpKind flour', dpSupplierPart flour', isJust (dpOpen flour')) `shouldBe` (Split, Just 0, False)
 
     it "negates the parts when the sides swap, rescaled" $ do
         manager <- differenceManager
@@ -440,7 +440,7 @@ placesOf dbName (act, prod) = do
     (methods, _) <- loadCollection (CollectionName "co2")
     process <- maybe (liftIO (fail "process not interned")) pure (findProcessId db act prod)
     root <- solutionWithDeps dbName db solver process
-    linePlaces SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = CollectionName "co2", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root} process
+    linePlaces <$> lineWeights SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = CollectionName "co2", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root} process
 
 -- | A collection's configuration, marked as the instance's default.
 defaultMethods :: Text -> MethodConfig

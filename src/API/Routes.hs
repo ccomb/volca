@@ -1127,7 +1127,7 @@ this refuses a process that holds one, where 'linePlaces' places it.
 -}
 lineScores :: SupplierFrame -> ProcessId -> AppM [[(Int, Double)]]
 lineScores frame@SupplierFrame{sfMethods = methods} process = do
-    places <- linePlaces frame process
+    places <- linePlaces <$> lineWeights frame process
     rows <- either unprocessable pure (traverse atLine (M.toList places))
     pure (foldr (\(n, cs) -> zipWith (:) (map (n,) cs)) (map (const []) methods) rows)
   where
@@ -1143,20 +1143,30 @@ data LinePlace = AtLine !Int | LinkOnly !RM.Supplier
 {- | What each place of a process adds to each method's score. Every line is a place, and a link that answers none is placed as its
 supplier, so that the places add up to the score.
 -}
-linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace [Double])
-linePlaces frame process = emissionFactors frame >>= \factorsAt -> linePlacesWith factorsAt frame process
+linePlaces :: [LineWeight] -> M.Map LinePlace [Double]
+linePlaces lines' = M.fromListWith (zipWith (+)) [(lwPlace l, map (* lwAmount l) (lwWeights l)) | l <- lines']
 
--- | 'linePlaces', with the frame's emission factors already read.
-linePlacesWith :: (Int32 -> ProcessId -> [Double]) -> SupplierFrame -> ProcessId -> AppM (M.Map LinePlace [Double])
-linePlacesWith factorsAt frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
+-- | A line of a process as its score reads it.
+data LineWeight = LineWeight
+    { lwPlace :: LinePlace
+    , lwAmount :: Double
+    -- ^ Its stored amount per unit of the process's product, signed as the demand is
+    , lwWeights :: [Double]
+    -- ^ What one unit of it adds to each method's score
+    }
+
+-- | The lines of a process, each weighed as the frame scores it.
+lineWeights :: SupplierFrame -> ProcessId -> AppM [LineWeight]
+lineWeights frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process >>= emissionsOnLines)
+    factorsAt <- emissionFactors frame
     -- A line of zero adds nothing whatever its supplier gives, so its supplier is neither solved nor checked.
     let (zeroLines, lines') = partition ((== 0) . RM.entryStored . snd) (RM.columnTechnosphere column)
         nothingAdded = M.fromList [(s, SupplierAnswer 1 (map (const 0) methods) []) | (s, _) <- zeroLines]
     answered <- supplierAnswers frame [] (S.toList (S.fromList (map fst lines')))
     let perUnit = Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
-    pure (lineContributions perUnit column (M.fromList answered `M.union` nothingAdded) (`factorsAt` process))
+    pure (weighedLines perUnit column (M.fromList answered `M.union` nothingAdded) (`factorsAt` process))
 
 {- | The column, or why a share of its score would have no place: an emission
 is placed at its line, and has no supplier to stand for it. 'RM.column' gives
@@ -1167,21 +1177,19 @@ emissionsOnLines column
     | any (isNothing . RM.entryLine . snd) (RM.columnBiosphere column) = Left "An emission of the process has no line."
     | otherwise = Right column
 
-{- | Each place of a column with what it adds to each method's score: its
-stored amount times what one unit of it adds to the column, times
-@perUnit@, times the score of one unit of what it feeds. A line whose supplier
-no loaded database holds adds nothing.
+{- | Each line of a column: its stored amount times @perUnit@, weighed by what
+one unit of it adds to the column times the score of one unit of what it
+feeds. A line whose supplier no loaded database holds is left out.
 -}
-lineContributions :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> M.Map LinePlace [Double]
-lineContributions perUnit column answers factorsOf =
-    M.fromListWith (zipWith (+)) (technosphere <> biosphere)
+weighedLines :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> [LineWeight]
+weighedLines perUnit column answers factorsOf = technosphere <> biosphere
   where
-    technosphere = [placed (maybe (LinkOnly s) AtLine (RM.entryLine e)) e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
+    technosphere = [weighed (maybe (LinkOnly s) AtLine (RM.entryLine e)) e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
     -- The emissions' lines are checked by 'emissionsOnLines'.
-    biosphere = [placed (AtLine n) e (factorsOf row) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
+    biosphere = [weighed (AtLine n) e (factorsOf row) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
 
-    placed :: LinePlace -> RM.Entry -> [Double] -> (LinePlace, [Double])
-    placed place e perAmount = (place, map (* (perUnit * RM.entryFactor e * RM.entryStored e)) perAmount)
+    weighed :: LinePlace -> RM.Entry -> [Double] -> LineWeight
+    weighed place e perAmount = LineWeight place (perUnit * RM.entryStored e) (map (* RM.entryFactor e) perAmount)
 
 -- | A score with what each line adds to it, largest first.
 withLines :: [(Int, Double)] -> LCIAResult -> LCIAResult
@@ -1369,8 +1377,8 @@ sideLines :: Double -> Level -> AppM Diff.SideLines
 sideLines scale Level{lvFrame = frame, lvProcess = p} = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process)
-    factorsAt <- emissionFactors frame
-    places <- linePlacesWith factorsAt frame process
+    weighed <- lineWeights frame process
+    let places = linePlaces weighed
     held <- M.fromList . catMaybes <$> traverse (\s -> fmap (s,) <$> supplierHeld unitCfg db s) (nubOrd (map fst (RM.columnTechnosphere column)))
     links <- either unprocessable pure (linkOnlyLines (sfName frame) db held places column)
     pure
@@ -1379,8 +1387,8 @@ sideLines scale Level{lvFrame = frame, lvProcess = p} = do
             , -- One method in the frame, so one score per place.
               Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, scores) <- M.toList places]
             , Diff.slSupplierAt = M.fromList [(n, Diff.Drawn (supplierAt (sfName frame) db s) (RM.entryFactor e * heWorth h)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just h <- [M.lookup s held]]
-            , -- One method in the frame, so one factor per emission.
-              Diff.slFactorAt = M.fromList [(n, RM.entryFactor e * sum (factorsAt row process)) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
+            , -- One method in the frame, so one weight per line.
+              Diff.slWeightsAt = M.fromListWith (<>) [(n, [sum (lwWeights l)]) | l <- weighed, AtLine n <- [lwPlace l]]
             , Diff.slLinkOnly = M.map (\l -> l{Diff.llContribution = scale * Diff.llContribution l}) links
             , Diff.slPerUnit = scale * Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
             }

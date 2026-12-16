@@ -45,7 +45,7 @@ side groups contributions suppliers =
         { slGroups = groups
         , slContributionAt = M.fromList contributions
         , slSupplierAt = M.fromList suppliers
-        , slFactorAt = M.empty
+        , slWeightsAt = M.empty
         , slLinkOnly = M.empty
         , slPerUnit = 1
         }
@@ -154,22 +154,33 @@ spec = describe "Service.ScoreDifference" $ do
                 EmissionSplit k -> within 1e-12 1 (amountPart k)
                 TechSplit _ _ -> expectationFailure "an emission split as a consumed product"
 
-        -- 3 kg and 7 kg at a weight of 0.1: the contributions do not divide back to the same weight in floats.
+    -- 3 kg on the base, 7 kg on the other: the contributions do not divide back to their weights in floats.
+    describe "a line's weight on each side" $ do
+        let steelAt w q draw = (side [group "steel" input [("kg", q)] [0]] [(0, q * w)] [(0, draw)]){slWeightsAt = M.fromList [(0, [w])]}
+            co2At w q = (side [group "carbon dioxide" (BioLine Emission) [("kg", q)] [0]] [(0, q * w)] []){slWeightsAt = M.fromList [(0, [w])]}
+            halves split = (supplierPart (splitCore split), amountPart (splitCore split))
+            -- A supplier part of its own, the halves adding up to the gap, and nothing to open.
+            ownWeights w1 split = do
+                (supplierPart (splitCore split) /= 0, openingOf split) `shouldBe` (True, Nothing)
+                within 1e-12 (7 * w1 - 3 * 0.1) (uncurry (+) (halves split))
+
         it "gives a line weighed the same on both sides no supplier part, the whole change to its amount" $ do
-            let (c0, c1) = (3 * 0.1, 7 * 0.1)
-                sameDraw =
-                    Sides
-                        (side [group "steel" input [("kg", 3)] [0]] [(0, c0)] [(0, Drawn s0 1)])
-                        (side [group "steel" input [("kg", 7)] [0]] [(0, c1)] [(0, Drawn s0 1)])
-            split <- soleSplit (explain atScaleOne (shown sameDraw))
-            (supplierPart (splitCore split), amountPart (splitCore split), openingOf split) `shouldBe` (0, c1 - c0, Nothing)
-            let co2 = BioLine Emission
-                emission =
-                    Sides
-                        ((side [group "carbon dioxide" co2 [("kg", 3)] [0]] [(0, c0)] []){slFactorAt = M.fromList [(0, 0.1)]})
-                        ((side [group "carbon dioxide" co2 [("kg", 7)] [0]] [(0, c1)] []){slFactorAt = M.fromList [(0, 0.1)]})
-            emitted <- soleSplit (explain atScaleOne (shown emission))
-            (supplierPart (splitCore emitted), amountPart (splitCore emitted)) `shouldBe` (0, c1 - c0)
+            split <- soleSplit (explain atScaleOne (shown (Sides (steelAt 0.1 3 (Drawn s0 1)) (steelAt 0.1 7 (Drawn s0 1)))))
+            (halves split, openingOf split) `shouldBe` ((0, 7 * 0.1 - 3 * 0.1), Nothing)
+            emitted <- soleSplit (explain atScaleOne (shown (Sides (co2At 0.1 3) (co2At 0.1 7))))
+            halves emitted `shouldBe` (0, 7 * 0.1 - 3 * 0.1)
+
+        it "splits a line drawn on one supplier that each side scores on its own path" $ do
+            split <- soleSplit (explain atScaleOne (shown (Sides (steelAt 0.1 3 (Drawn s0 1)) (steelAt 0.2 7 (Drawn s0 1)))))
+            ownWeights 0.2 split
+
+        it "splits a line drawn on one supplier at two conversions" $ do
+            split <- soleSplit (explain atScaleOne (shown (Sides (steelAt 0.1 3 (Drawn s0 1)) (steelAt 0.2 7 (Drawn s0 2)))))
+            ownWeights 0.2 split
+
+        it "splits an emission at two factors" $ do
+            emitted <- soleSplit (explain atScaleOne (shown (Sides (co2At 0.1 3) (co2At 0.2 7))))
+            ownWeights 0.2 emitted
 
     describe "lines without a pair" $ do
         it "lists a line on one side only as added or removed" $ do
