@@ -101,6 +101,21 @@ spec = describe "projectRegionalFlows" $ do
         projected (projectRegionalFlows M.empty synDB flows [(cfFR, Just (Resolution baseFlow BySynonym)), (cfGeneric, Just (Resolution baseFlow BySynonym))])
             `shouldContain` [("Water, river, RoW", Nothing, 42.95), ("Water, river, EFTA", Nothing, 42.95)]
 
+    it "reaches the lines of a synonym when the database names the substance only with a region" $ do
+        -- No flow bears the bare name, so the cascade left both lines unmatched:
+        -- the registry alone ties them to the regional flows.
+        let inSynDB = buildFromEdges [SynEdge "Water to turbine" "Water, turbine use" BridgeInput]
+            located = mkLocatedCF "Water to turbine" 6.98 (Just "FR")
+            generic = mkLocatedCF "Water to turbine" 42.95 Nothing
+            release =
+                (mkResourceFlow 29 "Water, turbine use, RER")
+                    { bfCompartment = Just (VT.Compartment Water Nothing)
+                    }
+            flows = M.fromList [(bfId f, f) | f <- [mkResourceFlow 27 "Water, turbine use, FR", mkResourceFlow 28 "Water, turbine use, RER", release]]
+            reached = projectRegionalFlows M.empty inSynDB flows [(located, Nothing), (generic, Nothing)]
+        [(bfId f, mcfValue cf) | (cf, Just (Resolution f BySynonym)) <- reached]
+            `shouldMatchList` [(mkUUID 27, 6.98), (mkUUID 28, 42.95)]
+
     it "prefers the exact located region over the parent and generic fallbacks" $ do
         let cfSC = mkLocatedCF "river water" 39.9 (Just "CN-SC")
             cfCN = mkLocatedCF "river water" 42.4 (Just "CN")
