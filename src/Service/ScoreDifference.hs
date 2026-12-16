@@ -50,7 +50,7 @@ import Data.Containers.ListUtils (nubOrd)
 import qualified Data.List as L
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust, mapMaybe)
+import Data.Maybe (mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 
@@ -372,5 +372,5 @@ summarise limit ends parts =
 -- | How much a part moves: a split by its larger half too, since its two halves may cancel in the gap.
 partSize :: Part -> Double
 partSize part = case ptBody part of
-    SplitPart split -> maximum (map abs [partDelta part, amountPart (splitCore split), supplierPart (splitCore split)])
+    SplitPart split -> abs (partDelta part) `max` abs (amountPart (splitCore split)) `max` abs (supplierPart (splitCore split))
     _ -> abs (partDelta part)
