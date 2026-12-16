@@ -660,6 +660,15 @@ spec = describe "persisting an edit" $ do
                 loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on mill, which is not loaded") . void
                 M.member "lyocell" <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` False
 
+        it "does not finalize a staged dependency of another once its own dependency is unloaded" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "jacket" ("bakery" :| [])) `shouldReturn` Right ()
+                unloadDatabase manager "jacket" `shouldReturn` Right ()
+                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
+                unloadDatabase manager "mill" `shouldReturn` Right ()
+                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "bakery depends on mill, which is not loaded") . void
+                M.member "bakery" <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` False
+
         it "sets up a database read from its files on what remains when a dependency is gone, then loads it" $
             withBakeryAndMill $ \_ manager -> do
                 unloadDatabase manager "bakery" `shouldReturn` Right ()

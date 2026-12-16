@@ -3016,8 +3016,13 @@ loadDatabaseSingle manager dbName = do
         Just staged
             -- Same readiness gate as finalize itself, so the shortcut and the
             -- gate can't disagree
-            | isNothing (notReadyReason (dcReading (sdConfig staged)) (stagedLinkCounts staged)) ->
-                finalizeDatabase manager dbName
+            | isNothing (notReadyReason (dcReading (sdConfig staged)) (stagedLinkCounts staged)) -> do
+                -- Its links were counted while its dependencies were there: they must still be.
+                configs <- readTVarIO (dmAvailableDbs manager)
+                loadedNames <- M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+                case unmetRequirements configs loadedNames (stagedPin staged) of
+                    [] -> finalizeDatabase manager dbName
+                    unmet -> pure (Left (T.unwords unmet))
             | otherwise -> do
                 -- Cannot finalize: clear the staged entry and load from config,
                 -- on the dependencies settled for it, or against what is
@@ -4397,6 +4402,7 @@ removeDatabase :: DatabaseManager -> Text -> IO (Either Text ())
 removeDatabase manager dbName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     availableDbs <- readTVarIO (dmAvailableDbs manager)
+    stagedDbs <- readTVarIO (dmStagedDbs manager)
     case M.lookup dbName availableDbs of
         Nothing -> return $ Left $ "Database not found: " <> dbName
         Just dbConfig
@@ -4412,7 +4418,7 @@ removeDatabase manager dbName = do
                 copies <- copiesOf dbName
                 case copies of
                     []
-                        | dependents@(_ : _) <- dependentsIn availableDbs ->
+                        | dependents@(_ : _) <- dependentsIn (M.union (stagedPin <$> stagedDbs) availableDbs) ->
                             return . Left $
                                 "Cannot delete "
                                     <> dbName
@@ -4855,6 +4861,12 @@ inputs 'Loader.countUnlinkedExchanges' counts, so it can never exceed them.
 -}
 lcUnresolvedLinks :: LinkCounts -> Int
 lcUnresolvedLinks lc = lcUnlinked lc - lcCrossDBLinks lc
+
+{- | A staged database's config on the dependencies it was linked within,
+which finalizing keeps: settled or not, those are the ones it needs.
+-}
+stagedPin :: StagedDatabase -> DatabaseConfig
+stagedPin staged = (sdConfig staged){dcDepends = Settled Found (sdSelectedDeps staged)}
 
 -- | Tally for a staged database, from its parsed activities and linking stats.
 stagedLinkCounts :: StagedDatabase -> LinkCounts
