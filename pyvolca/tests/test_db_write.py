@@ -403,6 +403,19 @@ class TestExport:
             client.export_database("ecospold2")
         assert session.post.call_args[1]["json"] == {"format": "ecospold2"}
 
+    def test_package_for_volca_asks_the_package_route(self, mocked_client):
+        client, session = mocked_client
+        _at_wire(client, 149)
+        _raw(session, b"PK")
+        assert client.package_database() == b"PK"
+        assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/package"
+
+    def test_package_for_volca_refused_by_an_older_engine(self, mocked_client):
+        client, session = mocked_client
+        with pytest.raises(VoLCAError, match="package_database"):
+            client.package_database()
+        session.post.assert_not_called()
+
     def test_package_and_metadata_false_refused_before_request(self, mocked_client):
         client, session = mocked_client
         with pytest.raises(VoLCAError, match="metadata=False"), pytest.warns(DeprecationWarning):

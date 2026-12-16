@@ -23,6 +23,7 @@ import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
 import Data.List (find, isInfixOf, sort)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -34,7 +35,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, replaceActivityHandler)
+import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, packageDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchive)
 import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
 
@@ -572,6 +573,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
         export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" Nothing metadata Nothing Nothing Nothing Nothing)))
+        package env = traverse drained =<< runHandler (runApp env (packageDatabaseHandler "authored"))
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do
@@ -699,24 +701,31 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             plain <- export env (Just False)
             either (Just . errHTTPCode) (const Nothing) plain `shouldBe` Just 400
             either bodyOf (const "") plain `shouldSatisfy` isInfixOf "\"metadata\": false"
-            packaged <- export env Nothing
-            case getResponse <$> packaged of
+            exported <- export env Nothing
+            case getResponse <$> exported of
                 Left err -> expectationFailure ("expected a package: " <> showErr err)
                 Right bytes -> do
                     let report = maybe "" (BSL.unpack . fromEntry) (findEntryByPath "CHANGES.md" (toArchive bytes))
                     report `shouldSatisfy` isInfixOf "not endorsed by the publisher of the original"
                     report `shouldSatisfy` isInfixOf "Reason: Measured on site"
 
-    it "ships the journal of a modified database in its package, as written" $
+    it "ships the journal of a modified database in its package for VoLCA, as written, and not in its export" $
         withWritableDb $ \env -> do
             void (edit env "authored" supplierPid (setCo2 3 (Just "Measured on site")))
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             home <- maybe (fail "no home") pure =<< maybe (pure Nothing) editHome (M.lookup "authored" configs)
             written <- BSL.readFile (journalPath home)
-            packaged <- export env Nothing
+            packaged <- package env
+            exported <- export env Nothing
             case getResponse <$> packaged of
                 Left err -> expectationFailure ("expected a package: " <> showErr err)
                 Right bytes -> fromEntry <$> findEntryByPath "journal.jsonl" (toArchive bytes) `shouldBe` Just written
+            fmap (findEntryByPath "journal.jsonl" . toArchive . getResponse) exported `shouldSatisfy` either (const False) isNothing
+
+    it "gives no package for VoLCA to a database nobody changed" $
+        withWritableDb $ \env -> do
+            refused <- package env
+            either (Just . errHTTPCode) (const Nothing) refused `shouldBe` Just 400
 
     it "exports a database nobody changed as it always did" $
         withWritableDb $ \env -> do

@@ -238,6 +238,9 @@ class DatabaseStatus(_StrEnum):
     LOADED = "loaded"
 
 
+_NO_PACKAGE_FOR_VOLCA = "This engine makes no package for another VoLCA."
+
+
 @dataclass
 class DatabaseInfo(FromJson):
     """One entry of :meth:`Client.list_databases`.
@@ -276,6 +279,12 @@ class DatabaseInfo(FromJson):
     database, and absent against an engine older than wire revision 148.
     ``None`` against an engine older than wire revision 79.
 
+    ``package_refusal`` says why it has no package for another VoLCA
+    (:meth:`Client.package_database`): it records no change, so its files are
+    the whole of it, or it is divided by a system model. ``None`` when it has
+    one. Against an engine older than wire revision 149, which makes none, it
+    says so.
+
     ``added`` is the moment the engine made it, in UTC to the second
     (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
     ``None`` for a database the configuration declares and for one made before
@@ -298,6 +307,7 @@ class DatabaseInfo(FromJson):
     licence: dict | None = None
     release: dict | None = None
     modification: dict | None = None
+    package_refusal: str | None = None
     added: str | None = None
 
     @property
@@ -319,6 +329,8 @@ class DatabaseInfo(FromJson):
         names = {f.name for f in dataclasses.fields(cls)}
         kwargs = {k: v for k, v in ((_to_snake(k), v) for k, v in d.items()) if k in names}
         kwargs["status"] = DatabaseStatus(kwargs["status"])
+        if "packageRefusal" not in d:
+            kwargs["package_refusal"] = _NO_PACKAGE_FOR_VOLCA
         return cls(**kwargs)
 
 

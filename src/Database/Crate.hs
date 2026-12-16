@@ -13,11 +13,15 @@ context itself so a reader does not depend on the published context carrying it.
 -}
 module Database.Crate (
     CrateInput (..),
+    Flat (..),
+    Replay (..),
     RenamedFlows (..),
     Changes (..),
     Shipped (..),
     Replays (..),
+    FilesRead (..),
     journalFile,
+    relinkFile,
     MadeFrom (..),
     Identity (..),
     Division (..),
@@ -36,6 +40,10 @@ module Database.Crate (
     crateMetadata,
     cratePreview,
     packageExport,
+    workMetadata,
+    workPreview,
+    packageWork,
+    workName,
     savePayload,
     Package (..),
     openPackage,
@@ -76,10 +84,11 @@ import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.History (Original (..))
 import Database.SystemModel (Traced (..), tracedRule)
-import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, writableKeyword, writtenAs)
+import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, supplierMappingFile, writableKeyword, writtenAs)
 import qualified System.FilePath.Windows as Windows
 import Types (Attribution (..), Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, permissionCode, processRefText, spdxId, standardTerms)
 import Zip (Extent, directoryFits, zipStreamed)
+import qualified Zip
 
 -- | How an export is handed over: the bytes alone, or packaged with their description.
 data Packaging = Plain | RoCrate
@@ -118,7 +127,10 @@ data Required
     | Undeclared !Text
     deriving (Eq, Show)
 
--- | What the description of a packaged database says.
+{- | What the description of a packaged database says, whichever package it
+is: the database's data written for a software ('Flat'), or the journal
+another VoLCA makes it again from ('Replay').
+-}
 data CrateInput = CrateInput
     { ciName :: !Text
     , ciDescription :: !(Maybe Text)
@@ -126,16 +138,31 @@ data CrateInput = CrateInput
     , ciLicence :: !Licence
     , ciRequires :: ![Required]
     -- ^ The releases of the databases its exchanges link to
-    , ciFormat :: !DatabaseFormat
     , ciChanges :: !(Maybe Changes)
     -- ^ What was changed, for a database whose data differ from its original
-    , ciMadeFrom :: !MadeFrom
-    , ciRenamedAfter :: !(Maybe RenamedFlows)
+    }
+
+-- | A package holding the database's data written in a format, for a software to read.
+data Flat = Flat
+    { flFormat :: !DatabaseFormat
+    , flMadeFrom :: !MadeFrom
+    , flRenamedAfter :: !(Maybe RenamedFlows)
     -- ^ The target its elementary flows were renamed after, for an export that renamed them
-    , ciNotes :: ![ExportNote]
+    , flNotes :: ![ExportNote]
     -- ^ Every note the export made, each with every item it names
-    , ciSoftware :: !(Maybe Text)
+    , flSoftware :: !(Maybe Text)
     -- ^ The software the export was written for, by its display name
+    }
+
+{- | A package for another VoLCA to make the database again, with its history:
+its journal, and the relink mapping it was loaded with, as the engine keeps
+it. No data written in a format: the journal is the database.
+-}
+data Replay = Replay
+    { rpJournal :: !Shipped
+    , rpRelink :: !(Maybe BL.ByteString)
+    , rpScenariosLeft :: !Bool
+    -- ^ Whether the database holds saved scenarios, which the package does not carry
     }
 
 -- | The target an export named its elementary flows after, and the report on every flow.
@@ -145,12 +172,10 @@ data RenamedFlows = RenamedFlows
     }
 
 {- | What a database was made from, named by digest so a reader can tell two
-deliveries of it apart: its own files, with the journal of its changes when it
-ships one, or a parent and the model dividing it. A child ships no journal: its
-package gives its parent and its model.
+deliveries of it apart: its own files, or a parent and the model dividing it.
 -}
 data MadeFrom
-    = ReadFrom !Identity !(Maybe Shipped)
+    = ReadFrom !Identity
     | DividedFrom !Division
 
 {- | A database read from files, by SHA-256 digest: the files, the patches its
@@ -201,20 +226,34 @@ data Shipped = Shipped
     }
 
 {- | What a journal replays on: nothing, for a database its journal wrote
-whole, or the files of the original it changes, by the original's name in the
-engine that exported it. The arrival must hold them read and patched as the
-package's identity says.
+whole, or the files of the original it changes.
 -}
 data Replays
     = OnNothing
-    | OnOriginal !Text
+    | OnOriginal !FilesRead
+
+{- | The original's files as a journal replays on them: the original, by its
+name in the engine that exported it, how its multi-output processes are
+divided, which the arrival must read them under, and the digest of the patches
+the departure applied to them, when it applied any: said for the arrival to
+know, which applies its own.
+-}
+data FilesRead = FilesRead
+    { frOriginal :: !Text
+    , frReading :: !Text
+    , frPatches :: !(Maybe Text)
+    }
 
 metadataFile :: FilePath
 metadataFile = "ro-crate-metadata.json"
 
 -- | The files a package may carry beside its export, which the export's own name must not take.
 reservedFiles :: [FilePath]
-reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, journalFile, modelFile, traceFile, renamingFile]
+reservedFiles = [metadataFile, previewFile, reportFile, changesFile, licenceFile, journalFile, relinkFile, modelFile, traceFile, renamingFile]
+
+-- | The relink mapping a work package carries, under the name the engine keeps it by.
+relinkFile :: FilePath
+relinkFile = supplierMappingFile
 
 previewFile, reportFile, changesFile, licenceFile, journalFile, modelFile, traceFile :: FilePath
 previewFile = "ro-crate-preview.html"
@@ -254,19 +293,26 @@ licenceText = \case
     LicenceOwn own -> Just (ownText own)
 
 -- | The files beside the export and its description, each with its content.
-companions :: CrateInput -> [(FilePath, BL.ByteString)]
-companions input = (reportFile, report) : changed <> made <> [(renamingFile, utf8 (rfReport renamed)) | Just renamed <- [ciRenamedAfter input]]
+companions :: CrateInput -> Flat -> [(FilePath, BL.ByteString)]
+companions input flat = (reportFile, report) : changesFiles input <> made <> [(renamingFile, utf8 (rfReport renamed)) | Just renamed <- [flRenamedAfter flat]]
   where
     -- Every note, every item: the answer's headers keep only what fits in them.
-    report = encodePretty (ExportReport (ciNotes input) 0)
-    changed = case ciChanges input of
-        -- An unchanged database's package keeps the one file engines already read.
-        Nothing -> []
-        Just changes -> (changesFile, utf8 (chReport changes)) : [(licenceFile, utf8 text) | Just text <- [licenceText (ciLicence input)]]
-    made = case ciMadeFrom input of
-        ReadFrom _ shipped -> [(journalFile, shLines s) | Just s <- [shipped]]
+    report = encodePretty (ExportReport (flNotes flat) 0)
+    made = case flMadeFrom flat of
+        ReadFrom _ -> []
         -- The model as its author wrote it, comments and all, never written again from what was read.
         DividedFrom division -> [(modelFile, utf8 (smText (dvModel division))), (traceFile, utf8 (traceCsv (dvTrace division)))]
+
+-- | The report of a modified database's changes, and its licence in plain words; nothing for an unchanged one.
+changesFiles :: CrateInput -> [(FilePath, BL.ByteString)]
+changesFiles input = case ciChanges input of
+    -- An unchanged database's package keeps the one file engines already read.
+    Nothing -> []
+    Just changes -> (changesFile, utf8 (chReport changes)) : [(licenceFile, utf8 text) | Just text <- [licenceText (ciLicence input)]]
+
+-- | The files of a work package, each with its content: the journal is the database.
+workFiles :: CrateInput -> Replay -> [(FilePath, BL.ByteString)]
+workFiles input replay = (journalFile, shLines (rpJournal replay)) : changesFiles input <> [(relinkFile, csv) | Just csv <- [rpRelink replay]]
 
 utf8 :: Text -> BL.ByteString
 utf8 = BL.fromStrict . T.encodeUtf8
@@ -330,6 +376,10 @@ exportName dn = T.unpack $ case dnShape dn of
         Just sw | NE.head (swFormats sw) == dnFormat dn -> ""
         _ -> "." <> writableKeyword (dnFormat dn)
 
+-- | The name a work package is saved under: @mydb.2026-12-01.volca.zip@.
+workName :: Text -> Day -> FilePath
+workName database day = T.unpack (fromMaybe "database" (fileSafe database) <> "." <> T.pack (iso8601Show day) <> ".volca.zip")
+
 -- | A name's plain letters and digits, lowered, every other run a dash; nothing when none is left.
 fileSafe :: Text -> Maybe Text
 fileSafe = mfilter (not . T.null) . Just . slugify . T.map (\c -> if isAscii c then c else ' ')
@@ -352,26 +402,84 @@ the file to import and for which software, the licence, the databases it
 links to, and every note of the export, most serious first. Static HTML, no
 script, everything the data says escaped.
 -}
-cratePreview :: Text -> CrateInput -> Text
-cratePreview name input =
+cratePreview :: Text -> CrateInput -> Flat -> Text
+cratePreview name input flat =
+    previewPage input Page{pgIntro = intro, pgNotes = concatMap level [minBound .. maxBound], pgBeside = beside}
+  where
+    beside :: [Text]
+    beside =
+        ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
+            <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [flRenamedAfter flat]]
+            <> changesLine input
+
+    intro :: Text
+    intro = "<p>Import <code>" <> escaped (T.pack (payloadFile (payloadOf name (flFormat flat)))) <> "</code>: " <> escaped (formatDisplayText (flFormat flat)) <> ", written " <> maybe "for no software in particular" (("for " <>) . escaped) (flSoftware flat) <> ".</p>"
+
+    level :: NoteLevel -> [Text]
+    level l = case [note | note <- flNotes flat, enLevel note == l] of
+        [] -> []
+        notes -> ("<h2>" <> heading l <> "</h2>") : htmlList (map noteLine notes) ""
+
+    heading :: NoteLevel -> Text
+    heading = \case
+        Refused -> "A reader that checks the format may refuse the file"
+        Unlinked -> "Flows the software will not link"
+        Changed -> "What the file says less or differently than the source"
+
+    noteLine :: ExportNote -> Text
+    noteLine note = escaped (enSentence note) <> T.concat (htmlList (map escaped (enItems note)) "")
+
+{- | The page a person opens first in a work package: what it is for, and how
+another VoLCA makes the database again from it.
+-}
+workPreview :: CrateInput -> Replay -> Text
+workPreview input replay =
+    previewPage input Page{pgIntro = intro, pgNotes = [], pgBeside = beside}
+  where
+    beside :: [Text]
+    beside =
+        ["<li><code>" <> T.pack journalFile <> "</code>: every change, as VoLCA replays them.</li>"]
+            <> changesLine input
+            <> ["<li><code>" <> T.pack relinkFile <> "</code>: the suppliers the database is relinked to, after its changes.</li>" | Just _ <- [rpRelink replay]]
+            <> ["<li>Its saved scenarios are not in it.</li>" | rpScenariosLeft replay]
+
+    intro :: Text
+    intro = "<p>A work package: import it in VoLCA, and VoLCA makes the database again with its history, " <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
+
+    replaysOn :: Text
+    replaysOn = case shReplays (rpJournal replay) of
+        OnNothing -> "from an empty database"
+        OnOriginal files -> "on the files of " <> escaped (frOriginal files) <> ", which the importing VoLCA must hold"
+
+-- | The line saying what a package's changes report lists, for a modified database.
+changesLine :: CrateInput -> [Text]
+changesLine input = ["<li><code>" <> T.pack changesFile <> "</code>: every change made" <> foldMap (const " to the original") (chOriginal changes) <> ", and its reason.</li>" | Just changes <- [ciChanges input]]
+
+-- | What a package's first page says of it: what it holds, the notes of its export, and the lines of what lies beside it.
+data Page = Page
+    { pgIntro :: !Text
+    , pgNotes :: ![Text]
+    , pgBeside :: ![Text]
+    }
+
+-- | A package's first page: its name, what it holds, its licence, the databases it links to, and what lies beside it.
+previewPage :: CrateInput -> Page -> Text
+previewPage input page =
     T.unlines $
         [ "<!doctype html>"
         , "<html lang=\"en\">"
         , "<head><meta charset=\"utf-8\"><title>" <> escaped (ciName input) <> "</title></head>"
         , "<body>"
         , "<h1>" <> escaped (ciName input) <> "</h1>"
-        , "<p>Import <code>" <> escaped (T.pack (payloadFile (payloadOf name (ciFormat input)))) <> "</code>: " <> escaped (formatDisplayText (ciFormat input)) <> ", written " <> maybe "for no software in particular" (("for " <>) . escaped) (ciSoftware input) <> ".</p>"
+        , pgIntro page
         , "<h2>Licence</h2>"
         , "<p>" <> licenceLine (ciLicence input) <> "</p>"
         , "<h2>Databases it links to</h2>"
         ]
-            <> list (map requiredLine (ciRequires input)) "It links to no other database."
-            <> concatMap level [minBound .. maxBound]
+            <> htmlList (map requiredLine (ciRequires input)) "It links to no other database."
+            <> pgNotes page
             <> ["<h2>Beside it</h2>", "<ul>"]
-            <> ["<li><code>" <> T.pack reportFile <> "</code>: these notes, for a program to read.</li>"]
-            <> ["<li><code>" <> T.pack renamingFile <> "</code>: the name each elementary flow had and the one it now has.</li>" | Just _ <- [ciRenamedAfter input]]
-            <> ["<li><code>" <> T.pack changesFile <> "</code>: every change made" <> foldMap (const " to the original") (chOriginal changes) <> ", and its reason.</li>" | Just changes <- [ciChanges input]]
-            <> ["<li><code>" <> T.pack journalFile <> "</code>: the same changes as VoLCA replays them, so another VoLCA makes the database again with its history.</li>" | Just _ <- [shippedOf input]]
+            <> pgBeside page
             <> ["</ul>", "</body>", "</html>"]
   where
     licenceLine :: Licence -> Text
@@ -385,31 +493,17 @@ cratePreview name input =
         Declared release -> escaped (releaseName release <> " " <> releaseVersion release <> foldMap (\model -> " (" <> model <> ")") (releaseSystemModel release))
         Undeclared other -> escaped other <> ": its release is not declared"
 
-    level :: NoteLevel -> [Text]
-    level l = case [note | note <- ciNotes input, enLevel note == l] of
-        [] -> []
-        notes -> ("<h2>" <> heading l <> "</h2>") : list (map noteLine notes) ""
+htmlList :: [Text] -> Text -> [Text]
+htmlList [] none = ["<p>" <> none <> "</p>" | not (T.null none)]
+htmlList items _ = ["<ul>"] <> map (\item -> "<li>" <> item <> "</li>") items <> ["</ul>"]
 
-    heading :: NoteLevel -> Text
-    heading = \case
-        Refused -> "A reader that checks the format may refuse the file"
-        Unlinked -> "Flows the software will not link"
-        Changed -> "What the file says less or differently than the source"
-
-    noteLine :: ExportNote -> Text
-    noteLine note = escaped (enSentence note) <> T.concat (list (map escaped (enItems note)) "")
-
-    list :: [Text] -> Text -> [Text]
-    list [] none = ["<p>" <> none <> "</p>" | not (T.null none)]
-    list items _ = ["<ul>"] <> map (\item -> "<li>" <> item <> "</li>") items <> ["</ul>"]
-
-    escaped :: Text -> Text
-    escaped = T.concatMap $ \case
-        '&' -> "&amp;"
-        '<' -> "&lt;"
-        '>' -> "&gt;"
-        '"' -> "&quot;"
-        c -> T.singleton c
+escaped :: Text -> Text
+escaped = T.concatMap $ \case
+    '&' -> "&amp;"
+    '<' -> "&lt;"
+    '>' -> "&gt;"
+    '"' -> "&quot;"
+    c -> T.singleton c
 
 -- | What a package's description says of its export: its size in bytes and its SHA-256 digest.
 data Measured = Measured
@@ -426,30 +520,149 @@ digest are taken while it passes, so the export is never held whole in memory;
 the description, which gives them, comes last. The extent says what is known of
 the export's size before it passes, which decides its zip header.
 -}
-packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> Extent -> BL.ByteString -> ConduitT () BS.ByteString m ()
-packageExport name input extent payload = zipStreamed (ciPublished input) extent $ do
+packageExport :: (MonadThrow m, PrimMonad m) => Text -> CrateInput -> Flat -> Extent -> BL.ByteString -> ConduitT () BS.ByteString m ()
+packageExport name input flat extent payload = zipStreamed (ciPublished input) extent $ do
     measuring <- lift (newMutVar (Measuring hashInit 0))
-    yield (payloadFile (payloadOf name (ciFormat input)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
-    yieldMany [(file, ZipDataByteString bytes) | (file, bytes) <- companions input <> [(previewFile, utf8 (cratePreview name input))]]
+    yield (payloadFile (payloadOf name (flFormat flat)), ZipDataSource (sourceLazy payload .| iterMC (modifyMutVar' measuring . step)))
+    yieldMany [(file, ZipDataByteString bytes) | (file, bytes) <- companions input flat <> [(previewFile, utf8 (cratePreview name input flat))]]
     Measuring context size <- lift (readMutVar measuring)
-    yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input (Measured size (T.pack (show (hashFinalize context)))))))
+    yield (metadataFile, ZipDataByteString (encodePretty (crateMetadata name input flat (Measured size (T.pack (show (hashFinalize context)))))))
   where
     step :: BS.ByteString -> Measuring -> Measuring
     step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
+
+{- | A work package, for another VoLCA to make the database again with its
+history: its journal, its changes report, its relink mapping, a first page and
+the description of them. Each file is small, and known before the zip is.
+-}
+packageWork :: (MonadThrow m, PrimMonad m) => CrateInput -> Replay -> ConduitT () BS.ByteString m ()
+packageWork input replay =
+    zipStreamed (ciPublished input) (Zip.Measured (sum (map (BL.length . snd) files))) $
+        yieldMany [(file, ZipDataByteString bytes) | (file, bytes) <- files]
+  where
+    files :: [(FilePath, BL.ByteString)]
+    files = workFiles input replay <> [(previewFile, utf8 (workPreview input replay)), (metadataFile, encodePretty (workMetadata input replay))]
 
 {- | The @ro-crate-metadata.json@ describing a packaged export. The graph is
 flat, as RO-Crate requires: every property value that is an object is an
 entity of its own, referenced by its @\@id@.
 -}
-crateMetadata :: Text -> CrateInput -> Measured -> Value
-crateMetadata name input measured =
+crateMetadata :: Text -> CrateInput -> Flat -> Measured -> Value
+crateMetadata name input flat measured =
+    crate (root : file : map companion (companions input flat) <> describedEntities input Nothing <> madeFromEntities)
+  where
+    Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (flFormat flat)
+
+    root :: Value
+    root =
+        object $
+            rootFields input (foldMap renamedSentence (flRenamedAfter flat))
+                <> [ "hasPart" .= refs (T.pack path : map (T.pack . fst) (companions input flat))
+                   , "mainEntity" .= ref (T.pack path)
+                   ]
+                <> case flMadeFrom flat of
+                    ReadFrom identity -> ["additionalProperty" .= refs (fst (identityProperties "#" identity))]
+                    DividedFrom division ->
+                        ["conformsTo" .= ref processRunCrate, "mentions" .= ref divisionId]
+                            <> ["additionalProperty" .= ref ownJournalId | Just _ <- [dvJournal division]]
+
+    madeFromEntities :: [Value]
+    madeFromEntities = case flMadeFrom flat of
+        ReadFrom identity -> snd (identityProperties "#" identity)
+        DividedFrom division -> divisionEntities path division <> [property ownJournalId "journal sha256" (A.String digest) | Just digest <- [dvJournal division]]
+
+    ownJournalId :: Text
+    ownJournalId = "#journal-sha256"
+
+    file :: Value
+    file =
+        object
+            [ "@id" .= path
+            , "@type" .= ("File" :: Text)
+            , "name" .= (ciName input <> ", " <> formatDisplayText (flFormat flat))
+            , "description" .= ("The " <> formatDisplayText (flFormat flat) <> " export of " <> ciName input <> "." :: Text)
+            , "encodingFormat" .= mediaType
+            , "contentSize" .= show (msSize measured)
+            , "sha256" .= msDigest measured
+            ]
+
+    companion :: (FilePath, BL.ByteString) -> Value
+    companion (companionPath, bytes) =
+        fileEntity (companionPath, bytes) $
+            ["about" .= ref (T.pack path) | companionPath == reportFile]
+                <> ["description" .= ("Every note the export made, each with every item it names, by level." :: Text) | companionPath == reportFile]
+                <> ["description" .= traceDescription | companionPath == traceFile]
+                <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [flRenamedAfter flat]]
+
+    renamedSentence :: RenamedFlows -> Text
+    renamedSentence renamed = " Its emissions and resources are named after " <> rfTarget renamed <> "."
+
+    renamingDescription :: RenamedFlows -> Text
+    renamingDescription renamed =
+        "Each emission and resource of the export, with the flow of " <> rfTarget renamed <> " it was renamed after, or why it kept its own name."
+
+    traceDescription :: Text
+    traceDescription =
+        "Each process of this child that comes from a block of its parent, with its share and the rule that gave it, and each share below 100 the source declared on a process of one product. Any other process is the parent's as it stands. A block left whole is listed once, under its reference product."
+
+{- | The @ro-crate-metadata.json@ of a work package. Its root names no main
+entity: there is no file of data to read, and an engine that knows only
+packages of data refuses it rather than take the journal for one.
+-}
+workMetadata :: CrateInput -> Replay -> Value
+workMetadata input replay =
+    crate
+        ( root
+            : map file (workFiles input replay)
+                <> describedEntities input filesRead
+                <> [engineEntity (shEngine journal), property replaysId "replays on" (A.String (maybe "nothing" (const "original") filesRead))]
+        )
+  where
+    journal :: Shipped
+    journal = rpJournal replay
+
+    filesRead :: Maybe FilesRead
+    filesRead = case shReplays journal of
+        OnNothing -> Nothing
+        OnOriginal files -> Just files
+
+    root :: Value
+    root =
+        object $
+            rootFields input (if rpScenariosLeft replay then " Its saved scenarios are not in it." else "")
+                <> [ "hasPart" .= refs (map (T.pack . fst) (workFiles input replay))
+                   , "additionalProperty" .= ref replaysId
+                   ]
+
+    file :: (FilePath, BL.ByteString) -> Value
+    file entry@(path, _) = fileEntity entry (said path)
+
+    said :: FilePath -> [(A.Key, Value)]
+    said path
+        | path == journalFile =
+            [ "description" .= ("The journal of changes this database is made of, one line per change, as VoLCA writes it. Replayed on " <> replayedOn <> ", then relinked by " <> T.pack relinkFile <> " when the package holds one, it makes the database again, with its history." :: Text)
+            , "creator" .= ref engineId
+            ]
+                <> ["isBasedOn" .= ref originalId | Just _ <- [filesRead]]
+        | path == relinkFile = ["description" .= ("The relink mapping the database is loaded with: the supplier each row links to, applied after the journal." :: Text)]
+        | otherwise = []
+
+    replayedOn :: Text
+    replayedOn = case filesRead of
+        Nothing -> "an empty database, its dependencies loaded"
+        Just _ -> "the files of the original, read as the original says, its dependencies loaded"
+
+    replaysId :: Text
+    replaysId = "#journal-replays-on"
+
+-- | A description's frame: its context, its own descriptor, then the graph.
+crate :: [Value] -> Value
+crate graph =
     object
         [ "@context" .= [A.String "https://w3id.org/ro/crate/1.2/context", object ["sha256" .= ("https://w3id.org/ro/terms#sha256" :: Text)]]
-        , "@graph" .= (descriptor : root : file : map companion (companions input) <> licenceEntities (ciName input) (ciLicence input) <> concat (zipWith releaseEntities [0 ..] (ciRequires input)) <> foldMap (originalEntities replayedOriginal replaysOn) original <> madeFromEntities)
+        , "@graph" .= (descriptor : graph)
         ]
   where
-    Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (ciFormat input)
-
     descriptor :: Value
     descriptor =
         object
@@ -459,86 +672,24 @@ crateMetadata name input measured =
             , "about" .= ref "./"
             ]
 
-    root :: Value
-    root =
-        object $
-            [ "@id" .= ("./" :: Text)
-            , "@type" .= ("Dataset" :: Text)
-            , "name" .= ciName input
-            , "description" .= (maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input) <> foldMap renamedSentence (ciRenamedAfter input))
-            , "datePublished" .= iso8601Show (ciPublished input)
-            , "hasPart" .= refs (T.pack path : map (T.pack . fst) (companions input))
-            , "mainEntity" .= ref (T.pack path)
-            ]
-                <> ["isBasedOn" .= refs (map releaseId [0 .. length (ciRequires input) - 1]) | not (null (ciRequires input))]
-                <> ["citation" .= ref originalId | Just _ <- [original]]
-                <> maybe [] (\l -> ["license" .= ref l]) (licenceId (ciLicence input))
-                <> case ciMadeFrom input of
-                    ReadFrom identity _ -> ["additionalProperty" .= refs (fst (identityProperties "#" identity))]
-                    DividedFrom division ->
-                        ["conformsTo" .= ref processRunCrate, "mentions" .= ref divisionId]
-                            <> ["additionalProperty" .= ref ownJournalId | Just _ <- [dvJournal division]]
-
-    madeFromEntities :: [Value]
-    madeFromEntities = case ciMadeFrom input of
-        ReadFrom identity shipped' -> snd (identityProperties "#" identity) <> foldMap (\s -> [engineEntity (shEngine s), replaysEntity s]) shipped'
-        DividedFrom division -> divisionEntities path division <> [property ownJournalId "journal sha256" (A.String digest) | Just digest <- [dvJournal division]]
-
-    ownJournalId :: Text
-    ownJournalId = "#journal-sha256"
-
-    shipped :: Maybe Shipped
-    shipped = shippedOf input
-
-    replayedOriginal :: Maybe Text
-    replayedOriginal = case shReplays <$> shipped of
-        Just (OnOriginal registered) -> Just registered
-        Just OnNothing -> Nothing
-        Nothing -> Nothing
-
-    -- Read and patched as the root's identity says: one property each, which the original refers to.
-    replaysOn :: [Text]
-    replaysOn = case ciMadeFrom input of
-        ReadFrom identity _ -> "#reading" : ["#patches-sha256" | Just _ <- [idPatches identity]]
-        DividedFrom _ -> []
-
-    journalFields :: Shipped -> [(A.Key, Value)]
-    journalFields s =
-        [ "description" .= ("The journal of changes this database is made of, one line per change, as VoLCA writes it. Replayed on " <> replayedOn <> ", it makes the database again, with its history. A relink mapping the database was loaded with is not part of it." :: Text)
-        , "creator" .= ref engineId
-        , "additionalProperty" .= ref replaysId
-        ]
-            <> ["isBasedOn" .= ref originalId | OnOriginal _ <- [shReplays s], Just _ <- [original]]
-      where
-        replayedOn :: Text
-        replayedOn = case shReplays s of
-            OnNothing -> "an empty database, its dependencies loaded"
-            OnOriginal _ -> "the files of the original, read as the original says, its dependencies loaded"
-
-    replaysEntity :: Shipped -> Value
-    replaysEntity s = property replaysId "replays on" (A.String (case shReplays s of OnNothing -> "nothing"; OnOriginal _ -> "original"))
-
-    replaysId :: Text
-    replaysId = "#journal-replays-on"
-
-    file :: Value
-    file =
-        object
-            [ "@id" .= path
-            , "@type" .= ("File" :: Text)
-            , "name" .= (ciName input <> ", " <> formatDisplayText (ciFormat input))
-            , "description" .= ("The " <> formatDisplayText (ciFormat input) <> " export of " <> ciName input <> "." :: Text)
-            , "encodingFormat" .= mediaType
-            , "contentSize" .= show (msSize measured)
-            , "sha256" .= msDigest measured
-            ]
-
+{- | What every package's root says of the database: its name and what it is,
+the day it was packaged, the releases it was built on, the original it
+modifies and its licence. The sentence goes at the end of its description.
+-}
+rootFields :: CrateInput -> Text -> [(A.Key, Value)]
+rootFields input sentence =
+    [ "@id" .= ("./" :: Text)
+    , "@type" .= ("Dataset" :: Text)
+    , "name" .= ciName input
+    , "description" .= (maybe plainDescription (\changes -> modified changes <> foldMap (" " <>) (ciDescription input)) (ciChanges input) <> sentence)
+    , "datePublished" .= iso8601Show (ciPublished input)
+    ]
+        <> ["isBasedOn" .= refs (map releaseId [0 .. length (ciRequires input) - 1]) | not (null (ciRequires input))]
+        <> ["citation" .= ref originalId | Just _ <- [originalOfInput input]]
+        <> maybe [] (\l -> ["license" .= ref l]) (licenceId (ciLicence input))
+  where
     plainDescription :: Text
     plainDescription = fromMaybe (ciName input <> ", packaged with the licence it is published under and the releases it was built on.") (ciDescription input)
-
-    -- The original modified data came from, which the package cites: none for a database written from an empty one.
-    original :: Maybe Original
-    original = chOriginal =<< ciChanges input
 
     modified :: Changes -> Text
     modified changes =
@@ -554,68 +705,64 @@ crateMetadata name input measured =
             <> foldMap ((" " <>) . releaseVersion) (originalRelease from)
             <> ". Modified data; not endorsed by the publisher of the original. "
 
-    companion :: (FilePath, BL.ByteString) -> Value
-    companion (companionPath, bytes) =
-        object $
-            [ "@id" .= companionPath
-            , "@type" .= ("File" :: Text)
-            , "encodingFormat" .= mediaTypeOf companionPath
-            , "contentSize" .= show (BL.length bytes)
-            , "sha256" .= digestOf bytes
-            ]
-                <> ["about" .= ref (T.pack path) | companionPath == reportFile]
-                <> ["description" .= ("Every note the export made, each with every item it names, by level." :: Text) | companionPath == reportFile]
-                <> ["description" .= traceDescription | companionPath == traceFile]
-                <> ["description" .= renamingDescription renamed | companionPath == renamingFile, Just renamed <- [ciRenamedAfter input]]
-                <> concat [journalFields s | companionPath == journalFile, Just s <- [shipped]]
+-- | The entities every package's root refers to: its licence, the releases it was built on, and the original it modifies.
+describedEntities :: CrateInput -> Maybe FilesRead -> [Value]
+describedEntities input filesRead =
+    licenceEntities (ciName input) (ciLicence input)
+        <> concat (zipWith releaseEntities [0 ..] (ciRequires input))
+        <> foldMap (originalEntities filesRead) (originalOfInput input)
 
+-- | The original modified data came from, which the package cites: none for a database written from an empty one.
+originalOfInput :: CrateInput -> Maybe Original
+originalOfInput input = chOriginal =<< ciChanges input
+
+-- | A file of a package, by its size and digest, with what else is said of it.
+fileEntity :: (FilePath, BL.ByteString) -> [(A.Key, Value)] -> Value
+fileEntity (path, bytes) said =
+    object $
+        [ "@id" .= path
+        , "@type" .= ("File" :: Text)
+        , "encodingFormat" .= mediaTypeOf path
+        , "contentSize" .= show (BL.length bytes)
+        , "sha256" .= digestOf bytes
+        ]
+            <> said
+  where
     mediaTypeOf :: FilePath -> Text
-    mediaTypeOf companionPath
-        | companionPath == reportFile = "application/json"
-        | companionPath == changesFile = "text/markdown"
-        | companionPath == modelFile = "application/toml"
-        | companionPath == traceFile = "text/csv"
-        | companionPath == renamingFile = "text/csv"
-        | companionPath == journalFile = "application/jsonl"
+    mediaTypeOf file
+        | file == reportFile = "application/json"
+        | file == changesFile = "text/markdown"
+        | file == modelFile = "application/toml"
+        | file `elem` [traceFile, renamingFile, relinkFile] = "text/csv"
+        | file == journalFile = "application/jsonl"
         | otherwise = "text/plain"
-
-    renamedSentence :: RenamedFlows -> Text
-    renamedSentence renamed = " Its emissions and resources are named after " <> rfTarget renamed <> "."
-
-    renamingDescription :: RenamedFlows -> Text
-    renamingDescription renamed =
-        "Each emission and resource of the export, with the flow of " <> rfTarget renamed <> " it was renamed after, or why it kept its own name."
-
-    traceDescription :: Text
-    traceDescription =
-        "Each process of this child that comes from a block of its parent, with its share and the rule that gave it, and each share below 100 the source declared on a process of one product. Any other process is the parent's as it stands. A block left whole is listed once, under its reference product."
 
 originalId :: Text
 originalId = "#original"
 
 {- | The original a modified database was made from, as its package cites it.
-When the journal replays on it, the original also gives its name in the engine
-that exported it, its system model, and the reading and patches of the root,
-which it is read with.
+When a work package's journal replays on it, the original also gives its name
+in the engine that exported it, its system model, how its multi-output
+processes are divided, which the arrival reads its files under, and the digest
+of the patches the departure applied, for the arrival to know.
 -}
-originalEntities :: Maybe Text -> [Text] -> Original -> [Value]
-originalEntities registered readWith original =
+originalEntities :: Maybe FilesRead -> Original -> [Value]
+originalEntities filesRead original =
     object
         ( ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (originalName original) releaseName (originalRelease original)]
             <> ["version" .= releaseVersion release | Just release <- [originalRelease original]]
-            <> ["identifier" .= name | Just name <- [registered]]
-            <> ["additionalProperty" .= refs (map fst model <> readWith) | Just _ <- [registered]]
+            <> ["identifier" .= frOriginal files | Just files <- [filesRead]]
+            <> ["additionalProperty" .= refs (map fst read') | not (null read')]
         )
-        : [property propertyId "system model" (A.String value) | Just _ <- [registered], (propertyId, value) <- model]
+        : [property propertyId name (A.String value) | (propertyId, (name, value)) <- read']
   where
-    model :: [(Text, Text)]
-    model = [(originalId <> "-system-model", value) | Just value <- [releaseSystemModel =<< originalRelease original]]
-
--- | The journal a package ships, which only a database read from its own files or journal has.
-shippedOf :: CrateInput -> Maybe Shipped
-shippedOf input = case ciMadeFrom input of
-    ReadFrom _ shipped -> shipped
-    DividedFrom _ -> Nothing
+    read' :: [(Text, (Text, Text))]
+    read' = case filesRead of
+        Nothing -> []
+        Just files ->
+            [(originalId <> "-system-model", ("system model", model)) | Just model <- [releaseSystemModel =<< originalRelease original]]
+                <> [(originalId <> "-reading", ("reading", frReading files))]
+                <> [(originalId <> "-patches-sha256", ("patches sha256", digest)) | Just digest <- [frPatches files]]
 
 {- | An identity as properties, each id under the prefix, and the ids the
 holder refers to them by.

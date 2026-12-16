@@ -7,12 +7,13 @@ import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromJust)
+import qualified Data.Text as T
 import Test.Hspec
 
 import API.DatabaseHandlers (convertDbStatus)
 import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
-import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification)
+import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, workRefusal)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
@@ -35,6 +36,7 @@ mkStatus _ =
         , dsLicence = membersOnly
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
+        , dsPackageRefusal = Nothing
         , dsAdded = Nothing
         }
 
@@ -52,6 +54,10 @@ spec = do
             mapM reallocated [original, derived] `shouldReturn` [False, True]
         it "judges a copy against the files, not against the database it copies" $
             mapM reallocated [copyOfDerived, backToDeclared] `shouldReturn` [True, False]
+        it "gives no package for another VoLCA to a database that records no change, nor to one divided by a model" $ do
+            refusals <- mapM (workRefusal configs) [original, derived]
+            map (fmap (T.isInfixOf "records no change")) refusals `shouldBe` [Just True, Just False]
+            map (fmap (T.isInfixOf "system model")) refusals `shouldBe` [Just False, Just True]
 
     describe "DatabaseStatus with dsDependsOn" $ do
         it "round-trips through JSON" $ do

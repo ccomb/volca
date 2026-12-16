@@ -2125,9 +2125,9 @@ class Client:
         ``metadata=False`` returns the file alone. A database whose data modify
         an original's (see :attr:`DatabaseInfo.keeps_its_changes_report`; not
         one written from an empty database) keeps its metadata, which carry
-        ``CHANGES.md``, the report of every change and its reason, and
-        ``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
-        asks for them anyway and warns that it did. ``package="ro-crate"``
+        ``CHANGES.md``, the report of every change and its reason: pyvolca
+        asks for them anyway and warns that it did. For another VoLCA to make
+        the database again with its history, see :meth:`package_database`. ``package="ro-crate"``
         asks for the default by name, with a :class:`DeprecationWarning`; it
         keeps working until pyvolca 1.0 removes it.
 
@@ -2231,6 +2231,35 @@ class Client:
                 f"{resp.text[:500]}"
             )
         _warn_export_notes(resp.headers, packaged=wire >= 135 and metadata)
+        return resp.content
+
+    def package_database(self, db_name: str | None = None) -> bytes:
+        """The package of a loaded database for another VoLCA, which makes it
+        again with its history, returned as the bytes of a zip.
+
+        It holds ``journal.jsonl``, every change byte for byte as the engine
+        wrote it, ``CHANGES.md``, the relink mapping ``relink.csv`` when the
+        database is loaded with one, ``ro-crate-preview.html`` and an RO-Crate
+        ``ro-crate-metadata.json`` saying what the journal replays on: nothing,
+        for a database written from an empty one, or the files of the original.
+        No data written in a format: :meth:`export_database` writes those for a
+        software. Needs wire revision 149.
+
+        Raises VoLCAError on an HTTP error: a 400 for a database that records
+        no change or is divided by a system model, which
+        :attr:`DatabaseInfo.package_refusal` says before asking, a 403 when the
+        database's ``licence`` refuses downloads.
+        """
+        self._require_wire(149, "package_database", engine_hint="0.21.0")
+        target = self._db(db_name)
+        resp = self._session.post(
+            f"{self.base_url}/api/v1/db/{target}/package",
+            headers={"Accept": "application/octet-stream"},
+        )
+        if resp.status_code >= 400:
+            raise VoLCAError(
+                f"package_database failed (HTTP {resp.status_code}): {resp.text[:500]}"
+            )
         return resp.content
 
     def document_file(self, path: str, db_name: str | None = None) -> bytes:

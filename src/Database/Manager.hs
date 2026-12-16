@@ -134,6 +134,8 @@ module Database.Manager (
     parentOf,
     systemModelOf,
     madeFrom,
+    workPackage,
+    workRefusal,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -227,7 +229,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
-import Database.Crate (Division (..), Identity (..), MadeFrom (..), Replays (..), Shipped (..))
+import Database.Crate (Division (..), FilesRead (..), Identity (..), MadeFrom (..), Replay (..), Replays (..), Shipped (..))
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
@@ -661,6 +663,7 @@ data DatabaseStatus = DatabaseStatus
     , dsLicence :: !Licence -- What it is served under, its source's for a copy
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
+    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another VoLCA; none when it has one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     }
     deriving (Show, Eq, Generic)
@@ -684,6 +687,7 @@ instance ToJSON DatabaseStatus where
             , "dsLicence" .= dsLicence
             , "dsRelease" .= dsRelease
             , "dsModification" .= dsModification
+            , "dsPackageRefusal" .= dsPackageRefusal
             , "dsAdded" .= dsAdded
             ]
 
@@ -715,6 +719,8 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsRelease"
             -- Before modifications were on the wire none was reported.
             <*> v .:? "dsModification" A..!= unmodified
+            -- Before the package for another VoLCA was on the wire no database had one.
+            <*> (fromMaybe (Just "This engine makes no package for another VoLCA.") <$> v A..:! "dsPackageRefusal")
             -- Before the moment was on the wire none was known.
             <*> v .:? "dsAdded"
 
@@ -2658,6 +2664,7 @@ listDatabases manager = do
         !status <- maybe (pure Unloaded) (loadStatusOf manager name . ldDatabase) mLoaded
         let !actCount = maybe 0 (V.length . dbActivities . ldDatabase) mLoaded
         modification <- databaseModification availableDbs config
+        refusal <- workRefusal availableDbs config
         return
             DatabaseStatus
                 { dsName = name
@@ -2676,6 +2683,7 @@ listDatabases manager = do
                 , dsLicence = licenceOf availableDbs config
                 , dsRelease = dcRelease config
                 , dsModification = modification
+                , dsPackageRefusal = refusal
                 , dsAdded = dcAdded config
                 }
 
@@ -3588,8 +3596,8 @@ madeFrom :: DatabaseManager -> LoadedDatabase -> IO (Either Text MadeFrom)
 madeFrom manager ld = runExceptT $ do
     configs <- liftIO $ readTVarIO (dmAvailableDbs manager)
     case dcReading config of
-        FromFiles _ -> ReadFrom <$> ExceptT (sourcesIdentity configs config) <*> liftIO (shippedJournal (filesReplays configs config) config)
-        FromJournal -> ReadFrom <$> liftIO (journalIdentity config) <*> liftIO (shippedJournal OnNothing config)
+        FromFiles _ -> ReadFrom <$> ExceptT (sourcesIdentity configs config)
+        FromJournal -> ReadFrom <$> liftIO (journalIdentity config)
         ByModel model -> do
             -- The parent may have been unloaded since the child was divided: loaded again, it is the one the child was divided from.
             mapM_ (ExceptT . loadDatabase manager) (parentOf configs config)
@@ -3632,7 +3640,7 @@ sourcesIdentity configs config = do
                 Right
                     Identity
                         { idFiles = files
-                        , idPatches = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
+                        , idPatches = patchesDigest config
                         , idJournal = journal
                         , idReading = allocationKeyText (readingKey (dcReading config))
                         }
@@ -3657,31 +3665,64 @@ it was built from.
 engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
-{- | The journal a database's package ships, so another engine can make the
-database again, with what it replays on. Nothing, when the journal records no
-change.
+{- | A database's work package, for another VoLCA to make it again with its
+history: its journal as written, what the journal replays on, the relink
+mapping its home keeps, and whether saved scenarios stay behind. Refused with
+the reason 'workRefusal' gives.
 -}
-shippedJournal :: Replays -> DatabaseConfig -> IO (Maybe Shipped)
-shippedJournal replays config =
-    editHome config >>= \case
-        Nothing -> pure Nothing
-        Just home -> do
-            edited <- Journal.journalHasEntries home
-            if edited
-                then (\lines' -> Just (Shipped (BL.fromStrict lines') engineVersion replays)) <$> BS.readFile (Journal.journalPath home)
-                else pure Nothing
+workPackage :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text Replay)
+workPackage configs config = runExceptT $ do
+    WorkHome{whHome = home, whReplays = replays} <- ExceptT (workHome configs config)
+    journal <- liftIO (BS.readFile (Journal.journalPath home))
+    let mapping = supplierMappingPath home
+    relink <- liftIO (doesFileExist mapping >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile mapping else pure Nothing)
+    scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
+    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
 
-{- | What the journal of a database read from files replays on: the files of
-the original, or nothing for a copy of a database its journal wrote whole.
+{- | Why a database has no work package, if it has none: its journal records
+no change, so its files are the whole of it, or it is divided by a system
+model, which its package names with its parent. Read without the journal's
+lines, for every database a listing shows.
 -}
-filesReplays :: M.Map Text DatabaseConfig -> DatabaseConfig -> Replays
-filesReplays configs config = case dcReading original of
-    FromJournal -> OnNothing
-    FromFiles _ -> OnOriginal (dcName original)
-    ByModel _ -> OnOriginal (dcName original)
+workRefusal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Maybe Text)
+workRefusal configs config = either Just (const Nothing) <$> workHome configs config
+
+-- | The home holding a database's journal, which records a change, and what that journal replays on.
+data WorkHome = WorkHome
+    { whHome :: !FilePath
+    , whReplays :: !Replays
+    }
+
+workHome :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text WorkHome)
+workHome configs config = runExceptT $ do
+    replays <- except journalReplays
+    home <- maybe (throwE unchanged) pure =<< liftIO (editHome config)
+    edited <- liftIO (Journal.journalHasEntries home)
+    unless edited (throwE unchanged)
+    pure (WorkHome home replays)
   where
+    unchanged :: Text
+    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, VoLCA reads them."
+
+    -- The files of the original, or nothing for a database its journal wrote whole, or a copy of one.
+    journalReplays :: Either Text Replays
+    journalReplays = case dcReading config of
+        ByModel _ -> Left (dcDisplayName config <> " is divided from its parent by a system model: its package for any software names its parent and its model.")
+        FromJournal -> Right OnNothing
+        FromFiles _ -> Right $ case dcReading original of
+            FromJournal -> OnNothing
+            FromFiles _ -> onFiles
+            ByModel _ -> onFiles
+
+    onFiles :: Replays
+    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config}
+
     original :: DatabaseConfig
     original = filesOwner configs config
+
+-- | The digest of the patches a database's configuration applies to its files, when it applies any.
+patchesDigest :: DatabaseConfig -> Maybe Text
+patchesDigest config = if null (dcPatches config) then Nothing else Just (textDigest (T.pack (show (dcPatches config))))
 
 -- | The digest of a database's journal, when it records a change.
 journalDigest :: DatabaseConfig -> IO (Maybe Text)

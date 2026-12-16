@@ -42,6 +42,7 @@ import Test.Hspec
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
+import Database.Crate (FilesRead (..), Replay (..), Replays (..), Shipped (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -88,6 +89,7 @@ import Database.Manager (
     removeDependencyFromStaged,
     setDataPath,
     unloadDatabase,
+    workPackage,
  )
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
@@ -626,6 +628,22 @@ spec = describe "persisting an edit" $ do
                 removeDatabase manager "lyocell" `shouldReturn` Right ()
                 remaining <- readTVarIO (dmAvailableDbs manager)
                 originalOfDb remaining "lyocell-v2" `shouldReturn` Just "lyocell"
+
+        it "packages a changed copy for another VoLCA on its original's files" $
+            withBakeryAndMill $ \_ manager -> do
+                milled <- head' <$> processKeysOf manager "mill"
+                _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
+                (void <$> copyDatabase manager "mill" "mill-v2") `shouldReturn` Right ()
+                let replaysOn = \case
+                        Right Replay{rpJournal = Shipped{shReplays = OnOriginal files}} -> Just (frOriginal files)
+                        _ -> Nothing
+                    packagedOn name = do
+                        known <- readTVarIO (dmAvailableDbs manager)
+                        maybe (pure (Left "absent")) (workPackage known) (M.lookup name known)
+                (replaysOn <$> packagedOn "mill-v2") `shouldReturn` Just "mill"
+                -- The original cannot go while the copy reads its files, so the package never names the copy in its place.
+                forM_ ["bakery", "mill", "mill-v2"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "read its files") . void
 
         it "does not take over a home left on disk that no registry names" $
             -- A meta.toml this engine cannot read leaves its database out of
