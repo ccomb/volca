@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Why two scores differ, as the route says it: what each place of a
 process, line or link, adds to its score.
@@ -8,8 +9,9 @@ electricity that no line of its bread states.
 -}
 module ScoreDifferenceRouteSpec (spec) where
 
-import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, solutionWithDeps)
+import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, solutionWithDeps, supplierAnswers)
 import App.Env (AppEnv (..), AppM, runApp)
+import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import qualified Data.Map.Strict as M
@@ -17,9 +19,10 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Manager (CollectionName (..), DatabaseManager, getMergedUnitConfig)
+import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
-import ScoreDifferenceFixture (aBread, aFR, differenceManager, pBread, pElectricity)
+import ScoreDifferenceFixture (aBread, aDE, aFR, differenceManager, pBread, pElectricity)
 import Servant (ServerError (..), runHandler)
 import Test.Hspec
 import TestHelpers (withinTolerance)
@@ -58,6 +61,29 @@ spec = describe "the places of a process score" $ do
         (null (RM.columnBiosphere column), refusal column) `shouldBe` (False, Nothing)
         refusal lineless `shouldBe` Just "An emission of the process has no line."
 
+    it "splits a supplier of another database onto its lines on the path of the root" $ do
+        manager <- differenceManager
+        -- The French electricity reads its located factor at the same row and column in either database; the German one does not.
+        forM_ [aFR, aDE] $ \act -> do
+            (sums, scores) <- answer manager $ do
+                (bakery, bakerySolver) <- requireDatabaseByName "bakery"
+                (grid, gridSolver) <- requireDatabaseByName "grid"
+                (methods, _) <- loadCollection (CollectionName "model")
+                bread <- interned bakery (aBread, pBread)
+                opened <- interned grid (act, pElectricity)
+                root <- solutionWithDeps "bakery" bakery bakerySolver bread
+                let atRoot = SupplierFrame{sfName = "bakery", sfRootName = "bakery", sfDatabase = bakery, sfSolver = bakerySolver, sfCollection = CollectionName "model", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root}
+                answered <- supplierAnswers atRoot [] [RM.Elsewhere "grid" (act, pElectricity) "kg"]
+                places <- linePlaces atRoot{sfName = "grid", sfDatabase = grid, sfSolver = gridSolver} opened
+                pure (foldr (zipWith (+) . snd) (map (const 0) methods) (M.elems places), [map (* referenceSign grid opened) (saScores a) | (_, a) <- answered])
+            -- « Climate change, located », then « Climate change ».
+            scores `shouldSatisfy` ((== 1) . length)
+            zipWith (\s e -> (s, withinTolerance (1e-9 * max 1 (abs e)) e s)) sums (concat scores) `shouldBe` map (,True) (concat scores)
+
+-- | The process of an activity and product, or a failed test.
+interned :: Database -> (UUID.UUID, UUID.UUID) -> AppM ProcessId
+interned db key = maybe (liftIO (fail "process not interned")) pure (uncurry (findProcessId db) key)
+
 -- | The places of a process of a loaded database, scored by the one method of the « co2 » collection.
 placesOf :: Text -> (UUID.UUID, UUID.UUID) -> AppM (M.Map LinePlace (Double, [Double]))
 placesOf dbName (act, prod) = do
@@ -65,7 +91,7 @@ placesOf dbName (act, prod) = do
     (methods, _) <- loadCollection (CollectionName "co2")
     process <- maybe (liftIO (fail "process not interned")) pure (findProcessId db act prod)
     root <- solutionWithDeps dbName db solver process
-    linePlaces SupplierFrame{sfName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = CollectionName "co2", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root} process
+    linePlaces SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = CollectionName "co2", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root} process
 
 processIdText :: (UUID.UUID, UUID.UUID) -> Text
 processIdText (act, prod) = UUID.toText act <> "_" <> UUID.toText prod

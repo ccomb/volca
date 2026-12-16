@@ -1091,7 +1091,7 @@ activityLCIABatchH dbName processIdText collectionName PanelAsk{paSubstitutions 
         licence <- DBHandlers.servedLicence dbName
         lines' <-
             if scoreLines == WithLines && all (granted licence) [SeeDetailedScores, ReadInventory]
-                then lineScores SupplierFrame{sfName = dbName, sfDatabase = db, sfSolver = sharedSolver, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = sol} actProcessId
+                then lineScores SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = sharedSolver, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = sol} actProcessId
                 else pure (map (const []) methods)
         let results = zipWith withLines lines' (map (enrichWithNW (legacyIndex scoringSets)) rawResults)
             rawScoreMap = rawScoreMapByName rawResults
@@ -2913,7 +2913,7 @@ postReducedModel dbName processIdText collectionName mExcludeLT ReducedModelRequ
     maybe (pure ()) badRequest (beyondModelBounds (length moving) (length suppliers))
     let ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
     atDefaults <- liftIO . Impact.withLongTermPolicy dbManager ltMode =<< solutionWithDeps dbName db solver root
-    let frame = SupplierFrame{sfName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = atDefaults}
+    let frame = SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = atDefaults}
     baseline <- methodScores frame =<< checkedFor (activityName rootActivity) SeeDetailedScores atDefaults
     factorsAt <- emissionFactors frame
     answered <- supplierAnswers frame (map (movingProcess . fst) moving) suppliers
@@ -2950,9 +2950,16 @@ getDatabaseParameters dbName = do
 unprocessable :: Text -> AppM a
 unprocessable msg = throwError err422{errBody = BSL.fromStrict (T.encodeUtf8 msg)}
 
--- | What the suppliers of a root's lines are scored against: its database, the methods, the long-term mode, and the root's own solution.
+{- | What the suppliers of a process's lines are scored against: the database
+holding the process, the methods, the long-term mode, and the root's own
+solution. A process of another database than the root's is read on the root's
+path: by the root's flow metadata and flat factors, and that database's located
+ones.
+-}
 data SupplierFrame = SupplierFrame
     { sfName :: !Text
+    , sfRootName :: !Text
+    -- ^ the root's database, whose flow metadata the scores read
     , sfDatabase :: !Database
     , sfSolver :: !SharedSolver
     , sfCollection :: !DM.CollectionName
@@ -2963,19 +2970,20 @@ data SupplierFrame = SupplierFrame
 
 -- | Each method's score of a solution, in the order of the methods.
 methodScores :: SupplierFrame -> CheckedSolution -> AppM [Double]
-methodScores SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods} sol = do
+methodScores SupplierFrame{sfRootName = rootName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods} sol = do
     dbManager <- asks aeDbManager
-    byId <- liftIO (batchedScoresFor dbManager dbName collectionName db sol methods)
+    byId <- liftIO (batchedScoresFor dbManager rootName collectionName db sol methods)
     either scoringError pure (traverse (`resolveBatchedScore` byId) methods)
 
--- | Each method's factor on an emission of the root's database, by its row and the process emitting it, as the root's score reads it.
+-- | Each method's factor on an emission of the frame's database, by its row and the process emitting it, as the root's score reads it.
 emissionFactors :: SupplierFrame -> AppM (Int32 -> ProcessId -> [Double])
-emissionFactors SupplierFrame{sfName = dbName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
+emissionFactors SupplierFrame{sfName = dbName, sfRootName = rootName, sfDatabase = db, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = root} = do
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager dbName)
-    either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db (partTables <$> tables) (map methodId methods))
+    own <- maybe (unprocessable ("The root's score does not reach the database " <> dbName <> ".")) (pure . partTables) (find ((== dbName) . partName) tables)
+    (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager rootName)
+    either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db own (partTables <$> tables) (map methodId methods))
 
 {- | What one more unit of each supplier gives, with the scaling it solves to of
 each of these processes of the root's database. A supplier no loaded database
