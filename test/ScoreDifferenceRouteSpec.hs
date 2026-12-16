@@ -224,13 +224,37 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         served <- mcpAnswer manager (mcpArgs (aSandwich, pSandwich) [("open", Object (KM.fromList [("base", side (poBase opening)), ("other", side (poOther opening))]))])
         (KM.lookup "gap" <$> served, KM.lookup "base" <$> served) `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Right (KM.lookup "base" (asObject routed)))
 
-    it "refuses over MCP in the route's own sentences" $ do
+    it "refuses over MCP in the sentences of the route" $ do
         manager <- differenceManager
         let half = Object (KM.fromList [("base", Object (KM.fromList [("database", String "bakery"), ("process_id", String (processIdText flour))]))])
             unknown = String (UUID.toText (UUID.fromWords 9 9 9 9))
         oneSide <- mcpAnswer manager (mcpArgs bread [("open", half)])
         noCategory <- mcpAnswer manager (mcpArgs bread [("method", unknown)])
         (oneSide, noCategory) `shouldBe` (Left "Name the pair to open on both sides, or neither.", Left "00000009-0000-0009-0000-000900000009 is not an impact category of model.")
+
+    it "refuses an open it cannot read, rather than answering without it" $ do
+        manager <- differenceManager
+        let fields = Object . KM.fromList
+            at db process = ("database", String db) : [("process_id", process)]
+            whole sideOf = fields [("base", sideOf), ("other", sideOf)]
+            shape = "{base: {database, process_id}, other: {database, process_id}}"
+            flourId = String (processIdText flour)
+        -- The two names of one side, written beside the sides instead of in them.
+        flat <- mcpAnswer manager (mcpArgs bread [("open", fields (at "bakery" flourId))])
+        -- A side written with names the tool does not have.
+        renamed <- mcpAnswer manager (mcpArgs bread [("open", whole (fields [("database", String "bakery"), ("id", flourId)]))])
+        notText <- mcpAnswer manager (mcpArgs bread [("open", whole (fields (at "bakery" (Number 3))))])
+        (flat, renamed, notText)
+            `shouldBe` ( Left ("Parameter 'open' has no field database, process_id: it reads " <> shape)
+                       , Left ("Parameter 'open.base' has no field id: it reads " <> shape)
+                       , Left "In 'open.base': Parameter 'process_id' must be a string, got number"
+                       )
+
+    it "refuses a limit under one, on the route and over MCP" $ do
+        manager <- differenceManager
+        routed <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) (Just 0) Nothing Nothing Nothing Nothing Nothing)
+        served <- mcpAnswer manager (mcpArgs bread [("limit", Number 0)])
+        (routed, served) `shouldBe` ((400, "limit must be one or more"), Left "limit must be one or more")
   where
     bread, flour :: (UUID.UUID, UUID.UUID)
     bread = (aBread, pBread)

@@ -1202,6 +1202,8 @@ scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCatego
     collectionName <- DM.CollectionName <$> maybe defaultCollection pure mCollection
     category <- requiredQuery "method" mCategory
     toOpen <- either badRequest pure (pairToOpen mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess)
+    -- A limit under one lists no part (a negative one is no count): the whole gap would sit in 'others'.
+    when (maybe False (< 1) mLimit) (badRequest "limit must be one or more")
     let otherDb = fromMaybe dbName mOtherDb
         opened = maybe (Compare.Sides Nothing Nothing) (fmap Just) toOpen
     counted Scoring dbName (ProcessKey processIdText) . counted Scoring otherDb (ProcessKey otherProcess) $ do

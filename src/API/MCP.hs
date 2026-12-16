@@ -4336,22 +4336,36 @@ callExplainScoreDifference dbManager mHosting rid args =
         res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText (Just otherPid) otherDb (Just coll) (Just method) (Just (fromMaybe 10 limit)) excludeLongTerm openDb openPid otherOpenDb otherOpenPid
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
 
--- | The database and the process of each side of the @open@ argument, absent where it names none.
+{- | The database and the process of each side of the @open@ argument, absent
+where it names none. A field the shape does not have is refused, since read as
+absent it would answer at the roots without the opening that was asked.
+-}
 openedPair :: KeyMap Value -> Either Text (Compare.Sides (Maybe Text, Maybe Text))
 openedPair args = case KM.lookup "open" args of
     Nothing -> Right (Compare.Sides unnamed unnamed)
     Just Null -> Right (Compare.Sides unnamed unnamed)
-    Just (Object sides) -> traverse (side sides) (Compare.Sides "base" "other")
-    Just _ -> Left "Parameter 'open' must be an object: {base: {database, process_id}, other: {database, process_id}}"
+    Just (Object sides) -> onlyFields "open" ["base", "other"] sides *> traverse (side sides) (Compare.Sides "base" "other")
+    Just _ -> Left ("Parameter 'open' must be an object: " <> openShape)
   where
+    openShape :: Text
+    openShape = "{base: {database, process_id}, other: {database, process_id}}"
     unnamed :: (Maybe Text, Maybe Text)
     unnamed = (Nothing, Nothing)
     side :: KeyMap Value -> Text -> Either Text (Maybe Text, Maybe Text)
     side sides name = case KM.lookup (fromText name) sides of
         Nothing -> Right unnamed
         Just Null -> Right unnamed
-        Just (Object named) -> (,) <$> optionalText "database" named <*> optionalText "process_id" named
+        Just (Object fields) -> sideFields ("open." <> name) fields
         Just _ -> Left ("Parameter 'open." <> name <> "' must be an object: {database, process_id}")
+    -- A wrong type is told with the side it is in: « process_id » alone could be either.
+    sideFields :: Text -> KeyMap Value -> Either Text (Maybe Text, Maybe Text)
+    sideFields place fields = do
+        onlyFields place ["database", "process_id"] fields
+        first (("In '" <> place <> "': ") <>) ((,) <$> optionalText "database" fields <*> optionalText "process_id" fields)
+    onlyFields :: Text -> [Text] -> KeyMap Value -> Either Text ()
+    onlyFields place allowed fields = case L.sort (filter (`notElem` allowed) (map toText (KM.keys fields))) of
+        [] -> Right ()
+        unknown -> Left ("Parameter '" <> place <> "' has no field " <> T.intercalate ", " unknown <> ": it reads " <> openShape)
 
 {- | Handler for the 'list_scoring_sets' MCP tool.
 
