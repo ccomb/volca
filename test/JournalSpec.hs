@@ -418,9 +418,13 @@ spec = do
             replayOutcome ctx [event (FlowsEdited [CasLine methaneId methaneCas CasAbsent])]
                 `shouldSatisfy` failsWith (UUID.toText methaneId)
 
-        it "refuses a subcompartment line whose receiving flow is not filed there" $
+        it "refuses a subcompartment line whose receiving flow is not the one the live edit would choose" $
             replayOutcome ctx [event (FlowsEdited [SubcompartmentLine (Refiling co2Id (NamedSubcompartment "in ground") methaneId 1)])]
-                `shouldSatisfy` failsWith "is no longer where"
+                `shouldSatisfy` failsWith "no longer holds"
+
+        it "refuses a change filing one flow twice" $
+            replayOutcome ctx [event (FlowsEdited [SubcompartmentLine (Refiling co2Id (NamedSubcompartment "in ground") methaneId 1), SubcompartmentLine (Refiling co2Id (NamedSubcompartment "in water") methaneId 1)])]
+                `shouldSatisfy` failsWith "more than once"
 
         it "refuses a journal line giving both a CAS number and a subcompartment, or a subcompartment that names none" $ do
             (decodeStrict "{\"v\":1,\"at\":\"t\",\"op\":\"flows\",\"edits\":[{\"flow\":\"00000000-0000-0000-0000-000000000063\",\"cas\":\"124-38-9\",\"subcompartment\":\"in ground\",\"into\":\"00000000-0000-0000-0000-000000000064\",\"moved\":1}]}" :: Maybe JournalEvent)

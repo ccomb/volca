@@ -55,6 +55,8 @@ module Database.Journal (
     FlowLine (..),
     Refiling (..),
     flowLineFlow,
+    filings,
+    filingTarget,
     HandedOver (..),
     handedOver,
     Prior (..),
@@ -101,6 +103,7 @@ import Data.Aeson.Types (Pair, Parser)
 import Data.Bifunctor (bimap, first)
 import Data.Bits (xor)
 import qualified Data.ByteString.Char8 as BS
+import Data.Indexing (repeated)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -149,7 +152,7 @@ import Database.Rebuild (
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
-import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
 import qualified Types
 import UnitConversion (UnitConfig)
 
@@ -282,7 +285,60 @@ handedOver db targets =
     handOver = \case
         ex@BiosphereExchange{bioFlowId = flow}
             | Just target <- M.lookup flow targets -> (ex{bioFlowId = target}, Just flow)
-        ex -> (ex, Nothing)
+            | otherwise -> (ex, Nothing)
+        ex@TechnosphereExchange{} -> (ex, Nothing)
+        ex@WasteExchange{} -> (ex, Nothing)
+
+-- | The resources a journal filed, each with the subcompartment it was filed at, oldest first.
+filings :: [JournalEvent] -> [Refiling]
+filings events = [refiling | Entry{jeOp = Change{changeOp = FlowsEdited flowLines}} <- events, SubcompartmentLine refiling <- flowLines]
+
+{- | The flow that takes the exchanges of a resource filed at a subcompartment:
+the one its database files there under the same name, whatever its case, in
+the same medium and unit. Only a resource that states no subcompartment is
+filed. The live edit and its replay both ask this, so they cannot disagree on
+where the exchanges go.
+-}
+filingTarget :: Database -> BiosphereFlow -> NamedSubcompartment -> Either Text BiosphereFlow
+filingTarget db flow place
+    | Just filed <- flowSubcompartment flow = Left (quoted (bfName flow) <> " is filed " <> quoted (subcompartmentText filed) <> ": " <> onlyUnfiled)
+    | not (isResource flow) = Left (quoted (bfName flow) <> " is not a resource: " <> onlyUnfiled)
+    | otherwise = case filter (filedAt place) kin of
+        [target] -> Right target
+        [] -> Left ("This database files no " <> quoted (bfName flow) <> " " <> quoted (subcompartmentText place) <> " in this medium and unit" <> elsewhere)
+        several ->
+            Left
+                ( "This database files "
+                    <> T.pack (show (length several))
+                    <> " flows "
+                    <> quoted (bfName flow)
+                    <> " "
+                    <> quoted (subcompartmentText place)
+                    <> " in this medium and unit ("
+                    <> T.intercalate ", " (map (UUID.toText . bfId) several)
+                    <> "), so which one takes the exchanges is not said."
+                )
+  where
+    -- the resources of the same name, whatever their unit
+    namesakes :: [BiosphereFlow]
+    namesakes = [other | other <- M.elems (dbBioFlows db), bfId other /= bfId flow, T.toCaseFold (bfName other) == T.toCaseFold (bfName flow), isResource other]
+    kin :: [BiosphereFlow]
+    kin = filter ((== bfUnitId flow) . bfUnitId) namesakes
+    elsewhere :: Text
+    elsewhere = case (placesOf kin, placesOf namesakes) of
+        (places@(_ : _), _) -> "; it files it " <> T.intercalate ", " (map quoted places) <> "."
+        ([], places@(_ : _)) -> "; it files it " <> T.intercalate ", " (map quoted places) <> " only in another unit, whose flow cannot take these exchanges."
+        ([], []) -> ", nor anywhere else: there is no flow to hand its exchanges to."
+    placesOf :: [BiosphereFlow] -> [Text]
+    placesOf flows = S.toAscList (S.fromList [subcompartmentText sub | Just sub <- map flowSubcompartment flows])
+    filedAt :: NamedSubcompartment -> BiosphereFlow -> Bool
+    filedAt sub = maybe False (sameSubcompartment sub) . flowSubcompartment
+    isResource :: BiosphereFlow -> Bool
+    isResource f = (compartmentName <$> bfCompartment f) == Just NaturalResource
+    onlyUnfiled :: Text
+    onlyUnfiled = "only a resource that states no subcompartment is filed at one."
+    quoted :: Text -> Text
+    quoted t = "\"" <> t <> "\""
 
 {- | The ways a database changes. Each carries what the edit produced, so a
 replay can check that it still produces it: an identity for the operations
@@ -576,13 +632,16 @@ applyOne ctx = \case
     resolve = bimap (T.intercalate "; ") fst . validateRecorded ctx
 
 {- | The database with the exchanges of each flow handed to the flow its line
-names, every line checked first: both flows still elementary flows of the
-database, the receiving one still at the subcompartment, in the same medium and unit,
-and as many exchanges handed over as when the change was made.
+names, every line checked first: each flow named once, the receiving one still
+the one 'filingTarget' gives, and as many exchanges handed over as when the
+change was made.
 -}
 refiled :: UnitConfig -> Database -> [Refiling] -> Either Text Database
 refiled _ db [] = Right db
 refiled unitConfig db moves = do
+    case repeated (map rfFlow moves) of
+        [] -> pure ()
+        twice -> Left ("the flows " <> T.intercalate ", " (map UUID.toText twice) <> " are filed more than once in one change")
     mapM_ stillHolds moves
     let rows = handedOver db (M.fromList [(rfFlow move, rfInto move) | move <- moves])
         counted = M.fromListWith (+) [(flow, 1 :: Int) | row <- rows, flow <- hoFlows row]
@@ -593,13 +652,10 @@ refiled unitConfig db moves = do
     replaceActivities unitConfig inserts db
   where
     stillHolds :: Refiling -> Either Text ()
-    stillHolds (Refiling flow place target _) = case (M.lookup flow (dbBioFlows db), M.lookup target (dbBioFlows db)) of
-        (Just from, Just to)
-            | (compartmentName <$> bfCompartment from) == (compartmentName <$> bfCompartment to)
-            , bfUnitId from == bfUnitId to
-            , maybe False (sameSubcompartment place) (flowSubcompartment to) ->
-                Right ()
-        _ -> Left ("the flow " <> UUID.toText target <> " is no longer where " <> UUID.toText flow <> " was filed: " <> subcompartmentText place)
+    stillHolds (Refiling flow place target _) = first (("the filing of " <> UUID.toText flow <> " " <> subcompartmentText place <> " no longer holds: ") <>) $ do
+        from <- maybe (Left "the database has no such resource any more") Right (M.lookup flow (dbBioFlows db))
+        to <- filingTarget db from place
+        if bfId to == target then Right () else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
     insertOf :: HandedOver -> Either Text ResolvedInsert
     insertOf (HandedOver pid act _) = do
         key <- processKey db pid

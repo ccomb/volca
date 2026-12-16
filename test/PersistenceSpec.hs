@@ -760,12 +760,28 @@ spec = describe "persisting an edit" $ do
                 void (first refusalMessage refused) `shouldSatisfy` failsWith "it files it \"in ground\""
                 readJournal home `shouldReturn` Right []
 
-        it "refuses a subcompartment two flows of that name are filed at" $
+        it "refuses a subcompartment two flows of that name are filed at, naming them" $
             withEcoSpold1Datasets (coalTwins <> [coalAt "coal, hard" "in ground" 4 "electricity production, coal"]) $ \manager home -> do
-                (unplaced, _) <- coalPair manager
+                (unplaced, inGround) <- coalPair manager
                 refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
                 void (first refusalMessage refused) `shouldSatisfy` failsWith "2 flows"
+                void (first refusalMessage refused) `shouldSatisfy` failsWith (UUID.toText inGround)
                 readJournal home `shouldReturn` Right []
+
+        it "refuses a subcompartment where the database files the name only in another unit, saying so" $
+            withEcoSpold1Datasets [coalAt "Coal, hard" "unspecified" 1 "electricity production, wind", T.replace "unit=\"kg\" meanValue=\"0.01\"" "unit=\"m3\" meanValue=\"0.01\"" (coalAt "Coal, hard" "in ground" 2 "electricity production, solar")] $ \manager home -> do
+                (unplaced, _) <- coalPair manager
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "only in another unit"
+                readJournal home `shouldReturn` Right []
+
+        it "refuses another subcompartment once the exchanges went to the first" $
+            withEcoSpold1Datasets (coalTwins <> [coalAt "Coal, hard" "in water" 4 "electricity production, coal"]) $ \manager home -> do
+                (unplaced, _) <- coalPair manager
+                _ <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in ground")]
+                refused <- editFlows manager "bafu-like" noOrigin nothingStated [SetSubcompartment unplaced (NamedSubcompartment "in water")]
+                void (first refusalMessage refused) `shouldSatisfy` failsWith "was filed \"in ground\" already"
+                fmap (fmap length) (readJournal home) `shouldReturn` Right 1
 
         it "answers unchanged when asked again, once the exchanges are gone" $
             withEcoSpold1Datasets coalTwins $ \manager home -> do
