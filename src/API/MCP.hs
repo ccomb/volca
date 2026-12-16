@@ -1102,7 +1102,17 @@ databasesOfCall :: Asking -> Text -> KeyMap Value -> [Text]
 databasesOfCall asking name args
     | name `elem` ["load_database", "unload_database"] = []
     | name == "accept_terms", InChat <- asking = []
-    | otherwise = [db | key <- databaseArguments, Just (String db) <- [KM.lookup (fromText key) args]] ++ referencedDatabases (Object args)
+    | otherwise = [db | key <- databaseArguments, Just (String db) <- [KM.lookup (fromText key) args]] ++ openedDatabases ++ referencedDatabases (Object args)
+  where
+    -- A score difference names the databases it opens into inside @open@, and reads them.
+    openedDatabases :: [Text]
+    openedDatabases =
+        [ db
+        | Just (Object sides) <- [KM.lookup "open" args]
+        , side <- ["base", "other"]
+        , Just (Object fields) <- [KM.lookup side sides]
+        , Just (String db) <- [KM.lookup "database" fields]
+        ]
 
 -- | What an assistant is told when terms are missing: the texts, and what to do with them.
 termsRefusalText :: [Terms] -> Text
