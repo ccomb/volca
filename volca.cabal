@@ -496,6 +496,7 @@ test-suite lca-tests
                      , ReferenceProductSpec
                      , ActivityParametersSpec
                      , ParametricSpec
+                     , ScoreDifferenceFixture
                      , DeriveSpec
                      , SourceBlockSpec
                      , SystemModelSpec
