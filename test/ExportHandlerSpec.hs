@@ -760,6 +760,16 @@ spec = do
             carbonOf files `shouldBe` Just 21
             [roundedTo 9 factor | (path, bytes) <- files, "lifecyclemodels/" `isPrefixOf` path, (ref, factor) <- modelInstances (T.decodeUtf8 (BL.toStrict bytes)), ref == UUID.toText mill] `shouldBe` [10]
 
+        it "refuses values that move a line of the block, which only its division could follow" $ do
+            -- The mill's carbon dioxide follows a parameter of the database.
+            let byYield db = db{sdbParameters = M.singleton "yield" (Parameter (InputParameter 1 Nothing) Nothing ""), sdbActivities = M.adjust (\a -> a{activityLines = packExchanges [if exchangeIsReference ex || isProduct ex then ex else withFormula (Just (ExchangeFormula Nothing "10 * yield")) ex | ex <- exchanges a]}) (mill, flour) (sdbActivities db)}
+                isProduct ex = case ex of
+                    TechnosphereExchange{techRole = Coproduct} -> True
+                    _ -> False
+            dbm <- handManager (const (byYield millDatabase))
+            res <- runHandler (runApp (envOf dbm) (exportDatabaseHandler "hand" (asking "ilcd"){derMetadata = Just False, derAggregates = Just (AggregatesRequest (processIdText (feedMill, feed) :| []) (Just "plain-indicators") (Just (ModelsRequest [ParameterValue Nothing "yield" 2])) Nothing)}))
+            statusOf res `shouldBe` Just 400
+
         it "declares how the block is divided, and each product's share on every line the products share" $ do
             files <- millChain millDatabase (feedMill, feed)
             case [xml | (path, bytes) <- files, path == "processes/" <> UUID.toString mill <> ".xml", let xml = T.decodeUtf8 (BL.toStrict bytes)] of

@@ -4539,9 +4539,10 @@ settings give no database. The settings apply before the division, so a block
 is divided as its amounts stand at those values. The division is factorised
 once, under the lock 'withSettings' holds for its own: the action must not
 take it again. 'Child.NoDivision' when there is nothing to divide, without
-applying the settings.
+applying the settings. The action takes the database at the settings, then
+the divided one with its solver.
 -}
-withBlocksDivided :: DatabaseManager -> Text -> Database -> [Setting] -> (Database -> Database -> SharedSolver -> IO a) -> IO (Either Text (Child.ExportDivision a))
+withBlocksDivided :: DatabaseManager -> Text -> Database -> [Setting] -> (Database -> (Database, SharedSolver) -> IO a) -> IO (Either Text (Child.ExportDivision a))
 withBlocksDivided manager dbName before settings act = do
     unitConfig <- getMergedUnitConfig manager
     if not (any (isJust . dividedAsWritten unitConfig (dbUnits before)) (dbActivities before))
@@ -4555,8 +4556,7 @@ withBlocksDivided manager dbName before settings act = do
                     Child.Divided divided -> do
                         synonymDB <- atomically (mergedSynonyms manager)
                         withMVar (dmFactorisationLock manager) $ \() -> do
-                            (view, solver) <- withRuntime dbName synonymDB divided
-                            Right . Child.Divided <$> act at view solver
+                            Right . Child.Divided <$> (act at =<< withRuntime dbName synonymDB divided)
 
 {- | The gap index of a database the engine does not hold under its name, such
 as one an export divided for itself, built for the caller and kept nowhere: the

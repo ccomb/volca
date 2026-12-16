@@ -1454,15 +1454,13 @@ data Allocated
       SharedBy ![(Int, Double)]
     | NotAllocated
 
-{- | The approach a weighed block declares, the one its shares come from: the
-prices its products sell for, or shares its source declared on another basis
-the file does not say.
+{- | The approach a weighed block declares: shares assigned explicitly, the
+numbers its lines state. Prices are not written, so a block weighed by them
+reads back weighed by its shares, and says so from the first write.
 -}
 approachOf :: BlockShares -> Maybe Text
 approachOf = \case
-    WeighedBy FromPrices _ -> Just "Allocation - market value"
-    WeighedBy FromShares _ -> Just "Allocation - other explicit assignment"
-    WeighedBy (SharesOverPrices _) _ -> Just "Allocation - other explicit assignment"
+    WeighedBy _ _ -> Just "Allocation - other explicit assignment"
     Unweighed _ -> Nothing
 
 {- | An exchange's distribution as ILCD's fields write it, around its mean

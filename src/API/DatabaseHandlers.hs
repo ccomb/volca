@@ -325,6 +325,7 @@ import Database.Manager (
     getDatabase,
     getDatabaseSetupInfo,
     getFlowSynonymGroups,
+    getGapIndex,
     getMergedCompartmentMap,
     getMergedEnergyDensities,
     getMergedFlowMetadata,
@@ -1313,7 +1314,7 @@ aggregatesFor manager dbName ld asked = do
             | null settings = Right . fmap (\c -> Computed c Nothing why) <$> computeOn (asLoaded db (ldSharedSolver ld))
             | otherwise = withSettings manager dbName (db, ldSharedSolver ld) settings (\at solver -> fmap (\c -> Computed c (scenarioOf at) why) <$> computeOn (asLoaded at solver))
     outcome <- withScoringSlot manager $ liftIO $ do
-        divided <- withBlocksDivided manager dbName db settings $ \at view solver -> do
+        divided <- withBlocksDivided manager dbName db settings $ \at (view, solver) -> do
             solving <- dividedSolving detail view solver
             fmap (\c -> Computed c (scenarioOf at) Nothing) <$> computeOn solving
         case divided of
@@ -1350,14 +1351,16 @@ aggregatesFor manager dbName ld asked = do
             Nothing -> pure M.empty
             Just (collection, methods) -> M.fromList <$> traverse (\m -> (,) (methodId m) <$> buildMethodTablesFor manager dbName collection view m) methods
         licences <- Impact.licencesFor manager SeeDetailedScores
-        let tablesOf m = maybe (fail ("no tables built for the method " <> T.unpack (methodName m))) pure (M.lookup (methodId m) tables)
+        -- Scanned once for the export, where each chain checked would scan the whole database again.
+        gaps <- gapIndexOf manager dbName view
+        let tablesOf collection m = maybe (buildMethodTablesFor manager dbName collection view m) pure (M.lookup (methodId m) tables)
         pure
             Solving
                 { svOn = view
                 , svSolver = solver
-                , svCheck = Impact.checkUnder (gapIndexOf manager) licences
-                , svTables = \_ m -> tablesOf m
-                , svScore = \collection m own checked -> Impact.scoreSolutionWith manager (\name d m' -> if name == dbName then tablesOf m' else mapMethodToTablesCached manager name collection d m') m own checked
+                , svCheck = Impact.checkUnder (\name d -> if name == dbName then pure gaps else getGapIndex manager name d) licences
+                , svTables = tablesOf
+                , svScore = \collection m own checked -> Impact.scoreSolutionWith manager (\name d m' -> if name == dbName then tablesOf collection m' else mapMethodToTablesCached manager name collection d m') m own checked
                 }
 
     db :: Database
