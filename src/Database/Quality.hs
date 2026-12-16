@@ -19,7 +19,8 @@ or filled in by the loader instead), land transformation whose "to" and
 "from" areas don't balance within an activity, oxygen-demand or
 organic-carbon measures reported in a physically impossible order, water released to
 rivers and soil far beyond the water an activity takes in, CAS
-numbers whose check digit doesn't confirm them, allocation percentages
+numbers whose check digit doesn't confirm them, resources that state no
+place while the same database files them at one, allocation percentages
 outside the 0-100% range, and amounts too small to have been measured.
 
 Every check is a pure scan over a 'SimpleDatabase', so the report is
@@ -132,6 +133,7 @@ data QualityReport = QualityReport
     , qrLandTransformationBalance :: !QualityCheck
     , qrOxygenDemandOrder :: !QualityCheck
     , qrInvalidCas :: !QualityCheck
+    , qrResourcesWithoutSubcompartment :: !QualityCheck
     , qrAllocationOutOfRange :: !QualityCheck
     , qrUnallocated :: !QualityCheck
     , qrUnmeasurableAmounts :: !QualityCheck
@@ -161,6 +163,7 @@ qualityChecks r =
     , qrLandTransformationBalance r
     , qrOxygenDemandOrder r
     , qrInvalidCas r
+    , qrResourcesWithoutSubcompartment r
     , qrAllocationOutOfRange r
     , qrUnallocated r
     , qrUnmeasurableAmounts r
@@ -252,6 +255,16 @@ waterCubicMetres unit amount = (* amount) <$> lookup (T.toLower unit) perUnit
   where
     perUnit = [("m3", 1), ("l", 1e-3), ("kg", 1e-3), ("g", 1e-6), ("t", 1), ("ton", 1), ("tonne", 1)]
 
+{- | The subcompartment a flow states, if it states one. The words that mean
+the whole medium state none: blank, @unspecified@ as ILCD and EcoSpold write
+it, @(unspecified)@ as SimaPro does.
+-}
+statedSub :: BiosphereFlow -> Maybe Text
+statedSub flow = do
+    sub <- T.strip <$> (compartmentSub =<< bfCompartment flow)
+    guard (T.toCaseFold sub `notElem` ["", "unspecified", "(unspecified)"])
+    pure sub
+
 -- | Run every check over a database.
 qualityReport :: Text -> SimpleDatabase -> QualityReport
 qualityReport dbName db =
@@ -274,6 +287,7 @@ qualityReport dbName db =
         , qrLandTransformationBalance = QualityCheck landBalanceApplicable (worstFirst landBalanceOffenders)
         , qrOxygenDemandOrder = QualityCheck oxygenApplicable (worstFirst oxygenOffenders)
         , qrInvalidCas = QualityCheck casApplicable (worstFirst casOffenders)
+        , qrResourcesWithoutSubcompartment = QualityCheck (not (M.null resourceSubs)) (worstFirst withoutSubOffenders)
         , qrAllocationOutOfRange = QualityCheck allocationApplicable (worstFirst allocationRangeOffenders)
         , qrUnallocated = QualityCheck True (worstFirst unallocatedOffenders)
         , qrUnmeasurableAmounts = QualityCheck True (worstFirst unmeasurableOffenders)
@@ -852,4 +866,39 @@ qualityReport dbName db =
         [ QualityOffender WarningSev pid name loc (Just flowName) ("CAS number " <> casDefectText raw defect)
         | (fid, flowName, CasInvalid raw defect) <- allFlowCas
         , Just (pid, name, loc) <- [M.lookup fid flowRep]
+        ]
+
+    -- A resource written with no subcompartment beside the same resource
+    -- written at one. A database may file "Coal, hard" "in ground" on most of
+    -- its lines and with no subcompartment on a few; an impact category that
+    -- writes hard coal only "in ground" gives those few no factor, and the
+    -- engine guesses no subcompartment for them. It is the database's to
+    -- state, so the finding names the subcompartments its own lines use.
+    -- Emissions are left out: an emission stated nowhere in particular is a
+    -- valid statement, and its subcompartment changes the damage. A flow no
+    -- activity exchanges is inert, on either side.
+    usedResources =
+        [ (flow, rep)
+        | flow <- M.elems (sdbBioFlows db)
+        , (compartmentName <$> bfCompartment flow) == Just NaturalResource
+        , Just rep <- [M.lookup (bfId flow) flowRep]
+        ]
+    resourceSubs :: M.Map Text (S.Set Text)
+    resourceSubs =
+        M.fromListWith
+            S.union
+            [ (T.toCaseFold (bfName flow), S.singleton sub)
+            | (flow, _) <- usedResources
+            , Just sub <- [statedSub flow]
+            ]
+    withoutSubOffenders =
+        [ QualityOffender WarningSev pid name loc (Just (bfName flow)) $
+            "\""
+                <> bfName flow
+                <> "\" states no subcompartment, while this database files the same resource "
+                <> T.intercalate ", " (map (\sub -> "\"" <> sub <> "\"") (S.toAscList subs))
+                <> " elsewhere; an impact category that writes it only there gives it no factor"
+        | (flow, (pid, name, loc)) <- usedResources
+        , isNothing (statedSub flow)
+        , Just subs <- [M.lookup (T.toCaseFold (bfName flow)) resourceSubs]
         ]

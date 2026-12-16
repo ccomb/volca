@@ -648,6 +648,7 @@ qualityReportToAPI mLimit r =
         , qraLandTransformationBalance = checkToAPI mLimit (Quality.qrLandTransformationBalance r)
         , qraOxygenDemandOrder = checkToAPI mLimit (Quality.qrOxygenDemandOrder r)
         , qraInvalidCas = checkToAPI mLimit (Quality.qrInvalidCas r)
+        , qraResourcesWithoutSubcompartment = checkToAPI mLimit (Quality.qrResourcesWithoutSubcompartment r)
         , qraAllocationOutOfRange = checkToAPI mLimit (Quality.qrAllocationOutOfRange r)
         , qraUnallocated = checkToAPI mLimit (Quality.qrUnallocated r)
         , qraUnmeasurableAmounts = checkToAPI mLimit (Quality.qrUnmeasurableAmounts r)
