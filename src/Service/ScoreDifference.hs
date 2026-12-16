@@ -1,0 +1,321 @@
+{-# LANGUAGE LambdaCase #-}
+
+{- | Why two processes' scores differ, line by line, for one impact category.
+
+The gap between two scores is split onto the lines the two processes pair. A
+line drawn in one unit on both sides splits at the midpoint: with amounts
+@q0@, @q1@, contributions @c0@, @c1@ and weights @w = c / q@, its amount part
+is @(q1 - q0)(w0 + w1)/2@ and its supplier part @(q0 + q1)/2 (w1 - w0)@. The
+two add up to @c1 - c0@ exactly, and both change sign when the sides swap.
+Everything here is pure: the route reads the lines and their contributions,
+this says what they make of the gap.
+-}
+module Service.ScoreDifference (
+    -- * The two sides
+    ProcessAt (..),
+    SideLines (..),
+    LinkOnlyLine (..),
+    Side (..),
+
+    -- * The parts of the gap
+    Part (..),
+    LineName (..),
+    PartBody (..),
+    Split (..),
+    Core,
+    Opening (..),
+    UnsplitReason (..),
+    core,
+    coreUnit,
+    coreAmounts,
+    coreContributions,
+    amountPart,
+    supplierPart,
+    explain,
+    partDelta,
+
+    -- * The summary
+    Ends (..),
+    Summary (..),
+    summarise,
+) where
+
+import Control.Monad (guard, unless)
+import Data.Containers.ListUtils (nubOrd)
+import qualified Data.List as L
+import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as M
+import Data.Maybe (mapMaybe)
+import Data.Ord (Down (..))
+import Data.Text (Text)
+
+import API.Types (LineMatch, LineRole (..))
+import Service.Compare (Cascade (..), LineGroup (..), Sides (..), pairLines)
+import Types (Compartment)
+
+-- | A process of a loaded database.
+data ProcessAt = ProcessAt {paDatabase :: !Text, paProcessId :: !Text}
+    deriving (Eq, Ord, Show)
+
+{- | One side, one method, its amounts and contributions per one unit of the
+base's reference product. A position 'slContributionAt' does not hold adds
+nothing, as a line whose supplier no loaded database holds.
+-}
+data SideLines = SideLines
+    { slGroups :: [LineGroup]
+    , slContributionAt :: M.Map Int Double
+    , slSupplierAt :: M.Map Int (ProcessAt, Double)
+    {- ^ A technosphere line's supplier, and its conversion: what one unit of the
+    line is worth in the supplier's score per one unit of its reference product.
+    -}
+    , slLinkOnly :: M.Map ProcessAt LinkOnlyLine
+    , slPerUnit :: Double
+    {- ^ The reference sign over the normalization of the level's process; the
+    other side's is already times the scale.
+    -}
+    }
+
+-- | A link to another database that answers no line of the process.
+data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double, llConversion :: Double}
+    deriving (Eq, Show)
+
+-- | A side whose lines are shown, or whose licence withholds them: the database, and the side's end.
+data Side = Shown SideLines | Withheld Text Double
+
+-- | One share of the gap, on a line.
+data Part = Part {ptLine :: LineName, ptBody :: PartBody}
+    deriving (Eq, Show)
+
+-- | A line named as the base side has it, or as the other side has it when only the other holds it.
+data LineName = OnLine Text (Maybe Compartment) LineRole | OnLink Text
+    deriving (Eq, Show)
+
+data PartBody
+    = -- | Amounts by unit, contribution.
+      Added (M.Map Text Double) Double
+    | Removed (M.Map Text Double) Double
+    | SplitPart Split
+    | -- | The contributions on each side, and why they are not split.
+      Unsplit (Sides Double) UnsplitReason
+    | -- | Signed: minus the base's end, plus the other's.
+      WithheldPart Text Double
+    deriving (Eq, Show)
+
+-- | A consumed product's split may open onto its two suppliers; an emission has none.
+data Split = TechSplit Core (Maybe Opening) | EmissionSplit Core
+    deriving (Eq, Show)
+
+-- | A line drawn in one unit on both sides, with a nonzero amount on each.
+data Core = Core Text (Sides Double) (Sides Double)
+    deriving (Eq, Show)
+
+{- | The two suppliers whose own gap the supplier part comes from, and the
+factor that turns their gap into it.
+-}
+data Opening = Opening {opPair :: Sides ProcessAt, opFactor :: Double}
+    deriving (Eq, Show)
+
+data UnsplitReason = SeveralSuppliers | SeveralUnits [Text] [Text] | DifferentUnits Text Text | ZeroAmount
+    deriving (Eq, Show)
+
+-- | A unit, the amounts and the contributions; nothing when an amount is 0, which has no weight.
+core :: Text -> Sides Double -> Sides Double -> Maybe Core
+core unit amounts contributions = Core unit amounts contributions <$ guard (0 `notElem` amounts)
+
+coreUnit :: Core -> Text
+coreUnit (Core unit _ _) = unit
+
+coreAmounts, coreContributions :: Core -> Sides Double
+coreAmounts (Core _ amounts _) = amounts
+coreContributions (Core _ _ contributions) = contributions
+
+-- | What the change of amount makes, at the mean weight.
+amountPart :: Core -> Double
+amountPart (Core _ (Sides q0 q1) (Sides c0 c1)) = (q1 - q0) * (c0 / q0 + c1 / q1) / 2
+
+-- | What the change of weight makes, at the mean amount.
+supplierPart :: Core -> Double
+supplierPart (Core _ (Sides q0 q1) (Sides c0 c1)) = (q0 + q1) / 2 * (c1 / q1 - c0 / q0)
+
+-- | What a part adds to the gap, the other's score minus the base's.
+partDelta :: Part -> Double
+partDelta part = case ptBody part of
+    Added _ c -> c
+    Removed _ c -> negate c
+    SplitPart split -> difference (coreContributions (splitCore split))
+    Unsplit contributions _ -> difference contributions
+    WithheldPart _ delta -> delta
+  where
+    difference :: Sides Double -> Double
+    difference (Sides c0 c1) = c1 - c0
+
+splitCore :: Split -> Core
+splitCore (TechSplit k _) = k
+splitCore (EmissionSplit k) = k
+
+{- | The parts of the gap between two sides. The scale is what a score per one
+unit of the other supplier's product is multiplied by to be per one unit of
+the base supplier's, when the two have a common basis.
+-}
+explain :: (Sides ProcessAt -> Maybe Double) -> Sides Side -> [Part]
+explain scaleOf sides = filter (not . addsNothing . ptBody) $ case sides of
+    Sides (Shown base) (Shown other) -> paired scaleOf (Sides base other)
+    Sides base other -> alone Removed negate base ++ alone Added id other
+
+-- | A side read alone: its lines all gone or all new, or its withheld end.
+alone :: (M.Map Text Double -> Double -> PartBody) -> (Double -> Double) -> Side -> [Part]
+alone _ sign (Withheld database end) = [Part (OnLink database) (WithheldPart database (sign end))]
+alone kind _ (Shown lines') = map (oneSided kind) (map (groupReading lines') (slGroups lines') ++ M.elems (linkReadings lines'))
+
+-- | A line as the split reads it, from a group of lines or from a link that answers none.
+data Reading = Reading
+    { rdName :: LineName
+    , rdKind :: Kind
+    , rdAmounts :: M.Map Text Double
+    , rdContribution :: Double
+    , rdDraws :: [(ProcessAt, Double)] -- the distinct suppliers drawn on, each with its conversion
+    , rdAllDraw :: Bool -- every line of the group draws on a supplier
+    }
+
+data Kind = Consumed | Emitted
+
+groupReading :: SideLines -> LineGroup -> Reading
+groupReading lines' g =
+    Reading
+        { rdName = OnLine (lgFlowName g) (lgCompartment g) (lgRole g)
+        , rdKind = kindOf (lgRole g)
+        , rdAmounts = M.map (* slPerUnit lines') (lgAmounts g)
+        , rdContribution = sum [M.findWithDefault 0 n (slContributionAt lines') | n <- lgPositions g]
+        , rdDraws = nubOrd draws
+        , rdAllDraw = length draws == length (lgPositions g)
+        }
+  where
+    draws :: [(ProcessAt, Double)]
+    draws = mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g)
+
+kindOf :: LineRole -> Kind
+kindOf (TechLine _) = Consumed
+kindOf (WasteLine _) = Consumed
+kindOf (BioLine _) = Emitted
+
+linkReadings :: SideLines -> M.Map ProcessAt Reading
+linkReadings lines' = M.mapWithKey reading (slLinkOnly lines')
+  where
+    reading :: ProcessAt -> LinkOnlyLine -> Reading
+    reading supplier l =
+        Reading
+            { rdName = OnLink (llName l)
+            , rdKind = Consumed
+            , rdAmounts = M.singleton (llUnit l) (llStored l * slPerUnit lines')
+            , rdContribution = llContribution l
+            , rdDraws = [(supplier, llConversion l)]
+            , rdAllDraw = True
+            }
+
+oneSided :: (M.Map Text Double -> Double -> PartBody) -> Reading -> Part
+oneSided kind r = Part (rdName r) (kind (rdAmounts r) (rdContribution r))
+
+-- | Two shown sides: their lines paired, then the ambiguous and the unpaired, then the links that answer no line.
+paired :: (Sides ProcessAt -> Maybe Double) -> Sides SideLines -> [Part]
+paired scaleOf lines' =
+    [judge scaleOf (readEach pair) | (_, pair) <- cPairs cascade]
+        ++ concat [removed (NE.toList b) ++ added (NE.toList o) | (_, Sides b o) <- cAmbiguous cascade]
+        ++ removed (baseSide (cUnpaired cascade))
+        ++ added (otherSide (cUnpaired cascade))
+        ++ M.elems (M.intersectionWith (\b o -> judge scaleOf (Sides b o)) baseLinks otherLinks)
+        ++ map (oneSided Removed) (M.elems (baseLinks `M.difference` otherLinks))
+        ++ map (oneSided Added) (M.elems (otherLinks `M.difference` baseLinks))
+  where
+    cascade :: Cascade LineMatch LineGroup
+    cascade = pairLines (fmap slGroups lines')
+    readEach :: Sides LineGroup -> Sides Reading
+    readEach (Sides b o) = Sides (groupReading (baseSide lines') b) (groupReading (otherSide lines') o)
+    removed, added :: [LineGroup] -> [Part]
+    removed = map (oneSided Removed . groupReading (baseSide lines'))
+    added = map (oneSided Added . groupReading (otherSide lines'))
+    baseLinks, otherLinks :: M.Map ProcessAt Reading
+    baseLinks = linkReadings (baseSide lines')
+    otherLinks = linkReadings (otherSide lines')
+
+-- | A pair of lines, split when it can be, otherwise with the first reason it cannot.
+judge :: (Sides ProcessAt -> Maybe Double) -> Sides Reading -> Part
+judge scaleOf readings =
+    Part (rdName (baseSide readings)) (either (Unsplit (fmap rdContribution readings)) SplitPart (splitOf scaleOf readings))
+
+splitOf :: (Sides ProcessAt -> Maybe Double) -> Sides Reading -> Either UnsplitReason Split
+splitOf scaleOf readings = do
+    unless (all ((<= 1) . length . nubOrd . map fst . rdDraws) readings) (Left SeveralSuppliers)
+    Sides (u0, q0) (u1, q1) <- maybe (Left (SeveralUnits (units (baseSide readings)) (units (otherSide readings)))) Right (traverse soleUnit readings)
+    unless (u0 == u1) (Left (DifferentUnits u0 u1))
+    k <- maybe (Left ZeroAmount) Right (core u0 (Sides q0 q1) (fmap rdContribution readings))
+    pure $ case rdKind (baseSide readings) of
+        Consumed -> TechSplit k (opening scaleOf k readings)
+        Emitted -> EmissionSplit k
+  where
+    units :: Reading -> [Text]
+    units = M.keys . rdAmounts
+    soleUnit :: Reading -> Maybe (Text, Double)
+    soleUnit r = case M.toList (rdAmounts r) of
+        [amount] -> Just amount
+        _ -> Nothing
+
+{- | The two suppliers' own gap, when it is what the supplier part comes from:
+each side draws every line on one supplier, the two differ, they have a common
+basis, and their conversions agree at that scale.
+-}
+opening :: (Sides ProcessAt -> Maybe Double) -> Core -> Sides Reading -> Maybe Opening
+opening scaleOf k readings = do
+    Sides (p0, k0) (p1, k1) <- traverse soleDraw readings
+    guard (p0 /= p1)
+    scale <- scaleOf (Sides p0 p1)
+    guard (abs (k1 - k0 * scale) <= 1e-12 * abs k1)
+    pure (Opening (Sides p0 p1) (sum (coreAmounts k) / 2 * k0))
+  where
+    soleDraw :: Reading -> Maybe (ProcessAt, Double)
+    soleDraw r = case rdDraws r of
+        [draw] | rdAllDraw r -> Just draw
+        _ -> Nothing
+
+{- | A part that moves nothing: no contribution on any side it has, or a split
+whose two halves are both zero, as a line the two sides share unchanged.
+-}
+addsNothing :: PartBody -> Bool
+addsNothing = \case
+    Added _ c -> c == 0
+    Removed _ c -> c == 0
+    SplitPart split -> amountPart (splitCore split) == 0 && supplierPart (splitCore split) == 0
+    Unsplit (Sides c0 c1) _ -> c0 == c1
+    WithheldPart _ delta -> delta == 0
+
+-- | The two ends of a level, the other's already scaled, and that scale.
+data Ends = Ends {enBase :: Double, enOther :: Double, enScale :: Double}
+    deriving (Eq, Show)
+
+data Summary = Summary
+    { suEnds :: Ends
+    , suGap :: Double
+    , suSum :: Double
+    , suRest :: Double
+    , suParts :: [Part]
+    , suOthers :: Maybe (Int, Double)
+    -- ^ How many parts beyond the limit, and what they add together.
+    }
+    deriving (Eq, Show)
+
+-- | The largest parts up to a limit, the others summed, and what no part accounts for.
+summarise :: Int -> Ends -> [Part] -> Summary
+summarise limit ends parts =
+    Summary
+        { suEnds = ends
+        , suGap = gap
+        , suSum = total
+        , suRest = gap - total
+        , suParts = kept
+        , suOthers = (\rest -> (length rest, sum (fmap partDelta rest))) <$> NE.nonEmpty beyond
+        }
+  where
+    gap, total :: Double
+    gap = enOther ends - enBase ends
+    total = sum (map partDelta parts)
+    kept, beyond :: [Part]
+    (kept, beyond) = splitAt limit (L.sortOn (Down . abs . partDelta) parts)
