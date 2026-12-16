@@ -248,9 +248,10 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
+import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -259,8 +260,10 @@ import Database.Edit (
     DeleteRun (..),
     EditReport (..),
     FlowsReport (..),
+    Imported (..),
     MissingRequest (..),
     MutationOutcome (..),
+    Naming (..),
     ParametersReport (..),
     SpareChoice (..),
     WriteRefusal (..),
@@ -278,6 +281,7 @@ import Database.Edit (
     editDatabaseParameters,
     editExchanges,
     editFlows,
+    importWork,
     refusalMessage,
     supplyMissing,
     writeActivities,
@@ -310,6 +314,7 @@ import Database.Manager (
     addFlowSynonyms,
     addMethodCollection,
     addUnitDefs,
+    arrivalAt,
     buildMethodTablesFor,
     compartmentMappingsUploadsDir,
     databaseCoverageReport,
@@ -2094,8 +2099,30 @@ uploadDatabaseHandler mName mDesc src = do
         pure (uploadRefusal uploaded hostingConfig)
     mapM_ (failWith err403) refusal
     withStreamedUpload mName mDesc src $ \name mDescription upload ->
-        liftIO (openPackage upload) >>= either (failWith err400) (uploadUnpacked name mDescription upload)
+        liftIO (openPackage upload)
+            >>= either
+                (failWith err400)
+                ( \case
+                    Just (WorkPackage work) -> importUploaded (Naming name mDescription) upload work
+                    Just (DataPackage package) -> uploadUnpacked name mDescription upload (Just package)
+                    Nothing -> uploadUnpacked name mDescription upload Nothing
+                )
   where
+    -- A work package makes its database again, with its history, on what this engine holds; nothing is loaded.
+    importUploaded :: Naming -> FilePath -> Work -> AppM UploadResponse
+    importUploaded naming upload work = do
+        dbManager <- asks aeDbManager
+        Imported{imName = slug, imArrival = arrival} <- either (failWith err400) pure =<< liftIO (importWork dbManager naming (saveWork upload work) work)
+        configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
+        pure $
+            UploadResponse
+                True
+                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival))
+                (Just slug)
+                Nothing
+                []
+                Nothing
+
     -- A package brings its export, the licence it was published under and
     -- the releases it was built on; anything else is the export itself.
     uploadUnpacked :: Text -> Maybe Text -> FilePath -> Maybe Package -> AppM UploadResponse
@@ -2221,6 +2248,7 @@ convertDbStatus ds =
         , dsaModification = dsModification ds
         , dsaPackageRefusal = dsPackageRefusal ds
         , dsaAdded = addedText <$> dsAdded ds
+        , dsaArrival = dsArrival ds
         }
 
 -- | A database's status as the wire names it.
@@ -2239,6 +2267,7 @@ loadedStatus manager loaded = do
     modification <- databaseModification configs config
     status <- loadStatusOf manager (dcName config) (ldDatabase loaded)
     refusal <- workRefusal configs config
+    arrival <- arrivalAt config
     pure
         DatabaseStatusAPI
             { dsaName = dcName config
@@ -2259,6 +2288,7 @@ loadedStatus manager loaded = do
             , dsaModification = modification
             , dsaPackageRefusal = refusal
             , dsaAdded = addedText <$> dcAdded config
+            , dsaArrival = arrival
             }
   where
     config :: DatabaseConfig

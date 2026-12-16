@@ -10,6 +10,7 @@ import Crypto.Hash (Digest, SHA256, hashlazy)
 import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
@@ -20,7 +21,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
-import System.Directory (doesDirectoryExist)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -45,7 +46,7 @@ input licence =
         , ciDescription = Just "A loaf, baked in France"
         , ciPublished = fromGregorian 2026 10 4
         , ciLicence = licence
-        , ciRequires = [Declared ecoinvent]
+        , ciRequires = [Dependency "ecoinvent-312" (Declared ecoinvent)]
         , ciChanges = Nothing
         }
 
@@ -109,19 +110,21 @@ zipped :: [(FilePath, BS.ByteString)] -> BL.ByteString
 zipped = either (error . T.unpack) id . Zip.zipFiles
 
 -- | A package as an upload opens it: its export saved beside it, then read back.
-data Opened = Opened {oPayload :: BL.ByteString, oLicence :: Licence, oRequires :: [Required]}
+data Unpacked = Unpacked {oPayload :: BL.ByteString, oLicence :: Licence, oRequires :: [Required]}
     deriving (Eq, Show)
 
-opened :: BL.ByteString -> IO (Either Text (Maybe Opened))
+opened :: BL.ByteString -> IO (Either Text (Maybe Unpacked))
 opened bytes = withSystemTempDirectory "package" $ \dir -> do
     let archive = dir </> "upload"
         saved = dir </> "export"
     BL.writeFile archive bytes
     openPackage archive >>= \case
-        Right (Just package) ->
+        Right (Just (DataPackage package)) ->
             savePayload archive package saved
-                >>= traverse (\() -> (\export -> Just (Opened (BL.fromStrict export) (pkLicence package) (pkRequires package))) <$> BS.readFile saved)
-        unopened -> pure (Nothing <$ unopened)
+                >>= traverse (\() -> (\export -> Just (Unpacked (BL.fromStrict export) (pkLicence package) (pkRequires package))) <$> BS.readFile saved)
+        Right (Just (WorkPackage _)) -> pure (Left "a work package")
+        Left err -> pure (Left err)
+        Right Nothing -> pure (Right Nothing)
 
 -- | The entity of the graph with this @\@id@, when there is exactly one.
 entity :: Text -> Value -> Maybe Value
@@ -201,11 +204,11 @@ spec = do
 
     describe "requiredReleases" $ do
         it "reads the release of every dependency" $
-            requiredReleases (M.fromList [("ei", config "ei" (Just ecoinvent))]) ["ei"] `shouldBe` [Declared ecoinvent]
+            requiredReleases (M.fromList [("ei", config "ei" (Just ecoinvent))]) ["ei"] `shouldBe` [Dependency "ei" (Declared ecoinvent)]
 
         it "keeps a dependency with no release, as undeclared" $
             requiredReleases (M.fromList [("a", config "a" (Just ecoinvent)), ("b", (config "b" Nothing){dcDisplayName = "B"})]) ["a", "b"]
-                `shouldBe` [Declared ecoinvent, Undeclared "B"]
+                `shouldBe` [Dependency "a" (Declared ecoinvent), Dependency "b" (Undeclared "B")]
 
     describe "packageExport" $ do
         it "holds the export unchanged beside its description" $ do
@@ -258,7 +261,7 @@ spec = do
             references (crate LicenceUnstated) `shouldSatisfy` notElem "ro-crate-preview.html"
 
         it "names in the preview the file to import, the software, the licence and the releases" $ do
-            let page = cratePreview "bread" (input (LicenceStandard CCBY)){ciRequires = [Declared ecoinvent, Undeclared "B"]} flat{flSoftware = Just "Brightway"}
+            let page = cratePreview "bread" (input (LicenceStandard CCBY)){ciRequires = [Dependency "ei" (Declared ecoinvent), Dependency "b" (Undeclared "B")]} flat{flSoftware = Just "Brightway"}
             mapM_ (\needle -> page `shouldSatisfy` T.isInfixOf needle) ["bread.zip", "Brightway", "CC-BY-4.0", "ecoinvent 3.12", "B", "not declared"]
 
         it "escapes what the notes say" $ do
@@ -357,9 +360,37 @@ spec = do
             workPreview written onNothing `shouldSatisfy` (not . T.isInfixOf "saved scenarios")
             (entity "./" metadata >>= field "description" >>= text) `shouldSatisfy` maybe False (T.isInfixOf "saved scenarios are not in it")
 
-        it "is refused by an engine reading packages of data" $ do
-            bytes <- work modified onFiles
-            (either (T.isInfixOf "payload/") (const False) <$> opened bytes) `shouldReturn` True
+        -- What an engine reading only packages of data does with it: its description names no data.
+        it "is refused by an engine reading packages of data" $
+            either (T.isInfixOf "payload/" . T.pack) (const False) (parseEither described metadata) `shouldBe` True
+
+        it "is read back as a work package: its files by digest, its licence, the databases it links to and what it replays on" $ do
+            bytes <- work modified{ciRequires = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]} onFiles
+            withSystemTempDirectory "work" $ \dir -> do
+                BL.writeFile (dir </> "upload") bytes
+                openPackage (dir </> "upload") >>= \case
+                    Right (Just (WorkPackage w)) -> do
+                        w
+                            `shouldBe` Work
+                                { wkJournal = showDigest journal
+                                , wkRelink = Just (showDigest relink)
+                                , wkLicence = LicenceUnstated
+                                , wkDepends = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]
+                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared)
+                                }
+                        createDirectoryIfMissing True (dir </> "home")
+                        saveWork (dir </> "upload") w (dir </> "home") `shouldReturn` Right ()
+                        BL.readFile (dir </> "home" </> "journal.jsonl") `shouldReturn` journal
+                        BL.readFile (dir </> "home" </> "relink.csv") `shouldReturn` relink
+                    other -> expectationFailure ("not read as a work package: " <> show (void <$> other))
+
+        it "refuses a journal changed after it was packaged" $ do
+            bytes <- work written onNothing
+            let tampered = zipped (("journal.jsonl", "{}\n") : [(eRelativePath e, BL.toStrict (fromEntry e)) | e <- zEntries (toArchive bytes), eRelativePath e /= "journal.jsonl"])
+            withSystemTempDirectory "work" $ \dir -> do
+                BL.writeFile (dir </> "upload") tampered
+                Right (Just (WorkPackage w)) <- openPackage (dir </> "upload")
+                saveWork (dir </> "upload") w dir >>= (`shouldSatisfy` either (T.isInfixOf "does not match the digest") (const False))
 
         it "is named for VoLCA, after the database and the day" $
             workName "Bread: v2" (fromGregorian 2026 12 16) `shouldBe` "bread-v2.2026-12-16.volca.zip"
@@ -425,7 +456,7 @@ spec = do
             fmap (fmap (\p -> (oPayload p, oLicence p, oRequires p))) <$> opened bytes `shouldReturn` Right (Just (payload, own, [Declared ecoinvent]))
 
         it "reads back a release that is not declared" $ do
-            let undeclared = (input LicenceUnstated){ciRequires = [Declared ecoinvent, Undeclared "B"]}
+            let undeclared = (input LicenceUnstated){ciRequires = [Dependency "ei" (Declared ecoinvent), Dependency "b" (Undeclared "B")]}
             bytes <- packed "bread" undeclared
             fmap (fmap oRequires) <$> opened bytes `shouldReturn` Right (Just [Declared ecoinvent, Undeclared "B"])
             let release = entity "#release-1" (crateMetadata "bread" undeclared flat measuredPayload)
@@ -468,7 +499,7 @@ spec = do
             withSystemTempDirectory "uploads" $ \dir -> do
                 let archive = dir </> "upload"
                 BL.writeFile archive (zipped [("ro-crate-metadata.json", BL.toStrict (encode (crate LicenceUnstated))), ("bread.zip", "another export")])
-                Right (Just package) <- openPackage archive
+                Right (Just (DataPackage package)) <- openPackage archive
                 uploaded <- handleUpload (dir </> "databases") (UploadData "Bread" Nothing (WrittenBy (savePayload archive package))) (const (pure ()))
                 void uploaded `shouldBe` Left "The package's bread.zip does not match the digest its description gives: it was changed after it was packaged."
                 doesDirectoryExist (dir </> "databases" </> "bread") `shouldReturn` False

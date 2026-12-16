@@ -20,6 +20,7 @@ module Database.Requirements (
     ReleaseSubstitution (..),
     acceptSubstitute,
     unmetRequirements,
+    releaseLabel,
 ) where
 
 import Data.Aeson (FromJSON (..), ToJSON (..))

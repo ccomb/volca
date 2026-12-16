@@ -2352,7 +2352,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 151: the @score-difference@ route, why two processes' scores
+(revision 152: a work package uploaded makes its database again, on the databases
+here that stand for those it was written on, and the @arrival@ of a database
+so made, what the package asked for and what was retained;
+revision 151: the @score-difference@ route, why two processes' scores
 differ for one impact category, split onto their lines;
 revision 150: the @writtenAs@ of a probable miss, the names the method gives
 the substance, and the misses whose substance it writes under a synonym;
@@ -2723,7 +2726,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 151
+currentWireVersion = 152
 
 getVersion :: AppM Value
 getVersion = do
