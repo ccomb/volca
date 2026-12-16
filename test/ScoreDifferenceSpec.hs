@@ -212,6 +212,13 @@ spec = describe "Service.ScoreDifference" $ do
     describe "summary" $ do
         let part = Part (OnLink "x")
             parts = [part (Added M.empty 0.5), part (Removed M.empty 0.2), part (Added M.empty 0.1)]
+        it "keeps a split whose two halves cancel among the largest" $ do
+            -- 1 kg adding 1, then 2 kg adding 1: amount part 0.75, supplier part -0.75, nothing to the gap.
+            cancelling <- maybe (fail "no core") pure (core "kg" (Sides 1 2) (Sides 1 1))
+            let split = part (SplitPart (EmissionSplit cancelling))
+                summary = summarise 2 (Ends 1.0 1.6 1) (parts ++ [split])
+            map ptBody (suParts summary) `shouldBe` [ptBody split, Added M.empty 0.5]
+
         it "sums the parts beyond the limit, and gives the rest" $ do
             let summary = summarise 2 (Ends 1.0 1.4 1) parts
             map partDelta (suParts summary) `shouldBe` [0.5, -0.2]

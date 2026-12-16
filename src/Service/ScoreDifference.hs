@@ -327,4 +327,10 @@ summarise limit ends parts =
     gap = enOther ends - enBase ends
     total = sum (map partDelta parts)
     kept, beyond :: [Part]
-    (kept, beyond) = splitAt limit (L.sortOn (Down . abs . partDelta) parts)
+    (kept, beyond) = splitAt limit (L.sortOn (Down . partSize) parts)
+
+-- | How much a part moves: a split by its larger half too, since its two halves may cancel in the gap.
+partSize :: Part -> Double
+partSize part = case ptBody part of
+    SplitPart split -> maximum (map abs [partDelta part, amountPart (splitCore split), supplierPart (splitCore split)])
+    _ -> abs (partDelta part)
