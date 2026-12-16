@@ -1064,7 +1064,9 @@ description r = case r of
         \its supplier's change of score makes, at the mean amount); otherwise it \
         \is 'unsplit' with its 'reason', or 'added' or 'removed'. The parts and \
         \'rest' add up to 'gap'; the largest come first, up to 'limit', the \
-        \others summed in 'others'. A split consumed product whose two suppliers \
+        \others summed in 'others'. 'collection' names the method collection \
+        \the impact category was read from, the one used when none is given. \
+        \A split consumed product whose two suppliers \
         \differ carries 'open': ask again with that pair to split the two \
         \suppliers' own gap, weighed on the same two roots; 'factor' times that \
         \gap gives back the part's supplierPart. A side whose licence keeps its \

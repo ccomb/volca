@@ -9,21 +9,26 @@ electricity that no line of its bread states.
 -}
 module ScoreDifferenceRouteSpec (spec) where
 
+import API.MCP (callTool, noRequestId)
 import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
 import API.Types (LCIABatchResult (..), LCIAResult (..))
 import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
-import Data.Aeson (encode)
+import Data.Aeson (Object, Value (..), encode, toJSON)
+import Data.Aeson.Key (Key)
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.Foldable (toList)
 import Data.List (find, isInfixOf)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Manager (CollectionName (..), DatabaseManager, getMergedUnitConfig)
+import FlowContributionSpec (payloadOf)
 import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
@@ -32,6 +37,7 @@ import Servant (ServerError (..), runHandler)
 import Test.Hspec
 import TestHelpers (withinTolerance)
 import Types
+import Usage (anonymous)
 
 spec :: Spec
 spec = placesSpec >> scoreDifferenceSpec
@@ -199,6 +205,32 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         manager <- licencedDifferenceManager
         answered <- differenceOf manager climate ("bakery", bread) ("bakery2", bread) Nothing
         [dpDatabase p | p <- sdParts answered, dpKind p == Withheld] `shouldBe` [Just "bakery2"]
+
+    it "answers the MCP tool as the route answers" $ do
+        manager <- differenceManager
+        -- The tool lists ten parts unless asked for another count, the route twenty.
+        routed <- answer manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) (Just 10) Nothing Nothing Nothing Nothing Nothing)
+        served <- mcpAnswer manager (mcpArgs bread [])
+        (KM.lookup "gap" <$> served, KM.lookup "parts" <$> served, KM.lookup "collection" <$> served) `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Right (KM.lookup "parts" (asObject routed)), Right (Just "model"))
+
+    it "opens the pair an MCP call names, as the route does" $ do
+        manager <- differenceManager
+        let sandwiches = (("bakery", (aSandwich, pSandwich)), ("bakery2", (aSandwich, pSandwich)))
+        top <- uncurry (differenceOf manager climate) sandwiches Nothing
+        breads <- partOn (opensOn bread) top
+        opening <- maybe (fail "the part opens no pair") pure (dpOpen breads)
+        routed <- openedBy manager climate sandwiches breads
+        let side o = Object (KM.fromList [("database", String (oprDatabase o)), ("process_id", String (oprProcessId o))])
+        served <- mcpAnswer manager (mcpArgs (aSandwich, pSandwich) [("open", Object (KM.fromList [("base", side (poBase opening)), ("other", side (poOther opening))]))])
+        (KM.lookup "gap" <$> served, KM.lookup "base" <$> served) `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Right (KM.lookup "base" (asObject routed)))
+
+    it "refuses over MCP in the route's own sentences" $ do
+        manager <- differenceManager
+        let half = Object (KM.fromList [("base", Object (KM.fromList [("database", String "bakery"), ("process_id", String (processIdText flour))]))])
+            unknown = String (UUID.toText (UUID.fromWords 9 9 9 9))
+        oneSide <- mcpAnswer manager (mcpArgs bread [("open", half)])
+        noCategory <- mcpAnswer manager (mcpArgs bread [("method", unknown)])
+        (oneSide, noCategory) `shouldBe` (Left "Name the pair to open on both sides, or neither.", Left "00000009-0000-0009-0000-000900000009 is not an impact category of model.")
   where
     bread, flour :: (UUID.UUID, UUID.UUID)
     bread = (aBread, pBread)
@@ -208,6 +240,30 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
     located = UUID.fromWords 7 0 0 2
 
 type Named = (Text, (UUID.UUID, UUID.UUID))
+
+-- | The arguments of an MCP call for a process of the first bakery against the same process of the later release, and these others.
+mcpArgs :: (UUID.UUID, UUID.UUID) -> [(Key, Value)] -> KM.KeyMap Value
+mcpArgs p more = KM.fromList ([("database", String "bakery"), ("process_id", String (processIdText p)), ("other_process_id", String (processIdText p)), ("other_database", String "bakery2"), ("collection", String "model"), ("method", String (UUID.toText (UUID.fromWords 7 0 0 1)))] <> more)
+
+-- | What the tool answers: its payload, or the sentence it refuses with.
+mcpAnswer :: DatabaseManager -> KM.KeyMap Value -> IO (Either Text Object)
+mcpAnswer manager args = do
+    reply <- callTool anonymous manager [] Nothing Nothing noRequestId "explain_score_difference" args
+    pure (maybe (Left (textOf reply)) Right (payloadOf reply))
+  where
+    textOf :: Value -> Text
+    textOf reply = fromMaybe (T.pack (show reply)) $ do
+        Object o <- Just reply
+        Object r <- KM.lookup "result" o
+        Array content <- KM.lookup "content" r
+        Object c <- listToMaybe (toList content)
+        String text <- KM.lookup "text" c
+        pure text
+
+asObject :: ScoreDifference -> Object
+asObject answered = case toJSON answered of
+    Object o -> o
+    _ -> KM.empty
 
 -- | The route's answer for two processes and a category of the « model » collection, and a pair to open.
 ask :: UUID.UUID -> Named -> Named -> Maybe (Named, Named) -> AppM ScoreDifference

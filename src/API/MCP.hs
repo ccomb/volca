@@ -66,7 +66,7 @@ import API.JsonOptions (parseClosed)
 import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
-import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreLinesFrom, selectMethod)
+import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
 import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
@@ -1689,7 +1689,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetConsumers -> withDb dbManager rid args $ callGetConsumers (DM.managerGeographies dbManager) presets rid args
     R.CompareImpacts -> callCompareImpacts dbManager rid args
     R.CompareActivities -> withDb dbManager rid args $ callCompareActivities dbManager rid args
-    R.ExplainScoreDifference -> pure (toolError rid "explain_score_difference is not served over MCP yet; ask the REST route GET /db/{dbName}/activity/{processId}/score-difference.")
+    R.ExplainScoreDifference -> callExplainScoreDifference dbManager mHosting rid args
     R.CompareDatabases -> withDb dbManager rid args $ callCompareDatabases dbManager rid args
     R.CompareMethodCollections -> callCompareMethodCollections dbManager rid args
     R.ProfileMethodCollection -> callProfileMethodCollection dbManager rid args
@@ -4315,6 +4315,43 @@ callRunMonteCarlo dbManager mHosting rid args =
         when (maybe False (< 0) (intArg "first_iteration" args)) (throwE "first_iteration cannot be negative.")
         res <- liftIO (BI.runMonteCarlo dbManager mHosting dbName coll request)
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
+
+{- | Handler for the 'explain_score_difference' MCP tool: the REST route's answer,
+ten parts unless asked for another count. The pair to open comes as one object
+where the route has four parameters; one side only, or half a side, goes to the
+route as it is, which refuses it in its own sentence.
+-}
+callExplainScoreDifference :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
+callExplainScoreDifference dbManager mHosting rid args =
+    runTool rid $ do
+        dbName <- except (requireText "database" args)
+        pidText <- except (requireText "process_id" args)
+        otherPid <- except (requireText "other_process_id" args)
+        method <- except (requireText "method" args)
+        otherDb <- except (optionalText "other_database" args)
+        limit <- except (optionalWhole "limit" args)
+        excludeLongTerm <- except (optionalBool "exclude_long_term" args)
+        Compare.Sides (openDb, openPid) (otherOpenDb, otherOpenPid) <- except (openedPair args)
+        coll <- scoringCollection dbManager [] args
+        res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText (Just otherPid) otherDb (Just coll) (Just method) (Just (fromMaybe 10 limit)) excludeLongTerm openDb openPid otherOpenDb otherOpenPid
+        either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
+
+-- | The database and the process of each side of the @open@ argument, absent where it names none.
+openedPair :: KeyMap Value -> Either Text (Compare.Sides (Maybe Text, Maybe Text))
+openedPair args = case KM.lookup "open" args of
+    Nothing -> Right (Compare.Sides unnamed unnamed)
+    Just Null -> Right (Compare.Sides unnamed unnamed)
+    Just (Object sides) -> traverse (side sides) (Compare.Sides "base" "other")
+    Just _ -> Left "Parameter 'open' must be an object: {base: {database, process_id}, other: {database, process_id}}"
+  where
+    unnamed :: (Maybe Text, Maybe Text)
+    unnamed = (Nothing, Nothing)
+    side :: KeyMap Value -> Text -> Either Text (Maybe Text, Maybe Text)
+    side sides name = case KM.lookup (fromText name) sides of
+        Nothing -> Right unnamed
+        Just Null -> Right unnamed
+        Just (Object named) -> (,) <$> optionalText "database" named <*> optionalText "process_id" named
+        Just _ -> Left ("Parameter 'open." <> name <> "' must be an object: {database, process_id}")
 
 {- | Handler for the 'list_scoring_sets' MCP tool.
 
