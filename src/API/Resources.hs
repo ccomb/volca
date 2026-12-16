@@ -1966,7 +1966,7 @@ params r = case r of
         , Param "other_process_id" "string" Required "Process ID of the process to explain the base's score against (activityUUID_productUUID format)"
         , Param "method" "string" Required "Impact category UUID, of the method collection; a scoring set's total is not split"
         , Param "other_database" "string" Optional "Loaded database holding that process, when it is not this one"
-        , pScoringCollection
+        , Param "collection" "string" Optional "Method collection (list_methods) the category is read from. Leave it out to use this instance's default when it carries the category, else the only loaded collection that does; the answer's 'collection' names the one used."
         , pLimit "How many parts to list, largest first, one or more; the others are summed in 'others' (default 10 over MCP, 20 on the REST route)"
         , pExcludeLongTerm
         , Param "open" "object" Optional "The pair of suppliers a part's 'open' names, as {base: {database, process_id}, other: {database, process_id}}, or that 'open' pasted as the answer gives it: both sides or neither. The two roots stay the processes named above."

@@ -4332,9 +4332,21 @@ callExplainScoreDifference dbManager mHosting rid args =
         limit <- except (optionalWhole "limit" args)
         excludeLongTerm <- except (optionalBool "exclude_long_term" args)
         Compare.Sides (openDb, openPid) (otherOpenDb, otherOpenPid) <- except (openedPair args)
-        coll <- scoringCollection dbManager [] args
-        res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText (Just otherPid) otherDb (Just coll) (Just method) (Just (fromMaybe 10 limit)) excludeLongTerm openDb openPid otherOpenDb otherOpenPid
+        coll <- categoryCollection dbManager method =<< except (optionalText "collection" args)
+        res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText (Just otherPid) otherDb coll (Just method) (Just (fromMaybe 10 limit)) excludeLongTerm openDb openPid otherOpenDb otherOpenPid
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
+
+{- | The collection that carries the category: the one named, else the
+instance's default when it carries it, else the only one that does. A name
+that is no id goes to the route as asked, which refuses a scoring set's total
+in its own sentence.
+-}
+categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO (Maybe Text)
+categoryCollection dbManager method mCol = case UUID.fromText method of
+    Nothing -> pure mCol
+    Just _ -> do
+        ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
+        Just . DM.unCollectionName . fst <$> ExceptT (resolveMethod dbManager ask method)
 
 {- | The database and the process of each side of the @open@ argument, absent
 where it names none. A part's @open@ pasted as the answer gives it reads too:
@@ -4350,7 +4362,7 @@ openedPair args = case KM.lookup "open" args of
     Just _ -> Left ("Parameter 'open' must be an object: " <> openShape)
   where
     openShape :: Text
-    openShape = "{base: {database, process_id}, other: {database, process_id}}"
+    openShape = "{base: {database, process_id}, other: {database, process_id}}, a side's process_id also read as processId, and a top-level factor accepted"
     unnamed :: (Maybe Text, Maybe Text)
     unnamed = (Nothing, Nothing)
     side :: KeyMap Value -> Text -> Either Text (Maybe Text, Maybe Text)

@@ -15,6 +15,8 @@ import API.Types (LCIABatchResult (..), LCIAResult (..))
 import API.Types.Comparison (Quantity (..))
 import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
 import App.Env (AppEnv (..), AppM, runApp)
+import Config (MethodConfig (..), MethodOrigin (..))
+import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Object, Value (..), encode, toJSON)
@@ -28,7 +30,7 @@ import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
-import Database.Manager (CollectionName (..), DatabaseManager, getMergedUnitConfig)
+import Database.Manager (CollectionName (..), DatabaseManager (..), getMergedUnitConfig)
 import FlowContributionSpec (payloadOf)
 import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
@@ -264,6 +266,14 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         (KM.lookup "gap" <$> pasted, named)
             `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Left "In 'open.base': name the process by process_id or processId, not both.")
 
+    it "reads the category over MCP from the collection that carries it, when the default lacks it" $ do
+        manager <- differenceManager
+        -- « co2 », the default, lacks the located category; only « model » carries it.
+        atomically (modifyTVar' (dmAvailableMethods manager) (M.insert "co2" (defaultMethods "co2")))
+        let unnamed = KM.delete "collection" (mcpArgs bread [("method", String (UUID.toText located))])
+        served <- mcpAnswer manager unnamed
+        KM.lookup "collection" <$> served `shouldBe` Right (Just "model")
+
     it "refuses over MCP in the sentences of the route" $ do
         manager <- differenceManager
         let half = Object (KM.fromList [("base", Object (KM.fromList [("database", String "bakery"), ("process_id", String (processIdText flour))]))])
@@ -277,7 +287,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         let fields = Object . KM.fromList
             at db process = ("database", String db) : [("process_id", process)]
             whole sideOf = fields [("base", sideOf), ("other", sideOf)]
-            shape = "{base: {database, process_id}, other: {database, process_id}}"
+            shape = "{base: {database, process_id}, other: {database, process_id}}, a side's process_id also read as processId, and a top-level factor accepted"
             flourId = String (processIdText flour)
         -- The two names of one side, written beside the sides instead of in them.
         flat <- mcpAnswer manager (mcpArgs bread [("open", fields (at "bakery" flourId))])
@@ -405,6 +415,25 @@ placesOf dbName (act, prod) = do
     process <- maybe (liftIO (fail "process not interned")) pure (findProcessId db act prod)
     root <- solutionWithDeps dbName db solver process
     linePlaces SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = CollectionName "co2", sfMethods = methods, sfLongTerm = IncludeLongTerm, sfRoot = root} process
+
+-- | A collection's configuration, marked as the instance's default.
+defaultMethods :: Text -> MethodConfig
+defaultMethods name =
+    MethodConfig
+        { mcName = name
+        , mcOrigin = MethodFromFile "unused.csv"
+        , mcActive = True
+        , mcDefault = True
+        , mcHome = Nothing
+        , mcAdded = Nothing
+        , mcSource = Nothing
+        , mcDescription = Nothing
+        , mcFormat = Nothing
+        , mcScoringSets = []
+        , mcGlobalMethods = []
+        , mcPatches = []
+        , mcPackageMethod = Nothing
+        }
 
 processIdText :: (UUID.UUID, UUID.UUID) -> Text
 processIdText (act, prod) = UUID.toText act <> "_" <> UUID.toText prod
