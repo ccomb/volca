@@ -8,14 +8,15 @@ electricity that no line of its bread states.
 -}
 module ScoreDifferenceRouteSpec (spec) where
 
-import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierFrame (..), activityLCIABatchH, linePlaces, loadCollection, requireDatabaseByName, solutionWithDeps)
+import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, solutionWithDeps)
 import App.Env (AppEnv (..), AppM, runApp)
 import Control.Monad.IO.Class (liftIO)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.UUID as UUID
-import Database.Manager (CollectionName (..), DatabaseManager)
+import Database.Manager (CollectionName (..), DatabaseManager, getMergedUnitConfig)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
 import ScoreDifferenceFixture (aBread, aFR, differenceManager, pBread, pElectricity)
@@ -44,6 +45,18 @@ spec = describe "the places of a process score" $ do
         refused <- runHandler (runApp (envOf manager) (activityLCIABatchH "bakery2" (processIdText (aBread, pBread)) (CollectionName "co2") (PanelAsk Nothing IncludeLongTerm WithLines Nothing)))
         either (\e -> (errHTTPCode e, BSL.unpack (errBody e))) (const (200, "")) refused
             `shouldBe` (422, "A link to another database answers no line of the process.")
+
+    it "refuses a column holding an emission that has no line, rather than dropping it" $ do
+        manager <- differenceManager
+        column <- answer manager $ do
+            (db, _) <- requireDatabaseByName "bakery2"
+            unitCfg <- liftIO (getMergedUnitConfig manager)
+            process <- maybe (liftIO (fail "process not interned")) pure (findProcessId db aBread pBread)
+            either (liftIO . fail . T.unpack) pure (RM.column unitCfg db process)
+        let lineless = column{RM.columnBiosphere = [(row, e{RM.entryLine = Nothing}) | (row, e) <- RM.columnBiosphere column]}
+            refusal = either Just (const Nothing) . emissionsOnLines
+        (null (RM.columnBiosphere column), refusal column) `shouldBe` (False, Nothing)
+        refusal lineless `shouldBe` Just "An emission of the process has no line."
 
 -- | The places of a process of a loaded database, scored by the one method of the « co2 » collection.
 placesOf :: Text -> (UUID.UUID, UUID.UUID) -> AppM (M.Map LinePlace (Double, [Double]))

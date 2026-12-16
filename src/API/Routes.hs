@@ -1144,7 +1144,7 @@ supplier, so that the places add up to the score.
 linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace (Double, [Double]))
 linePlaces frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
-    column <- either unprocessable pure (RM.column unitCfg db process)
+    column <- either unprocessable pure (RM.column unitCfg db process >>= emissionsOnLines)
     factorsAt <- emissionFactors frame
     -- A line of zero adds nothing whatever its supplier gives, so its supplier is neither solved nor checked.
     let (zeroLines, lines') = partition ((== 0) . RM.entryStored . snd) (RM.columnTechnosphere column)
@@ -1152,6 +1152,15 @@ linePlaces frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = d
     answered <- supplierAnswers frame [] (S.toList (S.fromList (map fst lines')))
     let perUnit = Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
     pure (lineContributions perUnit column (M.fromList answered `M.union` nothingAdded) (`factorsAt` process))
+
+{- | The column, or why a share of its score would have no place: an emission
+is placed at its line, and has no supplier to stand for it. 'RM.column' gives
+each a line, so this refuses what it would otherwise drop.
+-}
+emissionsOnLines :: RM.Column -> Either Text RM.Column
+emissionsOnLines column
+    | any (isNothing . RM.entryLine . snd) (RM.columnBiosphere column) = Left "An emission of the process has no line."
+    | otherwise = Right column
 
 {- | Each place of a column with its stored amount and what it adds to each
 method's score: that amount times what one unit of it adds to the column, times
@@ -1163,7 +1172,7 @@ lineContributions perUnit column answers factorsOf =
     M.fromListWith (\(a, xs) (b, ys) -> (a + b, zipWith (+) xs ys)) (technosphere <> biosphere)
   where
     technosphere = [placed (maybe (LinkOnly s) AtLine (RM.entryLine e)) e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
-    -- An emission is always a line of its process ('RM.column').
+    -- The emissions' lines are checked by 'emissionsOnLines'.
     biosphere = [placed (AtLine n) e (factorsOf row) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
 
     placed :: LinePlace -> RM.Entry -> [Double] -> (LinePlace, (Double, [Double]))
