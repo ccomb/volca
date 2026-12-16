@@ -11,6 +11,8 @@ module API.Types.ScoreDifference (
     DifferenceMethod (..),
     DifferenceEnd (..),
     DifferencePart (..),
+    PartContributions (..),
+    PartAmounts (..),
     PartLine (..),
     PartKind (..),
     PartOpening (..),
@@ -83,10 +85,8 @@ data OtherParts = OtherParts
 data DifferencePart = DifferencePart
     { dpLine :: PartLine
     , dpKind :: PartKind
-    , dpContributions :: [Double]
-    -- ^ The base's, then the other's
-    , dpAmounts :: [Maybe Quantity]
-    -- ^ The base's, then the other's, per one unit of the base's reference product; none on a side that lacks the line, writes it in several units, or withholds its lines
+    , dpContributions :: PartContributions
+    , dpAmounts :: PartAmounts
     , dpAmountPart :: Maybe Double
     -- ^ On a split only
     , dpSupplierPart :: Maybe Double
@@ -100,6 +100,25 @@ data DifferencePart = DifferencePart
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped DifferencePart)
+
+-- | What the line adds to each side's score.
+data PartContributions = PartContributions
+    { pcBase :: Double
+    , pcOther :: Double
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped PartContributions)
+
+{- | The line's amount on each side, per one unit of the base's reference
+product; none on a side that lacks the line, writes it in several units, or
+withholds its lines.
+-}
+data PartAmounts = PartAmounts
+    { paBase :: Maybe Quantity
+    , paOther :: Maybe Quantity
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped PartAmounts)
 
 -- | A line of a process, a link to another database that answers no line, or a whole side.
 data PartLine

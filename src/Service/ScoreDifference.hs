@@ -14,6 +14,7 @@ module Service.ScoreDifference (
     -- * The two sides
     ProcessAt (..),
     SideLines (..),
+    Drawn (..),
     LinkOnlyLine (..),
     Side (..),
 
@@ -23,6 +24,7 @@ module Service.ScoreDifference (
     PartBody (..),
     Split (..),
     Core,
+    Measures (..),
     Opening (..),
     UnsplitReason (..),
     core,
@@ -37,6 +39,7 @@ module Service.ScoreDifference (
     -- * The summary
     Ends (..),
     Summary (..),
+    Others (..),
     summarise,
 ) where
 
@@ -64,10 +67,8 @@ nothing, as a line whose supplier no loaded database holds.
 data SideLines = SideLines
     { slGroups :: [LineGroup]
     , slContributionAt :: M.Map Int Double
-    , slSupplierAt :: M.Map Int (ProcessAt, Double)
-    {- ^ A technosphere line's supplier, and its conversion: what one unit of the
-    line is worth in the supplier's score per one unit of its reference product.
-    -}
+    , slSupplierAt :: M.Map Int Drawn
+    -- ^ The supplier a technosphere line draws on
     , slLinkOnly :: M.Map ProcessAt LinkOnlyLine
     , slPerUnit :: Double
     {- ^ The reference sign over the normalization of the level's process; the
@@ -81,6 +82,12 @@ a pair of suppliers and its conversion is not read.
 -}
 data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double}
     deriving (Eq, Show)
+
+{- | A supplier a line draws on, and its conversion: what one unit of the line
+is worth in the supplier's score per one unit of its reference product.
+-}
+data Drawn = Drawn {dnSupplier :: ProcessAt, dnConversion :: Double}
+    deriving (Eq, Ord, Show)
 
 -- | A side whose lines are shown, or whose licence withholds them: the database, and the side's end.
 data Side = Shown SideLines | Withheld Text Double
@@ -112,7 +119,11 @@ data Split = TechSplit Core (Maybe Opening) | EmissionSplit Core
     deriving (Eq, Show)
 
 -- | A line drawn in one unit on both sides, with a nonzero amount on each.
-data Core = Core Text (Sides Double) (Sides Double)
+data Core = Core Text Measures
+    deriving (Eq, Show)
+
+-- | A line's amounts and its contributions, on each side.
+data Measures = Measures {meAmounts :: Sides Double, meContributions :: Sides Double}
     deriving (Eq, Show)
 
 {- | The two suppliers whose own gap the supplier part comes from, and the
@@ -125,23 +136,23 @@ data UnsplitReason = SeveralSuppliers | SeveralUnits [Text] [Text] | DifferentUn
     deriving (Eq, Show)
 
 -- | A unit, the amounts and the contributions; nothing when an amount is 0, which has no weight.
-core :: Text -> Sides Double -> Sides Double -> Maybe Core
-core unit amounts contributions = Core unit amounts contributions <$ guard (0 `notElem` amounts)
+core :: Text -> Measures -> Maybe Core
+core unit measures = Core unit measures <$ guard (0 `notElem` meAmounts measures)
 
 coreUnit :: Core -> Text
-coreUnit (Core unit _ _) = unit
+coreUnit (Core unit _) = unit
 
 coreAmounts, coreContributions :: Core -> Sides Double
-coreAmounts (Core _ amounts _) = amounts
-coreContributions (Core _ _ contributions) = contributions
+coreAmounts (Core _ measures) = meAmounts measures
+coreContributions (Core _ measures) = meContributions measures
 
 -- | What the change of amount makes, at the mean weight.
 amountPart :: Core -> Double
-amountPart (Core _ (Sides q0 q1) (Sides c0 c1)) = (q1 - q0) * (c0 / q0 + c1 / q1) / 2
+amountPart (Core _ (Measures (Sides q0 q1) (Sides c0 c1))) = (q1 - q0) * (c0 / q0 + c1 / q1) / 2
 
 -- | What the change of weight makes, at the mean amount.
 supplierPart :: Core -> Double
-supplierPart (Core _ (Sides q0 q1) (Sides c0 c1)) = (q0 + q1) / 2 * (c1 / q1 - c0 / q0)
+supplierPart (Core _ (Measures (Sides q0 q1) (Sides c0 c1))) = (q0 + q1) / 2 * (c1 / q1 - c0 / q0)
 
 -- | What a part adds to the gap, the other's score minus the base's.
 partDelta :: Part -> Double
@@ -180,7 +191,7 @@ data Reading = Reading
     , rdKind :: Kind
     , rdAmounts :: M.Map Text Double
     , rdContribution :: Double
-    , rdDraws :: [(ProcessAt, Double)] -- the distinct suppliers drawn on, each with its conversion
+    , rdDraws :: [Drawn] -- the distinct suppliers drawn on
     , rdAllDraw :: Bool -- every line of the group draws on a supplier
     }
 
@@ -197,7 +208,7 @@ groupReading lines' g =
         , rdAllDraw = length draws == length (lgPositions g)
         }
   where
-    draws :: [(ProcessAt, Double)]
+    draws :: [Drawn]
     draws = mapMaybe (`M.lookup` slSupplierAt lines') (lgPositions g)
 
 kindOf :: LineRole -> Kind
@@ -251,10 +262,10 @@ judge scaleOf readings =
 
 splitOf :: (Sides ProcessAt -> Maybe Double) -> Sides Reading -> Either UnsplitReason Split
 splitOf scaleOf readings = do
-    unless (all ((<= 1) . length . nubOrd . map fst . rdDraws) readings) (Left SeveralSuppliers)
+    unless (all ((<= 1) . length . nubOrd . map dnSupplier . rdDraws) readings) (Left SeveralSuppliers)
     Sides (u0, q0) (u1, q1) <- maybe (Left (SeveralUnits (units (baseSide readings)) (units (otherSide readings)))) Right (traverse soleUnit readings)
     unless (u0 == u1) (Left (DifferentUnits u0 u1))
-    k <- maybe (Left ZeroAmount) Right (core u0 (Sides q0 q1) (fmap rdContribution readings))
+    k <- maybe (Left ZeroAmount) Right (core u0 Measures{meAmounts = Sides q0 q1, meContributions = fmap rdContribution readings})
     pure $ case rdKind (baseSide readings) of
         Consumed -> TechSplit k (opening scaleOf k readings)
         Emitted -> EmissionSplit k
@@ -272,13 +283,13 @@ basis, and their conversions agree at that scale.
 -}
 opening :: (Sides ProcessAt -> Maybe Double) -> Core -> Sides Reading -> Maybe Opening
 opening scaleOf k readings = do
-    Sides (p0, k0) (p1, k1) <- traverse soleDraw readings
+    Sides (Drawn p0 k0) (Drawn p1 k1) <- traverse soleDraw readings
     guard (p0 /= p1)
     scale <- scaleOf (Sides p0 p1)
     guard (abs (k1 - k0 * scale) <= 1e-12 * abs k1)
     pure (Opening (Sides p0 p1) (sum (coreAmounts k) / 2 * k0))
   where
-    soleDraw :: Reading -> Maybe (ProcessAt, Double)
+    soleDraw :: Reading -> Maybe Drawn
     soleDraw r = case rdDraws r of
         [draw] | rdAllDraw r -> Just draw
         _ -> Nothing
@@ -306,9 +317,12 @@ data Summary = Summary
     , suSum :: Double
     , suRest :: Double
     , suParts :: [Part]
-    , suOthers :: Maybe (Int, Double)
-    -- ^ How many parts beyond the limit, and what they add together.
+    , suOthers :: Maybe Others
     }
+    deriving (Eq, Show)
+
+-- | The parts beyond the limit: how many, and what they add together.
+data Others = Others {otCount :: Int, otContribution :: Double}
     deriving (Eq, Show)
 
 -- | The largest parts up to a limit, the others summed, and what no part accounts for.
@@ -320,7 +334,7 @@ summarise limit ends parts =
         , suSum = total
         , suRest = gap - total
         , suParts = kept
-        , suOthers = (\rest -> (length rest, sum (fmap partDelta rest))) <$> NE.nonEmpty beyond
+        , suOthers = (\rest -> Others{otCount = length rest, otContribution = sum (fmap partDelta rest)}) <$> NE.nonEmpty beyond
         }
   where
     gap, total :: Double

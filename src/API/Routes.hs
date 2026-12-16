@@ -1195,32 +1195,73 @@ lines; with a pair to open, why two of their suppliers' scores differ, weighed
 on the two roots' paths. Each root is solved as the batch route solves it, so
 the two ends are the scores a batch gives.
 -}
-scoreDifferenceH :: Text -> Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Int -> Maybe Bool -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM SD.ScoreDifference
-scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCategory mLimit mExcludeLT mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess = do
-    otherProcess <- requiredQuery "other_process_id" mOtherProcess
-    category <- requiredQuery "method" mCategory
-    toOpen <- either badRequest pure (pairToOpen mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess)
+scoreDifferenceH :: Text -> Text -> DifferenceAsk -> AppM SD.ScoreDifference
+scoreDifferenceH dbName processIdText ask = do
+    toOpen <- either badRequest pure (pairToOpen (daOpen ask))
     -- A limit under one lists no part (a negative one is no count): the whole gap would sit in 'others'.
-    when (maybe False (< 1) mLimit) (badRequest "limit must be one or more")
-    let otherDb = fromMaybe dbName mOtherDb
+    when (maybe False (< 1) (daLimit ask)) (badRequest "limit must be one or more")
+    let otherDb = fromMaybe dbName (daOtherDatabase ask)
         opened = maybe (Compare.Sides Nothing Nothing) (fmap Just) toOpen
-        roots = Compare.Sides (Diff.ProcessAt dbName processIdText, Compare.baseSide opened) (Diff.ProcessAt otherDb otherProcess, Compare.otherSide opened)
-    counted Scoring dbName (ProcessKey processIdText) . counted Scoring otherDb (ProcessKey otherProcess) $ do
-        refuseScoringTotal mCollection category
-        (collectionName, method) <- loadMethodByUUID mCollection category
-        let ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
+        roots =
+            Compare.Sides
+                LevelAsk{laRoot = Diff.ProcessAt dbName processIdText, laOpened = Compare.baseSide opened}
+                LevelAsk{laRoot = Diff.ProcessAt otherDb (daOtherProcess ask), laOpened = Compare.otherSide opened}
+    counted Scoring dbName (ProcessKey processIdText) . counted Scoring otherDb (ProcessKey (daOtherProcess ask)) $ do
+        refuseScoringTotal (daCollection ask) (daCategory ask)
+        (collectionName, method) <- loadMethodByUUID (daCollection ask) (daCategory ask)
         resolved <- traverse (\r -> (r,) <$> levelProcess r) roots
         unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
         -- Before any solve: two processes with no common basis have no gap to split.
-        scale <- either unprocessable pure (commonBasis unitCfg (fmap levelName resolved) (fmap snd resolved))
-        levels <- traverse (uncurry (levelAt collectionName method ltMode)) resolved
+        scale <- either unprocessable pure (commonBasis unitCfg (fmap (uncurry levelName) resolved) (fmap snd resolved))
+        levels <- traverse (uncurry (levelAt collectionName method (daLongTerm ask))) resolved
         sides <- traverse (uncurry sideAt) (Compare.Sides (1, Compare.baseSide levels) (scale, Compare.otherSide levels))
         scaleOf <- supplierScales unitCfg sides
         let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
-        pure (differenceAnswer collectionName method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
+        pure (differenceAnswer collectionName method levels (Diff.summarise (fromMaybe 20 (daLimit ask)) ends (Diff.explain scaleOf sides)))
   where
-    levelName :: ((Diff.ProcessAt, Maybe Diff.ProcessAt), Compare.ProcessIn) -> Text
-    levelName ((root, toOpen), p) = activityName (Compare.inActivity p) <> " in " <> Diff.paDatabase (fromMaybe root toOpen)
+    levelName :: LevelAsk -> Compare.ProcessIn -> Text
+    levelName level p = activityName (Compare.inActivity p) <> " in " <> Diff.paDatabase (splitProcess level)
+
+-- | The score-difference route's query, its two required parameters checked.
+getScoreDifference :: Text -> Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Int -> Maybe Bool -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM SD.ScoreDifference
+getScoreDifference dbName processIdText mOtherProcess mOtherDb mCollection mCategory mLimit mExcludeLT mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess = do
+    otherProcess <- requiredQuery "other_process_id" mOtherProcess
+    category <- requiredQuery "method" mCategory
+    scoreDifferenceH
+        dbName
+        processIdText
+        DifferenceAsk
+            { daOtherProcess = otherProcess
+            , daOtherDatabase = mOtherDb
+            , daCollection = mCollection
+            , daCategory = category
+            , daLimit = mLimit
+            , daLongTerm = longTermModeFromExclude (fromMaybe False mExcludeLT)
+            , daOpen = Compare.Sides (OpenAsk mOpenDb mOpenProcess) (OpenAsk mOtherOpenDb mOtherOpenProcess)
+            }
+
+-- | What a score difference is asked besides its base process.
+data DifferenceAsk = DifferenceAsk
+    { daOtherProcess :: Text
+    , daOtherDatabase :: Maybe Text
+    -- ^ The base's database when not given
+    , daCollection :: Maybe Text
+    , daCategory :: Text
+    -- ^ The impact category, by id
+    , daLimit :: Maybe Int
+    , daLongTerm :: LongTermMode
+    , daOpen :: Compare.Sides OpenAsk
+    }
+
+-- | One side of the pair to open, as asked: each half may be missing, which the route refuses.
+data OpenAsk = OpenAsk {oaDatabase :: Maybe Text, oaProcessId :: Maybe Text}
+
+-- | A root, and the supplier on its path to open, if any.
+data LevelAsk = LevelAsk {laRoot :: Diff.ProcessAt, laOpened :: Maybe Diff.ProcessAt}
+
+-- | The process whose lines a level splits: the opened one, else the root.
+splitProcess :: LevelAsk -> Diff.ProcessAt
+splitProcess level = fromMaybe (laRoot level) (laOpened level)
 
 {- | What a score per one unit of the other's reference product is multiplied
 by to be per one unit of the base's, or why the two have no common basis. Each
@@ -1238,10 +1279,13 @@ requiredQuery :: Text -> Maybe a -> AppM a
 requiredQuery name = maybe (badRequest ("Missing required '" <> name <> "' query parameter")) pure
 
 -- | The pair to open, named on both sides or on neither.
-pairToOpen :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Either Text (Maybe (Compare.Sides Diff.ProcessAt))
-pairToOpen db process otherDb otherProcess
-    | all isNothing [db, process, otherDb, otherProcess] = Right Nothing
-    | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (Compare.Sides <$> (Diff.ProcessAt <$> db <*> process) <*> (Diff.ProcessAt <$> otherDb <*> otherProcess))
+pairToOpen :: Compare.Sides OpenAsk -> Either Text (Maybe (Compare.Sides Diff.ProcessAt))
+pairToOpen asked
+    | all (\o -> isNothing (oaDatabase o) && isNothing (oaProcessId o)) asked = Right Nothing
+    | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (traverse named asked)
+  where
+    named :: OpenAsk -> Maybe Diff.ProcessAt
+    named o = Diff.ProcessAt <$> oaDatabase o <*> oaProcessId o
 
 {- | A scoring set's total, named where an impact category is asked, in the
 collection asked or in any loaded one: refused before the name is read as an id.
@@ -1271,8 +1315,8 @@ data Level = Level
 batch gives it; an opened supplier's is the score of one more unit of it on the
 root's path, signed as a demand.
 -}
-levelAt :: DM.CollectionName -> Method -> LongTermMode -> (Diff.ProcessAt, Maybe Diff.ProcessAt) -> Compare.ProcessIn -> AppM Level
-levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) process = do
+levelAt :: DM.CollectionName -> Method -> LongTermMode -> LevelAsk -> Compare.ProcessIn -> AppM Level
+levelAt collectionName method ltMode LevelAsk{laRoot = Diff.ProcessAt rootName rootText, laOpened = toOpen} process = do
     dbManager <- asks aeDbManager
     (db, solver) <- requireDatabaseByName rootName
     (root, activity) <- resolveOrThrow db rootText
@@ -1292,9 +1336,9 @@ levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) 
             pure (Level moved process (Matrix.referenceSign openedDb opened * score))
 
 -- | The process whose lines a level splits: the opened one, else the root, resolved as a score resolves it.
-levelProcess :: (Diff.ProcessAt, Maybe Diff.ProcessAt) -> AppM Compare.ProcessIn
-levelProcess (root, toOpen) = do
-    let Diff.ProcessAt name text = fromMaybe root toOpen
+levelProcess :: LevelAsk -> AppM Compare.ProcessIn
+levelProcess level = do
+    let Diff.ProcessAt name text = splitProcess level
     (db, _) <- requireDatabaseByName name
     _ <- resolveOrThrow db text
     either throwServiceError pure (Compare.resolveProcess db text)
@@ -1330,7 +1374,7 @@ sideLines scale Level{lvFrame = frame, lvProcess = p} = do
             { Diff.slGroups = Compare.linesOf p
             , -- One method in the frame, so one score per place.
               Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, scores) <- M.toList places]
-            , Diff.slSupplierAt = M.fromList [(n, (supplierAt (sfName frame) db s, RM.entryFactor e * worth)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just (worth, _) <- [M.lookup s held]]
+            , Diff.slSupplierAt = M.fromList [(n, Diff.Drawn (supplierAt (sfName frame) db s) (RM.entryFactor e * heWorth h)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just h <- [M.lookup s held]]
             , Diff.slLinkOnly = M.map (\l -> l{Diff.llContribution = scale * Diff.llContribution l}) links
             , Diff.slPerUnit = scale * Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
             }
@@ -1344,27 +1388,33 @@ sideLines scale Level{lvFrame = frame, lvProcess = p} = do
 supplierAt :: Text -> Database -> RM.Supplier -> Diff.ProcessAt
 supplierAt levelName db s = Diff.ProcessAt (supplierDatabase levelName s) (supplierText db s)
 
-{- | What one unit of a line drawn on a supplier is worth in the supplier's end,
-before the line's own factor, and the supplier's name; nothing when no loaded
-database holds it, as 'supplierAnswers' leaves it out.
+-- | A supplier a loaded database holds.
+data Held = Held
+    { heWorth :: Double
+    -- ^ What one unit of a line drawn on it is worth in its end, before the line's own factor
+    , heName :: Text
+    }
+
+{- | A supplier as a loaded database holds it; nothing when none does, as
+'supplierAnswers' leaves it out.
 -}
-supplierHeld :: UnitConfig -> Database -> RM.Supplier -> AppM (Maybe (Double, Text))
+supplierHeld :: UnitConfig -> Database -> RM.Supplier -> AppM (Maybe Held)
 supplierHeld unitCfg db = \case
-    RM.Within p -> pure (Just (Matrix.referenceSign db p, activityName (dbActivities db V.! fromIntegral p)))
+    RM.Within p -> pure (Just (Held (Matrix.referenceSign db p) (activityName (dbActivities db V.! fromIntegral p))))
     RM.Elsewhere name key unit -> do
         depLookup <- asks (DM.mkDepSolverLookup . aeDbManager)
         liftIO (depLookup name) >>= \case
             Nothing -> pure Nothing
             Just (depDb, _) -> do
                 found <- either unprocessable pure (Matrix.inSupplierUnit unitCfg name depDb (uncurry ProcessRef key) (StatedAmount unit 1))
-                pure ((\(p, conversion) -> (conversion * Matrix.referenceSign depDb p, activityName (dbActivities depDb V.! fromIntegral p))) <$> found)
+                pure ((\(p, conversion) -> Held (conversion * Matrix.referenceSign depDb p) (activityName (dbActivities depDb V.! fromIntegral p))) <$> found)
 
 {- | The links of a column that answer no line, by their supplier: the amount
 'RM.column' stores, and the contribution 'linePlaces' gives, 0 when it leaves
 the link out. Two links to one supplier in two units are refused: neither unit
 reads as the other's.
 -}
-linkOnlyLines :: Text -> Database -> M.Map RM.Supplier (Double, Text) -> M.Map LinePlace [Double] -> RM.Column -> Either Text (M.Map Diff.ProcessAt Diff.LinkOnlyLine)
+linkOnlyLines :: Text -> Database -> M.Map RM.Supplier Held -> M.Map LinePlace [Double] -> RM.Column -> Either Text (M.Map Diff.ProcessAt Diff.LinkOnlyLine)
 linkOnlyLines levelName db held places column =
     traverse singleLink (M.fromListWith (<>) [(supplierAt levelName db s, [lineOf s es]) | (s, es) <- M.toList bySupplier])
   where
@@ -1374,7 +1424,7 @@ linkOnlyLines levelName db held places column =
     lineOf :: RM.Supplier -> [RM.Entry] -> Diff.LinkOnlyLine
     lineOf s es =
         Diff.LinkOnlyLine
-            { Diff.llName = maybe (supplierText db s) snd (M.lookup s held)
+            { Diff.llName = maybe (supplierText db s) heName (M.lookup s held)
             , Diff.llUnit = statedUnit s
             , Diff.llStored = sum (map RM.entryStored es)
             , Diff.llContribution = maybe 0 sum (M.lookup (LinkOnly s) places)
@@ -1396,7 +1446,7 @@ its own database; nothing when either is not loaded.
 supplierScales :: UnitConfig -> Compare.Sides Diff.Side -> AppM (Compare.Sides Diff.ProcessAt -> Maybe Double)
 supplierScales unitCfg sides = do
     dbManager <- asks aeDbManager
-    let suppliers = nubOrd [at | Diff.Shown l <- toList sides, (at, _) <- M.elems (Diff.slSupplierAt l)]
+    let suppliers = nubOrd [Diff.dnSupplier d | Diff.Shown l <- toList sides, d <- M.elems (Diff.slSupplierAt l)]
     resolved <- liftIO (M.fromList . catMaybes <$> traverse (resolvedIn dbManager) suppliers)
     pure (traverse (`M.lookup` resolved) >=> either (const Nothing) Just . Compare.perBaseUnit unitCfg)
   where
@@ -1418,7 +1468,7 @@ differenceAnswer collectionName method levels summary =
         , SD.sdSum = Diff.suSum summary
         , SD.sdRest = Diff.suRest summary
         , SD.sdParts = map partAnswer (Diff.suParts summary)
-        , SD.sdOthers = uncurry SD.OtherParts <$> Diff.suOthers summary
+        , SD.sdOthers = (\o -> SD.OtherParts (Diff.otCount o) (Diff.otContribution o)) <$> Diff.suOthers summary
         }
   where
     ends :: Diff.Ends
@@ -1429,18 +1479,18 @@ differenceAnswer collectionName method levels summary =
 
 partAnswer :: Diff.Part -> SD.DifferencePart
 partAnswer (Diff.Part name body) = case body of
-    Diff.Added amounts c -> plain SD.Added [0, c] [Nothing, soleAmount amounts]
-    Diff.Removed amounts c -> plain SD.Removed [c, 0] [soleAmount amounts, Nothing]
+    Diff.Added amounts c -> plain SD.Added (Compare.Sides 0 c) (Compare.Sides Nothing (soleAmount amounts))
+    Diff.Removed amounts c -> plain SD.Removed (Compare.Sides c 0) (Compare.Sides (soleAmount amounts) Nothing)
     Diff.SplitPart (Diff.TechSplit k toOpen) -> (split k){SD.dpOpen = openingAnswer <$> toOpen}
     Diff.SplitPart (Diff.EmissionSplit k) -> split k
-    Diff.Unsplit amounts contributions reason -> (plain SD.Unsplit (toList contributions) (map soleAmount (toList amounts))){SD.dpReason = Just (unsplitSentence reason)}
-    Diff.WithheldPart database contributions -> (plain SD.Withheld (toList contributions) [Nothing, Nothing]){SD.dpDatabase = Just database}
+    Diff.Unsplit amounts contributions reason -> (plain SD.Unsplit contributions (fmap soleAmount amounts)){SD.dpReason = Just (unsplitSentence reason)}
+    Diff.WithheldPart database contributions -> (plain SD.Withheld contributions (Compare.Sides Nothing Nothing)){SD.dpDatabase = Just database}
   where
-    plain :: SD.PartKind -> [Double] -> [Maybe Quantity] -> SD.DifferencePart
-    plain kind contributions amounts = SD.DifferencePart (lineAnswer name) kind contributions amounts Nothing Nothing Nothing Nothing Nothing
+    plain :: SD.PartKind -> Compare.Sides Double -> Compare.Sides (Maybe Quantity) -> SD.DifferencePart
+    plain kind (Compare.Sides c0 c1) (Compare.Sides q0 q1) = SD.DifferencePart (lineAnswer name) kind (SD.PartContributions c0 c1) (SD.PartAmounts q0 q1) Nothing Nothing Nothing Nothing Nothing
     split :: Diff.Core -> SD.DifferencePart
     split k =
-        (plain SD.Split (toList (Diff.coreContributions k)) (map (Just . (`Quantity` Diff.coreUnit k)) (toList (Diff.coreAmounts k))))
+        (plain SD.Split (Diff.coreContributions k) (fmap (Just . (`Quantity` Diff.coreUnit k)) (Diff.coreAmounts k)))
             { SD.dpAmountPart = Just (Diff.amountPart k)
             , SD.dpSupplierPart = Just (Diff.supplierPart k)
             }
@@ -3261,7 +3311,7 @@ emissionFactors SupplierFrame{sfName = dbName, sfRootName = rootName, sfDatabase
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    -- A frame is moved only onto a database its root reaches ('levelAt' refuses the others), so every frame has its tables.
+    -- A frame is moved only onto a database its root reaches ('splitProcess refuses the others), so every frame has its tables.
     own <- maybe (scoringError ("The root's score does not reach the database " <> dbName <> ".")) (pure . partTables) (find ((== dbName) . partName) tables)
     (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager rootName)
     either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db own (partTables <$> tables) (map methodId methods))
@@ -4971,7 +5021,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> postChainConsumers
             :<|> postActivityPathTo
             :<|> getActivityComparison
-            :<|> scoreDifferenceH
+            :<|> getScoreDifference
             :<|> postChangesPresent
             :<|> postApplyChanges
             :<|> getContributingFlows

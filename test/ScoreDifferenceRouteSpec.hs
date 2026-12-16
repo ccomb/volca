@@ -10,10 +10,10 @@ electricity that no line of its bread states.
 module ScoreDifferenceRouteSpec (spec) where
 
 import API.MCP (callTool, noRequestId)
-import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
+import API.Routes (DifferenceAsk (..), LinePlace (..), OpenAsk (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
 import API.Types (LCIABatchResult (..), LCIAResult (..))
 import API.Types.Comparison (Quantity (..))
-import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
+import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartAmounts (..), PartContributions (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (MethodConfig (..), MethodOrigin (..))
 import Control.Concurrent.STM (atomically, modifyTVar')
@@ -37,6 +37,7 @@ import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
 import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aBreadU, aDE, aFR, aFlour, aLoaf, aMixFR, aSandwich, aToast, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pBreadU, pElectricity, pFlour, pLoaf, pMix, pSandwich, pToast, pWaste)
 import Servant (ServerError (..), runHandler)
+import Service.Compare (Sides (..))
 import Test.Hspec
 import TestHelpers (withinTolerance)
 import Types
@@ -105,7 +106,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         flour' <- partOn (flowNamed "flour") answered
         (dpKind flour', near 0.275 <$> dpAmountPart flour', near 0.125 <$> dpSupplierPart flour') `shouldBe` (Split, Just True, Just True)
         let links = [p | p <- sdParts answered, OnSupplier _ <- [dpLine p]]
-        map (\p -> (dpKind p, zipWith near [0, 0.5] (dpContributions p))) links `shouldBe` [(Added, [True, True])]
+        map (\p -> (dpKind p, near 0 (pcBase (dpContributions p)), near 0.5 (pcOther (dpContributions p)))) links `shouldBe` [(Added, True, True)]
 
     it "gives a zero supplier part for a supplier two processes share" $ do
         manager <- differenceManager
@@ -156,7 +157,8 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         top <- differenceOf manager located ("bakery", bread) ("bakery2", bread) Nothing
         electricity <- partOn (flowNamed "electricity") top
         -- 1 kg of French electricity, then the same and 0.4 kg of German.
-        (dpKind electricity, isJust (dpOpen electricity), map (fmap qtyUnit) (dpAmounts electricity), zipWith (\q a -> near q . qtyAmount <$> a) [1, 1.4] (dpAmounts electricity))
+        let PartAmounts baseAmount otherAmount = dpAmounts electricity
+        (dpKind electricity, isJust (dpOpen electricity), map (fmap qtyUnit) [baseAmount, otherAmount], zipWith (\q a -> near q . qtyAmount <$> a) [1, 1.4] [baseAmount, otherAmount])
             `shouldBe` (Unsplit, False, [Just "kg", Just "kg"], [Just True, Just True])
 
     it "opens a supplier pair in another database, under each method" $ do
@@ -194,7 +196,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
 
     it "refuses a pair to open named on one side only" $ do
         manager <- differenceManager
-        refusal <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) Nothing Nothing (Just "bakery") (Just (processIdText flour)) Nothing Nothing)
+        refusal <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (asking climate){daOpen = Sides (OpenAsk (Just "bakery") (Just (processIdText flour))) noOpening})
         refusal `shouldBe` (400, "Name the pair to open on both sides, or neither.")
 
     it "refuses a pair to open off the path of its root" $ do
@@ -211,7 +213,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
 
     it "reads the category from the only collection that carries it, and refuses to guess between two" $ do
         manager <- differenceManager
-        let unnamed category = scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") Nothing (Just category) Nothing Nothing Nothing Nothing Nothing Nothing
+        let unnamed category = scoreDifferenceH "bakery" (processIdText bread) (askingFor category){daCollection = Nothing}
         -- Only « model » holds the located category, written here in capitals; both « co2 » and « model » hold the other.
         alone <- answer manager (unnamed (T.toUpper (UUID.toText located)))
         named <- differenceOf manager located ("bakery", bread) ("bakery2", bread) Nothing
@@ -220,7 +222,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
 
     it "refuses an unknown category, a malformed one and a scoring set" $ do
         manager <- differenceManager
-        let asked collection category = refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing collection (Just category) Nothing Nothing Nothing Nothing Nothing Nothing)
+        let asked collection category = refused manager (scoreDifferenceH "bakery" (processIdText bread) (askingFor category){daOtherDatabase = Nothing, daCollection = collection})
         unknown <- asked (Just "model") (UUID.toText (UUID.fromWords 9 9 9 9))
         malformed <- asked (Just "model") "climate"
         totals <- traverse (`asked` "Single") [Just "model", Nothing]
@@ -238,7 +240,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
     it "answers the MCP tool as the route answers" $ do
         manager <- differenceManager
         -- The tool lists ten parts unless asked for another count, the route twenty.
-        routed <- answer manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) (Just 10) Nothing Nothing Nothing Nothing Nothing)
+        routed <- answer manager (scoreDifferenceH "bakery" (processIdText bread) (asking climate){daLimit = Just 10})
         served <- mcpAnswer manager (mcpArgs bread [])
         (KM.lookup "gap" <$> served, KM.lookup "parts" <$> served, KM.lookup "collection" <$> served) `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Right (KM.lookup "parts" (asObject routed)), Right (Just "model"))
 
@@ -302,7 +304,7 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
 
     it "refuses a limit under one, on the route and over MCP" $ do
         manager <- differenceManager
-        routed <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) (Just 0) Nothing Nothing Nothing Nothing Nothing)
+        routed <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (asking climate){daLimit = Just 0})
         served <- mcpAnswer manager (mcpArgs bread [("limit", Number 0)])
         (routed, served) `shouldBe` ((400, "limit must be one or more"), Left "limit must be one or more")
   where
@@ -342,7 +344,31 @@ asObject answered = case toJSON answered of
 -- | The route's answer for two processes and a category of the « model » collection, and a pair to open.
 ask :: UUID.UUID -> Named -> Named -> Maybe (Named, Named) -> AppM ScoreDifference
 ask category (db, p) (otherDb, otherP) toOpen =
-    scoreDifferenceH db (processIdText p) (Just (processIdText otherP)) (Just otherDb) (Just "model") (Just (UUID.toText category)) Nothing Nothing (fst . fst <$> toOpen) (processIdText . snd . fst <$> toOpen) (fst . snd <$> toOpen) (processIdText . snd . snd <$> toOpen)
+    scoreDifferenceH db (processIdText p) (asking category){daOtherProcess = processIdText otherP, daOtherDatabase = Just otherDb, daOpen = maybe (Sides noOpening noOpening) (\(b, o) -> Sides (opening b) (opening o)) toOpen}
+  where
+    opening :: Named -> OpenAsk
+    opening (openDb, key) = OpenAsk (Just openDb) (Just (processIdText key))
+
+{- | The bakery's bread against the later release's, for a category of the
+« model » collection, opening nothing.
+-}
+asking :: UUID.UUID -> DifferenceAsk
+asking = askingFor . UUID.toText
+
+askingFor :: Text -> DifferenceAsk
+askingFor category =
+    DifferenceAsk
+        { daOtherProcess = processIdText (aBread, pBread)
+        , daOtherDatabase = Just "bakery2"
+        , daCollection = Just "model"
+        , daCategory = category
+        , daLimit = Nothing
+        , daLongTerm = IncludeLongTerm
+        , daOpen = Sides noOpening noOpening
+        }
+
+noOpening :: OpenAsk
+noOpening = OpenAsk Nothing Nothing
 
 {- | The answer, failing the test unless its parts and rest add up to its gap,
 and what no part accounts for is within the bound every level keeps.
@@ -388,7 +414,7 @@ opensOn :: (UUID.UUID, UUID.UUID) -> DifferencePart -> Bool
 opensOn key p = (oprProcessId . poBase <$> dpOpen p) == Just (processIdText key)
 
 delta :: DifferencePart -> Double
-delta p = sum (zipWith (*) [-1, 1] (dpContributions p))
+delta p = pcOther (dpContributions p) - pcBase (dpContributions p)
 
 near :: Double -> Double -> Bool
 near expected = withinTolerance (1e-9 * max 1 (abs expected)) expected

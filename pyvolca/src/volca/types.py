@@ -4769,12 +4769,12 @@ class DifferencePart:
     def from_json(cls, d: dict) -> "DifferencePart":
         if d["kind"] not in _PART_KINDS:
             raise ValueError(f"unknown part kind {d['kind']!r}")
-        base, other = d["contributions"]
-        amount_base, amount_other = (None if a is None else Quantity.from_json(a) for a in d["amounts"])
+        contributions, amounts = d["contributions"], d["amounts"]
+        amount_base, amount_other = (None if amounts.get(side) is None else Quantity.from_json(amounts[side]) for side in ("base", "other"))
         return cls(
             line=_difference_line(d["line"]),
             kind=d["kind"],
-            contributions=(base, other),
+            contributions=(contributions["base"], contributions["other"]),
             amounts=(amount_base, amount_other),
             amount_part=d.get("amountPart"),
             supplier_part=d.get("supplierPart"),

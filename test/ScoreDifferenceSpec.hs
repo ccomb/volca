@@ -39,7 +39,7 @@ group name role amounts positions =
 input :: LineRole
 input = TechLine Input
 
-side :: [LineGroup] -> [(Int, Double)] -> [(Int, (ProcessAt, Double))] -> SideLines
+side :: [LineGroup] -> [(Int, Double)] -> [(Int, Drawn)] -> SideLines
 side groups contributions suppliers =
     SideLines
         { slGroups = groups
@@ -57,8 +57,8 @@ s1 = ProcessAt "b" "s1"
 steel :: Sides SideLines
 steel =
     Sides
-        (side [group "steel" input [("kg", 2)] [0]] [(0, 0.5)] [(0, (s0, 1))])
-        (side [group "steel" input [("kg", 3)] [0]] [(0, 1.2)] [(0, (s1, 1))])
+        (side [group "steel" input [("kg", 2)] [0]] [(0, 0.5)] [(0, Drawn s0 1)])
+        (side [group "steel" input [("kg", 3)] [0]] [(0, 1.2)] [(0, Drawn s1 1)])
 
 kilos :: Double -> M.Map Text Double
 kilos = M.singleton "kg"
@@ -108,19 +108,19 @@ spec = describe "Service.ScoreDifference" $ do
             within 1e-12 (-0.375) (supplierPart (splitCore split))
 
         it "opens nothing when both sides draw on one supplier" $ do
-            let sameSupplier = steel{otherSide = (otherSide steel){slSupplierAt = M.fromList [(0, (s0, 1))]}}
+            let sameSupplier = steel{otherSide = (otherSide steel){slSupplierAt = M.fromList [(0, Drawn s0 1)]}}
             split <- soleSplit (explain atScaleOne (shown sameSupplier))
             openingOf split `shouldBe` Nothing
 
         it "opens nothing when the suppliers have no common basis or their conversions disagree" $ do
             noBasis <- soleSplit (explain (const Nothing) (shown steel))
             openingOf noBasis `shouldBe` Nothing
-            let doubled = steel{otherSide = (otherSide steel){slSupplierAt = M.fromList [(0, (s1, 2))]}}
+            let doubled = steel{otherSide = (otherSide steel){slSupplierAt = M.fromList [(0, Drawn s1 2)]}}
             disagreeing <- soleSplit (explain atScaleOne (shown doubled))
             openingOf disagreeing `shouldBe` Nothing
 
         it "opens nothing when a line of the group draws on no supplier" $ do
-            let twoLines = steel{baseSide = side [group "steel" input [("kg", 2)] [0, 1]] [(0, 0.3), (1, 0.2)] [(0, (s0, 1))]}
+            let twoLines = steel{baseSide = side [group "steel" input [("kg", 2)] [0, 1]] [(0, 0.3), (1, 0.2)] [(0, Drawn s0 1)]}
             split <- soleSplit (explain atScaleOne (shown twoLines))
             openingOf split `shouldBe` Nothing
             within 1e-12 0.375 (supplierPart (splitCore split))
@@ -133,7 +133,7 @@ spec = describe "Service.ScoreDifference" $ do
             openingOf split `shouldBe` Nothing
 
         it "names why a line is not split" $ do
-            let twoSuppliers = steel{baseSide = side [group "steel" input [("kg", 2)] [0, 1]] [(0, 0.3), (1, 0.2)] [(0, (s0, 1)), (1, (ProcessAt "a" "s2", 1))]}
+            let twoSuppliers = steel{baseSide = side [group "steel" input [("kg", 2)] [0, 1]] [(0, 0.3), (1, 0.2)] [(0, Drawn s0 1), (1, Drawn (ProcessAt "a" "s2") 1)]}
             bodies twoSuppliers `shouldBe` [Unsplit (Sides (kilos 2) (kilos 3)) (Sides 0.5 1.2) SeveralSuppliers]
             let inGrams = steel{otherSide = (otherSide steel){slGroups = [group "steel" input [("g", 3000)] [0]]}}
             bodies inGrams `shouldBe` [Unsplit (Sides (kilos 2) (M.fromList [("g", 3000)])) (Sides 0.5 1.2) (DifferentUnits "kg" "g")]
@@ -175,12 +175,12 @@ spec = describe "Service.ScoreDifference" $ do
                         ( side
                             [group "bread" (TechLine ReferenceProduct) [("kg", 1)] [0], group "water" input [("kg", 2)] [1], group "steel" input [("kg", 2)] [2], group "salt" input [("kg", 1)] [3]]
                             [(1, 0), (2, 0.5), (3, 0.2)]
-                            [(2, (s0, 1)), (3, (s0, 1))]
+                            [(2, Drawn s0 1), (3, Drawn s0 1)]
                         )
                         ( side
                             [group "loaf" (TechLine ReferenceProduct) [("kg", 1)] [0], group "water" input [("kg", 3)] [1], group "steel" input [("kg", 2)] [2], group "salt" input [("kg", 2)] [3]]
                             [(1, 0), (2, 0.5), (3, 0.3)]
-                            [(2, (s0, 1)), (3, (s0, 1))]
+                            [(2, Drawn s0 1), (3, Drawn s0 1)]
                         )
             [name | Part (OnLine name _ _) _ <- explain atScaleOne (shown quiet)] `shouldBe` ["salt"]
 
@@ -214,7 +214,7 @@ spec = describe "Service.ScoreDifference" $ do
             parts = [part (Added M.empty 0.5), part (Removed M.empty 0.2), part (Added M.empty 0.1)]
         it "keeps a split whose two halves cancel among the largest" $ do
             -- 1 kg adding 1, then 2 kg adding 1: amount part 0.75, supplier part -0.75, nothing to the gap.
-            cancelling <- maybe (fail "no core") pure (core "kg" (Sides 1 2) (Sides 1 1))
+            cancelling <- maybe (fail "no core") pure (core "kg" Measures{meAmounts = Sides 1 2, meContributions = Sides 1 1})
             let split = part (SplitPart (EmissionSplit cancelling))
                 summary = summarise 2 (Ends 1.0 1.6 1) (parts ++ [split])
             map ptBody (suParts summary) `shouldBe` [ptBody split, Added M.empty 0.5]
@@ -222,7 +222,7 @@ spec = describe "Service.ScoreDifference" $ do
         it "sums the parts beyond the limit, and gives the rest" $ do
             let summary = summarise 2 (Ends 1.0 1.4 1) parts
             map partDelta (suParts summary) `shouldBe` [0.5, -0.2]
-            suOthers summary `shouldBe` Just (1, 0.1)
+            suOthers summary `shouldBe` Just (Others 1 0.1)
             within 1e-12 0.4 (suSum summary)
             within 1e-12 0 (suRest summary)
             let fromZero = summarise 2 (Ends 0 0.4 1) parts

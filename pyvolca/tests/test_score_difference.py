@@ -18,12 +18,16 @@ _BREAD = "00000001-0000-0000-0000-000000000001_00000001-0000-0000-0000-000000000
 _FLOUR = "00000002-0000-0000-0000-000000000001_00000002-0000-0000-0000-000000000002"
 
 
-def _part(line: dict, kind: str, contributions: list, **fields) -> dict:
+def _sides(base, other) -> dict:
+    return {"base": base, "other": other}
+
+
+def _part(line: dict, kind: str, contributions: dict, **fields) -> dict:
     return {
         "line": line,
         "kind": kind,
         "contributions": contributions,
-        "amounts": [None, None],
+        "amounts": _sides(None, None),
         "amountPart": None,
         "supplierPart": None,
         "reason": None,
@@ -50,23 +54,23 @@ ANSWER = {
         _part(
             _tech("electricity"),
             "unsplit",
-            [1.0, 5.0],
-            amounts=[{"amount": 1.0, "unit": "kg"}, {"amount": 1.4, "unit": "kg"}],
+            _sides(1.0, 5.0),
+            amounts=_sides({"amount": 1.0, "unit": "kg"}, {"amount": 1.4, "unit": "kg"}),
             reason="A side draws the line on more than one supplier.",
         ),
         _part(
             {"tag": "OnFlow", "flowName": "carbon dioxide", "compartment": {"name": "air", "sub": None}, "role": {"tag": "BioLine", "direction": "Emission"}},
             "split",
-            [1.0, 1.5],
-            amounts=[{"amount": 1.0, "unit": "kg"}, {"amount": 1.5, "unit": "kg"}],
+            _sides(1.0, 1.5),
+            amounts=_sides({"amount": 1.0, "unit": "kg"}, {"amount": 1.5, "unit": "kg"}),
             amountPart=0.5,
             supplierPart=0.0,
         ),
         _part(
             _tech("flour"),
             "split",
-            [0.5, 0.9],
-            amounts=[{"amount": 2.0, "unit": "kg"}, {"amount": 3.0, "unit": "kg"}],
+            _sides(0.5, 0.9),
+            amounts=_sides({"amount": 2.0, "unit": "kg"}, {"amount": 3.0, "unit": "kg"}),
             amountPart=0.275,
             supplierPart=0.125,
             open={
@@ -118,9 +122,9 @@ def test_the_other_kinds_of_part_and_line_are_read():
     answer = copy.deepcopy(ANSWER)
     answer["others"] = None
     answer["parts"] = [
-        _part({"tag": "OnSupplier", "supplier": "electricity"}, "added", [0.0, 0.5], amounts=[None, {"amount": 0.5, "unit": "kg"}]),
-        _part(_tech("sugar"), "removed", [0.1, 0.0], amounts=[{"amount": 0.2, "unit": "kg"}, None]),
-        _part({"tag": "OnSide", "database": "dep"}, "withheld", [0.3, 0.0], database="dep"),
+        _part({"tag": "OnSupplier", "supplier": "electricity"}, "added", _sides(0.0, 0.5), amounts=_sides(None, {"amount": 0.5, "unit": "kg"})),
+        _part(_tech("sugar"), "removed", _sides(0.1, 0.0), amounts=_sides({"amount": 0.2, "unit": "kg"}, None)),
+        _part({"tag": "OnSide", "database": "dep"}, "withheld", _sides(0.3, 0.0), database="dep"),
     ]
     d = ScoreDifference.from_json(answer)
     added, removed, withheld = d.parts
@@ -131,13 +135,13 @@ def test_the_other_kinds_of_part_and_line_are_read():
 
 
 def test_an_unknown_line_tag_is_refused():
-    odd = {**ANSWER, "parts": [_part({"tag": "OnWhatever", "database": "x"}, "split", [1.0, 2.0])]}
+    odd = {**ANSWER, "parts": [_part({"tag": "OnWhatever", "database": "x"}, "split", _sides(1.0, 2.0))]}
     with pytest.raises(ValueError, match="unknown line tag 'OnWhatever'"):
         ScoreDifference.from_json(odd)
 
 
 def test_an_unknown_part_kind_is_refused():
-    odd = {**ANSWER, "parts": [_part(_tech("flour"), "reshuffled", [1.0, 2.0])]}
+    odd = {**ANSWER, "parts": [_part(_tech("flour"), "reshuffled", _sides(1.0, 2.0))]}
     with pytest.raises(ValueError, match="unknown part kind 'reshuffled'"):
         ScoreDifference.from_json(odd)
 
