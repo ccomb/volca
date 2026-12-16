@@ -45,7 +45,7 @@ import Data.Containers.ListUtils (nubOrd)
 import qualified Data.List as L
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isJust, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 
@@ -75,8 +75,11 @@ data SideLines = SideLines
     -}
     }
 
--- | A link to another database that answers no line of the process.
-data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double, llConversion :: Double}
+{- | A link to another database that answers no line of the process. Its
+conversion is unknown when no loaded database holds its supplier, or when its
+entries disagree on one.
+-}
+data LinkOnlyLine = LinkOnlyLine {llName :: Text, llUnit :: Text, llStored :: Double, llContribution :: Double, llConversion :: Maybe Double}
     deriving (Eq, Show)
 
 -- | A side whose lines are shown, or whose licence withholds them: the database, and the side's end.
@@ -100,8 +103,8 @@ data PartBody
     | SplitPart Split
     | -- | The contributions on each side, and why they are not split.
       Unsplit (Sides Double) UnsplitReason
-    | -- | Signed: minus the base's end, plus the other's.
-      WithheldPart Text Double
+    | -- | The database, and the contributions on each side: the end of the side it withholds, 0 on the other.
+      WithheldPart Text (Sides Double)
     deriving (Eq, Show)
 
 -- | A consumed product's split may open onto its two suppliers; an emission has none.
@@ -147,7 +150,7 @@ partDelta part = case ptBody part of
     Removed _ c -> negate c
     SplitPart split -> difference (coreContributions (splitCore split))
     Unsplit contributions _ -> difference contributions
-    WithheldPart _ delta -> delta
+    WithheldPart _ contributions -> difference contributions
   where
     difference :: Sides Double -> Double
     difference (Sides c0 c1) = c1 - c0
@@ -163,11 +166,11 @@ the base supplier's, when the two have a common basis.
 explain :: (Sides ProcessAt -> Maybe Double) -> Sides Side -> [Part]
 explain scaleOf sides = filter (not . addsNothing . ptBody) $ case sides of
     Sides (Shown base) (Shown other) -> paired scaleOf (Sides base other)
-    Sides base other -> alone Removed negate base ++ alone Added id other
+    Sides base other -> alone Removed (`Sides` 0) base ++ alone Added (Sides 0) other
 
--- | A side read alone: its lines all gone or all new, or its withheld end.
-alone :: (M.Map Text Double -> Double -> PartBody) -> (Double -> Double) -> Side -> [Part]
-alone _ sign (Withheld database end) = [Part (WholeSide database) (WithheldPart database (sign end))]
+-- | A side read alone: its lines all gone or all new, or its withheld end on its own side.
+alone :: (M.Map Text Double -> Double -> PartBody) -> (Double -> Sides Double) -> Side -> [Part]
+alone _ onSide (Withheld database end) = [Part (WholeSide database) (WithheldPart database (onSide end))]
 alone kind _ (Shown lines') = map (oneSided kind) (map (groupReading lines') (slGroups lines') ++ M.elems (linkReadings lines'))
 
 -- | A line as the split reads it, from a group of lines or from a link that answers none.
@@ -211,8 +214,8 @@ linkReadings lines' = M.mapWithKey reading (slLinkOnly lines')
             , rdKind = Consumed
             , rdAmounts = M.singleton (llUnit l) (llStored l * slPerUnit lines')
             , rdContribution = llContribution l
-            , rdDraws = [(supplier, llConversion l)]
-            , rdAllDraw = True
+            , rdDraws = [(supplier, conversion) | Just conversion <- [llConversion l]]
+            , rdAllDraw = isJust (llConversion l)
             }
 
 oneSided :: (M.Map Text Double -> Double -> PartBody) -> Reading -> Part
@@ -290,7 +293,7 @@ addsNothing = \case
     Removed _ c -> c == 0
     SplitPart split -> amountPart (splitCore split) == 0 && supplierPart (splitCore split) == 0
     Unsplit (Sides c0 c1) _ -> c0 == c1
-    WithheldPart _ delta -> delta == 0
+    WithheldPart _ (Sides c0 c1) -> c0 == c1
 
 -- | The two ends of a level, the other's already scaled, and that scale.
 data Ends = Ends {enBase :: Double, enOther :: Double, enScale :: Double}

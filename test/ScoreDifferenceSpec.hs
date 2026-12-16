@@ -184,11 +184,11 @@ spec = describe "Service.ScoreDifference" $ do
         it "pairs links that answer no line by their supplier" $ do
             let grid = ProcessAt "x" "grid"
                 heat = ProcessAt "x" "heat"
-                linked stored contribution = LinkOnlyLine "electricity" "kWh" stored contribution 1
+                linked stored contribution = LinkOnlyLine "electricity" "kWh" stored contribution (Just 1)
                 links =
                     Sides
                         ((side [] [] []){slLinkOnly = M.fromList [(grid, linked 2 0.5)]})
-                        ((side [] [] []){slLinkOnly = M.fromList [(grid, linked 3 1.2), (heat, LinkOnlyLine "heat" "MJ" 1 0.4 1)]})
+                        ((side [] [] []){slLinkOnly = M.fromList [(grid, linked 3 1.2), (heat, LinkOnlyLine "heat" "MJ" 1 0.4 (Just 1))]})
             case explain atScaleOne (shown links) of
                 [Part (OnLink "electricity") (SplitPart (TechSplit k Nothing)), Part (OnLink "heat") (Added amounts 0.4)] -> do
                     within 1e-12 0.325 (amountPart k)
@@ -198,7 +198,7 @@ spec = describe "Service.ScoreDifference" $ do
         it "gives a withheld side as one part and the other side lines as added" $ do
             let other = side [group "steel" input [("kg", 2)] [0], group "zinc" input [("kg", 1)] [1]] [(0, 1.0), (1, 0.5)] []
                 parts = explain atScaleOne (Sides (Withheld "lic" 2.0) (Shown other))
-            map ptBody parts `shouldBe` [WithheldPart "lic" (-2.0), Added (M.fromList [("kg", 2)]) 1.0, Added (M.fromList [("kg", 1)]) 0.5]
+            map ptBody parts `shouldBe` [WithheldPart "lic" (Sides 2.0 0), Added (M.fromList [("kg", 2)]) 1.0, Added (M.fromList [("kg", 1)]) 0.5]
             take 1 (map ptLine parts) `shouldBe` [WholeSide "lic"]
 
     describe "summary" $ do

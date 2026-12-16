@@ -136,6 +136,7 @@ library
                      , API.Types.Formula
                      , API.Types.Impacts
                      , API.Types.MonteCarlo
+                     , API.Types.ScoreDifference
                      , API.Types.MethodComparison
                      , API.Types.MethodEdit
                      , API.JsonOptions

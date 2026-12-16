@@ -9,12 +9,17 @@ electricity that no line of its bread states.
 -}
 module ScoreDifferenceRouteSpec (spec) where
 
-import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, solutionWithDeps, supplierAnswers)
+import API.Routes (LinePlace (..), PanelAsk (..), ScoreLines (..), SupplierAnswer (..), SupplierFrame (..), activityLCIABatchH, emissionsOnLines, linePlaces, loadCollection, requireDatabaseByName, scoreDifferenceH, solutionWithDeps, supplierAnswers)
+import API.Types (LCIABatchResult (..), LCIAResult (..))
+import API.Types.ScoreDifference (DifferenceEnd (..), DifferencePart (..), OpenedProcess (..), PartKind (..), PartLine (..), PartOpening (..), ScoreDifference (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Control.Monad (forM_)
 import Control.Monad.IO.Class (liftIO)
+import Data.Aeson (encode)
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.List (find, isInfixOf)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -22,14 +27,17 @@ import Database.Manager (CollectionName (..), DatabaseManager, getMergedUnitConf
 import Matrix (referenceSign)
 import Method.Mapping (LongTermMode (..))
 import qualified ReducedModel as RM
-import ScoreDifferenceFixture (aBread, aDE, aFR, differenceManager, pBread, pElectricity)
+import ScoreDifferenceFixture (aBin, aBread, aBreadM, aBreadT, aDE, aFR, aFlour, aLoaf, aSandwich, differenceManager, licencedDifferenceManager, pBread, pBreadM, pBreadT, pElectricity, pFlour, pLoaf, pSandwich, pWaste)
 import Servant (ServerError (..), runHandler)
 import Test.Hspec
 import TestHelpers (withinTolerance)
 import Types
 
 spec :: Spec
-spec = describe "the places of a process score" $ do
+spec = placesSpec >> scoreDifferenceSpec
+
+placesSpec :: Spec
+placesSpec = describe "the places of a process score" $ do
     it "places a link that answers no line as its supplier, the places adding up to the score" $ do
         manager <- differenceManager
         places <- answer manager (placesOf "bakery2" (aBread, pBread))
@@ -79,6 +87,171 @@ spec = describe "the places of a process score" $ do
             -- « Climate change, located », then « Climate change ».
             scores `shouldSatisfy` ((== 1) . length)
             zipWith (\s e -> (s, withinTolerance (1e-9 * max 1 (abs e)) e s)) sums (concat scores) `shouldBe` map (,True) (concat scores)
+
+scoreDifferenceSpec :: Spec
+scoreDifferenceSpec = describe "why two scores differ" $ do
+    it "splits the gap between two releases of a process so that the parts add up to it" $ do
+        manager <- differenceManager
+        answered <- differenceOf manager climate ("bakery", bread) ("bakery2", bread) Nothing
+        scores <- mapM (\db -> batchScore manager db bread climate) ["bakery", "bakery2"]
+        let batchGap = sum (zipWith (*) [-1, 1] scores)
+        (sdGap answered, near 5.4 (sdGap answered), withinTolerance 1e-12 batchGap (sdGap answered)) `shouldBe` (sdGap answered, True, True)
+        flour' <- partOn (flowNamed "flour") answered
+        (dpKind flour', near 0.275 <$> dpAmountPart flour', near 0.125 <$> dpSupplierPart flour') `shouldBe` (Split, Just True, Just True)
+        let links = [p | p <- sdParts answered, OnSupplier _ <- [dpLine p]]
+        map (\p -> (dpKind p, zipWith near [0, 0.5] (dpContributions p))) links `shouldBe` [(Added, [True, True])]
+
+    it "gives a zero supplier part for a supplier two processes share" $ do
+        manager <- differenceManager
+        -- The two breads of the later release buy the same flour, the second per tonne.
+        answered <- differenceOf manager climate ("bakery2", bread) ("bakery2", (aBreadT, pBreadT)) Nothing
+        flour' <- partOn (flowNamed "flour") answered
+        (dpKind flour', (< 1e-12) . abs <$> dpSupplierPart flour', isJust (dpOpen flour')) `shouldBe` (Split, Just True, False)
+
+    it "negates the parts when the sides swap, rescaled" $ do
+        manager <- differenceManager
+        forward <- differenceOf manager climate ("bakery2", bread) ("bakery2", (aBreadT, pBreadT)) Nothing
+        swapped <- differenceOf manager climate ("bakery2", (aBreadT, pBreadT)) ("bakery2", bread) Nothing
+        (near 0.001 (sdScale forward), near 1000 (sdScale swapped)) `shouldBe` (True, True)
+        -- A part per kilogram of the base is, per tonne of the swapped base, a thousand times the opposite.
+        let deltas answered = M.fromList [(encode (dpLine p), delta p) | p <- sdParts answered]
+            agree a b = abs (a * sdScale swapped + b) <= 1e-12 * max 1 (abs b)
+        (M.size (deltas forward) > 1, M.keys (deltas forward)) `shouldBe` (True, M.keys (deltas swapped))
+        M.elems (M.intersectionWith agree (deltas forward) (deltas swapped)) `shouldSatisfy` and
+
+    it "refuses two processes with no common basis" $ do
+        manager <- differenceManager
+        (code, body) <- refused manager (ask climate ("bakery2", bread) ("bakery2", (aBreadM, pBreadM)) Nothing)
+        (code, "kg and m3 measure different things" `isInfixOf` body) `shouldBe` (422, True)
+
+    it "gives no part between a process and itself" $ do
+        manager <- differenceManager
+        answered <- differenceOf manager climate ("bakery", bread) ("bakery", bread) Nothing
+        (length (sdParts answered), sdGap answered, sdRest answered) `shouldBe` (0, 0, 0)
+
+    it "opens supplier pairs down two levels, each level exact" $ do
+        manager <- differenceManager
+        let sandwiches = (("bakery", (aSandwich, pSandwich)), ("bakery2", (aSandwich, pSandwich)))
+        top <- uncurry (differenceOf manager climate) sandwiches Nothing
+        breads <- partOn (opensOn bread) top
+        level1 <- openedBy manager climate sandwiches breads
+        flours <- partOn (opensOn flour) level1
+        level2 <- openedBy manager climate sandwiches flours
+        [(near b (deScore (sdBase l)), near o (deScore (sdOther l))) | (l, (b, o)) <- zip [level1, level2] [(2.5, 7.9), (0.25, 0.3)]] `shouldBe` replicate 2 (True, True)
+
+    it "opens a supplier pair in another database under a located method" $ do
+        manager <- differenceManager
+        let breads = (("bakery", bread), ("bakery2", bread))
+        top <- uncurry (differenceOf manager located) breads Nothing
+        -- The bread's electricity draws on two suppliers, so its part is not split and offers no pair to open.
+        electricity <- partOn (flowNamed "electricity") top
+        (dpKind electricity, isJust (dpOpen electricity)) `shouldBe` (Unsplit, False)
+        -- The French electricity against the German one: column 1 of the grid is German, that of the bakery is not.
+        opened <- uncurry (differenceOf manager located) breads (Just (("grid", (aFR, pElectricity)), ("grid", (aDE, pElectricity))))
+        (near 3 (deScore (sdBase opened)), near 50 (deScore (sdOther opened)), near 47 (sdGap opened)) `shouldBe` (True, True, True)
+
+    it "opens a treatment as a supplier" $ do
+        manager <- differenceManager
+        let loaves = (("bakery", (aLoaf, pLoaf)), ("bakery2", (aLoaf, pLoaf)))
+        top <- uncurry (differenceOf manager climate) loaves Nothing
+        bins <- partOn (opensOn (aBin, pWaste)) top
+        opened <- openedBy manager climate loaves bins
+        (near 2 (deScore (sdBase opened)), near 3 (deScore (sdOther opened))) `shouldBe` (True, True)
+
+    it "refuses a pair to open named on one side only" $ do
+        manager <- differenceManager
+        refusal <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) (Just "bakery2") (Just "model") (Just (UUID.toText climate)) Nothing Nothing (Just "bakery") (Just (processIdText flour)) Nothing Nothing)
+        refusal `shouldBe` (400, "Name the pair to open on both sides, or neither.")
+
+    it "refuses a pair to open off the path of its root" $ do
+        manager <- differenceManager
+        -- The bakery's bread draws on the bakery and the grid, never on the later release.
+        refusal <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery2", flour), ("bakery2", flour))))
+        refusal `shouldBe` (422, "bakery2 is not on the path of bakery.")
+
+    it "refuses an unknown category and a scoring set" $ do
+        manager <- differenceManager
+        unknown <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing (Just "model") (Just (UUID.toText (UUID.fromWords 9 9 9 9))) Nothing Nothing Nothing Nothing Nothing Nothing)
+        total <- refused manager (scoreDifferenceH "bakery" (processIdText bread) (Just (processIdText bread)) Nothing (Just "model") (Just "Single") Nothing Nothing Nothing Nothing Nothing Nothing)
+        (unknown, total) `shouldBe` ((404, "00000009-0000-0009-0000-000900000009 is not an impact category of model."), (400, "The difference is split for one impact category; a scoring set's total is not split."))
+
+    it "withholds a side whose licence keeps its lines" $ do
+        manager <- licencedDifferenceManager
+        answered <- differenceOf manager climate ("bakery", bread) ("bakery2", bread) Nothing
+        [dpDatabase p | p <- sdParts answered, dpKind p == Withheld] `shouldBe` [Just "bakery2"]
+  where
+    bread, flour :: (UUID.UUID, UUID.UUID)
+    bread = (aBread, pBread)
+    flour = (aFlour, pFlour)
+    climate, located :: UUID.UUID
+    climate = UUID.fromWords 7 0 0 1
+    located = UUID.fromWords 7 0 0 2
+
+type Named = (Text, (UUID.UUID, UUID.UUID))
+
+-- | The route's answer for two processes and a category of the « model » collection, and a pair to open.
+ask :: UUID.UUID -> Named -> Named -> Maybe (Named, Named) -> AppM ScoreDifference
+ask category (db, p) (otherDb, otherP) toOpen =
+    scoreDifferenceH db (processIdText p) (Just (processIdText otherP)) (Just otherDb) (Just "model") (Just (UUID.toText category)) Nothing Nothing (fst . fst <$> toOpen) (processIdText . snd . fst <$> toOpen) (fst . snd <$> toOpen) (processIdText . snd . snd <$> toOpen)
+
+{- | The answer, failing the test unless its parts and rest add up to its gap,
+and what no part accounts for is within the bound every level keeps.
+-}
+differenceOf :: DatabaseManager -> UUID.UUID -> Named -> Named -> Maybe (Named, Named) -> IO ScoreDifference
+differenceOf manager category base other toOpen = do
+    answered <- answer manager (ask category base other toOpen)
+    let bound = 1e-9 * max 1 (abs (sdGap answered))
+        within x = abs x <= bound
+    (sdRest answered, within (sdRest answered), within (sdSum answered + sdRest answered - sdGap answered), within (deScore (sdOther answered) - deScore (sdBase answered) - sdGap answered))
+        `shouldBe` (sdRest answered, True, True, True)
+    pure answered
+
+{- | The level a part opens, on the same roots, failing the test unless its gap
+times the part's factor gives back the part's supplier part.
+-}
+openedBy :: DatabaseManager -> UUID.UUID -> (Named, Named) -> DifferencePart -> IO ScoreDifference
+openedBy manager category (base, other) part = do
+    opening <- maybe (fail "the part opens no pair") pure (dpOpen part)
+    supplier <- maybe (fail "the part is not split") pure (dpSupplierPart part)
+    sides <- traverse named [poBase opening, poOther opening]
+    opened <- differenceOf manager category base other (Just (head sides, last sides))
+    (supplier, abs (poFactor opening * sdGap opened - supplier) <= 1e-9 * max 1 (abs supplier)) `shouldBe` (supplier, True)
+    pure opened
+  where
+    named :: OpenedProcess -> IO Named
+    named o = case mapM UUID.fromText (T.splitOn "_" (oprProcessId o)) of
+        Just [act, prod] -> pure (oprDatabase o, (act, prod))
+        _ -> fail ("not a process id: " <> T.unpack (oprProcessId o))
+
+-- | The one part a test names, or a failed test.
+partOn :: (DifferencePart -> Bool) -> ScoreDifference -> IO DifferencePart
+partOn wanted answered = maybe (fail "no such part") pure (find wanted (sdParts answered))
+
+flowNamed :: Text -> DifferencePart -> Bool
+flowNamed name p = case dpLine p of
+    OnFlow flowName _ _ -> flowName == name
+    OnSupplier _ -> False
+    OnSide _ -> False
+
+-- | A part whose base supplier to open is this process.
+opensOn :: (UUID.UUID, UUID.UUID) -> DifferencePart -> Bool
+opensOn key p = (oprProcessId . poBase <$> dpOpen p) == Just (processIdText key)
+
+delta :: DifferencePart -> Double
+delta p = sum (zipWith (*) [-1, 1] (dpContributions p))
+
+near :: Double -> Double -> Bool
+near expected = withinTolerance (1e-9 * max 1 (abs expected)) expected
+
+-- | A process's « model » score for one category, as the batch route gives it.
+batchScore :: DatabaseManager -> Text -> (UUID.UUID, UUID.UUID) -> UUID.UUID -> IO Double
+batchScore manager db p category = do
+    result <- answer manager (activityLCIABatchH db (processIdText p) (CollectionName "model") (PanelAsk Nothing IncludeLongTerm WithoutLines Nothing))
+    maybe (fail "no such category") (pure . lrScore) (find ((== category) . lrMethodId) (lbrResults result))
+
+-- | The status and body a handler refuses with.
+refused :: DatabaseManager -> AppM a -> IO (Int, String)
+refused manager handler = runHandler (runApp (envOf manager) handler) >>= either (\e -> pure (errHTTPCode e, BSL.unpack (errBody e))) (const (fail "answered"))
 
 -- | The process of an activity and product, or a failed test.
 interned :: Database -> (UUID.UUID, UUID.UUID) -> AppM ProcessId

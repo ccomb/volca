@@ -1689,6 +1689,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetConsumers -> withDb dbManager rid args $ callGetConsumers (DM.managerGeographies dbManager) presets rid args
     R.CompareImpacts -> callCompareImpacts dbManager rid args
     R.CompareActivities -> withDb dbManager rid args $ callCompareActivities dbManager rid args
+    R.ExplainScoreDifference -> pure (toolError rid "explain_score_difference is not served over MCP yet; ask the REST route GET /db/{dbName}/activity/{processId}/score-difference.")
     R.CompareDatabases -> withDb dbManager rid args $ callCompareDatabases dbManager rid args
     R.CompareMethodCollections -> callCompareMethodCollections dbManager rid args
     R.ProfileMethodCollection -> callProfileMethodCollection dbManager rid args

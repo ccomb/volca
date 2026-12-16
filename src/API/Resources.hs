@@ -114,6 +114,7 @@ data Resource
     | CountSearchMatches
     | CompareImpacts
     | CompareActivities
+    | ExplainScoreDifference
     | CompareDatabases
     | CompareMethodCollections
     | ProfileMethodCollection
@@ -235,6 +236,7 @@ resourceMutates r = case r of
     CountSearchMatches -> False
     CompareImpacts -> False
     CompareActivities -> False
+    ExplainScoreDifference -> False
     CompareDatabases -> False
     CompareMethodCollections -> False
     ProfileMethodCollection -> False
@@ -285,6 +287,8 @@ resourceNeeds r = case r of
     GetSupplyChain -> Just ReadInventory
     GetConsumers -> Just ReadInventory
     CompareActivities -> Just ReadInventory
+    -- A side whose licence keeps its lines is given as its score alone.
+    ExplainScoreDifference -> Nothing
     CompareDatabases -> Just ReadInventory
     -- Their gaps and offenders quote amounts.
     GetGapReport -> Just ReadInventory
@@ -397,6 +401,7 @@ resourceUsage r = case r of
     GetScoreContributingActivities -> Just Contributing
     CompareImpacts -> Just Comparing
     CompareActivities -> Just Comparing
+    ExplainScoreDifference -> Just Scoring
     -- A whole database against another, no process asked about.
     CompareDatabases -> Nothing
     GetGapReport -> Nothing
@@ -511,6 +516,7 @@ apiPath r = case r of
     CountSearchMatches -> Just (GET, ["db", "{dbName}", "search-counts"])
     CompareImpacts -> Nothing -- MCP-only audit tool: cross-DB diff, no canonical HTTP route
     CompareActivities -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "compare"])
+    ExplainScoreDifference -> Just (GET, ["db", "{dbName}", "activity", "{processId}", "score-difference"])
     CompareDatabases -> Just (GET, ["db", "{dbName}", "compare"])
     CompareMethodCollections -> Just (GET, ["method-collections", "{collection}", "compare"])
     ProfileMethodCollection -> Just (GET, ["method-collections", "{collection}", "profile"])
@@ -600,6 +606,7 @@ mcpName r = case r of
     CountSearchMatches -> "count_search_matches"
     CompareImpacts -> "compare_impacts"
     CompareActivities -> "compare_activities"
+    ExplainScoreDifference -> "explain_score_difference"
     CompareDatabases -> "compare_databases"
     CompareMethodCollections -> "compare_method_collections"
     ProfileMethodCollection -> "profile_method_collection"
@@ -1047,6 +1054,21 @@ description r = case r of
         \synonym pairs in data/flows.csv or a regenerated chem_synonyms snapshot. \
         \Each side carries 'probable_misses' (see get_impacts) and 'basis' (see \
         \score_activity)."
+    ExplainScoreDifference ->
+        "LCA / ACV: why two processes' scores differ for one impact category, \
+        \line by line. The gap (other's score minus base's, the other put per \
+        \one unit of the base's reference product: 'scale') is split onto the \
+        \lines the two processes pair, as compare_activities pairs them. A line \
+        \drawn in one unit on both sides splits into 'amountPart' (what its \
+        \change of amount makes, at the mean weight) and 'supplierPart' (what \
+        \its supplier's change of score makes, at the mean amount); otherwise it \
+        \is 'unsplit' with its 'reason', or 'added' or 'removed'. The parts and \
+        \'rest' add up to 'gap'; the largest come first, up to 'limit', the \
+        \others summed in 'others'. A split consumed product whose two suppliers \
+        \differ carries 'open': ask again with that pair to split the two \
+        \suppliers' own gap, weighed on the same two roots; 'factor' times that \
+        \gap gives back the part's supplierPart. A side whose licence keeps its \
+        \lines is one 'withheld' part."
     CompareActivities ->
         "LCA / ACV: compare two processes line by line: lines only one has, \
         \lines whose amount or unit differ. Other process \
@@ -1934,6 +1956,17 @@ params r = case r of
         , Param "method_id_b" "string" Required "Impact category UUID for the B side"
         , Param "collection_b" "string" Optional "Method collection for the B side; this instance's default method collection when omitted, which 'basis' names."
         , Param "top_flows" "integer" Optional "Per-side flow drill-down depth (default 10)"
+        ]
+    ExplainScoreDifference ->
+        [ pDatabase
+        , pProcessId
+        , Param "other_process_id" "string" Required "Process ID of the process to explain the base's score against (activityUUID_productUUID format)"
+        , Param "method" "string" Required "Impact category UUID, of the method collection; a scoring set's total is not split"
+        , Param "other_database" "string" Optional "Loaded database holding that process, when it is not this one"
+        , pScoringCollection
+        , pLimit "How many parts to list, largest first; the others are summed in 'others' (default 10 over MCP, 20 on the REST route)"
+        , pExcludeLongTerm
+        , Param "open" "object" Optional "The pair of suppliers a part's 'open' names, as {base: {database, process_id}, other: {database, process_id}}: both sides or neither. The two roots stay the processes named above."
         ]
     CompareActivities ->
         [ pDatabase

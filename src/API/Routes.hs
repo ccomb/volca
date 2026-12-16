@@ -14,8 +14,9 @@ import API.DatabaseHandlers (explainCFToAPI, explainedFlowAPI, simpleAction)
 import qualified API.DatabaseHandlers as DBHandlers
 import qualified API.MethodEditHandlers as MethodEdit
 import qualified API.OpenApi
-import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
+import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), PairRefusal, ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), Quantity (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
 import qualified API.Types.MonteCarlo as MC
+import qualified API.Types.ScoreDifference as SD
 import App.Env (AppEnv (..), AppM, counted, countedEach, httpOrigin, runApp, withScoringSlot)
 import qualified Builtin
 import Config (DatabaseConfig (..))
@@ -25,7 +26,7 @@ import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent.STM (readTVarIO)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (evaluate)
-import Control.Monad (forM, forM_, mfilter, unless, void, when, zipWithM)
+import Control.Monad (forM, forM_, mfilter, unless, void, when, zipWithM, (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (asks)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
@@ -35,7 +36,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isAscii, isControl)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers)
-import Data.Foldable (asum)
+import Data.Foldable (asum, toList)
 import Data.Indexing (groupInOrder)
 import Data.Int (Int32)
 import qualified Data.JournalFile as JournalFile (Source)
@@ -100,6 +101,7 @@ import qualified Service.Aggregate as Agg
 import Service.Catalogue (PageWindow (..), catalogueDefaultLimit, catalogueEntries, catalogueFingerprint, cataloguePage)
 import qualified Service.Compare as Compare
 import qualified Service.CompareMethods as CompareMethods
+import qualified Service.ScoreDifference as Diff
 import SharedSolver (Reached (..), SharedSolver)
 import qualified SharedSolver
 import SubstanceRegistry (casText, validCas)
@@ -164,6 +166,7 @@ type LCAAPI =
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "supply-chain" :> "consumers" :> QueryParam "of" Text :> QueryParam "min-quantity" Double :> ReqBody '[JSON] SubstitutionRequest :> Post '[JSON] ChainConsumers
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "path-to" :> QueryParam "target" Text :> QueryParam "target-id" Text :> ReqBody '[JSON] SubstitutionRequest :> Post '[JSON] Value
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "compare" :> QueryParam "other_process_id" Text :> QueryParam "other_database" Text :> Get '[JSON] ActivityComparison
+                :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "score-difference" :> QueryParam "other_process_id" Text :> QueryParam "other_database" Text :> QueryParam "collection" Text :> QueryParam "method" Text :> QueryParam "limit" Int :> QueryParam "exclude-long-term" Bool :> QueryParam "open_database" Text :> QueryParam "open_process_id" Text :> QueryParam "other_open_database" Text :> QueryParam "other_open_process_id" Text :> Get '[JSON] SD.ScoreDifference
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "changes-present" :> ReqBody '[JSON] ChangesQuery :> Post '[JSON] ChangesPresence
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "apply-changes" :> ReqBody '[JSON] ChangesQuery :> Post '[JSON] ChangesApplied
                 :<|> "db" :> Capture "dbName" Text :> "activity" :> Capture "processId" Text :> "contributing-flows" :> Capture "collection" DM.CollectionName :> Capture "methodId" Text :> QueryParam "by_substance" Bool :> QueryParam "limit" Int :> QueryParam "cover_percent" Double :> QueryParam "exclude-long-term" Bool :> Get '[JSON] ContributingFlowsResult
@@ -1188,6 +1191,261 @@ withLines lines' result =
                 [ExchangeContribution{ecPosition = n, ecContribution = c, ecSharePct = if lrScore result /= 0 then c / lrScore result * 100 else 0} | (n, c) <- lines']
         }
 
+{- | Why two processes' scores differ for one impact category, split onto their
+lines; with a pair to open, why two of their suppliers' scores differ, weighed
+on the two roots' paths. Each root is solved as the batch route solves it, so
+the two ends are the scores a batch gives.
+-}
+scoreDifferenceH :: Text -> Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Int -> Maybe Bool -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM SD.ScoreDifference
+scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCategory mLimit mExcludeLT mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess = do
+    otherProcess <- requiredQuery "other_process_id" mOtherProcess
+    collectionName <- DM.CollectionName <$> requiredQuery "collection" mCollection
+    category <- requiredQuery "method" mCategory
+    toOpen <- either badRequest pure (pairToOpen mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess)
+    let otherDb = fromMaybe dbName mOtherDb
+        opened = maybe (Compare.Sides Nothing Nothing) (fmap Just) toOpen
+    counted Scoring dbName (ProcessKey processIdText) . counted Scoring otherDb (ProcessKey otherProcess) $ do
+        (methods, sets) <- loadCollection collectionName
+        method <- categoryOf collectionName category methods sets
+        let ltMode = longTermModeFromExclude (fromMaybe False mExcludeLT)
+        levels <- traverse (levelAt collectionName method ltMode) (Compare.Sides (Diff.ProcessAt dbName processIdText, Compare.baseSide opened) (Diff.ProcessAt otherDb otherProcess, Compare.otherSide opened))
+        unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
+        scale <- either (unprocessable . noCommonBasis) pure (Compare.perBaseUnit unitCfg (fmap lvProcess levels))
+        sides <- traverse (uncurry sideAt) (Compare.Sides (1, Compare.baseSide levels) (scale, Compare.otherSide levels))
+        scaleOf <- supplierScales unitCfg sides
+        let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
+        pure (differenceAnswer method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
+  where
+    noCommonBasis :: PairRefusal -> Text
+    noCommonBasis refusal = "The two scores have no common basis: " <> Compare.pairRefusalSentence refusal <> "."
+
+requiredQuery :: Text -> Maybe a -> AppM a
+requiredQuery name = maybe (badRequest ("Missing required '" <> name <> "' query parameter")) pure
+
+-- | The pair to open, named on both sides or on neither.
+pairToOpen :: Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Either Text (Maybe (Compare.Sides Diff.ProcessAt))
+pairToOpen db process otherDb otherProcess
+    | all isNothing [db, process, otherDb, otherProcess] = Right Nothing
+    | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (Compare.Sides <$> (Diff.ProcessAt <$> db <*> process) <*> (Diff.ProcessAt <$> otherDb <*> otherProcess))
+
+-- | The impact category a request names by its id; a scoring set's total is not one.
+categoryOf :: DM.CollectionName -> Text -> [Method] -> [ScoringSet] -> AppM Method
+categoryOf collectionName category methods sets
+    | Just method <- find ((== category) . UUID.toText . methodId) methods = pure method
+    | any (\s -> ssName s == category || M.member category (ssScores s)) sets =
+        badRequest "The difference is split for one impact category; a scoring set's total is not split."
+    | otherwise = throwError err404{errBody = BSL.fromStrict (T.encodeUtf8 (category <> " is not an impact category of " <> DM.unCollectionName collectionName <> "."))}
+
+-- | Why a database's lines cannot be weighed on a root's path.
+notOnPath :: Text -> Text -> Text
+notOnPath database root = database <> " is not on the path of " <> root <> "."
+
+{- | One side of a level: the process whose lines are split, read in its own
+database on its root's path, and its end, its score for one unit of its
+reference product.
+-}
+data Level = Level
+    { lvFrame :: SupplierFrame
+    , lvProcess :: Compare.ProcessIn
+    , lvEnd :: Double
+    }
+
+{- | A root, or the supplier opened on its path. The root's end is the score a
+batch gives it; an opened supplier's is the score of one more unit of it on the
+root's path, signed as a demand.
+-}
+levelAt :: DM.CollectionName -> Method -> LongTermMode -> (Diff.ProcessAt, Maybe Diff.ProcessAt) -> AppM Level
+levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) = do
+    dbManager <- asks aeDbManager
+    (db, solver) <- requireDatabaseByName rootName
+    (root, activity) <- resolveOrThrow db rootText
+    sol <- crossDBSolutionFor rootName db solver root Nothing >>= liftIO . Impact.withLongTermPolicy dbManager ltMode
+    checked <- checkedFor (activityName activity) SeeDetailedScores sol
+    let frame = SupplierFrame{sfName = rootName, sfRootName = rootName, sfDatabase = db, sfSolver = solver, sfCollection = collectionName, sfMethods = [method], sfLongTerm = ltMode, sfRoot = sol}
+    case toOpen of
+        Nothing -> Level frame <$> processIn db rootText <*> (oneScore =<< methodScores frame checked)
+        Just (Diff.ProcessAt openedName openedText) -> do
+            (openedDb, openedSolver) <- requireDatabaseByName openedName
+            (opened, _) <- resolveOrThrow openedDb openedText
+            let moved = frame{sfName = openedName, sfDatabase = openedDb, sfSolver = openedSolver}
+            answered <- supplierAnswers moved [] [RM.Within opened]
+            score <- oneScore (concatMap (saScores . snd) answered)
+            Level moved <$> processIn openedDb openedText <*> pure (Matrix.referenceSign openedDb opened * score)
+  where
+    processIn :: Database -> Text -> AppM Compare.ProcessIn
+    processIn db = either throwServiceError pure . Compare.resolveProcess db
+
+-- | The one score of a frame that holds one method.
+oneScore :: [Double] -> AppM Double
+oneScore = \case
+    [score] -> pure score
+    scores -> scoringError ("One score was expected for one impact category, not " <> T.pack (show (length scores)) <> ".")
+
+-- | A side whose lines its database's licence shows, or its end alone. @scale@ puts it per one unit of the base's reference product.
+sideAt :: Double -> Level -> AppM Diff.Side
+sideAt scale level = do
+    licence <- DBHandlers.servedLicence (sfName (lvFrame level))
+    if all (granted licence) [SeeDetailedScores, ReadInventory]
+        then Diff.Shown <$> sideLines scale level
+        else pure (Diff.Withheld (sfName (lvFrame level)) (scale * lvEnd level))
+
+{- | The lines of a level's process, their contributions and suppliers. A link
+that answers no line keeps its stored amount, though 'linePlaces' leaves out
+one whose supplier no loaded database holds.
+-}
+sideLines :: Double -> Level -> AppM Diff.SideLines
+sideLines scale Level{lvFrame = frame, lvProcess = p} = do
+    unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
+    column <- either unprocessable pure (RM.column unitCfg db process)
+    places <- linePlaces frame process
+    held <- M.fromList . catMaybes <$> traverse (\s -> fmap (s,) <$> supplierHeld unitCfg db s) (nubOrd (map fst (RM.columnTechnosphere column)))
+    links <- either unprocessable pure (linkOnlyLines (sfName frame) db held places column)
+    pure
+        Diff.SideLines
+            { Diff.slGroups = Compare.linesOf p
+            , -- One method in the frame, so one score per place.
+              Diff.slContributionAt = M.fromList [(n, scale * sum scores) | (AtLine n, (_, scores)) <- M.toList places]
+            , Diff.slSupplierAt = M.fromList [(n, (supplierAt (sfName frame) db s, RM.entryFactor e * worth)) | (s, e) <- RM.columnTechnosphere column, Just n <- [RM.entryLine e], Just (worth, _) <- [M.lookup s held]]
+            , Diff.slLinkOnly = M.map (\l -> l{Diff.llContribution = scale * Diff.llContribution l}) links
+            , Diff.slPerUnit = scale * Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
+            }
+  where
+    db :: Database
+    db = Compare.inDatabase p
+    process :: ProcessId
+    process = Compare.inProcessId p
+
+-- | A supplier as a process of a loaded database.
+supplierAt :: Text -> Database -> RM.Supplier -> Diff.ProcessAt
+supplierAt levelName db s = Diff.ProcessAt (supplierDatabase levelName s) (supplierText db s)
+
+{- | What one unit of a line drawn on a supplier is worth in the supplier's end,
+before the line's own factor, and the supplier's name; nothing when no loaded
+database holds it, as 'supplierAnswers' leaves it out.
+-}
+supplierHeld :: UnitConfig -> Database -> RM.Supplier -> AppM (Maybe (Double, Text))
+supplierHeld unitCfg db = \case
+    RM.Within p -> pure (Just (Matrix.referenceSign db p, activityName (dbActivities db V.! fromIntegral p)))
+    RM.Elsewhere name key unit -> do
+        depLookup <- asks (DM.mkDepSolverLookup . aeDbManager)
+        liftIO (depLookup name) >>= \case
+            Nothing -> pure Nothing
+            Just (depDb, _) -> do
+                found <- either unprocessable pure (Matrix.inSupplierUnit unitCfg name depDb (uncurry ProcessRef key) (StatedAmount unit 1))
+                pure ((\(p, conversion) -> (conversion * Matrix.referenceSign depDb p, activityName (dbActivities depDb V.! fromIntegral p))) <$> found)
+
+{- | The links of a column that answer no line, by their supplier: the amount
+'RM.column' stores, and the contribution 'linePlaces' gives, 0 when it leaves
+the link out. Two links to one supplier in two units are refused: neither unit
+reads as the other's.
+-}
+linkOnlyLines :: Text -> Database -> M.Map RM.Supplier (Double, Text) -> M.Map LinePlace (Double, [Double]) -> RM.Column -> Either Text (M.Map Diff.ProcessAt Diff.LinkOnlyLine)
+linkOnlyLines levelName db held places column =
+    traverse singleLink (M.fromListWith (<>) [(supplierAt levelName db s, [lineOf s es]) | (s, es) <- M.toList bySupplier])
+  where
+    bySupplier :: M.Map RM.Supplier [RM.Entry]
+    bySupplier = M.fromListWith (<>) [(s, [e]) | (s, e) <- RM.columnTechnosphere column, isNothing (RM.entryLine e)]
+
+    lineOf :: RM.Supplier -> [RM.Entry] -> Diff.LinkOnlyLine
+    lineOf s es =
+        Diff.LinkOnlyLine
+            { Diff.llName = maybe (supplierText db s) snd (M.lookup s held)
+            , Diff.llUnit = statedUnit s
+            , Diff.llStored = sum (map RM.entryStored es)
+            , Diff.llContribution = maybe 0 (sum . snd) (M.lookup (LinkOnly s) places)
+            , Diff.llConversion = M.lookup s held >>= \(worth, _) -> soleConversion (map ((* worth) . RM.entryFactor) es)
+            }
+
+    soleConversion :: [Double] -> Maybe Double
+    soleConversion conversions = case nubOrd conversions of
+        [conversion] -> Just conversion
+        _ -> Nothing
+
+    statedUnit :: RM.Supplier -> Text
+    statedUnit = \case
+        RM.Within p -> activityUnit (dbActivities db V.! fromIntegral p)
+        RM.Elsewhere _ _ unit -> unit
+
+    singleLink :: [Diff.LinkOnlyLine] -> Either Text Diff.LinkOnlyLine
+    singleLink = \case
+        [l] -> Right l
+        _ -> Left "Two links to one supplier, in two units, answer no line of the process."
+
+{- | Whether two suppliers have a common basis, and at what scale, each read in
+its own database; nothing when either is not loaded.
+-}
+supplierScales :: UnitConfig -> Compare.Sides Diff.Side -> AppM (Compare.Sides Diff.ProcessAt -> Maybe Double)
+supplierScales unitCfg sides = do
+    dbManager <- asks aeDbManager
+    let suppliers = nubOrd [at | Diff.Shown l <- toList sides, (at, _) <- M.elems (Diff.slSupplierAt l)]
+    resolved <- liftIO (M.fromList . catMaybes <$> traverse (resolvedIn dbManager) suppliers)
+    pure (traverse (`M.lookup` resolved) >=> either (const Nothing) Just . Compare.perBaseUnit unitCfg)
+  where
+    resolvedIn :: DatabaseManager -> Diff.ProcessAt -> IO (Maybe (Diff.ProcessAt, Compare.ProcessIn))
+    resolvedIn dbManager at = do
+        loaded <- getDatabase dbManager (Diff.paDatabase at)
+        pure ((at,) <$> (loaded >>= \l -> either (const Nothing) Just (Compare.resolveProcess (ldDatabase l) (Diff.paProcessId at))))
+
+-- | The answer, from the two levels and the summary of their parts.
+differenceAnswer :: Method -> Compare.Sides Level -> Diff.Summary -> SD.ScoreDifference
+differenceAnswer method levels summary =
+    SD.ScoreDifference
+        { SD.sdMethod = SD.DifferenceMethod (methodId method) (methodName method) (methodUnit method)
+        , SD.sdBase = endOf (Diff.enBase ends) (Compare.baseSide levels)
+        , SD.sdOther = endOf (Diff.enOther ends) (Compare.otherSide levels)
+        , SD.sdScale = Diff.enScale ends
+        , SD.sdGap = Diff.suGap summary
+        , SD.sdSum = Diff.suSum summary
+        , SD.sdRest = Diff.suRest summary
+        , SD.sdParts = map partAnswer (Diff.suParts summary)
+        , SD.sdOthers = uncurry SD.OtherParts <$> Diff.suOthers summary
+        }
+  where
+    ends :: Diff.Ends
+    ends = Diff.suEnds summary
+    endOf :: Double -> Level -> SD.DifferenceEnd
+    endOf score Level{lvFrame = frame, lvProcess = p} =
+        SD.DifferenceEnd (sfName frame) (processIdToText (Compare.inDatabase p) (Compare.inProcessId p)) (activityName (Compare.inActivity p)) (activityUnit (Compare.inActivity p)) score
+
+partAnswer :: Diff.Part -> SD.DifferencePart
+partAnswer (Diff.Part name body) = case body of
+    Diff.Added amounts c -> plain SD.Added [0, c] [Nothing, soleAmount amounts]
+    Diff.Removed amounts c -> plain SD.Removed [c, 0] [soleAmount amounts, Nothing]
+    Diff.SplitPart (Diff.TechSplit k toOpen) -> (split k){SD.dpOpen = openingAnswer <$> toOpen}
+    Diff.SplitPart (Diff.EmissionSplit k) -> split k
+    Diff.Unsplit contributions reason -> (plain SD.Unsplit (toList contributions) [Nothing, Nothing]){SD.dpReason = Just (unsplitSentence reason)}
+    Diff.WithheldPart database contributions -> (plain SD.Withheld (toList contributions) [Nothing, Nothing]){SD.dpDatabase = Just database}
+  where
+    plain :: SD.PartKind -> [Double] -> [Maybe Quantity] -> SD.DifferencePart
+    plain kind contributions amounts = SD.DifferencePart (lineAnswer name) kind contributions amounts Nothing Nothing Nothing Nothing Nothing
+    split :: Diff.Core -> SD.DifferencePart
+    split k =
+        (plain SD.Split (toList (Diff.coreContributions k)) (map (Just . (`Quantity` Diff.coreUnit k)) (toList (Diff.coreAmounts k))))
+            { SD.dpAmountPart = Just (Diff.amountPart k)
+            , SD.dpSupplierPart = Just (Diff.supplierPart k)
+            }
+    soleAmount :: M.Map Text Double -> Maybe Quantity
+    soleAmount amounts = case M.toList amounts of
+        [(unit, amount)] -> Just (Quantity amount unit)
+        _ -> Nothing
+    openingAnswer :: Diff.Opening -> SD.PartOpening
+    openingAnswer (Diff.Opening (Compare.Sides b o) factor) = SD.PartOpening (opened b) (opened o) factor
+    opened :: Diff.ProcessAt -> SD.OpenedProcess
+    opened (Diff.ProcessAt database process) = SD.OpenedProcess database process
+
+lineAnswer :: Diff.LineName -> SD.PartLine
+lineAnswer = \case
+    Diff.OnLine flowName compartment role -> SD.OnFlow flowName compartment role
+    Diff.OnLink supplier -> SD.OnSupplier supplier
+    Diff.WholeSide database -> SD.OnSide database
+
+unsplitSentence :: Diff.UnsplitReason -> Text
+unsplitSentence = \case
+    Diff.SeveralSuppliers -> "A side draws the line on more than one supplier."
+    Diff.SeveralUnits base other -> "A side writes the line in several units: " <> T.intercalate ", " base <> " against " <> T.intercalate ", " other <> "."
+    Diff.DifferentUnits base other -> "The base writes the line in " <> base <> ", the other in " <> other <> "."
+    Diff.ZeroAmount -> "The line's amount is zero on one side."
+
 {- | Everything one target of a batch needs and no target changes: the database
 being scored, the collection scoring it, and the per-method contexts prepared
 once for the whole request.
@@ -2010,7 +2268,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 150: the @writtenAs@ of a probable miss, the names the method gives
+(revision 151: the @score-difference@ route, why two processes' scores
+differ for one impact category, split onto their lines;
+revision 150: the @writtenAs@ of a probable miss, the names the method gives
 the substance, and the misses whose substance it writes under a synonym;
 revision 149: a database's package for another VoLCA, @db/{dbName}/package@, its
 journal, changes report and relink mapping without data written in a format, and
@@ -2379,7 +2639,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 150
+currentWireVersion = 151
 
 getVersion :: AppM Value
 getVersion = do
@@ -2981,7 +3241,7 @@ emissionFactors SupplierFrame{sfName = dbName, sfRootName = rootName, sfDatabase
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    own <- maybe (unprocessable ("The root's score does not reach the database " <> dbName <> ".")) (pure . partTables) (find ((== dbName) . partName) tables)
+    own <- maybe (unprocessable (notOnPath dbName rootName)) (pure . partTables) (find ((== dbName) . partName) tables)
     (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager rootName)
     either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db own (partTables <$> tables) (map methodId methods))
 
@@ -4690,6 +4950,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> postChainConsumers
             :<|> postActivityPathTo
             :<|> getActivityComparison
+            :<|> scoreDifferenceH
             :<|> postChangesPresent
             :<|> postApplyChanges
             :<|> getContributingFlows
