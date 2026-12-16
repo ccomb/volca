@@ -1291,9 +1291,9 @@ requiredQuery name = maybe (badRequest ("Missing required '" <> name <> "' query
 
 -- | The pair to open, named on both sides or on neither.
 pairToOpen :: Compare.Sides OpenAsk -> Either Text (Maybe (Compare.Sides Diff.ProcessAt))
-pairToOpen asked
-    | all (\o -> isNothing (oaDatabase o) && isNothing (oaProcessId o)) asked = Right Nothing
-    | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (traverse named asked)
+pairToOpen ask
+    | all (\o -> isNothing (oaDatabase o) && isNothing (oaProcessId o)) ask = Right Nothing
+    | otherwise = maybe (Left "Name the pair to open on both sides, or neither.") (Right . Just) (traverse named ask)
   where
     named :: OpenAsk -> Maybe Diff.ProcessAt
     named o = Diff.ProcessAt <$> oaDatabase o <*> oaProcessId o
