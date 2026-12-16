@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 148** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 149** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1199,9 +1199,9 @@ release declared (see `set_release`) is named as such.
 ``metadata=False`` returns the file alone. A database whose data modify
 an original's (see `DatabaseInfo.keeps_its_changes_report`; not
 one written from an empty database) keeps its metadata, which carry
-``CHANGES.md``, the report of every change and its reason, and
-``journal.jsonl``, the changes as another VoLCA replays them: pyvolca
-asks for them anyway and warns that it did. ``package="ro-crate"``
+``CHANGES.md``, the report of every change and its reason: pyvolca
+asks for them anyway and warns that it did. For another VoLCA to make
+the database again with its history, see `package_database`. ``package="ro-crate"``
 asks for the default by name, with a `DeprecationWarning`; it
 keeps working until pyvolca 1.0 removes it.
 
@@ -1782,6 +1782,24 @@ not told; wire revision 104), its
 took from its source's configuration), the line it ``undoes``, whether
 it is ``inEffect``, and the ``change`` it made. A collection the
 configuration declares has an empty history.
+
+##### `Client.package_database(db_name: str | None = None) -> bytes`
+
+The package of a loaded database for another VoLCA, which makes it
+again with its history, returned as the bytes of a zip.
+
+It holds ``journal.jsonl``, every change byte for byte as the engine
+wrote it, ``CHANGES.md``, the relink mapping ``relink.csv`` when the
+database is loaded with one, ``ro-crate-preview.html`` and an RO-Crate
+``ro-crate-metadata.json`` saying what the journal replays on: nothing,
+for a database written from an empty one, or the files of the original.
+No data written in a format: `export_database` writes those for a
+software. Needs wire revision 149.
+
+Raises VoLCAError on an HTTP error: a 400 for a database that records
+no change or is divided by a system model, which
+`DatabaseInfo.package_refusal` says before asking, a 403 when the
+database's ``licence`` refuses downloads.
 
 ##### `Client.profile_method_collection(collection: str) -> dict`
 
@@ -3728,6 +3746,12 @@ one modifies, which its data never leave without their changes report;
 database, and absent against an engine older than wire revision 148.
 ``None`` against an engine older than wire revision 79.
 
+``package_refusal`` says why it has no package for another VoLCA
+(`Client.package_database`): it records no change, so its files are
+the whole of it, or it is divided by a system model. ``None`` when it has
+one. Against an engine older than wire revision 149, which makes none, it
+says so.
+
 ``added`` is the moment the engine made it, in UTC to the second
 (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.
 ``None`` for a database the configuration declares and for one made before
@@ -3751,6 +3775,7 @@ and against an engine older than wire revision 90.
 | `licence` | `dict \| None` | None |
 | `release` | `dict \| None` | None |
 | `modification` | `dict \| None` | None |
+| `package_refusal` | `str \| None` | None |
 | `added` | `str \| None` | None |
 
 #### Properties

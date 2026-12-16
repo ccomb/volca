@@ -46,13 +46,12 @@ input licence =
         , ciPublished = fromGregorian 2026 10 4
         , ciLicence = licence
         , ciRequires = [Declared ecoinvent]
-        , ciFormat = EcoSpold2
         , ciChanges = Nothing
-        , ciMadeFrom = ReadFrom sources Nothing
-        , ciRenamedAfter = Nothing
-        , ciNotes = []
-        , ciSoftware = Nothing
         }
+
+-- | Written for no software in particular, from the bread's own sources.
+flat :: Flat
+flat = Flat{flFormat = EcoSpold2, flMadeFrom = ReadFrom sources, flRenamedAfter = Nothing, flNotes = [], flSoftware = Nothing}
 
 sources :: Identity
 sources = Identity{idFiles = "f11e5", idPatches = Nothing, idJournal = Just "j0a1", idReading = "none"}
@@ -89,7 +88,7 @@ payload :: BL.ByteString
 payload = "the export, byte for byte"
 
 crate :: Licence -> Value
-crate licence = crateMetadata "bread" (input licence) measuredPayload
+crate licence = crateMetadata "bread" (input licence) flat measuredPayload
 
 -- | The export's size and digest, as a package's description gives them.
 measuredPayload :: Measured
@@ -100,7 +99,10 @@ showDigest bytes = T.pack (show (hashlazy bytes :: Digest SHA256))
 
 -- | The package of this export, written out as it would be sent.
 packed :: Text -> CrateInput -> IO BL.ByteString
-packed name input' = runConduit (packageExport name input' (Zip.Measured (BL.length payload)) payload .| sinkLazy)
+packed name input' = packedAs name input' flat
+
+packedAs :: Text -> CrateInput -> Flat -> IO BL.ByteString
+packedAs name input' flat' = runConduit (packageExport name input' flat' (Zip.Measured (BL.length payload)) payload .| sinkLazy)
 
 -- | A zip of these entries, for a fixture whose names all fit.
 zipped :: [(FilePath, BS.ByteString)] -> BL.ByteString
@@ -227,8 +229,8 @@ spec = do
             (entity "./" (crate LicenceUnstated) >>= field "mainEntity") `shouldBe` Just (toJSON (KM.singleton "@id" (String "bread.zip")))
 
         it "keeps the export apart from a companion of the same name" $ do
-            let child = (input LicenceUnstated){ciFormat = SimaProCSV, ciChanges = Just Changes{chReport = "# Changes\n", chOriginal = Just (Original "bakery" Nothing)}, ciMadeFrom = DividedFrom division}
-            packaged <- packed "allocation" child
+            let child = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes\n", chOriginal = Just (Original "bakery" Nothing)}}
+            packaged <- packedAs "allocation" child flat{flFormat = SimaProCSV, flMadeFrom = DividedFrom division}
             filesInArchive (toArchive packaged) `shouldContain` ["allocation-data.csv"]
             filesInArchive (toArchive packaged) `shouldContain` ["allocation.csv"]
             fmap (fmap oPayload) <$> opened packaged `shouldReturn` Right (Just payload)
@@ -241,7 +243,7 @@ spec = do
 
         it "carries every note, with every item, in EXPORT-REPORT.json" $ do
             let notes = [itemized Unlinked (T.pack ("note " <> show n)) [T.replicate 255 (T.pack (show i)) | i <- [1 .. 20 :: Int]] | n <- [1 .. 30 :: Int]]
-            archive <- toArchive <$> packed "bread" (input LicenceUnstated){ciNotes = notes}
+            archive <- toArchive <$> packedAs "bread" (input LicenceUnstated) flat{flNotes = notes}
             (decode . fromEntry =<< findEntryByPath "EXPORT-REPORT.json" archive) `shouldBe` Just (ExportReport notes 0)
 
         it "lists EXPORT-REPORT.json as a part about the export" $ do
@@ -256,11 +258,11 @@ spec = do
             references (crate LicenceUnstated) `shouldSatisfy` notElem "ro-crate-preview.html"
 
         it "names in the preview the file to import, the software, the licence and the releases" $ do
-            let page = cratePreview "bread" (input (LicenceStandard CCBY)){ciSoftware = Just "Brightway", ciRequires = [Declared ecoinvent, Undeclared "B"]}
+            let page = cratePreview "bread" (input (LicenceStandard CCBY)){ciRequires = [Declared ecoinvent, Undeclared "B"]} flat{flSoftware = Just "Brightway"}
             mapM_ (\needle -> page `shouldSatisfy` T.isInfixOf needle) ["bread.zip", "Brightway", "CC-BY-4.0", "ecoinvent 3.12", "B", "not declared"]
 
         it "escapes what the notes say" $ do
-            let page = cratePreview "bread" (input LicenceUnstated){ciNotes = [changed "a <b> & \"c\""]}
+            let page = cratePreview "bread" (input LicenceUnstated) flat{flNotes = [changed "a <b> & \"c\""]}
             page `shouldSatisfy` T.isInfixOf "a &lt;b&gt; &amp; &quot;c&quot;"
 
     describe "a modified database's package" $ do
@@ -268,7 +270,7 @@ spec = do
             original = Release{releaseName = "Bakery data", releaseVersion = "2025", releaseSystemModel = Nothing}
             modified = (input own){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
             packaged = packed "bread" modified
-            metadata = crateMetadata "bread" modified measuredPayload
+            metadata = crateMetadata "bread" modified flat measuredPayload
         it "carries the changes report and the licence in plain words beside the export" $ do
             archive <- toArchive <$> packaged
             filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "LICENCE.txt", "EXPORT-REPORT.json", "ro-crate-preview.html"]
@@ -287,55 +289,86 @@ spec = do
 
     describe "the package of a database written from an empty one" $ do
         let written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
-            metadata = crateMetadata "bread" written measuredPayload
+            metadata = crateMetadata "bread" written flat measuredPayload
         it "cites no original, and says it was written in VoLCA" $ do
             entity "#original" metadata `shouldBe` Nothing
             (entity "./" metadata >>= field "citation") `shouldBe` Nothing
             (entity "./" metadata >>= field "description" >>= text) `shouldBe` Just "Bread, written in VoLCA from an empty database. CHANGES.md lists every change and its reason. A loaf, baked in France"
         it "says its changes report lists its changes, not changes to an original" $
-            cratePreview "bread" written `shouldSatisfy` T.isInfixOf "every change made, and its reason."
+            cratePreview "bread" written flat `shouldSatisfy` T.isInfixOf "every change made, and its reason."
 
-    describe "a package shipping its journal" $ do
+    describe "a work package" $ do
         let original = Release{releaseName = "Bakery data", releaseVersion = "2025", releaseSystemModel = Just "cut-off"}
             -- The last line was cut by a crash inside a character: it goes as written.
             journal = "{\"v\":1,\"at\":\"2026-12-01T10:00:00Z\",\"op\":\"edit\"}\n{\"note\":\"caf\195"
-            shipping replays = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}, ciMadeFrom = ReadFrom sources{idPatches = Just "a1b2"} (Just (Shipped journal "0.21.0 (abc)" replays))}
-            onFiles = shipping (OnOriginal "bakery-2025")
-            onNothing = shipping OnNothing
-            replaysOn metadata = entity "#journal-replays-on" metadata >>= field "value"
-        it "carries the journal as written, beside the changes report" $ do
-            archive <- toArchive <$> packed "bread" onFiles
-            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "journal.jsonl", "EXPORT-REPORT.json", "ro-crate-preview.html"]
+            relink = "consumer,supplier\r\nBread,Flour\r\n"
+            modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
+            written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
+            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared"}), rpRelink = Just relink}
+            onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing}
+            metadata = workMetadata modified onFiles
+            blank = workMetadata written onNothing
+            work input' replay = runConduit (packageWork input' replay .| sinkLazy)
+            replaysOn graph = entity "#journal-replays-on" graph >>= field "value"
+        it "carries the journal as written, the changes report and the relink mapping, and no data" $ do
+            archive <- toArchive <$> work modified onFiles
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "CHANGES.md", "journal.jsonl", "relink.csv", "ro-crate-preview.html"]
             fromEntry <$> findEntryByPath "journal.jsonl" archive `shouldBe` Just journal
+            fromEntry <$> findEntryByPath "relink.csv" archive `shouldBe` Just relink
+
+        it "carries a database written from an empty one without a relink mapping it does not have" $ do
+            archive <- toArchive <$> work written onNothing
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "CHANGES.md", "journal.jsonl", "ro-crate-preview.html"]
+
+        -- An engine that reads a package's data by its main entity must refuse this one, not take the journal for data.
+        it "names no main entity" $
+            (entity "./" metadata >>= field "mainEntity") `shouldBe` Nothing
 
         it "says what the journal replays on, and the engine that exported it" $ do
-            let metadata = crateMetadata "bread" onFiles measuredPayload
-                blank = crateMetadata "bread" onNothing measuredPayload
             replaysOn metadata `shouldBe` Just (String "original")
             replaysOn blank `shouldBe` Just (String "nothing")
             (entity "journal.jsonl" metadata >>= field "isBasedOn") `shouldBe` Just (toJSON (KM.singleton "@id" (String "#original")))
             (entity "journal.jsonl" blank >>= field "isBasedOn") `shouldBe` Nothing
             (entity "#engine" metadata >>= field "softwareVersion") `shouldBe` Just (String "0.21.0 (abc)")
 
-        it "names the original as the arrival must read it, with the root's reading" $ do
-            let metadata = crateMetadata "bread" onFiles measuredPayload
-                blank = crateMetadata "bread" onNothing measuredPayload
+        it "names the original as the arrival must read it" $ do
             (entity "#original" metadata >>= field "identifier") `shouldBe` Just (String "bakery-2025")
+            (entity "#original" metadata >>= field "version") `shouldBe` Just (String "2025")
             (entity "#original-system-model" metadata >>= field "value") `shouldBe` Just (String "cut-off")
-            (entity "#original" metadata >>= field "additionalProperty")
-                `shouldBe` Just (toJSON (map (KM.singleton "@id" . String) ["#original-system-model", "#reading", "#patches-sha256"]))
-            (entity "#original" blank >>= field "identifier") `shouldBe` Nothing
+            (entity "#original-reading" metadata >>= field "value") `shouldBe` Just (String "declared")
+            entity "#original" blank `shouldBe` Nothing
 
-        it "reads back as its export alone, the journal left in the package" $ do
-            bytes <- packed "bread" onNothing
-            fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
+        it "refers only to entities its graph holds" $
+            mapM_ (\graph -> filter (\target -> isNothing (entity target graph) && not (T.isPrefixOf "https://" target)) (references graph) `shouldBe` []) [metadata, blank]
+
+        it "lists each of its files by its digest" $ do
+            archive <- toArchive <$> work modified onFiles
+            (entity "journal.jsonl" metadata >>= field "sha256") `shouldBe` Just (String (showDigest journal))
+            (entity "relink.csv" metadata >>= field "sha256") `shouldBe` (String . showDigest . fromEntry <$> findEntryByPath "relink.csv" archive)
+
+        it "says in its first page that it is for VoLCA, and what the journal replays on" $ do
+            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "import it in VoLCA"
+            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "on the files of bakery-2025"
+            workPreview written onNothing `shouldSatisfy` T.isInfixOf "from an empty database"
+
+        it "is refused by an engine reading packages of data" $ do
+            bytes <- work modified onFiles
+            (either (T.isInfixOf "payload/") (const False) <$> opened bytes) `shouldReturn` True
+
+        it "is named for VoLCA, after the database and the day" $
+            workName "Bread: v2" (fromGregorian 2026 12 16) `shouldBe` "bread-v2.2026-12-16.volca.zip"
+
+    describe "an export's package" $
+        it "carries no journal, its data written in a format being what it holds" $ do
+            archive <- toArchive <$> packed "bread" (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
+            filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "EXPORT-REPORT.json", "ro-crate-preview.html"]
 
     describe "a child's package" $ do
         let modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" Nothing)}}
-            child = modified{ciMadeFrom = DividedFrom division}
-            packaged = packed "bread" child
-            metadata = crateMetadata "bread" child measuredPayload
-            parentMetadata = crateMetadata "bread-parent" modified measuredPayload
+            divided = flat{flMadeFrom = DividedFrom division}
+            packaged = packedAs "bread" modified divided
+            metadata = crateMetadata "bread" modified divided measuredPayload
+            parentMetadata = crateMetadata "bread-parent" modified flat measuredPayload
         it "carries the model as its author wrote it, and the table of each piece" $ do
             archive <- toArchive <$> packaged
             filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "bread.zip", "CHANGES.md", "system-model.toml", "allocation.csv", "EXPORT-REPORT.json", "ro-crate-preview.html"]
@@ -366,8 +399,8 @@ spec = do
             fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
     describe "a package whose flows were renamed after a target" $ do
-        let renamed = (input LicenceUnstated){ciRenamedAfter = Just (RenamedFlows "the flow list reader-flows" "source_name,target_name\r\nMercury,Mercury\r\n")}
-            metadata = crateMetadata "bread" renamed measuredPayload
+        let renamed = flat{flRenamedAfter = Just (RenamedFlows "the flow list reader-flows" "source_name,target_name\r\nMercury,Mercury\r\n")}
+            metadata = crateMetadata "bread" (input LicenceUnstated) renamed measuredPayload
         it "names the target in its description" $
             (entity "./" metadata >>= field "description" >>= text) `shouldSatisfy` maybe False ("named after the flow list reader-flows" `T.isInfixOf`)
 
@@ -376,7 +409,7 @@ spec = do
             references metadata `shouldSatisfy` elem "FLOW-RENAMING.csv"
 
         it "reads back as its export alone" $ do
-            bytes <- packed "bread" renamed
+            bytes <- packedAs "bread" (input LicenceUnstated) renamed
             fmap (fmap oPayload) <$> opened bytes `shouldReturn` Right (Just payload)
 
     describe "openPackage" $ do
@@ -389,7 +422,7 @@ spec = do
             let undeclared = (input LicenceUnstated){ciRequires = [Declared ecoinvent, Undeclared "B"]}
             bytes <- packed "bread" undeclared
             fmap (fmap oRequires) <$> opened bytes `shouldReturn` Right (Just [Declared ecoinvent, Undeclared "B"])
-            let release = entity "#release-1" (crateMetadata "bread" undeclared measuredPayload)
+            let release = entity "#release-1" (crateMetadata "bread" undeclared flat measuredPayload)
             (release >>= field "name") `shouldBe` Just (String "B")
             (release >>= field "version") `shouldBe` Nothing
             (release >>= field "description" >>= text) `shouldSatisfy` maybe False ("not declared" `T.isInfixOf`)
@@ -408,7 +441,7 @@ spec = do
             (either (T.isInfixOf "past the end") (const False) <$> opened forged) `shouldReturn` True
 
         it "reads back a package whose export was written as it was read, in ZIP64" $ do
-            bytes <- runConduit (packageExport "bread" (input own) Zip.Unmeasured payload .| sinkLazy)
+            bytes <- runConduit (packageExport "bread" (input own) flat Zip.Unmeasured payload .| sinkLazy)
             BL.toStrict bytes `shouldSatisfy` BS.isInfixOf "PK\x06\x06"
             fmap (fmap (\p -> (oPayload p, oLicence p))) <$> opened bytes `shouldReturn` Right (Just (payload, own))
 

@@ -51,6 +51,7 @@ module API.DatabaseHandlers (
     saveScenarioHandler,
     dropScenarioHandler,
     exportDatabaseHandler,
+    packageDatabaseHandler,
     packageRequirements,
     flowListsHandler,
     softwareHandler,
@@ -249,7 +250,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Author (RestatedLine (..))
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), MadeFrom (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, parsePackaging, payloadOf, requiredReleases, savePayload)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (chainRefusalSentence)
 import Database.Edit (
@@ -367,6 +368,8 @@ import Database.Manager (
     unloadUnitDefs,
     withExtracted,
     withSettings,
+    workPackage,
+    workRefusal,
  )
 import qualified Database.Quality as Quality
 import Database.RelinkMapping (readSupplierMapping)
@@ -1173,7 +1176,10 @@ exportDatabaseHandler dbName req = do
         Plain
             | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
             | otherwise -> pure Nothing
-        RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
+        RoCrate -> do
+            input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
+            made <- either (failWith err400) pure =<< liftIO (madeFrom dbManager ld)
+            pure (Just (input, made))
     units <- liftIO (getMergedUnitConfig dbManager)
     -- Named in the report by its kind too: a flow list, a database and a method collection may share a name.
     targets <- traverse (fmap inAskingOrder . traverse (\like -> fmap (kindNamed like) <$> flowTargetOf dbManager configs units like) . unFlowsLikeTargets) (derFlowsLike req)
@@ -1190,16 +1196,11 @@ exportDatabaseHandler dbName req = do
     Exported bytes warnings report <- either (failWith err400) pure (serializeDatabase tables today fmt saved (dependenciesOf indexed (ldDatabase ld)) (ExportedAs dbName (dcRelease (ldConfig ld)) (licenceOf configs (ldConfig ld)) beyond (derDeclarations req) (maybe M.empty idbOpenLcaProducts (M.lookup dbName indexed))) (ldDatabase ld))
     let renamed = RenamedFlows <$> fmap (T.intercalate ", then " . map likeSentence . NE.toList . unFlowsLikeTargets) (derFlowsLike req) <*> fmap (T.decodeUtf8 . BSL.toStrict . renamingReportCSV) report
         (shape, body) = case (crate, renamed) of
-            (Just input, _) -> (Zipped, packageExport dbName input{ciMadeFrom = keptJournal (ciMadeFrom input), ciRenamedAfter = renamed, ciNotes = notes, ciSoftware = swName <$> software} (extentOf bytes) (bytesOf bytes))
+            (Just (input, made), _) -> (Zipped, packageExport dbName input (Flat fmt made renamed notes (swName <$> software)) (extentOf bytes) (bytesOf bytes))
             (Nothing, Just flows) -> (Zipped, zipStreamed today (extentOf bytes) (yieldMany [(payloadFile (payloadOf dbName fmt), ZipDataSource (sourceLazy (bytesOf bytes))), (renamingFile, ZipDataByteString (BSL.fromStrict (T.encodeUtf8 (rfReport flows))))]))
             (Nothing, Nothing) -> (FileAlone, sourceLazy (bytesOf bytes))
         notes = map changed (foldMap (foldMap ftLeftOut) targets) <> aggregateNotes <> warnings <> either unread (scenariosLeftOut fmt problems) scenarios
         named = exportName (DownloadName dbName today written software shape)
-        -- Data renamed for another software, or holding aggregates, are no longer what the journal replays to.
-        keptJournal made = case made of
-            ReadFrom identity _ | isJust targets || isJust aggregated -> ReadFrom identity Nothing
-            ReadFrom _ _ -> made
-            DividedFrom _ -> made
     pure (addHeader ("attachment; filename=\"" <> T.pack named <> "\"") (exportHeaders (maybe FirstTen (const InTheReport) crate) notes (StreamedContent body)))
   where
     likeSentence :: FlowsLike -> Text
@@ -1504,6 +1505,26 @@ flowTargetOf manager configs units like = case like of
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
 
+{- | A loaded database's work package, streamed: the journal another VoLCA
+makes the database again from, with its history, its changes report and its
+relink mapping. No data written in a format, and nothing to ask: a format, a
+software or a renaming would make data for another software, which the export
+gives. 400, with the reason, for a database whose files are the whole of it,
+or one divided by a system model; 404 for a database the engine does not
+hold loaded.
+-}
+packageDatabaseHandler :: Text -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
+packageDatabaseHandler dbName = do
+    refuseUnlessGranted Download dbName
+    dbManager <- asks aeDbManager
+    today <- liftIO (utctDay <$> getCurrentTime)
+    ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure =<< liftIO (getDatabase dbManager dbName)
+    configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
+    replay <- either (failWith err400) pure =<< liftIO (workPackage configs (ldConfig ld))
+    modification <- liftIO (databaseModification configs (ldConfig ld))
+    input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
+    pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input replay)))
+
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]
 flowListsHandler = asks (map (\l -> FlowListInfo (flName l) (flDescription l)) . dmFlowLists . aeDbManager)
@@ -1518,29 +1539,21 @@ softwareHandler = asks (map info . dmSoftware . aeDbManager)
 {- | What the package of a loaded database says of it: the licence it is served
 under, and the releases of the databases it links to.
 -}
-crateInput :: DatabaseManager -> LoadedDatabase -> DatabaseFormat -> Day -> Modification -> IO (Either Text CrateInput)
-crateInput manager ld fmt today modification = do
+crateInput :: DatabaseManager -> LoadedDatabase -> Day -> Modification -> IO (Either Text CrateInput)
+crateInput manager ld today modification = do
     configs <- readTVarIO (dmAvailableDbs manager)
     licence <- fromMaybe LicenceUnstated <$> databaseLicence manager name
     history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
-    made <- madeFrom manager ld
     pure $ do
-        let requires = requiredReleases configs (dbDependsOn (ldDatabase ld))
         changes <- fmap (changesOf (databaseProvenance configs config)) <$> history
-        madeFrom' <- made
         Right
             CrateInput
                 { ciName = dcDisplayName config
                 , ciDescription = dcDescription config
                 , ciPublished = today
                 , ciLicence = licence
-                , ciRequires = requires
-                , ciFormat = fmt
+                , ciRequires = requiredReleases configs (dbDependsOn (ldDatabase ld))
                 , ciChanges = changes
-                , ciMadeFrom = madeFrom'
-                , ciRenamedAfter = Nothing
-                , ciNotes = []
-                , ciSoftware = Nothing
                 }
   where
     config :: DatabaseConfig
@@ -2135,6 +2148,7 @@ convertDbStatus ds =
         , dsaLicence = dsLicence ds
         , dsaRelease = dsRelease ds
         , dsaModification = dsModification ds
+        , dsaPackageRefusal = dsPackageRefusal ds
         , dsaAdded = addedText <$> dsAdded ds
         }
 
@@ -2151,14 +2165,15 @@ loadedStatus manager loaded = do
     configs <- readTVarIO (dmAvailableDbs manager)
     modification <- databaseModification configs (ldConfig loaded)
     status <- loadStatusOf manager (dcName (ldConfig loaded)) (ldDatabase loaded)
-    pure (makeStatusFromLoadedDb configs modification status loaded)
+    refusal <- workRefusal configs (ldConfig loaded)
+    pure (makeStatusFromLoadedDb configs modification refusal status loaded)
 
 {- | Create DatabaseStatusAPI from a loaded database (derives status from linking
 stats). The configurations are there for its terms, which a copy takes from its
 source.
 -}
-makeStatusFromLoadedDb :: M.Map Text DatabaseConfig -> Modification -> DatabaseLoadStatus -> LoadedDatabase -> DatabaseStatusAPI
-makeStatusFromLoadedDb configs modification loadStatus loaded =
+makeStatusFromLoadedDb :: M.Map Text DatabaseConfig -> Modification -> Maybe Text -> DatabaseLoadStatus -> LoadedDatabase -> DatabaseStatusAPI
+makeStatusFromLoadedDb configs modification refusal loadStatus loaded =
     let config = ldConfig loaded
         db = ldDatabase loaded
         status = statusText loadStatus
@@ -2179,6 +2194,7 @@ makeStatusFromLoadedDb configs modification loadStatus loaded =
             , dsaLicence = licenceOf configs config
             , dsaRelease = dcRelease config
             , dsaModification = modification
+            , dsaPackageRefusal = refusal
             , dsaAdded = addedText <$> dcAdded config
             }
 

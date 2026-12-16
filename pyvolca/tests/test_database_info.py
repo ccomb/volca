@@ -29,3 +29,10 @@ def test_only_data_modifying_an_original_keep_their_changes_report():
     assert not keeps({"edited": False, "reallocated": False, "original": None})
     # An engine older than wire revision 148 names no original: modified data keep it.
     assert keeps({"edited": True, "reallocated": False})
+
+
+def test_says_why_a_database_has_no_package_for_another_volca():
+    assert DatabaseInfo.from_json(_entry(packageRefusal=None)).package_refusal is None
+    assert DatabaseInfo.from_json(_entry(packageRefusal="Db records no change")).package_refusal == "Db records no change"
+    # An engine older than wire revision 149 makes none.
+    assert "no package" in DatabaseInfo.from_json(_entry()).package_refusal
