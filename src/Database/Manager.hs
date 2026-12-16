@@ -3083,6 +3083,11 @@ loadDatabaseSingleFromConfig manager dbName = do
         availableDbs <- liftIO $ readTVarIO (dmAvailableDbs manager)
         dbConfig <-
             except $ maybe (Left ("Database not found: " <> dbName)) Right (M.lookup dbName availableDbs)
+        -- Checked here, where a dependency loaded for another passes too, not only the database asked for.
+        loadedNames <- liftIO $ M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+        case unmetRequirements availableDbs loadedNames dbConfig of
+            [] -> pure ()
+            unmet -> throwE (T.unwords unmet)
         liftIO $ reportProgress Info $ "[STARTING] Loading database: " <> T.unpack (dcDisplayName dbConfig)
         synonymDB <- liftIO $ getMergedSynonymDB manager
         liftIO $ warnReopenedBridges synonymDB
@@ -4168,12 +4173,10 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
         availableDbs <- readTVarIO (dmAvailableDbs manager)
         let configDeps = maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases availableDbs c) (M.lookup dbName availableDbs)
         depResults1 <- autoLoadDeps manager configDeps
-        loadedNames <- M.keysSet <$> readTVarIO (dmLoadedDbs manager)
-        let unmet = maybe [] (unmetRequirements availableDbs loadedNames) (M.lookup dbName availableDbs)
 
-        result <- if null unmet then loadDatabaseSingle manager dbName else pure (Left (T.unwords (unmet <> failures availableDbs depResults1)))
+        result <- loadDatabaseSingle manager dbName
         case result of
-            Left err -> return (Left err)
+            Left err -> return (Left (T.unwords (err : failures availableDbs depResults1)))
             Right loaded -> do
                 -- Also auto-load any runtime-discovered dependencies
                 depResults2 <- autoLoadDeps manager (dbDependsOn (ldDatabase loaded))

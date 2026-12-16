@@ -34,7 +34,7 @@ import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeFile, renameFile)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -652,11 +652,48 @@ spec = describe "persisting an edit" $ do
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
                 loadDatabase manager "lyocell" >>= (`shouldSatisfy` failsWith "depends on granary, which this engine does not hold") . void
 
-        it "keeps a database while another depends on it" $
+        it "does not load a dependency loaded for another while its own is missing" $
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
-                forM_ ["bakery", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
-                removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "lyocell depend on it") . void
+                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on mill, which is not loaded") . void
+                M.member "lyocell" <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` False
+
+        it "sets up a database read from its files on what remains when a dependency is gone, then loads it" $
+            withBakeryAndMill $ \_ manager -> do
+                unloadDatabase manager "bakery" `shouldReturn` Right ()
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "bakery")
+                loadDatabase manager "bakery" >>= (`shouldSatisfy` failsWith "depends on granary") . void
+                (void <$> getDatabaseSetupInfo manager "bakery") `shouldReturn` Right ()
+                (void <$> removeDependencyFromStaged manager (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
+                mustLoad manager "bakery"
+
+        it "loads a database with a history once a database of its missing dependency's name is uploaded" $
+            withBakeryAndMill $ \dataRoot _ -> do
+                writeUpload dataRoot "granary" [] [datasetBuying 3 "barley" "kg" []]
+                before <- initDatabaseManager defaultConfig UseCache
+                forM_ ["mill", "granary"] (mustLoad before)
+                (void <$> createDatabase before "lyocell" ("mill" :| ["granary"])) `shouldReturn` Right ()
+                -- Taken away by hand, as an engine before this one let a dependency be deleted.
+                removeDirectoryRecursive (homeOf dataRoot "granary")
+                stranded <- initDatabaseManager defaultConfig UseCache
+                loadDatabase stranded "lyocell" >>= (`shouldSatisfy` failsWith "upload a database under that name first") . void
+                writeUpload dataRoot "granary" [] [datasetBuying 3 "barley" "kg" []]
+                restored <- initDatabaseManager defaultConfig UseCache
+                mustLoad restored "lyocell"
+
+        it "keeps a database while another depends on it, until it is taken out of their dependencies" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
+                forM_ ["lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "bakery, lyocell depend on it") . void
+                removeDatabase manager "lyocell" `shouldReturn` Right ()
+                mustLoad manager "bakery"
+                (void <$> removeDependencyFromStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
+                unloadDatabase manager "mill" `shouldReturn` Right ()
+                removeDatabase manager "mill" `shouldReturn` Right ()
 
         it "does not take over a home left on disk that no registry names" $
             -- A meta.toml this engine cannot read leaves its database out of
