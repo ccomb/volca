@@ -39,7 +39,7 @@ import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Config (Config (..), DatabaseConfig (..), Dependencies (..), declaredDepends, defaultConfig)
+import Config (Config (..), DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), declaredDepends, defaultConfig)
 import Database (buildDatabaseWithMatrices)
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
 import Database.Crate (FilesRead (..), Replay (..), Replays (..), Shipped (..))
@@ -644,6 +644,19 @@ spec = describe "persisting an edit" $ do
                 -- The original cannot go while the copy reads its files, so the package never names the copy in its place.
                 forM_ ["bakery", "mill", "mill-v2"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "read its files") . void
+
+        it "does not load while a database it depends on is missing, rather than link elsewhere" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                unloadDatabase manager "lyocell" `shouldReturn` Right ()
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
+                loadDatabase manager "lyocell" >>= (`shouldSatisfy` failsWith "depends on granary, which this engine does not hold") . void
+
+        it "keeps a database while another depends on it" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                forM_ ["bakery", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "lyocell depend on it") . void
 
         it "does not take over a home left on disk that no registry names" $
             -- A meta.toml this engine cannot read leaves its database out of

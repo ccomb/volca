@@ -3,10 +3,11 @@
 module RequirementsSpec (spec) where
 
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import Test.Hspec
 
-import Config (DatabaseConfig (..), Dependencies (..))
+import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..))
 import Database.Requirements
 import Types (FileReading (..), GeographyPolicy (..), Licence (..), Reading (..), Release (..), Requirement (..))
 
@@ -92,3 +93,25 @@ spec = do
 
         it "refuses the database itself" $
             acceptSubstitute (ei "3.12") "bread" (bread Nothing) `shouldBe` Left "bread cannot stand in for a release it requires itself."
+
+    describe "unmetRequirements" $ do
+        let porridge = (config "porridge" Nothing []){dcDepends = Settled Clicked ["mill", "granary"]}
+            known = engine (porridge : config "mill" Nothing [] : held)
+        it "lets a database load once all it depends on and requires is loaded" $ do
+            unmetRequirements known (S.fromList ["mill"]) porridge{dcDepends = Settled Clicked ["mill"]} `shouldBe` []
+            unmetRequirements (engine (bread Nothing : held)) (S.fromList ["ei-312-copy"]) (bread Nothing) `shouldBe` []
+
+        it "names a dependency not loaded, and one the engine does not hold" $
+            unmetRequirements known S.empty porridge
+                `shouldBe` [ "porridge depends on mill, which is not loaded: load mill first."
+                           , "porridge depends on granary, which this engine does not hold: upload a database under that name first."
+                           ]
+
+        it "names a required release no database here is, or none loaded" $ do
+            unmetRequirements (engine (bread Nothing : drop 2 held)) (S.fromList ["ei-311"]) (bread Nothing)
+                `shouldBe` ["bread requires ecoinvent 3.12 (Allocation, cut-off by classification), which no database here is: upload it, or accept another in its place."]
+            unmetRequirements (engine (bread Nothing : held)) S.empty (bread Nothing)
+                `shouldBe` ["bread requires ecoinvent 3.12 (Allocation, cut-off by classification), held by ei-312, ei-312-copy, none of them loaded: load one first."]
+
+        it "lets an accepted substitute stand for the release once loaded" $
+            unmetRequirements (engine (bread (Just "ei-311") : held)) (S.fromList ["ei-311"]) (bread (Just "ei-311")) `shouldBe` []

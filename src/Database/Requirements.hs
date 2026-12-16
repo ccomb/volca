@@ -19,18 +19,20 @@ module Database.Requirements (
     requiredReleases,
     ReleaseSubstitution (..),
     acceptSubstitute,
+    unmetRequirements,
 ) where
 
 import Data.Aeson (FromJSON (..), ToJSON (..))
 import qualified Data.Map.Strict as M
 import Data.OpenApi (ToSchema (..))
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics (Generic)
 
 import API.JsonOptions (Stripped (..), parseClosed)
 
-import Config (DatabaseConfig (..), Dependencies (..))
+import Config (DatabaseConfig (..), Dependencies (..), dependsNames)
 import Types (Release (..), Requirement (..), codeSchema, sameRelease, sameReleaseName)
 
 -- | Whether a database may meet one requirement: it is the one accepted in its place, or, with none accepted, one of that release.
@@ -132,6 +134,35 @@ acceptSubstitute release substitute config
     | substitute == dcName config = Left (dcName config <> " cannot stand in for a release it requires itself.")
     | not (any (sameRelease release . reqRelease) (dcRequires config)) = Left (dcName config <> " does not require " <> releaseLabel release <> ".")
     | otherwise = Right [if sameRelease release (reqRelease r) then r{reqSubstitute = Just substitute} else r | r <- dcRequires config]
+
+{- | Why a database may not load yet, one sentence per thing missing: a
+database it depends on that is not loaded, or a release it requires that no
+database loaded here is, nor stands for. Loaded anyway, its lines would link
+to another database holding the same process, or to none, and its scores
+would change without a word. None when it may load.
+-}
+unmetRequirements :: M.Map Text DatabaseConfig -> S.Set Text -> DatabaseConfig -> [Text]
+unmetRequirements configs loaded config =
+    [dependency name | name <- dependsNames (dcDepends config), S.notMember name loaded]
+        <> [release r | r <- requiredReleases configs config, not (any (`S.member` loaded) (heldFor r))]
+  where
+    dependency :: Text -> Text
+    dependency name
+        | M.member name configs = dcName config <> " depends on " <> name <> ", which is not loaded: load " <> name <> " first."
+        | otherwise = dcName config <> " depends on " <> name <> ", which this engine does not hold: upload a database under that name first."
+
+    -- A missing release names databases of its name in another version, which do not stand for it until accepted.
+    heldFor :: RequiredRelease -> [Text]
+    heldFor r = case rrState r of
+        Missing -> []
+        Satisfied -> rrDatabases r
+        Substituted -> rrDatabases r
+
+    release :: RequiredRelease -> Text
+    release r = case rrState r of
+        Missing -> dcName config <> " requires " <> releaseLabel (rrRelease r) <> ", which no database here is: upload it, or accept another in its place."
+        Satisfied -> dcName config <> " requires " <> releaseLabel (rrRelease r) <> ", held by " <> T.intercalate ", " (rrDatabases r) <> ", none of them loaded: load one first."
+        Substituted -> dcName config <> " requires " <> releaseLabel (rrRelease r) <> ", in whose place " <> T.intercalate ", " (rrDatabases r) <> " was accepted, which is not loaded: load it first."
 
 releaseLabel :: Release -> Text
 releaseLabel r = T.unwords (releaseName r : releaseVersion r : maybe [] (\m -> ["(" <> m <> ")"]) (releaseSystemModel r))

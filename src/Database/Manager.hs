@@ -418,7 +418,7 @@ import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith,
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
-import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases)
+import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases, unmetRequirements)
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
@@ -4158,13 +4158,20 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
     -- remember its own catch.
     flattenLoad :: Either SomeException (Either Text a) -> Either Text a
     flattenLoad = either (Left . T.pack . show) id
+
+    -- Why a dependency the engine holds did not load; one it does not hold is said by the requirement.
+    failures :: M.Map Text DatabaseConfig -> [DepLoadResult] -> [Text]
+    failures known results = [dep <> " did not load: " <> err | DepLoadFailed dep err <- results, M.member dep known]
+
     go = do
         -- Pre-load declared dependencies so they're available for cross-DB linking
         availableDbs <- readTVarIO (dmAvailableDbs manager)
         let configDeps = maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases availableDbs c) (M.lookup dbName availableDbs)
         depResults1 <- autoLoadDeps manager configDeps
+        loadedNames <- M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+        let unmet = maybe [] (unmetRequirements availableDbs loadedNames) (M.lookup dbName availableDbs)
 
-        result <- loadDatabaseSingle manager dbName
+        result <- if null unmet then loadDatabaseSingle manager dbName else pure (Left (T.unwords (unmet <> failures availableDbs depResults1)))
         case result of
             Left err -> return (Left err)
             Right loaded -> do
@@ -4401,7 +4408,15 @@ removeDatabase manager dbName = do
                 -- to load at all.
                 copies <- copiesOf dbName
                 case copies of
-                    [] -> deleteUpload dbConfig
+                    []
+                        | dependents@(_ : _) <- dependentsIn availableDbs ->
+                            return . Left $
+                                "Cannot delete "
+                                    <> dbName
+                                    <> ": "
+                                    <> T.intercalate ", " dependents
+                                    <> " depend on it, and would no longer load. Take it out of their dependencies, or delete them, first."
+                        | otherwise -> deleteUpload dbConfig
                     names ->
                         return $
                             Left $
@@ -4413,6 +4428,9 @@ removeDatabase manager dbName = do
   where
     tryIO :: IO a -> IO (Either SomeException a)
     tryIO = Control.Exception.try
+    -- The databases that link to this one: none of them loads without it.
+    dependentsIn :: M.Map Text DatabaseConfig -> [Text]
+    dependentsIn known = [dcName c | c <- M.elems known, dbName `elem` dependsNames (dcDepends c)]
     -- The databases copied from this one, which still read its files.
     copiesOf :: Text -> IO [Text]
     copiesOf name = do
