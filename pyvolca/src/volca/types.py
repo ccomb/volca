@@ -4696,7 +4696,12 @@ def _difference_line(d: dict) -> DifferenceLine:
         return FlowLine(flow_name=d["flowName"], compartment=Compartment.from_json(d.get("compartment")), kind=kind, role=role)
     if d["tag"] == "OnSupplier":
         return SupplierLine(supplier=d["supplier"])
-    return SideLine(database=d["database"])
+    if d["tag"] == "OnSide":
+        return SideLine(database=d["database"])
+    raise ValueError(f"unknown line tag {d['tag']!r}")
+
+
+_PART_KINDS = ("added", "removed", "split", "unsplit", "withheld")
 
 
 @dataclass
@@ -4760,6 +4765,8 @@ class DifferencePart:
 
     @classmethod
     def from_json(cls, d: dict) -> "DifferencePart":
+        if d["kind"] not in _PART_KINDS:
+            raise ValueError(f"unknown part kind {d['kind']!r}")
         base, other = d["contributions"]
         amount_base, amount_other = (None if a is None else Quantity.from_json(a) for a in d["amounts"])
         return cls(

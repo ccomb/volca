@@ -123,6 +123,18 @@ def test_the_other_kinds_of_part_and_line_are_read():
     assert d.others is None
 
 
+def test_an_unknown_line_tag_is_refused():
+    odd = {**ANSWER, "parts": [_part({"tag": "OnWhatever", "database": "x"}, "split", [1.0, 2.0])]}
+    with pytest.raises(ValueError, match="unknown line tag 'OnWhatever'"):
+        ScoreDifference.from_json(odd)
+
+
+def test_an_unknown_part_kind_is_refused():
+    odd = {**ANSWER, "parts": [_part(_tech("flour"), "reshuffled", [1.0, 2.0])]}
+    with pytest.raises(ValueError, match="unknown part kind 'reshuffled'"):
+        ScoreDifference.from_json(odd)
+
+
 def _asked(mocked_client, make_response, wire: int):
     client, session = mocked_client
     client._checked = True
