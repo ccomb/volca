@@ -3290,17 +3290,21 @@ databaseModification configs config = do
         Modification
             { modificationEdited = edited
             , modificationReallocated = reallocated
-            , modificationOriginal = if edited || reallocated then dcDisplayName <$> originalOf configs config else Nothing
+            , modificationOriginal = if edited || reallocated then originalOf configs config else Nothing
             }
 
-{- | The database whose data this one's are, at the end of its chain of
-sources: none for a database written from an empty one, whose journal is all
-of it. A copy of that one has it as its original.
+{- | The database whose data this one's are, by name, at the end of its chain
+of sources: none for a database written from an empty one, whose journal is
+all of it. A copy of that one has it as its original, and keeps it by the name
+its chain recorded once it is deleted: the copy carries a snapshot of its
+journal, and its data are still the original's.
 -}
-originalOf :: M.Map Text DatabaseConfig -> DatabaseConfig -> Maybe DatabaseConfig
-originalOf configs config
-    | dcReading config == FromJournal && dcName owner == dcName config = Nothing
-    | otherwise = Just owner
+originalOf :: M.Map Text DatabaseConfig -> DatabaseConfig -> Maybe Text
+originalOf configs config = case dcSource owner of
+    Just deleted -> Just deleted
+    Nothing
+        | dcReading owner == FromJournal && dcName owner == dcName config -> Nothing
+        | otherwise -> Just (dcName owner)
   where
     owner :: DatabaseConfig
     owner = filesOwner configs config

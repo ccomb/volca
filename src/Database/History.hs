@@ -281,6 +281,7 @@ changesReport provenance carried =
             <> foldMap fromParent (carriedFromParent carried)
             <> concatMap section (journalLines (carriedOwn carried))
   where
+    modifiedFrom :: Original -> [Text]
     modifiedFrom original =
         [ "Modified from " <> originalName original <> maybe "" ((", " <>) . releaseTitle) (originalRelease original) <> "."
         , ""

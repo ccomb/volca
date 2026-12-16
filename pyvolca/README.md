@@ -3722,10 +3722,11 @@ against an engine older than wire revision 48.
 ``{"edited": bool, "reallocated": bool, "original": str | None}``, edited
 when its history (`Client.database_history`) holds a change,
 reallocated when its multi-output processes are divided otherwise than the
-original's. ``original`` names the database whose data a modified one
-modifies, which its data never leave without their changes report; none
-for one written from an empty database, and against an engine older than
-wire revision 148. ``None`` against an engine older than wire revision 79.
+original's. ``original`` is the name of the database whose data a modified
+one modifies, which its data never leave without their changes report;
+``None`` for an unmodified database and for one written from an empty
+database, and absent against an engine older than wire revision 148.
+``None`` against an engine older than wire revision 79.
 
 ``added`` is the moment the engine made it, in UTC to the second
 (``"2026-10-28T13:30:59Z"``), so that sorting the texts sorts by time.

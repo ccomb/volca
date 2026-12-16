@@ -1803,8 +1803,11 @@ databaseProvenance :: M.Map Text DatabaseConfig -> DatabaseConfig -> Provenance
 databaseProvenance configs config =
     Provenance
         { pvDatabase = dcDisplayName config
-        , pvOriginal = (\original -> Original (dcDisplayName original) (dcRelease original)) <$> originalOf configs config
+        , pvOriginal = cited <$> originalOf configs config
         , pvReallocated = if dcReading owner == dcReading config then Nothing else Just (dcReading config)
         }
   where
     owner = filesOwner configs config
+    -- An original deleted since is cited by its name alone.
+    cited :: Text -> Original
+    cited name = maybe (Original name Nothing) (\original -> Original (dcDisplayName original) (dcRelease original)) (M.lookup name configs)

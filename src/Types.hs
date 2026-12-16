@@ -3642,9 +3642,10 @@ than its source's. The two are independent, and a database with neither is
 unmodified. A copy inherits its source's edits, so it differs from the files
 as much as its source does.
 
-A modified database names the original whose data it modifies, which its
-modified data never leave without the report of their changes. A database
-written in VoLCA from an empty one modifies no one's data, and names none.
+A modified database names, by its name, the original whose data it modifies,
+which its modified data never leave without the report of their changes. A
+database written in VoLCA from an empty one modifies no one's data, and names
+none.
 -}
 data Modification = Modification
     { modificationEdited :: !Bool

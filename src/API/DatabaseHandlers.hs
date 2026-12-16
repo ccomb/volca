@@ -1171,7 +1171,7 @@ exportDatabaseHandler dbName req = do
     modification <- liftIO (databaseModification configs (ldConfig ld))
     crate <- case packaging of
         Plain
-            | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> original <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
+            | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
             | otherwise -> pure Nothing
         RoCrate -> Just <$> (liftIO (crateInput dbManager ld fmt today modification) >>= either (failWith err400) pure)
     units <- liftIO (getMergedUnitConfig dbManager)
