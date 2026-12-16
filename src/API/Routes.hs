@@ -1199,7 +1199,7 @@ the two ends are the scores a batch gives.
 scoreDifferenceH :: Text -> Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Int -> Maybe Bool -> Maybe Text -> Maybe Text -> Maybe Text -> Maybe Text -> AppM SD.ScoreDifference
 scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCategory mLimit mExcludeLT mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess = do
     otherProcess <- requiredQuery "other_process_id" mOtherProcess
-    collectionName <- DM.CollectionName <$> requiredQuery "collection" mCollection
+    collectionName <- DM.CollectionName <$> maybe defaultCollection pure mCollection
     category <- requiredQuery "method" mCategory
     toOpen <- either badRequest pure (pairToOpen mOpenDb mOpenProcess mOtherOpenDb mOtherOpenProcess)
     let otherDb = fromMaybe dbName mOtherDb
@@ -1216,6 +1216,8 @@ scoreDifferenceH dbName processIdText mOtherProcess mOtherDb mCollection mCatego
         let ends = Diff.Ends (lvEnd (Compare.baseSide levels)) (scale * lvEnd (Compare.otherSide levels)) scale
         pure (differenceAnswer method levels (Diff.summarise (fromMaybe 20 mLimit) ends (Diff.explain scaleOf sides)))
   where
+    defaultCollection :: AppM Text
+    defaultCollection = maybe (badRequest "Name a method collection: this instance has no default one.") pure =<< liftIO . DM.defaultMethodCollection =<< asks aeDbManager
     noCommonBasis :: PairRefusal -> Text
     noCommonBasis refusal = "The two scores have no common basis: " <> Compare.pairRefusalSentence refusal <> "."
 
@@ -1236,9 +1238,9 @@ categoryOf collectionName category methods sets
         badRequest "The difference is split for one impact category; a scoring set's total is not split."
     | otherwise = throwError err404{errBody = BSL.fromStrict (T.encodeUtf8 (category <> " is not an impact category of " <> DM.unCollectionName collectionName <> "."))}
 
--- | Why a database's lines cannot be weighed on a root's path.
-notOnPath :: Text -> Text -> Text
-notOnPath database root = database <> " is not on the path of " <> root <> "."
+-- | Whether a root's solution reaches a database, so its lines can be weighed on the root's path.
+reaches :: SharedSolver.CrossDBSolution -> Text -> Bool
+reaches sol database = database `elem` map reachedName (NE.toList (SharedSolver.csScalings sol))
 
 {- | One side of a level: the process whose lines are split, read in its own
 database on its root's path, and its end, its score for one unit of its
@@ -1265,6 +1267,8 @@ levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) 
     case toOpen of
         Nothing -> Level frame <$> processIn db rootText <*> (oneScore =<< methodScores frame checked)
         Just (Diff.ProcessAt openedName openedText) -> do
+            unless (reaches sol openedName) $
+                unprocessable (openedName <> " is not on the path of " <> activityName activity <> " in " <> rootName <> ".")
             (openedDb, openedSolver) <- requireDatabaseByName openedName
             (opened, _) <- resolveOrThrow openedDb openedText
             let moved = frame{sfName = openedName, sfDatabase = openedDb, sfSolver = openedSolver}
@@ -1279,6 +1283,7 @@ levelAt collectionName method ltMode (Diff.ProcessAt rootName rootText, toOpen) 
 oneScore :: [Double] -> AppM Double
 oneScore = \case
     [score] -> pure score
+    -- A frame of one method, asked for one process, answers one score: another count is a broken invariant, not the request's fault.
     scores -> scoringError ("One score was expected for one impact category, not " <> T.pack (show (length scores)) <> ".")
 
 -- | A side whose lines its database's licence shows, or its end alone. @scale@ puts it per one unit of the base's reference product.
@@ -3241,7 +3246,8 @@ emissionFactors SupplierFrame{sfName = dbName, sfRootName = rootName, sfDatabase
     dbManager <- asks aeDbManager
     unitCfg <- liftIO (getMergedUnitConfig dbManager)
     tables <- liftIO (buildPerDbSetTables dbManager collectionName (SharedSolver.csScalings root) methods)
-    own <- maybe (unprocessable (notOnPath dbName rootName)) (pure . partTables) (find ((== dbName) . partName) tables)
+    -- A frame is moved only onto a database its root reaches ('levelAt' refuses the others), so every frame has its tables.
+    own <- maybe (scoringError ("The root's score does not reach the database " <> dbName <> ".")) (pure . partTables) (find ((== dbName) . partName) tables)
     (mFlows, mUnits) <- liftIO (DM.getMergedFlowMetadata dbManager rootName)
     either scoringError pure (Method.Mapping.rowFactorsOf unitCfg mUnits mFlows ltMode db own (partTables <$> tables) (map methodId methods))
 

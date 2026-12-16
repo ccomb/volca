@@ -139,16 +139,23 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         level2 <- openedBy manager climate sandwiches flours
         [(near b (deScore (sdBase l)), near o (deScore (sdOther l))) | (l, (b, o)) <- zip [level1, level2] [(2.5, 7.9), (0.25, 0.3)]] `shouldBe` replicate 2 (True, True)
 
-    it "opens a supplier pair in another database under a located method" $ do
+    it "leaves unsplit a line drawn on two suppliers" $ do
         manager <- differenceManager
-        let breads = (("bakery", bread), ("bakery2", bread))
-        top <- uncurry (differenceOf manager located) breads Nothing
-        -- The bread's electricity draws on two suppliers, so its part is not split and offers no pair to open.
+        top <- differenceOf manager located ("bakery", bread) ("bakery2", bread) Nothing
         electricity <- partOn (flowNamed "electricity") top
         (dpKind electricity, isJust (dpOpen electricity)) `shouldBe` (Unsplit, False)
-        -- The French electricity against the German one: column 1 of the grid is German, that of the bakery is not.
-        opened <- uncurry (differenceOf manager located) breads (Just (("grid", (aFR, pElectricity)), ("grid", (aDE, pElectricity))))
-        (near 3 (deScore (sdBase opened)), near 50 (deScore (sdOther opened)), near 47 (sdGap opened)) `shouldBe` (True, True, True)
+
+    it "opens a supplier pair in another database, under each method" $ do
+        manager <- differenceManager
+        -- The sandwich's electricity is French in the bakery, German in the later release, both from the grid.
+        let sandwiches = (("bakery", (aSandwich, pSandwich)), ("bakery2", (aSandwich, pSandwich)))
+        -- The located method weighs the German grid by its own factor, 5, against 3 elsewhere.
+        forM_ [(located, (3, 50)), (climate, (1, 10))] $ \(category, (b, o)) -> do
+            top <- uncurry (differenceOf manager category) sandwiches Nothing
+            electricity <- partOn (flowNamed "electricity") top
+            opened <- openedBy manager category sandwiches electricity
+            (deDatabase (sdBase opened), deDatabase (sdOther opened), near b (deScore (sdBase opened)), near o (deScore (sdOther opened)))
+                `shouldBe` ("grid", "grid", True, True)
 
     it "opens a treatment as a supplier" $ do
         manager <- differenceManager
@@ -167,7 +174,13 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         manager <- differenceManager
         -- The bakery's bread draws on the bakery and the grid, never on the later release.
         refusal <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery2", flour), ("bakery2", flour))))
-        refusal `shouldBe` (422, "bakery2 is not on the path of bakery.")
+        refusal `shouldBe` (422, "bakery2 is not on the path of bread in bakery.")
+
+    it "refuses a pair to open off the path of a side whose lines are withheld" $ do
+        manager <- licencedDifferenceManager
+        -- The later release's bread never draws on the first bakery.
+        refusal <- refused manager (ask climate ("bakery", bread) ("bakery2", bread) (Just (("bakery", flour), ("bakery", flour))))
+        refusal `shouldBe` (422, "bakery is not on the path of bread in bakery2.")
 
     it "refuses an unknown category and a scoring set" $ do
         manager <- differenceManager

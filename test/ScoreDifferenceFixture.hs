@@ -6,7 +6,8 @@ it, so that two processes whose scores differ can be told apart line by line.
 The later release has a heavier flour and more of it in the bread, German
 electricity in the bread, more smoke, a dearer bin, and a link to the grid's
 French electricity that answers no line of the bread. It also holds the bread
-stated per tonne and per cubic metre.
+stated per tonne and per cubic metre, and a sandwich that draws its electricity
+on the grid's German supplier, not its French one.
 -}
 module ScoreDifferenceFixture (
     -- * The two releases, loaded
@@ -331,7 +332,7 @@ pSandwich = UUID.fromWords 8 0 0 8
 
 {- | The bakery as a later release writes it. The bread buys more flour, German
 electricity and smoke; the flour is heavier; the bin dearer; the bread is also
-stated per tonne and per cubic metre. The bread keeps the position of each of
+stated per tonne and per cubic metre; the sandwich draws German electricity. The bread keeps the position of each of
 its lines, so a line of one release answers the same line of the other.
 -}
 bakeryV2Activities :: M.Map (UUID, UUID) Activity
@@ -343,6 +344,7 @@ bakeryV2Activities =
             , ((aBin, pWaste), activity "bin" [line pWaste (-1) ReferenceProduct, (emission "" 3){bioFormula = Nothing}])
             , ((aBreadT, pBreadT), (laterBread (statedIn tonne (reference pBreadT))){activityName = "bread, t", activityUnit = "t"})
             , ((aBreadM, pBreadM), (laterBread (statedIn cubicMetre (reference pBreadM))){activityName = "bread, m3", activityUnit = "m3"})
+            , ((aSandwich, pSandwich), activity "sandwich" [reference pSandwich, (line pBread 500 Input){techActivityLinkId = Just aBread, techUnitId = g}, (line pElectricity 2000 Input){techLocation = "DE", techUnitId = g}, (emission "" 0.1){bioFormula = Nothing}])
             ]
         )
         bakeryActivities
