@@ -421,7 +421,7 @@ import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith,
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
-import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases)
+import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases, unmetRequirements)
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
@@ -3033,8 +3033,13 @@ loadDatabaseSingle manager dbName = do
         Just staged
             -- Same readiness gate as finalize itself, so the shortcut and the
             -- gate can't disagree
-            | isNothing (notReadyReason (dcReading (sdConfig staged)) (stagedLinkCounts staged)) ->
-                finalizeDatabase manager dbName
+            | isNothing (notReadyReason (dcReading (sdConfig staged)) (stagedLinkCounts staged)) -> do
+                -- Its links were counted while its dependencies were there: they must still be.
+                configs <- readTVarIO (dmAvailableDbs manager)
+                loadedNames <- M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+                case unmetRequirements configs loadedNames (stagedPin staged) of
+                    [] -> finalizeDatabase manager dbName
+                    unmet -> pure (Left (T.unwords unmet))
             | otherwise -> do
                 -- Cannot finalize: clear the staged entry and load from config,
                 -- on the dependencies settled for it, or against what is
@@ -3100,6 +3105,11 @@ loadDatabaseSingleFromConfig manager dbName = do
         availableDbs <- liftIO $ readTVarIO (dmAvailableDbs manager)
         dbConfig <-
             except $ maybe (Left ("Database not found: " <> dbName)) Right (M.lookup dbName availableDbs)
+        -- Checked here, where a dependency loaded for another passes too, not only the database asked for.
+        loadedNames <- liftIO $ M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+        case unmetRequirements availableDbs loadedNames dbConfig of
+            [] -> pure ()
+            unmet -> throwE (T.unwords unmet)
         liftIO $ reportProgress Info $ "[STARTING] Loading database: " <> T.unpack (dcDisplayName dbConfig)
         synonymDB <- liftIO $ getMergedSynonymDB manager
         liftIO $ warnReopenedBridges synonymDB
@@ -4175,6 +4185,11 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
     -- remember its own catch.
     flattenLoad :: Either SomeException (Either Text a) -> Either Text a
     flattenLoad = either (Left . T.pack . show) id
+
+    -- Why a dependency the engine holds did not load; one it does not hold is said by the requirement.
+    failures :: M.Map Text DatabaseConfig -> [DepLoadResult] -> [Text]
+    failures known results = [dep <> " did not load: " <> err | DepLoadFailed dep err <- results, M.member dep known]
+
     go = do
         -- Pre-load declared dependencies so they're available for cross-DB linking
         availableDbs <- readTVarIO (dmAvailableDbs manager)
@@ -4183,7 +4198,7 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
 
         result <- loadDatabaseSingle manager dbName
         case result of
-            Left err -> return (Left err)
+            Left err -> return (Left (T.unwords (err : failures availableDbs depResults1)))
             Right loaded -> do
                 -- Also auto-load any runtime-discovered dependencies
                 depResults2 <- autoLoadDeps manager (dbDependsOn (ldDatabase loaded))
@@ -4404,6 +4419,7 @@ removeDatabase :: DatabaseManager -> Text -> IO (Either Text ())
 removeDatabase manager dbName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     availableDbs <- readTVarIO (dmAvailableDbs manager)
+    stagedDbs <- readTVarIO (dmStagedDbs manager)
     case M.lookup dbName availableDbs of
         Nothing -> return $ Left $ "Database not found: " <> dbName
         Just dbConfig
@@ -4418,7 +4434,15 @@ removeDatabase manager dbName = do
                 -- to load at all.
                 copies <- copiesOf dbName
                 case copies of
-                    [] -> deleteUpload dbConfig
+                    []
+                        | dependents@(_ : _) <- dependentsIn (M.union (stagedPin <$> stagedDbs) availableDbs) ->
+                            return . Left $
+                                "Cannot delete "
+                                    <> dbName
+                                    <> ": "
+                                    <> T.intercalate ", " dependents
+                                    <> " depend on it, and would no longer load. Take it out of their dependencies, or delete them, first."
+                        | otherwise -> deleteUpload dbConfig
                     names ->
                         return $
                             Left $
@@ -4430,6 +4454,9 @@ removeDatabase manager dbName = do
   where
     tryIO :: IO a -> IO (Either SomeException a)
     tryIO = Control.Exception.try
+    -- The databases that link to this one: none of them loads without it.
+    dependentsIn :: M.Map Text DatabaseConfig -> [Text]
+    dependentsIn known = [dcName c | c <- M.elems known, dbName `elem` dependsNames (dcDepends c)]
     -- The databases copied from this one, which still read its files.
     copiesOf :: Text -> IO [Text]
     copiesOf name = do
@@ -4851,6 +4878,12 @@ inputs 'Loader.countUnlinkedExchanges' counts, so it can never exceed them.
 -}
 lcUnresolvedLinks :: LinkCounts -> Int
 lcUnresolvedLinks lc = lcUnlinked lc - lcCrossDBLinks lc
+
+{- | A staged database's config on the dependencies it was linked within,
+which finalizing keeps: settled or not, those are the ones it needs.
+-}
+stagedPin :: StagedDatabase -> DatabaseConfig
+stagedPin staged = (sdConfig staged){dcDepends = Settled Found (sdSelectedDeps staged)}
 
 -- | Tally for a staged database, from its parsed activities and linking stats.
 stagedLinkCounts :: StagedDatabase -> LinkCounts
