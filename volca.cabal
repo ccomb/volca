@@ -497,6 +497,7 @@ test-suite lca-tests
                      , ActivityParametersSpec
                      , ParametricSpec
                      , ScoreDifferenceFixture
+                     , ScoreDifferenceRouteSpec
                      , DeriveSpec
                      , SourceBlockSpec
                      , SystemModelSpec

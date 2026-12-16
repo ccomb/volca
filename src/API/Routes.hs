@@ -1119,10 +1119,30 @@ activityLCIABatchH dbName processIdText collectionName PanelAsk{paSubstitutions 
 line by its position. One more unit of the process's product puts each line's
 amount in, divided by the reference amount and signed as the demand is; a
 supplier's line is scored as one more unit of that supplier, an emission by the
-method's factor on it.
+method's factor on it. A link that answers no line has no position to give, so
+this refuses a process that holds one, where 'linePlaces' places it.
 -}
 lineScores :: SupplierFrame -> ProcessId -> AppM [[(Int, Double)]]
-lineScores frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
+lineScores frame@SupplierFrame{sfMethods = methods} process = do
+    places <- linePlaces frame process
+    rows <- either unprocessable pure (traverse atLine (M.toList places))
+    pure (foldr (\(n, cs) -> zipWith (:) (map (n,) cs)) (map (const []) methods) rows)
+  where
+    atLine :: (LinePlace, (Double, [Double])) -> Either Text (Int, [Double])
+    atLine = \case
+        (AtLine n, (_, scores)) -> Right (n, scores)
+        (LinkOnly _, _) -> Left "A link to another database answers no line of the process."
+
+-- | Where a share of a score is put: at a line of the process, or, for a link that answers no line, at its supplier.
+data LinePlace = AtLine !Int | LinkOnly !RM.Supplier
+    deriving (Eq, Ord, Show)
+
+{- | What each place of a process adds to each method's score, with the amount
+it states. Every line is a place, and a link that answers none is placed as its
+supplier, so that the places add up to the score.
+-}
+linePlaces :: SupplierFrame -> ProcessId -> AppM (M.Map LinePlace (Double, [Double]))
+linePlaces frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = do
     unitCfg <- liftIO . getMergedUnitConfig =<< asks aeDbManager
     column <- either unprocessable pure (RM.column unitCfg db process)
     factorsAt <- emissionFactors frame
@@ -1131,25 +1151,23 @@ lineScores frame@SupplierFrame{sfDatabase = db, sfMethods = methods} process = d
         nothingAdded = M.fromList [(s, SupplierAnswer 1 (map (const 0) methods) []) | (s, _) <- zeroLines]
     answered <- supplierAnswers frame [] (S.toList (S.fromList (map fst lines')))
     let perUnit = Matrix.referenceSign db process / Matrix.activityNormalizationFactor db process
-    rows <- either unprocessable pure (lineContributions perUnit column (M.fromList answered `M.union` nothingAdded) (`factorsAt` process))
-    pure (foldr (\(n, cs) -> zipWith (:) (map (n,) cs)) (map (const []) methods) rows)
+    pure (lineContributions perUnit column (M.fromList answered `M.union` nothingAdded) (`factorsAt` process))
 
-{- | Each line of a column, by its position, with what it adds to each method's
-score: its stored amount times what one unit of it adds to the column, times
+{- | Each place of a column with its stored amount and what it adds to each
+method's score: that amount times what one unit of it adds to the column, times
 @perUnit@, times the score of one unit of what it feeds. A line whose supplier
 no loaded database holds adds nothing.
 -}
-lineContributions :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> Either Text [(Int, [Double])]
+lineContributions :: Double -> RM.Column -> M.Map RM.Supplier SupplierAnswer -> (Int32 -> [Double]) -> M.Map LinePlace (Double, [Double])
 lineContributions perUnit column answers factorsOf =
-    M.toList . M.fromListWith (zipWith (+)) <$> sequence (technosphere <> biosphere)
+    M.fromListWith (\(a, xs) (b, ys) -> (a + b, zipWith (+) xs ys)) (technosphere <> biosphere)
   where
-    technosphere = [placed e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
-    biosphere = [placed e (factorsOf row) | (row, e) <- RM.columnBiosphere column]
+    technosphere = [placed (maybe (LinkOnly s) AtLine (RM.entryLine e)) e (map (* saConversion a) (saScores a)) | (s, e) <- RM.columnTechnosphere column, Just a <- [M.lookup s answers]]
+    -- An emission is always a line of its process ('RM.column').
+    biosphere = [placed (AtLine n) e (factorsOf row) | (row, e) <- RM.columnBiosphere column, Just n <- [RM.entryLine e]]
 
-    placed :: RM.Entry -> [Double] -> Either Text (Int, [Double])
-    placed e perAmount = case RM.entryLine e of
-        Just n -> Right (n, map (* (perUnit * RM.entryFactor e * RM.entryStored e)) perAmount)
-        Nothing -> Left "A link to another database answers no line of the process."
+    placed :: LinePlace -> RM.Entry -> [Double] -> (LinePlace, (Double, [Double]))
+    placed place e perAmount = (place, (RM.entryStored e, map (* (perUnit * RM.entryFactor e * RM.entryStored e)) perAmount))
 
 -- | A score with what each line adds to it, largest first.
 withLines :: [(Int, Double)] -> LCIAResult -> LCIAResult
