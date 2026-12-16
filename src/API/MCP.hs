@@ -4337,14 +4337,16 @@ callExplainScoreDifference dbManager mHosting rid args =
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
 
 {- | The database and the process of each side of the @open@ argument, absent
-where it names none. A field the shape does not have is refused, since read as
-absent it would answer at the roots without the opening that was asked.
+where it names none. A part's @open@ pasted as the answer gives it reads too:
+its @processId@, and its @factor@, which only that answer needs. A field the
+shape does not have is refused, since read as absent it would answer at the
+roots without the opening that was asked.
 -}
 openedPair :: KeyMap Value -> Either Text (Compare.Sides (Maybe Text, Maybe Text))
 openedPair args = case KM.lookup "open" args of
     Nothing -> Right (Compare.Sides unnamed unnamed)
     Just Null -> Right (Compare.Sides unnamed unnamed)
-    Just (Object sides) -> onlyFields "open" ["base", "other"] sides *> traverse (side sides) (Compare.Sides "base" "other")
+    Just (Object sides) -> onlyFields "open" ["base", "other", "factor"] sides *> traverse (side sides) (Compare.Sides "base" "other")
     Just _ -> Left ("Parameter 'open' must be an object: " <> openShape)
   where
     openShape :: Text
@@ -4360,8 +4362,14 @@ openedPair args = case KM.lookup "open" args of
     -- A wrong type is told with the side it is in: « process_id » alone could be either.
     sideFields :: Text -> KeyMap Value -> Either Text (Maybe Text, Maybe Text)
     sideFields place fields = do
-        onlyFields place ["database", "process_id"] fields
-        first (("In '" <> place <> "': ") <>) ((,) <$> optionalText "database" fields <*> optionalText "process_id" fields)
+        onlyFields place ["database", "process_id", "processId"] fields
+        first (("In '" <> place <> "': ") <>) $ do
+            database <- optionalText "database" fields
+            snake <- optionalText "process_id" fields
+            camel <- optionalText "processId" fields
+            case (snake, camel) of
+                (Just _, Just _) -> Left "name the process by process_id or processId, not both."
+                _ -> Right (database, snake <|> camel)
     onlyFields :: Text -> [Text] -> KeyMap Value -> Either Text ()
     onlyFields place allowed fields = case L.sort (filter (`notElem` allowed) (map toText (KM.keys fields))) of
         [] -> Right ()

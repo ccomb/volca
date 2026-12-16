@@ -251,6 +251,19 @@ scoreDifferenceSpec = describe "why two scores differ" $ do
         served <- mcpAnswer manager (mcpArgs (aSandwich, pSandwich) [("open", Object (KM.fromList [("base", side (poBase opening)), ("other", side (poOther opening))]))])
         (KM.lookup "gap" <$> served, KM.lookup "base" <$> served) `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Right (KM.lookup "base" (asObject routed)))
 
+    it "opens the pair of an answer's open pasted back over MCP, its factor and all" $ do
+        manager <- differenceManager
+        let sandwiches = (("bakery", (aSandwich, pSandwich)), ("bakery2", (aSandwich, pSandwich)))
+        top <- uncurry (differenceOf manager climate) sandwiches Nothing
+        breads <- partOn (opensOn bread) top
+        routed <- openedBy manager climate sandwiches breads
+        pasted <- mcpAnswer manager (mcpArgs (aSandwich, pSandwich) [("open", toJSON (dpOpen breads))])
+        let id' = String (processIdText bread)
+            twice = Object (KM.fromList [("database", String "bakery"), ("process_id", id'), ("processId", id')])
+        named <- mcpAnswer manager (mcpArgs (aSandwich, pSandwich) [("open", Object (KM.fromList [("base", twice), ("other", twice)]))])
+        (KM.lookup "gap" <$> pasted, named)
+            `shouldBe` (Right (KM.lookup "gap" (asObject routed)), Left "In 'open.base': name the process by process_id or processId, not both.")
+
     it "refuses over MCP in the sentences of the route" $ do
         manager <- differenceManager
         let half = Object (KM.fromList [("base", Object (KM.fromList [("database", String "bakery"), ("process_id", String (processIdText flour))]))])

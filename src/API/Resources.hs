@@ -1070,7 +1070,8 @@ description r = case r of
         \differ carries 'open': ask again with that pair to split the two \
         \suppliers' own gap, weighed on the same two roots; 'factor' times that \
         \gap gives back the part's supplierPart. A side whose licence keeps its \
-        \lines is one 'withheld' part."
+        \lines is one 'withheld' part, and two sides one database keeps are one \
+        \part too."
     CompareActivities ->
         "LCA / ACV: compare two processes line by line: lines only one has, \
         \lines whose amount or unit differ. Other process \
@@ -1968,7 +1969,7 @@ params r = case r of
         , pScoringCollection
         , pLimit "How many parts to list, largest first, one or more; the others are summed in 'others' (default 10 over MCP, 20 on the REST route)"
         , pExcludeLongTerm
-        , Param "open" "object" Optional "The pair of suppliers a part's 'open' names, as {base: {database, process_id}, other: {database, process_id}}: both sides or neither. The two roots stay the processes named above."
+        , Param "open" "object" Optional "The pair of suppliers a part's 'open' names, as {base: {database, process_id}, other: {database, process_id}}, or that 'open' pasted as the answer gives it: both sides or neither. The two roots stay the processes named above."
         ]
     CompareActivities ->
         [ pDatabase
