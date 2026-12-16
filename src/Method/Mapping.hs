@@ -4106,15 +4106,17 @@ computeLCIAScoreSetFromTables unitCfg unitDB flowDB ltMode inventory hier perDb 
     missing e = Left ("scored by neither half of the impact category set: " <> methodName (mseMethod e))
 
 {- | What each method named charges one unit of a biosphere row in a column of
-the root database, in the order they are named, on the path
-'computeLCIAScoreSetFromTables' scores that database by. A method some database
-of the solution regionalizes reads the root's located factors, or its flat ones
-where the root caught none; any other method reads the flat half of the root's
-set. A score is these factors times the amounts, summed, so the factor of a row
-is what one more unit of it adds. Zero where a score counts nothing: a located
-gap, a flow without factor, a delayed emission the long-term policy leaves out.
+a database of the solution, in the order they are named, on the path
+'computeLCIAScoreSetFromTables' scores the solution by. A method some database
+of the solution regionalizes reads that database's located factors, or its flat
+ones where it caught none, or nothing where its set lacks the method; any other
+method reads the flat half of the root's set. A score is these factors times the
+amounts, summed, so the factor of a row is what one more unit of it adds. Zero
+where a score counts nothing: a located gap, a flow without factor, a delayed
+emission the long-term policy leaves out.
 
-Takes the set tables of the same databases, root first, that the score takes.
+Takes the set tables of the column's database, then those of the same
+databases, root first, that the score takes.
 -}
 rowFactorsOf ::
     UnitConfig ->
@@ -4122,10 +4124,11 @@ rowFactorsOf ::
     BioFlowDB ->
     LongTermMode ->
     Database ->
+    MethodSetTables ->
     NonEmpty MethodSetTables ->
     [UUID] ->
     Either Text (Int32 -> Int32 -> [Double])
-rowFactorsOf unitCfg unitDB flowDB ltMode db sets wanted = do
+rowFactorsOf unitCfg unitDB flowDB ltMode db own sets wanted = do
     perMethod <- traverse (\mid -> maybe (Left ("not an impact category of the set: " <> UUID.toText mid)) factorOf (M.lookup mid entries)) wanted
     pure (\row col -> [f row col | f <- perMethod])
   where
@@ -4158,10 +4161,13 @@ rowFactorsOf unitCfg unitDB flowDB ltMode db sets wanted = do
 
     factorOf :: MethodSetEntry -> Either Text (Int32 -> Int32 -> Double)
     factorOf e
-        | Set.member (mseMethodId e) regionalIds = case regionalPathOf (mseTables e) of
-            Left err -> Left err
-            Right (Just raw) -> Right (located (rawFactors raw))
-            Right Nothing -> Right (\row _ -> let fid = flowOf row in kept fid (flat (mseTables e) fid))
+        | Set.member (mseMethodId e) regionalIds = case mseTables <$> V.find ((== mseMethodId e) . mseMethodId) (msAllMethods own) of
+            -- As 'scoreRegionalCrossDB' skips a database whose set lacks the method.
+            Nothing -> Right (\_ _ -> 0)
+            Just tables -> case regionalPathOf tables of
+                Left err -> Left err
+                Right (Just raw) -> Right (located (rawFactors raw))
+                Right Nothing -> Right (\row _ -> let fid = flowOf row in kept fid (flat tables fid))
         | Just i <- M.lookup (mseMethodId e) batchedIndex = Right (\row _ -> let fid = flowOf row in kept fid (batched i fid))
         | otherwise = Left ("scored by neither half of the impact category set: " <> methodName (mseMethod e))
 

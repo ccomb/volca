@@ -21,6 +21,7 @@ import Data.OpenApi (OpenApi, Operation, PathItem, Referenced (..))
 import qualified Data.OpenApi.Lens as OA
 import Data.Text (Text)
 import qualified Data.Text as T
+import Network.HTTP.Types.Method (StdMethod (..))
 import Test.Hspec
 
 import qualified API.Resources as R
@@ -163,6 +164,10 @@ knownDivergences =
     , ("explain_cf", "database")
     , ("explain_cf", "flow_id")
     , ("explain_cf", "method_id")
+    , ("explain_score_difference", "database")
+    , ("explain_score_difference", "exclude_long_term")
+    , ("explain_score_difference", "open")
+    , ("explain_score_difference", "process_id")
     , ("get_activity", "database")
     , ("get_activity", "exchange_type")
     , ("get_activity", "flow")
@@ -345,6 +350,16 @@ spec = describe "API.Resources against the published spec" $ do
                 ]
         (divergences \\ knownDivergences) `shouldBe` []
         (knownDivergences \\ divergences) `shouldBe` []
+
+    it "describes the score difference route and the parameters of its tool" $
+        ( R.apiPathText R.ExplainScoreDifference
+        , map R.paramName (R.requiredParams R.ExplainScoreDifference)
+        , map R.paramName (R.optionalParams R.ExplainScoreDifference)
+        )
+            `shouldBe` ( Just (GET, "/api/v1/db/{dbName}/activity/{processId}/score-difference")
+                       , ["database", "process_id", "other_process_id", "method"]
+                       , ["other_database", "collection", "limit", "exclude_long_term", "open"]
+                       )
 
     -- paramDesc is what the enrichment carries; an empty one reaches the
     -- published spec as a parameter with no explanation at all.

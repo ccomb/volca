@@ -60,6 +60,13 @@ module Service.Compare (
     scoreUnits,
     changesPresent,
     applicableChanges,
+    pairRefusalSentence,
+
+    -- * Lines, for the split of a score
+    LineGroup (..),
+    linesOf,
+    pairLines,
+    perBaseUnit,
 
     -- * The cascade, for other comparisons
     Cascade (..),
@@ -177,7 +184,7 @@ data Sides a = Sides
     { baseSide :: a
     , otherSide :: a
     }
-    deriving (Functor, Foldable, Traversable)
+    deriving (Eq, Show, Functor, Foldable, Traversable)
 
 -- | One process of one database, resolved, with the links it draws from other databases.
 data ProcessIn = ProcessIn
@@ -265,6 +272,7 @@ data LineGroup = LineGroup
     , lgAmounts :: M.Map Text Double -- unit name to summed amount, never empty
     , lgSuppliers :: [Maybe TargetRef] -- one per line; Nothing for a line with no supplier, or one that resolves nowhere
     , lgMakers :: [Maybe UUID] -- one per line, as 'makerOf' reads it
+    , lgPositions :: [Int] -- one per line, its position among the activity's exchanges
     }
 
 data LineKey
@@ -283,7 +291,7 @@ linesOf p =
     M.elems $
         M.fromListWith
             merge
-            [((lgFlowId line, lgRole line), line) | line <- map (lineOf p) (exchanges (inActivity p))]
+            [((lgFlowId line, lgRole line), line) | line <- zipWith (lineOf p) [0 ..] (exchanges (inActivity p))]
   where
     merge :: LineGroup -> LineGroup -> LineGroup
     merge later earlier =
@@ -291,10 +299,11 @@ linesOf p =
             { lgAmounts = M.unionWith (+) (lgAmounts earlier) (lgAmounts later)
             , lgSuppliers = lgSuppliers earlier ++ lgSuppliers later
             , lgMakers = lgMakers earlier ++ lgMakers later
+            , lgPositions = lgPositions earlier ++ lgPositions later
             }
 
-lineOf :: ProcessIn -> Exchange -> LineGroup
-lineOf p ex =
+lineOf :: ProcessIn -> Int -> Exchange -> LineGroup
+lineOf p position ex =
     LineGroup
         { lgFlowId = exchangeFlowId ex
         , lgFlowName = maybe (unresolvedFlowName (exchangeFlowId ex)) flowKindName flow
@@ -304,6 +313,7 @@ lineOf p ex =
         , lgAmounts = M.singleton (unitNameOf (dbUnits db) ex) (exchangeAmount ex)
         , lgSuppliers = [supplier]
         , lgMakers = [makerOf p ex supplier]
+        , lgPositions = [position]
         }
   where
     db :: Database
@@ -369,7 +379,11 @@ compareLines sides =
             )
   where
     paired :: Cascade LineMatch LineGroup
-    paired = cascade lineKey [SameFlow, SameFlowName, SameSupplier] sides
+    paired = pairLines sides
+
+-- | The lines of two processes paired: by flow, then by flow name, then by the process that makes them.
+pairLines :: Sides [LineGroup] -> Cascade LineMatch LineGroup
+pairLines = cascade lineKey [SameFlow, SameFlowName, SameSupplier]
 
 {- | Two sides that write a flow in the same units, each amount close, say the
 same thing however many units that is. Otherwise the change is stated when each
@@ -917,6 +931,15 @@ onto units (Sides baseUnit otherUnit) = do
         | udFactor baseDef == 0 -> Left (ZeroFactor baseUnit)
         | udFactor otherDef == 0 -> Left (ZeroFactor otherUnit)
         | otherwise -> Right (udFactor baseDef / udFactor otherDef)
+
+-- | Why a pair is refused, as a phrase that follows a process's name.
+pairRefusalSentence :: PairRefusal -> Text
+pairRefusalSentence NoReferenceProduct = "no reference product"
+pairRefusalSentence UnregisteredUnit = "a reference product in a unit its own database does not register"
+pairRefusalSentence (UnknownUnit unit) = "no unit table knows " <> unit
+pairRefusalSentence (AmbiguousUnit unit) = unit <> " reads as more than one unit"
+pairRefusalSentence (DifferentMeasures base other) = base <> " and " <> other <> " measure different things"
+pairRefusalSentence (ZeroFactor unit) = unit <> " is worth zero in the unit table"
 
 -- | The unit a process's score is per: the one its database registers for its reference product.
 referenceUnit :: ProcessIn -> Either PairRefusal Text

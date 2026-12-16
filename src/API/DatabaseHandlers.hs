@@ -1284,7 +1284,7 @@ aggregatesFor manager dbName ld asked = do
         (True, Just (collection, methods)) -> do
             (flows, unitDB) <- liftIO (getMergedFlowMetadata manager dbName)
             set <- liftIO (mapMethodSetToTablesCached manager dbName collection db methods)
-            factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db (set :| []) (map methodId methods))
+            factorsAt <- either (failWith err500) pure (rowFactorsOf units unitDB flows IncludeLongTerm db set (set :| []) (map methodId methods))
             pure (ownLineScores db factorsAt methods)
     -- One process at a time, as the batch scoring does: a request holds one solution per core, whatever it asks.
     let computeOn :: Solving -> IO (Either Text [Aggregated])

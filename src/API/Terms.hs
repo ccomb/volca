@@ -58,7 +58,8 @@ acceptedFromCookie header =
         ]
 
 {- | The databases a request reads: the one its path names, unless the route
-only manages it; the one it compares with; and every one a reference in its
+only manages it; the one it compares with, and those a score difference opens
+into; and every one a reference in its
 body names as @database::process@, the way a substitution reaches into another
 database.
 -}
@@ -72,7 +73,7 @@ databasesNamed method path query body = named path ++ compared ++ maybe [] refer
     manages [] = method == methodDelete
     manages (route : _) = route `elem` ["setup", "load", "unload", "licence", "release", "accept-substitution", "add-dependency", "remove-dependency", "set-data-path", "finalize"]
 
-    compared = [decodeUtf8Lenient v | ("other_database", Just v) <- query]
+    compared = [decodeUtf8Lenient v | (key, Just v) <- query, key `elem` ["other_database", "open_database", "other_open_database"]]
 
 -- | The databases named by the @database::process@ references anywhere in a request.
 referencedDatabases :: Value -> [Text]

@@ -118,6 +118,7 @@ from .types import (
     Preset,
     ReducedModel,
     SearchCounts,
+    ScoreDifference,
     SearchResults,
     SensitivityResult,
     ServerVersion,
@@ -3249,6 +3250,55 @@ class Client:
                 process_id=process_id,
                 other_process_id=other_process_id,
                 other_database=other_database,
+            )
+        )
+
+    def explain_score_difference(
+        self,
+        process_id: str,
+        other_process_id: str,
+        *,
+        method: str,
+        other_database: str | None = None,
+        collection: str | None = None,
+        limit: int | None = None,
+        exclude_long_term: bool = False,
+        open: tuple[tuple[str, str], tuple[str, str]] | None = None,
+    ) -> ScoreDifference:
+        """Why one process's score differs from another's, for one impact category.
+
+        ``method`` is the impact category's id; a scoring set's total is not
+        split. ``other_database`` names the loaded database holding the other
+        process when it is not this one, and ``collection`` the method
+        collection the impact category is read from (when omitted, the only
+        loaded one that carries it, refused when several do; the answer names
+        the one used). The gap is split onto the lines the two processes pair, as
+        :meth:`compare_activities` pairs them; a line on both sides splits into
+        what its amount changed and what its supplier changed. ``limit``
+        (default 20) keeps the largest parts and sums the rest in ``others``;
+        ``exclude_long_term`` is as in :meth:`score_activities`.
+
+        A split part whose two suppliers differ carries an ``open``: ask again
+        with ``open=part.open.pair`` to split those two suppliers' own gap,
+        weighed on the same two roots. ``open`` is
+        ``((database, process_id), (other_database, other_process_id))``.
+        """
+        self._require_wire(151, "explain_score_difference", engine_hint="0.21.0")
+        (open_database, open_process), (other_open_database, other_open_process) = open or ((None, None), (None, None))
+        return ScoreDifference.from_json(
+            self._call(
+                "explain_score_difference",
+                process_id=process_id,
+                other_process_id=other_process_id,
+                method=method,
+                other_database=other_database,
+                collection=collection,
+                limit=limit,
+                exclude_long_term=exclude_long_term or None,
+                open_database=open_database,
+                open_process_id=open_process,
+                other_open_database=other_open_database,
+                other_open_process_id=other_open_process,
             )
         )
 

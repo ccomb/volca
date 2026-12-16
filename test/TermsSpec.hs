@@ -24,7 +24,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.Text.Encoding (encodeUtf8)
 import qualified Data.UUID as UUID
-import Network.HTTP.Types (Method, methodGet, methodPost, status200, statusCode)
+import Network.HTTP.Types (Method, Query, methodGet, methodPost, status200, statusCode)
 import Network.HTTP.Types.Header (HeaderName, hContentType, hCookie)
 import Network.Wai (Request (..), defaultRequest, responseLBS, setRequestBodyChunks, strictRequestBody)
 import Network.Wai.Internal (Response (..), ResponseReceived (..))
@@ -133,6 +133,9 @@ spec = do
         it "reads the database compared with" $
             databasesNamed methodGet ["api", "v1", "db", "mine", "compare"] [("other_database", Just "bafu")] Nothing `shouldBe` ["mine", "bafu"]
 
+        it "reads the databases a score difference opens into" $
+            databasesNamed methodGet ["api", "v1", "db", "mine", "activity", "p", "score-difference"] [("open_database", Just "bafu"), ("other_open_database", Just "agb")] Nothing `shouldBe` ["mine", "bafu", "agb"]
+
         it "reads a database a substitution reaches into" $
             databasesNamed methodPost ["api", "v1", "db", "mine", "activity", "p", "inventory"] [] (Just (object ["substitutions" .= [object ["from" .= ("p1" :: Text), "to" .= ("bafu::p2" :: Text)]]]))
                 `shouldBe` ["mine", "bafu"]
@@ -162,6 +165,11 @@ spec = do
         it "refuses a substitution into a database whose terms are missing" $ do
             let body = encode (object ["substitutions" .= [object ["from" .= ("p1" :: Text), "to" .= ("bafu::p2" :: Text)]]])
             fst <$> through asked methodPost ["api", "v1", "db", "mine", "activity", "p", "inventory"] [(hContentType, "application/json")] body `shouldReturn` 403
+
+        it "refuses to open a score difference into a database whose terms are missing" $ do
+            let path = ["api", "v1", "db", "mine", "activity", "p", "score-difference"]
+            fst <$> throughQuery asked path [("open_database", Just "bafu")] `shouldReturn` 403
+            fst <$> throughQuery asked path [("open_database", Just "mine")] `shouldReturn` 200
 
         it "reads the body whatever the case of its content type" $ do
             let body = encode (object ["substitutions" .= [object ["from" .= ("p1" :: Text), "to" .= ("bafu::p2" :: Text)]]])
@@ -215,6 +223,26 @@ spec = do
             reply <- callTool anonymous{callerReader = Just "ana"} manager [] Nothing Nothing noRequestId "accept_terms" (KM.fromList [("database", String "roto")])
             errorText reply `shouldBe` Just "Database not found: roto"
 
+        it "refuse to open a score difference into a database whose terms are missing" $ do
+            -- The root depends on nothing: only the opening names the database that asks terms.
+            manager <- managerOn dependency dependency asked
+            let pid = processIdToText dependency 0
+                difference opening =
+                    callTool anonymous{callerReader = Just "ana"} manager [] Nothing Nothing noRequestId "explain_score_difference" $
+                        KM.fromList
+                            ( [ ("database", String "root")
+                              , ("process_id", String pid)
+                              , ("other_process_id", String pid)
+                              , ("method", String (UUID.toText (M.methodId climate)))
+                              , ("collection", String collection)
+                              ]
+                                ++ opening
+                            )
+                asksTerms = fmap (maybe False ("Terms of the dependency" `T.isInfixOf`) . errorText)
+            asksTerms (difference []) `shouldReturn` False
+            asksTerms (difference [("open", object ["base" .= object ["database" .= ("dep" :: Text), "process_id" .= pid], "other" .= object ["database" .= ("root" :: Text), "process_id" .= pid]])]) `shouldReturn` True
+            asksTerms (difference [("open", object ["base" .= object ["database" .= ("root" :: Text), "process_id" .= pid], "other" .= object ["database" .= ("dep" :: Text), "process_id" .= pid]])]) `shouldReturn` True
+
         it "answer as before when nothing asks terms" $ do
             manager <- managerOn root dependency LicenceUnstated
             errorText <$> callOn manager Nothing "get_impacts" `shouldReturn` Nothing
@@ -247,8 +275,15 @@ through :: ([Text] -> IO [Terms]) -> Method -> [Text] -> [(HeaderName, ByteStrin
 through asked method path headers body = do
     chunks <- newIORef (BL.toChunks body)
     let next = atomicModifyIORef' chunks (\case [] -> ([], mempty); c : cs -> (cs, c))
-        req = setRequestBodyChunks next defaultRequest{requestMethod = method, pathInfo = path, requestHeaders = headers}
-        echo r respond = strictRequestBody r >>= respond . responseLBS status200 []
+    answeredBy asked (setRequestBodyChunks next defaultRequest{requestMethod = method, pathInfo = path, requestHeaders = headers})
+
+-- | A GET with a query and no body, through the middleware.
+throughQuery :: ([Text] -> IO [Terms]) -> [Text] -> Query -> IO (Int, BL.ByteString)
+throughQuery asked path query = answeredBy asked defaultRequest{requestMethod = methodGet, pathInfo = path, queryString = query}
+
+answeredBy :: ([Text] -> IO [Terms]) -> Request -> IO (Int, BL.ByteString)
+answeredBy asked req = do
+    let echo r respond = strictRequestBody r >>= respond . responseLBS status200 []
     answered <- newIORef Nothing
     _ <- termsMiddleware asked echo req $ \response -> writeIORef answered (Just response) >> pure ResponseReceived
     readIORef answered >>= \case

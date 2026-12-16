@@ -66,7 +66,7 @@ import API.JsonOptions (parseClosed)
 import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
-import API.Routes (CollectionAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreLinesFrom, selectMethod)
+import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
 import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
@@ -1102,7 +1102,17 @@ databasesOfCall :: Asking -> Text -> KeyMap Value -> [Text]
 databasesOfCall asking name args
     | name `elem` ["load_database", "unload_database"] = []
     | name == "accept_terms", InChat <- asking = []
-    | otherwise = [db | key <- databaseArguments, Just (String db) <- [KM.lookup (fromText key) args]] ++ referencedDatabases (Object args)
+    | otherwise = [db | key <- databaseArguments, Just (String db) <- [KM.lookup (fromText key) args]] ++ openedDatabases ++ referencedDatabases (Object args)
+  where
+    -- A score difference names the databases it opens into inside @open@, and reads them.
+    openedDatabases :: [Text]
+    openedDatabases =
+        [ db
+        | Just (Object sides) <- [KM.lookup "open" args]
+        , side <- ["base", "other"]
+        , Just (Object fields) <- [KM.lookup side sides]
+        , Just (String db) <- [KM.lookup "database" fields]
+        ]
 
 -- | What an assistant is told when terms are missing: the texts, and what to do with them.
 termsRefusalText :: [Terms] -> Text
@@ -1689,6 +1699,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetConsumers -> withDb dbManager rid args $ callGetConsumers (DM.managerGeographies dbManager) presets rid args
     R.CompareImpacts -> callCompareImpacts dbManager rid args
     R.CompareActivities -> withDb dbManager rid args $ callCompareActivities dbManager rid args
+    R.ExplainScoreDifference -> callExplainScoreDifference dbManager mHosting rid args
     R.CompareDatabases -> withDb dbManager rid args $ callCompareDatabases dbManager rid args
     R.CompareMethodCollections -> callCompareMethodCollections dbManager rid args
     R.ProfileMethodCollection -> callProfileMethodCollection dbManager rid args
@@ -4314,6 +4325,87 @@ callRunMonteCarlo dbManager mHosting rid args =
         when (maybe False (< 0) (intArg "first_iteration" args)) (throwE "first_iteration cannot be negative.")
         res <- liftIO (BI.runMonteCarlo dbManager mHosting dbName coll request)
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
+
+{- | Handler for the 'explain_score_difference' MCP tool: the REST route's answer,
+ten parts unless asked for another count. The pair to open comes as one object
+where the route has four parameters; one side only, or half a side, goes to the
+route as it is, which refuses it in its own sentence.
+-}
+callExplainScoreDifference :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
+callExplainScoreDifference dbManager mHosting rid args =
+    runTool rid $ do
+        dbName <- except (requireText "database" args)
+        pidText <- except (requireText "process_id" args)
+        otherPid <- except (requireText "other_process_id" args)
+        method <- except (requireText "method" args)
+        otherDb <- except (optionalText "other_database" args)
+        limit <- except (optionalWhole "limit" args)
+        excludeLongTerm <- except (optionalBool "exclude_long_term" args)
+        open <- except (openedPair args)
+        coll <- categoryCollection dbManager method =<< except (optionalText "collection" args)
+        let ask =
+                DifferenceAsk
+                    { daOtherProcess = otherPid
+                    , daOtherDatabase = otherDb
+                    , daCollection = coll
+                    , daCategory = method
+                    , daLimit = Just (fromMaybe 10 limit)
+                    , daLongTerm = longTermModeFromExclude (fromMaybe False excludeLongTerm)
+                    , daOpen = open
+                    }
+        res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText ask
+        either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
+
+{- | The collection that carries the category: the one named, else the
+instance's default when it carries it, else the only one that does. A name
+that is no id goes to the route as asked, which refuses a scoring set's total
+in its own sentence.
+-}
+categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO (Maybe Text)
+categoryCollection dbManager method mCol = case UUID.fromText method of
+    Nothing -> pure mCol
+    Just _ -> do
+        ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
+        Just . DM.unCollectionName . fst <$> ExceptT (resolveMethod dbManager ask method)
+
+{- | The database and the process of each side of the @open@ argument, absent
+where it names none. A part's @open@ pasted as the answer gives it reads too:
+its @processId@, and its @factor@, which only that answer needs. A field the
+shape does not have is refused, since read as absent it would answer at the
+roots without the opening that was asked.
+-}
+openedPair :: KeyMap Value -> Either Text (Compare.Sides OpenAsk)
+openedPair args = case KM.lookup "open" args of
+    Nothing -> Right (Compare.Sides unnamed unnamed)
+    Just Null -> Right (Compare.Sides unnamed unnamed)
+    Just (Object sides) -> onlyFields "open" ["base", "other", "factor"] sides *> traverse (side sides) (Compare.Sides "base" "other")
+    Just _ -> Left ("Parameter 'open' must be an object: " <> openShape)
+  where
+    openShape :: Text
+    openShape = "{base: {database, process_id}, other: {database, process_id}}, a side's process_id also read as processId, and a top-level factor accepted"
+    unnamed :: OpenAsk
+    unnamed = OpenAsk Nothing Nothing
+    side :: KeyMap Value -> Text -> Either Text OpenAsk
+    side sides name = case KM.lookup (fromText name) sides of
+        Nothing -> Right unnamed
+        Just Null -> Right unnamed
+        Just (Object fields) -> sideFields ("open." <> name) fields
+        Just _ -> Left ("Parameter 'open." <> name <> "' must be an object: {database, process_id}")
+    -- A wrong type is told with the side it is in: « process_id » alone could be either.
+    sideFields :: Text -> KeyMap Value -> Either Text OpenAsk
+    sideFields place fields = do
+        onlyFields place ["database", "process_id", "processId"] fields
+        first (("In '" <> place <> "': ") <>) $ do
+            database <- optionalText "database" fields
+            snake <- optionalText "process_id" fields
+            camel <- optionalText "processId" fields
+            case (snake, camel) of
+                (Just _, Just _) -> Left "name the process by process_id or processId, not both."
+                _ -> Right OpenAsk{oaDatabase = database, oaProcessId = snake <|> camel}
+    onlyFields :: Text -> [Text] -> KeyMap Value -> Either Text ()
+    onlyFields place allowed fields = case L.sort (filter (`notElem` allowed) (map toText (KM.keys fields))) of
+        [] -> Right ()
+        unknown -> Left ("Parameter '" <> place <> "' has no field " <> T.intercalate ", " unknown <> ": it reads " <> openShape)
 
 {- | Handler for the 'list_scoring_sets' MCP tool.
 
