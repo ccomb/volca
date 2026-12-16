@@ -473,6 +473,7 @@ class TestDispatcher:
             "compartment": "indoor",
             "quantity": 0.02,
             "unit": "kg",
+            "writtenAs": ["Ammonia"],
             "writtenAt": ["non-urban", "urban"],
             "factor": 3.02,
             "upTo": 0.0604,
@@ -483,7 +484,7 @@ class TestDispatcher:
         )
         result = client.get_impacts("abc_def", method_id=_WATER_USE_ID, collection="EF3.1")
         assert result.probable_misses == ProbableMisses(
-            shown=[ProbableMiss("f", "Ammonia", "air", "indoor", 0.02, "kg", ["non-urban", "urban"], 3.02, 0.0604, 12.4)],
+            shown=[ProbableMiss("f", "Ammonia", "air", "indoor", 0.02, "kg", ["non-urban", "urban"], 3.02, 0.0604, 12.4, ["Ammonia"])],
             more=2,
         )
 

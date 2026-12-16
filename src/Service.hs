@@ -1531,6 +1531,7 @@ missesShown units score misses =
                 , pmeCompartment = bfCompartmentSub flow
                 , pmeQuantity = Mapping.pmQuantity m
                 , pmeUnit = getUnitNameForBioFlow units flow
+                , pmeWrittenAs = Mapping.slWrittenAs (Mapping.pmLines m)
                 , pmeWrittenAt = [sub | Subcompartment sub <- Mapping.slWrittenAt (Mapping.pmLines m)]
                 , pmeFactor = Mapping.slFactor (Mapping.pmLines m)
                 , pmeUpTo = Mapping.pmUpTo m

@@ -89,6 +89,7 @@ module Method.Mapping (
     ProbableMiss (..),
     pmUpTo,
     probableMisses,
+    synonymLines,
     missesWorthSaying,
     cascadeTrail,
     lookupCascadeEntry,
@@ -1047,9 +1048,11 @@ data MethodTables = MethodTables
     , mtSiblingLines :: M.Map UUID SiblingLines
     {- ^ The flows the cascade found no factor for whose substance the method
     writes in their medium at other subcompartments, where a flow never reads
-    (see 'probableMisses'). Filled alongside 'mtBroadcast' and left lazy: every
-    uncharacterized flow's name is normalized once, the first time a score asks,
-    not at every warmup.
+    (see 'probableMisses'), and those 'synonymLines' adds when the tables are
+    built for a database. Filled alongside 'mtBroadcast' and left lazy: the
+    search at other subcompartments runs once, the first time a score asks, not
+    at every warmup. The lines 'synonymLines' finds are read at the warmup, which
+    names them in the log.
     -}
     , mtBroadcast :: !(M.Map UUID Double)
     {- ^ Pre-multiplied broadcast CFs: flow UUID → effective CF (CF value × flow→CF unit conversion).
@@ -3282,9 +3285,7 @@ cascadeTrail unitDB tables flowDB fid =
         -- in the first and not in the second. Lending it the base substance's
         -- line, or a line sharing its CAS number, would count it where its
         -- author chose not to.
-        namedByCollection = case ownRegion of
-            (base, Just region) -> any (\medium -> S.member (SR.NormName (normalizeName base), T.toCaseFold region, medium) (mvRegionalNames (mtVocabulary tables))) baseMed
-            (_, Nothing) -> False
+        namedByCollection = any (\medium -> writesRegionalName (mtVocabulary tables) medium (bfName flow)) baseMed
 
         ownRegion = extractLocationSuffix (bfName flow)
 
@@ -3519,6 +3520,12 @@ instance Monoid MethodVocabulary where
 -- | Whether the package this category was read from defines the flow.
 definedByPackage :: MethodVocabulary -> UUID -> Bool
 definedByPackage vocabulary fid = S.member fid (mvPackageFlows vocabulary)
+
+-- | Whether the method's collection writes this name, region included, in some category.
+writesRegionalName :: MethodVocabulary -> Medium -> Text -> Bool
+writesRegionalName vocabulary medium name = case extractLocationSuffix name of
+    (base, Just region) -> S.member (SR.NormName (normalizeName base), T.toCaseFold region, medium) (mvRegionalNames vocabulary)
+    (_, Nothing) -> False
 
 {- | Whether a line would lend its factor to a flow its package defines under
 another identifier. The package's author placed that flow in the method's own
@@ -4334,10 +4341,74 @@ that place for other substances has heard of it, and leaving this one out there
 is its choice: water returned to the sea, which gives back no fresh water.
 -}
 data SiblingLines = SiblingLines
-    { slWrittenAt :: ![Subcompartment]
+    { slWrittenAs :: ![Text]
+    -- ^ The names the method gives the substance on those lines.
+    , slWrittenAt :: ![Subcompartment]
     , slFactor :: !Double
     -- ^ The largest of those factors, per unit of the flow, in the score's unit.
     }
+    deriving (Eq, Show)
+
+-- | The lines a flow does not read, each with its place and its factor per unit of the flow.
+linesUnread :: UnitConfig -> UnitDB -> MethodTables -> BiosphereFlow -> [(Subcompartment, TableEntry)] -> Maybe SiblingLines
+linesUnread unitConfig unitDB tables flow entries = case counted of
+    [] -> Nothing
+    (_, _, f) : rest ->
+        Just
+            SiblingLines
+                { slWrittenAs = S.toAscList (S.fromList [mcfFlowName (bpSource (teProvenance e)) | (_, e, _) <- counted])
+                , slWrittenAt = S.toAscList (S.fromList [sub | (sub, _, _) <- counted])
+                , slFactor = foldl' (\a (_, _, b) -> if abs b > abs a then b else a) f rest
+                }
+  where
+    counted :: [(Subcompartment, TableEntry, Double)]
+    counted =
+        [ (sub, e, f)
+        | (sub, e) <- entries
+        , let f = convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just flow) (teCF e) 1
+        , f /= 0
+        ]
+
+{- | The flows the cascade found no factor for although the method writes their
+substance where they read it, under a name the synonyms hold as theirs once the
+region is taken off: a method line the synonyms were meant to carry to the flow
+and did not. Read from the method's own names, not from the matches made when it
+loaded, which may be what failed. A flow the method means to leave out is none
+of them: one its package defines, or one whose name its collection writes
+('LoanDeclined').
+-}
+synonymLines :: SynonymDB -> UnitConfig -> UnitDB -> MethodTables -> BioFlowDB -> M.Map UUID SiblingLines
+synonymLines synDB unitConfig unitDB tables flowDB =
+    M.mapMaybe linesOf (M.difference flowDB (mtBroadcast tables))
+  where
+    vocabulary = mtVocabulary tables
+    linesOf :: BiosphereFlow -> Maybe SiblingLines
+    linesOf flow = do
+        let (med, own) = flowMediumSub (mtCompartmentMap tables) flow
+        medium <- med
+        guard (not (definedByPackage vocabulary (bfId flow) || writesRegionalName vocabulary medium (bfName flow) || readsLocated tables flow))
+        let direction = if medium == NaturalResource then Input else Output
+            (base, _) = extractLocationSuffix (bfName flow)
+            readsAt strategy = map snd (placesFor strategy (mtIfAbsent tables) med own)
+        linesUnread
+            unitConfig
+            unitDB
+            tables
+            flow
+            [ (sub, e)
+            | name <- synonymClass (viewFor direction synDB) base
+            , (_, sub) <- subReadings (mtIfAbsent tables) med own
+            , Just e <- [M.lookup (SR.NormName (normalizeName name), medium, sub) (mtExactCF tables)]
+            , sub `elem` readsAt (bpStrategy (teProvenance e))
+            ]
+
+-- | Whether a table of located factors holds the flow, by its identifier or by its CAS.
+readsLocated :: MethodTables -> BiosphereFlow -> Bool
+readsLocated tables flow =
+    any (maybe False ((== bfId flow) . fst . fst) . M.lookupGE (bfId flow, Location T.empty)) [mtRegionalizedCF tables, mtStatedPlaceCF tables]
+        || or [M.member (c, med, sub) (mtRegionalCasCF tables) | med <- maybeToList flowMed, c <- maybeToList (SR.validCas (bfCAS flow)), (_, sub) <- placesFor (Just ByCAS) (mtIfAbsent tables) flowMed own]
+  where
+    (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
 
 -- | An inventory flow a score probably missed, by the lines of its substance it does not read.
 data ProbableMiss = ProbableMiss
@@ -4376,36 +4447,19 @@ siblingLines unitConfig unitDB tables flow =
     flowMed >>= linesAt
   where
     linesAt med
-        | placeKnown || regional = Nothing
-        | f : fs <- map snd found =
-            Just
-                SiblingLines
-                    { slWrittenAt = S.toAscList (S.fromList (map fst found))
-                    , slFactor = foldl' (\a b -> if abs b > abs a then b else a) f fs
-                    }
-        | otherwise = Nothing
+        | placeKnown || readsLocated tables flow = Nothing
+        | otherwise = linesUnread unitConfig unitDB tables flow written
       where
         placeKnown = S.member (med, foldSub own) (mvPlaces (mtVocabulary tables))
 
-        regional =
-            any (maybe False ((== bfId flow) . fst . fst) . M.lookupGE (bfId flow, Location T.empty)) [mtRegionalizedCF tables, mtStatedPlaceCF tables]
-                || any (`M.member` mtRegionalCasCF tables) [(c, med, sub) | c <- cas, sub <- byCas]
-
         written =
-            [(sub, teCF e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
-                ++ [(sub, teCF e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` byCas]
-        found =
-            [ (sub, f)
-            | (sub, cf) <- written
-            , let f = convertAndMultiply unitConfig unitDB (mtEnergyDensities tables) (Just flow) cf 1
-            , f /= 0
-            ]
+            [(sub, e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
+                ++ [(sub, e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` readsAt (Just ByCAS)]
 
     (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
     -- The places the flow reads a line at, by how the line was attached: the
     -- same split as the cascade's ('placesFor').
     readsAt strategy = map snd (placesFor strategy (mtIfAbsent tables) flowMed own)
-    byCas = readsAt (Just ByCAS)
     cas = maybeToList (SR.validCas (bfCAS flow))
     name = SR.NormName (normalizeName (bfName flow))
 
