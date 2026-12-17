@@ -17,6 +17,7 @@ import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchemaRef, fromAeso
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
 import Database.Arrival (Arrival)
+import Database.Crate (PackageOriginal)
 import GHC.Generics
 import ILCD.Declarations (Declarations)
 import Types (
@@ -120,6 +121,12 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     {- ^ Why the database has no package for another VoLCA (@POST /db/{name}/package@):
     its files are the whole of it, or it is divided by a system model. None
     when it has one: its journal records a change.
+    -}
+    , dsaPackageOriginal :: Maybe PackageOriginal
+    {- ^ The original the database's package replays on: its name, the name it
+    is shown by, and why its files cannot travel in the package
+    (@?original@), when they cannot. None when the package replays on nothing
+    and when there is no package.
     -}
     , dsaAdded :: Maybe Text
     {- ^ When the engine made it, as @2026-10-28T13:30:59Z@ (UTC, to the

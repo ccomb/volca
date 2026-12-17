@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE PackageImports #-}
@@ -20,6 +22,9 @@ module Database.Crate (
     Shipped (..),
     Replays (..),
     FilesRead (..),
+    OriginalFiles (..),
+    PackageOriginal (..),
+    originalFolder,
     journalFile,
     relinkFile,
     MadeFrom (..),
@@ -51,15 +56,18 @@ module Database.Crate (
     Opened (..),
     Work (..),
     ReplaysOn (..),
+    CarriedOriginal (..),
+    CarriedFile (..),
+    saveCarried,
     openPackage,
     described,
     workDescribed,
 ) where
 
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
-import Conduit (ConduitT, MonadThrow, PrimMonad, ZipSink (..), foldlC, iterMC, lift, sinkFile, sourceLazy, yield, yieldMany, (.|))
+import Conduit (ConduitT, MonadIO, MonadThrow, PrimMonad, ZipSink (..), foldlC, iterMC, lift, liftIO, sinkFile, sourceLazy, yield, yieldMany, (.|))
 import Control.Exception (try)
-import Control.Monad (mfilter, (<=<), (>=>))
+import Control.Monad (forM, mfilter, unless, (<=<), (>=>))
 import Crypto.Hash (Context, Digest, SHA256, hashFinalize, hashInit, hashUpdate, hashlazy)
 import Data.Aeson (FromJSON, Object, Value, object, (.:), (.:?), (.=))
 import qualified Data.Aeson as A
@@ -72,10 +80,11 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAscii, toLower)
 import Data.Either (isRight)
 import Data.Int (Int64)
-import Data.List (find)
+import Data.List (find, intercalate)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, maybeToList)
+import Data.OpenApi (ToSchema)
 import Data.Primitive.MutVar (modifyMutVar', newMutVar, readMutVar)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -84,16 +93,20 @@ import qualified Data.Text.Encoding as T
 import Data.Time.Calendar (Day)
 import Data.Time.Clock (UTCTime)
 import Data.Time.Format.ISO8601 (iso8601Show)
+import GHC.Generics (Generic)
 import Numeric (showFFloat)
 import "zip" Codec.Archive.Zip (EntryDescription, EntrySelector, ZipArchive, ZipException (..), getEntries, getEntry, getEntryName, mkEntrySelector, sourceEntry, withArchive)
 
+import API.JsonOptions (Stripped (..))
 import Config (DatabaseConfig (..), SoftwareConfig (..))
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..))
 import Database.FlowRenaming (renamingFile)
 import Database.History (Original (..))
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, supplierMappingFile, writableKeyword, writtenAs)
-import System.FilePath ((</>))
+import Database.UploadedDatabase (formatSlug, parseFormat)
+import System.Directory (createDirectoryIfMissing, getFileSize)
+import System.FilePath (isAbsolute, splitDirectories, takeDirectory, (</>))
 import qualified System.FilePath.Windows as Windows
 import Types (Attribution (..), FileReading, Licence (..), LicenceKeys (..), OwnLicence (..), ProcessRef (..), Release (..), StandardLicence, StandardTerms (..), SystemModel (..), acceptanceAsked, countedDisclosure, licenceFromKeys, licenceUsage, parseFileReading, permissionCode, processRefText, spdxId, standardTerms)
 import Zip (Extent, directoryFits, zipStreamed)
@@ -181,7 +194,48 @@ data Replay = Replay
     , rpRelink :: !(Maybe BL.ByteString)
     , rpScenariosLeft :: !Bool
     -- ^ Whether the database holds saved scenarios, which the package does not carry
+    , rpOriginal :: !(Maybe OriginalFiles)
+    -- ^ The original's files, when the package carries them
     }
+
+{- | The files of the original a journal replays on, as a work package carries
+them for an engine that holds no database of the original's release: each as
+it lies under the folder it is named from, never written again, since the
+journal names the original's processes by their ids. With them, what makes a
+database of them again.
+-}
+data OriginalFiles = OriginalFiles
+    { ogRoot :: !FilePath
+    -- ^ On this disk
+    , ogFiles :: ![FilePath]
+    -- ^ Under the root, in the order they are packaged
+    , ogDataPath :: !FilePath
+    -- ^ Under the root, what the original reads: a file, a folder, or @.@ for the root itself
+    , ogDisplayName :: !Text
+    , ogFormat :: !DatabaseFormat
+    , ogReading :: !Text
+    -- ^ How the original itself divides its multi-output processes, which a copy may not
+    }
+
+{- | The original a database's work package replays on, as its status says it:
+by its name and the name it is shown by, and why its files cannot travel in
+the package, when they cannot.
+-}
+data PackageOriginal = PackageOriginal
+    { poName :: !Text
+    , poDisplayName :: !Text
+    , poRefusal :: !(Maybe Text)
+    }
+    deriving (Show, Eq, Generic)
+    deriving (A.ToJSON, FromJSON, ToSchema) via (Stripped PackageOriginal)
+
+-- | The folder of a work package holding its original's files.
+originalFolder :: FilePath
+originalFolder = "original"
+
+-- | A path under the original's folder as a package names it: parted by @/@ on every system, as a zip's entries are.
+inOriginalFolder :: FilePath -> FilePath
+inOriginalFolder = intercalate "/" . (originalFolder :) . splitDirectories
 
 -- | The target an export named its elementary flows after, and the report on every flow.
 data RenamedFlows = RenamedFlows
@@ -459,6 +513,7 @@ workPreview input replay =
         ["<li><code>" <> T.pack journalFile <> "</code>: every change, as VoLCA replays them.</li>"]
             <> changesLine input
             <> ["<li><code>" <> T.pack relinkFile <> "</code>: the suppliers the database is relinked to, after its changes.</li>" | Just _ <- [rpRelink replay]]
+            <> ["<li><code>" <> T.pack originalFolder <> "/</code>: the files of " <> escaped (ogDisplayName files) <> ", which its history replays on, as they were read.</li>" | Just files <- [rpOriginal replay]]
             <> ["<li>Its saved scenarios are not in it.</li>" | rpScenariosLeft replay]
 
     intro :: Text
@@ -467,7 +522,9 @@ workPreview input replay =
     replaysOn :: Text
     replaysOn = case shReplays (rpJournal replay) of
         OnNothing -> "from an empty database"
-        OnOriginal files -> "on the files of " <> escaped (frOriginal files) <> ", which the importing VoLCA must hold"
+        OnOriginal files
+            | Just _ <- rpOriginal replay -> "on the files of " <> escaped (frOriginal files) <> ", which it carries, unless the importing VoLCA holds the same release"
+            | otherwise -> "on the files of " <> escaped (frOriginal files) <> ", which the importing VoLCA must hold"
 
 -- | The line saying what a package's changes report lists, for a modified database.
 changesLine :: CrateInput -> [Text]
@@ -550,16 +607,33 @@ packageExport name input flat extent payload = zipStreamed (ciPublished input) e
     step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
 
 {- | A work package, for another VoLCA to make the database again with its
-history: its journal, its changes report, its relink mapping, a first page and
-the description of them. Each file is small, and known before the zip is.
+history: its journal, its changes report, its relink mapping and a first page,
+each small and known before the zip is; then the original's files when it
+carries them, read from disk as they pass, each measured on its way; then the
+description of them all, which gives those measures.
 -}
-packageWork :: (MonadThrow m, PrimMonad m) => CrateInput -> Replay -> ConduitT () BS.ByteString m ()
-packageWork input replay =
-    zipStreamed (ciPublished input) (Zip.Measured (sum (map (BL.length . snd) files))) $
+packageWork :: (MonadIO m, MonadThrow m, PrimMonad m) => CrateInput -> Replay -> ConduitT () BS.ByteString m ()
+packageWork input replay = do
+    sizes <- liftIO (traverse (getFileSize . fst) carried)
+    zipStreamed (ciPublished input) (Zip.Measured (sum (map (BL.length . snd) files) + sum (map fromIntegral sizes))) $ do
         yieldMany [(file, ZipDataByteString bytes) | (file, bytes) <- files]
+        measured <- forM carried $ \(onDisk, inPackage) -> do
+            measuring <- lift (newMutVar (Measuring hashInit 0))
+            bytes <- liftIO (BL.readFile onDisk)
+            yield (inPackage, ZipDataSource (sourceLazy bytes .| iterMC (modifyMutVar' measuring . step)))
+            Measuring context size <- lift (readMutVar measuring)
+            pure (inPackage, Measured size (T.pack (show (hashFinalize context))))
+        yield (metadataFile, ZipDataByteString (encodePretty (workMetadata input replay measured)))
   where
     files :: [(FilePath, BL.ByteString)]
-    files = workFiles input replay <> [(previewFile, utf8 (workPreview input replay)), (metadataFile, encodePretty (workMetadata input replay))]
+    files = workFiles input replay <> [(previewFile, utf8 (workPreview input replay))]
+
+    -- Each carried file where it lies on this disk, and where it lies in the package.
+    carried :: [(FilePath, FilePath)]
+    carried = [(ogRoot original </> file, inOriginalFolder file) | original <- maybeToList (rpOriginal replay), file <- ogFiles original]
+
+    step :: BS.ByteString -> Measuring -> Measuring
+    step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
 
 {- | The @ro-crate-metadata.json@ describing a packaged export. The graph is
 flat, as RO-Crate requires: every property value that is an object is an
@@ -567,7 +641,7 @@ entity of its own, referenced by its @\@id@.
 -}
 crateMetadata :: Text -> CrateInput -> Flat -> Measured -> Value
 crateMetadata name input flat measured =
-    crate (root : file : map companion (companions input flat) <> describedEntities input Nothing <> madeFromEntities)
+    crate (root : file : map companion (companions input flat) <> describedEntities input Nothing Nothing <> madeFromEntities)
   where
     Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (flFormat flat)
 
@@ -627,15 +701,23 @@ crateMetadata name input flat measured =
 entity: there is no file of data to read, and an engine that knows only
 packages of data refuses it rather than take the journal for one.
 -}
-workMetadata :: CrateInput -> Replay -> Value
-workMetadata input replay =
+workMetadata :: CrateInput -> Replay -> [(FilePath, Measured)] -> Value
+workMetadata input replay measured =
     crate
         ( root
             : map file (workFiles input replay)
-                <> describedEntities input filesRead
+                <> map carriedEntity measured
+                <> describedEntities input filesRead (carriedFacts <$> rpOriginal replay)
                 <> [engineEntity (shEngine journal), property workMarker "replays on" (A.String (maybe "nothing" (const "original") filesRead))]
         )
   where
+    carriedEntity :: (FilePath, Measured) -> Value
+    carriedEntity (path, Measured{..}) =
+        object ["@id" .= path, "@type" .= ("File" :: Text), "contentSize" .= show msSize, "sha256" .= msDigest]
+
+    carriedFacts :: OriginalFiles -> CarriedFacts
+    carriedFacts original = CarriedFacts original (map (T.pack . fst) measured)
+
     journal :: Shipped
     journal = rpJournal replay
 
@@ -648,7 +730,7 @@ workMetadata input replay =
     root =
         object $
             rootFields input (if rpScenariosLeft replay then " Its saved scenarios are not in it." else "")
-                <> [ "hasPart" .= refs (map (T.pack . fst) (workFiles input replay))
+                <> [ "hasPart" .= refs (map (T.pack . fst) (workFiles input replay) <> map (T.pack . fst) measured)
                    , "additionalProperty" .= ref workMarker
                    ]
 
@@ -721,11 +803,14 @@ rootFields input sentence =
             <> ". Modified data; not endorsed by the publisher of the original. "
 
 -- | The entities every package's root refers to: its licence, the releases it was built on, and the original it modifies.
-describedEntities :: CrateInput -> Maybe FilesRead -> [Value]
-describedEntities input filesRead =
+describedEntities :: CrateInput -> Maybe FilesRead -> Maybe CarriedFacts -> [Value]
+describedEntities input filesRead carried =
     licenceEntities (ciName input) (ciLicence input)
         <> concat (zipWith releaseEntities [0 ..] (ciRequires input))
-        <> foldMap (originalEntities filesRead) (originalOfInput input)
+        <> foldMap (originalEntities filesRead carried) (originalOfInput input)
+
+-- | What a work package says of the original's files it carries: the files, by their place in the package, and what makes a database of them again.
+data CarriedFacts = CarriedFacts !OriginalFiles ![Text]
 
 -- | The original modified data came from, which the package cites: none for a database written from an empty one.
 originalOfInput :: CrateInput -> Maybe Original
@@ -763,14 +848,18 @@ workMarker = "#journal-replays-on"
 When a work package's journal replays on it, the original also gives its name
 in the engine that exported it, its system model, how its multi-output
 processes are divided, which the arrival reads its files under, and the digest
-of the patches the departure applied, for the arrival to know.
+of the patches the departure applied, for the arrival to know. When the
+package carries the original's files, the original names them, with the file
+or folder it reads among them, its name as shown, its format and how it divides
+its own multi-output processes.
 -}
-originalEntities :: Maybe FilesRead -> Original -> [Value]
-originalEntities filesRead original =
+originalEntities :: Maybe FilesRead -> Maybe CarriedFacts -> Original -> [Value]
+originalEntities filesRead carried original =
     object
         ( ["@id" .= originalId, "@type" .= ("Dataset" :: Text), "name" .= maybe (originalName original) releaseName (originalRelease original)]
             <> ["version" .= releaseVersion release | Just release <- [originalRelease original]]
             <> ["identifier" .= frOriginal files | Just files <- [filesRead]]
+            <> ["hasPart" .= refs paths | Just (CarriedFacts _ paths) <- [carried]]
             <> ["additionalProperty" .= refs (map fst read') | not (null read')]
         )
         : [property propertyId name (A.String value) | (propertyId, (name, value)) <- read']
@@ -782,6 +871,15 @@ originalEntities filesRead original =
             [(originalId <> "-system-model", ("system model", model)) | Just model <- [releaseSystemModel =<< originalRelease original]]
                 <> [(originalId <> "-reading", ("reading", frReading files))]
                 <> [(originalId <> "-patches-sha256", ("patches sha256", digest)) | Just digest <- [frPatches files]]
+                <> foldMap carriedProperties carried
+
+    carriedProperties :: CarriedFacts -> [(Text, (Text, Text))]
+    carriedProperties (CarriedFacts files _) =
+        [ (originalId <> "-data-path", ("data path", T.pack (inOriginalFolder (ogDataPath files))))
+        , (originalId <> "-display-name", ("display name", ogDisplayName files))
+        , (originalId <> "-format", ("format", formatSlug (ogFormat files)))
+        , (originalId <> "-own-reading", ("own reading", ogReading files))
+        ]
 
 {- | An identity as properties, each id under the prefix, and the ids the
 holder refers to them by.
@@ -988,7 +1086,7 @@ openPackage archive = directoryFits archive >>= either (pure . Left) (const (eit
         if isRight (parseEither (graphOf >=> (`entityOf` workMarker)) value)
             then do
                 work <- cannotRead (parseEither workDescribed value)
-                mapM_ (held . cfPath) (carriedFiles work)
+                mapM_ (held . cfPath) (carriedFiles work <> foldMap caFiles (wkCarried work))
                 Right (WorkPackage work)
             else do
                 Described{..} <- cannotRead (parseEither described value)
@@ -1010,6 +1108,7 @@ data CarriedFile = CarriedFile
     { cfPath :: !FilePath
     , cfDigest :: !Text
     }
+    deriving (Eq, Show)
 
 carriedFiles :: Work -> [CarriedFile]
 carriedFiles work = CarriedFile journalFile (wkJournal work) : [CarriedFile relinkFile digest | Just digest <- [wkRelink work]]
@@ -1030,6 +1129,20 @@ saveWork archive work home = foldr saveNext (pure (Right ())) (carriedFiles work
     saveNext CarriedFile{cfPath = file, cfDigest = digest} rest = case mkEntrySelector file of
         Nothing -> pure (Left ("The package names " <> T.pack file <> ", which no zip entry can be."))
         Just entry -> saveEntry archive entry digest (home </> file) >>= either (pure . Left) (const rest)
+
+{- | Write the original's files a work package carries into a home of their
+own, each where it lay under the original's folder, its digest checked as it
+passes. Written as they were: the journal replays on them.
+-}
+saveCarried :: FilePath -> CarriedOriginal -> FilePath -> IO (Either Text ())
+saveCarried archive carried home = foldr saveNext (pure (Right ())) (caFiles carried)
+  where
+    saveNext :: CarriedFile -> IO (Either Text ()) -> IO (Either Text ())
+    saveNext CarriedFile{cfPath = file, cfDigest = digest} rest = case (mkEntrySelector file, underFolder file) of
+        (Just entry, Just place) -> do
+            createDirectoryIfMissing True (takeDirectory (home </> place))
+            saveEntry archive entry digest (home </> place) >>= either (pure . Left) (const rest)
+        _ -> pure (Left ("The package names " <> T.pack file <> ", which is no file of its original."))
 
 -- | Write one entry of a package to a file, its digest checked as it passes.
 saveEntry :: FilePath -> EntrySelector -> Text -> FilePath -> IO (Either Text ())
@@ -1137,8 +1250,30 @@ data Work = Work
     , wkLicence :: !Licence
     , wkDepends :: ![Dependency]
     , wkOrigin :: !(Maybe ReplaysOn)
+    , wkCarried :: !(Maybe CarriedOriginal)
+    -- ^ The original's files, when the package carries them
     }
     deriving (Eq, Show)
+
+{- | The original's files a work package carries: each by its place in the
+package and its digest, the file or folder the original reads among them, and
+what makes a database of them again.
+-}
+data CarriedOriginal = CarriedOriginal
+    { caFiles :: ![CarriedFile]
+    , caDataPath :: !FilePath
+    -- ^ Under the original's folder
+    , caDisplayName :: !Text
+    , caFormat :: !DatabaseFormat
+    , caReading :: !FileReading
+    }
+    deriving (Eq, Show)
+
+-- | A path of a package under its original's folder, when it lies there and climbs nowhere out of it.
+underFolder :: FilePath -> Maybe FilePath
+underFolder path = case splitDirectories path of
+    folder : rest@(_ : _) | folder == originalFolder, not (isAbsolute path), ".." `notElem` rest -> Just (foldr1 (</>) rest)
+    _ -> Nothing
 
 -- | The original a work package's journal replays on: which database it is, and how its files are read.
 data ReplaysOn = ReplaysOn
@@ -1160,17 +1295,43 @@ workDescribed value = do
     journal <- maybe (fail ("no " <> journalFile <> " in hasPart")) pure =<< carried journalFile
     relink <- carried relinkFile
     depends <- traverse (dependencyOf graph) =<< basedOn graph
-    origin <- case replays :: Text of
-        "nothing" -> pure Nothing
+    (origin, carriedOriginal) <- case replays :: Text of
+        "nothing" -> pure (Nothing, Nothing)
         "original" -> do
             entity <- entityOf graph originalId
             database <- dependencyOf graph originalId
-            said <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" =<< propertiesOf graph entity
-            reading <- either (fail . T.unpack . ("its original's files are read in a way this engine does not know: " <>)) pure (parseFileReading said)
-            pure (Just (ReplaysOn database reading))
+            props <- propertiesOf graph entity
+            said <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" props
+            reading <- readingOf said
+            carriedOriginal <- traverse (carriedIn graph props) =<< entity .:? "hasPart"
+            pure (Just (ReplaysOn database reading), carriedOriginal)
         other -> fail ("its journal replays on " <> T.unpack other <> ", which this engine does not know")
     licence <- either (fail . T.unpack . ("its licence cannot be read: " <>)) pure . licenceFromKeys =<< licenceKeysOf graph
-    pure Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin}
+    pure Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin, wkCarried = carriedOriginal}
+  where
+    readingOf :: Text -> Parser FileReading
+    readingOf = either (fail . T.unpack . ("its original's files are read in a way this engine does not know: " <>)) pure . parseFileReading
+
+    carriedIn :: Graph -> [Object] -> Value -> Parser CarriedOriginal
+    carriedIn graph props parts = do
+        paths <- refsOf parts
+        files <- forM paths $ \path -> do
+            unless (isJust (underFolder (T.unpack path))) (fail ("its original names " <> T.unpack path <> ", which is no file under " <> originalFolder <> "/"))
+            CarriedFile (T.unpack path) . T.toLower <$> ((.: "sha256") =<< entityOf graph path)
+        let said :: Text -> Parser Text
+            said name = maybe (fail ("its original's files give no " <> T.unpack name)) pure =<< propertyValue name props
+        dataPath <- said "data path"
+        place <- maybe (fail ("its original reads " <> T.unpack dataPath <> ", which is not under " <> originalFolder <> "/")) pure (dataPlace (T.unpack dataPath))
+        display <- said "display name"
+        format <- maybe (fail "its original's format cannot be read") pure . parseFormat =<< said "format"
+        own <- readingOf =<< said "own reading"
+        pure CarriedOriginal{caFiles = files, caDataPath = place, caDisplayName = display, caFormat = format, caReading = own}
+
+    -- The folder itself, or a file or folder under it.
+    dataPlace :: FilePath -> Maybe FilePath
+    dataPlace path
+        | path == originalFolder || path == originalFolder <> "/." = Just "."
+        | otherwise = underFolder path
 
 -- | The value of the property of that name, when there is one.
 propertyValue :: (FromJSON a) => Text -> [Object] -> Parser (Maybe a)

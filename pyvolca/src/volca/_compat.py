@@ -39,8 +39,10 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 153
-"""The newest wire revision this pyvolca understands (revision 153 added
+KNOWN_WIRE = 154
+"""The newest wire revision this pyvolca understands (revision 154 let
+``package_database(include_original=True)`` carry the files of the original a
+package replays on, and added ``DatabaseInfo.package_original``; revision 153 added
 the data quality rating of a process, ``ActivityDetail.quality_rating``, set
 by ``quality_rating=`` and ``set_quality_rating=``, and a review that states
 no quality under the Environmental Footprint 4.0; revision 152 let

@@ -1,4 +1,5 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -8,6 +9,7 @@ module Database.UploadedDatabase (
     UploadMeta (..),
     DatabaseFormat (..),
     metaVersion,
+    metaFileName,
 
     -- * Meta file operations
     readUploadMeta,
@@ -16,6 +18,7 @@ module Database.UploadedDatabase (
     parseMetaToml,
     parseMetaTomlWith,
     formatMetaToml,
+    formatSlug,
     parseFormat,
 
     -- * Discovery
@@ -424,6 +427,19 @@ parseFormat "brightway-excel" = Just BrightwayExcel
 parseFormat "columnar-csv" = Just ColumnarCSV
 parseFormat _ = Just UnknownFormat
 
+-- | A format as @meta.toml@ and a work package spell it, which 'parseFormat' reads back.
+formatSlug :: DatabaseFormat -> Text
+formatSlug = \case
+    EcoSpold2 -> "ecospold2"
+    EcoSpold1 -> "ecospold1"
+    SimaProCSV -> "simapro"
+    ILCDProcess -> "ilcd"
+    OpenLcaImpactCategory -> "openlca-jsonld"
+    OpenLcaPackage -> "openlca-package"
+    BrightwayExcel -> "brightway-excel"
+    ColumnarCSV -> "columnar-csv"
+    UnknownFormat -> "unknown"
+
 -- | Format meta.toml content
 formatMetaToml :: UploadMeta -> Text
 formatMetaToml UploadMeta{..} =
@@ -432,7 +448,7 @@ formatMetaToml UploadMeta{..} =
         , "displayName = " <> quote umDisplayName
         ]
             ++ maybe [] (\d -> ["description = " <> quote d]) umDescription
-            ++ [ "format = " <> quote (formatToText umFormat)
+            ++ [ "format = " <> quote (formatSlug umFormat)
                , "dataPath = " <> quote (T.pack umDataPath)
                , "depends = [" <> T.intercalate ", " (map quote umDepends) <> "]"
                , readingLine umReading
@@ -480,16 +496,6 @@ formatMetaToml UploadMeta{..} =
         escape '\n' = "\\n"
         escape '\r' = "\\r"
         escape c = T.singleton c
-
-    formatToText EcoSpold2 = "ecospold2"
-    formatToText EcoSpold1 = "ecospold1"
-    formatToText SimaProCSV = "simapro"
-    formatToText ILCDProcess = "ilcd"
-    formatToText OpenLcaImpactCategory = "openlca-jsonld"
-    formatToText OpenLcaPackage = "openlca-package"
-    formatToText BrightwayExcel = "brightway-excel"
-    formatToText ColumnarCSV = "columnar-csv"
-    formatToText UnknownFormat = "unknown"
 
 -- | Scan a directory for subdirectories with meta.toml
 scanUploadsIn :: FilePath -> IO [(Text, FilePath, UploadMeta)]

@@ -2,7 +2,6 @@
 
 module ArrivalSpec (spec) where
 
-import Control.Arrow ((&&&))
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -10,7 +9,8 @@ import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..))
 import Database.Arrival
-import Database.Crate (Dependency (..), ReplaysOn (..), Required (..), Work (..))
+import Database.Crate (CarriedOriginal (..), Dependency (..), ReplaysOn (..), Required (..), Work (..))
+import Database.Upload (DatabaseFormat (..))
 import TestHelpers (modelDividingBy)
 import Types (AllocationProperty (..), FileReading (..), GeographyPolicy (..), Licence (..), Reading (..), Release (..))
 
@@ -53,38 +53,52 @@ written =
         , wkLicence = LicenceUnstated
         , wkDepends = [Dependency "ei-391" (Declared (ei "3.9.1")), Dependency "mill" (Undeclared "Mill")]
         , wkOrigin = Nothing
+        , wkCarried = Nothing
         }
+
+-- | Where the original a package's journal replays on landed, and how its files are read.
+landedAt :: Landing -> Maybe (Text, Text, FileReading)
+landedAt = fmap (\l -> (askName (lgAsked l), place (lgFiles l), lgReading l)) . lnOrigin
+  where
+    place (HeldHere config) = dcName config
+    place (InPackage _) = "in the package"
 
 spec :: Spec
 spec = describe "arrivalOf" $ do
     it "finds a dependency by its release under another name, and one without a release by its name, in their order" $
-        lnArrival <$> arrivalOf (engine [held "ecoinvent" (Just (ei "3.9.1")), held "mill" Nothing]) written
-            `shouldBe` Right
-                Arrival
-                    { arOrigin = Nothing
-                    , arDepends = [Retained (Asked "ei-391" (Just (ei "3.9.1"))) "ecoinvent", Retained (Asked "mill" Nothing) "mill"]
-                    }
+        lnDepends <$> arrivalOf (engine [held "ecoinvent" (Just (ei "3.9.1")), held "mill" Nothing]) written
+            `shouldBe` Right [Retained (Asked "ei-391" (Just (ei "3.9.1"))) "ecoinvent", Retained (Asked "mill" Nothing) "mill"]
 
     it "takes another release found by the name, and says so" $ do
         let configs = engine [held "ei-391" (Just (ei "3.10")), held "mill" Nothing]
-            Right Landing{lnArrival = arrival} = arrivalOf configs written
-        map rtHere (arDepends arrival) `shouldBe` ["ei-391", "mill"]
-        replacements configs arrival `shouldBe` ["Written on ecoinvent 3.9.1 (cut-off), it is replayed on ei-391 (ecoinvent 3.10 (cut-off))."]
+            Right Landing{lnDepends = depends} = arrivalOf configs written
+        map rtHere depends `shouldBe` ["ei-391", "mill"]
+        replacements configs (Arrival Nothing depends) `shouldBe` ["Written on ecoinvent 3.9.1 (cut-off), it is replayed on ei-391 (ecoinvent 3.10 (cut-off))."]
 
     it "prefers the holder of the release under the same name, and refuses to choose between others" $ do
         let twice = [held "a" (Just (ei "3.9.1")), held "b" (Just (ei "3.9.1")), held "mill" Nothing]
-        map rtHere . arDepends . lnArrival <$> arrivalOf (engine (held "ei-391" (Just (ei "3.9.1")) : twice)) written `shouldBe` Right ["ei-391", "mill"]
-        lnArrival <$> arrivalOf (engine twice) written
+        map rtHere . lnDepends <$> arrivalOf (engine (held "ei-391" (Just (ei "3.9.1")) : twice)) written `shouldBe` Right ["ei-391", "mill"]
+        lnDepends <$> arrivalOf (engine twice) written
             `shouldBe` Left "ecoinvent 3.9.1 (cut-off) is held here by a and b, which the import cannot choose between: take all but one away (delete it, or remove it from the configuration), then import the package again."
 
     it "refuses a package lacking databases, naming them all at once" $
-        lnArrival <$> arrivalOf (engine []) written
+        lnDepends <$> arrivalOf (engine []) written
             `shouldBe` Left "This package needs ecoinvent 3.9.1 (cut-off), under any name; Mill, under the name mill, which this engine does not hold: upload them, then import the package again."
 
     it "finds the original whose files the journal replays on, and refuses one holding no files of its own to read as the package says" $ do
         let copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Undeclared "Bakery")) ReadDeclared)}
-            landed = fmap (\l -> (arOrigin (lnArrival l), (dcName . ofOriginal &&& ofReading) <$> lnFiles l)) . (`arrivalOf` copy) . engine
-        landed [held "bakery" Nothing] `shouldBe` Right (Just (Retained (Asked "bakery" Nothing) "bakery"), Just ("bakery", ReadDeclared))
+            landed = fmap landedAt . (`arrivalOf` copy) . engine
+        landed [held "bakery" Nothing] `shouldBe` Right (Just ("bakery", "bakery", ReadDeclared))
         landed [(held "bakery" Nothing){dcReading = FromJournal}]
             `shouldBe` Left "bakery is written from its journal, and holds no files for this package's journal to replay on: upload the files of bakery, then import the package again."
         landed [(held "bakery" Nothing){dcReading = ByModel (modelDividingBy WetMass)}] `shouldSatisfy` either (T.isInfixOf "divided from its parent by a system model") (const False)
+
+    it "lands on the original's files the package carries, unless one database here, read from its files, is of the original's release" $ do
+        let carried = CarriedOriginal{caFiles = [], caDataPath = ".", caDisplayName = "Bakery", caFormat = EcoSpold2, caReading = ReadDeclared}
+            copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Declared (ei "3.9.1"))) ReadDeclared), wkCarried = Just carried}
+            landed = fmap landedAt . (`arrivalOf` copy) . engine
+        landed [held "ei" (Just (ei "3.9.1"))] `shouldBe` Right (Just ("bakery", "ei", ReadDeclared))
+        -- A database of that name here need not be the one the journal was written on.
+        landed [held "bakery" Nothing] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))
+        landed [held "a" (Just (ei "3.9.1")), held "b" (Just (ei "3.9.1"))] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))
+        landed [(held "ei" (Just (ei "3.9.1"))){dcReading = FromJournal}] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))

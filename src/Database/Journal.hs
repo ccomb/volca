@@ -69,6 +69,7 @@ module Database.Journal (
 
     -- * The file
     journalPath,
+    appliedPath,
     journalHasEntries,
     appendEvent,
     appendEvents,
