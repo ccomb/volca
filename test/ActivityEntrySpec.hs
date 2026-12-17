@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 module ActivityEntrySpec (spec) where
 
@@ -96,3 +97,46 @@ spec = describe "Database.ActivityEntry" $ do
     it "states one entry per date that changed" $
         map entryText (dateEntries noDates{datesCreated = Just (read "2024-01-01")} noDates{datesCreated = Just (read "2024-01-01"), datesStated = Just (read "2025-01-01")})
             `shouldBe` [EntryText Dates "stated" (Just "2025-01-01")]
+
+    describe "the quality rating" $ do
+        let rating name value = readEntry (EntryText QualityRatings name value)
+        it "reads a rating on the grid, and writes a whole one with its decimal" $ do
+            fmap entryText (rating "inventoryValues.precision" (Just "2.5")) `shouldBe` Right (EntryText QualityRatings "inventoryValues.precision" (Just "2.5"))
+            map (fmap (etValue . entryText) . rating "includedDatasets.precision" . Just) ["2", "2.0", "5", "not applicable"]
+                `shouldBe` map (Right . Just) ["2.0", "2.0", "5.0", "not applicable"]
+
+        it "refuses a rating off the grid, naming the criterion" $
+            map (fromLeft "" . rating "inventoryValues.representativeness" . Just) ["4.5", "2.3", "0", "6", "2,5", "1.50"]
+                `shouldSatisfy` all (T.isInfixOf "inventoryValues.representativeness")
+
+        it "refuses inventory values not applicable, and reads the other criteria so" $ do
+            fromLeft "" (rating "inventoryValues.precision" (Just "not applicable")) `shouldSatisfy` T.isInfixOf "always rated"
+            map (\name -> isLeft (rating name (Just "not applicable"))) ["includedDatasets.precision", "includedDatasets.representativeness", "dataConnections.representativeness"]
+                `shouldBe` [False, False, False]
+            rating "dataConnections.precision" (Just "2.0") `shouldSatisfy` isLeft
+
+        it "sets and erases each criterion alone, and says what a rating lacks to be whole" $ do
+            let act = saying [(QualityRatings, "inventoryValues.precision", Just "2.0"), (QualityRatings, "inventoryValues.representativeness", Just "3"), (QualityRatings, "dataConnections.representativeness", Just "not applicable")]
+                erased = either (error . T.unpack) (`applyEntry` act) (rating "inventoryValues.precision" Nothing)
+            qrInventoryRepresentativeness (activityQuality act) `shouldBe` gradeFromHalves 6
+            qrInventoryPrecision (activityQuality erased) `shouldBe` Nothing
+            qrInventoryRepresentativeness (activityQuality erased) `shouldBe` gradeFromHalves 6
+            completeRating (activityQuality act) `shouldBe` Left ["includedDatasets.precision is not rated", "includedDatasets.representativeness is not rated"]
+
+        it "takes included datasets and data connections as applicable together or not at all" $ do
+            let whole linked = saying ([(QualityRatings, "inventoryValues.precision", Just "1.0"), (QualityRatings, "inventoryValues.representativeness", Just "1.5")] <> [(QualityRatings, name, Just value) | (name, value) <- linked])
+                names = ["includedDatasets.precision", "includedDatasets.representativeness", "dataConnections.representativeness"]
+            fmap crLinked (completeRating (activityQuality (whole (map (,"not applicable") names)))) `shouldBe` Right Nothing
+            fmap (fmap lrConnections . crLinked) (completeRating (activityQuality (whole (zip names ["3.0", "4.0", "2.0"])))) `shouldBe` Right (gradeFromHalves 4)
+            fromLeft [] (completeRating (activityQuality (whole (zip names ["not applicable", "4.0", "2.0"])))) `shouldSatisfy` any (T.isInfixOf "together")
+
+        it "warns of a criterion to erase that is not rated, and states it among the process's entries" $ do
+            let act = saying [(QualityRatings, "includedDatasets.precision", Just "not applicable")]
+                warning name = either (const Nothing) (`absentEntry` act) (rating name Nothing)
+            warning "includedDatasets.precision" `shouldBe` Nothing
+            warning "inventoryValues.precision" `shouldSatisfy` maybe False (T.isInfixOf "inventoryValues.precision")
+            map entryText (statedEntries act) `shouldSatisfy` elem (EntryText QualityRatings "includedDatasets.precision" (Just "not applicable"))
+            activityQuality (withoutEntries act) `shouldBe` noQualityRating
+
+        it "keeps its kind under its key, whatever the case a spreadsheet gives it" $
+            fmap etKind (readEntryKey "qualityrating: inventoryValues.precision") `shouldBe` Just QualityRatings

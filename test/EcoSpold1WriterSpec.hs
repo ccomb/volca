@@ -227,7 +227,7 @@ soloDb name prodU extra techs bios wastes =
         }
   where
     ref = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
-    act = Activity name [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (ref : extra)) M.empty Nothing Nothing Nothing noDates noEdition
+    act = Activity name [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (ref : extra)) M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
 
 -- | Empty database: no activities, no flows.
 emptyDb :: SimpleDatabase
@@ -259,7 +259,7 @@ linkedDb link =
   where
     supU = supplierLink
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     supplier = mkAct "aaa supplier" supU []
     -- The consumer's input consumes the supplier's product and links to it.
@@ -338,7 +338,7 @@ coproductDb =
     prodAU = read "44444444-0000-4000-8000-00000000000a"
     prodBU = read "44444444-0000-4000-8000-00000000000b"
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     inputOnA = TechnosphereExchange prodAU 2.0 kgUnit Input (Just supU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
@@ -382,7 +382,7 @@ twinsDb =
     digestateB = read "77777777-0000-4000-8000-00000000000b"
     engineC = read "88888888-0000-4000-8000-00000000000c"
     engineD = read "88888888-0000-4000-8000-00000000000d"
-    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
+    mkAct nm prodU exs = Activity nm [] [] M.empty M.empty "GLO" LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     buying supplier = TechnosphereExchange biogasU 2.0 kgUnit Input (Just supplier) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
@@ -420,7 +420,7 @@ tapWaterDb nlWaterU =
     itU = read "66666666-0000-4000-8000-0000000000aa"
     nlU = read "66666666-0000-4000-8000-0000000000bb"
     conU = read "33333333-0000-4000-8000-000000000001"
-    mkAct nm loc prodU exs = Activity nm [] [] M.empty M.empty loc LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition
+    mkAct nm loc prodU exs = Activity nm [] [] M.empty M.empty loc LocationDeclared "kg" (packExchanges (refOf prodU : exs)) M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
     refOf prodU = TechnosphereExchange prodU 1.0 kgUnit ReferenceProduct Nothing ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
     input = TechnosphereExchange waterU 0.07 kgUnit Input (Just itU) ClaimByProduct "" Nothing Nothing Nothing M.empty noProperties Nothing Nothing
 
@@ -1300,6 +1300,7 @@ spec = do
                         Nothing
                         noDates
                         noEdition
+                        noQualityRating
                 sdb =
                     SimpleDatabase
                         { sdbActivities = M.singleton (prodU, prodU) act

@@ -685,6 +685,7 @@ assemble cx p env notices lines' =
             , activityFormulaCheck = formulaCheck lines'
             , activityDates = smDates about
             , activityEdition = smEdition about
+            , activityQuality = noQualityRating
             }
 
     about :: Summary

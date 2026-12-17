@@ -67,6 +67,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
  )
 import UnitConversion (defaultUnitConfig)
@@ -280,6 +281,7 @@ activity name lines' =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 techLine :: UUID -> Double -> TechRole -> Maybe UUID -> Exchange

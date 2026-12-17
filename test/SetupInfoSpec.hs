@@ -72,6 +72,7 @@ minimalActivity name exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 refExchange :: UUID.UUID -> Exchange

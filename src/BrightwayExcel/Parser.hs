@@ -788,6 +788,7 @@ rawToActivity cfg own WorkbookParameters{wpGlobals = globals, wpGroups = groups}
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates
                 , activityEdition = noEdition
+                , activityQuality = noQualityRating
                 }
 
 {- | Build the reference-product (or coproduct) exchange from a @production@ row,

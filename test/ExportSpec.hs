@@ -1,4 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 {-# LANGUAGE ViewPatterns #-}
 
 {- | Tests for the export dispatcher ('Database.Export.serializeDatabase').
@@ -65,6 +66,19 @@ spec = describe "Database.Export dispatcher" $ do
             (fmt, notes fmt "124-38-9") `shouldBe` (fmt, [])
         let written = either T.unpack (BLC.unpack . bytesOf . exBytes) (serializeDatabase (tablesOf defaultUnitConfig) exportDay EcoSpold1 M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty) (stating "124-38-8"))
         written `shouldSatisfy` not . isInfixOf "124-38-8"
+
+    it "says a quality rating has no place in a format without one, and writes the rest unchanged" $ do
+        db <- buildFixture (Compartment Air (Just "unspecified"))
+        let rated = db{dbActivities = fmap (\a -> a{activityQuality = noQualityRating{qrInventoryPrecision = gradeFromHalves 5}}) (dbActivities db)}
+            exported fmt = serializeDatabase (tablesOf defaultUnitConfig) exportDay fmt M.empty (Right noDependencies) (ExportedAs "exported" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty)
+            notes fmt d = either (pure . (,0)) (\e -> [(enSentence n, enCount n) | n <- exWarnings e, "has no place for" `T.isInfixOf` enSentence n]) (exported fmt d)
+        forM_ [SimaProCSV, EcoSpold1, EcoSpold2, OpenLcaPackage] $ \fmt -> do
+            (fmt, map snd (notes fmt rated)) `shouldBe` (fmt, [length (dbActivities db)])
+            (fmt, notes fmt db) `shouldBe` (fmt, [])
+        forM_ [ILCDProcess, BrightwayExcel] $ \fmt ->
+            (fmt, notes fmt rated) `shouldBe` (fmt, [])
+        forM_ [SimaProCSV, EcoSpold2] $ \fmt ->
+            (fmt, fmap (bytesOf . exBytes) (exported fmt rated)) `shouldBe` (fmt, fmap (bytesOf . exBytes) (exported fmt db))
 
     it "says nothing of a wrong CAS number on a flow no process exchanges, which the file does not hold" $ do
         db <- buildFixture (Compartment Air (Just "unspecified"))
@@ -396,6 +410,7 @@ buildFixture comp = do
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 -- | A UnitConfig that knows kg and two energy units; the shipped default knows no energy.
 energyUnits :: UnitConfig
@@ -435,7 +450,7 @@ techLine flow amount unit role claim loc formula =
         }
 
 activityOf :: Text -> Text -> Text -> [Exchange] -> Activity
-activityOf name loc unit lines' = Activity name [] [] M.empty M.empty loc LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates noEdition
+activityOf name loc unit lines' = Activity name [] [] M.empty M.empty loc LocationDeclared unit (packExchanges lines') M.empty Nothing Nothing Nothing noDates noEdition noQualityRating
 
 databaseOf :: M.Map (UUID, UUID) Activity -> [TechnosphereFlow] -> SimpleDatabase
 databaseOf acts flows =

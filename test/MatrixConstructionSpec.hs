@@ -205,6 +205,7 @@ spec = do
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
                         , activityEdition = noEdition
+                        , activityQuality = noQualityRating
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
                 techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty CasAbsent Nothing)
@@ -299,6 +300,7 @@ spec = do
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
                         , activityEdition = noEdition
+                        , activityQuality = noQualityRating
                         }
                 activityMap = M.singleton (actUUID, prodUUID) activity
                 techFlowDB = M.singleton prodUUID (TechnosphereFlow prodUUID "energy product" mjUnitId M.empty CasAbsent Nothing)
@@ -420,6 +422,7 @@ spec = do
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
                         , activityEdition = noEdition
+                        , activityQuality = noQualityRating
                         }
                 pRef =
                     TechnosphereExchange
@@ -469,6 +472,7 @@ spec = do
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
                         , activityEdition = noEdition
+                        , activityQuality = noQualityRating
                         }
                 activityMap = M.fromList [((tA, wW), treatment), ((pA, yY), producer)]
                 techFlowDB =
@@ -562,6 +566,7 @@ placedLines home flowName placed = do
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates
                 , activityEdition = noEdition
+                , activityQuality = noQualityRating
                 }
     result <-
         buildDatabaseWithMatrices

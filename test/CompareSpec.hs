@@ -75,6 +75,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig, mkUnitConfig, ucDimensionOrder, ucUnits)
@@ -744,6 +745,7 @@ entry key r =
         , activityFormulaCheck = Nothing
         , activityDates = rowDates r
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
     )
   where

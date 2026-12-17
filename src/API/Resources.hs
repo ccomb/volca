@@ -2045,7 +2045,7 @@ params r = case r of
         ]
     CreateActivities ->
         [ pDatabase
-        , Param "activities" "array" Required "One element per process to create: {name, location, product_name, product_amount, product_unit, description?, documentation?, classifications?, dates?, edition?, inputs?, biosphere?, waste_outputs?}."
+        , Param "activities" "array" Required "One element per process to create: {name, location, product_name, product_amount, product_unit, description?, documentation?, classifications?, dates?, edition?, quality_rating?, inputs?, biosphere?, waste_outputs?}."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]
@@ -2064,6 +2064,7 @@ params r = case r of
         , Param "set_classifications" "array" Optional "Classifications to set: {name, value}, name the system, value null to erase. One not listed stays."
         , Param "set_dates" "array" Optional "Dates to set: {name, value}, name created, lastRevised or stated, value YYYY-MM-DD, or null to erase."
         , Param "set_edition" "array" Optional "Years and version to set: {name, value}, name referenceYear, validUntil or version, value null to erase."
+        , Param "set_quality_rating" "array" Optional "Criteria of the process's data quality rating to set, an expert's judgement: {name, value}, name inventoryValues.precision, inventoryValues.representativeness, includedDatasets.precision, includedDatasets.representativeness or dataConnections.representativeness, value a rating from \"1.0\" to \"4.0\" by halves or \"5.0\", \"not applicable\" for the last three, or null to erase."
         , Param "set_parameters" "array" Optional "Process parameters to add, or replace whole under the same spelling (unit, description or uncertainty left out is dropped): {name} plus value (uncertainty?) or formula, unit?, description?."
         , Param "set_formulas" "array" Optional "Lines to give a formula: {select: {kind, provider|flow, location?}, formula}; null drops the formula, keeping the amount."
         , Param "set_prices" "array" Optional "Product prices, for the price allocation key: {product, price}, product the flow id of the reference product or a coproduct, price {amount, unit} with the currency as unit, or null to remove."
@@ -2084,7 +2085,7 @@ params r = case r of
         ]
     EditActivities ->
         [ pDatabase
-        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, remove_parameters), each as edit_exchanges reads it."
+        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, remove_parameters), each as edit_exchanges reads it."
         , Param "note" "string" Optional "Why, in a sentence, for every process edited. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

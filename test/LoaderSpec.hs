@@ -62,6 +62,7 @@ minimalActivity name loc exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 -- | The same activity, filed in the source's obsolete category.

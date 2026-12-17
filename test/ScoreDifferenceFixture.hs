@@ -268,6 +268,7 @@ activity name exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 reference :: UUID -> Exchange

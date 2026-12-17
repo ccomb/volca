@@ -44,6 +44,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
  )
 import UnitConversion (defaultUnitConfig)
@@ -163,6 +164,7 @@ supplierDB offset =
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates
                 , activityEdition = noEdition
+                , activityQuality = noQualityRating
                 }
      in SimpleDatabase
             { sdbActivities = M.singleton (actUUID, prodUUID) act
@@ -256,6 +258,7 @@ consumerDB offset n =
                         , activityFormulaCheck = Nothing
                         , activityDates = noDates
                         , activityEdition = noEdition
+                        , activityQuality = noQualityRating
                         }
              in ((actUUID, prodUUID), act)
         activities = M.fromList [mkConsumer i | i <- [1 .. n]]

@@ -31,6 +31,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentifiedBy, applyStructuredFilters, bm25DocsMatchingName, filterByName, findActivitiesByFields, findFlowsBySynonym, flowFieldsOf, flowQueryIn, flowRelevance, locationAnswers, locationIs)
+import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
 import Database.Author (lineSelector)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf, cutoffsReached, gapIndexOf)
@@ -1433,6 +1434,7 @@ convertActivityForAPI db processId activity =
             , pfaDocumentation = activityDocumentation activity
             , pfaDates = activityDates activity
             , pfaEdition = editionForAPI (activityEdition activity)
+            , pfaQualityRating = qualityRatingForAPI (activityQuality activity)
             , pfaSynonyms = activitySynonyms activity
             , pfaClassifications = activityClassification activity
             , pfaLocation = activityLocation activity
@@ -1448,6 +1450,10 @@ convertActivityForAPI db processId activity =
             , pfaDatabaseParameters = parametersForAPI (databaseParametersRead activity (dbParameters db))
             , pfaNativeId = activityNativeId activity
             }
+
+-- | Each criterion rated, in the words a request sets it in.
+qualityRatingForAPI :: QualityRating -> M.Map Text Text
+qualityRatingForAPI q = M.fromList [(etName stated, value) | stated <- map entryText (qualityEntries q), Just value <- [etValue stated]]
 
 editionForAPI :: Edition -> EditionAPI
 editionForAPI edition =

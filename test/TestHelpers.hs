@@ -271,6 +271,7 @@ mkActivity name exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 mkTechFlow :: UUID -> Text -> TechnosphereFlow

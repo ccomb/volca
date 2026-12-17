@@ -15,6 +15,7 @@ module Types (
     UUID,
     module Matrix.Triples,
     module Spread,
+    module QualityRating,
 ) where
 
 import API.JsonOptions (Stripped (..), strippedSchemaOptions)
@@ -51,6 +52,7 @@ import qualified Data.Vector.Unboxed as VU
 import GHC.Generics (Generic, Rep)
 import Matrix.Triples
 import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
+import QualityRating
 import Spread
 
 import Control.Lens ((%~), (&), (.~), (?~))
@@ -1687,6 +1689,7 @@ data Activity = Activity
     , activityFormulaCheck :: !(Maybe FormulaCheck) -- Outcome of the mathematicalRelation consistency check; Nothing when the dataset has no formulas or the format has none
     , activityDates :: !DatasetDates -- The days the dataset says it was written on
     , activityEdition :: !Edition -- The years its data holds for and its version, where the source states them
+    , activityQuality :: !QualityRating -- The rating an expert gave its quality, criterion by criterion
     }
     deriving (Generic, NFData, Store)
 

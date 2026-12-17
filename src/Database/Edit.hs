@@ -100,7 +100,7 @@ import System.FilePath ((</>))
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
 import Database (Geographies)
-import Database.ActivityEntry (EntryText (..), absentEntry, entryText, kindName)
+import Database.ActivityEntry (EntryKind (..), EntryText (..), absentEntry, entryText, kindName)
 import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
 import Database.Arrival (Arrival (..), Landing (..), OnFiles (..), Retained (..), arrivalOf, writeArrival)
 import Database.Author (
@@ -183,7 +183,7 @@ import qualified Search.BM25 as BM25
 import Service (ActivityFilterCore (..), Exclusions, SearchFilter (..), SortOrder (..), activityMatches, idleExclusions, noExclusions, placeReading)
 import SubstanceRegistry (Cas (..))
 import Types (
-    Activity,
+    Activity (..),
     AddedAt,
     AllocationKey (..),
     AllocationProperty (..),
@@ -210,6 +210,7 @@ import Types (
     getActivity,
     initializeRuntimeFields,
     modelOf,
+    noQualityRating,
     nonPlainExchanges,
     parseProcessRef,
     processIdToRef,
@@ -929,13 +930,21 @@ judgeWrite manager dbName verb authored =
                     (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
                     maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
                     required
-                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved)) <$> operation resolved
+                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved) <> concat (zipWith (staleRating (ldDatabase loaded)) authored resolved)) <$> operation resolved
   where
     nothingToErase :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
-    nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` before) (aaEntries activity))
-      where
-        before :: Activity
-        before = fromMaybe (riActivity insert) (either (const Nothing) (getActivity db) (resolveProcess db (processRefText (riKey insert))))
+    nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` fromMaybe (riActivity insert) (held db insert)) (aaEntries activity))
+    -- A replace keeps the quality rating, as it keeps the edition, but the rating judged the inventory it rewrites.
+    staleRating :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
+    staleRating db activity insert =
+        [ aaName activity <> ": its quality rating is kept, but it rated the inventory this replaces, so it may no longer hold"
+        | ReplaceActivity _ <- [verb]
+        , Just before <- [held db insert]
+        , activityQuality before /= noQualityRating
+        , all ((/= QualityRatings) . etKind . entryText) (aaEntries activity)
+        ]
+    held :: Database -> ResolvedInsert -> Maybe Activity
+    held db insert = either (const Nothing) (getActivity db) (resolveProcess db (processRefText (riKey insert)))
     -- A replace keeps the identity of the process it addresses, whichever
     -- spelling of its unit the body states.
     addressed :: Database -> Maybe ProcessRef

@@ -721,6 +721,12 @@ class TestActivityAllocation:
         assert detail.documentation == [DocSection("Technology", "Pressed.")]
         assert detail.edition == Edition(reference_year=2025, version="01.00.000")
 
+    def test_reads_the_criteria_of_its_quality_rating_an_expert_rated(self):
+        envelope = self._cheese_envelope()
+        assert ActivityDetail.from_json(envelope).quality_rating == {}
+        envelope["activity"]["qualityRating"] = {"inventoryValues.precision": "2.5", "dataConnections.representativeness": "not applicable"}
+        assert ActivityDetail.from_json(envelope).quality_rating == {"inventoryValues.precision": "2.5", "dataConnections.representativeness": "not applicable"}
+
     def test_all_products_carry_allocation(self):
         detail = ActivityDetail.from_json(self._cheese_envelope())
         shares = {p.product_name: p.allocation_percent for p in detail.all_products}

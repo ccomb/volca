@@ -41,6 +41,7 @@ mkActivity name loc xs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 mkRefOutput :: UUID -> Exchange

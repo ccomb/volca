@@ -648,6 +648,7 @@ data ActivityForAPI = ActivityForAPI
     , pfaDocumentation :: [DocSection] -- Provenance the dataset states about itself (source, technology, review); empty when the format records none
     , pfaDates :: DatasetDates -- The days the dataset says it was created, last revised, or written without saying which
     , pfaEdition :: EditionAPI -- The years the dataset's data holds for, and its version
+    , pfaQualityRating :: M.Map Text Text -- The criteria of its quality rating an expert rated, each by its name (inventoryValues.precision): "2.5", or "not applicable"
     , pfaSynonyms :: M.Map Text (S.Set Text) -- Synonymes par langue
     , pfaClassifications :: M.Map Text Text -- Classifications (ISIC, CPC, etc.)
     , pfaLocation :: Text

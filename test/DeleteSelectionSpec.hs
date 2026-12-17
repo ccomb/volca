@@ -105,6 +105,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     processIdToText,
     toSimpleDatabase,
@@ -857,6 +858,7 @@ mkActivity name loc classif exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 units :: M.Map UUID Unit

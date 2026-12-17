@@ -75,6 +75,7 @@ import Database.Journal (
 import Types (
     Activity (..),
     AllocationProperty (..),
+    Applicable (..),
     BioDirection (..),
     BiosphereFlow (..),
     BuildInputs (..),
@@ -94,6 +95,7 @@ import Types (
     ParameterDefinition (..),
     Price (..),
     ProcessRef (..),
+    QualityRating (..),
     ReferenceConvention (..),
     SimpleDatabase (..),
     StatedAmount (..),
@@ -106,10 +108,12 @@ import Types (
     exchangeUnitId,
     exchanges,
     flowCasIn,
+    gradeFromHalves,
     noDates,
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     processRefText,
     yearNumber,
@@ -460,6 +464,19 @@ spec = do
                     , activityName a == "cheese, at dairy"
                     ]
                         `shouldBe` [(["Rewritten."], ["Pressed."], ["1050"], Just "2025-11-02", Just 2030)]
+
+        it "replays a quality rating set criterion by criterion, one erased, and keeps it when the process is rewritten" $
+            case replayJournal
+                ctx
+                [ event (Created [cheese] [cheeseKey])
+                , event (edited cheeseKey [(stating QualityRatings "inventoryValues.precision" (Just "2.0"), 1), (stating QualityRatings "inventoryValues.representativeness" (Just "3.5"), 1), (stating QualityRatings "includedDatasets.precision" (Just "not applicable"), 1)])
+                , event (edited cheeseKey [(stating QualityRatings "inventoryValues.precision" Nothing, 1)])
+                , event (Replaced cheeseKey cheese{aaDescription = ["Rewritten."]})
+                ] of
+                Left err -> expectationFailure ("replay: " <> show err)
+                Right db ->
+                    [activityQuality a | a <- V.toList (dbActivities db), activityName a == "cheese, at dairy"]
+                        `shouldBe` [noQualityRating{qrInventoryRepresentativeness = gradeFromHalves 7, qrIncludedPrecision = Just NotApplicable}]
 
         it "records a written process that states something under a verb an older engine refuses" $ do
             let documented = cheese{aaEntries = [entry Documentation "Technology" (Just "Pressed."), entry Editions "referenceYear" (Just "2025")]}
@@ -851,6 +868,8 @@ retexted =
         , (stating Dates "created" (Just "2025-11-02"), 1)
         , (stating Editions "referenceYear" (Just "2025"), 1)
         , (stating Editions "version" (Just "01.02.003"), 1)
+        , (stating QualityRatings "inventoryValues.precision" (Just "2.5"), 1)
+        , (stating QualityRatings "dataConnections.representativeness" (Just "not applicable"), 1)
         ]
 
 -- | An edit of one value a process states about itself.
@@ -1110,4 +1129,5 @@ supplierActivity =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }

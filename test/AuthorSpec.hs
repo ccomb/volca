@@ -99,6 +99,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     processIdToText,
     spreadAt,
@@ -1304,6 +1305,7 @@ importedActivity =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 -- | Milk bought with no supplier named, at a location.
@@ -1589,6 +1591,7 @@ treatmentActivity =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 supplierActivityAt :: UUID -> UUID -> Activity
@@ -1638,4 +1641,5 @@ supplierActivityAt actId prodId =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
