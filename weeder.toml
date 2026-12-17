@@ -9,40 +9,24 @@
 # dir makes the two Main.hie collide and hides the real entry point):
 #   cabal build all --enable-tests \
 #     --builddir=dist-weeder --ghc-options=-fwrite-ide-info
-#   weeder --hie-directory dist-weeder +RTS -K512m -RTS
-# (the larger RTS stack avoids a stack-overflow segfault on the big modules).
+#   weeder --hie-directory dist-weeder +RTS -N4 -A256m -RTS
+# (weeder 2.11 sometimes dies in its garbage collector on this tree, with a
+# segmentation fault or an abort: running it again gets through).
 #
-# `roots` keeps legitimate entry points – and exports consumed only outside this
-# repository – from being reported as dead.
+# `roots` keeps the entry point, and the functions only a program outside this
+# repository calls, from being reported as dead. A root that names nothing is
+# reported as "no declaration matches roots entry": remove it then.
 
 roots = [
   "^Main\\.main$",       # executable entry point
-  "^Paths_volca\\.",     # cabal-generated module
 
-  # ---------------------------------------------------------------------------
-  # Public library API exported for out-of-repo consumers.
-  #
-  # `volca` is a library: these symbols live in `exposed-modules` and are part
-  # of the engine's surface for external clients (Python bindings, downstream
-  # services, embedders). weeder only sees this repo, so anything used solely by
-  # an external consumer looks dead. Rooting them keeps the API stable; revisit
-  # if a symbol is confirmed to have no consumer anywhere.
-  # ---------------------------------------------------------------------------
-  "^API\\.Resources\\.(requiredParams|optionalParams)$",
-  "^API\\.Types\\.(apiFlowId|apiFlowSynonyms)$",
-  "^Database\\.Loader\\.(validateCacheFile|loadDatabaseFromCacheFile|loadUncompressedCacheFile)$",
-  "^Database\\.Manager\\.(loadDatabaseFromConfig|loadDatabaseFromConfigWithCrossDB|getStagedDatabase)$",
-  "^Method\\.Mapping\\.computeLCIAScoreWithDiagnostics$",
-  "^Method\\.ParserNW\\.parseNormWeightCSV$",
-  "^Method\\.ParserSimaPro\\.parseSimaProMethodCSV$",
-  "^SharedSolver\\.(computeScalingVectorCached|computeInventoryMatrixCached)$",
-  "^Service\\.getActivityTree$",
-  "^Types\\.(flowKindUnitId|searchProductsByLocation|lookupTechFlow|lookupBioFlow)$",
-  "^UnitConversion\\.(newUnknownUnitTracker|warnIfUnknownUnit|getUnknownUnits)$",
-
-  # Database-export writers – one entry point per output format. Exported so any
-  # client can serialise a loaded database; not all are exercised in-repo yet.
-  "^BrightwayExcel\\.Writer\\.writeBrightwayExcel$",
-  "^SimaPro\\.Writer\\.writeSimaProCSV$",
+  # Called by the performance benchmark, which lives outside this repository.
+  # Some of them only the tests call here: rooted, a run without the tests
+  # does not list them as kept alive by the tests alone.
+  "^Method\\.Mapping\\.buildMapContext$",
+  "^Method\\.Parser\\.parseMethodFile$",
+  "^Matrix\\.computeInventoryMatrix$",
+  "^SharedSolver\\.computeInventoryMatrixCached$",
+  "^Database\\.CrossLinking\\.buildIndexedDatabase$",
 ]
 type-class-roots = true   # instance methods are reachable via their class

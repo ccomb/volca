@@ -58,10 +58,9 @@ spec = describe "cross-DB regional LCIA" $ do
         depTables = rfDepTables fix
 
     it "OLD path: root-only regional score silently misses dep-DB emissions" $ do
-        -- Today's contract: computeLCIAScoreAuto is handed the ROOT db's
-        -- scaling vector and the ROOT db's MethodTables. The merged
-        -- Inventory containing F=1 kg is passed too, but the regional path
-        -- ignores it – score = rawWeights_root · scaling_root = 0.
+        -- Today's contract: computeRegionalizedLCIAScore is handed the ROOT db's
+        -- scaling vector and the ROOT db's MethodTables, never the merged
+        -- Inventory containing F=1 kg – score = rawWeights_root · scaling_root = 0.
         rootSolver <- mkSolverFromDb rootDb "root"
         depSolver <- mkSolverFromDb depDb "dep"
         let depLookup name =

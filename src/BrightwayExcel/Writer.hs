@@ -82,7 +82,6 @@ is structurally equal to the input.
 module BrightwayExcel.Writer (
     WriterConfig (..),
     defaultWriterConfig,
-    writeBrightwayExcel,
     renderWorkbook,
     renderWorkbookWithWarnings,
     checkBrightwayExportable,
@@ -160,15 +159,6 @@ data Cell
 -- ---------------------------------------------------------------------------
 -- Top-level
 -- ---------------------------------------------------------------------------
-
-{- | Serialize a 'SimpleDatabase' to a Brightway @.xlsx@ workbook on disk, or
-return the export guard's 'Left' without touching disk.
--}
-writeBrightwayExcel :: WriterConfig -> SimpleDatabase -> FilePath -> IO (Either Text ())
-writeBrightwayExcel cfg db path =
-    case renderWorkbook cfg db of
-        Left err -> pure (Left err)
-        Right bytes -> Right <$> BL.writeFile path bytes
 
 -- | Pure: assemble the full @.xlsx@ byte stream from the database.
 renderWorkbook :: WriterConfig -> SimpleDatabase -> Either Text BL.ByteString

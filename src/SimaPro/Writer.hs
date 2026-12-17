@@ -85,7 +85,6 @@ without exactly one reference product) is rejected outright by
 module SimaPro.Writer (
     WriterConfig (..),
     defaultWriterConfig,
-    writeSimaProCSV,
     serializeSimaProCSV,
     checkSimaProExportable,
     serializeSimaProCSVWithWarnings,
@@ -1559,10 +1558,3 @@ libraryBlockLines keyword fields LibraryDocument{..} =
     valueOf "Name" = documentName
     valueOf "Category" = documentCategory
     valueOf label = foldMap docText (find ((== label) . docLabel) documentSections)
-
--- | Write canonical SimaPro CSV bytes to a file, or return the guard's 'Left'.
-writeSimaProCSV :: WriterConfig -> FilePath -> SimpleDatabase -> IO (Either Text ())
-writeSimaProCSV cfg path db =
-    case serializeSimaProCSV cfg db of
-        Left err -> pure (Left err)
-        Right bytes -> Right <$> BS.writeFile path bytes

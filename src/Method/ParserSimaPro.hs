@@ -9,7 +9,6 @@ characterization factors as substance rows, followed by damage categories,
 normalization factors, and weighting factors.
 -}
 module Method.ParserSimaPro (
-    parseSimaProMethodCSV,
     parseSimaProMethodCSVBytes,
     isSimaProMethodCSV,
 ) where
@@ -43,10 +42,6 @@ import SimaPro.Parser (
 -- ============================================================================
 -- Public API
 -- ============================================================================
-
--- | Parse a SimaPro method CSV file from disk.
-parseSimaProMethodCSV :: FilePath -> IO (Either String SimaProMethodFile)
-parseSimaProMethodCSV path = parseSimaProMethodCSVBytes <$> BS.readFile path
 
 -- | Pure parser for SimaPro method CSV bytes.
 parseSimaProMethodCSVBytes :: BS.ByteString -> Either String SimaProMethodFile

@@ -28,7 +28,6 @@ module SubstanceRegistry (
     SourceId (..),
     SplitWeight (..),
     ConversionFactor (..),
-    ClassId (..),
     SubstanceKey (..),
     Relation (..),
     SubstanceEdge (..),
@@ -121,10 +120,6 @@ newtype NormName = NormName Text
 
 -- | A flow-definition source/version, e.g. @ecoinvent-3.11@, @ef-3.1-jrc@.
 newtype SourceId = SourceId Text
-    deriving (Eq, Ord, Show)
-
--- | A derived class identity (a representative member is chosen for display).
-newtype ClassId = ClassId Int
     deriving (Eq, Ord, Show)
 
 {- | How a source identifies a substance occurrence. CAS and UUID are /global/

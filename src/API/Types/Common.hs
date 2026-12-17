@@ -20,11 +20,9 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import qualified Data.List.NonEmpty as NE
-import qualified Data.Map as M
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), Referenced (..), ToSchema (..), binarySchema, declareSchemaRef, enum_, format, nullable, properties, required, type_)
 import qualified Data.OpenApi.Lens as OA
 import Data.Proxy (Proxy (..))
-import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import GHC.Generics
@@ -71,12 +69,6 @@ data ApiFlow
       ApiUnresolvedFlow !UUID
     deriving (Generic)
 
-apiFlowId :: ApiFlow -> UUID
-apiFlowId (ApiTechFlow f) = tfId f
-apiFlowId (ApiBioFlow f) = bfId f
-apiFlowId (ApiWasteFlow f) = wfId f
-apiFlowId (ApiUnresolvedFlow uuid) = uuid
-
 {- | Best-effort name for display. For unresolved flows we return the
 @<unresolved flow UUID>@ sentinel – the same shape already used by
 'ExchangeWithUnit'.
@@ -92,12 +84,6 @@ neither side. Kept in one place so HTTP and graph paths agree.
 -}
 unresolvedFlowName :: UUID -> Text
 unresolvedFlowName uuid = "<unresolved flow " <> T.pack (show uuid) <> ">"
-
-apiFlowSynonyms :: ApiFlow -> M.Map Text (S.Set Text)
-apiFlowSynonyms (ApiTechFlow f) = tfSynonyms f
-apiFlowSynonyms (ApiBioFlow f) = bfSynonyms f
-apiFlowSynonyms (ApiWasteFlow f) = wfSynonyms f
-apiFlowSynonyms (ApiUnresolvedFlow _) = M.empty
 
 -- | Lift a 'FlowKind' into the wire wrapper. Three constructors, three arms.
 apiFlowOfKind :: FlowKind -> ApiFlow
