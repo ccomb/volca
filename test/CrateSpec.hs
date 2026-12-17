@@ -307,8 +307,8 @@ spec = do
             relink = "consumer,supplier\r\nBread,Flour\r\n"
             modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
             written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
-            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared", frPatches = Just "a1b2"}), rpRelink = Just relink, rpScenariosLeft = True, rpOriginal = Nothing}
-            onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing, rpScenariosLeft = False, rpOriginal = Nothing}
+            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared", frPatches = Just "a1b2", frCarried = Nothing}), rpRelink = Just relink, rpScenariosLeft = True}
+            onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing, rpScenariosLeft = False}
             metadata = workMetadata modified onFiles []
             blank = workMetadata written onNothing []
             work input' replay = runConduit (packageWork input' replay .| sinkLazy)
@@ -376,8 +376,7 @@ spec = do
                                 , wkRelink = Just (showDigest relink)
                                 , wkLicence = LicenceUnstated
                                 , wkDepends = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]
-                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared)
-                                , wkCarried = Nothing
+                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared Nothing)
                                 }
                         createDirectoryIfMissing True (dir </> "home")
                         saveWork (dir </> "upload") w (dir </> "home") `shouldReturn` Right ()
@@ -398,8 +397,8 @@ spec = do
                 createDirectoryIfMissing True (root </> "datasets")
                 BS.writeFile (root </> "datasets" </> "loaf.spold") "<loaf/>"
                 BS.writeFile (root </> "datasets" </> "flour.spold") "<flour/>"
-                let carried = OriginalFiles{ogRoot = root, ogFiles = ["datasets/flour.spold", "datasets/loaf.spold"], ogDataPath = "datasets", ogDisplayName = "Bakery data", ogFormat = EcoSpold2, ogReading = "declared"}
-                bytes <- work modified onFiles{rpOriginal = Just carried}
+                let carried = OriginalFiles{ogRoot = root, ogFiles = ["datasets/flour.spold", "datasets/loaf.spold"], ogDataPath = "datasets", ogDisplayName = "Bakery data", ogReading = "declared"}
+                bytes <- either (fail . T.unpack) (work modified) (carrying carried onFiles)
                 let archive = toArchive bytes
                     graph = decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
                 fromEntry <$> findEntryByPath "original/datasets/loaf.spold" archive `shouldBe` Just "<loaf/>"
@@ -409,19 +408,23 @@ spec = do
                     BL.writeFile (dir </> "upload") bytes
                     openPackage (dir </> "upload") >>= \case
                         Right (Just (WorkPackage w)) -> do
-                            (caDataPath <$> wkCarried w) `shouldBe` Just "datasets"
-                            (caDisplayName <$> wkCarried w) `shouldBe` Just "Bakery data"
-                            (caFormat <$> wkCarried w) `shouldBe` Just EcoSpold2
-                            (map cfPath . caFiles <$> wkCarried w) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
-                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (wkCarried w)
+                            (caDataPath <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "datasets"
+                            (caDisplayName <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "Bakery data"
+                            (map cfPath . caFiles <$> (roCarried =<< wkOrigin w)) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
+                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (roCarried =<< wkOrigin w)
                             BS.readFile (dir </> "home" </> "datasets" </> "flour.spold") `shouldReturn` "<flour/>"
                         other -> expectationFailure ("not read as a work package: " <> show (void <$> other))
 
         it "refuses to write a carried file outside its original's folder" $
             withSystemTempDirectory "work" $ \dir -> do
-                let escaping = CarriedOriginal{caFiles = [CarriedFile "original/../meta.toml" "00"], caDataPath = ".", caDisplayName = "Bakery", caFormat = EcoSpold2, caReading = ReadDeclared}
+                let escaping = CarriedOriginal{caFiles = [CarriedFile "original/../meta.toml" "00"], caDataPath = ".", caDisplayName = "Bakery", caReading = ReadDeclared}
                 saveCarried (dir </> "upload") escaping dir >>= (`shouldSatisfy` either (T.isInfixOf "no file of its original") (const False))
                 doesFileExist (dir </> "meta.toml") `shouldReturn` False
+
+        it "refuses an original's file names a zip cannot hold apart" $ do
+            carriedNameRefusal ["datasets/a.spold", "datasets/b.spold"] `shouldBe` Nothing
+            carriedNameRefusal ["Export 3.1: final.csv"] `shouldSatisfy` isJust
+            carriedNameRefusal ["Flour.spold", "flour.spold"] `shouldSatisfy` isJust
 
         it "is named for VoLCA, after the database and the day" $
             workName "Bread: v2" (fromGregorian 2026 12 16) `shouldBe` "bread-v2.2026-12-16.volca.zip"

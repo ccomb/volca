@@ -251,7 +251,7 @@ import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Replay (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, carrying, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -260,6 +260,7 @@ import Database.Edit (
     DeleteRun (..),
     EditReport (..),
     FlowsReport (..),
+    ImportRefusal (..),
     Imported (..),
     Intake (..),
     MissingRequest (..),
@@ -282,6 +283,7 @@ import Database.Edit (
     editDatabaseParameters,
     editExchanges,
     editFlows,
+    importRefusalText,
     importWork,
     refusalMessage,
     supplyMissing,
@@ -1600,10 +1602,13 @@ packageDatabaseHandler dbName withOriginal = do
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure =<< liftIO (getDatabase dbManager dbName)
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     replay <- either (failWith err400) pure =<< liftIO (workPackage configs (ldConfig ld))
-    original <- if withOriginal then Just <$> (either (failWith err400) pure =<< liftIO (originalFiles configs (ldConfig ld))) else pure Nothing
+    packaged <-
+        if withOriginal
+            then either (failWith err400) pure . (`carrying` replay) =<< either (failWith err400) pure =<< liftIO (originalFiles configs (ldConfig ld))
+            else pure replay
     modification <- liftIO (databaseModification configs (ldConfig ld))
     input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
-    pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input replay{rpOriginal = original})))
+    pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input packaged)))
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]
@@ -1913,7 +1918,10 @@ roomRefusal count uploaded =
     hostingQuotaRefusal
         hcMaxUploads
         hcUpgradeUpload
-        "You have reached the number of databases this plan can store. Delete one to add another."
+        ( if count > 1
+            then "This package brings its original with it: it makes " <> T.pack (show count) <> " databases, and this plan has room for fewer. Delete one to import it."
+            else "You have reached the number of databases this plan can store. Delete one to add another."
+        )
         (length uploaded + count - 1)
 
 -- | Refuse a load once the plan's in-memory budget for uploads is used up.
@@ -2124,12 +2132,14 @@ uploadDatabaseHandler mName mDesc src = do
         let room :: Int -> IO (Maybe Text)
             room count = (\(uploaded, _) -> roomRefusal count uploaded hosting) <$> quotaCounts dbManager
             intake = Intake{inRoom = room, inSaveWork = saveWork upload work, inSaveOriginal = saveCarried upload}
-        Imported{imName = slug, imArrival = arrival} <- either (failWith err400) pure =<< liftIO (importWork dbManager naming intake work)
+        Imported{imName = slug, imArrival = arrival, imOriginal = original} <-
+            either (\refusal -> failWith (case refusal of NoRoom _ -> err403; CannotImport _ -> err400) (importRefusalText refusal)) pure
+                =<< liftIO (importWork dbManager naming intake work)
         configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
         pure $
             UploadResponse
                 True
-                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival))
+                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival <> ["Its original's files came with it, as the database " <> o <> "." | Just o <- [original]]))
                 (Just slug)
                 Nothing
                 []

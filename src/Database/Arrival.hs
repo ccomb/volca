@@ -122,7 +122,7 @@ arrivalOf configs work = case (traverse landed (wkOrigin work), partitionEithers
 
     -- The files the package carries serve unless one database here, read from files, is of the original's release.
     landed :: ReplaysOn -> Either Missing (Either Text Landed)
-    landed on = case (wkCarried work, byRelease (roDatabase on)) of
+    landed on = case (roCarried on, byRelease (roDatabase on)) of
         (Just _, Just config) | FromFiles _ <- dcReading config -> Right (Right (landing (HeldHere config)))
         (Just carried, _) -> Right (Right (landing (InPackage carried)))
         (Nothing, _) -> onFiles on <$> here (roDatabase on)

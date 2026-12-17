@@ -15,7 +15,7 @@ import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
 import Database.Arrival (Arrival (..), Asked (..), OriginRetained (..), Retained (..))
 import Database.Crate (PackageOriginal (..))
-import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, workRefusal)
+import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, packageOffer)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
@@ -59,7 +59,7 @@ spec = do
         it "judges a copy against the files, not against the database it copies" $
             mapM reallocated [copyOfDerived, backToDeclared] `shouldReturn` [True, False]
         it "gives no package for another VoLCA to a database that records no change, nor to one divided by a model" $ do
-            refusals <- mapM (workRefusal configs) [original, derived]
+            refusals <- mapM (fmap (either Just (const Nothing)) . packageOffer configs) [original, derived]
             map (fmap (T.isInfixOf "records no change")) refusals `shouldBe` [Just True, Just False]
             map (fmap (T.isInfixOf "system model")) refusals `shouldBe` [Just False, Just True]
 

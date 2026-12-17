@@ -136,7 +136,6 @@ module Database.Manager (
     systemModelOf,
     madeFrom,
     workPackage,
-    workRefusal,
     packageOffer,
     originalFiles,
     arrivalAt,
@@ -236,11 +235,11 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
-import Database.Crate (Division (..), FilesRead (..), Identity (..), MadeFrom (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), Shipped (..))
+import Database.Crate (Division (..), FilesRead (..), Identity (..), MadeFrom (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), Shipped (..), carriedNameRefusal)
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, pathIsSymbolicLink, removeDirectoryRecursive, removeFile)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, makeAbsolute, pathIsSymbolicLink, removeDirectoryRecursive, removeFile)
 import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isRelative, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
@@ -3719,19 +3718,15 @@ workPackage configs config = runExceptT $ do
     let mapping = supplierMappingPath home
     relink <- liftIO (doesFileExist mapping >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile mapping else pure Nothing)
     scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
-    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios, rpOriginal = Nothing}
-
-{- | Why a database has no work package, if it has none: its journal records
-no change, so its files are the whole of it, or it is divided by a system
-model, which its package names with its parent. Read without the journal's
-lines, for every database a listing shows.
--}
-workRefusal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Maybe Text)
-workRefusal configs config = either Just (const Nothing) <$> packageOffer configs config
+    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
 
 {- | A database's package for another VoLCA, as its status says it: why it
 has none ('Left'), or the original its journal replays on, if it replays on
-one, with why its files cannot travel in the package when they cannot.
+one, with why its files cannot travel in the package when they cannot. A
+database has none when its journal records no change, so its files are the
+whole of it, or when it is divided by a system model, which its package names
+with its parent. Read without the journal's lines, for every database a
+listing shows.
 -}
 packageOffer :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe PackageOriginal))
 packageOffer configs config =
@@ -3773,40 +3768,44 @@ originalFiles configs config = runExceptT $ do
     offer <- ExceptT (packageOffer configs config)
     PackageOriginal{poRefusal = refusal} <- maybe (throwE (dcDisplayName config <> " is written from its journal alone, on no original: its package already holds all it replays on.")) pure offer
     mapM_ throwE refusal
-    home <- liftIO (editHome owner)
-    (root, dataPath, tops) <- liftIO (layout home)
+    Layout{lyRoot = root, lyDataPath = dataPath, lyTops = tops} <- liftIO (layout =<< editHome owner)
     files <- ExceptT (carriedUnder root tops)
+    mapM_ throwE (carriedNameRefusal files)
     pure
         OriginalFiles
             { ogRoot = root
             , ogFiles = files
             , ogDataPath = dataPath
             , ogDisplayName = dcDisplayName owner
-            , ogFormat = fromMaybe Upload.UnknownFormat (dcFormat owner)
             , ogReading = allocationKeyText (readingKey (dcReading owner))
             }
   where
     owner :: DatabaseConfig
     owner = filesOwner configs config
 
-    path :: FilePath
-    path = dropTrailingPathSeparator (normalise (dcPath owner))
-
-    -- The folder the files are named from, what the original reads under it, and the places under it that travel.
-    layout :: Maybe FilePath -> IO (FilePath, FilePath, [FilePath])
+    -- Both made absolute, so that one lies under the other whichever way the configuration spells them.
+    layout :: Maybe FilePath -> IO Layout
     layout home = do
+        path <- dropTrailingPathSeparator <$> makeAbsolute (dcPath owner)
+        within <- traverse (fmap dropTrailingPathSeparator . makeAbsolute) home
         isFile <- doesFileExist path
-        let masterData = takeDirectory path </> "MasterData"
-        beside <- doesDirectoryExist masterData
-        pure $ case home of
+        beside <- doesDirectoryExist (takeDirectory path </> "MasterData")
+        pure $ case within of
             Just h
                 | let under = makeRelative h path
                 , isRelative under ->
-                    (h, normalise under, ["."])
+                    Layout h (normalise under) ["."]
             _
-                | isFile -> (takeDirectory path, takeFileName path, [takeFileName path])
-                | beside && takeFileName path /= "MasterData" -> (takeDirectory path, takeFileName path, [takeFileName path, "MasterData"])
-                | otherwise -> (path, ".", ["."])
+                | isFile -> Layout (takeDirectory path) (takeFileName path) [takeFileName path]
+                | beside && takeFileName path /= "MasterData" -> Layout (takeDirectory path) (takeFileName path) [takeFileName path, "MasterData"]
+                | otherwise -> Layout path "." ["."]
+
+-- | Where an original's files are named from, what it reads under that folder, and the places under it that travel.
+data Layout = Layout
+    { lyRoot :: !FilePath
+    , lyDataPath :: !FilePath
+    , lyTops :: ![FilePath]
+    }
 
 {- | Every file under these places of a folder, by its path under it, but the
 files the engine keeps in a database's home. A link travels as the file it
@@ -3838,13 +3837,11 @@ carriedUnder root tops = do
     tidy :: FilePath -> FilePath
     tidy = normalise
 
-    -- The engine's own files, in a home: none of the original's.
+    -- The engine's own files, in a home: none of the original's. A matrix cache lies beside the data, at any depth, one for each database reading them.
     keeps :: FilePath -> FilePath -> Bool
     keeps place name =
-        normalise place /= "."
-            || ( name `notElem` [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"]
-                    && not ("volca.cache." `T.isPrefixOf` T.pack name)
-               )
+        not ("volca.cache." `T.isPrefixOf` T.pack name)
+            && (normalise place /= "." || name `notElem` [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"])
 
 {- | What the work package a database was imported from asked for, and what
 stands for it here. A record that no longer reads is said in the log, not taken
@@ -3881,7 +3878,7 @@ workHome configs config = runExceptT $ do
             ByModel _ -> onFiles
 
     onFiles :: Replays
-    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config}
+    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing}
 
     original :: DatabaseConfig
     original = filesOwner configs config

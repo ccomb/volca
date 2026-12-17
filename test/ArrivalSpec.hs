@@ -10,7 +10,6 @@ import Test.Hspec
 import Config (DatabaseConfig (..), Dependencies (..))
 import Database.Arrival
 import Database.Crate (CarriedOriginal (..), Dependency (..), ReplaysOn (..), Required (..), Work (..))
-import Database.Upload (DatabaseFormat (..))
 import TestHelpers (modelDividingBy)
 import Types (AllocationProperty (..), FileReading (..), GeographyPolicy (..), Licence (..), Reading (..), Release (..))
 
@@ -53,7 +52,6 @@ written =
         , wkLicence = LicenceUnstated
         , wkDepends = [Dependency "ei-391" (Declared (ei "3.9.1")), Dependency "mill" (Undeclared "Mill")]
         , wkOrigin = Nothing
-        , wkCarried = Nothing
         }
 
 -- | Where the original a package's journal replays on landed, and how its files are read.
@@ -86,7 +84,7 @@ spec = describe "arrivalOf" $ do
             `shouldBe` Left "This package needs ecoinvent 3.9.1 (cut-off), under any name; Mill, under the name mill, which this engine does not hold: upload them, then import the package again."
 
     it "finds the original whose files the journal replays on, and refuses one holding no files of its own to read as the package says" $ do
-        let copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Undeclared "Bakery")) ReadDeclared)}
+        let copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Undeclared "Bakery")) ReadDeclared Nothing)}
             landed = fmap landedAt . (`arrivalOf` copy) . engine
         landed [held "bakery" Nothing] `shouldBe` Right (Just ("bakery", "bakery", ReadDeclared))
         landed [(held "bakery" Nothing){dcReading = FromJournal}]
@@ -94,8 +92,8 @@ spec = describe "arrivalOf" $ do
         landed [(held "bakery" Nothing){dcReading = ByModel (modelDividingBy WetMass)}] `shouldSatisfy` either (T.isInfixOf "divided from its parent by a system model") (const False)
 
     it "lands on the original's files the package carries, unless one database here, read from its files, is of the original's release" $ do
-        let carried = CarriedOriginal{caFiles = [], caDataPath = ".", caDisplayName = "Bakery", caFormat = EcoSpold2, caReading = ReadDeclared}
-            copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Declared (ei "3.9.1"))) ReadDeclared), wkCarried = Just carried}
+        let carried = CarriedOriginal{caFiles = [], caDataPath = ".", caDisplayName = "Bakery", caReading = ReadDeclared}
+            copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Declared (ei "3.9.1"))) ReadDeclared (Just carried))}
             landed = fmap landedAt . (`arrivalOf` copy) . engine
         landed [held "ei" (Just (ei "3.9.1"))] `shouldBe` Right (Just ("bakery", "ei", ReadDeclared))
         -- A database of that name here need not be the one the journal was written on.
