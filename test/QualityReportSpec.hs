@@ -51,6 +51,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
  )
 
@@ -137,6 +138,7 @@ mkActivityAt name location exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 techExchange :: UUID -> Double -> TechRole -> Exchange

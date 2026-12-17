@@ -98,6 +98,7 @@ activityWithRefExchange fid =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 -- An activity with a single unresolved input exchange for the given flow UUID
@@ -137,6 +138,7 @@ activityWithInputExchange fid =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 -- ---------------------------------------------------------------------------

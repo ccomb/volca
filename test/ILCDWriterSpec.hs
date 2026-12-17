@@ -44,6 +44,7 @@ import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.Declarations (Declarations)
 import ILCD.Parser (parseILCDDirectory)
 import ILCD.Writer (
@@ -164,6 +165,30 @@ primaryDeclarations =
         , "\"report\":{\"title\":\"Review of the data\",\"link\":\"https://example.org/review.pdf#page=3\"},"
         , "\"quality\":{\"technological\":{\"level\":\"very-good\",\"score\":1},\"time\":{\"level\":\"good\",\"score\":2},\"geographical\":{\"level\":\"fair\",\"score\":3},\"precision\":{\"level\":\"good\",\"score\":2},\"overall\":{\"level\":\"good\",\"score\":2.25}}}}}}"
         ]
+
+-- | 'primaryDeclarations' under the Environmental Footprint 4.0, whose review states no quality.
+primaryDeclarations4 :: BL.ByteString
+primaryDeclarations4 =
+    BL.concat
+        [ "{\"owner\":{\"name\":\"Data owner\"},\"profile\":{\"primary\":{\"ef\":\"4.0\",\"rules\":\"pef-method\",\"review\":{"
+        , "\"independence\":\"independent-external\",\"reviewers\":[{\"name\":\"First reviewer\"}],"
+        , "\"report\":{\"title\":\"Review of the data\"}}}}}"
+        ]
+
+-- | The rating of the example the rules give: inventory values 2.0 and 2.0, data connections 2.0, included datasets 3.0 and 4.0.
+reportExample :: QualityRating
+reportExample =
+    QualityRating
+        { qrInventoryPrecision = gradeFromHalves 4
+        , qrInventoryRepresentativeness = gradeFromHalves 4
+        , qrIncludedPrecision = Graded <$> gradeFromHalves 6
+        , qrIncludedRepresentativeness = Graded <$> gradeFromHalves 8
+        , qrConnectionsRepresentativeness = Graded <$> gradeFromHalves 4
+        }
+
+-- | Every process of the database rated so.
+rating :: QualityRating -> SimpleDatabase -> SimpleDatabase
+rating q db = db{sdbActivities = M.map (\a -> a{activityQuality = q}) (sdbActivities db)}
 
 -- | The declarations a request gives, read as the export reads them.
 declared :: BL.ByteString -> IO Declarations
@@ -651,6 +676,91 @@ spec = describe "ILCD.Writer round-trip" $ do
             back <- roundTripWith defaultWriteOptions{woDeclarations = Just d} db
             map documentName (dbdocLiterature (sdbDocumentation back)) `shouldBe` ["Review of the data"]
             map activityClassification (M.elems (sdbActivities back)) `shouldBe` map activityClassification (M.elems (sdbActivities plain))
+
+    describe "the quality rating" $ do
+        it "writes the example of the rules in the extension, which the schemas accept, on the aggregated dataset too, and reads it back" $ do
+            db <- rating reportExample <$> loadFixture
+            case packaged (withAggregate db) db of
+                Left err -> expectationFailure (T.unpack err)
+                Right (files, _) -> do
+                    let block =
+                            [ "<extdq:dataQualityRatings type=\"Inventory values\">"
+                            , "<extdq:dataQualityRating name=\"Precision\" value=\"Very Good\" numericValue=\"2.0\"/>"
+                            , "<extdq:dataQualityRatings type=\"Modelling of data connections\">"
+                            , "<extdq:dataQualityRatings type=\"Included data sets\">"
+                            , "<extdq:dataQualityRating name=\"Precision\" value=\"Good\" numericValue=\"3.0\"/>"
+                            , "<extdq:dataQualityRating name=\"Representativeness\" value=\"Fair\" numericValue=\"4.0\"/>"
+                            , "xmlns:extdq=\"http://eplca.jrc.ec.europa.eu/ILCD/Extensions/DQR/2024\""
+                            ]
+                    length [() | xml <- processTexts files, all (`T.isInfixOf` xml) block] `shouldBe` M.size (sdbActivities db) + 1
+                    schemaErrors files >>= (`shouldBe` "")
+            back <- roundTrip db
+            map activityQuality (M.elems (sdbActivities back)) `shouldSatisfy` \qs -> not (null qs) && all (== reportExample) qs
+
+        it "writes included datasets and data connections not applicable in words alone, and reads them back so, not as unrated" $ do
+            let linkedless = reportExample{qrIncludedPrecision = Just NotApplicable, qrIncludedRepresentativeness = Just NotApplicable, qrConnectionsRepresentativeness = Just NotApplicable}
+            db <- rating linkedless <$> loadFixture
+            processTexts (ilcdFiles defaultWriteOptions db) `shouldSatisfy` all ("<extdq:dataQualityRating name=\"Representativeness\" value=\"Not applicable\"/>" `T.isInfixOf`)
+            back <- roundTrip db
+            map activityQuality (M.elems (sdbActivities back)) `shouldSatisfy` \qs -> not (null qs) && all (== linkedless) qs
+
+        it "leaves out a rating not whole and names the process and what it lacks, and reads the review's own indicators as no rating" $ do
+            d <- declared primaryDeclarations
+            db <- rating noQualityRating{qrInventoryPrecision = gradeFromHalves 4} <$> loadFixture
+            case packaged defaultWriteOptions{woDeclarations = Just d} db of
+                Left err -> expectationFailure (T.unpack err)
+                Right (files, notes) -> do
+                    processTexts files `shouldSatisfy` all (\xml -> not ("dataSetDataQualityRating" `T.isInfixOf` xml) && not ("xmlns:extdq" `T.isInfixOf` xml))
+                    [enItems n | n <- notes, "not whole" `T.isInfixOf` enSentence n] `shouldSatisfy` \items -> concat items /= [] && all (T.isInfixOf "inventoryValues.representativeness is not rated") (concat items)
+            back <- roundTripWith defaultWriteOptions{woDeclarations = Just d} (rating noQualityRating db)
+            map activityQuality (M.elems (sdbActivities back)) `shouldSatisfy` all (== noQualityRating)
+
+        it "rates every process on its own under the Environmental Footprint 4.0, the review's indicators not applicable, which the schemas accept" $ do
+            d <- declared primaryDeclarations4
+            db <- loadFixture
+            let rated = rating reportExample db
+                files = ilcdFiles defaultWriteOptions{woDeclarations = Just d} rated
+            processTexts files
+                `shouldSatisfy` all
+                    ( \xml ->
+                        T.count "value=\"Not applicable\"/>" xml == 6
+                            && not ("<common:dataQualityIndicator name=\"Precision\"" `T.isInfixOf` xml)
+                            && "<common:dataQualityIndicator name=\"Methodological appropriateness and consistency\" value=\"Not applicable\"/>" `T.isInfixOf` xml
+                            && "</review>\n      <common:other>" `T.isInfixOf` xml
+                    )
+            schemaErrors files >>= (`shouldBe` "")
+            let notesOf rated' = either (const []) snd (packaged defaultWriteOptions{woDeclarations = Just d} rated')
+                levelOf part rated' = [(enLevel n, enCount n) | n <- notesOf rated', part `T.isInfixOf` enSentence n]
+            levelOf "carry no quality rating" db `shouldBe` [(Changed, M.size (sdbActivities db))]
+            levelOf "carry no quality rating" rated `shouldBe` []
+            levelOf "5.0" (rating reportExample{qrConnectionsRepresentativeness = Graded <$> gradeFromHalves 10} db) `shouldBe` [(Refused, M.size (sdbActivities db))]
+
+        it "refuses the review's ratings under the Environmental Footprint 4.0, and asks them before it" $ do
+            let withQuality = BL.fromStrict (TE.encodeUtf8 (T.replace "\"ef\":\"3.1\"" "\"ef\":\"4.0\"" (TE.decodeUtf8 (BL.toStrict primaryDeclarations))))
+                withoutQuality = BL.fromStrict (TE.encodeUtf8 (T.replace "\"ef\":\"4.0\"" "\"ef\":\"3.1\"" (TE.decodeUtf8 (BL.toStrict primaryDeclarations4))))
+            (A.eitherDecode withQuality :: Either String Declarations) `shouldSatisfy` isLeft
+            (A.eitherDecode withoutQuality :: Either String Declarations) `shouldSatisfy` isLeft
+
+        it "reads both spellings of included datasets, and leaves out, saying why, a rating off the grid or inventory values not applicable" $ do
+            let (q, leftOut) =
+                    readRatings
+                        [ StatedRating "Included datasets" "Precision" "Good" "3.0"
+                        , StatedRating "Included data sets" "Representativeness" "Fair" "4.0"
+                        , StatedRating "Modelling of data connections" "Representativeness" "Fair" "4.5"
+                        , StatedRating "Inventory values" "Precision" "Not applicable" ""
+                        , StatedRating "Inventory values" "Representativeness" "Good" "2.5"
+                        , StatedRating "Modelling of data connections" "Precision" "Good" "2.0"
+                        , StatedRating "Something else" "Precision" "Good" "2.0"
+                        ]
+            q `shouldBe` noQualityRating{qrIncludedPrecision = Graded <$> gradeFromHalves 6, qrIncludedRepresentativeness = Graded <$> gradeFromHalves 8, qrInventoryRepresentativeness = gradeFromHalves 5}
+            length leftOut `shouldBe` 4
+
+        it "says when a process rated as linked to no other dataset buys from a supplier" $ do
+            let db = rating reportExample{qrIncludedPrecision = Just NotApplicable, qrIncludedRepresentativeness = Just NotApplicable, qrConnectionsRepresentativeness = Just NotApplicable} twoMakersDb
+                buying = [activityName a | a <- M.elems (sdbActivities db), not (null [() | TechnosphereExchange{techRole = Input} <- exchanges a])]
+            buying `shouldSatisfy` (not . null)
+            either (fail . T.unpack) (\(_, notes) -> pure [enItems n | n <- notes, "buy from a supplier" `T.isInfixOf` enSentence n]) (packaged defaultWriteOptions db)
+                `shouldReturn` [buying]
 
     describe "the edition and the documentation" $ do
         it "round-trip the edition, the description by paragraphs, and the texts of the technology and of the period" $ do
@@ -1296,6 +1406,7 @@ multiOutputDb =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 -- ---------------------------------------------------------------------------
 -- Feature fixtures (single-output, exercising the recent ILCD writer fixes)
@@ -1372,6 +1483,7 @@ oneActivityDb bios exs =
             , activityFormulaCheck = Nothing
             , activityDates = noDates
             , activityEdition = noEdition
+            , activityQuality = noQualityRating
             }
 
 {- | Two makers of product P at two places, and a consumer of it whose input

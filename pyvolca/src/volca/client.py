@@ -1498,6 +1498,7 @@ class Client:
         set_classifications: Mapping[str, str | None] | None = None,
         set_dates: Mapping[str, date | str | None] | None = None,
         set_edition: Mapping[str, str | int | None] | None = None,
+        set_quality_rating: Mapping[str, str | float | None] | None = None,
         note: str | None = None,
         source: dict | None = None,
         db_name: str | None = None,
@@ -1567,6 +1568,12 @@ class Client:
         by its system, a date ``created``, ``lastRevised`` or ``stated``.
         ``textsSet`` names each one. Needs wire revision 143.
 
+        ``set_quality_rating`` sets the criteria of the process's data quality
+        rating the same way, ``{"inventoryValues.precision": "2.5",
+        "dataConnections.representativeness": "not applicable"}``: an expert's
+        judgement, from ``"1.0"`` to ``"4.0"`` by halves, or ``"5.0"``. Needs
+        wire revision 153.
+
         Each line of :meth:`get_activity` carries the selector that reaches it
         (``selector``), including a line no provider is named for, which is
         selected by its flow and location.
@@ -1607,6 +1614,7 @@ class Client:
             set_classifications=set_classifications or {},
             set_dates=set_dates or {},
             set_edition=set_edition or {},
+            set_quality_rating=set_quality_rating or {},
         )
         self._require_edit_wire(edit, "edit_exchanges")
         target = self._db(db_name)
@@ -1715,6 +1723,8 @@ class Client:
             self._require_wire(140, f"{method}(a line with a distribution)", engine_hint="0.21.0")
         if any(a.documentation or a.classifications or a.dates or a.edition for a in activities):
             self._require_wire(143, f"{method}(documentation=, classifications=, dates=, edition=)", engine_hint="0.21.0")
+        if any(a.quality_rating for a in activities):
+            self._require_wire(153, f"{method}(quality_rating=)", engine_hint="0.21.0")
 
     def _require_edit_wire(self, edit: ActivityEdit, feature: str) -> None:
         """Refuse, before sending it, an edit the engine is too old to make."""
@@ -1738,6 +1748,8 @@ class Client:
             self._require_wire(140, f"{feature}(a distribution set, added or removed)", engine_hint="0.21.0")
         if edit.set_documentation or edit.set_classifications or edit.set_dates or edit.set_edition:
             self._require_wire(143, f"{feature}(set_documentation=, set_classifications=, set_dates=, set_edition=)", engine_hint="0.21.0")
+        if edit.set_quality_rating:
+            self._require_wire(153, f"{feature}(set_quality_rating=)", engine_hint="0.21.0")
 
     # -- Changing a method collection of one's own -------------------------
 

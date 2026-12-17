@@ -74,6 +74,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     processRefText,
  )
@@ -133,6 +134,7 @@ targetActivity name loc unit flowUUID =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 targetDB :: SimpleDatabase

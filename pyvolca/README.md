@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 152** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 153** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1039,7 +1039,7 @@ carries. Needs wire revision 79.
 "page": 7, "passage": ...}`` (page and passage are optional): it is
 kept beside the reason. Needs wire revision 111.
 
-##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), remove_parameters: Sequence[str] = (), set_documentation: Mapping[str, str | None] | None = None, set_classifications: Mapping[str, str | None] | None = None, set_dates: Mapping[str, date | str | None] | None = None, set_edition: Mapping[str, str | int | None] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), remove_parameters: Sequence[str] = (), set_documentation: Mapping[str, str | None] | None = None, set_classifications: Mapping[str, str | None] | None = None, set_dates: Mapping[str, date | str | None] | None = None, set_edition: Mapping[str, str | int | None] | None = None, set_quality_rating: Mapping[str, str | float | None] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Change what one activity consumes and emits, its texts or its parameters, keeping the activity.
 
@@ -1105,6 +1105,12 @@ it; what they do not name stays::
 A section of documentation is named by its heading, a classification
 by its system, a date ``created``, ``lastRevised`` or ``stated``.
 ``textsSet`` names each one. Needs wire revision 143.
+
+``set_quality_rating`` sets the criteria of the process's data quality
+rating the same way, ``{"inventoryValues.precision": "2.5",
+"dataConnections.representativeness": "not applicable"}``: an expert's
+judgement, from ``"1.0"`` to ``"4.0"`` by halves, or ``"5.0"``. Needs
+wire revision 153.
 
 Each line of `get_activity` carries the selector that reaches it
 (``selector``), including a line no provider is named for, which is
@@ -2763,6 +2769,7 @@ licence keeps the amounts to itself).
 | `database_parameters` | `list[Parameter]` | list() |
 | `documentation` | `list[DocSection]` | list() |
 | `edition` | `Edition` | Edition() |
+| `quality_rating` | `dict[str, str]` | dict() |
 
 #### Properties
 
@@ -3147,6 +3154,7 @@ yet, and this type does not pretend they are.
 | `classifications` | `Mapping[str, str \| None]` | dict() |
 | `dates` | `Mapping[str, date \| str \| None]` | dict() |
 | `edition` | `Mapping[str, str \| int \| None]` | dict() |
+| `quality_rating` | `Mapping[str, str \| float \| None]` | dict() |
 
 ### `ActivityDiffRow`
 
@@ -5174,7 +5182,7 @@ The review of a primary dataset.
 | `independence` | `Union[ReviewIndependence, Literal['accredited-third-party', 'independent-external', 'independent-panel']]` | _required_ |
 | `reviewers` | `collections.abc.Sequence[DatasetContact]` | _required_ |
 | `report` | `ReviewReport` | _required_ |
-| `quality` | `ReviewQuality` | _required_ |
+| `quality` | `ReviewQuality \| None` | None |
 
 ### `FlowListTarget`
 
@@ -5382,6 +5390,7 @@ whole change, so it is not here.
 | `set_classifications` | `Mapping[str, str \| None]` | dict() |
 | `set_dates` | `Mapping[str, date \| str \| None]` | dict() |
 | `set_edition` | `Mapping[str, str \| int \| None]` | dict() |
+| `set_quality_rating` | `Mapping[str, str \| float \| None]` | dict() |
 
 #### Methods
 

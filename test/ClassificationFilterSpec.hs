@@ -75,6 +75,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     processIdToText,
  )
@@ -641,4 +642,5 @@ mkActivity name classification exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }

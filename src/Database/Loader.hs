@@ -772,6 +772,8 @@ History of manual bumps:
      follows its codes. Nothing changes type.
 - 114: an elementary line that states its process's place keeps it on its row,
      which a method naming its places reads. Nothing changes type.
+- 115: a process keeps the quality rating an expert gave it (activityQuality),
+     which the ILCD reader reads.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -779,7 +781,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 114
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 115
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

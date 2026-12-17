@@ -2545,6 +2545,11 @@ class ActivityDetail:
     database_parameters: list[Parameter] = field(default_factory=list)
     documentation: list[DocSection] = field(default_factory=list)
     edition: Edition = field(default_factory=Edition)
+    quality_rating: dict[str, str] = field(default_factory=dict)
+    """The criteria of its data quality rating an expert rated, by name
+    (``"inventoryValues.precision"``), each ``"2.5"`` or ``"not applicable"``;
+    a criterion not rated is absent. Empty against an engine older than wire
+    revision 153."""
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
@@ -2569,6 +2574,7 @@ class ActivityDetail:
             database_parameters=[Parameter.from_json(x) for x in pfa.get("databaseParameters", [])],
             documentation=[DocSection.from_json(x) for x in pfa.get("documentation", [])],
             edition=Edition.from_json(pfa.get("edition")),
+            quality_rating=dict(pfa.get("qualityRating") or {}),
         )
 
     @property
@@ -4011,6 +4017,13 @@ class ActivityInput:
     """``referenceYear``, ``validUntil`` and ``version`` (``"01.00.000"``).
     These four need wire revision 143; on a rewrite what they do not name
     stays, and ``None`` erases it."""
+    quality_rating: "Mapping[str, str | float | None]" = field(default_factory=dict)
+    """The criteria of its data quality rating, an expert's judgement:
+    ``inventoryValues.precision``, ``inventoryValues.representativeness``,
+    ``includedDatasets.precision``, ``includedDatasets.representativeness``,
+    ``dataConnections.representativeness``, each rated ``"1.0"`` to ``"4.0"``
+    by halves or ``"5.0"``, the last three ``"not applicable"`` too. Needs
+    wire revision 153."""
 
     def to_wire(self) -> dict:
         entries = {
@@ -4018,6 +4031,7 @@ class ActivityInput:
             "classifications": _entries(self.classifications),
             "dates": _entries(self.dates),
             "edition": _entries(self.edition),
+            "qualityRating": _entries(self.quality_rating),
         }
         return {
             **{key: value for key, value in entries.items() if value},
@@ -4284,6 +4298,7 @@ class ActivityEdit:
     set_classifications: "Mapping[str, str | None]" = field(default_factory=dict)
     set_dates: "Mapping[str, date | str | None]" = field(default_factory=dict)
     set_edition: "Mapping[str, str | int | None]" = field(default_factory=dict)
+    set_quality_rating: "Mapping[str, str | float | None]" = field(default_factory=dict)
 
     def fields(self) -> dict:
         """The body of :meth:`Client.edit_exchanges` for this edit. The five
@@ -4313,6 +4328,7 @@ class ActivityEdit:
                 ("setClassifications", _entries(self.set_classifications)),
                 ("setDates", _entries(self.set_dates)),
                 ("setEdition", _entries(self.set_edition)),
+                ("setQualityRating", _entries(self.set_quality_rating)),
             )
             if value
         }
@@ -5159,7 +5175,10 @@ class DatasetReview:
     independence: ReviewIndependenceLike
     reviewers: Sequence[DatasetContact]
     report: ReviewReport
-    quality: ReviewQuality
+    quality: ReviewQuality | None = None
+    """The five ratings of the review, required before the Environmental
+    Footprint 4.0 and refused under it, which rates each process on its own
+    (its ``quality_rating``, wire revision 153)."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "independence", _member(ReviewIndependence, self.independence, "DatasetReview.independence"))
@@ -5170,7 +5189,7 @@ class DatasetReview:
             "independence": str(self.independence),
             "reviewers": [r.to_wire() for r in self.reviewers],
             "report": self.report.to_wire(),
-            "quality": self.quality.to_wire(),
+            **({} if self.quality is None else {"quality": self.quality.to_wire()}),
         }
 
 

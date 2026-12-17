@@ -43,6 +43,7 @@ import Types (
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     scaleExchange,
     toSimpleDatabase,
@@ -139,6 +140,7 @@ activity name location exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 {- | Two processes: a trellis system creosoting its poles, and an orchard

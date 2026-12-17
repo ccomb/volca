@@ -113,6 +113,7 @@ mkActivity _ loc =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 emptyIndexes :: Indexes

@@ -675,6 +675,7 @@ paramsToSchema ps =
         "set_classifications" -> classifiedItemSchema
         "set_dates" -> dateItemSchema
         "set_edition" -> editionItemSchema
+        "set_quality_rating" -> qualityRatingItemSchema
         "set_prices" -> setPriceItemSchema
         "set_dry_masses" -> setDryMassItemSchema
         "set_wet_masses" -> setWetMassItemSchema
@@ -850,6 +851,10 @@ paramsToSchema ps =
     documentationItemSchema = entrySchema "Section: Technology, Time period, Geography, Published in, or any other heading" "Its text"
     classifiedItemSchema = entrySchema "Classification system, e.g. ISIC rev.4 ecoinvent" "Value within the system"
     dateItemSchema = entrySchema "created | lastRevised | stated (a date the source does not say the meaning of)" "The day, YYYY-MM-DD"
+    qualityRatingItemSchema =
+        entrySchema
+            "inventoryValues.precision | inventoryValues.representativeness | includedDatasets.precision | includedDatasets.representativeness | dataConnections.representativeness: the criteria of the Environmental Footprint's data quality rating, an expert's judgement"
+            "The rating, 1.0 (best) to 4.0 by halves, or 5.0 (not acceptable), as a string such as \"2.5\"; or \"not applicable\" for included datasets and data connections, all three together, when the process links to no other dataset"
     editionItemSchema = entrySchema "referenceYear (the year the data stands for, or the first of its period) | validUntil (the last year it holds for) | version" "The year, or the version (01.00.000)"
     entrySchema nameDesc valueDesc =
         object
@@ -952,6 +957,7 @@ paramsToSchema ps =
                     , "classifications" .= arrayOf classifiedItemSchema
                     , "dates" .= arrayOf dateItemSchema
                     , "edition" .= arrayOf editionItemSchema
+                    , "quality_rating" .= arrayOf qualityRatingItemSchema
                     , "product_name" .= stringField "Name of the reference product"
                     , "product_amount" .= numberField "Amount of the reference product the lines are stated for, usually 1"
                     , "product_unit" .= stringField "Unit of the reference product, e.g. kg"
@@ -3098,6 +3104,7 @@ activityInputOf element
             <*> (Just <$> parseArrayArg "classifications" Nothing element)
             <*> (Just <$> parseArrayArg "dates" Nothing element)
             <*> (Just <$> parseArrayArg "edition" Nothing element)
+            <*> (Just <$> parseArrayArg "quality_rating" Nothing element)
             <*> requireText "product_name" element
             <*> requireNumber "product_amount" element
             <*> requireText "product_unit" element
@@ -3106,7 +3113,7 @@ activityInputOf element
             <*> parseArrayArg "waste_outputs" Nothing element
   where
     activityFields :: [Text]
-    activityFields = ["name", "location", "description", "documentation", "classifications", "dates", "edition", "product_name", "product_amount", "product_unit", "inputs", "biosphere", "waste_outputs"]
+    activityFields = ["name", "location", "description", "documentation", "classifications", "dates", "edition", "quality_rating", "product_name", "product_amount", "product_unit", "inputs", "biosphere", "waste_outputs"]
 
 {- | The tool that changes a process's data. It assembles the same request the
 HTTP endpoint reads and goes through the same domain call, so what an assistant
@@ -3184,6 +3191,7 @@ exchangeEditRequestOf args =
         <*> parseArrayArg "set_classifications" Nothing args
         <*> parseArrayArg "set_dates" Nothing args
         <*> parseArrayArg "set_edition" Nothing args
+        <*> parseArrayArg "set_quality_rating" Nothing args
         <*> parseArrayArg "set_parameters" Nothing args
         <*> parseArrayArg "set_formulas" Nothing args
         <*> parseArrayArg "set_prices" Nothing args

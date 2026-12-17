@@ -189,12 +189,22 @@ describeEdit namer (EditLine edit _ before) = case edit of
 -- | A section's text is not repeated, as a description's is not: it can run to pages.
 describeEntry :: EntryText -> Text
 describeEntry (EntryText kind name value) =
-    T.toTitle (kindName kind) <> " " <> quoted name <> case (kind, value) of
+    heading <> " " <> quoted name <> case (kind, value) of
         (_, Nothing) -> " removed"
         (Documentation, Just _) -> " rewritten"
         (Classification, Just now) -> " set to " <> now
         (Dates, Just now) -> " set to " <> now
         (Editions, Just now) -> " set to " <> now
+        (QualityRatings, Just now) -> " set to " <> now
+  where
+    -- The kind's name is one word to a machine, two to a reader.
+    heading :: Text
+    heading = case kind of
+        QualityRatings -> "Quality rating"
+        Documentation -> T.toTitle (kindName kind)
+        Classification -> T.toTitle (kindName kind)
+        Dates -> T.toTitle (kindName kind)
+        Editions -> T.toTitle (kindName kind)
 
 authoredExchange :: Namer -> AuthoredExchange -> Text
 authoredExchange namer = \case

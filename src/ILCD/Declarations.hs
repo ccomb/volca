@@ -1,5 +1,6 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | What an ILCD export declares of every process on the word of whoever asks
@@ -11,7 +12,9 @@ the export request alone.
 A profile names the systems rather than listing them, so a declaration the
 profile would refuse cannot be asked: two Environmental Footprint versions, a
 supporting dataset declared primary too, a primary one without the ISO
-standards, without its review report or without its five quality ratings.
+standards, without its review report, or without the five quality ratings of
+its review before the Environmental Footprint 4.0, under which each process
+carries its own rating instead.
 -}
 module ILCD.Declarations (
     Declarations (..),
@@ -43,6 +46,7 @@ module ILCD.Declarations (
     ComplianceSystem (..),
     complianceSystems,
     reviewOf,
+    ratedByDataset,
     regionalisedLocation,
     systemSourceId,
     systemSourceName,
@@ -57,6 +61,7 @@ import Data.Char (isSpace, toLower)
 import Data.Containers.ListUtils (nubOrd)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
+import Data.Maybe (isJust)
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToSchema (..), format, fromAesonOptions, genericDeclareNamedSchema, maximum_, minimum_, type_)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -125,7 +130,24 @@ data PrimaryProfile = PrimaryProfile
     deriving (ToJSON, ToSchema) via (Stripped PrimaryProfile)
 
 instance FromJSON PrimaryProfile where
-    parseJSON = parseClosed
+    parseJSON v = do
+        p <- parseClosed v
+        let rated = isJust (rvQuality (ppReview p))
+        if
+            | ratedByDataset (ppEf p) && rated -> fail "review: quality is not given under the Environmental Footprint 4.0, whose ratings are each process's own quality rating"
+            | not (ratedByDataset (ppEf p)) && not rated -> fail "review: quality is required before the Environmental Footprint 4.0"
+            | otherwise -> pure p
+
+{- | Whether each dataset carries its own quality rating, rather than its
+review rating it on the indicators of the format: so from the Environmental
+Footprint 4.0 on.
+-}
+ratedByDataset :: EFVersion -> Bool
+ratedByDataset v = case v of
+    EF20 -> False
+    EF30 -> False
+    EF31 -> False
+    EF40 -> True
 
 -- | The versions of the Environmental Footprint a dataset can declare, spelt @2.0@, @3.0@, @3.1@, @4.0@.
 data EFVersion = EF20 | EF30 | EF31 | EF40
@@ -179,7 +201,8 @@ data Review = Review
     -- ^ Each once: the profile wants a reviewer, and one named twice is refused
     , rvReport :: !Report
     -- ^ The complete review report, which the profile requires
-    , rvQuality :: !Quality
+    , rvQuality :: !(Maybe Quality)
+    -- ^ None under the Environmental Footprint 4.0 ('ratedByDataset'), the only version without
     }
     deriving (Eq, Show, Generic)
     deriving (ToJSON, ToSchema) via (Stripped Review)

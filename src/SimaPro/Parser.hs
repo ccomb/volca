@@ -1804,6 +1804,7 @@ processBlockToActivity unitCfg gp pb@ProcessBlock{..} =
                     , activityFormulaCheck = Nothing
                     , activityDates = noDates{datesStated = statedDay pbDate}
                     , activityEdition = noEdition
+                    , activityQuality = noQualityRating
                     }
             allUnits =
                 map

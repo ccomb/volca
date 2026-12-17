@@ -1385,6 +1385,7 @@ parseWithXeno conversions xmlContent = do
                     , activityFormulaCheck = formulaCheck
                     , activityDates = dates
                     , activityEdition = erEdition edition
+                    , activityQuality = noQualityRating
                     }
          in -- A file that yields no exchange at all is not a dataset: a stray or
             -- truncated XML the SAX fold walked through without complaint. A

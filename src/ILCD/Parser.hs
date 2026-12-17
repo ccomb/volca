@@ -68,6 +68,7 @@ import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
 import qualified Expr
 import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent)
+import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.LifeCycleModel (Connected (..), LineKey, ModelRaw, firstChoices, lineKeyOf, parseModelXML, productSystems)
 import ILCD.Parameters (Spread (..), ilcdNames, statedUncertainty, uncertaintyOf)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory)
@@ -93,6 +94,8 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
     , iprSpreadsUnread :: ![(Int, Text)] -- the exchanges whose distribution does not read, by internal ID, and why
+    , iprQuality :: !QualityRating -- the rating of the Environmental Footprint's extension, each criterion that reads
+    , iprRatingsUnread :: ![Text] -- each criterion of that rating that does not read, and why
     }
 
 -- | One @<variableParameter>@, as its fields state it.
@@ -750,6 +753,10 @@ data ProcState = ProcState
     , psValidUntil :: !Text
     , psVersion :: !Text -- <common:dataSetVersion>, as written
     , psRevision :: !Text -- <common:dateOfLastRevision>, as written
+    , psInRating :: !Bool -- inside the extension's dataSetDataQualityRating, whose names the review's own indicators share
+    , psRatingType :: !Text -- the type of the dataQualityRatings open
+    , psRatingOpen :: !(Maybe StatedRating) -- the dataQualityRating open
+    , psRatings :: ![StatedRating] -- every one closed so far, latest first
     , psCited :: ![DocSection]
     {- ^ Every named citation closed so far, latest first, one source name under
     its section. One that states no short description is left out: it names
@@ -812,6 +819,10 @@ parseProcessXML bytes =
             , psVersion = ""
             , psRevision = ""
             , psCited = []
+            , psInRating = False
+            , psRatingType = ""
+            , psRatingOpen = Nothing
+            , psRatings = []
             }
         )
         bytes of
@@ -819,6 +830,9 @@ parseProcessXML bytes =
         Right s -> buildProcess s
   where
     openTag s tag
+        | isElement tag "dataSetDataQualityRating" = s{psInRating = True, psTextAccum = []}
+        | psInRating s && isElement tag "dataQualityRatings" = s{psRatingType = "", psTextAccum = []}
+        | psInRating s && isElement tag "dataQualityRating" = s{psRatingOpen = Just (StatedRating (psRatingType s) "" "" ""), psTextAccum = []}
         | isElement tag "exchange" =
             s
                 { psInExchange = True
@@ -855,6 +869,8 @@ parseProcessXML bytes =
         | otherwise = s{psTextAccum = []}
 
     attr s name value
+        | Just open <- psRatingOpen s = s{psRatingOpen = Just (ratingAttribute name (bsToText value) open)}
+        | psInRating s && isElement name "type" = s{psRatingType = bsToText value}
         | isElement name "name"
         , Just param <- psParameter s =
             s{psParameter = Just param{iparName = bsToText value}}
@@ -888,6 +904,8 @@ parseProcessXML bytes =
          in if BS.null trimmed then s else s{psTextAccum = trimmed : psTextAccum s}
 
     closeTag s tag
+        | psInRating s && isElement tag "dataQualityRating" = s{psRatings = maybe id (:) (psRatingOpen s) (psRatings s), psRatingOpen = Nothing, psTextAccum = []}
+        | isElement tag "dataSetDataQualityRating" = s{psInRating = False, psTextAccum = []}
         | Just param <- psParameter s = parameterField s param tag
         | isElement tag "shortDescription" && Data.Maybe.isJust (psCitation s) =
             s
@@ -1062,7 +1080,8 @@ parseProcessXML bytes =
     buildProcess s = do
         uuid <- UUID.fromText (psUUID s)
         -- The date of last revision says just that; the time of entry stands in when it is absent or does not read.
-        let revisedAt, enteredAt :: Either Text (Maybe Day)
+        let (quality, ratingsUnread) = readRatings (reverse (psRatings s))
+            revisedAt, enteredAt :: Either Text (Maybe Day)
             revisedAt = first ("dateOfLastRevision: " <>) (readIsoDate (psRevision s))
             enteredAt = first ("timeStamp: " <>) (readIsoDate (psTimeStamp s))
         if T.null (psBaseName s)
@@ -1088,7 +1107,17 @@ parseProcessXML bytes =
                         , iprDescription = maybe [] (paragraphsOf . snd) (psDescription s)
                         , iprEdition = editionReading StatedEdition{seReferenceYear = leadingYear (psReferenceYear s), seValidUntil = leadingYear (psValidUntil s), seVersion = statedAs dottedVersion (psVersion s)}
                         , iprParameters = reverse (psParameters s)
+                        , iprQuality = quality
+                        , iprRatingsUnread = ratingsUnread
                         }
+
+-- | A @dataQualityRating@ with one more of its attributes read.
+ratingAttribute :: BS.ByteString -> Text -> StatedRating -> StatedRating
+ratingAttribute name value open
+    | isElement name "name" = open{srName = value}
+    | isElement name "value" = open{srValue = value}
+    | isElement name "numericValue" = open{srNumeric = value}
+    | otherwise = open
 
 {- | A text cut into its paragraphs at each blank line, as the writer joins a
 description's paragraphs into one general comment.
@@ -1156,6 +1185,8 @@ parseProcessFilesParallel built files = do
         let parsed = parseProcessXML bytes
         forM_ (maybe [] iprUnreadDates parsed) $ \reason ->
             reportProgress Warning (path ++ ": " ++ T.unpack reason)
+        forM_ (maybe [] iprRatingsUnread parsed) $ \reason ->
+            reportProgress Warning (path ++ ": " ++ T.unpack reason ++ ", and is left out")
         forM_ (maybe [] iprStaleComments parsed) $ \i ->
             reportProgress Warning (path ++ ": exchange " ++ show i ++ ": its comment no longer begins the whole text kept beside it, so the comment is read as shown")
         forM_ (maybe [] formulaSaid parsed) $ \sentence ->
@@ -1404,6 +1435,7 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
         , activityFormulaCheck = Nothing
         , activityDates = noDates{datesLastRevised = iprLastRevised p}
         , activityEdition = erEdition (iprEdition p)
+        , activityQuality = iprQuality p
         }
   where
     -- What reading them leaves aside the load says ('formulaSaid').

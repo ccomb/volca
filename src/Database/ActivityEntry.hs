@@ -5,9 +5,10 @@
 Module      : Database.ActivityEntry
 Description : What a process states about itself, one value at a time
 
-A process carries documentation sections, classifications, dates and an
-edition beside its inventory. None of them moves a score, and each is set or
-erased alone, by its name, so correcting one never loses the others.
+A process carries documentation sections, classifications, dates, an edition
+and a quality rating beside its inventory. None of them moves a score, and
+each is set or erased alone, by its name, so correcting one never loses the
+others.
 
 An entry is built from the words a request, a journal or a file states it in, by
 'readEntry' or 'readStatedEntry', or from a process that states it already: one
@@ -29,6 +30,7 @@ module Database.ActivityEntry (
     absentEntry,
     dateEntries,
     statedEntries,
+    qualityEntries,
     withoutEntries,
     keepEntries,
 ) where
@@ -43,6 +45,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (Day)
 import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
 
+import QualityRating (Applicable (..), Grade, InventoryCriterion, LinkedCriterion, QualityRating, applicableText, gradeText, inventoryCriterionName, inventoryGrade, linkedCriterionName, linkedGrade, noQualityRating, rateInventory, rateLinked, readApplicable, readGrade)
 import Types (
     Activity (..),
     DatasetDates (..),
@@ -69,13 +72,15 @@ data ActivityEntry
     | ReferenceYear (Maybe Year)
     | ValidUntil (Maybe Year)
     | Version (Maybe DatasetVersion)
+    | RatedInventory InventoryCriterion (Maybe Grade)
+    | RatedLinked LinkedCriterion (Maybe Applicable)
     deriving (Eq, Show)
 
 data DateField = Created | LastRevised | Stated
     deriving (Eq, Show, Enum, Bounded)
 
 -- | Which list of a process an entry belongs to.
-data EntryKind = Documentation | Classification | Dates | Editions
+data EntryKind = Documentation | Classification | Dates | Editions | QualityRatings
     deriving (Eq, Show, Enum, Bounded)
 
 -- | The word a journal and an answer name the kind by.
@@ -85,6 +90,7 @@ kindName = \case
     Classification -> "classification"
     Dates -> "date"
     Editions -> "edition"
+    QualityRatings -> "qualityRating"
 
 parseKind :: Text -> Maybe EntryKind
 parseKind word = find ((== word) . kindName) [minBound .. maxBound]
@@ -119,8 +125,16 @@ readStatedEntry (EntryText kind rawName rawValue)
             "validUntil" -> ValidUntil <$> reading aYear (wholeNumber >=> mkYear)
             "version" -> Version <$> reading "a version, such as 01.00.000" dottedVersion
             _ -> Left (named <> " is not one of referenceYear, validUntil, version")
+        QualityRatings
+            | Just c <- find ((== name) . inventoryCriterionName) [minBound .. maxBound] ->
+                if value == Just (applicableText NotApplicable)
+                    then Left (named <> " cannot be not applicable: inventory values are always rated")
+                    else RatedInventory c <$> reading aGrade readGrade
+            | Just c <- find ((== name) . linkedCriterionName) [minBound .. maxBound] -> RatedLinked c <$> reading (aGrade <> ", or not applicable") readApplicable
+            | otherwise -> Left (named <> " is not one of " <> T.intercalate ", " (map inventoryCriterionName [minBound .. maxBound] <> map linkedCriterionName [minBound .. maxBound]))
   where
-    name, named, aYear :: Text
+    name, named, aYear, aGrade :: Text
+    aGrade = "a rating from 1.0 to 4.0 by halves, or 5.0"
     name = T.strip rawName
     named = "the " <> kindName kind <> " entry \"" <> name <> "\""
     aYear = "a year, such as 2025"
@@ -140,7 +154,7 @@ entryKey stated = kindName (etKind stated) <> ": " <> etName stated
 readEntryKey :: Text -> Maybe EntryText
 readEntryKey key = do
     let (list, rest) = T.breakOn ":" key
-    kind <- parseKind (T.toLower (T.strip list))
+    kind <- find ((== T.toLower (T.strip list)) . T.toLower . kindName) [minBound .. maxBound]
     name <- T.stripPrefix ":" rest
     pure EntryText{etKind = kind, etName = T.strip name, etValue = Nothing}
 
@@ -153,6 +167,8 @@ entryText = \case
     ReferenceYear year -> EntryText Editions "referenceYear" (shownYear <$> year)
     ValidUntil year -> EntryText Editions "validUntil" (shownYear <$> year)
     Version version -> EntryText Editions "version" (writtenDatasetVersion <$> version)
+    RatedInventory c grade -> EntryText QualityRatings (inventoryCriterionName c) (gradeText <$> grade)
+    RatedLinked c rating -> EntryText QualityRatings (linkedCriterionName c) (applicableText <$> rating)
   where
     shownYear :: Year -> Text
     shownYear = T.pack . show . yearNumber
@@ -181,6 +197,8 @@ applyEntry entry act = case entry of
     ReferenceYear year -> act{activityEdition = (activityEdition act){edReferenceYear = year}}
     ValidUntil year -> act{activityEdition = (activityEdition act){edValidUntil = year}}
     Version version -> act{activityEdition = (activityEdition act){edVersion = version}}
+    RatedInventory c grade -> act{activityQuality = rateInventory c grade (activityQuality act)}
+    RatedLinked c rating -> act{activityQuality = rateLinked c rating (activityQuality act)}
 
 applyEntries :: [ActivityEntry] -> Activity -> Activity
 applyEntries entries act = foldl' (flip applyEntry) act entries
@@ -209,6 +227,8 @@ absentEntry entry act
         ReferenceYear _ -> isJust (edReferenceYear (activityEdition act))
         ValidUntil _ -> isJust (edValidUntil (activityEdition act))
         Version _ -> isJust (edVersion (activityEdition act))
+        RatedInventory c _ -> isJust (inventoryGrade c (activityQuality act))
+        RatedLinked c _ -> isJust (linkedGrade c (activityQuality act))
 
 -- | The entries that take the first dates to the second, one per date that differs.
 dateEntries :: DatasetDates -> DatasetDates -> [ActivityEntry]
@@ -223,10 +243,17 @@ statedEntries act =
         <> [ReferenceYear (Just year) | Just year <- [edReferenceYear (activityEdition act)]]
         <> [ValidUntil (Just year) | Just year <- [edValidUntil (activityEdition act)]]
         <> [Version (Just version) | Just version <- [edVersion (activityEdition act)]]
+        <> qualityEntries (activityQuality act)
+
+-- | The criteria a rating states, each an entry.
+qualityEntries :: QualityRating -> [ActivityEntry]
+qualityEntries q =
+    [RatedInventory c (Just grade) | c <- [minBound .. maxBound], Just grade <- [inventoryGrade c q]]
+        <> [RatedLinked c (Just rating) | c <- [minBound .. maxBound], Just rating <- [linkedGrade c q]]
 
 -- | A process that states nothing about itself.
 withoutEntries :: Activity -> Activity
-withoutEntries act = act{activityDocumentation = [], activityClassification = M.empty, activityDates = noDates, activityEdition = noEdition}
+withoutEntries act = act{activityDocumentation = [], activityClassification = M.empty, activityDates = noDates, activityEdition = noEdition, activityQuality = noQualityRating}
 
 -- | A process rewritten, with what the one it replaces states about itself.
 keepEntries :: Activity -> Activity -> Activity
@@ -236,4 +263,5 @@ keepEntries replaced act =
         , activityClassification = activityClassification replaced
         , activityDates = activityDates replaced
         , activityEdition = activityEdition replaced
+        , activityQuality = activityQuality replaced
         }

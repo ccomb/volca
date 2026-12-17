@@ -93,6 +93,7 @@ import Types (
     findProcessId,
     flowKindCAS,
     flowKindName,
+    noQualityRating,
     packExchanges,
     readingSign,
     scaleExchange,
@@ -213,7 +214,7 @@ serializeDatabase :: RenamingTables -> Day -> DatabaseFormat -> M.Map Text [Scen
 serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, eaRelease = release, eaLicence = licence, eaBeyond = beyond, eaDeclarations = declarations, eaOpenLcaProducts = openLcaProducts} db
     | isJust (byAggregates beyond), fmt /= ILCDProcess = Left "Aggregated datasets are written by the ILCD export only."
     | isJust declarations, fmt /= ILCDProcess = Left "Declarations are written by the ILCD export only."
-    | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> casWarnings <> said) report) $ case fmt of
+    | otherwise = fmap (\(bytes, said) -> Exported bytes (linkWarnings <> renameWarnings <> casWarnings <> ratingWarnings <> said) report) $ case fmt of
         -- Each writer runs its own check*Exportable and returns 'Left' on a database
         -- the format cannot represent faithfully, so the guard is unskippable.
         SimaProCSV -> dependencies >>= \deps -> fmap (spellingWarnings <>) . first (Whole . BL.fromStrict) <$> SP.serializeSimaProCSVWithWarnings SP.defaultWriterConfig{SP.wcDependencies = deps} sdb
@@ -310,6 +311,26 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
         OpenLcaImpactCategory -> []
         ColumnarCSV -> []
         UnknownFormat -> []
+    -- ILCD writes a quality rating in its validation, Brightway under the entry's key; the other formats have no place for one.
+    ratingWarnings :: [ExportNote]
+    ratingWarnings = case fmt of
+        EcoSpold1 -> unplaced
+        EcoSpold2 -> unplaced
+        SimaProCSV -> unplaced
+        OpenLcaPackage -> unplaced
+        ILCDProcess -> []
+        BrightwayExcel -> []
+        OpenLcaImpactCategory -> []
+        ColumnarCSV -> []
+        UnknownFormat -> []
+    unplaced :: [ExportNote]
+    unplaced =
+        [ itemized Changed (T.pack (show (length rated)) <> " processes carry a quality rating, which this format has no place for, so it is left out:") rated
+        | not (null rated)
+        ]
+      where
+        rated :: [Text]
+        rated = [activityName act | act <- M.elems (sdbActivities sdb), activityQuality act /= noQualityRating]
     emitted :: [FlowKind]
     emitted = map BioKind (M.elems (sdbBioFlows sdb))
     exportedKinds :: [FlowKind]

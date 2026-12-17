@@ -124,7 +124,7 @@ import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Containers.ListUtils (nubOrd)
-import Data.Either (lefts, partitionEithers, rights)
+import Data.Either (isRight, lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntMap.Strict as IM
 import qualified Data.IntSet as IS
@@ -152,7 +152,8 @@ import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), R
 import EcoSpold.Common (showFFloatTrim)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
-import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), Rating (..), Report (..), Review (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
+import ILCD.DataQualityRating (RatingWord (..), WrittenRating (..), ratingNamespace, ratingWord, writtenRatings)
+import ILCD.Declarations (Aspect, ComplianceSystem, Contact, Declarations (..), EFVersion (..), PrimaryProfile (..), Profile (..), Quality, Rating (..), Report (..), Review (..), SupportingProfile (..), aspectName, complianceSystems, contactEmail, contactName, independenceName, levelName, linkText, ratedByDataset, ratingOf, regionalisedLocation, reviewOf, scoreValue, systemSourceId, systemSourceName)
 import ILCD.Parameters (Spread (..), ilcdShaped, ownParameters, spreadOf)
 import SubstanceRegistry (CASNumber, Cas, casText, validCas)
 import Types hiding (Spread)
@@ -941,7 +942,7 @@ ready opts source = do
     let aggregated = (withAggregates (woAggregates opts) shaped){rdDependencies = suppliers}
     checkILCDExportable (rdDatabase aggregated)
     checkILCDSuppliers opts{woDependencies = suppliers} (rdDatabase aggregated)
-    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> commentedNote (commented hasField) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated)}
+    pure aggregated{rdNotes = notes <> rdNotes aggregated <> unversionedPublications (woDeclarations opts) (rdDatabase aggregated) <> declaredNote (woDeclarations opts) (rdDatabase aggregated) <> commentedNote (commented hasField) (rdDatabase aggregated) <> cutComments (rdDatabase aggregated) <> blockNotes (woUnits opts) (rdDatabase aggregated) <> ratingNotes (woDeclarations opts) (rdDatabase aggregated)}
 
 -- | The database as ILCD holds its parameters and formulas, in its flows' units, and what the export says of it.
 shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
@@ -1333,7 +1334,7 @@ order, so the parser reads them back in the same order it would re-serialize.
 processXML :: ProcessWritten -> Activity -> [Text]
 processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = dsUUID, pwDeclarations = declarations, pwBlock = block} act =
     [ "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-    , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\"" <> extension <> " version=\"" <> formatVersion <> "\">"
+    , "<processDataSet xmlns=\"http://lca.jrc.it/ILCD/Process\" xmlns:common=\"http://lca.jrc.it/ILCD/Common\"" <> extension <> rated <> " version=\"" <> formatVersion <> "\">"
     , "  <processInformation>"
     , "    <dataSetInformation>"
     , elem' "common:UUID" (uuidText dsUUID)
@@ -1357,7 +1358,7 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
         ++ parametersBlock (peParameters written)
         ++ [ "  </processInformation>"
            ]
-        ++ modellingBlock (activityNativeType act) (approachOf =<< block) declarations
+        ++ modellingBlock (activityNativeType act) (approachOf =<< block) declarations (activityQuality act)
         ++ administrativeBlock (activityDates act) (edVersion (activityEdition act)) (dcOwner <$> declarations)
         ++ ["  <exchanges>"]
         ++ concatMap (\(i, ex) -> exchangeXML (variableOf i) (allocationOf i) i ex) indexedExchanges
@@ -1369,6 +1370,11 @@ processXML ProcessWritten{pwExport = written, pwImpacts = impacts, pwDataset = d
     extension :: Text
     extension
         | isJust (reviewOf . dcProfile =<< declarations) = " xmlns:ext=\"http://eplca.jrc.ec.europa.eu/ILCD/Extensions/2017\""
+        | otherwise = ""
+
+    rated :: Text
+    rated
+        | isRight (completeRating (activityQuality act)) = " xmlns:extdq=\"" <> ratingNamespace <> "\""
         | otherwise = ""
 
     -- Exchanges are emitted in list order; reference index is the position of
@@ -1597,42 +1603,90 @@ classificationBlock cls
             ++ ["        </common:classification>"]
 
 {- | @<modellingAndValidation>@: the ILCD @<typeOfDataSet>@, where the parser
-reads it back, then the review and the compliance systems declared. The schema
+reads it back, then the review, the process's quality rating and the compliance
+systems declared. The schema
 lists five types; another format's label (SimaPro @Type@, an EcoSpold
 @activityType@) is none of them and is left out rather than written where it
 does not belong. Omitted when there is nothing to write.
 -}
-modellingBlock :: Maybe NativeActivityType -> Maybe Text -> Maybe Declarations -> [Text]
-modellingBlock nt approach declarations
+modellingBlock :: Maybe NativeActivityType -> Maybe Text -> Maybe Declarations -> QualityRating -> [Text]
+modellingBlock nt approach declarations rating
     | null inner = []
     | otherwise = ["  <modellingAndValidation>"] ++ inner ++ ["  </modellingAndValidation>"]
   where
     inner :: [Text]
     inner =
         (if null method then [] else ["    <LCIMethodAndAllocation>"] ++ method ++ ["    </LCIMethodAndAllocation>"])
-            ++ foldMap (foldMap reviewBlock . reviewOf . dcProfile) declarations
+            ++ validationBlock (reviewOf . dcProfile =<< declarations) (either (const Nothing) Just (completeRating rating))
             ++ foldMap (complianceBlock . complianceSystems . dcProfile) declarations
 
     method :: [Text]
     method = [elem' "typeOfDataSet" label | Just label <- [nativeTypeLabel nt], label `elem` ilcdProcessTypes] ++ [elem' "LCIMethodApproaches" a | Just a <- [approach]]
 
-{- | @<validation>@: the review of a primary dataset, its five quality
-indicators each in words and in a score, its reviewers and its report.
+-- | @<validation>@: the review of a primary dataset, then the process's quality rating when it is whole; omitted when neither is there.
+validationBlock :: Maybe Review -> Maybe CompleteRating -> [Text]
+validationBlock review rating
+    | null inner = []
+    | otherwise = ["    <validation>"] ++ inner ++ ["    </validation>"]
+  where
+    inner :: [Text]
+    inner = foldMap reviewBlock review ++ foldMap ratingBlock rating
+
+{- | @<review>@: its quality indicators, its reviewers and its report. The
+review rates five indicators, each in words and in a score; under the
+Environmental Footprint 4.0, which rates each process on its own instead, six
+of them are not applicable, as its rules ask, and precision is not written.
 -}
 reviewBlock :: Review -> [Text]
 reviewBlock r =
-    ["    <validation>", attrOnlyOpen "review" [("type", independenceName (rvIndependence r))], "        <common:dataQualityIndicators>"]
-        ++ map indicator [minBound .. maxBound]
+    [attrOnlyOpen "review" [("type", independenceName (rvIndependence r))], "        <common:dataQualityIndicators>"]
+        ++ maybe (map notApplicable ratedByProcess) (\q -> map (indicator q) [minBound .. maxBound]) (rvQuality r)
         ++ ["        </common:dataQualityIndicators>"]
         ++ concatMap (contactReference "common:referenceToNameOfReviewerAndInstitution") (rvReviewers r)
         ++ sourceReference "common:referenceToCompleteReviewReport" (reportSource (rvReport r))
-        ++ ["        </review>", "    </validation>"]
+        ++ ["        </review>"]
   where
-    indicator :: Aspect -> Text
-    indicator aspect = attrOnly "common:dataQualityIndicator" [("name", aspectName aspect), ("value", levelName (rtLevel rating)), ("ext:numericValue", formatDouble (scoreValue (rtScore rating)))]
+    indicator :: Quality -> Aspect -> Text
+    indicator q aspect = attrOnly "common:dataQualityIndicator" [("name", aspectName aspect), ("value", levelName (rtLevel rating)), ("ext:numericValue", formatDouble (scoreValue (rtScore rating)))]
       where
         rating :: Rating
-        rating = ratingOf (rvQuality r) aspect
+        rating = ratingOf q aspect
+
+    notApplicable :: Text -> Text
+    notApplicable name = attrOnly "common:dataQualityIndicator" [("name", name), ("value", "Not applicable")]
+
+    ratedByProcess :: [Text]
+    ratedByProcess =
+        [ "Methodological appropriateness and consistency"
+        , "Completeness"
+        , "Overall quality"
+        , "Technological representativeness"
+        , "Time representativeness"
+        , "Geographical representativeness"
+        ]
+
+{- | @<common:other>@ holding the process's quality rating, one
+@dataQualityRatings@ per component, a criterion not applicable in words alone.
+-}
+ratingBlock :: CompleteRating -> [Text]
+ratingBlock r =
+    ["      <common:other>", "        <extdq:dataSetDataQualityRating>"]
+        ++ concatMap component (NE.groupWith wrComponent (writtenRatings r))
+        ++ ["        </extdq:dataSetDataQualityRating>", "      </common:other>"]
+  where
+    component :: NE.NonEmpty WrittenRating -> [Text]
+    component ratings =
+        ["          <extdq:dataQualityRatings" <> attrsText [("type", ratingWord (ComponentWord (wrComponent (NE.head ratings))))] <> ">"]
+            ++ map rated (NE.toList ratings)
+            ++ ["          </extdq:dataQualityRatings>"]
+
+    rated :: WrittenRating -> Text
+    rated w = "            <extdq:dataQualityRating" <> attrsText ([("name", ratingWord (FacetWord (wrFacet w))), ("value", ratingWord (ValueWord (wrRating w)))] ++ number (wrRating w)) <> "/>"
+
+    number :: Applicable -> [(Text, Text)]
+    number a = case a of
+        NotApplicable -> []
+        Graded g -> [("numericValue", gradeText g)]
 
 -- | @<complianceDeclarations>@: one compliance per system, naming its source dataset.
 complianceBlock :: [ComplianceSystem] -> [Text]
@@ -1754,6 +1808,43 @@ unversionedPublications declarations db =
 
     leftOut :: Activity -> [Text]
     leftOut act = ["date of last revision" | isJust (datesLastRevised (activityDates act))] ++ ["owner" | isJust declarations]
+
+{- | What the export says of the processes' quality ratings, ILCD writing one
+only whole: each one not whole, left out; under the Environmental Footprint
+4.0, a primary dataset rated by none, and one rated 5.0, which its profile does
+not accept; and a process rated as linked to no other dataset that buys from a
+supplier all the same, which its rating then misdescribes.
+-}
+ratingNotes :: Maybe Declarations -> SimpleDatabase -> [ExportNote]
+ratingNotes declarations db =
+    [itemized Changed (count partial <> " processes carry a quality rating that is not whole, which ILCD writes only whole, so it is left out:") partial | not (null partial)]
+        ++ [itemized Changed (count unrated <> " processes carry no quality rating, which the Environmental Footprint 4.0 asks of a primary dataset in place of its review's ratings:") unrated | primaryUnder4, not (null unrated)]
+        ++ [itemized Refused (count unacceptable <> " processes are rated 5.0 on a criterion, a quality the Environmental Footprint 4.0 does not accept:") unacceptable | under4, not (null unacceptable)]
+        ++ [itemized Changed (count linkedless <> " processes rate included datasets or data connections not applicable, as for a process linked to no other dataset, yet buy from a supplier:") linkedless | not (null linkedless)]
+  where
+    acts :: [Activity]
+    acts = M.elems (sdbActivities db)
+
+    count :: [Text] -> Text
+    count = T.pack . show . length
+
+    partial, unrated, unacceptable, linkedless :: [Text]
+    partial = [activityName act <> ": " <> T.intercalate "; " why | act <- acts, activityQuality act /= noQualityRating, Left why <- [completeRating (activityQuality act)]]
+    unrated = [activityName act | act <- acts, activityQuality act == noQualityRating]
+    unacceptable = [activityName act | act <- acts, Right whole <- [completeRating (activityQuality act)], any notAcceptable (completeGrades whole)]
+    linkedless = [activityName act | act <- acts, Just NotApplicable `elem` [linkedGrade c (activityQuality act) | c <- [minBound .. maxBound]], buys act]
+
+    buys :: Activity -> Bool
+    buys act = not (null [() | TechnosphereExchange{techRole = Input} <- nonPlainExchanges act])
+
+    under4, primaryUnder4 :: Bool
+    under4 = maybe False (ratedByDataset . footprintOf . dcProfile) declarations
+    primaryUnder4 = maybe False (\d -> ratedByDataset (footprintOf (dcProfile d)) && isJust (reviewOf (dcProfile d))) declarations
+
+    footprintOf :: Profile -> EFVersion
+    footprintOf profile = case profile of
+        Supporting p -> spEf p
+        Primary p -> ppEf p
 
 {- | The note that every process declares what the request gives, which no
 database states, naming the processes.

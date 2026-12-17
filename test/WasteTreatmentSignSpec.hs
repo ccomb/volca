@@ -89,6 +89,7 @@ emptyActivity =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 techEx :: UUID -> Double -> TechRole -> Maybe UUID -> Exchange

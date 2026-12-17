@@ -159,6 +159,7 @@ import Types (
     noDates,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     parseProcessRef,
     processRefText,
@@ -485,6 +486,7 @@ buildActivity a unitLabel exchangeList =
             , activityFormulaCheck = Nothing
             , activityDates = noDates
             , activityEdition = noEdition
+            , activityQuality = noQualityRating
             }
 
 {- | How a complaint names the line it is about. What an author can act on is

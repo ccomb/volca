@@ -985,6 +985,26 @@ class TestEditExchanges:
             client.create_activities(_cheese(documentation={"Technology": "Pressed."}))
         session.post.assert_not_called()
 
+    def test_a_quality_rating_travels_as_the_engine_reads_it(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=153)
+        _ok(session, {"removed": [], "amountsSet": [], "added": 0, "textsSet": [], "transient": False, "warnings": []})
+        client.edit_exchanges("a_b", set_quality_rating={"inventoryValues.precision": 2.5, "dataConnections.representativeness": "not applicable", "includedDatasets.precision": None})
+        assert session.post.call_args[1]["json"]["setQualityRating"] == [
+            {"name": "inventoryValues.precision", "value": "2.5"},
+            {"name": "dataConnections.representativeness", "value": "not applicable"},
+            {"name": "includedDatasets.precision", "value": None},
+        ]
+
+    def test_a_quality_rating_is_never_sent_to_an_engine_that_ignores_it(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=152)
+        with pytest.raises(VoLCAError, match="wire revision >= 153"):
+            client.edit_exchanges("a_b", set_quality_rating={"inventoryValues.precision": "2.0"})
+        with pytest.raises(VoLCAError, match="wire revision >= 153"):
+            client.create_activities(_cheese(quality_rating={"inventoryValues.precision": "2.0"}))
+        session.post.assert_not_called()
+
     def test_wet_masses_never_sent_to_an_engine_that_cannot_keep_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=88)
@@ -1266,6 +1286,12 @@ class TestExportOptions:
             ),
         )
         assert session.post.call_args[1]["json"] == _every_option_request()
+
+    def test_a_review_under_the_environmental_footprint_4_states_no_quality(self):
+        from volca import DatasetContact, DatasetReview, PrimaryProfile, ReviewReport
+
+        review = DatasetReview("independent-external", [DatasetContact("First reviewer")], ReviewReport("Review of the data"))
+        assert "quality" not in PrimaryProfile("4.0", "pef-method", review).to_wire()["primary"]["review"]
 
     def test_one_target_sent_as_an_object_an_older_engine_reads(self, mocked_client):
         from volca import MethodCollectionTarget

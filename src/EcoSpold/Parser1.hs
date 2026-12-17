@@ -1167,6 +1167,7 @@ buildResult st =
                 , activityFormulaCheck = Nothing
                 , activityDates = noDates{datesCreated = fromRight Nothing created}
                 , activityEdition = erEdition edition
+                , activityQuality = noQualityRating
                 }
         pack act =
             ParsedDataset

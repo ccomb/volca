@@ -432,6 +432,7 @@ elec =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 prodExch :: Exchange
@@ -716,7 +717,7 @@ statedDb = stating (documentedBy (everySection <> hostile) fixtureDb)
     hostile :: [DocSection]
     hostile = [DocSection title ("About " <> title <> ".\nOn two lines.") | title <- ["Location", "Unit", "Comment", "Exchanges", "Parameters", "Activity", "Database", "technology", "Title: with a colon"]]
     stating :: SimpleDatabase -> SimpleDatabase
-    stating db = db{sdbActivities = M.map (\a -> a{activityClassification = M.fromList [("ISIC", "1050"), ("Category", "Energy/gas")], activityDates = DatasetDates (Just (read "2024-01-02")) (Just (read "2025-03-04")) (Just (read "2025-11-02")), activityEdition = Edition (mkYear 2019) (mkYear 2023) (mkDatasetVersion 2 1 0)}) (sdbActivities db)}
+    stating db = db{sdbActivities = M.map (\a -> a{activityClassification = M.fromList [("ISIC", "1050"), ("Category", "Energy/gas")], activityDates = DatasetDates (Just (read "2024-01-02")) (Just (read "2025-03-04")) (Just (read "2025-11-02")), activityEdition = Edition (mkYear 2019) (mkYear 2023) (mkDatasetVersion 2 1 0), activityQuality = QualityRating (gradeFromHalves 4) (gradeFromHalves 5) (Just NotApplicable) (Just NotApplicable) (Just NotApplicable)}) (sdbActivities db)}
 
 -- ---------------------------------------------------------------------------
 -- Coproduct / empty / boundary-amount fixtures

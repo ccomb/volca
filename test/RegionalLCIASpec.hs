@@ -110,6 +110,7 @@ mkActivity loc =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = VT.noEdition
+        , activityQuality = VT.noQualityRating
         }
 
 -- Triples: (bioRow=0, col=i, value=v) for each activity.

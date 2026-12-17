@@ -133,6 +133,7 @@ fixtureSimple =
             Nothing
             noDates
             noEdition
+            noQualityRating
     activityB =
         Activity
             "production of B"
@@ -154,6 +155,7 @@ fixtureSimple =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 -- | The fixture as a 'SimpleDatabase' (matches the previous IO-shaped helper).
 loadFixtureSimple :: IO SimpleDatabase
@@ -200,6 +202,7 @@ fixtureDupBio =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 {- | A single-activity database wrapping one adversarial exchange. The
 exchange is the only difference between the rejection fixtures, so the export
@@ -240,6 +243,7 @@ fixtureWithExchange ex =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 {- | A single-activity database whose biosphere flow carries synonyms, so the
 writer's @\<synonym\>@ emission and the parser's read-back are exercised end to
@@ -284,6 +288,7 @@ fixtureWithBioSynonyms =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 {- | A single activity exercising the subtlest inversion paths: a coproduct
 (outputGroup 2) and waste exchanges in both directions (waIsInput controls
@@ -339,6 +344,7 @@ fixtureWasteCoproduct =
             Nothing
             noDates
             noEdition
+            noQualityRating
 
 -- | Build a full 'Database' (with matrices) from a 'SimpleDatabase'.
 buildDb :: SimpleDatabase -> IO Database

@@ -492,6 +492,7 @@ mkActivityAt loc =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 mkRefExchangeAt :: Text -> Exchange

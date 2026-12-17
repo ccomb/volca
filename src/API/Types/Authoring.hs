@@ -23,6 +23,7 @@ import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, maybeToList)
 import Data.OpenApi (NamedSchema (..), ToSchema (..), declareSchema, declareSchemaRef, properties, required)
 import Data.Proxy (Proxy (..))
+import Data.Scientific (toBoundedInteger, toRealFloat)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -145,6 +146,7 @@ data ActivityInput = ActivityInput
     , aiClassifications :: Maybe [EntryAPI]
     , aiDates :: Maybe [EntryAPI]
     , aiEdition :: Maybe [EntryAPI]
+    , aiQualityRating :: Maybe [EntryAPI]
     , aiProductName :: Text
     , aiProductAmount :: Double
     , aiProductUnit :: Text
@@ -157,9 +159,10 @@ data ActivityInput = ActivityInput
 
 {- | One value a process states about itself, in a list of them: a section of
 its documentation by its label, a classification by its system, a date
-(@created@, @lastRevised@, @stated@), or a value of its edition
-(@referenceYear@, @validUntil@, @version@). Null erases it; a value the list
-does not name stays.
+(@created@, @lastRevised@, @stated@), a value of its edition
+(@referenceYear@, @validUntil@, @version@), or a criterion of its quality
+rating (@inventoryValues.precision@, @2.5@, or @includedDatasets.precision@,
+@not applicable@). Null erases it; a value the list does not name stays.
 -}
 data EntryAPI = EntryAPI
     { eyName :: Text
@@ -169,7 +172,7 @@ data EntryAPI = EntryAPI
     deriving (ToJSON, ToSchema) via (Stripped EntryAPI)
 
 {- | The value has to be there, null included: one left out by mistake would
-erase what it names. A year may come as a number.
+erase what it names. A year, or a rating, may come as a number.
 -}
 instance FromJSON EntryAPI where
     parseJSON = withObject "EntryAPI" $ \o -> EntryAPI <$> o .: "name" <*> (o .: "value" >>= stated)
@@ -177,7 +180,7 @@ instance FromJSON EntryAPI where
         stated :: Value -> Parser (Maybe Text)
         stated = \case
             Null -> pure Nothing
-            number@(Number _) -> Just . T.pack . show <$> (parseJSON number :: Parser Int)
+            Number n -> pure (Just (T.pack (maybe (show (toRealFloat n :: Double)) show (toBoundedInteger n :: Maybe Int))))
             other -> Just <$> parseJSON other
 
 -- | A batch of activities to write, and why, if the author says.
@@ -324,7 +327,7 @@ Once every change is in, each line whose formula no longer gives its amount
 takes the formula's value, and the answer lists those lines.
 
 A text left unstated stays as it is. A description of no paragraphs clears it.
-A documentation section, a classification, a date or a year stays unless it is
+A documentation section, a classification, a date, a year or a rating stays unless it is
 listed, and null erases it.
 
 Added lines are resolved exactly as written ones are – same provider lookup,
@@ -344,6 +347,7 @@ data ExchangeEditRequest = ExchangeEditRequest
     , eerSetClassifications :: [EntryAPI]
     , eerSetDates :: [EntryAPI]
     , eerSetEdition :: [EntryAPI]
+    , eerSetQualityRating :: [EntryAPI]
     , eerSetParameters :: [SetParameterAPI]
     , eerSetFormulas :: [SetFormulaAPI]
     , eerSetPrices :: [SetPriceAPI]
@@ -378,6 +382,7 @@ instance FromJSON ExchangeEditRequest where
             <*> o .:? "setClassifications" .!= []
             <*> o .:? "setDates" .!= []
             <*> o .:? "setEdition" .!= []
+            <*> o .:? "setQualityRating" .!= []
             <*> o .:? "setParameters" .!= []
             <*> o .:? "setFormulas" .!= []
             <*> o .:? "setPrices" .!= []
@@ -552,6 +557,7 @@ toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> Authore
             , (Classification, fromMaybe [] (aiClassifications ai))
             , (Dates, fromMaybe [] (aiDates ai))
             , (Editions, fromMaybe [] (aiEdition ai))
+            , (QualityRatings, fromMaybe [] (aiQualityRating ai))
             ]
     here msg = aiName ai <> " {" <> aiLocation ai <> "}: " <> msg
 
@@ -682,6 +688,7 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
             , (Classification, eerSetClassifications req)
             , (Dates, eerSetDates req)
             , (Editions, eerSetEdition req)
+            , (QualityRatings, eerSetQualityRating req)
             ]
     toSetAmount i sa = SetAmount <$> toSelector (saSelect sa) <*> pure (saAmount sa) <*> pure (amountFrom SetAmounts i) <*> spreadEdit sa
     spreadEdit sa = case (saSpread sa, saRemoveSpread sa) of

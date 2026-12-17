@@ -167,6 +167,7 @@ activityAt name location exs =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
 
 techFlow :: UUID -> Text -> UUID -> TechnosphereFlow

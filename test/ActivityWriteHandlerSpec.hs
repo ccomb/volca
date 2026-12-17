@@ -65,6 +65,7 @@ import Data.JournalFile (Author (..), journalPath, sourceFrom)
 import Database (buildDatabaseWithMatrices)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, editHome, getDatabase, initDatabaseManager)
 import Database.Upload (DatabaseFormat (..))
+import Service (qualityRatingForAPI)
 import SharedSolver (createSharedSolver)
 import TestHelpers (drained, withDataDirAt)
 import Types (
@@ -86,6 +87,7 @@ import Types (
     Medium (..),
     Modification (..),
     Price (..),
+    QualityRating (..),
     Reading (..),
     ReferenceConvention (..),
     SimpleDatabase (..),
@@ -97,10 +99,12 @@ import Types (
     Uncertainty (..),
     Unit (..),
     exchanges,
+    gradeFromHalves,
     noDates,
     noDocumentation,
     noEdition,
     noProperties,
+    noQualityRating,
     packExchanges,
     yearNumber,
  )
@@ -473,6 +477,7 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
                     , (prefix "classifications", toJSON [entry "ISIC" "1050"])
                     , (prefix "dates", toJSON [entry "created" "2025-11-02"])
                     , (prefix "edition", toJSON [entry "referenceYear" "2025"])
+                    , (prefix "quality_rating", toJSON [entry "inventoryValues.precision" "2.5"])
                     ]
                 said = (["Pressed."], ["1050"], Just "2025-11-02", Just 2025)
                 statedOf name = map statedBy . filter ((== name) . activityName) <$> activitiesOf env "authored"
@@ -480,6 +485,7 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
                 cheeseFields = [("name", String "cheese, at dairy"), ("location", String "FR"), ("product_name", String "cheese"), ("product_amount", Number 1), ("product_unit", String "kg")]
             _ <- tool "create_activities" [("activities", toJSON [Object (KM.fromList (cheeseFields <> lists id))])]
             statedOf "cheese, at dairy" `shouldReturn` [said]
+            map (qrInventoryPrecision . activityQuality) . filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored" `shouldReturn` [gradeFromHalves 5]
             _ <- tool "edit_exchanges" (("process_id", String supplierPid) : lists ("set_" <>))
             supplierStates <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
             supplierStates `shouldSatisfy` elem said
@@ -487,9 +493,22 @@ editingSpec = describe "editing an activity's exchanges over HTTP" $ do
             _ <- tool "edit_exchanges" [("process_id", String supplierPid), ("set_documentation", toJSON [erased "Technology"]), ("set_edition", toJSON [erased "referenceYear"])]
             afterErasing <- map statedBy . filter ((/= "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
             afterErasing `shouldSatisfy` elem ([], ["1050"], Just "2025-11-02", Nothing)
-            let requested = eitherDecode (encode (object ["setDocumentation" .= [entry "a" "1"], "setClassifications" .= [entry "b" "2"], "setDates" .= [entry "c" "3"], "setEdition" .= [entry "d" "4"]]))
-            fmap (\r -> map (map eyName) [eerSetDocumentation r, eerSetClassifications r, eerSetDates r, eerSetEdition r]) requested
-                `shouldBe` Right [["a"], ["b"], ["c"], ["d"]]
+            let requested = eitherDecode (encode (object ["setDocumentation" .= [entry "a" "1"], "setClassifications" .= [entry "b" "2"], "setDates" .= [entry "c" "3"], "setEdition" .= [entry "d" "4"], "setQualityRating" .= [entry "e" "5"]]))
+            fmap (\r -> map (map eyName) [eerSetDocumentation r, eerSetClassifications r, eerSetDates r, eerSetEdition r, eerSetQualityRating r]) requested
+                `shouldBe` Right [["a"], ["b"], ["c"], ["d"], ["e"]]
+
+    it "rates a process criterion by criterion, answers it in the same words, and says a rewrite kept a rating of the inventory it replaced" $
+        withWritableDb $ \env -> do
+            let rated = cheese{aiQualityRating = Just [EntryAPI "inventoryValues.precision" (Just "2.5"), EntryAPI "dataConnections.representativeness" (Just "not applicable")]}
+                ratingOf = map activityQuality . filter ((== "cheese, at dairy") . activityName) <$> activitiesOf env "authored"
+            _ <- create env "authored" [rated]
+            ratings <- ratingOf
+            map qualityRatingForAPI ratings `shouldBe` [M.fromList [("inventoryValues.precision", "2.5"), ("dataConnections.representativeness", "not applicable")]]
+            res <- replace env "authored" (keyOf cheese) cheese
+            either (expectationFailure . showErr) (\w -> awpWarnings w `shouldSatisfy` any (T.isInfixOf "quality rating is kept")) res
+            ratingOf `shouldReturn` ratings
+            refused <- create env "authored" [cheese{aiName = "butter, at dairy", aiQualityRating = Just [EntryAPI "inventoryValues.precision" (Just "not applicable")]}]
+            either errHTTPCode (const 200) refused `shouldBe` 400
 
     it "refuses an edit that names nothing instead of rebuilding for nothing" $
         withWritableDb $ \env -> do
@@ -547,6 +566,7 @@ noEdits =
         , eerSetClassifications = []
         , eerSetDates = []
         , eerSetEdition = []
+        , eerSetQualityRating = []
         , eerSetParameters = []
         , eerSetFormulas = []
         , eerSetPrices = []
@@ -807,6 +827,7 @@ cheese =
         , aiClassifications = Nothing
         , aiDates = Nothing
         , aiEdition = Nothing
+        , aiQualityRating = Nothing
         , aiProductName = "cheese"
         , aiProductAmount = 1
         , aiProductUnit = "kg"
@@ -963,4 +984,5 @@ milkActivity =
         , activityFormulaCheck = Nothing
         , activityDates = noDates
         , activityEdition = noEdition
+        , activityQuality = noQualityRating
         }
