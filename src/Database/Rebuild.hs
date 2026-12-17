@@ -216,7 +216,7 @@ rebuildFromActivities unitConfig db activities =
         named = namePlaces (dbBioFlows db)
         bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
         bioTriples = buildBioTriples named bioFlowUUIDs tables
-        productIndex = buildProductIndex (itActivities tables) (itProcessIdTable tables) (dbTechFlows db)
+        productIndex = buildProductIndex (itProcessIdTable tables) (dbTechFlows db)
      in case buildTechTriples unitConfig (dbUnits db) tables supplierRefUnits of
             Left err -> Left err
             Right (techTriples, _warnings) ->
