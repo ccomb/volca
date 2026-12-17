@@ -4787,7 +4787,13 @@ directory: an uploaded archive can hold a link pointing anywhere.
 -}
 readDocumentFile :: DatabaseManager -> Text -> Text -> IO (Either Text BS.ByteString)
 readDocumentFile manager dbName path = runExceptT $ do
-    (docs, config) <- ExceptT (maybe (Left ("Database not loaded: " <> dbName)) Right <$> documented)
+    (docs, config) <-
+        ExceptT $
+            loadedOrStaged
+                (\ld -> (dbDocumentation (ldDatabase ld), ldConfig ld))
+                (\sd -> (sdbDocumentation (sdSimpleDB sd), sdConfig sd))
+                manager
+                dbName
     unless (path `elem` concatMap documentFiles (dbdocLiterature docs)) $
         throwE ("The documentation of " <> dbName <> " lists no file " <> path)
     root <- ExceptT (resolveDataPath (dcPath config) >>= traverse Upload.findDataDirectory)
@@ -4799,40 +4805,39 @@ readDocumentFile manager dbName path = runExceptT $ do
     unless inside $
         throwE ("The documentation of " <> dbName <> " lists " <> path <> ", which leads out of its package")
     liftIO (BS.readFile file)
-  where
-    documented :: IO (Maybe (DatabaseDocumentation, DatabaseConfig))
-    documented = do
-        loaded <- getDatabase manager dbName
-        staged <- getStagedDatabase manager dbName
-        pure $
-            ((\ld -> (dbDocumentation (ldDatabase ld), ldConfig ld)) <$> loaded)
-                <|> ((\sd -> (sdbDocumentation (sdSimpleDB sd), sdConfig sd)) <$> staged)
 
 {- | Supplier-gap report for a loaded or staged database: what is still
 missing to fully supply its demands from the pinned dependencies, aggregated
 per (product, location, unit) with the consumers that demand it.
 -}
 databaseGapReport :: DatabaseManager -> Text -> IO (Either Text Loader.GapReport)
-databaseGapReport manager dbName = do
-    loadedDbs <- readTVarIO (dmLoadedDbs manager)
-    stagedDbs <- readTVarIO (dmStagedDbs manager)
-    pure $ case (M.lookup dbName loadedDbs, M.lookup dbName stagedDbs) of
-        (Just loaded, _) -> Right (Loader.gapReportForLoaded dbName (ldDatabase loaded))
-        (Nothing, Just staged) ->
-            Right (Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
-        (Nothing, Nothing) -> Left ("Database not loaded: " <> dbName)
+databaseGapReport manager dbName =
+    loadedOrStaged
+        (Loader.gapReportForLoaded dbName . ldDatabase)
+        (\staged -> Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
+        manager
+        dbName
 
 {- | Dataset-soundness report for a loaded or staged database: the structural
 defects a score can't reveal. Both phases reduce to the same pure scan, so a
 maker gets the same answer before and after building the matrices.
 -}
 databaseQualityReport :: DatabaseManager -> Text -> IO (Either Text Quality.QualityReport)
-databaseQualityReport manager dbName = do
+databaseQualityReport manager dbName =
+    loadedOrStaged
+        (Quality.qualityReport dbName . toSimpleDatabase . ldDatabase)
+        (Quality.qualityReport dbName . sdSimpleDB)
+        manager
+        dbName
+
+-- | What the named database gives, read from it loaded when it is, else staged; refused when it is neither.
+loadedOrStaged :: (LoadedDatabase -> r) -> (StagedDatabase -> r) -> DatabaseManager -> Text -> IO (Either Text r)
+loadedOrStaged ofLoaded ofStaged manager dbName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     stagedDbs <- readTVarIO (dmStagedDbs manager)
     pure $ case (M.lookup dbName loadedDbs, M.lookup dbName stagedDbs) of
-        (Just loaded, _) -> Right (Quality.qualityReport dbName (toSimpleDatabase (ldDatabase loaded)))
-        (Nothing, Just staged) -> Right (Quality.qualityReport dbName (sdSimpleDB staged))
+        (Just loaded, _) -> Right (ofLoaded loaded)
+        (Nothing, Just staged) -> Right (ofStaged staged)
         (Nothing, Nothing) -> Left ("Database not loaded: " <> dbName)
 
 {- | Characterization-coverage report: the database flows a method collection

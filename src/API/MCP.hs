@@ -61,7 +61,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportToAPI, loadQuotaRefusal, parametersReportToAPI, qualityReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn)
 import API.JsonOptions (parseClosed)
 import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (addWebUrlMaybe, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
@@ -3057,14 +3057,11 @@ callListMethods dbManager rid = do
     return $ toolSuccessJson rid $ object ["methods" .= map methodSummary loadedMethods]
 
 {- | Supplier-gap report: what is still unsupplied after cross-DB linking.
-Same wire shape as the REST endpoint ('gapReportToAPI'), so both surfaces
+Same wire shape as the REST endpoint ('gapReportOn'), so both surfaces
 stay in lock-step.
 -}
 callGetGapReport :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
-callGetGapReport dbManager rid args = runTool rid $ do
-    dbName <- except (requireText "database" args)
-    report <- ExceptT (DM.databaseGapReport dbManager dbName)
-    return $ toolSuccessJson rid (toJSON (gapReportToAPI (intArg "limit" args) report))
+callGetGapReport = callReport gapReportOn
 
 {- | The tool that creates processes. It reads the same activities the HTTP
 endpoint reads, spelt as the other tools spell their arguments, and goes
@@ -3330,14 +3327,18 @@ callSearchMethodFlows dbManager rid args = runTool rid $ do
     return $ toolSuccessJson rid (toJSON (collectionFlows (fromMaybe "" (textArg "q" args)) (intArg "limit" args) found))
 
 {- | Dataset-soundness report: what is malformed in the database itself. Same
-wire shape as the REST endpoint ('qualityReportToAPI'), so both surfaces stay
+wire shape as the REST endpoint ('qualityReportOn'), so both surfaces stay
 in lock-step.
 -}
 callGetQualityReport :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
-callGetQualityReport dbManager rid args = runTool rid $ do
+callGetQualityReport = callReport qualityReportOn
+
+-- | A report on the database the arguments name, cut to their limit.
+callReport :: (ToJSON a) => (DatabaseManager -> Text -> Maybe Int -> IO (Either Text a)) -> DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callReport report dbManager rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
-    report <- ExceptT (DM.databaseQualityReport dbManager dbName)
-    return $ toolSuccessJson rid (toJSON (qualityReportToAPI (intArg "limit" args) report))
+    r <- ExceptT (report dbManager dbName (intArg "limit" args))
+    return $ toolSuccessJson rid (toJSON r)
 
 {- | Computed-checks report: what a loaded database computes, judged against
 the catalogue's own norms. Same wire shape as the REST endpoint, so both
