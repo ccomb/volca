@@ -29,7 +29,6 @@ module API.MCP.Enrich (
 
     -- * payload slimming
     slimLCIAPanel,
-    summarizeLCIAPanel,
 
     -- * scoring_sets filter
     filterScoringSets,
@@ -203,18 +202,6 @@ in one place rather than fanning out a 'case' at every emission site.
 -}
 webUrlField :: Maybe Text -> Text -> [Pair]
 webUrlField mBase path = foldMap (\b -> ["web_url" .= (b <> path)]) mBase
-
-{- | Reduce a serialized 'LCIABatchResult' to its aggregates for bulk
-transport: drop the per-method @results@ array entirely.
-What stays: @functionalUnit@, @singleScore@, @scoringResults@, @scoringIndicators@,
-@scoringUnits@, @availableNWsets@, @normWeightSetName@.
-
-A ranking caller has everything it needs in those aggregates. A caller
-that wants per-method drill-down on a specific activity calls
-@score_activity@ on that one process_id.
--}
-summarizeLCIAPanel :: Value -> Value
-summarizeLCIAPanel = overObject (KM.delete resultsKey)
 
 -- ---------------------------------------------------------------------------
 -- payload slimming

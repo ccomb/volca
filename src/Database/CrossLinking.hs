@@ -70,7 +70,6 @@ module Database.CrossLinking (
     WasteTreatmentMatch (..),
 
     -- * Scoring Functions
-    matchProductName,
     matchLocation,
     acceptableLocation,
 
@@ -1216,24 +1215,6 @@ findSupplierByActivityProduct idbs ref =
     | idb <- idbs
     , Just entry <- [M.lookup ref (idbByActivityProduct idb)]
     ]
-
-{- | Match product names (simplified - just for scoring display)
-Actual matching is done via index lookup
--}
-matchProductName :: SynonymDB -> Text -> Text -> Int
-matchProductName synDB query candidate
-    | normalizeText query == normalizeText candidate = 50 -- Exact match
-    | areSynonyms synDB query candidate = 45 -- Synonym match
-    | otherwise = 0 -- No match
-
--- | Check if two names are synonyms using the SynonymDB
-areSynonyms :: SynonymDB -> Text -> Text -> Bool
-areSynonyms synDB name1 name2 =
-    case ( lookupSynonymGroup synDB (normalizeName name1)
-         , lookupSynonymGroup synDB (normalizeName name2)
-         ) of
-        (Just g1, Just g2) -> g1 == g2
-        _ -> False
 
 {- | Match locations with hierarchy fallback
 

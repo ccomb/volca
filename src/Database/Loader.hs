@@ -51,7 +51,6 @@ module Database.Loader (
     crossDBLinksCount,
     unresolvedCount,
     crossDBBySource,
-    collectUnlinkedProductNames,
 
     -- * Database Analysis
     countAnsweredDemands,
@@ -2513,22 +2512,6 @@ relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases
                 , lcSupplierAliases = aliases
                 }
      in findAllCrossDBLinks ctx db
-
-{- | Product names of technosphere demands with no resolved internal producer –
-the supplier gaps surfaced on the setup page. Covers both nil-link inputs and
-non-nil links whose target activity is absent (partial EcoSpold2 imports).
--}
-collectUnlinkedProductNames :: SimpleDatabase -> M.Map T.Text Int
-collectUnlinkedProductNames db =
-    M.fromListWith
-        (+)
-        [ (tfName flow, 1)
-        | act <- M.elems (sdbActivities db)
-        , ex@TechnosphereExchange{} <- nonPlainExchanges act
-        , isSupplierDemand ex
-        , not (hasInternalProducer db ex)
-        , Just flow <- [M.lookup (exchangeFlowId ex) (sdbTechFlows db)]
-        ]
 
 {- | Supplier demands a dependency answers, counted as demands rather than as
 links. A link stands for one demand at most, so several links made at one

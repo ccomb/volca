@@ -3794,8 +3794,7 @@ inventoryContributions unitConfig unitDB flowDB inventory tables =
                      in (row : contribs, unknowns)
 
 {- | Per-process LCIA contributions for one DB + one method, driven by
-'MethodTables' + a merged 'BioFlowDB'. Mirrors
-'Matrix.computeProcessLCIAContributions' but lets dep-DB flows land a CF
+'MethodTables' + a merged 'BioFlowDB'. Dep-DB flows land a CF
 via (name, medium, subcompartment) fallback – same lookup path as
 'inventoryContributions' – so this helper can be called per-DB while
 walking a cross-DB dependency graph and still characterize every flow.
