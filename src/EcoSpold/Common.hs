@@ -13,6 +13,7 @@ module EcoSpold.Common (
     distributeFiles,
     acrossCapabilities,
     nonEmptyText,
+    pickComment,
     docSection,
     joinParts,
     showFFloatTrim,
@@ -194,6 +195,21 @@ nonEmptyText :: Text -> Maybe Text
 nonEmptyText t =
     let s = T.strip t
      in if T.null s then Nothing else Just s
+
+{- | Update a comment slot with a newly seen translation of a comment, as
+@(language, text)@. Prefer English; otherwise keep the first non-empty entry.
+Empty or blank incoming text never overwrites an existing slot.
+-}
+pickComment :: Maybe (Text, Text) -> Text -> Text -> Maybe (Text, Text)
+pickComment existing lang txt =
+    let s = T.strip txt
+     in if T.null s
+            then existing
+            else case existing of
+                Just ("en", _) -> existing
+                _ | lang == "en" -> Just ("en", s)
+                Nothing -> Just (lang, s)
+                Just _ -> existing
 
 {- | One documentation section, or none at all when the dataset left the field
 blank. Both EcoSpold parsers assemble their sections through this, so "a rubric

@@ -65,7 +65,7 @@ import UnitConversion (UnitConfig)
 import qualified Xeno.SAX as X
 
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
-import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement)
+import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement, pickComment)
 import qualified Expr
 import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent)
 import ILCD.DataQualityRating (StatedRating (..), readRatings)
@@ -113,20 +113,6 @@ data ILCDParameterRaw = ILCDParameterRaw
 -- | A parameter whose fields are yet to come.
 noParameter :: ILCDParameterRaw
 noParameter = ILCDParameterRaw "" Nothing Nothing Nothing Nothing "" Nothing ""
-
-{- | Update a comment slot with a newly-seen `<common:generalComment>`.
-Prefer English; otherwise keep the first non-empty translation.
--}
-pickILCDComment :: Maybe (Text, Text) -> Text -> Text -> Maybe (Text, Text)
-pickILCDComment existing lang txt =
-    let s = T.strip txt
-     in if T.null s
-            then existing
-            else case existing of
-                Just ("en", _) -> existing
-                _ | lang == "en" -> Just ("en", s)
-                Nothing -> Just (lang, s)
-                Just _ -> existing
 
 -- | The whole text of a line's comment, which the engine keeps in the line's extension slot when it cuts the comment.
 newtype KeptWhole = KeptWhole Text
@@ -236,24 +222,18 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
 saying which files a newer version superseded and refusing when two files
 declare one dataset at the same version.
 -}
-readDataSets :: forall a. FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (M.Map UUID a))
-readDataSets dir parse = do
-    files <- listXMLFiles dir
-    claims <- mapM claimOf files
-    oneDataSetPerUUID (Data.Maybe.catMaybes claims)
-  where
-    claimOf :: FilePath -> IO (Maybe (Claimed a))
-    claimOf f = fmap (uncurry (Claimed f)) . parse <$> readILCDFile f
+readDataSets :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (M.Map UUID a))
+readDataSets dir parse = oneDataSetPerUUID =<< claimsIn dir parse
 
 -- | 'readDataSets', handing back the lines about superseded files rather than saying them.
-readIndexed :: forall a. FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (Indexed a))
-readIndexed dir parse = do
+readIndexed :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (Indexed a))
+readIndexed dir parse = latestByUUID =<< claimsIn dir parse
+
+-- | The dataset each file of the directory declares, with its file; a file that does not read declares none.
+claimsIn :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO [Claimed a]
+claimsIn dir parse = do
     files <- listXMLFiles dir
-    claims <- mapM claimOf files
-    latestByUUID (Data.Maybe.catMaybes claims)
-  where
-    claimOf :: FilePath -> IO (Maybe (Claimed a))
-    claimOf f = fmap (uncurry (Claimed f)) . parse <$> readILCDFile f
+    Data.Maybe.catMaybes <$> mapM (\f -> fmap (uncurry (Claimed f)) . parse <$> readILCDFile f) files
 
 {- | One dataset per UUID out of what a directory was read as, saying which
 files a newer version superseded.
@@ -469,10 +449,10 @@ parseSourceXML bytes =
 
     closeTag s tag
         | isElement tag "UUID" && T.null (srcUUID s) = s{srcUUID = accum s}
-        | isElement tag "shortName" = s{srcName = pickILCDComment (srcName s) (srcLang s) (accum s)}
+        | isElement tag "shortName" = s{srcName = pickComment (srcName s) (srcLang s) (accum s)}
         | isElement tag "class" = s{srcClasses = accum s : srcClasses s}
         | isElement tag "sourceCitation" = s{srcCitation = accum s}
-        | isElement tag "sourceDescriptionOrComment" = s{srcComment = pickILCDComment (srcComment s) (srcLang s) (accum s)}
+        | isElement tag "sourceDescriptionOrComment" = s{srcComment = pickComment (srcComment s) (srcLang s) (accum s)}
         | otherwise = s
 
     cdata = txt
@@ -909,7 +889,7 @@ parseProcessXML bytes =
         | Just param <- psParameter s = parameterField s param tag
         | isElement tag "shortDescription" && Data.Maybe.isJust (psCitation s) =
             s
-                { psCitedName = pickILCDComment (psCitedName s) (psPendingCommentLang s) (accum s)
+                { psCitedName = pickComment (psCitedName s) (psPendingCommentLang s) (accum s)
                 , psPendingCommentLang = ""
                 , psTextAccum = []
                 }
@@ -935,20 +915,20 @@ parseProcessXML bytes =
             s{psExSpread = (psExSpread s){spDeviation = Just (accum s)}, psTextAccum = []}
         | isElement tag "generalComment" && psInExchange s =
             s
-                { psExComment = pickILCDComment (psExComment s) (psPendingCommentLang s) (accum s)
+                { psExComment = pickComment (psExComment s) (psPendingCommentLang s) (accum s)
                 , psPendingCommentLang = ""
                 , psTextAccum = []
                 }
         | isElement tag "generalComment" && psInDataSetInformation s =
             -- The process's own description. The comment of an impact score,
             -- outside both, is not read.
-            s{psDescription = pickILCDComment (psDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+            s{psDescription = pickComment (psDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
         | isElement tag "dataSetInformation" =
             s{psInDataSetInformation = False, psTextAccum = []}
         | isElement tag "technologyDescriptionAndIncludedProcesses" =
-            s{psTechnology = pickILCDComment (psTechnology s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+            s{psTechnology = pickComment (psTechnology s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
         | isElement tag "timeRepresentativenessDescription" =
-            s{psTimeDescription = pickILCDComment (psTimeDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
+            s{psTimeDescription = pickComment (psTimeDescription s) (psPendingCommentLang s) (accum s), psPendingCommentLang = "", psTextAccum = []}
         | isElement tag "referenceYear" = s{psReferenceYear = accum s, psTextAccum = []}
         | isElement tag "dataSetValidUntil" = s{psValidUntil = accum s, psTextAccum = []}
         | isElement tag "dataSetVersion" = s{psVersion = accum s, psTextAccum = []}
