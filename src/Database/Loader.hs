@@ -200,7 +200,7 @@ import Text.Printf (printf)
 import Types
 import qualified UnitConversion as UC
 
--- | Magic bytes to identify VoLCA cache files
+-- | Magic bytes to identify Volca cache files
 cacheMagic :: BS.ByteString
 cacheMagic = "VOLCACHE"
 
@@ -632,7 +632,7 @@ History of manual bumps:
      before this would keep the amounts computed the old way.
 - 61: an activity keeps its parameters in one map, and every exchange has room
      for the formula its amount follows.
-- 62: EcoSpold 2 exchanges keep their formula and name, in VoLCA's language,
+- 62: EcoSpold 2 exchanges keep their formula and name, in Volca's language,
      as calculated parameters of every format now do; a named EcoSpold 2
      property is a parameter.
 - 63: an EcoSpold 2 formula calling @UnitConversion@ is read with the
@@ -759,7 +759,7 @@ History of manual bumps:
      reader no longer copies the process's place onto an elementary line
      that states none.
 - 109: the EcoSpold 1 reader takes for documentation neither the period nor
-     the source VoLCA's own writer makes up, nor the name of the process's
+     the source Volca's own writer makes up, nor the name of the process's
      place. Nothing changes type.
 - 111: the openLCA and Brightway readers keep what a process documents about
      itself, with its dates, its years and its version. Nothing changes type.

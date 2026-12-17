@@ -11,7 +11,7 @@ from unittest import mock
 import pytest
 import requests
 
-from volca import ChainRefused, RefusedActivity, VoLCAError
+from volca import ChainRefused, RefusedActivity, VolcaError
 from volca.client import Client
 from volca.types import BatchScores
 
@@ -35,7 +35,7 @@ def test_a_refused_chain_raises_chain_refused_with_the_whole_sentence():
 
 
 def test_another_unprocessable_request_stays_a_plain_error():
-    with pytest.raises(VoLCAError) as caught:
+    with pytest.raises(VolcaError) as caught:
         Client._json(response(422, "Cannot convert 1 m3 to kg"))
     assert not isinstance(caught.value, ChainRefused)
 
@@ -61,5 +61,5 @@ def test_score_table_names_a_refused_process_among_those_not_scored():
     )
     client._resolve_collection = mock.Mock(return_value="ef")  # type: ignore[method-assign]
     client.score_activities = mock.Mock(return_value=refused)  # type: ignore[method-assign]
-    with pytest.raises(VoLCAError, match="bread"):
+    with pytest.raises(VolcaError, match="bread"):
         client.score_table(["bread"], collection="ef")

@@ -1590,7 +1590,7 @@ flowTargetOf manager configs units like = case like of
         unreadable :: Text -> AppM a
         unreadable why = failWith err400 ("The flows of " <> name <> " cannot be read from " <> T.pack path <> ": " <> why)
 
-{- | A loaded database's work package, streamed: the journal another VoLCA
+{- | A loaded database's work package, streamed: the journal another Volca
 makes the database again from, with its history, its changes report and its
 relink mapping. No data written in a format, and nothing to ask: a format, a
 software or a renaming would make data for another software, which the export

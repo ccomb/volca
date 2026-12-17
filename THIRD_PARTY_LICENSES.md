@@ -1,8 +1,8 @@
 # Third-party licenses
 
-VoLCA is licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).
+Volca is licensed under the Apache License, Version 2.0 (see [LICENSE](LICENSE)).
 This document inventories the third-party software bundled with, or linked into,
-a VoLCA distribution, and travels in every downloaded archive. See also
+a Volca distribution, and travels in every downloaded archive. See also
 [NOTICE](NOTICE) for the abridged summary.
 
 ## Native libraries
@@ -21,9 +21,9 @@ travels with the binary.
 | ncurses | Linux | X11 | [ncurses.txt](licenses/ncurses.txt) |
 | MinGW-w64 runtime | Windows | ZPL-2.1 and others | [mingw-w64-runtime.txt](licenses/mingw-w64-runtime.txt) |
 
-GMP is offered under either the LGPL or the GPL; VoLCA takes it under the
+GMP is offered under either the LGPL or the GPL; Volca takes it under the
 LGPL, version 3 or later. Its source code is at <https://gmplib.org/>, and
-VoLCA's own source code and build script are public, so the binary can be
+Volca's own source code and build script are public, so the binary can be
 rebuilt against a modified GMP.
 
 On macOS, zlib, libffi and ncurses are the system's own libraries, loaded

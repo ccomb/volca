@@ -200,7 +200,7 @@ distribution = spreading <=< fromRight Nothing . statedDistribution
 
 {- | What an @\<uncertainty\>@ states: nothing, a distribution, or why it does
 not read, which a parameter's reading drops and an exchange's reports. The
-kinds VoLCA does not draw from (beta, gamma, binomial) are such a reason;
+kinds Volca does not draw from (beta, gamma, binomial) are such a reason;
 @undefined@, which gives bounds and no shape, states nothing.
 -}
 statedDistribution :: PendingParam -> Either Text (Maybe Uncertainty)
@@ -211,7 +211,7 @@ statedDistribution PendingParam{ppDistribution = kind, ppSpread = at} = case kin
     "normal" -> stated (Normal <$> number "meanValue" <*> (sqrt <$> variance))
     "triangular" -> stated (Triangular <$> number "minValue" <*> number "mostLikelyValue" <*> number "maxValue")
     "uniform" -> stated (Uniform <$> number "minValue" <*> number "maxValue")
-    other -> Left ("a " <> other <> " distribution, which VoLCA does not draw from")
+    other -> Left ("a " <> other <> " distribution, which Volca does not draw from")
   where
     number = (`M.lookup` at)
     variance = number "varianceWithPedigreeUncertainty" <|> number "variance"
@@ -859,7 +859,7 @@ formulaNames conversions params struckParams pairs = FormulaNames values (S.map 
 isAmbiguous :: FormulaNames -> Text -> Bool
 isAmbiguous names = (`S.member` fnAmbiguous names) . T.toLower
 
-{- | A formula of the dataset in VoLCA's language, when it gives the amount
+{- | A formula of the dataset in Volca's language, when it gives the amount
 the dataset states at the dataset's values. Any other is not what gave that
 amount, and keeping it would change the number at the next computation.
 A system model writes a waste output's amount negated and leaves its formula

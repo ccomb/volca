@@ -380,7 +380,7 @@ def render_compatibility() -> str:
         "_Generated from `volca._compat`: run "
         "`python scripts/gen_api_md.py` to regenerate._\n\n"
         f"This build of **pyvolca {version('pyvolca')}** speaks wire "
-        f"{wires} and requires a VoLCA engine "
+        f"{wires} and requires a Volca engine "
         f"**≥ v{_compat.MIN_ENGINE_HINT}**; a capability gated on a newer "
         "wire than the engine speaks refuses to run with a clear error. "
         f"A name this build has retired keeps working until pyvolca "

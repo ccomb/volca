@@ -198,7 +198,7 @@ data SoftwareConfig = SoftwareConfig
     }
     deriving (Show, Eq, Generic)
 
--- | Hosting configuration for managed VoLCA instances
+-- | Hosting configuration for managed Volca instances
 data HostingConfig = HostingConfig
     { hcMaxUploads :: !Int -- Max database uploads (-1 = unlimited, 0 = disabled)
     , hcMaxUploadMb :: !Int -- Max upload size in MB (-1 = unlimited, 0 = disabled)
@@ -290,7 +290,7 @@ messageOr fallback msg
 readOnlyRefusalFor :: Maybe HostingConfig -> Text
 readOnlyRefusalFor = maybe readOnlyRefusal (messageOr readOnlyRefusal . hcReadOnlyMessage)
 
-{- | How this instance introduces itself. A client may hold several VoLCA
+{- | How this instance introduces itself. A client may hold several Volca
 servers at once; the name is what tells them apart.
 -}
 newtype ServerName = ServerName {unServerName :: Text}

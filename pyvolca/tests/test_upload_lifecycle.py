@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 
 
 def _resp(session_attr, json_body: dict) -> None:
@@ -51,7 +51,7 @@ class TestUploadDatabase:
     def test_in_band_failure_raises(self, mocked_client):
         client, session = mocked_client
         _resp(session.post, {"success": False, "message": "Uploads are disabled on this plan.", "slug": None, "format": None})
-        with pytest.raises(VoLCAError, match="Uploads are disabled"):
+        with pytest.raises(VolcaError, match="Uploads are disabled"):
             client.upload_database(b"bytes", "Blocked")
 
 
@@ -80,7 +80,7 @@ class TestStagedLifecycle:
     def test_finalize_in_band_failure_raises(self, mocked_client):
         client, session = mocked_client
         _resp(session.post, {"success": False, "message": "unresolved suppliers"})
-        with pytest.raises(VoLCAError, match="unresolved suppliers"):
+        with pytest.raises(VolcaError, match="unresolved suppliers"):
             client.finalize_database()
 
     def test_delete_uses_http_delete(self, mocked_client):
@@ -93,5 +93,5 @@ class TestStagedLifecycle:
     def test_delete_in_band_failure_raises(self, mocked_client):
         client, session = mocked_client
         _resp(session.delete, {"success": False, "message": "in use"})
-        with pytest.raises(VoLCAError, match="in use"):
+        with pytest.raises(VolcaError, match="in use"):
             client.delete_database()

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca import VoLCAError
+from volca import VolcaError
 from volca.types import Attribution, ClassificationFilter, ContributingFlows, FlowCriteria, Group, GroupCandidates, GroupContributions, MatchMode, SubstanceMatch
 
 _METHOD_ID = "00000000-0000-0000-0000-000000000001"
@@ -177,11 +177,11 @@ def test_group_candidates_takes_a_process_or_a_flow_exactly(mocked_client):
 def test_an_engine_before_the_groups_of_substances_is_never_asked_of_them(mocked_client, make_response):
     client, session = _client(mocked_client, 121)
     n2o = Group("N2O", flow=FlowCriteria("N2O"))
-    with pytest.raises(VoLCAError, match="with a group keeping a substance needs engine wire revision >= 122"):
+    with pytest.raises(VolcaError, match="with a group keeping a substance needs engine wire revision >= 122"):
         client.group_contributions("proc_a", [n2o], collection="methods")
-    with pytest.raises(VoLCAError, match="wire revision >= 122"):
+    with pytest.raises(VolcaError, match="wire revision >= 122"):
         client.group_flows("proc_a", _METHOD_ID, [], collection="methods")
-    with pytest.raises(VoLCAError, match="wire revision >= 122"):
+    with pytest.raises(VolcaError, match="wire revision >= 122"):
         client.group_candidates("proc_a", _METHOD_ID, [], candidate_flow="f-n2o", collection="methods")
     session.post.assert_not_called()
     session.post.return_value = make_response(
@@ -193,10 +193,10 @@ def test_an_engine_before_the_groups_of_substances_is_never_asked_of_them(mocked
 
 def test_an_engine_before_the_groups_is_never_asked(mocked_client):
     client, session = _client(mocked_client, 119)
-    with pytest.raises(VoLCAError, match="wire revision >= 120"):
+    with pytest.raises(VolcaError, match="wire revision >= 120"):
         client.group_sets()
     client._server_wire = 118
-    with pytest.raises(VoLCAError, match="wire revision >= 119"):
+    with pytest.raises(VolcaError, match="wire revision >= 119"):
         client.group_contributions("proc_a", [], collection="methods")
     session.post.assert_not_called()
     session.get.assert_not_called()

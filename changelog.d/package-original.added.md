@@ -1,4 +1,4 @@
-- A database's package for another VoLCA can carry the files of the original
+- A database's package for another Volca can carry the files of the original
   its history replays on (`POST /db/{name}/package?original=true`, wire
   revision 154), as they were read and each by its digest: an engine that
   holds no database of the original's release makes one of them, beside the

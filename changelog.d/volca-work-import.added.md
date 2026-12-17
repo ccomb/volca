@@ -1,4 +1,4 @@
-- A database's package for another VoLCA, uploaded to another engine, makes
+- A database's package for another Volca, uploaded to another engine, makes
   the database again with its history. Each database it was written on is
   found by its release, else by its name; when the engine lacks one, the
   upload is refused and names each database to upload first. The database is

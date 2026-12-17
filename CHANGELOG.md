@@ -1544,7 +1544,7 @@
 
 - Each exchange line of an activity has a `formula` field: the formula its
   amount follows, and the name other formulas read that amount by. EcoSpold 2
-  datasets, SimaPro files and openLCA packages fill it, written in VoLCA's formula language,
+  datasets, SimaPro files and openLCA packages fill it, written in Volca's formula language,
   when the formula gives the amount the dataset states; a formula that gives
   another number, or that reads a link to an outside spreadsheet, is left
   out, as the quality report already counts for EcoSpold 2. A unit conversion in a formula
@@ -2010,7 +2010,7 @@
   the copy in two; it is now read as a field. A line naming an activity of
   the workbook that writes no production line links to it. An activity's
   product takes the name its reference product field gives, where it took
-  the activity's own name, and an exported workbook written back by VoLCA
+  the activity's own name, and an exported workbook written back by Volca
   reads back linked. An activity making "wire drawing, steel" and buying the
   activity of that name from the database it depends on no longer buys from
   itself: a model of 25 activities scored 2.3 % too high for it. Python formulas
@@ -2155,7 +2155,7 @@
 - A database exports as an openLCA package (`--format openlca` on the
   command line, `"format": "openlca"` on `POST /api/v1/db/{db}/export`,
   `export_database("openlca")` in pyvolca): a zip that openLCA imports and
-  that VoLCA reads back into the same inventories. Each product becomes its
+  that Volca reads back into the same inventories. Each product becomes its
   own process; a waste treatment is written as openLCA writes one, its waste
   taken in, and the lines sent to it keep the amount treated. Locations get
   the identifier openLCA gives the same code, so they merge with those of the
@@ -2430,7 +2430,7 @@
   system description it names. A field SimaPro leaves at `Unspecified` is
   left out, and a quoted comment is read without its quotes. A header date
   or time that does not read, and a CSV format version other than 9.0.0, are
-  named in the load's log. A SimaPro export names VoLCA in its banner rather
+  named in the load's log. A SimaPro export names Volca in its banner rather
   than a SimaPro version it was not written by, which SimaPro imports all
   the same; it states the format version it follows, writes the system
   descriptions and literature references back, with the system description
@@ -3915,7 +3915,7 @@
 - A Brightway Excel export can now be opened by the tools it is written for.
   The `.xlsx` was missing the manifest a spreadsheet reader looks up before
   anything else, so openpyxl, bw2io and Excel all refused the file even though
-  the sheet inside it was complete. VoLCA's own importer reads the sheet
+  the sheet inside it was complete. Volca's own importer reads the sheet
   directly and never needed the manifest, which is why the file looked fine
   from here.
 - An EcoSpold 2 database no longer reports supplier gaps that cannot exist.
@@ -4307,7 +4307,7 @@
   Only one such column is read on any given row, and the others were dropped
   without a word.
 - A `GET /mcp` is now refused with 405 instead of answered with an empty
-  stream. That stream is how a server speaks to a client unprompted; VoLCA
+  stream. That stream is how a server speaks to a client unprompted; Volca
   never speaks first, so it was returned already closed, which a client reads
   as a dropped connection and reconnects at once. Server and client then loop
   for as long as both are up: one such pair sent 71 644 requests in 21 hours,
@@ -4801,7 +4801,7 @@
   installation shares. This is wire revision 5.
 - A server can say what it is called. `name` in `[server]` is repeated in the
   MCP handshake, both in `serverInfo` and in the first line of the
-  instructions an assistant reads. Someone connecting several VoLCA servers
+  instructions an assistant reads. Someone connecting several Volca servers
   at once, one per set of loaded databases, can now tell which one answered
   instead of guessing from the data.
 
@@ -4946,12 +4946,12 @@
   exception that matches nothing is announced at load time, like a pattern that
   matches nothing. Exporting such a method to SimaPro, openLCA or ILCD leaves
   the exception rows out – those formats have no way to say "except this", and a
-  row written as a flow would characterize exactly what it removes; VoLCA's own
+  row written as a flow would characterize exactly what it removes; Volca's own
   CSV keeps them and reads them back.
 - The quality report now says when a geography was never declared. Nearly every
   process of some SimaPro databases leaves the `Geography` field at
   `Unspecified` – 97% of Agribalyse 3.2 – and the only geography left is the
-  code inside the dataset name (`… {FR}`, `…//[RER]`, `…/CN U`). VoLCA reads
+  code inside the dataset name (`… {FR}`, `…//[RER]`, `…/CN U`). Volca reads
   it, which is what makes those databases usable, but the result is a reading of
   a name and not a declaration, and downstream the two are the same text. An
   EcoSpold dataset with no geography at all is filled in with `GLO`, likewise
@@ -4977,7 +4977,7 @@
 - A characterization-coverage report tells database maintainers which flow
   names a method scores only through a name bridge. When a database names a
   substance differently from the method that characterizes it – `Bromomethane`
-  versus `Methane, bromo-, Halon 1001`, say – VoLCA still scores the flow by
+  versus `Methane, bromo-, Halon 1001`, say – Volca still scores the flow by
   matching on a synonym or CAS number. A tool that matches factors by their
   exact name, as many downstream consumers do, has no such bridge and scores
   that flow as zero without warning. The report lists each bridged flow grouped
@@ -5138,7 +5138,7 @@
   occupation are now excepted; inland water bodies stay counted, a reservoir
   being a real surface somebody flooded.
 - A region-tagged flow now gets the density that goes with the factor it
-  borrows. When a method has no line for `Water, SERC`, VoLCA lends it the line
+  borrows. When a method has no line for `Water, SERC`, Volca lends it the line
   written for `Water` – but that line can be denominated per kilogram while the
   flow is measured in cubic metres, and the density that bridges the two was
   only ever looked up under the flow's full name, region tag included. The tag

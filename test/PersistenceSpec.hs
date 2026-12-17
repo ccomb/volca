@@ -642,7 +642,7 @@ spec = describe "persisting an edit" $ do
                 remaining <- readTVarIO (dmAvailableDbs manager)
                 originalOfDb remaining "lyocell-v2" `shouldReturn` Just "lyocell"
 
-        it "packages a changed copy for another VoLCA on its original's files" $
+        it "packages a changed copy for another Volca on its original's files" $
             withBakeryAndMill $ \_ manager -> do
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]

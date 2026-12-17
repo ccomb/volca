@@ -1609,7 +1609,7 @@ buildParamEnv dialect levels =
     calculated :: [(Text, Parameter)]
     calculated = [(parName r, described r p) | r <- calcGroup, Just p <- [definition (parValue r) (M.lookup (parName r) env)]]
 
-    -- A formula VoLCA's language cannot write leaves its value only.
+    -- A formula Volca's language cannot write leaves its value only.
     definition :: Text -> Maybe Double -> Maybe ParameterDefinition
     definition formula value = either (const ((`InputParameter` Nothing) <$> value)) (\text -> Just (CalculatedParameter text value)) (Expr.translate dialect formula)
 
@@ -1812,7 +1812,7 @@ processBlockToActivity unitCfg gp pb@ProcessBlock{..} =
                     (S.toList . S.fromList $ map unitName (referenceUnit : coproductUnits) ++ sharedUnitNames)
          in BlockYield activity (referenceFlow : coproductFlows ++ sharedTechFlows) sharedBioFlows allUnits
 
-{- | The formula a row's amount follows, in VoLCA's language and in the unit the
+{- | The formula a row's amount follows, in Volca's language and in the unit the
 row is recorded in, when its cell holds one that gives that amount. A cell
 holding a number follows no formula.
 -}

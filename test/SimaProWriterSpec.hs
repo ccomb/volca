@@ -430,7 +430,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
             respelt place = inSimaProWords compartments (emissionDb (Just (Compartment Air (Just place))))
             writtenAt = serBytes . fst . respelt
             notesAt = snd . respelt
-        it "writes SimaPro's word for the place VoLCA names" $
+        it "writes SimaPro's word for the place Volca names" $
             writtenAt "urban air close to ground" >>= (`shouldSatisfy` BS.isInfixOf "Some emission;high. pop.;")
 
         it "writes SimaPro's word for a place another format spells its own way" $
@@ -481,7 +481,7 @@ spec = describe "SimaPro.Writer round-trip" $ do
     it "produces a parseable CSV with the pinned header" $ do
         original <- parseBytes fixtureCSV
         bytes <- serBytes (toSimple original)
-        BS.take 16 bytes `shouldSatisfy` (\b -> "{VoLCA " `BS.isPrefixOf` b)
+        BS.take 16 bytes `shouldSatisfy` (\b -> "{Volca " `BS.isPrefixOf` b)
         reparsed <- parseBytes bytes
         let (acts, _, _, _, _) = reparsed
         length acts `shouldBe` 2

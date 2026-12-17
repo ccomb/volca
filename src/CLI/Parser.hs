@@ -476,8 +476,8 @@ cliParserInfo =
     info
         (cliParser <**> versionOption <**> helper)
         ( fullDesc
-            <> progDesc "VoLCA - Life Cycle Assessment computation engine"
-            <> header "volca - Command-line interface for VoLCA"
+            <> progDesc "Volca - Life Cycle Assessment computation engine"
+            <> header "volca - Command-line interface for Volca"
             <> footer
                 "Examples:\n\
                 \  volca --config volca.toml server --port 8080         # Start server\n\

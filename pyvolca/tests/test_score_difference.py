@@ -11,7 +11,7 @@ import copy
 
 import pytest
 
-from volca import Compartment, FlowLine, ScoreDifference, SideLine, SupplierLine, VoLCAError
+from volca import Compartment, FlowLine, ScoreDifference, SideLine, SupplierLine, VolcaError
 
 _METHOD_ID = "00000007-0000-0000-0000-000000000001"
 _BREAD = "00000001-0000-0000-0000-000000000001_00000001-0000-0000-0000-000000000002"
@@ -190,6 +190,6 @@ def test_what_is_not_asked_is_not_sent(mocked_client, make_response):
 
 def test_an_engine_before_the_route_is_refused(mocked_client, make_response):
     client, session = _asked(mocked_client, make_response, 150)
-    with pytest.raises(VoLCAError, match="explain_score_difference needs engine wire revision >= 151"):
+    with pytest.raises(VolcaError, match="explain_score_difference needs engine wire revision >= 151"):
         client.explain_score_difference("proc_a", "proc_b", method=_METHOD_ID)
     session.get.assert_not_called()

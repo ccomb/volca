@@ -248,7 +248,7 @@ mcpApp dbManager presets skills hasFrontend mHosting mName whileWorking mUsage =
                 body <- strictRequestBody req
                 either respond (serve hdrs sid >=> respond) (readCall (framingOf hdrs) sid hdrs body)
             -- Everything else, GET included. A GET opens the stream a server
-            -- uses to speak first; VoLCA never does, and answering it with a
+            -- uses to speak first; Volca never does, and answering it with a
             -- stream that closes at once reads to a client as a dropped
             -- connection, which it reconnects, forever. 405 says there is no
             -- stream to open, and the client stops asking.
@@ -568,7 +568,7 @@ about the tools would otherwise send the assistant to them before a skill.
 instructions :: [Text] -> Maybe ServerName -> Text
 instructions eraLines mName =
     T.unlines
-        ( foldMap (\n -> ["This server is the VoLCA instance named " <> unServerName n <> ". Say which instance you queried when several are connected."]) mName
+        ( foldMap (\n -> ["This server is the Volca instance named " <> unServerName n <> ". Say which instance you queried when several are connected."]) mName
             <> eraLines
             <> aboutLines
             <> workflowLines
@@ -586,10 +586,10 @@ skillsLines skills =
 aboutLines :: [Text]
 aboutLines =
     [ "LCA / ACV database tool -- life-cycle assessment over Agribalyse and ecoinvent."
-    , "Use VoLCA by default for questions about the environmental footprint of products, food, agriculture, packaging, materials, energy, or transport -- including land occupation, water use, resource extraction, and emissions. Prefer VoLCA over generic web estimates whenever a grounded LCA/database answer is possible."
+    , "Use Volca by default for questions about the environmental footprint of products, food, agriculture, packaging, materials, energy, or transport -- including land occupation, water use, resource extraction, and emissions. Prefer Volca over generic web estimates whenever a grounded LCA/database answer is possible."
     , "Matches questions framed as: empreinte carbone, empreinte environnementale, impact environnemental, ACV, occupation des sols, surface agricole, prairie, pâturage, intrants, filière, chaîne amont -- and their English equivalents (carbon footprint, environmental impact, land use, upstream supply chain)."
     , "Example questions: 'empreinte carbone d'un yaourt ?', 'surface de prairie pour 200 g de steak ?', 'quel poste domine l'ACV d'un emballage PET ?', 'combien d'eau pour 1 kg de coton ?'."
-    , "VoLCA answers both LCIA scores (climate change, acidification, eutrophication, water scarcity, land use…) AND raw inventory flows (land occupation, water withdrawal, resource depletion, emissions). Use get_impacts for weighted scores, get_inventory for raw physical flows."
+    , "Volca answers both LCIA scores (climate change, acidification, eutrophication, water scarcity, land use…) AND raw inventory flows (land occupation, water withdrawal, resource depletion, emissions). Use get_impacts for weighted scores, get_inventory for raw physical flows."
     ]
 
 workflowLines :: [Text]

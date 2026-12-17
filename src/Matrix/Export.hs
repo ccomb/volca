@@ -31,7 +31,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 
 {- | Placeholder for the 5 uncertainty columns (type, variance, min, mostLikely, max).
-VoLCA does not model uncertainty; these are left empty for format compatibility
+Volca does not model uncertainty; these are left empty for format compatibility
 with tools expecting the Ecoinvent universal matrix exchange format.
 -}
 emptyCsvUncertainty :: Text

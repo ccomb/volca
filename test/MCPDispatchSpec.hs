@@ -617,7 +617,7 @@ spec = describe "MCP database load/unload tools" $ do
             webUrlBase True [("Host", "example.org"), ("X-Forwarded-Proto", "https")]
                 `shouldBe` Just "https://example.org"
 
-    -- A client may hold several VoLCA servers at once, one per instance. The
+    -- A client may hold several Volca servers at once, one per instance. The
     -- name is the only thing that tells them apart, and it has to reach the
     -- assistant, not just the client's server list.
     describe "handleInitialize" $ do

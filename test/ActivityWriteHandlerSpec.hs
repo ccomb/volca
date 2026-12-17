@@ -729,7 +729,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                     report `shouldSatisfy` isInfixOf "not endorsed by the publisher of the original"
                     report `shouldSatisfy` isInfixOf "Reason: Measured on site"
 
-    it "ships the journal of a modified database in its package for VoLCA, as written, and not in its export" $
+    it "ships the journal of a modified database in its package for Volca, as written, and not in its export" $
         withWritableDb $ \env -> do
             void (edit env "authored" supplierPid (setCo2 3 (Just "Measured on site")))
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
@@ -742,7 +742,7 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                 Right bytes -> fromEntry <$> findEntryByPath "journal.jsonl" (toArchive bytes) `shouldBe` Just written
             fmap (findEntryByPath "journal.jsonl" . toArchive . getResponse) exported `shouldSatisfy` either (const False) isNothing
 
-    it "gives no package for VoLCA to a database nobody changed" $
+    it "gives no package for Volca to a database nobody changed" $
         withWritableDb $ \env -> do
             refused <- package env
             either (Just . errHTTPCode) (const Nothing) refused `shouldBe` Just 400

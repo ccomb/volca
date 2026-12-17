@@ -33,7 +33,7 @@ This release speaks wire revisions 113 to 135 and, like 0.15.0, needs engine
   bytes under the file's own name now writes a zip there: `metadata=False`
   returns the file alone. A modified database keeps its metadata, which carry
   its changes report, so `export_to_file(..., metadata=False)` on one raises
-  `VoLCAError` rather than write a zip under the file's name. An engine before
+  `VolcaError` rather than write a zip under the file's name. An engine before
   wire revision 135 is asked for `ro-crate` by name, and its package keeps the
   file under `payload/`.
 - Each note of an export comes as an `ExportNoteWarning` with its `level`
@@ -41,7 +41,7 @@ This release speaks wire revisions 113 to 135 and, like 0.15.0, needs engine
   and their count, so a script can filter them with `warnings` (wire revision
   134; an older engine's notes still come line by line).
 - A score whose chain reaches an input only a database not loaded would supply
-  raises `ChainRefused`, a `VoLCAError`, where the engine counted that input at
+  raises `ChainRefused`, a `VolcaError`, where the engine counted that input at
   zero. `score_activities()` lists such processes in `BatchScores.refused`,
   each a `RefusedActivity`, and scores the others (wire revision 124).
 - `Server(binary=...)` given a path with a directory part runs that file and no
@@ -1034,7 +1034,7 @@ on most `get_activity` calls against a current engine.**
 
 ### Added
 
-- `download()` helper fetches the matching VoLCA engine binary + data
+- `download()` helper fetches the matching Volca engine binary + data
   bundle from GitHub Releases, verifies SHA-256, and extracts under the
   per-user cache. Idempotent + concurrency-safe (one fcntl/msvcrt lock
   per cache root). `Server()` picks up the cached binary automatically.
@@ -1052,7 +1052,7 @@ on most `get_activity` calls against a current engine.**
 
 ### Added
 
-- `VoLCAError` with clear diagnostics for non-JSON responses.
+- `VolcaError` with clear diagnostics for non-JSON responses.
 - Typed dataclasses for the API surface (`Activity`, `ActivityDetail`,
   `SupplyChain`, `LCIAResult`, `LCIABatchResult`, …).
 - `compare_activities` helper.

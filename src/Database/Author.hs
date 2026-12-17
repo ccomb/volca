@@ -674,7 +674,7 @@ data ExchangeEdit
     | SetAmount ExchangeSelector Double AmountFrom SpreadEdit
     | AddExchange AuthoredExchange AmountFrom
     | SetText ActivityText
-    | -- | A line's formula in VoLCA's language, or none; a named line keeps its name either way.
+    | -- | A line's formula in Volca's language, or none; a named line keeps its name either way.
       SetFormula ExchangeSelector (Maybe Text)
     | {- | A property of one unit of a product output, named by its flow, or
       none: its price, its dry mass or its wet mass. It is the one edit that

@@ -251,11 +251,11 @@ def test_reduced_model_dispatch(mocked_client, make_response):
 
 
 def test_reduced_model_needs_revision_69(mocked_client):
-    from volca import VoLCAError
+    from volca import VolcaError
 
     client, session = mocked_client
     client._checked = True
     client._server_wire = 68
-    with pytest.raises(VoLCAError, match="wire revision >= 69"):
+    with pytest.raises(VolcaError, match="wire revision >= 69"):
         client.reduced_model("root-act", [ParameterName("yield")], collection="methods")
     session.post.assert_not_called()

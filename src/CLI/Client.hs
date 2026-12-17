@@ -67,7 +67,7 @@ import System.Exit (exitFailure)
 import System.IO (IOMode (ReadMode), hFileSize, withBinaryFile)
 import Types (SpareChoice (..))
 
--- | Configuration for connecting to a remote VoLCA server
+-- | Configuration for connecting to a remote Volca server
 data RemoteConfig = RemoteConfig
     { rcBaseUrl :: String
     , rcAuth :: Maybe String
@@ -819,7 +819,7 @@ apiRequest mgr rc reqMethod path mBody = do
 -- | Format HTTP exceptions into user-friendly messages
 formatHttpError :: String -> HttpException -> String
 formatHttpError baseUrl (HttpExceptionRequest _ (ConnectionFailure _)) =
-    "Cannot connect to VoLCA server at "
+    "Cannot connect to Volca server at "
         ++ baseUrl
         ++ "\nStart it with: volca --config volca.toml server"
 formatHttpError _ (HttpExceptionRequest _ content) =

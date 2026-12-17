@@ -367,7 +367,7 @@ data Line = Line
     , lnUnit :: !UUID
     , lnAmount :: !Double
     , lnFormula :: !(Maybe Text)
-    -- ^ The formula of 'lnAmount', in VoLCA's language, when the line has one that gives it
+    -- ^ The formula of 'lnAmount', in Volca's language, when the line has one that gives it
     , lnOutcome :: !Outcome
     }
 
@@ -413,7 +413,7 @@ settleOver known qs = Expr.settle Expr.OpenLca (M.union given known) calculated
     calculated :: [(Text, Text)]
     calculated = [(T.toLower (P.paName q), f) | q <- qs, P.Calculated f _ <- [P.paValue q]]
 
-{- | A parameter as the engine keeps it, valued as settled; a formula VoLCA's
+{- | A parameter as the engine keeps it, valued as settled; a formula Volca's
 language cannot write leaves its value alone.
 -}
 parameter :: M.Map Text Double -> P.Parameter -> Parameter
@@ -487,7 +487,7 @@ readLine cx p env at raw = do
     pkg :: P.Package
     pkg = cxPackage cx
 
-{- | A line's formula in VoLCA's language and in the flow's reference unit,
+{- | A line's formula in Volca's language and in the flow's reference unit,
 when it gives the line's amount there.
 -}
 lineFormula :: M.Map Text Double -> Double -> Text -> Double -> Maybe Text

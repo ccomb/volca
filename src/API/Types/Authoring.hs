@@ -256,7 +256,7 @@ data SetSupplierAPI = SetSupplierAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetSupplierAPI)
 
--- | The lines to give a formula, and the formula, in VoLCA's language; none drops it and keeps the amount.
+-- | The lines to give a formula, and the formula, in Volca's language; none drops it and keeps the amount.
 data SetFormulaAPI = SetFormulaAPI
     { sfSelect :: ExchangeSelectorAPI
     , sfFormula :: Maybe Text
@@ -298,7 +298,7 @@ data SetWetMassAPI = SetWetMassAPI
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetWetMassAPI)
 
 {- | A parameter of the activity to add, or to replace under the same spelling:
-a value, or a formula in VoLCA's language whose value the engine computes.
+a value, or a formula in Volca's language whose value the engine computes.
 -}
 data SetParameterAPI = SetParameterAPI
     { spName :: Text

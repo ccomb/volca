@@ -153,7 +153,7 @@ data Required
     deriving (Eq, Show)
 
 {- | A database a package links to, by its name in the engine that packaged
-it, which another VoLCA finds it by when it holds no database of its release.
+it, which another Volca finds it by when it holds no database of its release.
 -}
 data Dependency = Dependency
     { dpName :: !Text
@@ -163,7 +163,7 @@ data Dependency = Dependency
 
 {- | What the description of a packaged database says, whichever package it
 is: the database's data written for a software ('Flat'), or the journal
-another VoLCA makes it again from ('Replay').
+another Volca makes it again from ('Replay').
 -}
 data CrateInput = CrateInput
     { ciName :: !Text
@@ -188,7 +188,7 @@ data Flat = Flat
     -- ^ The software the export was written for, by its display name
     }
 
-{- | A package for another VoLCA to make the database again, with its history:
+{- | A package for another Volca to make the database again, with its history:
 its journal, and the relink mapping it was loaded with, as the engine keeps
 it. No data written in a format: the journal is the database.
 -}
@@ -529,7 +529,7 @@ cratePreview name input flat =
     noteLine note = escaped (enSentence note) <> T.concat (htmlList (map escaped (enItems note)) "")
 
 {- | The page a person opens first in a work package: what it is for, and how
-another VoLCA makes the database again from it.
+another Volca makes the database again from it.
 -}
 workPreview :: CrateInput -> Replay -> Text
 workPreview input replay =
@@ -537,21 +537,21 @@ workPreview input replay =
   where
     beside :: [Text]
     beside =
-        ["<li><code>" <> T.pack journalFile <> "</code>: every change, as VoLCA replays them.</li>"]
+        ["<li><code>" <> T.pack journalFile <> "</code>: every change, as Volca replays them.</li>"]
             <> changesLine input
             <> ["<li><code>" <> T.pack relinkFile <> "</code>: the suppliers the database is relinked to, after its changes.</li>" | Just _ <- [rpRelink replay]]
             <> ["<li><code>" <> T.pack originalFolder <> "/</code>: the files of " <> escaped (ogDisplayName files) <> ", which its history replays on, as they were read.</li>" | Just files <- [carriedOf replay]]
             <> ["<li>Its saved scenarios are not in it.</li>" | rpScenariosLeft replay]
 
     intro :: Text
-    intro = "<p>A work package: import it in VoLCA, and VoLCA makes the database again with its history, " <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
+    intro = "<p>A work package: import it in Volca, and Volca makes the database again with its history, " <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
 
     replaysOn :: Text
     replaysOn = case shReplays (rpJournal replay) of
         OnNothing -> "from an empty database"
         OnOriginal files
-            | Just _ <- frCarried files -> "on the files of " <> escaped (frOriginal files) <> ", which it carries, unless the importing VoLCA holds the same release"
-            | otherwise -> "on the files of " <> escaped (frOriginal files) <> ", which the importing VoLCA must hold"
+            | Just _ <- frCarried files -> "on the files of " <> escaped (frOriginal files) <> ", which it carries, unless the importing Volca holds the same release"
+            | otherwise -> "on the files of " <> escaped (frOriginal files) <> ", which the importing Volca must hold"
 
 -- | The line saying what a package's changes report lists, for a modified database.
 changesLine :: CrateInput -> [Text]
@@ -633,7 +633,7 @@ packageExport name input flat extent payload = zipStreamed (ciPublished input) e
     step :: BS.ByteString -> Measuring -> Measuring
     step chunk (Measuring context size) = Measuring (hashUpdate context chunk) (size + fromIntegral (BS.length chunk))
 
-{- | A work package, for another VoLCA to make the database again with its
+{- | A work package, for another Volca to make the database again with its
 history: its journal, its changes report, its relink mapping and a first page,
 each small and known before the zip is; then the original's files when it
 carries them, read from disk as they pass, each measured on its way; then the
@@ -767,7 +767,7 @@ workMetadata input replay measured =
     said :: FilePath -> [(A.Key, Value)]
     said path
         | path == journalFile =
-            [ "description" .= ("The journal of changes this database is made of, one line per change, as VoLCA writes it. Replayed on " <> replayedOn <> ", then relinked by " <> T.pack relinkFile <> " when the package holds one, it makes the database again, with its history." :: Text)
+            [ "description" .= ("The journal of changes this database is made of, one line per change, as Volca writes it. Replayed on " <> replayedOn <> ", then relinked by " <> T.pack relinkFile <> " when the package holds one, it makes the database again, with its history." :: Text)
             , "creator" .= ref engineId
             ]
                 <> ["isBasedOn" .= ref originalId | Just _ <- [filesRead]]
@@ -818,7 +818,7 @@ rootFields input sentence =
     modified :: Changes -> Text
     modified changes =
         ciName input
-            <> maybe ", written in VoLCA from an empty database. " modifiedFrom (chOriginal changes)
+            <> maybe ", written in Volca from an empty database. " modifiedFrom (chOriginal changes)
             <> T.pack changesFile
             <> " lists every change and its reason."
 
@@ -967,7 +967,7 @@ engineEntity version =
     object
         [ "@id" .= engineId
         , "@type" .= ("SoftwareApplication" :: Text)
-        , "name" .= ("VoLCA" :: Text)
+        , "name" .= ("Volca" :: Text)
         , "url" .= ("https://volca.run" :: Text)
         , "softwareVersion" .= version
         ]
@@ -1075,7 +1075,7 @@ data Package = Package
     }
 
 {- | A package as uploaded: a database's data for any software, or a work
-package another VoLCA made for this one to make the database again.
+package another Volca made for this one to make the database again.
 -}
 data Opened
     = DataPackage !Package

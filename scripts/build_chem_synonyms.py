@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build chem_synonyms.csv from PubChem for CAS numbers found in VoLCA databases.
+"""Build chem_synonyms.csv from PubChem for CAS numbers found in Volca databases.
 
 Output format (semicolon-delimited; SimaPro-CSV style):
 

@@ -30,7 +30,7 @@ def _numpy() -> Any:
 
 
 def _functions(np: Any) -> dict[tuple[str, int], Callable[..., Any]]:
-    """VoLCA's functions, by the name or operator a tree spells them with and their number of arguments."""
+    """Volca's functions, by the name or operator a tree spells them with and their number of arguments."""
 
     def truth(holds: Any) -> Any:
         return np.where(holds, 1.0, 0.0)

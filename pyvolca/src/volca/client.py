@@ -1,4 +1,4 @@
-"""HTTP client for the VoLCA HTTP API, dispatched by OpenAPI operationId.
+"""HTTP client for the Volca HTTP API, dispatched by OpenAPI operationId.
 
 Design
 ------
@@ -26,7 +26,7 @@ against a list of candidate wire names:
   3. snake_case → kebab-case (``min_quantity`` → ``min-quantity``)
 
 and picks the first that matches a spec parameter. Unknown kwargs raise
-``VoLCAError`` so typos are caught at call time.
+``VolcaError`` so typos are caught at call time.
 
 Substitutions and parameter values
 ----------------------------------
@@ -142,13 +142,17 @@ from . import _compat
 from .compare_scores import CategoryPair, DatabaseScoreComparison, MethodComparison, join, pair_categories, scale_to_left
 
 
-class VoLCAError(Exception):
-    """Error from the VoLCA API."""
+class VolcaError(Exception):
+    """Error from the Volca API."""
 
     def __init__(self, message: str, status_code: int | None = None, body: str = ""):
         self.status_code = status_code
         self.body = body
         super().__init__(message)
+
+
+# The name up to pyvolca 0.16, kept so that a script that catches it still runs.
+VoLCAError = VolcaError
 
 
 class ExportNoteWarning(UserWarning):
@@ -208,7 +212,7 @@ CHAIN_REFUSED_PREFIX = "Refused: the chain of "
 """How the engine's refusal of a chain begins (``chainRefusedPrefix``)."""
 
 
-class ChainRefused(VoLCAError):
+class ChainRefused(VolcaError):
     """The engine refused a calculation that sums a process's chain: the chain
     reaches inputs that only a database not loaded would supply, and a score
     would count them as zero (wire revision 124). The message names the main
@@ -300,7 +304,7 @@ _REF_DATA_KINDS = frozenset(get_args(RefDataKind))
 def _ref_kind(kind: str) -> str:
     """Validate a reference-data ``kind``, or raise before any request."""
     if kind not in _REF_DATA_KINDS:
-        raise VoLCAError(
+        raise VolcaError(
             f"unknown reference data kind: {kind!r} "
             f"(expected {'|'.join(sorted(_REF_DATA_KINDS))})"
         )
@@ -345,17 +349,17 @@ def _coerce_class_filter(c: dict | tuple) -> dict:
     the tuple's third place, and means ``exact`` or ``contains``; an entry that
     gives both it and a mode is ambiguous and refused. With neither, the mode
     is ``contains``. The wire always carries the mode, never the flag.
-    Raises VoLCAError on a malformed entry rather than silently dropping fields.
+    Raises VolcaError on a malformed entry rather than silently dropping fields.
     """
     if isinstance(c, dict):
         missing = {"system", "value"} - set(c)
         if missing:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Classification filter missing keys: {sorted(missing)}. "
                 "Expected {'system', 'value', 'mode'?}."
             )
         if "mode" in c and "exact" in c:
-            raise VoLCAError(
+            raise VolcaError(
                 "Classification filter gives both mode and exact: say it with "
                 "mode or exact, not both."
             )
@@ -363,7 +367,7 @@ def _coerce_class_filter(c: dict | tuple) -> dict:
         return {"system": c["system"], "value": c["value"], "mode": mode}
     if isinstance(c, (tuple, list)):
         if len(c) not in (2, 3):
-            raise VoLCAError(
+            raise VolcaError(
                 f"Classification filter tuple must be (system, value[, mode]); "
                 f"got {len(c)} items."
             )
@@ -371,7 +375,7 @@ def _coerce_class_filter(c: dict | tuple) -> dict:
         third = c[2] if len(c) == 3 else False
         mode = _mode_word(third) if isinstance(third, bool) else third
         return {"system": system, "value": value, "mode": mode}
-    raise VoLCAError(
+    raise VolcaError(
         f"Classification filter must be a dict or tuple, got {type(c).__name__}."
     )
 
@@ -388,7 +392,7 @@ def _resolve_page_args(
     leaves it off the request entirely so the engine applies its own
     default page size (matching what the web UI gets).
 
-    Raises VoLCAError if the kwargs combination cannot map to a single
+    Raises VolcaError if the kwargs combination cannot map to a single
     unambiguous ``(offset, limit)``. The page-style and wire-style families
     cannot mix, and ``page=N`` without ``page_size`` is rejected: we refuse
     to fabricate a page size, since assuming one would silently misalign
@@ -397,19 +401,19 @@ def _resolve_page_args(
     page_style = page is not None or page_size is not None
     wire_style = offset is not None  # bare `limit=N` is just a cap, not pagination
     if page_style and wire_style:
-        raise VoLCAError(
+        raise VolcaError(
             "Mix of page-style (page=, page_size=) and wire-style (offset=) "
             "pagination kwargs. Use one or the other."
         )
     if page is not None and page_size is None:
-        raise VoLCAError(
+        raise VolcaError(
             "page=N requires an explicit page_size=M: offset cannot be derived "
             "from page alone without committing to a page size."
         )
     if page is not None and page < 1:
-        raise VoLCAError(f"page must be >= 1, got {page}")
+        raise VolcaError(f"page must be >= 1, got {page}")
     if page_size is not None and page_size < 1:
-        raise VoLCAError(f"page_size must be >= 1, got {page_size}")
+        raise VolcaError(f"page_size must be >= 1, got {page_size}")
     if page_style:
         # page_size alone (no page=) means "page 1 with this size".
         return page_size, ((page or 1) - 1) * (page_size or 0)
@@ -442,7 +446,7 @@ def _substitution_body(
         # ``"comsumer"`` fail with a clear error rather than at the engine.
         missing = {"from", "to"} - set(s)
         if missing:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Substitution dict missing keys: {sorted(missing)}. "
                 "Use a Substitution(from_pid=, to_pid=, consumer=) instead."
             )
@@ -547,7 +551,7 @@ def _part_body(groups: list[Group], attribution: AttributionLike | None, group: 
 
 
 class Client:
-    """HTTP client for the VoLCA HTTP API.
+    """HTTP client for the Volca HTTP API.
 
     Usage::
 
@@ -569,7 +573,7 @@ class Client:
         db: str = "",
         password: str = "",
     ):
-        """Build a client targeting one VoLCA server and one default database.
+        """Build a client targeting one Volca server and one default database.
 
         Args:
             base_url: Server URL (no trailing slash needed).
@@ -639,7 +643,7 @@ class Client:
         wire = self._server_wire
         if wire is None or wire < minimum:
             spoken = "pre-1" if wire is None else str(wire)
-            raise VoLCAError(
+            raise VolcaError(
                 f"{feature} needs engine wire revision >= {minimum}; this "
                 f"engine speaks wire {spoken}. Upgrade the engine to "
                 f">= v{engine_hint}."
@@ -699,7 +703,7 @@ class Client:
         ambiguous name is an error naming the candidates, never a guess.
         """
         if not isinstance(method_id, str):
-            raise VoLCAError(
+            raise VolcaError(
                 "method_id must be a method UUID or a method name, got "
                 f"{type(method_id).__name__}."
             )
@@ -725,13 +729,13 @@ class Client:
             hits = match(self._loaded_methods(refresh=True))
         if not hits:
             where = "" if collection is None else f" in collection {collection!r}"
-            raise VoLCAError(
+            raise VolcaError(
                 f"No loaded method named or identified by {method_id!r}{where}. "
                 "See list_methods()."
             )
         if len({(m.collection, m.id) for m in hits}) > 1:
             candidates = ", ".join(sorted(f"{m.collection}/{m.id}" for m in hits))
-            raise VoLCAError(
+            raise VolcaError(
                 f"{method_id!r} matches several loaded methods ({candidates}). "
                 "Pass collection= to choose one."
             )
@@ -767,11 +771,11 @@ class Client:
         if len(names) == 1:
             return names[0]
         if not names:
-            raise VoLCAError(
+            raise VolcaError(
                 "No loaded collection carries a method. See "
                 "list_method_collections() and load_method_collection()."
             )
-        raise VoLCAError(
+        raise VolcaError(
             f"Several method collections are loaded ({', '.join(names)}); "
             "pass collection= to choose one."
         )
@@ -805,7 +809,7 @@ class Client:
         ops = self._load_operations()
         op = ops.get(operation_id)
         if op is None:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Unknown operationId {operation_id!r} (not in OpenAPI spec). "
                 f"Is the engine outdated, or does this operation only exist in MCP?"
             )
@@ -814,7 +818,7 @@ class Client:
         # the caller didn't pass it explicitly.
         if "dbName" in op.path_params and "db_name" not in kwargs and "dbName" not in kwargs:
             if not self.db:
-                raise VoLCAError(
+                raise VolcaError(
                     f"Operation {operation_id!r} requires a database but "
                     f"Client(db=...) is empty. Pass db_name= explicitly or "
                     f"construct the client with db=...."
@@ -846,7 +850,7 @@ class Client:
                     query_values.append((wire_name, formatted))
 
         if unknown:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Operation {operation_id!r} got unknown kwargs: {sorted(unknown)}. "
                 f"Accepted parameters: path={sorted(op.path_params)}, "
                 f"query={sorted(op.query_params)}."
@@ -856,7 +860,7 @@ class Client:
         # is a bug in the calling wrapper, but surface it clearly.
         missing_path = [p for p in op.path_params if p not in path_values]
         if missing_path:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Operation {operation_id!r} missing required path captures: "
                 f"{missing_path}"
             )
@@ -874,7 +878,7 @@ class Client:
             method = "POST"
             body = _substitution_body(substitutions, parameters)
         elif body is not None and method not in ("POST", "PUT"):
-            raise VoLCAError(
+            raise VolcaError(
                 f"operation {operation_id!r} is {method} and takes no JSON body"
             )
 
@@ -888,7 +892,7 @@ class Client:
         elif method == "PUT":
             r = self._session.put(url, params=query_values, json=body or {})
         else:
-            raise VoLCAError(f"Unsupported HTTP method {method!r} for {operation_id!r}")
+            raise VolcaError(f"Unsupported HTTP method {method!r} for {operation_id!r}")
 
         return self._json(r)
 
@@ -903,13 +907,13 @@ class Client:
             if r.status_code == 422 and r.text.startswith(CHAIN_REFUSED_PREFIX):
                 raise ChainRefused(r.text, status_code=r.status_code, body=r.text) from None
             body = r.text[:200]
-            raise VoLCAError(
+            raise VolcaError(
                 f"{r.status_code} {r.reason} for {r.request.method} {r.url}: {body}",
                 status_code=r.status_code,
                 body=r.text,
             ) from None
         if not r.content:
-            raise VoLCAError(
+            raise VolcaError(
                 f"Empty response for {r.request.method} {r.url} (status {r.status_code})",
                 status_code=r.status_code,
                 body="",
@@ -926,7 +930,7 @@ class Client:
                     )
                 else:
                     hint = " (got HTML: is the URL correct?)"
-            raise VoLCAError(
+            raise VolcaError(
                 f"Non-JSON response for {r.request.method} {r.url} "
                 f"(status {r.status_code}){hint}",
                 status_code=r.status_code,
@@ -1029,7 +1033,7 @@ class Client:
         root = self._db(db_name)
         databases = {d.name: d for d in self.list_databases()}
         if root not in databases:
-            raise VoLCAError(f"Database not found: {root}")
+            raise VolcaError(f"Database not found: {root}")
         pending, seen, terms = [root], set(), {}
         while pending:
             name = pending.pop(0)
@@ -1110,7 +1114,7 @@ class Client:
         self._require_wire(85, "derive_database", engine_hint="0.16.0")
         if allocation is not None:
             if allocation != "none":
-                raise VoLCAError(
+                raise VolcaError(
                     f"derive_database: {allocation} is no longer read from the files: "
                     "derive a parent with parent=True, then a child from it with a system_model"
                 )
@@ -1122,7 +1126,7 @@ class Client:
             )
             parent = True
         if parent == (system_model is not None):
-            raise VoLCAError("derive_database: give parent=True or a system_model, one of the two")
+            raise VolcaError("derive_database: give parent=True or a system_model, one of the two")
         if isinstance(system_model, Path):
             system_model = system_model.read_text(encoding="utf-8")
         body = {"parent": True} if parent else {"systemModel": system_model}
@@ -1183,18 +1187,18 @@ class Client:
     # load_database / unload_database above.
     #
     # An engine older than wire revision 51 reports failures in-band with
-    # HTTP 200, so _require_success surfaces those as VoLCAError rather than
+    # HTTP 200, so _require_success surfaces those as VolcaError rather than
     # letting a failed call look like a success.
 
     def _db(self, db_name: str | None) -> str:
         """Resolve the target database, falling back to ``self.db``.
 
-        Raises VoLCAError when neither an explicit ``db_name`` nor a
+        Raises VolcaError when neither an explicit ``db_name`` nor a
         client-level default is available, and never silently targets ``""``.
         """
         name = db_name or self.db
         if not name:
-            raise VoLCAError(
+            raise VolcaError(
                 "No database specified and Client(db=...) is empty. "
                 "Pass db_name= or construct the client with db=...."
             )
@@ -1202,7 +1206,7 @@ class Client:
 
     @staticmethod
     def _require_success(payload: dict, action: str) -> dict:
-        """Raise VoLCAError if the engine reported an in-band failure.
+        """Raise VolcaError if the engine reported an in-band failure.
 
         An engine older than wire revision 51 answers a failure with HTTP 200
         and ``{"success": false, "message": ...}``, or ``{"tag": "LoadFailed",
@@ -1210,11 +1214,11 @@ class Client:
         Newer engines answer an HTTP error, which ``_json`` already raises on.
         """
         if payload.get("success") is False:
-            raise VoLCAError(
+            raise VolcaError(
                 f"{action} failed: {payload.get('message', 'no message')}"
             )
         if payload.get("tag") == "LoadFailed":
-            raise VoLCAError(f"{action} failed: {payload.get('error', 'no message')}")
+            raise VolcaError(f"{action} failed: {payload.get('error', 'no message')}")
         return payload
 
     def _upload(
@@ -1235,7 +1239,7 @@ class Client:
         body shape.
 
         A rejection (missing name, plan cap reached, file too large,
-        extraction failure) raises VoLCAError, whether the engine answers it
+        extraction failure) raises VolcaError, whether the engine answers it
         with an HTTP error or, before wire revision 51, in-band.
         """
         params: dict = {"name": name, **(extra_params or {})}
@@ -1259,7 +1263,7 @@ class Client:
 
         ``new_name`` is a path segment; the source defaults to ``self.db``.
         Returns the engine's ``ActivateResponse`` dict
-        (``{"success", "message", "database"?}``). Raises VoLCAError if the
+        (``{"success", "message", "database"?}``). Raises VolcaError if the
         engine refuses the copy.
         """
         src = self._db(db_name)
@@ -1322,7 +1326,7 @@ class Client:
         Returns the ``DeleteSelectionResponse`` dict (``{"success", "message",
         "deleted", "spared", "transient", "warnings"}``); ``spared`` counts the
         matched processes kept because the remaining ones use them. Raises
-        VoLCAError on ``success=false``.
+        VolcaError on ``success=false``.
 
         ``note`` says why, in a sentence: it is kept in the database's history
         (:meth:`database_history`) and in the changes report its export
@@ -1341,7 +1345,7 @@ class Client:
             or exclude_name
             or exclude_location
         ):
-            raise VoLCAError(
+            raise VolcaError(
                 "delete_activities: ids cannot be combined with the filter "
                 "arguments (name/location/product/classifications/exact) or "
                 "the exclusions (exclude_name/exclude_location)"
@@ -2125,7 +2129,7 @@ class Client:
         with its metadata.
 
         ``fmt`` is one of ``simapro|ecospold1|ecospold2|ilcd|brightway|openlca``,
-        validated client-side; an unknown value raises VoLCAError before any
+        validated client-side; an unknown value raises VolcaError before any
         request. ``openlca`` needs wire revision 61.
 
         The zip holds the LCA file at its root (a single file, or a zip for
@@ -2140,7 +2144,7 @@ class Client:
         an original's (see :attr:`DatabaseInfo.keeps_its_changes_report`; not
         one written from an empty database) keeps its metadata, which carry
         ``CHANGES.md``, the report of every change and its reason: pyvolca
-        asks for them anyway and warns that it did. For another VoLCA to make
+        asks for them anyway and warns that it did. For another Volca to make
         the database again with its history, see :meth:`package_database`. ``package="ro-crate"``
         asks for the default by name, with a :class:`DeprecationWarning`; it
         keeps working until pyvolca 1.0 removes it.
@@ -2174,12 +2178,12 @@ class Client:
         itself arrives in the ``X-Volca-Export-Report`` response header and is
         surfaced through :mod:`warnings`, one :class:`ExportNoteWarning` per
         note with its level (an engine before wire revision 134 sends only
-        ``X-Volca-Export-Warnings``, surfaced line by line). Raises VoLCAError on an HTTP error, a 403 when the
+        ``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when the
         database's ``licence`` refuses downloads.
         """
         fmt_norm = fmt.strip().lower()
         if fmt_norm not in _EXPORT_FORMATS:
-            raise VoLCAError(
+            raise VolcaError(
                 f"unknown export format: {fmt!r} "
                 f"(expected {'|'.join(sorted(_EXPORT_FORMATS))})"
             )
@@ -2192,15 +2196,15 @@ class Client:
                 stacklevel=2,
             )
             if package.strip().lower() != "ro-crate":
-                raise VoLCAError(f"unknown package: {package!r} (expected ro-crate)")
+                raise VolcaError(f"unknown package: {package!r} (expected ro-crate)")
             if not metadata:
-                raise VoLCAError(
+                raise VolcaError(
                     "ask either package or metadata=False, not both: the first asks "
                     "for the export with its metadata, the second for the file alone"
                 )
         targets = _flows_targets(flows_like)
         if fmt_norm != "ilcd" and (aggregates is not None or declarations is not None):
-            raise VoLCAError("aggregates and declarations are written by the ILCD export only")
+            raise VolcaError("aggregates and declarations are written by the ILCD export only")
         if targets:
             self._require_wire(131 if len(targets) == 1 else 133, "export_database(flows_like=...)", engine_hint="0.20.0")
         if software is not None:
@@ -2242,7 +2246,7 @@ class Client:
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"export_database failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}"
             )
@@ -2250,7 +2254,7 @@ class Client:
         return resp.content
 
     def package_database(self, db_name: str | None = None, include_original: bool = False) -> bytes:
-        """The package of a loaded database for another VoLCA, which makes it
+        """The package of a loaded database for another Volca, which makes it
         again with its history, returned as the bytes of a zip.
 
         It holds ``journal.jsonl``, every change byte for byte as the engine
@@ -2262,11 +2266,11 @@ class Client:
         software. Needs wire revision 149.
 
         With ``include_original``, it also carries the files of that original
-        under ``original/``, as they were read, each by its digest: a VoLCA
+        under ``original/``, as they were read, each by its digest: a Volca
         holding no database of the original's release makes one of them.
         Needs wire revision 154.
 
-        Raises VoLCAError on an HTTP error: a 400 for a database that records
+        Raises VolcaError on an HTTP error: a 400 for a database that records
         no change or is divided by a system model, which
         :attr:`DatabaseInfo.package_refusal` says before asking, or for an
         original whose files cannot travel, which
@@ -2281,7 +2285,7 @@ class Client:
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"package_database failed (HTTP {resp.status_code}): {resp.text[:500]}"
             )
         return resp.content
@@ -2291,7 +2295,7 @@ class Client:
 
         ``path`` is one of the ``files`` a literature entry of the database's
         setup ``documentation`` lists, such as ``external_docs/report.pdf``;
-        only an ILCD package ships any. Raises VoLCAError on an HTTP error,
+        only an ILCD package ships any. Raises VolcaError on an HTTP error,
         a 404 when the documentation lists no such file or the package does
         not hold it, a 403 when the database's ``licence`` refuses downloads.
         """
@@ -2302,7 +2306,7 @@ class Client:
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"document_file failed (HTTP {resp.status_code}): {resp.text[:500]}"
             )
         return resp.content
@@ -2322,7 +2326,7 @@ class Client:
         licence refuses ``download`` answers :meth:`export_database` and
         :meth:`document_file` with a 403, and so does every copy of it.
         Returns the licence now in force, with the permissions it settles.
-        Raises VoLCAError on an HTTP error: a 409 for a database whose licence
+        Raises VolcaError on an HTTP error: a 409 for a database whose licence
         is written elsewhere, in the configuration file or on the source a
         copy reads.
         """
@@ -2330,7 +2334,7 @@ class Client:
         target = self._db(db_name)
         resp = self._session.put(f"{self.base_url}/api/v1/db/{target}/licence", json=licence)
         if resp.status_code >= 400:
-            raise VoLCAError(f"set_licence failed (HTTP {resp.status_code}): {resp.text[:500]}")
+            raise VolcaError(f"set_licence failed (HTTP {resp.status_code}): {resp.text[:500]}")
         return resp.json()
 
     def licences(self) -> list[dict]:
@@ -2368,7 +2372,7 @@ class Client:
         ``systemModels`` lists those its activities state); ``None`` clears
         it. A package exported from a database that links to this one names
         it by this release. Returns the release now declared. Raises
-        VoLCAError on an HTTP error: a 404 for an unknown database, a 409 for
+        VolcaError on an HTTP error: a 404 for an unknown database, a 409 for
         one the configuration file declares. Needs wire revision 48.
         """
         self._require_wire(48, "set_release", engine_hint="0.15.0")
@@ -2380,7 +2384,7 @@ class Client:
             headers={"Content-Type": "application/json"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(f"set_release failed (HTTP {resp.status_code}): {resp.text[:500]}")
+            raise VolcaError(f"set_release failed (HTTP {resp.status_code}): {resp.text[:500]}")
         return resp.json()
 
     def set_display_name(self, name: str, db_name: str | None = None) -> str:
@@ -2389,7 +2393,7 @@ class Client:
         on it keep.
 
         Returns the name kept, without the spaces around it. Raises
-        VoLCAError on an HTTP error: a 400 for a blank name, a 404 for an
+        VolcaError on an HTTP error: a 400 for a blank name, a 404 for an
         unknown database, a 409 for one the configuration file declares.
         Needs wire revision 92.
         """
@@ -2402,7 +2406,7 @@ class Client:
         or a blank text.
 
         Returns the description kept, without the spaces around it, or None.
-        Raises VoLCAError on an HTTP error: a 404 for an unknown database, a
+        Raises VolcaError on an HTTP error: a 404 for an unknown database, a
         409 for one the configuration file declares. Needs wire revision 94.
         """
         self._require_wire(94, "set_description", engine_hint="0.16.1")
@@ -2414,7 +2418,7 @@ class Client:
 
         ``release`` is one of the releases the setup's ``requiredReleases``
         lists, as it lists it. Returns the setup as it now links (see
-        :meth:`get_setup`). Raises VoLCAError on an HTTP error: a 404 for an
+        :meth:`get_setup`). Raises VolcaError on an HTTP error: a 404 for an
         unknown database or a release it does not require, a 409 for a
         database already loaded with the links it has. Needs wire revision 50.
         """
@@ -2437,7 +2441,7 @@ class Client:
         ``activityName``, ``productName`` and ``location`` the database gives
         the process, wire revision 54), ``reader`` and ``counted``, the
         releases the computation is counted for, each with what its publisher
-        sees; ``more`` says more lines wait after these. Raises VoLCAError
+        sees; ``more`` says more lines wait after these. Raises VolcaError
         with a 404 on an engine that keeps no log. Needs wire revision 53.
         """
         self._require_wire(53, "usage", engine_hint="0.15.0")
@@ -2447,7 +2451,7 @@ class Client:
         """Forget the usage lines collected, up to ``seq`` ``through``.
 
         ``boot`` is the one :meth:`usage` returned; a cursor from another
-        start of the engine raises VoLCAError with a 409. Needs wire
+        start of the engine raises VolcaError with a 409. Needs wire
         revision 53.
         """
         self._require_wire(53, "forget_usage", engine_hint="0.15.0")
@@ -2455,7 +2459,7 @@ class Client:
             f"{self.base_url}/api/v1/usage", params={"boot": boot, "through": through}
         )
         if resp.status_code >= 400:
-            raise VoLCAError(f"forget_usage failed (HTTP {resp.status_code}): {resp.text[:500]}")
+            raise VolcaError(f"forget_usage failed (HTTP {resp.status_code}): {resp.text[:500]}")
 
     def export_to_file(
         self,
@@ -2475,16 +2479,16 @@ class Client:
 
         A database whose data modify an original's exports only with its
         metadata, and an export under other flow names comes with its renaming
-        report, so ``metadata=False`` on either raises VoLCAError rather than
+        report, so ``metadata=False`` on either raises VolcaError rather than
         write a zip under the file's name."""
         target = self._db(db_name)
         if not metadata and self._keeps_its_changes_report(target):
-            raise VoLCAError(
+            raise VolcaError(
                 f"{target} modifies an original's data: it exports only with its metadata, which carry its "
                 f"changes report, so {out_path} would hold a zip, not the file alone"
             )
         if not metadata and flows_like is not None:
-            raise VoLCAError(
+            raise VolcaError(
                 f"an export under other flow names comes with its renaming report, "
                 f"so {out_path} would hold a zip, not the file alone: ask for its metadata"
             )
@@ -2567,7 +2571,7 @@ class Client:
         dependencies with :meth:`add_dependency`, and call
         :meth:`finalize_database` to build matrices and load it.
 
-        Raises VoLCAError on any rejection (uploads disabled on the plan, size
+        Raises VolcaError on any rejection (uploads disabled on the plan, size
         cap exceeded, unreadable archive).
         """
         return self._upload(
@@ -2584,7 +2588,7 @@ class Client:
         loaded database every time instead of re-uploading. A match that is
         already loaded, even partially linked, is left untouched.
 
-        A staged copy that is not ready to finalize raises VoLCAError naming
+        A staged copy that is not ready to finalize raises VolcaError naming
         the blocker (missing suppliers, no activities parsed); fix it with
         :meth:`add_dependency` or :meth:`set_data_path`, then
         :meth:`finalize_database`. The gate also holds on re-runs: an upload
@@ -2593,7 +2597,7 @@ class Client:
         """
         if name is None:
             if isinstance(source, bytes):
-                raise VoLCAError(
+                raise VolcaError(
                     "ensure_database: name= is required when source is bytes"
                 )
             name = Path(source).stem
@@ -2623,7 +2627,7 @@ class Client:
         """
         try:
             setup = self.get_setup(slug)
-        except VoLCAError as err:
+        except VolcaError as err:
             if err.status_code != 404:
                 raise
             self.load_database(slug)
@@ -2648,7 +2652,7 @@ class Client:
                 f"{setup.get('unresolvedLinks')} unresolved links; "
                 "inspect get_setup"
             )
-        raise VoLCAError(
+        raise VolcaError(
             f"ensure_database: {name!r} (slug {slug!r}) is not ready to "
             f"finalize: {blocker}."
         )
@@ -2704,7 +2708,7 @@ class Client:
         """Build matrices for a staged database and load it (``ActivateResponse``).
 
         Call after dependencies resolve (:meth:`get_setup` reports
-        ``isReady``). Raises VoLCAError if the engine refuses it (e.g.
+        ``isReady``). Raises VolcaError if the engine refuses it (e.g.
         unresolved suppliers).
         """
         target = self._db(db_name)
@@ -2716,7 +2720,7 @@ class Client:
     def delete_database(self, db_name: str | None = None) -> dict:
         """Delete a database entirely: unload it and remove its uploaded files.
 
-        Returns the ``ActivateResponse`` dict; raises VoLCAError if the
+        Returns the ``ActivateResponse`` dict; raises VolcaError if the
         engine refuses it.
         """
         target = self._db(db_name)
@@ -2857,7 +2861,7 @@ class Client:
             ``{name: matches}`` for every input name, in input order.
         """
         if by not in ("name", "product"):
-            raise VoLCAError(f"by= must be 'name' or 'product', got {by!r}")
+            raise VolcaError(f"by= must be 'name' or 'product', got {by!r}")
         unique = list(dict.fromkeys(names))
         if not unique:
             return {}
@@ -3591,7 +3595,7 @@ class Client:
         this wrapper bypasses ``_call`` and builds the URL itself.
         """
         if not self.db:
-            raise VoLCAError(
+            raise VolcaError(
                 "get_impacts_batch requires a database; construct Client(db=...)."
             )
         collection = self._resolve_collection(collection)
@@ -3742,12 +3746,12 @@ class Client:
         set declared with a ``total`` formula, ``"ECS Single score"`` for one
         built with :meth:`create_scoring_set`. The ids go in batches of ``chunk`` (a hosted engine caps a
         batch), ``workers`` at a time. ``exclude_long_term`` is as in
-        :meth:`score_activities`. Raises VoLCAError naming every id the
+        :meth:`score_activities`. Raises VolcaError naming every id the
         engine did not score.
         """
         rows, unscored = self._scored_rows(process_ids, collection, chunk=chunk, workers=workers, exclude_long_term=exclude_long_term)
         if unscored:
-            raise VoLCAError(f"the engine did not score {unscored}")
+            raise VolcaError(f"the engine did not score {unscored}")
         return rows
 
     def _scored_rows(
@@ -3802,7 +3806,7 @@ class Client:
         are as in :meth:`score_table`. Refuses one collection compared with itself.
         """
         if left_collection == right_collection:
-            raise VoLCAError(f"{left_collection!r} compared with itself says nothing; name two collections")
+            raise VolcaError(f"{left_collection!r} compared with itself says nothing; name two collections")
         methods = self.list_methods()
         pairing = pair_categories(
             [m for m in methods if m.collection == left_collection],
@@ -3837,7 +3841,7 @@ class Client:
         self._require_wire(86, "compare_database_scores", engine_hint="0.16.1")
         database = self._db(None)
         if database == other_database:
-            raise VoLCAError(f"{database!r} compared with itself says nothing; name another database")
+            raise VolcaError(f"{database!r} compared with itself says nothing; name another database")
         collection = self._resolve_collection(collection)
         # Read before the long scoring, so a missing table fails at once.
         units = self.unit_table() if units is None else units
@@ -3891,7 +3895,7 @@ class Client:
             headers={"Accept": "text/csv"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"{what} failed (HTTP {resp.status_code}): {resp.text[:500]}",
                 status_code=resp.status_code,
                 body=resp.text,
@@ -4579,7 +4583,7 @@ class Client:
 
         ``source`` is a path to the method archive (or its raw ``bytes``).
         Same streamed-body + query-param shape as :meth:`upload_database`;
-        returns the ``UploadResponse`` dict and raises VoLCAError on rejection.
+        returns the ``UploadResponse`` dict and raises VolcaError on rejection.
 
         A workbook of characterization factors, one per row (``Method,
         Category, Indicator, Name, Compartment, Subcompartment, CF``), becomes
@@ -4610,12 +4614,12 @@ class Client:
         one method dataset per impact category plus its flow datasets).
         What the format cannot carry faithfully arrives in the
         ``X-Volca-Export-Report`` response header and is surfaced through
-        :mod:`warnings`, one :class:`ExportNoteWarning` per note. Raises VoLCAError
+        :mod:`warnings`, one :class:`ExportNoteWarning` per note. Raises VolcaError
         on an HTTP error, including a collection that is not loaded.
         """
         fmt_norm = fmt.strip().lower()
         if fmt_norm not in _METHOD_EXPORT_FORMATS:
-            raise VoLCAError(
+            raise VolcaError(
                 f"unknown method export format: {fmt!r} "
                 f"(expected {'|'.join(sorted(_METHOD_EXPORT_FORMATS))})"
             )
@@ -4625,7 +4629,7 @@ class Client:
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"export_method_collection failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}"
             )
@@ -4703,13 +4707,13 @@ class Client:
     def download_flow_synonyms(self, name: str) -> bytes:
         """Download a flow-synonyms set as its raw CSV bytes.
 
-        Raises VoLCAError on an HTTP error (e.g. the set does not exist).
+        Raises VolcaError on an HTTP error (e.g. the set does not exist).
         """
         resp = self._session.get(
             f"{self.base_url}/api/v1/flow-synonyms/{name}/download"
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"download_flow_synonyms failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}",
                 status_code=resp.status_code,
@@ -4720,14 +4724,14 @@ class Client:
     def download_units(self, name: str) -> bytes:
         """Download a unit table as its raw CSV bytes.
 
-        Raises VoLCAError on an HTTP error (e.g. the table does not exist).
+        Raises VolcaError on an HTTP error (e.g. the table does not exist).
         """
         self._require_wire(81, "download_units", engine_hint="0.16.0")
         resp = self._session.get(
             f"{self.base_url}/api/v1/units/{urllib.parse.quote(name, safe='')}/download"
         )
         if resp.status_code >= 400:
-            raise VoLCAError(
+            raise VolcaError(
                 f"download_units failed (HTTP {resp.status_code}): "
                 f"{resp.text[:500]}",
                 status_code=resp.status_code,
@@ -4894,5 +4898,5 @@ def _flows_targets(flows_like: FlowsTarget | Sequence[FlowsTarget] | None) -> tu
         return (flows_like,)
     targets = tuple(flows_like)
     if not targets:
-        raise VoLCAError("flows_like names at least one target")
+        raise VolcaError("flows_like names at least one target")
     return targets

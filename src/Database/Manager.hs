@@ -674,7 +674,7 @@ data DatabaseStatus = DatabaseStatus
     , dsLicence :: !Licence -- What it is served under, its source's for a copy
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
-    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another VoLCA; none when it has one
+    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another Volca; none when it has one
     , dsPackageOriginal :: !(Maybe PackageOriginal) -- The original its package replays on, when it has a package that replays on one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
@@ -734,8 +734,8 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsRelease"
             -- Before modifications were on the wire none was reported.
             <*> v .:? "dsModification" A..!= unmodified
-            -- Before the package for another VoLCA was on the wire no database had one.
-            <*> (fromMaybe (Just "This engine makes no package for another VoLCA.") <$> v A..:! "dsPackageRefusal")
+            -- Before the package for another Volca was on the wire no database had one.
+            <*> (fromMaybe (Just "This engine makes no package for another Volca.") <$> v A..:! "dsPackageRefusal")
             -- Before the original was on the wire no package could carry its files.
             <*> v .:? "dsPackageOriginal"
             -- Before the moment was on the wire none was known.
@@ -3706,7 +3706,7 @@ it was built from.
 engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
-{- | A database's work package, for another VoLCA to make it again with its
+{- | A database's work package, for another Volca to make it again with its
 history: its journal as written, what the journal replays on, the relink
 mapping its home keeps, and whether saved scenarios stay behind. Refused with
 the reason 'workRefusal' gives.
@@ -3720,7 +3720,7 @@ workPackage configs config = runExceptT $ do
     scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
     pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
 
-{- | A database's package for another VoLCA, as its status says it: why it
+{- | A database's package for another Volca, as its status says it: why it
 has none ('Left'), or the original its journal replays on, if it replays on
 one, with why its files cannot travel in the package when they cannot. A
 database has none when its journal records no change, so its files are the
@@ -3742,7 +3742,7 @@ packageOffer configs config =
 
 {- | Why an original's files cannot travel in a work package, if they cannot:
 they are not on this disk, or this engine's configuration corrects what they
-say, which another VoLCA would not do while the journal replays on the
+say, which another Volca would not do while the journal replays on the
 corrected data.
 -}
 carryRefusal :: DatabaseConfig -> IO (Maybe Text)
@@ -3751,7 +3751,7 @@ carryRefusal owner = do
     pure $
         if
             | not present -> Just ("The files of " <> dcDisplayName owner <> " are not on this engine's disk, only what was read from them: they cannot travel in its package.")
-            | corrected -> Just (dcDisplayName owner <> " is corrected by this engine's configuration (its amounts, locations or geography), which another VoLCA would not do: its history replays on the corrected data, and its files would travel without the corrections.")
+            | corrected -> Just (dcDisplayName owner <> " is corrected by this engine's configuration (its amounts, locations or geography), which another Volca would not do: its history replays on the corrected data, and its files would travel without the corrections.")
             | otherwise -> Nothing
   where
     corrected :: Bool
@@ -3865,7 +3865,7 @@ workHome configs config = runExceptT $ do
     pure (WorkHome home replays)
   where
     unchanged :: Text
-    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, VoLCA reads them."
+    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, Volca reads them."
 
     -- The files of the original, or nothing for a database its journal wrote whole, or a copy of one.
     journalReplays :: Either Text Replays

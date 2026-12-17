@@ -1,4 +1,4 @@
-"""Server lifecycle management for VoLCA."""
+"""Server lifecycle management for Volca."""
 
 import json
 import os
@@ -44,7 +44,7 @@ def declared_config(databases: Mapping[str, str | Path], methods: Mapping[str, s
 
 
 class Server:
-    """Manages the VoLCA server process.
+    """Manages the Volca server process.
 
     Usage::
 
@@ -67,7 +67,7 @@ class Server:
         databases: Mapping[str, str | Path] | None = None,
         methods: Mapping[str, str | Path] | None = None,
     ):
-        """Configure (but don't start) a managed VoLCA server.
+        """Configure (but don't start) a managed Volca server.
 
         Args:
             config: Path to the engine TOML, read for ``server.port`` and
@@ -264,7 +264,7 @@ class Server:
         raw = announced[0]
         port = int(raw) if raw.isdecimal() else 0
         if not 1 <= port <= 65535:
-            raise RuntimeError(f"VoLCA reported an invalid port: {raw}")
+            raise RuntimeError(f"Volca reported an invalid port: {raw}")
         self.port = port
 
     def start(self, idle_timeout: int = 1200, wait_timeout: int = 120) -> None:

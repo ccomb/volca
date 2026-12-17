@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | The formula languages: what each computes, how VoLCA's writes any of
+{- | The formula languages: what each computes, how Volca's writes any of
 them, and how calculated parameters get their values.
 -}
 module ExprSpec (spec) where
@@ -224,7 +224,7 @@ spec = do
             python [] "7 % 2" `shouldSatisfy` isUnreadable
         it "refuses a formula that gives no finite number, as Python raises" $
             unreadableNaming "finite" (python [] "1 / 0")
-        it "is written in VoLCA's language" $ do
+        it "is written in Volca's language" $ do
             translate Python "mass * (1 + loss)" `shouldBe` Right "mass * (1 + loss)"
             translate Python "x ** 2" `shouldBe` Right "x ^ 2"
             translate Python "a if c > 1 else b" `shouldBe` Right "if(c > 1; a; b)"
@@ -235,7 +235,7 @@ spec = do
             Expr.evaluate Volca M.empty "1/0" `shouldBe` Right (1 / 0)
             Expr.evaluate SimaPro M.empty "1/0" `shouldBe` Right (1 / 0)
 
-    describe "VoLCA's language" $ do
+    describe "Volca's language" $ do
         let volca env = Expr.evaluate Volca (M.fromList env)
         it "computes a scoring set's formulas as it always has: a sign below ^, ^ chaining from the right, log natural" $ do
             volca [] "-2^2" `shouldBe` Right (-4)
@@ -287,12 +287,12 @@ spec = do
                 `shouldBe` Right "[\"+\",[\"*\",[\"-\",2],\"yield\"],[\"if\",[\">\",\"a\",1],[\"sqrt\",\"b\"],0]]"
 
     describe "translate" $ do
-        it "writes SimaPro's functions by VoLCA's names, without its comment" $ do
+        it "writes SimaPro's functions by Volca's names, without its comment" $ do
             translate SimaPro "log(x)" `shouldBe` Right "log10(x)"
             translate SimaPro "round(x)" `shouldBe` Right "roundeven(x)"
             translate SimaPro "iff(a=1 and b<>2;1;0)" `shouldBe` Right "if(and(a = 1; b <> 2); 1; 0)"
             translate SimaPro "1*10^-3*50 // a note" `shouldBe` Right "1 * 10 ^ -3 * 50"
-        it "writes EcoSpold 2's log, IF and % in VoLCA's terms" $ do
+        it "writes EcoSpold 2's log, IF and % in Volca's terms" $ do
             translate (EcoSpold2 M.empty) "LOG(100)" `shouldBe` Right "log10(100)"
             translate (EcoSpold2 M.empty) "log(8;2)" `shouldBe` Right "log(8; 2)"
             translate (EcoSpold2 M.empty) "IF(RP;0.66)" `shouldBe` Right "if(RP; 0.66; 0)"
@@ -307,13 +307,13 @@ spec = do
         it "says a database without a unit conversion table has none, rather than lacking one pair" $
             translate (EcoSpold2 M.empty) "UnitConversion(1, 'kWh', 'MJ')"
                 `shouldSatisfy` either (T.isInfixOf "the database has no unit conversion table" . describeRefusal) (const False)
-        it "keeps openLCA's grouping of ^ and of a sign with the parentheses VoLCA needs" $ do
+        it "keeps openLCA's grouping of ^ and of a sign with the parentheses Volca needs" $ do
             translate OpenLca "-2^2" `shouldBe` Right "(-2) ^ 2"
             translate OpenLca "2^3^2" `shouldBe` Right "(2 ^ 3) ^ 2"
             translate OpenLca "if(a > 1 xor b > 1; 7 div 2; round(c))" `shouldBe` Right "if(xor(a > 1; b > 1); div(7; 2); round(c))"
             translate OpenLca "max()" `shouldBe` Right "0"
-        it "refuses a name VoLCA cannot write, by that name" $
-            translate OpenLca "$a * 2" `shouldBe` Left (Unreadable "VoLCA's formulas cannot write the name $a")
+        it "refuses a name Volca cannot write, by that name" $
+            translate OpenLca "$a * 2" `shouldBe` Left (Unreadable "Volca's formulas cannot write the name $a")
         it "puts a part in parentheses only when its reading needs them" $ do
             translate Volca "a - (b - c)" `shouldBe` Right "a - (b - c)"
             translate Volca "(a - b) - c" `shouldBe` Right "a - b - c"
@@ -325,7 +325,7 @@ spec = do
                 Expr.readFormula Volca (Expr.render f) === Right f
 
     describe "writtenIn" $ do
-        it "writes a formula by SimaPro's names for VoLCA's functions" $ do
+        it "writes a formula by SimaPro's names for Volca's functions" $ do
             Expr.writtenIn SimaPro "log10(x) + if(a > 1; 2; 3)" `shouldBe` Just "log(x) + iff(a > 1; 2; 3)"
             Expr.writtenIn SimaPro "roundeven(x) * asin(y)" `shouldBe` Just "round(x) * arcsin(y)"
             Expr.writtenIn SimaPro "and(a > 1; b) + 1" `shouldBe` Just "(a > 1 and b) + 1"
@@ -342,7 +342,7 @@ spec = do
         it "writes every function SimaPro names back by a name SimaPro reads" $
             forM_ ["abs", "sqr", "sqrt", "exp", "ln", "log", "trunc", "frac", "round", "ceil", "floor", "sin", "cos", "tan", "cotan", "arcsin", "arccos", "arctan", "sinh", "cosh", "tanh", "not"] $ \name ->
                 (Expr.writtenIn SimaPro =<< either (const Nothing) Just (translate SimaPro (name <> "(a)"))) `shouldSatisfy` (/= Nothing)
-        it "keeps VoLCA's grouping of ^ and of a sign in openLCA's" $ do
+        it "keeps Volca's grouping of ^ and of a sign in openLCA's" $ do
             Expr.writtenIn OpenLca "-2 ^ 2" `shouldBe` Just "-(2 ^ 2)"
             Expr.writtenIn OpenLca "2 ^ 3 ^ 2" `shouldBe` Just "2 ^ (3 ^ 2)"
             Expr.writtenIn OpenLca "if(xor(a > 1; b > 1); div(7; 2); mod(c; 2))" `shouldBe` Just "if(a > 1 xor b > 1; 7 div 2; c mod 2)"
@@ -379,7 +379,7 @@ spec = do
                 Expr.writtenIn Ilcd f `shouldBe` Nothing
         it "reserves a name in its case alone, as Brightway compares them" $
             Expr.writtenIn Python "Power * 2" `shouldBe` Just "Power * 2"
-        prop "writes every formula in VoLCA's language as it is" $
+        prop "writes every formula in Volca's language as it is" $
             forAll (sized formula) $ \f ->
                 Expr.writtenIn Volca (Expr.render f) === Just (Expr.render f)
         prop "writes a formula in SimaPro's, openLCA's or Python's language only when it computes the same there" $

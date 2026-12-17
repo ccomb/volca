@@ -267,7 +267,7 @@ slash-separated: after dropping the @Elementary flows@ root that openLCA's
 category tree prepends (a tree artifact, not a compartment), the first
 segment is the medium ('resource', 'air', 'water', …) and the rest is the
 subcompartment ('land', 'urban air close to ground', …). Without this,
-VoLCA's matcher cannot disambiguate DB flows that share a name across
+Volca's matcher cannot disambiguate DB flows that share a name across
 compartments (e.g. Agribalyse has 3 flows literally named
 @"Occupation, annual crop"@ in @resource@, @resource/land@, and
 @resource/biotic@; only the @resource/land@ one is what activities emit).
@@ -293,7 +293,7 @@ dropTreeRoot segs = segs
 
 {- | The flow's category path. The olca schema carries it as a plain string
 on the flow Ref (@"Elementary flows/Emission to air/unspecified"@) – the
-form a genuine openLCA export uses – while VoLCA's own exports write a
+form a genuine openLCA export uses – while Volca's own exports write a
 Category Ref object whose @name@ holds the same path.
 -}
 categoryPath :: KM.KeyMap Value -> Maybe Text
@@ -304,7 +304,7 @@ categoryPath flow =
 {- | Direction of one factor, most specific signal first:
 
 1. the factor's own @direction@ field – not in the olca schema (openLCA
-   ignores it on import) but written by VoLCA's own exporter, so a VoLCA
+   ignores it on import) but written by Volca's own exporter, so a Volca
    archive round-trips its directions exactly;
 2. the flow's category path – openLCA files carry no per-factor direction
    at all, but the path names the boundary side: a resource segment

@@ -1,4 +1,4 @@
-"""End-to-end smoke test against a running VoLCA engine.
+"""End-to-end smoke test against a running Volca engine.
 
 Skipped unless ``VOLCA_SMOKE_URL`` is set in the environment, pointing at
 a reachable engine. The test fetches the spec via HTTP, exercises the
@@ -66,6 +66,6 @@ def test_get_version_via_direct_call(live_client):
 
 
 def test_unknown_operation_surfaces_as_voLCAError(live_client):
-    from volca.client import VoLCAError
-    with pytest.raises(VoLCAError, match="Unknown operationId"):
+    from volca.client import VolcaError
+    with pytest.raises(VolcaError, match="Unknown operationId"):
         live_client.call("does_not_exist_anywhere")

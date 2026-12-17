@@ -242,7 +242,7 @@ type LCAAPI =
                 -- Export a loaded database, with its metadata unless asked without, streamed;
                 -- its notes travel percent-encoded in a response header too
                 :<|> "db" :> Capture "dbName" Text :> "export" :> ReqBody '[JSON] DatabaseExportRequest :> StreamPost NoFraming OctetStream (Headers DatabaseExportHeaders StreamedContent)
-                -- Package a database for another VoLCA, which makes it again with its history;
+                -- Package a database for another Volca, which makes it again with its history;
                 -- with ?original, the package carries the files of the original it replays on
                 :<|> "db" :> Capture "dbName" Text :> "package" :> QueryFlag "original" :> StreamPost NoFraming OctetStream (Headers '[Header "Content-Disposition" Text] StreamedContent)
                 -- A file a database ships with a literature entry, by the path
@@ -516,7 +516,7 @@ instance FromJSON LoginRequest where
 -- to avoid a circular dependency.
 instance ToSchema LoginRequest
 
-{- | The complete OpenAPI 3.0 specification for the VoLCA REST API.
+{- | The complete OpenAPI 3.0 specification for the Volca REST API.
 
 Built in two steps:
   1. 'toOpenApi' derives the structural spec from the 'LCAAPI' Servant type.
@@ -2369,7 +2369,7 @@ revision 151: the @score-difference@ route, why two processes' scores
 differ for one impact category, split onto their lines;
 revision 150: the @writtenAs@ of a probable miss, the names the method gives
 the substance, and the misses whose substance it writes under a synonym;
-revision 149: a database's package for another VoLCA, @db/{dbName}/package@, its
+revision 149: a database's package for another Volca, @db/{dbName}/package@, its
 journal, changes report and relink mapping without data written in a format, and
 the @packageRefusal@ of a database, why it has none; an export no longer carries
 the journal;

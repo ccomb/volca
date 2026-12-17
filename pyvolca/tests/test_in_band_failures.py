@@ -13,7 +13,7 @@ from unittest import mock
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 
 
 @pytest.fixture()
@@ -23,20 +23,20 @@ def client() -> Client:
 
 def test_load_database_raises_on_an_in_band_failure(client):
     client._call = mock.Mock(return_value={"tag": "LoadFailed", "error": "Database not found: nope"})  # type: ignore[method-assign]
-    with pytest.raises(VoLCAError, match="Database not found: nope"):
+    with pytest.raises(VolcaError, match="Database not found: nope"):
         client.load_database("nope")
 
 
 def test_unload_database_raises_on_an_in_band_failure(client):
     client._call = mock.Mock(return_value={"success": False, "message": "Database not loaded: nope"})  # type: ignore[method-assign]
-    with pytest.raises(VoLCAError, match="Database not loaded: nope"):
+    with pytest.raises(VolcaError, match="Database not loaded: nope"):
         client.unload_database("nope")
 
 
 def test_derive_database_raises_on_an_in_band_failure(client):
     client._require_wire = mock.Mock()  # type: ignore[method-assign]
     client._call = mock.Mock(return_value={"tag": "LoadFailed", "error": "the key divides no block"})  # type: ignore[method-assign]
-    with pytest.raises(VoLCAError, match="divides no block"):
+    with pytest.raises(VolcaError, match="divides no block"):
         client.derive_database("x-parent", parent=True, db_name="x")
 
 
@@ -50,7 +50,7 @@ def test_create_database_sends_its_dependencies_in_the_body(client):
 def test_create_database_raises_on_an_in_band_failure(client):
     client._require_wire = mock.Mock()  # type: ignore[method-assign]
     client._call = mock.Mock(return_value={"tag": "LoadFailed", "error": "Load nope first"})  # type: ignore[method-assign]
-    with pytest.raises(VoLCAError, match="Load nope first"):
+    with pytest.raises(VolcaError, match="Load nope first"):
         client.create_database("lyocell", ["nope"])
 
 
@@ -60,7 +60,7 @@ def test_derive_database_still_takes_the_allocation_it_took_before(client):
     with pytest.warns(DeprecationWarning, match="parent=True"):
         client.derive_database("x-parent", "none", "x")
     assert client._call.call_args.kwargs["body"] == {"parent": True}
-    with pytest.raises(VoLCAError, match="no longer read from the files"):
+    with pytest.raises(VolcaError, match="no longer read from the files"):
         client.derive_database("x-price", "price", "x")
 
 
@@ -75,3 +75,9 @@ def test_a_successful_load_is_returned(client):
     answer = {"tag": "LoadSucceeded", "database": {"name": "db"}, "deps": []}
     client._call = mock.Mock(return_value=answer)  # type: ignore[method-assign]
     assert client.load_database("db") == answer
+
+
+def test_the_former_name_of_the_error_still_catches_it():
+    from volca import VoLCAError, VolcaError
+
+    assert VoLCAError is VolcaError

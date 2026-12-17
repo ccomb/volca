@@ -594,7 +594,7 @@ closeAllocation state = case psContext state of
 {- | Close a @\<source\>@: file it under the number the dataset gave it, so
 @referenceToPublishedSource@ can name it whichever order the two were read in.
 An unnumbered source is dropped - nothing can refer to it, and it would
-overwrite the previous one at key 0. So is the one the VoLCA writer cites for
+overwrite the previous one at key 0. So is the one the Volca writer cites for
 the schema, which is no source of the dataset's.
 -}
 closeSource :: ParseState -> ParseState
@@ -1085,7 +1085,7 @@ unreadableSpreadsSeen st
     spreads = psUnreadableSpreads st
 
 {- | The edition a dataset states: the years its period starts and ends in,
-and its version. A period the VoLCA writer made up is not the source's, and
+and its version. A period the Volca writer made up is not the source's, and
 gives no year.
 -}
 datasetEdition :: DatasetDocs -> EditionReading
@@ -1093,15 +1093,15 @@ datasetEdition d
     | periodMadeUp d = editionReading StatedEdition{seReferenceYear = Right Nothing, seValidUntil = Right Nothing, seVersion = version}
     | otherwise = editionReading StatedEdition{seReferenceYear = leadingYear (ddPeriodStart d), seValidUntil = leadingYear (ddPeriodEnd d), seVersion = version}
   where
-    -- Version 0.0 is the one a dataset with no edition is given, by the VoLCA writer among others.
+    -- Version 0.0 is the one a dataset with no edition is given, by the Volca writer among others.
     version :: Either Text (Maybe DatasetVersion)
     version = mfilter (\v -> Just v /= mkDatasetVersion 0 0 0) <$> statedAs decimalVersion (ddVersion d)
 
--- | Whether the VoLCA writer made up the period a dataset states, by its creation or by the export.
+-- | Whether the Volca writer made up the period a dataset states, by its creation or by the export.
 periodMadeUp :: DatasetDocs -> Bool
 periodMadeUp d = ptMadeUp (readMadeUp (ddTimePeriod d)) `elem` [Just CreationYear, Just ExportYear]
 
--- | Whether the VoLCA writer made up the day a dataset was created.
+-- | Whether the Volca writer made up the day a dataset was created.
 creationMadeUp :: DatasetDocs -> Bool
 creationMadeUp d = ptMadeUp (readMadeUp (ddTimePeriod d)) `elem` [Just ExportYear, Just ExportDay]
 

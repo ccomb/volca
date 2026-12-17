@@ -499,7 +499,7 @@ versionedXml bounds version = BC.unlines (concatMap withVersion (BC.lines (dated
         | "</processInformation>" `BC.isInfixOf` l = ["        <dataSetInformation type=\"1\" version=\"" <> version <> "\"/>", l]
         | otherwise = [l]
 
--- | The fixture with its period described by the text given, as the VoLCA writer describes the period it dates.
+-- | The fixture with its period described by the text given, as the Volca writer describes the period it dates.
 withPeriodText :: BC.ByteString -> Text -> BC.ByteString
 withPeriodText xml note = TE.encodeUtf8 (T.replace "<timePeriod>" ("<timePeriod text=\"" <> note <> "\">") (TE.decodeUtf8 xml))
 
@@ -610,7 +610,7 @@ spec = do
         it "leaves out a version whose fraction has no place in two digits" $
             editionOf (versionedXml "" "2.001") `shouldBe` Right (noEdition, ["2.001"])
 
-        it "takes no year out of a period the VoLCA writer dated itself" $
+        it "takes no year out of a period the Volca writer dated itself" $
             forM_ [CreationYear, ExportYear] $ \madeUp ->
                 editionOf (datedPeriodXml "<startDate>2024-01-01</startDate><endDate>2024-12-31</endDate>" `withPeriodText` madeUpText madeUp)
                     `shouldBe` Right (noEdition, [])

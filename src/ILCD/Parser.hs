@@ -3,7 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-{- | Parse ILCD process datasets into VoLCA's SimpleDatabase.
+{- | Parse ILCD process datasets into Volca's SimpleDatabase.
 
 ILCD packages have structure: ILCD/{processes/, flows/, flowproperties/, unitgroups/}
 This module parses all four to build a complete activity database.
@@ -77,7 +77,7 @@ import Progress (ProgressLevel (..), reportColdLoad, reportProgress)
 import Types hiding (Spread)
 import qualified Types (Spread)
 
--- | Raw parsed ILCD process (before conversion to VoLCA types)
+-- | Raw parsed ILCD process (before conversion to Volca types)
 data ILCDProcessRaw = ILCDProcessRaw
     { iprUUID :: !UUID
     , iprName :: !Text
@@ -1182,7 +1182,7 @@ parseProcessFilesParallel built files = do
 -- | What one process file gives the load, kept by its UUID until the superseded files are gone.
 data ProcessRead = ProcessRead
     { prLeftOut :: ![Text] -- what the file left out of its edition
-    , prRenamed :: !(M.Map Text Text) -- its parameters renamed to VoLCA's
+    , prRenamed :: !(M.Map Text Text) -- its parameters renamed to Volca's
     , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
@@ -1229,7 +1229,7 @@ data ReadParameters = ReadParameters
     }
 
 {- | A process's parameters. A name two definitions share, whatever their
-case, says neither value: both are left out. A formula VoLCA cannot read
+case, says neither value: both are left out. A formula Volca cannot read
 leaves the value its parameter states, and a parameter with neither is not
 kept. A name a formula cannot hold, such as one with a dash, which a formula
 would read as a subtraction, takes one it can hold, in the formulas too.
@@ -1305,7 +1305,7 @@ unsettledWhy = \case
     Expr.Ambiguous _ -> "it is defined more than once"
 
 {- | One parameter as the engine keeps it, under the name it is read as: its
-formula in VoLCA's language, valued at its mean, or its mean and the spread
+formula in Volca's language, valued at its mean, or its mean and the spread
 its fields state; and what reading it left aside.
 -}
 ilcdParameter :: M.Map Text Text -> ILCDParameterRaw -> (Text, Maybe Parameter, [Text])

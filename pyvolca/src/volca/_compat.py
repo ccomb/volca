@@ -52,7 +52,7 @@ no quality under the Environmental Footprint 4.0; revision 152 let
 ``explain_score_difference()`` asks; revision 150 gave a
 probable miss the names its method writes the substance under, which
 ``ProbableMiss.written_as`` reads; revision 149 added
-``package_database()``, the package another VoLCA makes a database again from,
+``package_database()``, the package another Volca makes a database again from,
 and ``DatabaseInfo.package_refusal``; revision 148 named in
 ``modification`` the original whose data a database modifies; revision 147 let
 ``edit_flows()`` file a flow at a subcompartment; revision 146 added the
@@ -375,7 +375,7 @@ error message and the release preflight; it is not, by itself, a runtime gate
 
 
 def check(sv: ServerVersion) -> None:
-    """Raise :class:`VoLCAError` if the engine's wire is too old; warn if newer.
+    """Raise :class:`VolcaError` if the engine's wire is too old; warn if newer.
 
     The opt-out is read here, not in the caller, so every entry point,
     the client's first operation and :meth:`volca.server.Server.start` alike,
@@ -390,10 +390,10 @@ def check(sv: ServerVersion) -> None:
 
     w = sv.wire_version
     if w is None or w < REQUIRED_WIRE:
-        from .client import VoLCAError  # deferred: keep this module client-free
+        from .client import VolcaError  # deferred: keep this module client-free
 
         spoken = "pre-1" if w is None else str(w)
-        raise VoLCAError(
+        raise VolcaError(
             f"This engine (v{sv.version}) speaks an older wire than pyvolca "
             f"needs (wire {spoken} < {REQUIRED_WIRE}). Upgrade the engine to "
             f">= v{MIN_ENGINE_HINT}, or `pip install 'pyvolca<0.15'`."

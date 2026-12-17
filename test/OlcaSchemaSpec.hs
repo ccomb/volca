@@ -94,7 +94,7 @@ spec = do
                 Right method -> methodCategory method `shouldBe` methodName method
 
         it "reads the olca-schema refUnit spelling of the reference unit" $ do
-            -- A genuine openLCA export writes `refUnit`; VoLCA's own exports
+            -- A genuine openLCA export writes `refUnit`; Volca's own exports
             -- write `referenceUnitName`. Both must land in methodUnit.
             let bytes =
                     "{\"@type\":\"ImpactCategory\",\"name\":\"M\",\
@@ -358,7 +358,7 @@ spec = do
 
 {- | A one-factor ImpactCategory document: @docFields@ / @factorFields@ are
 raw JSON fragments (trailing comma when non-empty), @categoryPath@ the
-flow's category name, carried as a Category Ref object (VoLCA's own
+flow's category name, carried as a Category Ref object (Volca's own
 export shape).
 -}
 directionDoc :: BS.ByteString -> BS.ByteString -> BS.ByteString -> BS.ByteString

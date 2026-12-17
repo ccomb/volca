@@ -39,7 +39,7 @@ licensesValue =
     object
         [ "engine"
             .= object
-                [ "name" .= ("VoLCA" :: Text)
+                [ "name" .= ("Volca" :: Text)
                 , "version" .= Version.version
                 , "license" .= ("Apache-2.0" :: Text)
                 , "copyright" .= ("Copyright (c) 2024-present Christophe Combelles and contributors" :: Text)

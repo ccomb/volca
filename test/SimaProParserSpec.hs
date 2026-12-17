@@ -924,7 +924,7 @@ spec = do
 
         -- Regression: Agribalyse Emmental defines the dry-matter param as "Dmper"
         -- but references "DMper" in the allocation formula. SimaPro treats parameter
-        -- names case-insensitively; VoLCA must do the same or allocation → 0 and the
+        -- names case-insensitively; Volca must do the same or allocation → 0 and the
         -- whole activity shows zero impacts.
         it "looks up variables case-insensitively" $ do
             let env = M.fromList [("Dmper", 5.0), ("Qper", 60530841.0)]
@@ -1120,7 +1120,7 @@ spec = do
             described "allocButter" `shouldBe` Just "Share of the butter, in %"
             described "Qb" `shouldBe` Just ""
 
-        it "stores calculated parameters in VoLCA's formula language" $ do
+        it "stores calculated parameters in Volca's formula language" $ do
             (activities, _, _, _, _) <- parseParamCSV
             let butter = head activities
             [f | Just (CalculatedParameter f _) <- [parameterDefinition <$> M.lookup "allocButter" (activityParameters butter)]]

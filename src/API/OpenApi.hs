@@ -99,7 +99,7 @@ release's surface be diffed against the previous one.
 stampInfo :: OpenApi -> OpenApi
 stampInfo spec =
     spec
-        & OA.info . OA.title .~ "VoLCA"
+        & OA.info . OA.title .~ "Volca"
         & OA.info . OA.version .~ T.pack Version.version
 
 {- | Walk the spec and stamp metadata from 'API.Resources' onto each
@@ -124,7 +124,7 @@ enrichWithResources spec0 = foldr stampResource spec0 R.allResources
         POST -> OA.post %~ fmap (stampOperation r)
         PUT -> OA.put %~ fmap (stampOperation r)
         DELETE -> OA.delete %~ fmap (stampOperation r)
-        _ -> id -- HEAD/OPTIONS/TRACE/PATCH/CONNECT: not used by VoLCA today
+        _ -> id -- HEAD/OPTIONS/TRACE/PATCH/CONNECT: not used by Volca today
     stampOperation :: Resource -> Operation -> Operation
     stampOperation r op =
         op

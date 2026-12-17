@@ -2,7 +2,7 @@
 
 {- | The @\/mcp@ endpoint answers POST and refuses everything else.
 
-A GET opens the stream a server uses to speak to a client unprompted. VoLCA
+A GET opens the stream a server uses to speak to a client unprompted. Volca
 never speaks first, and an empty stream closed at once reads to a client as a
 dropped connection: it reconnects, and the pair loops for as long as both are
 up. One such pair sent 71 644 GETs in 21 hours. 405 says there is no stream,

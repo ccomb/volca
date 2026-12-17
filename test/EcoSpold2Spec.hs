@@ -289,7 +289,7 @@ perExchangeComments = describe "per-exchange comments" $ do
                 [(name, parameterUnit p, parameterDescription p) | (name, p) <- M.toList (activityParameters act)]
                     `shouldBe` [("fuel_input", Just "kg", "fuel input\nMeasured at the plant."), ("prop_var", Just "kg", "dry mass")]
 
-        it "keeps a formula that gives the stored amount, written in VoLCA's language" $
+        it "keeps a formula that gives the stored amount, written in Volca's language" $
             withDataset (TE.encodeUtf8 (T.replace "fuel_input * 2 + production" "IF(fuel_input &gt; 1; 400%; 0) * production" (TE.decodeUtf8 formulaXml))) $ \ParsedDataset{pdActivity = act} ->
                 [exchangeFormula e | e@TechnosphereExchange{techRole = Input} <- exchanges act]
                     `shouldBe` [Just (ExchangeFormula Nothing "if(fuel_input > 1; 400 / 100; 0) * production")]

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca.client import VoLCAError
+from volca.client import VolcaError
 from volca.types import CollectionCoverage, FlowDetail, MappingStatus, MethodDetail, MethodFactor
 
 # A method id travels the URL as a UUID; the client resolves anything else
@@ -145,6 +145,6 @@ class TestMethodCollection:
     def test_an_engine_that_would_ignore_it_is_refused_before_any_request(self, mocked_client):
         client, session = mocked_client
         self._at_wire(client, 28)
-        with pytest.raises(VoLCAError, match="collection"):
+        with pytest.raises(VolcaError, match="collection"):
             client.get_method("Climate change", collection="EF 3.1")
         session.get.assert_not_called()

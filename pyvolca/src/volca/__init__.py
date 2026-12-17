@@ -1,10 +1,11 @@
-"""VoLCA Python client for the Life Cycle Assessment engine.
+"""Volca Python client for the Life Cycle Assessment engine.
 
 See https://www.volca.run/docs/python/ for the full guide.
 """
 
 from ._download import DownloadError, Installed, download
-from .client import ChainRefused, Client, ExportNoteWarning, RefDataKind, VoLCAError
+from .client import ChainRefused, Client, ExportNoteWarning, RefDataKind, VolcaError
+from .client import VoLCAError as VoLCAError  # the former name, importable but left out of __all__ and of the reference
 from .compare import ActivityDiff, ActivityDiffRow, compare_activities
 from .server import Server
 from .types import (
@@ -361,7 +362,7 @@ __all__ = [
     "TechnosphereExchange",
     "UncomparedLine",
     "UnmappedFlow",
-    "VoLCAError",
+    "VolcaError",
     "WasteExchange",
     "WasteOutput",
     "WasteRole",

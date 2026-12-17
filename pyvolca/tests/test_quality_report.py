@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from volca import VoLCAError
+from volca import VolcaError
 
 
 def _file(status: int, content: bytes) -> MagicMock:
@@ -52,5 +52,5 @@ def test_computed_quality_report_csv_names_its_collection(checked_client):
 def test_quality_report_csv_raises_on_an_http_error(checked_client):
     client, session = checked_client
     session.get.return_value = _file(404, b"no such database")
-    with pytest.raises(VoLCAError, match="HTTP 404"):
+    with pytest.raises(VolcaError, match="HTTP 404"):
         client.quality_report_csv("missing")

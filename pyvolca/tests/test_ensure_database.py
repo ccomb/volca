@@ -11,7 +11,7 @@ from unittest import mock
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 from volca.types import DatabaseInfo, DatabaseStatus
 
 
@@ -83,7 +83,7 @@ def test_unready_upload_fails_before_finalize(client: Client):
         "isReady": False,
         "missingSuppliers": ["ecoinvent-3.11"],
     }
-    with pytest.raises(VoLCAError, match="ecoinvent-3.11"):
+    with pytest.raises(VolcaError, match="ecoinvent-3.11"):
         client.ensure_database("ignored/fresh-1.0.xlsx")
     client.finalize_database.assert_not_called()
 
@@ -102,7 +102,7 @@ def test_staged_leftover_goes_through_readiness_gate(client: Client):
         "isReady": False,
         "missingSuppliers": ["ecoinvent-3.11"],
     }
-    with pytest.raises(VoLCAError, match="ecoinvent-3.11"):
+    with pytest.raises(VolcaError, match="ecoinvent-3.11"):
         client.ensure_database("ignored/fresh-1.0.xlsx")
     client.load_database.assert_not_called()
     client.upload_database.assert_not_called()
@@ -122,13 +122,13 @@ def test_staged_leftover_ready_is_finalized_not_loaded(client: Client):
 
 def test_no_activities_names_the_data_path_remedy(client: Client):
     client.get_setup.return_value = {"isReady": False, "activityCount": 0}
-    with pytest.raises(VoLCAError, match="set_data_path"):
+    with pytest.raises(VolcaError, match="set_data_path"):
         client.ensure_database("ignored/fresh-1.0.xlsx")
     client.finalize_database.assert_not_called()
 
 
 def test_bytes_source_requires_a_name(client: Client):
-    with pytest.raises(VoLCAError, match="name= is required"):
+    with pytest.raises(VolcaError, match="name= is required"):
         client.ensure_database(b"raw bytes")
     client.upload_database.assert_not_called()
 
@@ -139,7 +139,7 @@ def test_closed_upload_with_no_setup_is_loaded_not_finalized(client: Client):
     client.list_databases.return_value = [
         _info("mine", "mine", DatabaseStatus.UNLOADED, uploaded=True)
     ]
-    client.get_setup.side_effect = VoLCAError(
+    client.get_setup.side_effect = VolcaError(
         "404 Not Found: Database not loaded: mine", status_code=404
     )
     assert client.ensure_database("ignored/mine.zip") == "mine"
@@ -151,7 +151,7 @@ def test_a_setup_that_fails_otherwise_is_not_hidden(client: Client):
     client.list_databases.return_value = [
         _info("mine", "mine", DatabaseStatus.UNLOADED, uploaded=True)
     ]
-    client.get_setup.side_effect = VoLCAError("500 Server Error", status_code=500)
-    with pytest.raises(VoLCAError):
+    client.get_setup.side_effect = VolcaError("500 Server Error", status_code=500)
+    with pytest.raises(VolcaError):
         client.ensure_database("ignored/mine.zip")
     client.load_database.assert_not_called()

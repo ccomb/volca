@@ -425,7 +425,7 @@ def readme_namespace() -> dict[str, Any]:
         SupplyChainEntry,
         TechRole,
         TechnosphereExchange,
-        VoLCAError,
+        VolcaError,
     )
 
     activity_a = Activity(
@@ -661,7 +661,7 @@ def readme_namespace() -> dict[str, Any]:
 
     def _impacts(process_id, *args, **kwargs):
         if process_id == "nonexistent-pid":
-            raise VoLCAError("not found", status_code=404, body="activity not found")
+            raise VolcaError("not found", status_code=404, body="activity not found")
         return lcia_result
 
     c.get_impacts.side_effect = _impacts

@@ -2,7 +2,7 @@
 against a given LCIA method collection.
 
 A score tells you a flow is characterized; it does not tell you /how/ it was
-reached. VoLCA's matcher bridges a name difference – it will score a flow named
+reached. Volca's matcher bridges a name difference – it will score a flow named
 @"Methane, bromo-, Halon 1001"@ off a factor the method lists under
 @"Bromomethane"@, because a synonym or CAS number links the two. A tool that
 matches factors by their exact name has no such bridge: it scores that flow as

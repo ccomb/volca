@@ -119,7 +119,7 @@ fetchEntry entry path = do
         r
             { redirectCount = 0
             , checkResponse = throwErrorStatusCodes
-            , requestHeaders = (hUserAgent, T.encodeUtf8 ("VoLCA/" <> T.pack Version.version)) : requestHeaders r
+            , requestHeaders = (hUserAgent, T.encodeUtf8 ("Volca/" <> T.pack Version.version)) : requestHeaders r
             }
 
     why :: HttpException -> Text
