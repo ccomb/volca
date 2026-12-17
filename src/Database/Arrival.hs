@@ -7,7 +7,10 @@
 stand for the ones it was written on. Each is found by its release, then by
 its name where it was packaged; one found by name alone may be another
 release, and the database says which it was written on and which it is
-replayed on. A package whose database cannot be found is refused whole, with
+replayed on. A package that carries its original's files lands on them when
+this engine holds no database of the original's release, and never looks for
+the original by name: a database of that name here need not be the one the
+journal was written on. A package whose database cannot be found is refused whole, with
 everything missing named once: a database made again on less than it was
 written on would link elsewhere, or nowhere, without a word.
 
@@ -17,9 +20,11 @@ dependency held here under another name replays all the same.
 module Database.Arrival (
     Asked (..),
     Retained (..),
+    OriginRetained (..),
     Arrival (..),
     Landing (..),
-    OnFiles (..),
+    Landed (..),
+    FilesFrom (..),
     arrivalOf,
     replacements,
     arrivalFile,
@@ -27,7 +32,7 @@ module Database.Arrival (
     writeArrival,
 ) where
 
-import Data.Aeson (FromJSON, ToJSON)
+import Data.Aeson (FromJSON (..), ToJSON, (.!=), (.:), (.:?))
 import qualified Data.Aeson as A
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
@@ -43,7 +48,7 @@ import System.FilePath ((</>))
 
 import API.JsonOptions (Stripped (..))
 import Config (DatabaseConfig (..))
-import Database.Crate (Dependency (..), ReplaysOn (..), Required (..), Work (..))
+import Database.Crate (CarriedOriginal, Dependency (..), ReplaysOn (..), Required (..), Work (..))
 import Database.Requirements (releaseLabel)
 import Types (FileReading, Reading (..), Release (..), sameRelease)
 
@@ -63,51 +68,88 @@ data Retained = Retained
     deriving (Show, Eq, Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped Retained)
 
+{- | The original a work package asked for, the database of this engine that
+stands for it, and whether that database was made of the files the package
+carried.
+-}
+data OriginRetained = OriginRetained
+    { orAsked :: !Asked
+    , orHere :: !Text
+    , orCarried :: !Bool
+    }
+    deriving (Show, Eq, Generic)
+    deriving (ToJSON, ToSchema) via (Stripped OriginRetained)
+
+-- | An origin recorded before packages carried their original's files came from none.
+instance FromJSON OriginRetained where
+    parseJSON = A.withObject "OriginRetained" $ \o -> OriginRetained <$> o .: "asked" <*> o .: "here" <*> o .:? "carried" .!= False
+
 -- | Every database a work package was written on, as it asked for it and as it is found here: its original, if it has one, and its dependencies, in their order.
 data Arrival = Arrival
-    { arOrigin :: !(Maybe Retained)
+    { arOrigin :: !(Maybe OriginRetained)
     , arDepends :: ![Retained]
     }
     deriving (Show, Eq, Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped Arrival)
 
--- | Where a work package lands: what is kept of it, and the files its journal replays on, when it replays on an original's.
+-- | Where a work package lands: the databases of this engine that stand for its dependencies, and the original its journal replays on, if any.
 data Landing = Landing
-    { lnArrival :: !Arrival
-    , lnFiles :: !(Maybe OnFiles)
+    { lnDepends :: ![Retained]
+    , lnOrigin :: !(Maybe Landed)
     }
 
--- | The original a work package's journal replays on, as this engine holds it, and how the package reads its files.
-data OnFiles = OnFiles
-    { ofOriginal :: !DatabaseConfig
-    , ofReading :: !FileReading
+-- | The original a work package's journal replays on, as it asked for it, how the package reads its files, and where they are.
+data Landed = Landed
+    { lgAsked :: !Asked
+    , lgReading :: !FileReading
+    , lgFiles :: !FilesFrom
     }
+
+-- | The files a work package's journal replays on: those of a database this engine holds, or those the package carries.
+data FilesFrom = HeldHere !DatabaseConfig | InPackage !CarriedOriginal
 
 {- | The databases of this engine a work package lands on, or one refusal
 naming everything it lacks. The original must be read from files: the journal
 replays on them.
 -}
 arrivalOf :: M.Map Text DatabaseConfig -> Work -> Either Text Landing
-arrivalOf configs work = case (traverse (\on -> (,) on <$> here (roDatabase on)) (wkOrigin work), partitionEithers (map (\d -> retainedAs d <$> here d) (wkDepends work))) of
-    (Right origin, ([], depends)) -> do
-        files <- traverse (uncurry onFiles) origin
-        Right Landing{lnArrival = Arrival ((\(on, config) -> retainedAs (roDatabase on) config) <$> origin) depends, lnFiles = files}
+arrivalOf configs work = case (traverse landed (wkOrigin work), partitionEithers (map (\d -> retainedAs d <$> here d) (wkDepends work))) of
+    (Right origin, ([], depends)) -> Landing depends <$> sequence origin
     (origin, (missing, _)) -> Left (refusal (either pure (const []) origin <> missing))
   where
     retainedAs :: Dependency -> DatabaseConfig -> Retained
     retainedAs dependency config = Retained (askedFor dependency) (dcName config)
 
-    here :: Dependency -> Either Missing DatabaseConfig
-    here (Dependency name required) = case [c | Declared release <- [required], c <- M.elems configs, maybe False (sameRelease release) (dcRelease c)] of
-        holders
-            | Just same <- find ((== name) . dcName) holders -> Right same
-        [one] -> Right one
-        holders@(_ : _) -> Left (Ambiguous (either id releaseLabel (asRelease required)) (map dcName holders))
-        [] -> maybe (Left (Absent (labelOf name required))) Right (M.lookup name configs)
+    -- The files the package carries serve unless one database here, read from files, is of the original's release.
+    landed :: ReplaysOn -> Either Missing (Either Text Landed)
+    landed on = case (roCarried on, byRelease (roDatabase on)) of
+        (Just _, Just config) | FromFiles _ <- dcReading config -> Right (Right (landing (HeldHere config)))
+        (Just carried, _) -> Right (Right (landing (InPackage carried)))
+        (Nothing, _) -> onFiles on <$> here (roDatabase on)
+      where
+        landing :: FilesFrom -> Landed
+        landing = Landed (askedFor (roDatabase on)) (roReading on)
 
-    onFiles :: ReplaysOn -> DatabaseConfig -> Either Text OnFiles
+    heldBy :: Required -> [DatabaseConfig]
+    heldBy required = [c | Declared release <- [required], c <- M.elems configs, maybe False (sameRelease release) (dcRelease c)]
+
+    -- The one database of its release, the one of the same name among several.
+    byRelease :: Dependency -> Maybe DatabaseConfig
+    byRelease (Dependency name required) = case heldBy required of
+        found
+            | Just same <- find ((== name) . dcName) found -> Just same
+        [one] -> Just one
+        _ -> Nothing
+
+    here :: Dependency -> Either Missing DatabaseConfig
+    here dependency@(Dependency name required) = case (byRelease dependency, heldBy required) of
+        (Just config, _) -> Right config
+        (Nothing, found@(_ : _)) -> Left (Ambiguous (either id releaseLabel (asRelease required)) (map dcName found))
+        (Nothing, []) -> maybe (Left (Absent (labelOf name required))) Right (M.lookup name configs)
+
+    onFiles :: ReplaysOn -> DatabaseConfig -> Either Text Landed
     onFiles on config = case dcReading config of
-        FromFiles _ -> Right OnFiles{ofOriginal = config, ofReading = roReading on}
+        FromFiles _ -> Right (Landed (askedFor (roDatabase on)) (roReading on) (HeldHere config))
         FromJournal -> Left (dcName config <> " is written from its journal, and holds no files for this package's journal to replay on: " <> uploadFiles)
         ByModel _ -> Left (dcName config <> " is divided from its parent by a system model, and this package's journal replays on files read as it says, not on a division: " <> uploadFiles)
       where
@@ -121,7 +163,7 @@ arrivalOf configs work = case (traverse (\on -> (,) on <$> here (roDatabase on))
             | let absent = [label | Absent label <- missing]
             , not (null absent)
             ]
-                <> [label <> " is held here by " <> T.intercalate " and " holders <> ", which the import cannot choose between: take all but one away (delete it, or remove it from the configuration), then import the package again." | Ambiguous label holders <- missing]
+                <> [label <> " is held here by " <> T.intercalate " and " names <> ", which the import cannot choose between: take all but one away (delete it, or remove it from the configuration), then import the package again." | Ambiguous label names <- missing]
 
 -- | Why a database a package asks for is not found here.
 data Missing = Absent !Text | Ambiguous !Text ![Text]
@@ -164,7 +206,7 @@ one, and is replayed on the other.
 replacements :: M.Map Text DatabaseConfig -> Arrival -> [Text]
 replacements configs arrival =
     [ "Written on " <> releaseLabel asked <> ", it is replayed on " <> rtHere r <> foldMap ((" (" <>) . (<> ")") . releaseLabel) held <> "."
-    | r <- maybe id (:) (arOrigin arrival) (arDepends arrival)
+    | r <- maybe id ((:) . (\o -> Retained (orAsked o) (orHere o))) (arOrigin arrival) (arDepends arrival)
     , let held = dcRelease =<< M.lookup (rtHere r) configs
     , Just asked <- [askRelease (rtAsked r)]
     , not (maybe False (sameRelease asked) held)

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 153** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 154** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1809,7 +1809,7 @@ took from its source's configuration), the line it ``undoes``, whether
 it is ``inEffect``, and the ``change`` it made. A collection the
 configuration declares has an empty history.
 
-##### `Client.package_database(db_name: str | None = None) -> bytes`
+##### `Client.package_database(db_name: str | None = None, include_original: bool = False) -> bytes`
 
 The package of a loaded database for another Volca, which makes it
 again with its history, returned as the bytes of a zip.
@@ -1822,10 +1822,17 @@ for a database written from an empty one, or the files of the original.
 No data written in a format: `export_database` writes those for a
 software. Needs wire revision 149.
 
+With ``include_original``, it also carries the files of that original
+under ``original/``, as they were read, each by its digest: a Volca
+holding no database of the original's release makes one of them.
+Needs wire revision 154.
+
 Raises VolcaError on an HTTP error: a 400 for a database that records
 no change or is divided by a system model, which
-`DatabaseInfo.package_refusal` says before asking, a 403 when the
-database's ``licence`` refuses downloads.
+`DatabaseInfo.package_refusal` says before asking, or for an
+original whose files cannot travel, which
+`DatabaseInfo.package_original` says; a 403 when the database's
+``licence`` refuses downloads.
 
 ##### `Client.profile_method_collection(collection: str) -> dict`
 
@@ -3929,11 +3936,19 @@ the whole of it, or it is divided by a system model. ``None`` when it has
 one. Against an engine older than wire revision 149, which makes none, it
 says so.
 
+``package_original``, when that package replays on an original's files,
+names it: ``{"name", "displayName", "refusal"}``, ``refusal`` saying why
+its files cannot travel in the package
+(``package_database(include_original=True)``), ``None`` when they can.
+``None`` when the package replays on nothing, when there is no package,
+and against an engine older than wire revision 154.
+
 ``arrival``, for a database made again from such a package, says what the
 package asked for and what stands for it here:
 ``{"origin": retained | None, "depends": [retained]}``, each ``retained``
 being ``{"asked": {"name", "release"}, "here": name}``. ``origin`` is the
-database whose files its journal replays on. ``None`` for a database made
+database whose files its journal replays on, with ``"carried": True`` when
+it was made of the files the package carried. ``None`` for a database made
 here, and against an engine older than wire revision 152.
 
 ``added`` is the moment the engine made it, in UTC to the second
@@ -3960,6 +3975,7 @@ and against an engine older than wire revision 90.
 | `release` | `dict \| None` | None |
 | `modification` | `dict \| None` | None |
 | `package_refusal` | `str \| None` | None |
+| `package_original` | `dict \| None` | None |
 | `added` | `str \| None` | None |
 | `arrival` | `dict \| None` | None |
 

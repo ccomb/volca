@@ -410,6 +410,17 @@ class TestExport:
         assert client.package_database() == b"PK"
         assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/package"
 
+    def test_package_with_its_original_asks_for_it(self, mocked_client):
+        client, session = mocked_client
+        _at_wire(client, 153)
+        with pytest.raises(VolcaError, match="wire revision >= 154"):
+            client.package_database(include_original=True)
+        session.post.assert_not_called()
+        _at_wire(client, 154)
+        _raw(session, b"PK")
+        assert client.package_database(include_original=True) == b"PK"
+        assert session.post.call_args[1]["params"] == {"original": "true"}
+
     def test_package_for_volca_refused_by_an_older_engine(self, mocked_client):
         client, session = mocked_client
         with pytest.raises(VolcaError, match="package_database"):

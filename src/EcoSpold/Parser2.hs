@@ -24,7 +24,7 @@ import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (noExchangeShares)
-import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, deducedPriceProperty, docSection, isElement, joinParts, nonEmptyText)
+import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, deducedPriceProperty, docSection, isElement, joinParts, nonEmptyText, pickComment)
 import qualified Expr
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (Cas (..), readCas)
@@ -301,21 +301,6 @@ data DatasetDocs = DatasetDocs
 
 emptyDatasetDocs :: DatasetDocs
 emptyDatasetDocs = DatasetDocs "" "" "" "" "" "" "" "" "" "" "" "" "" [] emptyReview "" "" "" "" ""
-
-{- | Update a comment slot with a newly seen `<comment xml:lang="…">` text.
-Prefer English; otherwise keep the first non-empty entry. Empty / blank
-incoming text never overwrites an existing slot.
--}
-pickComment :: Maybe (Text, Text) -> Text -> Text -> Maybe (Text, Text)
-pickComment existing lang txt =
-    let s = T.strip txt
-     in if T.null s
-            then existing
-            else case existing of
-                Just ("en", _) -> existing
-                _ | lang == "en" -> Just ("en", s)
-                Nothing -> Just (lang, s)
-                Just _ -> existing
 
 -- | Parsing state accumulator for SAX parsing
 data ParseState = ParseState

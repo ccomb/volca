@@ -34,16 +34,19 @@ import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
-import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
+import System.Directory (copyFile, createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import Conduit (runConduit, sinkLazy, (.|))
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), declaredDepends, defaultConfig)
+import qualified Data.ByteString.Lazy as BL
+import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
-import Database.Arrival (Arrival (..), Retained (..))
+import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
-import Database.Crate (Dependency (..), FilesRead (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..))
+import Database.Crate (Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), carrying, openPackage, packageWork, saveCarried, saveWork)
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -51,6 +54,7 @@ import Database.Edit (
     DeleteRun (..),
     FlowsReport (..),
     Imported (..),
+    Intake (..),
     MissingRequest (..),
     MutationOutcome (..),
     Naming (..),
@@ -63,12 +67,14 @@ import Database.Edit (
     dependsOf,
     editActivities,
     editFlows,
+    importRefusalText,
     importWork,
     mutateUploadedDatabase,
     refusalMessage,
     supplyMissing,
     writeActivities,
  )
+import Database.History (Original (..))
 import Database.Journal (Change (..), Entry (..), JournalOp (..), journalPath, journalStamp, nothingStated, readJournal, writeAppliedStamp)
 import Database.Loader (matrixCacheFile)
 import Database.Manager (
@@ -87,6 +93,7 @@ import Database.Manager (
     getMergedFlowMetadata,
     initDatabaseManager,
     loadDatabase,
+    originalFiles,
     relinkDatabase,
     relinkDatabaseWithMapping,
     removeDatabase,
@@ -719,7 +726,7 @@ spec = describe "persisting an edit" $ do
                 let flour = Release{releaseName = "Flour", releaseVersion = "1", releaseSystemModel = Nothing}
                     work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "flour-mill" (Declared flour)], wkOrigin = Nothing}
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcRelease = Just flour}) "mill")
-                (fmap (map rtHere . arDepends . imArrival) <$> importWork manager (Naming "lyocell again" Nothing) (journalFrom (homeOf dataRoot "lyocell")) work) `shouldReturn` Right ["mill"]
+                (fmap (map rtHere . arDepends . imArrival) <$> importWork manager (Naming "lyocell again" Nothing) (savingOnly (journalFrom (homeOf dataRoot "lyocell"))) work) `shouldReturn` Right ["mill"]
                 mustLoad manager "lyocell-again"
                 again <- processKeysOf manager "lyocell-again"
                 again `shouldNotBe` []
@@ -729,8 +736,8 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \dataRoot manager -> do
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
-                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "mill" (Undeclared "mill")) ReadDeclared)}
-                (fmap (fmap rtHere . arOrigin . imArrival) <$> importWork manager (Naming "mill again" Nothing) (journalFrom (homeOf dataRoot "mill")) work) `shouldReturn` Right (Just "mill")
+                let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "mill" (Undeclared "mill")) ReadDeclared Nothing)}
+                (fmap (fmap orHere . arOrigin . imArrival) <$> importWork manager (Naming "mill again" Nothing) (savingOnly (journalFrom (homeOf dataRoot "mill"))) work) `shouldReturn` Right (Just "mill")
                 -- Written on no database, it links to none, rather than to whatever is loaded beside it.
                 fmap dcDepends . M.lookup "mill-again" <$> readTVarIO (dmAvailableDbs manager) `shouldReturn` Just (Settled Clicked [])
                 keptFor "mill-again" `shouldReturn` Just (Kept ByClick [])
@@ -738,17 +745,58 @@ spec = describe "persisting an edit" $ do
                 again <- processKeysOf manager "mill-again"
                 processKeysOf manager "mill" `shouldReturn` again
 
+        it "is made again on the original's files its work package carries, beside it under a free name" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                milled <- head' <$> processKeysOf manager "mill"
+                -- Edited in place: its original is its own files, under the very name the import must not take.
+                _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
+                configs <- readTVarIO (dmAvailableDbs manager)
+                let mill = configs M.! "mill"
+                    packaged = CrateInput{ciName = "Mill", ciDescription = Nothing, ciPublished = fromGregorian 2026 12 17, ciLicence = LicenceUnstated, ciRequires = [], ciChanges = Just Changes{chReport = "# Changes\n", chOriginal = Just (Original "mill" Nothing)}}
+                Right replay <- workPackage configs mill
+                -- A matrix cache lies beside the data, below the home: another database's, which must not travel.
+                BL.writeFile (homeOf dataRoot "mill" </> "data" </> "volca.cache.mill-copy.bin.zst") "cache"
+                Right original <- originalFiles configs mill
+                filter (("volca.cache." `isInfixOf`) . T.pack) (ogFiles original) `shouldBe` []
+                Right carried <- pure (carrying original replay)
+                bytes <- runConduit (packageWork packaged carried .| sinkLazy)
+                withSystemTempDirectory "package" $ \dir -> do
+                    let upload = dir </> "upload"
+                    BL.writeFile upload bytes
+                    Right (Just (WorkPackage work)) <- openPackage upload
+                    imported <- importWork manager (Naming "mill again" Nothing) Intake{inRoom = const (pure Nothing), inSaveWork = saveWork upload work, inSaveOriginal = saveCarried upload} work
+                    (fmap (\o -> (orHere o, orCarried o)) . arOrigin . imArrival <$> imported) `shouldBe` Right (Just ("mill-original", True))
+                -- The original's home holds its files and none of the engine's own.
+                doesFileExist (homeOf dataRoot "mill-original" </> "journal.jsonl") `shouldReturn` False
+                fmap dcDisplayName . M.lookup "mill-again" <$> readTVarIO (dmAvailableDbs manager) `shouldReturn` Just "mill again"
+                mustLoad manager "mill-again"
+                again <- processKeysOf manager "mill-again"
+                processKeysOf manager "mill" `shouldReturn` again
+
+        it "carries none of the engine's own files of its original, and refuses a link that leads out of them" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                milled <- head' <$> processKeysOf manager "mill"
+                _ <- writeActivities manager "mill" noOrigin nothingStated CreateActivities [porridge milled]
+                configs <- readTVarIO (dmAvailableDbs manager)
+                let mill = configs M.! "mill"
+                Right carried <- originalFiles configs mill
+                filter (`elem` ["meta.toml", "journal.jsonl", "journal.applied"]) (ogFiles carried) `shouldBe` []
+                ogFiles carried `shouldSatisfy` (not . null)
+                TIO.writeFile (dataRoot </> "outside.txt") "not the mill's"
+                createFileLink (dataRoot </> "outside.txt") (homeOf dataRoot "mill" </> "leak.spold")
+                originalFiles configs mill >>= (`shouldSatisfy` either (T.isInfixOf "leak.spold is a link") (const False)) . void
+
         it "refuses a work package whose dependency this engine does not hold, and writes nothing" $
             withBakeryAndMill $ \dataRoot manager -> do
                 let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "granary" (Undeclared "Granary")], wkOrigin = Nothing}
-                importWork manager (Naming "lyocell" Nothing) (const (pure (Right ()))) work >>= (`shouldSatisfy` failsWith "Granary, under the name granary") . void
+                importWork manager (Naming "lyocell" Nothing) (savingOnly (const (pure (Right ())))) work >>= (`shouldSatisfy` failsWith "Granary, under the name granary") . first importRefusalText . void
                 doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
 
         it "refuses a work package whose journal this engine does not read, and takes its home away" $
             withBakeryAndMill $ \dataRoot manager -> do
                 let work = Work{wkJournal = "", wkRelink = Nothing, wkLicence = LicenceUnstated, wkDepends = [Dependency "mill" (Undeclared "mill")], wkOrigin = Nothing}
                     newer home = Right () <$ TIO.writeFile (home </> "journal.jsonl") "{\"v\":999,\"at\":\"2026-12-01T10:00:00Z\",\"op\":\"edit\"}\n"
-                importWork manager (Naming "lyocell" Nothing) newer work >>= (`shouldSatisfy` failsWith "journal does not read") . void
+                importWork manager (Naming "lyocell" Nothing) (savingOnly newer) work >>= (`shouldSatisfy` failsWith "journal does not read") . first importRefusalText . void
                 doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
 
         it "does not take over a home left on disk that no registry names" $
@@ -1207,6 +1255,10 @@ withGranaryAndBakery act =
         writeUpload dataRoot "granary" [] [datasetBuying 1 "barley" "kg" []]
         writeUpload dataRoot "bakery" [] [datasetBuying 1 "bread" "kg" [("barley, output", 2)]]
         initDatabaseManager defaultConfig UseCache >>= act dataRoot
+
+-- | An import that has room, and whose package carries its journal only.
+savingOnly :: (FilePath -> IO (Either Text ())) -> Intake
+savingOnly save = Intake{inRoom = const (pure Nothing), inSaveWork = save, inSaveOriginal = \_ _ -> pure (Left "This package carries no original.")}
 
 -- | Write the journal of the database at this home where a work package's import puts it, as the package's would be.
 journalFrom :: FilePath -> FilePath -> IO (Either Text ())

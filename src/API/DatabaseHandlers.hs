@@ -125,7 +125,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Csv as Csv
-import Data.Either (lefts, rights)
+import Data.Either (fromRight, lefts, rights)
 import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Text (Text)
@@ -251,7 +251,7 @@ import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, savePayload, saveWork, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, carrying, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -260,7 +260,9 @@ import Database.Edit (
     DeleteRun (..),
     EditReport (..),
     FlowsReport (..),
+    ImportRefusal (..),
     Imported (..),
+    Intake (..),
     MissingRequest (..),
     MutationOutcome (..),
     Naming (..),
@@ -281,6 +283,7 @@ import Database.Edit (
     editDatabaseParameters,
     editExchanges,
     editFlows,
+    importRefusalText,
     importWork,
     refusalMessage,
     supplyMissing,
@@ -352,6 +355,8 @@ import Database.Manager (
     mapMethodSetToTablesCached,
     mapMethodToTablesCached,
     mkDepSolverLookup,
+    originalFiles,
+    packageOffer,
     readDocumentFile,
     readRefDataSource,
     relinkDatabase,
@@ -378,7 +383,6 @@ import Database.Manager (
     withExtracted,
     withSettings,
     workPackage,
-    workRefusal,
  )
 import qualified Database.Quality as Quality
 import Database.RelinkMapping (readSupplierMapping)
@@ -1585,21 +1589,26 @@ flowTargetOf manager configs units like = case like of
 makes the database again from, with its history, its changes report and its
 relink mapping. No data written in a format, and nothing to ask: a format, a
 software or a renaming would make data for another software, which the export
-gives. 400, with the reason, for a database whose files are the whole of it,
-or one divided by a system model; 404 for a database the engine does not
-hold loaded.
+gives. Asked with @original@, it carries the files of the original its journal
+replays on, as they were read. 400, with the reason, for a database whose files
+are the whole of it, one divided by a system model, or an original whose files
+cannot travel; 404 for a database the engine does not hold loaded.
 -}
-packageDatabaseHandler :: Text -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
-packageDatabaseHandler dbName = do
+packageDatabaseHandler :: Text -> Bool -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
+packageDatabaseHandler dbName withOriginal = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
     today <- liftIO (utctDay <$> getCurrentTime)
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure =<< liftIO (getDatabase dbManager dbName)
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     replay <- either (failWith err400) pure =<< liftIO (workPackage configs (ldConfig ld))
+    packaged <-
+        if withOriginal
+            then either (failWith err400) pure . (`carrying` replay) =<< either (failWith err400) pure =<< liftIO (originalFiles configs (ldConfig ld))
+            else pure replay
     modification <- liftIO (databaseModification configs (ldConfig ld))
     input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
-    pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input replay)))
+    pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input packaged)))
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]
@@ -1901,12 +1910,19 @@ hostingQuotaRefusal limitOf messageOf fallback current mHosting = case mHosting 
 
 -- | Refuse a new upload once the plan's stored-database budget is used up.
 uploadRefusal :: [Text] -> Maybe HostingConfig -> Maybe Text
-uploadRefusal uploaded =
+uploadRefusal = roomRefusal 1
+
+-- | Refuse that many more stored databases when the plan's budget has no room for them all.
+roomRefusal :: Int -> [Text] -> Maybe HostingConfig -> Maybe Text
+roomRefusal count uploaded =
     hostingQuotaRefusal
         hcMaxUploads
         hcUpgradeUpload
-        "You have reached the number of databases this plan can store. Delete one to add another."
-        (length uploaded)
+        ( if count > 1
+            then "This package brings its original with it: it makes " <> T.pack (show count) <> " databases, and this plan has room for fewer. Delete one to import it."
+            else "You have reached the number of databases this plan can store. Delete one to add another."
+        )
+        (length uploaded + count - 1)
 
 -- | Refuse a load once the plan's in-memory budget for uploads is used up.
 memoryRefusal :: [Text] -> Maybe HostingConfig -> Maybe Text
@@ -2112,12 +2128,18 @@ uploadDatabaseHandler mName mDesc src = do
     importUploaded :: Naming -> FilePath -> Work -> AppM UploadResponse
     importUploaded naming upload work = do
         dbManager <- asks aeDbManager
-        Imported{imName = slug, imArrival = arrival} <- either (failWith err400) pure =<< liftIO (importWork dbManager naming (saveWork upload work) work)
+        hosting <- asks aeHostingConfig
+        let room :: Int -> IO (Maybe Text)
+            room count = (\(uploaded, _) -> roomRefusal count uploaded hosting) <$> quotaCounts dbManager
+            intake = Intake{inRoom = room, inSaveWork = saveWork upload work, inSaveOriginal = saveCarried upload}
+        Imported{imName = slug, imArrival = arrival, imOriginal = original} <-
+            either (\refusal -> failWith (case refusal of NoRoom _ -> err403; CannotImport _ -> err400) (importRefusalText refusal)) pure
+                =<< liftIO (importWork dbManager naming intake work)
         configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
         pure $
             UploadResponse
                 True
-                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival))
+                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival <> ["Its original's files came with it, as the database " <> o <> "." | Just o <- [original]]))
                 (Just slug)
                 Nothing
                 []
@@ -2247,6 +2269,7 @@ convertDbStatus ds =
         , dsaRelease = dsRelease ds
         , dsaModification = dsModification ds
         , dsaPackageRefusal = dsPackageRefusal ds
+        , dsaPackageOriginal = dsPackageOriginal ds
         , dsaAdded = addedText <$> dsAdded ds
         , dsaArrival = dsArrival ds
         }
@@ -2266,7 +2289,7 @@ loadedStatus manager loaded = do
     configs <- readTVarIO (dmAvailableDbs manager)
     modification <- databaseModification configs config
     status <- loadStatusOf manager (dcName config) (ldDatabase loaded)
-    refusal <- workRefusal configs config
+    offer <- packageOffer configs config
     arrival <- arrivalAt config
     pure
         DatabaseStatusAPI
@@ -2286,7 +2309,8 @@ loadedStatus manager loaded = do
             , dsaLicence = licenceOf configs config
             , dsaRelease = dcRelease config
             , dsaModification = modification
-            , dsaPackageRefusal = refusal
+            , dsaPackageRefusal = either Just (const Nothing) offer
+            , dsaPackageOriginal = fromRight Nothing offer
             , dsaAdded = addedText <$> dcAdded config
             , dsaArrival = arrival
             }

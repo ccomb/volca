@@ -13,8 +13,9 @@ import Test.Hspec
 import API.DatabaseHandlers (convertDbStatus)
 import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
-import Database.Arrival (Arrival (..), Asked (..), Retained (..))
-import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, workRefusal)
+import Database.Arrival (Arrival (..), Asked (..), OriginRetained (..), Retained (..))
+import Database.Crate (PackageOriginal (..))
+import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, packageOffer)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
@@ -38,8 +39,9 @@ mkStatus _ =
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
         , dsPackageRefusal = Nothing
+        , dsPackageOriginal = Just PackageOriginal{poName = "agribalyse-3-2-declared", poDisplayName = "Agribalyse 3.2 declared", poRefusal = Just "Its files are not on this engine's disk."}
         , dsAdded = Nothing
-        , dsArrival = Just Arrival{arOrigin = Nothing, arDepends = [Retained (Asked "ei-391" (Just (Release "ecoinvent" "3.9.1" Nothing))) "ecoinvent-3-9-1-adapted"]}
+        , dsArrival = Just Arrival{arOrigin = Just (OriginRetained (Asked "agribalyse" Nothing) "agribalyse-3-2-declared" True), arDepends = [Retained (Asked "ei-391" (Just (Release "ecoinvent" "3.9.1" Nothing))) "ecoinvent-3-9-1-adapted"]}
         }
 
 spec :: Spec
@@ -57,7 +59,7 @@ spec = do
         it "judges a copy against the files, not against the database it copies" $
             mapM reallocated [copyOfDerived, backToDeclared] `shouldReturn` [True, False]
         it "gives no package for another Volca to a database that records no change, nor to one divided by a model" $ do
-            refusals <- mapM (workRefusal configs) [original, derived]
+            refusals <- mapM (fmap (either Just (const Nothing)) . packageOffer configs) [original, derived]
             map (fmap (T.isInfixOf "records no change")) refusals `shouldBe` [Just True, Just False]
             map (fmap (T.isInfixOf "system model")) refusals `shouldBe` [Just False, Just True]
 
@@ -125,6 +127,9 @@ spec = do
         it "keeps the moment through the status's own JSON" $
             let made = (mkStatus []){dsAdded = parseAdded "2026-10-28T13:30:59Z"}
              in decode (encode made) `shouldBe` Just made
+
+        it "reads an origin recorded before packages carried their original's files as not carried" $
+            A.decode "{\"asked\":{\"name\":\"bakery\"},\"here\":\"bakery\"}" `shouldBe` Just (OriginRetained (Asked "bakery" Nothing) "bakery" False)
 
         it "reads a status written before the licence was on the wire as having none" $
             case A.toJSON (mkStatus []) of

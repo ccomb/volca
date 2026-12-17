@@ -285,11 +285,19 @@ class DatabaseInfo(FromJson):
     one. Against an engine older than wire revision 149, which makes none, it
     says so.
 
+    ``package_original``, when that package replays on an original's files,
+    names it: ``{"name", "displayName", "refusal"}``, ``refusal`` saying why
+    its files cannot travel in the package
+    (``package_database(include_original=True)``), ``None`` when they can.
+    ``None`` when the package replays on nothing, when there is no package,
+    and against an engine older than wire revision 154.
+
     ``arrival``, for a database made again from such a package, says what the
     package asked for and what stands for it here:
     ``{"origin": retained | None, "depends": [retained]}``, each ``retained``
     being ``{"asked": {"name", "release"}, "here": name}``. ``origin`` is the
-    database whose files its journal replays on. ``None`` for a database made
+    database whose files its journal replays on, with ``"carried": True`` when
+    it was made of the files the package carried. ``None`` for a database made
     here, and against an engine older than wire revision 152.
 
     ``added`` is the moment the engine made it, in UTC to the second
@@ -315,6 +323,7 @@ class DatabaseInfo(FromJson):
     release: dict | None = None
     modification: dict | None = None
     package_refusal: str | None = None
+    package_original: dict | None = None
     added: str | None = None
     arrival: dict | None = None
 

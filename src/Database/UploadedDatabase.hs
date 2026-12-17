@@ -8,6 +8,7 @@ module Database.UploadedDatabase (
     UploadMeta (..),
     DatabaseFormat (..),
     metaVersion,
+    metaFileName,
 
     -- * Meta file operations
     readUploadMeta,
