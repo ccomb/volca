@@ -1027,13 +1027,12 @@ one change of the activities holding those lines. Refused with the codes
 'editExchangesHandler' answers.
 -}
 supplyMissingHandler :: Text -> SupplyMissingRequest -> AppM ActivitiesEditResponse
-supplyMissingHandler dbName req = do
-    guardMutation
-    dbManager <- asks aeDbManager
-    origin <- httpOrigin
-    let request = MissingRequest (smrProduct req) (smrSupplierActivity req) (smrProvider req)
-    outcome <- liftIO (supplyMissing dbManager dbName origin (statedFrom (smrNote req) (smrSource req)) request)
-    either refuseWrite (pure . activitiesReportToAPI) outcome
+supplyMissingHandler dbName req =
+    writeHandler
+        (Right (MissingRequest (smrProduct req) (smrSupplierActivity req) (smrProvider req)))
+        (statedFrom (smrNote req) (smrSource req))
+        (`supplyMissing` dbName)
+        activitiesReportToAPI
 
 -- | What an edit of several activities answers, on every surface that offers one.
 activitiesReportToAPI :: (NonEmpty EditReport, MutationOutcome) -> ActivitiesEditResponse
