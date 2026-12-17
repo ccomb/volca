@@ -20,7 +20,6 @@ import Method.FlowResolver (ILCDFlowInfo (..), parseCompartment, parseFlowXML)
 import Method.Mapping (LCIAOutcome (..), MatchStrategy (..), Resolution (..), computeLCIAScore)
 import Method.Parser
 import Method.ParserCSV (parseMethodCSVBytes)
-import Method.ParserNW (parseNormWeightCSVBytes)
 import Method.ParserSimaPro (isSimaProMethodCSV, parseSimaProMethodCSVBytes)
 import Method.SimaProScoring (DamageCategory (..), NormWeightSet (..), SimaProMethodFile (..))
 import Method.Types
@@ -1094,70 +1093,6 @@ spec = do
             case parseSimaProMethodCSVBytes csv of
                 Left err -> err `shouldContain` "no impact category"
                 Right _ -> expectationFailure "Should have refused a file without categories"
-
-    describe "Standalone NW CSV Parser" $ do
-        it "parses normalization and weighting factors from CSV" $ do
-            csv <- BS.readFile "test/data/normweighting.csv"
-            case parseNormWeightCSVBytes "fallback" csv of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right nw -> do
-                    nwName nw `shouldBe` "Custom EF NW"
-                    case M.lookup "Climate change" (nwNormalization nw) of
-                        Just v -> v `shouldBe` 1.32396265000545e-4
-                        Nothing -> expectationFailure "Climate change not found"
-                    case M.lookup "Acidification" (nwNormalization nw) of
-                        -- The correctly-rounded parse of the fixture's
-                        -- 1.79954697817319E-2 (the old expectation had baked
-                        -- in Data.Text.Read.double's last-ulp drift).
-                        Just v -> v `shouldBe` 1.79954697817319e-2
-                        Nothing -> expectationFailure "Acidification not found"
-                    M.lookup "Water use" (nwWeighting nw) `shouldBe` Just 0.0851
-
-        it "has 3 entries in each map" $ do
-            csv <- BS.readFile "test/data/normweighting.csv"
-            case parseNormWeightCSVBytes "fallback" csv of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right nw -> do
-                    M.size (nwNormalization nw) `shouldBe` 3
-                    M.size (nwWeighting nw) `shouldBe` 3
-
-        it "uses fallback name when no comment header" $ do
-            let csv = "category;normalization;weighting\nCC;1e-4;0.21\n"
-            case parseNormWeightCSVBytes "my-fallback" (TE.encodeUtf8 (T.pack csv)) of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right nw -> nwName nw `shouldBe` "my-fallback"
-
-        it "refuses a category that carries two sets of factors" $ do
-            let csv = "category;normalization;weighting\nCC;1e-4;0.21\nCC;2e-4;0.79\n"
-            case parseNormWeightCSVBytes "x" (TE.encodeUtf8 (T.pack csv)) of
-                Left err -> err `shouldContain` "CC"
-                Right _ -> expectationFailure "Should have refused the repeated category"
-
-        it "fails on empty data" $ do
-            let csv = "# normalization-weighting set: Empty\ncategory;normalization;weighting\n"
-            case parseNormWeightCSVBytes "x" (TE.encodeUtf8 (T.pack csv)) of
-                Left _ -> return ()
-                Right _ -> expectationFailure "Should have failed on empty data"
-
-        it "fails on no valid rows after header" $ do
-            -- All rows have invalid/empty category names
-            let csv = BC.pack "# name: Test\ncategory;normalization;weighting\n;;0\n"
-            case parseNormWeightCSVBytes "x" csv of
-                Left _ -> return ()
-                Right _ -> expectationFailure "Expected Left for no valid rows"
-
-        it "detects tab delimiter" $ do
-            -- Tab-separated NW data
-            let csv = BC.pack "# name: Tab Test\ncategory\tnormalization\tweighting\nCC\t1e-4\t0.21\n"
-            case parseNormWeightCSVBytes "fallback" csv of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right nw -> M.lookup "CC" (nwNormalization nw) `shouldSatisfy` (/= Nothing)
-
-        it "extracts name from # name: comment line" $ do
-            let csv = BC.pack "# name: My NW Set\ncategory;normalization;weighting\nCC;1e-4;0.21\n"
-            case parseNormWeightCSVBytes "fallback" csv of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right nw -> nwName nw `shouldBe` "My NW Set"
 
 -- Helper for testing Either values
 isLeft :: Either a b -> Bool

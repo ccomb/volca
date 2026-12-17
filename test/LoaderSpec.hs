@@ -1202,7 +1202,7 @@ spec = do
                 `shouldBe` [AmbiguousProducer{apProduct = "Wheat", apChosen = "wheat production, z", apCandidates = 2}]
 
     -- -----------------------------------------------------------------------
-    -- countTotalTechInputs / countUnlinkedExchanges / collectUnlinkedProductNames
+    -- countTotalTechInputs / countUnlinkedExchanges
     -- (integration tests via SAMPLE.min3)
     -- -----------------------------------------------------------------------
     describe "countTotalTechInputs" $ do
@@ -1222,12 +1222,6 @@ spec = do
             let sdb = Types.toSimpleDatabase db
             countUnlinkedExchanges sdb `shouldBe` 0
 
-    describe "collectUnlinkedProductNames" $ do
-        it "returns empty map for fully linked SAMPLE.min3" $ do
-            db <- loadSampleDatabase "SAMPLE.min3"
-            let sdb = Types.toSimpleDatabase db
-            M.null (collectUnlinkedProductNames sdb) `shouldBe` True
-
     -- A partial EcoSpold2 import carries non-nil activityLinkIds that point at
     -- background activities it doesn't ship. Those links must read as unlinked,
     -- not silently masquerade as resolved internal links (the matrix builder
@@ -1243,12 +1237,6 @@ spec = do
                 supplier = minimalActivity "chemical, inorganic" "GLO" [refExchange flowUUID2]
                 sdb = simpleDBOf [((actUUID1, flowUUID1), consumer), ((actUUID2, flowUUID2), supplier)] [(flowUUID1, "lyocell fibre"), (flowUUID2, "chemical, inorganic")]
             countUnlinkedExchanges sdb `shouldBe` 0
-
-    describe "collectUnlinkedProductNames (producer presence)" $ do
-        it "surfaces the product of a dangling non-nil link" $ do
-            let consumer = minimalActivity "lyocell fibre" "GLO" [refExchange flowUUID1, linkedInput missingActUUID flowUUID2]
-                sdb = simpleDBOf [((actUUID1, flowUUID1), consumer)] [(flowUUID1, "lyocell fibre"), (flowUUID2, "chemical, inorganic")]
-            collectUnlinkedProductNames sdb `shouldBe` M.fromList [("chemical, inorganic", 1)]
 
     -- A treatment process's reference input (ReferenceInput) is a self-edge the
     -- matrix builder skips, not a supplier demand. Counting it would drag a

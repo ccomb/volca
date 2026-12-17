@@ -135,23 +135,6 @@ spec = do
             matchLocation locationHierarchy (Location "FR") (Location "CN") `shouldBe` 5
 
     -- -----------------------------------------------------------------------
-    -- matchProductName
-    -- -----------------------------------------------------------------------
-    describe "matchProductName" $ do
-        it "exact match (case-insensitive) scores 50" $
-            matchProductName emptySynonymDB "Wheat" "wheat" `shouldBe` 50
-
-        it "no match scores 0" $
-            matchProductName emptySynonymDB "wheat" "steel" `shouldBe` 0
-
-        it "synonym match scores 45 when names share a group" $ do
-            -- areSynonyms checks group-ID equality; build via CSV so both names
-            -- normalize to entries that share the same group
-            let synDB = buildFromPairs [("co2", "carbon dioxide")]
-            -- After normalization both resolve to the same group in a symmetric pair
-            matchProductName synDB "CO2" "carbon dioxide" `shouldSatisfy` (>= 45)
-
-    -- -----------------------------------------------------------------------
     -- isSubregionOf – additional location pairs
     -- -----------------------------------------------------------------------
     describe "isSubregionOf (additional)" $ do

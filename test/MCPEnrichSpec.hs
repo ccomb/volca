@@ -22,7 +22,6 @@ import API.MCP.Enrich (
     isMarketActivityName,
     scoreActivityWebUrl,
     slimLCIAPanel,
-    summarizeLCIAPanel,
     webUrlField,
  )
 import Control.Monad (forM_)
@@ -224,47 +223,6 @@ spec = do
             let v = object ["results" .= [object ["score" .= (1 :: Int)]]]
                 Object km = slimLCIAPanel v
             KM.lookup (fromText "functionalUnit") km `shouldBe` Nothing
-
-    describe "summarizeLCIAPanel" $ do
-        let panel =
-                object
-                    [ "functionalUnit" .= butter
-                    , "results"
-                        .= [ object
-                                [ "methodId" .= ("m1" :: Text)
-                                , "functionalUnit" .= butter
-                                , "score" .= (1.0 :: Double)
-                                ]
-                           , object
-                                [ "methodId" .= ("m2" :: Text)
-                                , "functionalUnit" .= butter
-                                , "score" .= (2.0 :: Double)
-                                ]
-                           ]
-                    , "scoringResults" .= object ["PEF" .= object ["score" .= (3.0 :: Double)]]
-                    , "scoringIndicators" .= object []
-                    ]
-
-        it "drops the results array entirely" $ do
-            let Object km = summarizeLCIAPanel panel
-            KM.lookup (fromText "results") km `shouldBe` Nothing
-
-        it "keeps the panel's functionalUnit at the top level" $ do
-            let Object km = summarizeLCIAPanel panel
-            KM.lookup (fromText "functionalUnit") km `shouldBe` Just butter
-
-        it "preserves scoringResults and scoringIndicators" $ do
-            let Object km = summarizeLCIAPanel panel
-            KM.lookup (fromText "scoringResults") km
-                `shouldBe` Just (object ["PEF" .= object ["score" .= (3.0 :: Double)]])
-            KM.lookup (fromText "scoringIndicators") km
-                `shouldBe` Just (object [])
-
-        it "handles an empty results array" $ do
-            let v = object ["results" .= ([] :: [Value]), "scoringResults" .= object []]
-                Object km = summarizeLCIAPanel v
-            KM.lookup (fromText "functionalUnit") km `shouldBe` Nothing
-            KM.lookup (fromText "results") km `shouldBe` Nothing
 
     describe "filterScoringSets" $ do
         it "is a no-op when requested is empty" $

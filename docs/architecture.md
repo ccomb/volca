@@ -224,10 +224,9 @@ lookups, so scoring itself is a fast dot product over the inventory `g`.
 
 Two mechanisms turn per-category LCIA results into comparable numbers:
 
-- **Built-in NW sets** – a method collection may ship its own
-  normalization/weighting data (`mcNormWeightSets`, parsed by
-  `Method.ParserNW`); batch LCIA then returns Raw / Normalized / Weighted
-  views and an aggregated single score (Pt).
+- **Built-in NW sets** – a SimaPro CSV or openLCA JSON-LD method file may
+  ship its own normalization/weighting sets; `Method.SimaProScoring`
+  translates each into a scoring set of the collection (`mcScoringSets`).
 - **Formula-based scoring sets** – configured per collection in TOML
   (`[[methods.scoring]]`, decoded in `Config`, stored as `mcScoringSets`).
   `Method.Types.computeFormulaScores` evaluates one against the raw

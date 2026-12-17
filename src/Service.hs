@@ -753,31 +753,6 @@ convertToTreeExport db maxDepth tree =
                 }
      in TreeExport metadata nodes edges
 
-{- | Post-filter a TreeExport by name: keep matching nodes plus all their ancestors up to root.
-Uses the enParentId chain already stored in each ExportNode – no extra graph traversal.
--}
-filterTreeExport :: NamePattern -> TreeExport -> TreeExport
-filterTreeExport pat export =
-    let nodes = teNodes export
-        matchingIds = M.keysSet $ M.filter (Normalize.caseInsensitiveInfixOf (unNamePattern pat) . enName) nodes
-        ancestorsOf nId = case enParentId =<< M.lookup nId nodes of
-            Nothing -> S.empty
-            Just pid -> S.insert pid (ancestorsOf pid)
-        allKept =
-            S.union
-                matchingIds
-                (S.unions (map ancestorsOf (S.toList matchingIds)))
-        filteredNodes = M.filterWithKey (\k _ -> S.member k allKept) nodes
-        filteredEdges =
-            filter
-                ( \e ->
-                    S.member (teFrom e) allKept
-                        && S.member (teTo e) allKept
-                )
-                (teEdges export)
-        meta = (teTree export){tmTotalNodes = M.size filteredNodes}
-     in export{teTree = meta, teNodes = filteredNodes, teEdges = filteredEdges}
-
 {- | Activities whose absolute cumulative value clears the threshold. The root
 activity is always surfaced: above threshold it keeps its natural position;
 otherwise it is prepended (becoming node 0) with its actual supply value, or

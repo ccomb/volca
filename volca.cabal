@@ -110,7 +110,6 @@ library
                      , Method.WriterILCD
                      , Method.WriterOlcaSchema
                      , Method.WriterSimaPro
-                     , Method.ParserNW
                      , Method.Scoring
                      , Method.ScoringEdit
                      , Method.SimaProScoring

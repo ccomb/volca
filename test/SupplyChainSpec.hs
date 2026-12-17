@@ -2,7 +2,7 @@
 
 module SupplyChainSpec (spec) where
 
-import API.Types (ConsumerResult (..), ConsumersResponse (..), EdgeType (..), ExportNode (..), FlowInfo (..), FunctionalUnit (..), NodeType (..), SearchResults (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..), TreeEdge (..), TreeExport (..), TreeMetadata (..))
+import API.Types (ConsumerResult (..), ConsumersResponse (..), FunctionalUnit (..), SearchResults (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..))
 import Data.Aeson (Value (..), toJSON)
 import Data.Aeson.Key (fromText)
 import qualified Data.Aeson.KeyMap as KM
@@ -11,7 +11,6 @@ import Data.List (sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text, pack)
-import Data.UUID (nil)
 import GoldenData
 import Matrix (computeScalingVector)
 import qualified Search.BM25 as BM25
@@ -26,7 +25,6 @@ import Service (
     SupplyChainFilter (..),
     bfsToPattern,
     buildSupplyChainFromScalingVector,
-    filterTreeExport,
     getConsumers,
     getPathTo,
     noExclusions,
@@ -335,79 +333,6 @@ spec = do
                     length (crrEdges cr) `shouldBe` 2
                     all ((== "test-db") . sceEdgeFromDb) (crrEdges cr) `shouldBe` True
                     all ((== "test-db") . sceEdgeToDb) (crrEdges cr) `shouldBe` True
-
-    -- -----------------------------------------------------------------------
-    -- filterTreeExport
-    -- -----------------------------------------------------------------------
-    describe "filterTreeExport" $ do
-        let dummyFlow = FlowInfo{fiId = nil, fiName = "", fiCategory = ""}
-            dummyEdge f t =
-                TreeEdge
-                    { teFrom = f
-                    , teTo = t
-                    , teFlow = dummyFlow
-                    , teQuantity = 1.0
-                    , teUnit = "kg"
-                    , teEdgeType = TechnosphereEdge
-                    }
-            makeNode nid name parent =
-                ExportNode
-                    { enId = nid
-                    , enName = name
-                    , enDescription = []
-                    , enLocation = ""
-                    , enUnit = ""
-                    , enNodeType = ActivityNode
-                    , enDepth = 0
-                    , enLoopTarget = Nothing
-                    , enParentId = parent
-                    , enChildrenCount = 0
-                    , enCompartment = Nothing
-                    }
-            rootNode = makeNode "r" "root activity" Nothing
-            midNode = makeNode "m" "middle activity" (Just "r")
-            leafNode = makeNode "l" "leaf activity" (Just "m")
-            meta =
-                TreeMetadata
-                    { tmRootId = "r"
-                    , tmMaxDepth = 3
-                    , tmTotalNodes = 3
-                    , tmLoopNodes = 0
-                    , tmLeafNodes = 1
-                    , tmExpandableNodes = 0
-                    }
-            tree =
-                TreeExport
-                    { teTree = meta
-                    , teNodes = M.fromList [("r", rootNode), ("m", midNode), ("l", leafNode)]
-                    , teEdges = [dummyEdge "r" "m", dummyEdge "m" "l"]
-                    }
-
-        it "filter matching leaf keeps leaf + all ancestors" $ do
-            let result = filterTreeExport (NamePattern "leaf") tree
-            M.keys (teNodes result) `shouldMatchList` ["r", "m", "l"]
-            length (teEdges result) `shouldBe` 2
-
-        it "filter matching middle node keeps middle + root only" $ do
-            let result = filterTreeExport (NamePattern "middle") tree
-            M.keys (teNodes result) `shouldMatchList` ["r", "m"]
-            map (\e -> (teFrom e, teTo e)) (teEdges result) `shouldMatchList` [("r", "m")]
-
-        it "filter matching root keeps root only" $ do
-            let result = filterTreeExport (NamePattern "root") tree
-            M.keys (teNodes result) `shouldMatchList` ["r"]
-            length (teEdges result) `shouldBe` 0
-
-        it "filter with no match returns empty" $ do
-            let result = filterTreeExport (NamePattern "nonexistent") tree
-            M.size (teNodes result) `shouldBe` 0
-            length (teEdges result) `shouldBe` 0
-
-        it "updates tmTotalNodes to match filtered count" $ do
-            let result = filterTreeExport (NamePattern "leaf") tree
-            tmTotalNodes (teTree result) `shouldBe` 3
-            let result2 = filterTreeExport (NamePattern "middle") tree
-            tmTotalNodes (teTree result2) `shouldBe` 2
 
     -- -----------------------------------------------------------------------
     -- bfsToPattern

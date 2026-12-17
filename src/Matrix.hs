@@ -30,7 +30,6 @@ module Matrix (
     depDemandsToVector,
     inSupplierUnit,
     linkConsumer,
-    computeProcessLCIAContributions,
     Solve,
     perturbABatch,
     rankOneCarry,
@@ -223,43 +222,6 @@ biosphereRowAmounts db supplyVec =
 computeInventoryMatrix :: Database -> ProcessId -> IO (Either Text Inventory)
 computeInventoryMatrix db rootProcessId =
     fmap (applyBiosphereMatrix db) <$> computeScalingVector db rootProcessId
-
-{- |
-Per-process LCIA contributions for one impact category.
-contribution[p] = Σ_f  B[f,p] * s[p] * CF[f]   (in the method's impact unit)
-
-Exact for cyclic systems because it uses the full matrix-solved scaling vector.
--}
-computeProcessLCIAContributions ::
-    Database ->
-    -- | Scaling vector (from computeScalingVector)
-    Vector ->
-    -- | CF map: flowUUID → CF value (single impact category)
-    M.Map UUID Double ->
-    -- | ProcessId → LCIA contribution in impact unit
-    M.Map ProcessId Double
-computeProcessLCIAContributions db scalingVec cfMap =
-    let actIdx = dbActivityIndex db
-        bioTriples = dbBiosphereTriples db
-        bioFlows = dbBiosphereOrder db
-        -- Build inverse map: matrix column index → ProcessId
-        colToProcess :: M.Map Int ProcessId
-        colToProcess =
-            M.fromList
-                [ (fromIntegral (actIdx V.! pid), fromIntegral pid)
-                | pid <- [0 .. V.length actIdx - 1]
-                ]
-        step acc (SparseTriple flowRow colIdx bioVal) =
-            let flowUUID = brFlow (bioFlows V.! fromIntegral flowRow)
-             in case M.lookup flowUUID cfMap of
-                    Nothing -> acc
-                    Just cfVal ->
-                        case M.lookup (fromIntegral colIdx :: Int) colToProcess of
-                            Nothing -> acc
-                            Just pid ->
-                                let s = scalingVec U.! fromIntegral colIdx
-                                 in M.insertWith (+) pid (bioVal * s * cfVal) acc
-     in U.foldl' step M.empty bioTriples
 
 {- | Solve the system for several right-hand sides at once, answering in their
 order, or say why one of them has no answer: the one way the rank-1 paths

@@ -2,26 +2,13 @@
 
 module ServiceSpec (spec) where
 
-import API.Types (
-    EdgeType (..),
-    ExportNode (..),
-    FlowInfo (..),
-    NodeType (..),
-    TreeEdge (..),
-    TreeExport (..),
-    TreeMetadata (..),
- )
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import qualified Data.Set as S
-import Data.Text (Text)
 import Data.UUID (fromWords, nil, toText)
 import Service (
-    NamePattern (..),
     ServiceError (..),
     TargetRef (..),
     buildUnitGroups,
-    filterTreeExport,
     isResourceExtraction,
     resolveActivityAndProcessId,
     validateProcessIdInMatrixIndex,
@@ -171,9 +158,6 @@ spec = do
             M.size (buildUnitGroups ["kg", "kg", "kg"]) `shouldBe` 1
 
     -- -----------------------------------------------------------------------
-    -- filterTreeExport
-    -- -----------------------------------------------------------------------
-    -- -----------------------------------------------------------------------
     -- wasteRoleOf
     -- -----------------------------------------------------------------------
     describe "wasteRoleOf" $ do
@@ -224,52 +208,6 @@ spec = do
             wasteRoleOf Nothing bio `shouldBe` Nothing
             wasteRoleOf (Just treatment) tech `shouldBe` Nothing
 
-    describe "filterTreeExport" $ do
-        it "keeps matching node and its ancestor" $
-            let export =
-                    mkTreeExport
-                        [ ("root", Nothing, "Root Activity")
-                        , ("child", Just "root", "Widget Production")
-                        , ("sibling", Just "root", "Unrelated Process")
-                        ]
-                        [("root", "child"), ("root", "sibling")]
-                filtered = filterTreeExport (NamePattern "widget") export
-             in M.keysSet (teNodes filtered) `shouldBe` S.fromList ["root", "child"]
-
-        it "excludes edges whose endpoints are filtered out" $
-            let export =
-                    mkTreeExport
-                        [ ("root", Nothing, "Root Activity")
-                        , ("child", Just "root", "Widget Production")
-                        , ("sibling", Just "root", "Unrelated Process")
-                        ]
-                        [("root", "child"), ("root", "sibling")]
-                filtered = filterTreeExport (NamePattern "widget") export
-             in length (teEdges filtered) `shouldBe` 1
-
-        it "returns all nodes when pattern matches all" $
-            let export =
-                    mkTreeExport
-                        [("a", Nothing, "Alpha"), ("b", Just "a", "Beta")]
-                        [("a", "b")]
-                filtered = filterTreeExport (NamePattern "a") export -- matches "Alpha"
-             in M.size (teNodes filtered) `shouldBe` 2
-
-        it "returns empty when no match" $
-            let export = mkTreeExport [("a", Nothing, "Alpha")] []
-                filtered = filterTreeExport (NamePattern "zzz") export
-             in M.size (teNodes filtered) `shouldBe` 0
-
-        it "updates tmTotalNodes in metadata" $
-            let export =
-                    mkTreeExport
-                        [ ("root", Nothing, "Root")
-                        , ("child", Just "root", "Match Me")
-                        ]
-                        [("root", "child")]
-                filtered = filterTreeExport (NamePattern "match") export
-             in tmTotalNodes (teTree filtered) `shouldBe` 2
-
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -285,29 +223,3 @@ mkBioFlow cat =
         , bfSubstanceId = Nothing
         , bfCompartment = Just (VT.Compartment cat Nothing)
         }
-
--- | Build a minimal TreeExport from a list of (id, parentId, name) and edges (from,to)
-mkTreeExport :: [(Text, Maybe Text, Text)] -> [(Text, Text)] -> TreeExport
-mkTreeExport nodeSpecs edgeSpecs =
-    let mkNode (nid, parent, name) =
-            ( nid
-            , ExportNode
-                { enId = nid
-                , enName = name
-                , enDescription = []
-                , enLocation = ""
-                , enUnit = "kg"
-                , enNodeType = ActivityNode
-                , enDepth = 0
-                , enLoopTarget = Nothing
-                , enParentId = parent
-                , enChildrenCount = 0
-                , enCompartment = Nothing
-                }
-            )
-        nodes = M.fromList (map mkNode nodeSpecs)
-        dummyFlow = FlowInfo nil "" ""
-        mkEdge (f, t) = TreeEdge f t dummyFlow 1.0 "kg" TechnosphereEdge
-        edges = map mkEdge edgeSpecs
-        meta = TreeMetadata "" 1 (M.size nodes) 0 0 0
-     in TreeExport meta nodes edges
