@@ -15,7 +15,6 @@ set name. If absent, the filename is used. The header row is required.
 Empty normalization or weighting cells default to 0.
 -}
 module Method.ParserNW (
-    parseNormWeightCSV,
     parseNormWeightCSVBytes,
 ) where
 
@@ -33,13 +32,6 @@ import qualified Data.Text.Encoding.Error as TEE
 
 import Method.CSV (detectDelimiter, parseDouble, splitRow)
 import Method.SimaProScoring (NormWeightSet (..))
-
--- | Parse a normalization/weighting CSV file from disk.
-parseNormWeightCSV :: FilePath -> IO (Either String NormWeightSet)
-parseNormWeightCSV path = do
-    bs <- BS.readFile path
-    let fallbackName = T.pack path
-    return $ parseNormWeightCSVBytes fallbackName bs
 
 -- | Pure parser. Takes a fallback name (used if no comment header found).
 parseNormWeightCSVBytes :: Text -> BS.ByteString -> Either String NormWeightSet

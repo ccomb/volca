@@ -49,18 +49,12 @@ module UnitConversion (
     -- * Warnings
     UnitVerdict (..),
     judgeUnits,
-    UnknownUnitTracker,
-    newUnknownUnitTracker,
-    warnIfUnknownUnit,
-    getUnknownUnits,
 ) where
 
 import Control.DeepSeq (NFData)
-import Control.Monad (unless)
 import qualified Data.ByteString.Lazy as BL
 import Data.Csv (HasHeader (..), decode)
 import Data.Either (partitionEithers)
-import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
 import Data.Indexing (uniqueIndex)
 import Data.List (elemIndex)
 import qualified Data.List.NonEmpty as NE
@@ -72,7 +66,6 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import GHC.Generics (Generic)
-import Progress (ProgressLevel (Info), reportProgress)
 
 {- | Dimension as exponent vector.
 Order: [mass, length, time, energy, count, currency, result]
@@ -659,35 +652,6 @@ judgeUnits cfg written =
 
     collapsedRow :: Text -> Bool
     collapsedRow = flip M.member collapsed
-
--- | Tracker for unknown units encountered during parsing.
-data UnknownUnitTracker = UnknownUnitTracker
-    { uutSeen :: !(IORef (S.Set Text))
-    , uutConfig :: !UnitConfig
-    }
-
--- | Create a new tracker.
-newUnknownUnitTracker :: UnitConfig -> IO UnknownUnitTracker
-newUnknownUnitTracker cfg = do
-    seen <- newIORef S.empty
-    return UnknownUnitTracker{uutSeen = seen, uutConfig = cfg}
-
--- | Warn if a unit is unknown (deduplicated).
-warnIfUnknownUnit :: UnknownUnitTracker -> Text -> IO ()
-warnIfUnknownUnit tracker unit = do
-    let folded = foldedUnit unit
-    unless (isKnownUnit (uutConfig tracker) unit || T.null folded) $ do
-        seen <- readIORef (uutSeen tracker)
-        unless (S.member folded seen) $ do
-            modifyIORef' (uutSeen tracker) (S.insert folded)
-            reportProgress Info $
-                "[WARNING] Unknown unit: \""
-                    <> T.unpack unit
-                    <> "\" - add to [[units]] CSV"
-
--- | Get all unknown units encountered so far.
-getUnknownUnits :: UnknownUnitTracker -> IO (S.Set Text)
-getUnknownUnits tracker = readIORef (uutSeen tracker)
 
 {- | Convert an amount from one unit to another.
 Returns the original amount if conversion fails.

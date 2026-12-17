@@ -29,10 +29,8 @@ module Database.Export (
     MethodExportFormat (..),
     parseMethodExportFormat,
     serializeMethodCollection,
-    exportMethodCollection,
 ) where
 
-import Control.Exception (SomeException, try)
 import Control.Monad (mfilter)
 import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString.Lazy as BL
@@ -568,19 +566,6 @@ withoutExclusions :: MethodCollection -> MethodCollection
 withoutExclusions mc = mc{mcMethods = map dropExclusionRows (mcMethods mc)}
   where
     dropExclusionRows m = m{methodFactors = filter (not . isExclusionCF) (methodFactors m)}
-
--- | File variant of 'serializeMethodCollection', for the CLI.
-exportMethodCollection :: MethodExportFormat -> Text -> MethodCollection -> FilePath -> IO (Either Text [ExportNote])
-exportMethodCollection fmt name mc path = writeExport path (serializeMethodCollection fmt name mc)
-
--- | Write serialized bytes to @path@, passing the warnings through.
-writeExport :: FilePath -> Either Text (BL.ByteString, [ExportNote]) -> IO (Either Text [ExportNote])
-writeExport path serialized = case serialized of
-    Left err -> pure (Left err)
-    Right (bytes, warnings) -> either (Left . renderErr) (const (Right warnings)) <$> try (BL.writeFile path bytes)
-  where
-    renderErr :: SomeException -> Text
-    renderErr e = "export failed: " <> T.pack (show e)
 
 -- | Pack @(path, text)@ entries into a deterministic zip.
 zipText :: [(FilePath, Text)] -> Either Text BL.ByteString

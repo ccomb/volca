@@ -32,7 +32,6 @@ module Database.Quality (
     QualityCheck (..),
     QualityReport (..),
     qualityReport,
-    qualityChecks,
     allocationTolerance,
 ) where
 
@@ -142,35 +141,6 @@ data QualityReport = QualityReport
     , qrWaterBalance :: !QualityCheck
     }
     deriving (Show, Eq)
-
-{- | Every check of a report, in report order. For consumers that treat the
-checks uniformly (counting findings, rendering a list) without losing the
-per-field identity above.
--}
-qualityChecks :: QualityReport -> [QualityCheck]
-qualityChecks r =
-    [ qrReferenceProduct r
-    , qrAllocationSums r
-    , qrDuplicateActivities r
-    , qrDuplicateProducts r
-    , qrSuspiciousAmounts r
-    , qrMissingMetadata r
-    , qrUndeclaredGeography r
-    , qrFormulaConsistency r
-    , qrTruncatedNameCollisions r
-    , qrMissingPedigree r
-    , qrUnconsumedProducts r
-    , qrUnsuppliedInputs r
-    , qrObsoleteInputs r
-    , qrLandTransformationBalance r
-    , qrOxygenDemandOrder r
-    , qrInvalidCas r
-    , qrResourcesWithoutSubcompartment r
-    , qrAllocationOutOfRange r
-    , qrUnallocated r
-    , qrUnmeasurableAmounts r
-    , qrWaterBalance r
-    ]
 
 {- | Allowed drift when summing coproduct allocation percentages. Sources round
 their percentages (33.3 + 33.3 + 33.4), so an exact comparison would flag

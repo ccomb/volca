@@ -51,7 +51,6 @@ module EcoSpold.Writer2 (
     checkEcoSpold2Exportable,
     activityFileName,
     renderActivity,
-    sortExchanges,
 ) where
 
 import Amount (readAmount)
@@ -459,14 +458,6 @@ renderAdminInfo dates version = case revision <> catMaybes [stamp "creationTimes
 -- ============================================================================
 -- Exchange rendering
 -- ============================================================================
-
-{- | Deterministic exchange order: group by kind (technosphere, then waste,
-then biosphere), and within a kind sort by flow UUID. The reference product is
-forced first within the technosphere group so the canonical layout matches the
-ecospold convention of leading with the produced product.
--}
-sortExchanges :: [Exchange] -> [Exchange]
-sortExchanges = sortOn exchangeSortKey
 
 {- | Sort key: (kindRank, not-reference, flowUUID). @not-reference@ sorts the
 reference product/input ahead of the others within a kind. The flow UUID is the

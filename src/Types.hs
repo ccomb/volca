@@ -2030,12 +2030,6 @@ flowKindCompartmentSub (TechKind _) = Nothing
 flowKindCompartmentSub (BioKind f) = bfCompartmentSub f
 flowKindCompartmentSub (WasteKind _) = Nothing
 
--- | Unit-id accessor – for unit-name lookup against the 'UnitDB'.
-flowKindUnitId :: FlowKind -> UUID
-flowKindUnitId (TechKind f) = tfUnitId f
-flowKindUnitId (BioKind f) = bfUnitId f
-flowKindUnitId (WasteKind f) = wfUnitId f
-
 {- | Unit-name accessor. Falls back to "unknown" when the unit UUID isn't in
 the database, matching the per-flow @getUnitNameForXxxFlow@ helpers.
 -}
@@ -2652,20 +2646,6 @@ setFlowCas fid cas db =
         , dbWasteFlows = M.adjust (\f -> f{wfCAS = cas}) fid (dbWasteFlows db)
         }
 
-{- | Search products by name (for future product search feature)
-Returns all ProcessIds that produce products matching the given name
--}
-searchProductsByName :: Database -> Text -> [ProcessId]
-searchProductsByName db query =
-    M.findWithDefault [] (T.toLower query) (piByName $ dbProductIndex db)
-
-{- | Search products by location (for future product search feature)
-Returns all ProcessIds that produce products at the given location
--}
-searchProductsByLocation :: Database -> Text -> [ProcessId]
-searchProductsByLocation db loc =
-    M.findWithDefault [] loc (piByLocation $ dbProductIndex db)
-
 -- | The pair a 'ProcessId' indexes, if the index is in range.
 processIdToRef :: Database -> ProcessId -> Maybe ProcessRef
 processIdToRef db pid = refOf <$> dbProcessIdTable db V.!? fromIntegral pid
@@ -2915,14 +2895,6 @@ buildProductSearchIndex activities techDB =
                 , not (T.null w)
                 ]
          in foldl' (\m w -> MS.insertWith IS.union w (IS.singleton pid) m) acc productWords
-
--- | Lookup a technosphere flow by UUID
-lookupTechFlow :: Database -> UUID -> Maybe TechnosphereFlow
-lookupTechFlow db uuid = M.lookup uuid (dbTechFlows db)
-
--- | Lookup a biosphere flow by UUID
-lookupBioFlow :: Database -> UUID -> Maybe BiosphereFlow
-lookupBioFlow db uuid = M.lookup uuid (dbBioFlows db)
 
 {- | Add both SynonymDB and flow name index to a Database
 Convenience function for post-load initialization

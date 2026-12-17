@@ -73,10 +73,8 @@ module Method.Mapping (
     excludeLongTermFlows,
     applyLongTermMode,
     isLongTermFlow,
-    computeLCIAScoreAuto,
     computeRegionalizedLCIAScore,
     sumRegionalizedLCIAScoreCrossDB,
-    computeLCIAScoreWithDiagnostics,
     findUncharacterized,
     findSimilarCFs,
     FlowContribution (..),
@@ -2670,43 +2668,6 @@ computeLCIAScore :: UnitConfig -> UnitDB -> BioFlowDB -> Inventory -> [(MethodCF
 computeLCIAScore unitConfig unitDB flowDB inventory mappings =
     computeLCIAScoreFromTables unitConfig unitDB flowDB inventory (buildMethodTables mempty unitConfig M.empty mappings)
 
-{- | LCIA score with automatic dispatch.
-
-If no factor depends on where a flow occurs ('placedFactors'), uses the
-classic vector path ('computeLCIAScoreFromTables'). Otherwise switches to
-the matrix path ('computeRegionalizedLCIAScore').
-
-The caller is expected to provide both an 'Inventory' (cheap if already
-computed for other purposes) and a scaling 'Vector' (cheap once the database
-is factorized). Pass them both and let this function pick.
-
-Returns 'Either' so the regionalized path can surface integrity errors
-(scaling/weights length mismatch, weights absent) explicitly. Coverage
-gaps are NOT surfaced here – they appear once at table-build time as a
-WARN listing the uncovered (flow, location) pairs; score-time returns
-the partial 'Right'.
--}
-computeLCIAScoreAuto ::
-    UnitConfig ->
-    UnitDB ->
-    BioFlowDB ->
-    -- | What to do with the delayed long-term emissions
-    LongTermMode ->
-    Database ->
-    -- | Scaling vector @s@ (only consulted if the method is regionalized)
-    Vector ->
-    -- | Pre-computed inventory @g = B · s@ (only used in the classic path)
-    Inventory ->
-    -- | Location hierarchy: child → ordered list of parents
-    M.Map Location [Location] ->
-    MethodTables ->
-    Either Text Double
-computeLCIAScoreAuto unitCfg unitDB flowDB ltMode db scalingVec inventory hier tables
-    | not (placedFactors tables) =
-        Right (loScore (computeLCIAScoreFromTables unitCfg unitDB flowDB (applyLongTermMode flowDB ltMode inventory) tables))
-    | otherwise =
-        computeRegionalizedLCIAScore unitCfg unitDB flowDB ltMode db scalingVec hier tables
-
 {- | Which of the two ways a database contributes to a regionalized score: its
 precomputed per-column weights, or a flat walk over its own slice.
 
@@ -3913,7 +3874,7 @@ processContributionsFromTables unitConfig unitDB flowDB ltMode db scalingVec tab
 
 {- | One method's worth of data inside a 'MethodSetTables'. Carries the full
 'MethodTables' plus the original 'Method' so the scoring path can fall back
-to the per-method dispatcher ('computeLCIAScoreAuto') for regionalized
+to the per-method regional scoring ('scoreRegionalCrossDB') for regionalized
 methods without having to re-look up anything.
 -}
 data MethodSetEntry = MethodSetEntry
@@ -3928,7 +3889,7 @@ once. Built once per (db, sortedMethodIds) and cached.
 The set is partitioned at build time: non-regional methods land in
 'msBatched' (one shared dense broadcast matrix, scored via a single
 matvec); regional methods land in 'msRegional' (per-method dispatch through
-'computeLCIAScoreAuto', which after the PR #39 precompute is itself a tight
+'scoreRegionalCrossDB', which after the PR #39 precompute is itself a tight
 dot product). Mixing the two regimes was previously a hard either/or – a
 single regional method in a set of 17 would force all 17 down the slow
 per-method walk. The partition recovers the batched matvec for the
@@ -4033,7 +3994,7 @@ buildBatchedTables entries =
 
 {- | Score an inventory against every method in a 'MethodSetTables', emitting
 @(methodId, Right score)@ on success and @(methodId, Left err)@ for a
-regional method whose coverage is incomplete (mirrors 'computeLCIAScoreAuto').
+regional method whose coverage is incomplete (mirrors 'computeRegionalizedLCIAScore').
 
 The two halves of the set are scored by separate code paths and merged by
 methodId so the result list follows the input order ('msAllMethods'):
@@ -4627,26 +4588,3 @@ findUncharacterized _ unitDB flowDB inventory tables syns idx opts
   where
     !totalAbs = M.foldr (\q s -> s + abs q) 0 inventory
     flowUnitText flow = maybe "" unitName (M.lookup (bfUnitId flow) unitDB)
-
-{- | Score an inventory and attach diagnostics in one call.
-
-Convenience wrapper that runs 'computeLCIAScoreFromTables' and then
-'findUncharacterized' on the same inputs, splicing the results into one
-'LCIAOutcome'. Use this on the diagnostics path; stick to
-'computeLCIAScoreFromTables' on the hot scoring path where the extra
-suggester work is wasted.
--}
-computeLCIAScoreWithDiagnostics ::
-    UnitConfig ->
-    UnitDB ->
-    BioFlowDB ->
-    Inventory ->
-    MethodTables ->
-    ChemSynonyms ->
-    MethodIndex ->
-    UncharacterizedOpts ->
-    LCIAOutcome
-computeLCIAScoreWithDiagnostics unitConfig unitDB flowDB inventory tables syns idx opts =
-    let outcome = computeLCIAScoreFromTables unitConfig unitDB flowDB inventory tables
-        diagnostics = findUncharacterized unitConfig unitDB flowDB inventory tables syns idx opts
-     in outcome{loUncharacterized = diagnostics}

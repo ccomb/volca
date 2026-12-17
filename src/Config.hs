@@ -38,7 +38,6 @@ module Config (
     expandClassificationPreset,
 
     -- * Loading
-    loadConfig,
     loadConfigFile,
     loadConfigOrDefault,
     validateConfig,
@@ -1310,15 +1309,6 @@ sectionUnder key = \case
     LocalDateTime{} -> (key, [])
     LocalDate{} -> (key, [])
     LocalTime{} -> (key, [])
-
-{- | Load configuration, with validation. Honours VOLCA_DATA_DIR: when set,
-any reference-data path beginning with "data/" (e.g. "data/flows.csv")
-is rewritten to "$VOLCA_DATA_DIR/<rest>". This decouples the shipped
-data bundle from the binary so they can be versioned independently.
-Database and method paths (user content) are unaffected.
--}
-loadConfig :: FilePath -> IO (Either Text Config)
-loadConfig = loadConfigOrDefault . Just
 
 {- | Resolve the effective configuration: parse the file when a path is given,
 otherwise fall back to 'defaultConfig'. Both paths honour VOLCA_DATA_DIR,

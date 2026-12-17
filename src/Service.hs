@@ -2127,33 +2127,6 @@ getActivityInputDetails db activity = getActivityExchangeDetails db activity exc
 getActivityOutputDetails :: Database -> Activity -> [ExchangeDetail]
 getActivityOutputDetails db activity = getActivityExchangeDetails db activity (not . exchangeIsInput)
 
--- | Get flow info as JSON (for CLI). Resolves against either flow side.
-getFlowInfo :: Database -> Text -> Either ServiceError Value
-getFlowInfo db flowIdText = do
-    case UUID.fromText flowIdText of
-        Nothing -> Left $ InvalidUUID $ "Invalid flow UUID: " <> flowIdText
-        Just fId ->
-            let usageCount = getFlowUsageCount db fId
-             in case M.lookup fId (dbTechFlows db) of
-                    Just flow ->
-                        Right $ toJSON $ FlowDetail (ApiTechFlow flow) (getUnitNameForTechFlow (dbUnits db) flow) usageCount
-                    Nothing -> case M.lookup fId (dbBioFlows db) of
-                        Just flow ->
-                            Right $ toJSON $ FlowDetail (ApiBioFlow flow) (getUnitNameForBioFlow (dbUnits db) flow) usageCount
-                        Nothing -> Left $ FlowNotFound flowIdText
-
-{- | Get activities that use a specific flow as JSON (for CLI). Resolves
-against either flow side so biosphere flow IDs work too.
--}
-getFlowActivities :: Database -> ProducerFilter -> Text -> Either ServiceError Value
-getFlowActivities db side flowIdText = do
-    case UUID.fromText flowIdText of
-        Nothing -> Left $ InvalidUUID $ "Invalid flow UUID: " <> flowIdText
-        Just fId
-            | M.member fId (dbTechFlows db) || M.member fId (dbBioFlows db) ->
-                Right $ toJSON (getActivitiesUsingFlow db side fId)
-            | otherwise -> Left $ FlowNotFound flowIdText
-
 {- | Compute the supply chain for an activity using the scaling vector.
 Returns all upstream activities with their scaling factors and subgraph edges.
 -}
