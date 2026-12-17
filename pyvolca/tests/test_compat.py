@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from volca import _compat
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 from volca.types import ServerVersion
 
 
@@ -43,7 +43,7 @@ def _version_body(wire: int | None) -> dict:
 
 @pytest.mark.parametrize("wire", [None, 0, _compat.REQUIRED_WIRE - 1])
 def test_check_rejects_too_old_wire(wire: int | None) -> None:
-    with pytest.raises(VoLCAError) as exc:
+    with pytest.raises(VolcaError) as exc:
         _compat.check(_sv(wire))
     # names the engine to upgrade to, and the last pyvolca that reads an older one
     assert f"v{_compat.MIN_ENGINE_HINT}" in str(exc.value)
@@ -52,9 +52,9 @@ def test_check_rejects_too_old_wire(wire: int | None) -> None:
 
 def test_check_message_distinguishes_absent_from_zero() -> None:
     """wire 0 is a real value, not 'absent': the messages must differ."""
-    with pytest.raises(VoLCAError) as none_exc:
+    with pytest.raises(VolcaError) as none_exc:
         _compat.check(_sv(None))
-    with pytest.raises(VoLCAError) as zero_exc:
+    with pytest.raises(VolcaError) as zero_exc:
         _compat.check(_sv(0))
     assert "pre-1" in str(none_exc.value)
     assert "wire 0" in str(zero_exc.value)
@@ -101,7 +101,7 @@ def test_get_version_stays_ungated(make_response) -> None:
 
 def test_load_operations_gate_rejects_old_engine(make_response) -> None:
     c, _ = _client_with_version(make_response, wire=None)
-    with pytest.raises(VoLCAError):
+    with pytest.raises(VolcaError):
         c._load_operations()
 
 
@@ -109,7 +109,7 @@ def test_refresh_stubs_is_gated(make_response) -> None:
     """The explicit engine-upgrade path honours the wire gate, and refuses
     before fetching the spec it would otherwise fail to decode."""
     c, session = _client_with_version(make_response, wire=None)
-    with pytest.raises(VoLCAError):
+    with pytest.raises(VolcaError):
         c.refresh_stubs()
     assert session.get.call_count == 1  # version checked; openapi.json never fetched
 
@@ -152,7 +152,7 @@ def test_search_flows_kind_refuses_an_engine_that_would_drop_it(make_response, f
     """An engine before wire 9 ignores the unknown query key and answers with
     every kind, which reads as "no flow of that kind exists". Refuse instead."""
     c, session = _client_with_version(make_response, wire=8)
-    with pytest.raises(VoLCAError) as exc:
+    with pytest.raises(VolcaError) as exc:
         c.search_flows("water", kind="biosphere")
     assert "wire revision >= 9" in str(exc.value)
     assert session.get.call_count == 1  # version checked; the search never went out

@@ -23,7 +23,7 @@ Encoding/layout mirrors the parser's expectations:
 
   * semicolon-separated fields, CRLF line endings;
   * dot decimal separator (matching @{Decimal separator: .}@);
-  * the @{VoLCA …}@ / @{CSV Format version: 9.0.0}@ / @{CSV separator: Semicolon}@ /
+  * the @{Volca …}@ / @{CSV Format version: 9.0.0}@ / @{CSV separator: Semicolon}@ /
     @{Decimal separator: .}@ header block;
   * one @Process … End@ block per activity, with the metadata keys and section
     headers the parser recognises.
@@ -151,7 +151,7 @@ data WriterConfig = WriterConfig
 off as a SimaPro export, which SimaPro imports all the same.
 -}
 defaultWriterConfig :: WriterConfig
-defaultWriterConfig = WriterConfig{wcVersion = "VoLCA " <> T.pack Version.version, wcDependencies = noDependencies}
+defaultWriterConfig = WriterConfig{wcVersion = "Volca " <> T.pack Version.version, wcDependencies = noDependencies}
 
 -- ============================================================================
 -- Export guard

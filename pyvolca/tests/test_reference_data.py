@@ -7,7 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from volca import UnitDefinition
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 
 
 def _resp(session_attr, json_body: dict) -> None:
@@ -19,13 +19,13 @@ def _resp(session_attr, json_body: dict) -> None:
 class TestKindValidation:
     def test_unknown_kind_raises_before_any_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="unknown reference data kind"):
+        with pytest.raises(VolcaError, match="unknown reference data kind"):
             client.list_reference_data("colours")
         session.get.assert_not_called()
 
     def test_upload_unknown_kind_raises_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="unknown reference data kind"):
+        with pytest.raises(VolcaError, match="unknown reference data kind"):
             client.upload_reference_data("colours", b"x", "y")
         session.post.assert_not_called()
 
@@ -94,7 +94,7 @@ class TestSynonymExtras:
         client, session = mocked_client
         client._checked = True
         client._server_wire = 79
-        with pytest.raises(VoLCAError, match="0.16.0"):
+        with pytest.raises(VolcaError, match="0.16.0"):
             client.unit_table()
         session.get.assert_not_called()
 
@@ -104,5 +104,5 @@ class TestSynonymExtras:
         resp.status_code = 404
         resp.text = "not found"
         session.get.return_value = resp
-        with pytest.raises(VoLCAError, match="HTTP 404"):
+        with pytest.raises(VolcaError, match="HTTP 404"):
             client.download_flow_synonyms("missing")

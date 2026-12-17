@@ -812,10 +812,10 @@ spec = do
                 Left err -> expectationFailure ("re-parse failed: " ++ err)
                 Right results -> length results `shouldBe` 1
 
-        it "names VoLCA as the generator of every dataset" $ do
+        it "names Volca as the generator of every dataset" $ do
             sdb <- fixtureDb
             xml <- writeOk (canonicalWriterOptions exportDay) sdb
-            T.isInfixOf "<dataset number=\"1\" generator=\"VoLCA\" " xml `shouldBe` True
+            T.isInfixOf "<dataset number=\"1\" generator=\"Volca\" " xml `shouldBe` True
 
     -- Brightway's reader dereferences each of these on every dataset and
     -- stops on the first one missing.

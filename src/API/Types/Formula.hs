@@ -12,7 +12,7 @@ import Data.Text (Text)
 import qualified Expr
 import GHC.Generics
 
--- | VoLCA's formula language, as the engine reads it.
+-- | Volca's formula language, as the engine reads it.
 data FormulaLanguage = FormulaLanguage
     { flFunctions :: [FormulaFunction]
     , flOperators :: [[Text]] -- The operators by how tightly they bind, loosest first, each by its usage so the sign (-x) and the subtraction (a - b) stay apart; a function called by name binds tighter than all of them

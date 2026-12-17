@@ -1,4 +1,4 @@
-# HLint configuration for the VoLCA engine.
+# HLint configuration for the Volca engine.
 #
 # Its presence activates the hlint step in CI, which otherwise skips when no config is
 # found. Run locally with: hlint src app test

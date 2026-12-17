@@ -691,7 +691,7 @@ instance ToSchema ExchangeLocation where
     declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy Text)
 
 {- | What makes an exchange's amount follow the dataset's parameters: the
-formula giving it, in VoLCA's language, and the name other formulas read the
+formula giving it, in Volca's language, and the name other formulas read the
 amount by, when the source gives one. A named line whose amount the source
 states as a plain number has that number as its formula.
 -}
@@ -1467,7 +1467,7 @@ storedValue p = case parameterDefinition p of
 data ParameterDefinition
     = -- | A value the dataset states, and how it may vary when the dataset says so.
       InputParameter !Double !(Maybe Uncertainty)
-    | {- | A formula over other parameters, in VoLCA's language, and its
+    | {- | A formula over other parameters, in Volca's language, and its
       value at the dataset's defaults when the source states it or it evaluates.
       -}
       CalculatedParameter !Text !(Maybe Double)
@@ -3615,7 +3615,7 @@ as much as its source does.
 
 A modified database names, by its name, the original whose data it modifies,
 which its modified data never leave without the report of their changes. A
-database written in VoLCA from an empty one modifies no one's data, and names
+database written in Volca from an empty one modifies no one's data, and names
 none.
 -}
 data Modification = Modification

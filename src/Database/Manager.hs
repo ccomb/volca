@@ -672,7 +672,7 @@ data DatabaseStatus = DatabaseStatus
     , dsLicence :: !Licence -- What it is served under, its source's for a copy
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
-    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another VoLCA; none when it has one
+    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another Volca; none when it has one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
     }
@@ -730,8 +730,8 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsRelease"
             -- Before modifications were on the wire none was reported.
             <*> v .:? "dsModification" A..!= unmodified
-            -- Before the package for another VoLCA was on the wire no database had one.
-            <*> (fromMaybe (Just "This engine makes no package for another VoLCA.") <$> v A..:! "dsPackageRefusal")
+            -- Before the package for another Volca was on the wire no database had one.
+            <*> (fromMaybe (Just "This engine makes no package for another Volca.") <$> v A..:! "dsPackageRefusal")
             -- Before the moment was on the wire none was known.
             <*> v .:? "dsAdded"
             -- Before imports were on the wire no database came from a work package.
@@ -3699,7 +3699,7 @@ it was built from.
 engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
-{- | A database's work package, for another VoLCA to make it again with its
+{- | A database's work package, for another Volca to make it again with its
 history: its journal as written, what the journal replays on, the relink
 mapping its home keeps, and whether saved scenarios stay behind. Refused with
 the reason 'workRefusal' gives.
@@ -3743,7 +3743,7 @@ workHome configs config = runExceptT $ do
     pure (WorkHome home replays)
   where
     unchanged :: Text
-    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, VoLCA reads them."
+    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, Volca reads them."
 
     -- The files of the original, or nothing for a database its journal wrote whole, or a copy of one.
     journalReplays :: Either Text Replays

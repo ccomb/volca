@@ -293,10 +293,10 @@ spec = do
     describe "the package of a database written from an empty one" $ do
         let written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
             metadata = crateMetadata "bread" written flat measuredPayload
-        it "cites no original, and says it was written in VoLCA" $ do
+        it "cites no original, and says it was written in Volca" $ do
             entity "#original" metadata `shouldBe` Nothing
             (entity "./" metadata >>= field "citation") `shouldBe` Nothing
-            (entity "./" metadata >>= field "description" >>= text) `shouldBe` Just "Bread, written in VoLCA from an empty database. CHANGES.md lists every change and its reason. A loaf, baked in France"
+            (entity "./" metadata >>= field "description" >>= text) `shouldBe` Just "Bread, written in Volca from an empty database. CHANGES.md lists every change and its reason. A loaf, baked in France"
         it "says its changes report lists its changes, not changes to an original" $
             cratePreview "bread" written flat `shouldSatisfy` T.isInfixOf "every change made, and its reason."
 
@@ -350,8 +350,8 @@ spec = do
             (entity "journal.jsonl" metadata >>= field "sha256") `shouldBe` Just (String (showDigest journal))
             (entity "relink.csv" metadata >>= field "sha256") `shouldBe` (String . showDigest . fromEntry <$> findEntryByPath "relink.csv" archive)
 
-        it "says in its first page that it is for VoLCA, and what the journal replays on" $ do
-            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "import it in VoLCA"
+        it "says in its first page that it is for Volca, and what the journal replays on" $ do
+            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "import it in Volca"
             workPreview modified onFiles `shouldSatisfy` T.isInfixOf "on the files of bakery-2025"
             workPreview written onNothing `shouldSatisfy` T.isInfixOf "from an empty database"
 
@@ -392,7 +392,7 @@ spec = do
                 Right (Just (WorkPackage w)) <- openPackage (dir </> "upload")
                 saveWork (dir </> "upload") w dir >>= (`shouldSatisfy` either (T.isInfixOf "does not match the digest") (const False))
 
-        it "is named for VoLCA, after the database and the day" $
+        it "is named for Volca, after the database and the day" $
             workName "Bread: v2" (fromGregorian 2026 12 16) `shouldBe` "bread-v2.2026-12-16.volca.zip"
 
     describe "an export's package" $

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# Shared functions for VoLCA build scripts
+# Shared functions for Volca build scripts
 # =============================================================================
 # Source this file from build.sh and desktop/build-desktop.sh
 #

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 
 
 def _resp(session_attr, json_body: dict) -> None:
@@ -42,7 +42,7 @@ class TestMethodCollections:
     def test_load_in_band_failure_raises(self, mocked_client):
         client, session = mocked_client
         _resp(session.post, {"success": False, "message": "no such collection"})
-        with pytest.raises(VoLCAError, match="no such collection"):
+        with pytest.raises(VolcaError, match="no such collection"):
             client.load_method_collection("nope")
 
     def test_upload_streams_to_collection_endpoint(self, mocked_client):
@@ -65,7 +65,7 @@ class TestMethodCollections:
         client, session = mocked_client
         client._server_wire = 98
         client._checked = True
-        with pytest.raises(VoLCAError, match="flows_from"):
+        with pytest.raises(VolcaError, match="flows_from"):
             client.upload_method_collection(b"workbook", "LCIA", flows_from="ei-3.12")
         session.post.assert_not_called()
 
@@ -92,6 +92,6 @@ class TestMethodCollections:
         client, session = mocked_client
         client._server_wire = 102
         client._checked = True
-        with pytest.raises(VoLCAError, match="install_method_collection"):
+        with pytest.raises(VolcaError, match="install_method_collection"):
             client.install_method_collection("IMPACT World+ 2.2.1 Expert")
         session.post.assert_not_called()

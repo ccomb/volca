@@ -15,7 +15,7 @@ from datetime import date
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 from volca.types import (
     ActivityEdit,
     ActivityInput,
@@ -161,12 +161,12 @@ class TestDelete:
 
     def test_malformed_classification_dict_raises(self, mocked_client):
         client, _ = mocked_client
-        with pytest.raises(VoLCAError, match="missing keys"):
+        with pytest.raises(VolcaError, match="missing keys"):
             client.delete_activities(classifications=[{"system": "ISIC"}], spare=True)
 
     def test_both_exact_and_mode_in_one_entry_raises(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="mode or exact"):
+        with pytest.raises(VolcaError, match="mode or exact"):
             client.delete_activities(
                 classifications=[{"system": "ISIC", "value": "01", "exact": True, "mode": "exact"}],
                 spare=True,
@@ -177,7 +177,7 @@ class TestDelete:
         client, session = mocked_client
         _version_ok(session, wire=114)
         _ok(session, {"success": False, "message": "nothing matched"})
-        with pytest.raises(VoLCAError, match="nothing matched"):
+        with pytest.raises(VolcaError, match="nothing matched"):
             client.delete_activities(name="x", spare=True)
 
     def test_refuses_an_engine_below_114(self, mocked_client):
@@ -185,7 +185,7 @@ class TestDelete:
         # delete that was meant to spare would cut, so nothing is sent.
         client, session = mocked_client
         _version_ok(session, wire=113)
-        with pytest.raises(VoLCAError, match="wire revision >= 114"):
+        with pytest.raises(VolcaError, match="wire revision >= 114"):
             client.delete_activities(name="x", spare=True)
         session.post.assert_not_called()
 
@@ -220,17 +220,17 @@ class TestDeleteByIds:
 
     def test_ids_refused_with_filter_arguments(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="cannot be combined"):
+        with pytest.raises(VolcaError, match="cannot be combined"):
             client.delete_activities(ids=["a_b"], name="wheat", spare=True)
-        with pytest.raises(VoLCAError, match="cannot be combined"):
+        with pytest.raises(VolcaError, match="cannot be combined"):
             client.delete_activities(ids=["a_b"], exact=True, spare=True)
         session.post.assert_not_called()
 
     def test_ids_refused_with_exclusions(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="cannot be combined"):
+        with pytest.raises(VolcaError, match="cannot be combined"):
             client.delete_activities(ids=["a_b"], exclude_name=["x"], spare=True)
-        with pytest.raises(VoLCAError, match="cannot be combined"):
+        with pytest.raises(VolcaError, match="cannot be combined"):
             client.delete_activities(ids=["a_b"], exclude_location=["FR"], spare=True)
         session.post.assert_not_called()
 
@@ -258,7 +258,7 @@ class TestCopy:
     def test_in_band_failure_raises(self, mocked_client):
         client, session = mocked_client
         _ok(session, {"success": False, "message": "already exists"})
-        with pytest.raises(VoLCAError, match="already exists"):
+        with pytest.raises(VolcaError, match="already exists"):
             client.copy_database("clone")
 
 
@@ -412,13 +412,13 @@ class TestExport:
 
     def test_package_for_volca_refused_by_an_older_engine(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="package_database"):
+        with pytest.raises(VolcaError, match="package_database"):
             client.package_database()
         session.post.assert_not_called()
 
     def test_package_and_metadata_false_refused_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="metadata=False"), pytest.warns(DeprecationWarning):
+        with pytest.raises(VolcaError, match="metadata=False"), pytest.warns(DeprecationWarning):
             client.export_database("ecospold2", package="ro-crate", metadata=False)
         session.post.assert_not_called()
 
@@ -431,7 +431,7 @@ class TestExport:
 
     def test_unknown_package_refused_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="unknown package"), pytest.warns(DeprecationWarning):
+        with pytest.raises(VolcaError, match="unknown package"), pytest.warns(DeprecationWarning):
             client.export_database("ecospold2", package="tarball")
         session.post.assert_not_called()
 
@@ -487,7 +487,7 @@ class TestExport:
 
     def test_unknown_format_raises_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="unknown export format"):
+        with pytest.raises(VolcaError, match="unknown export format"):
             client.export_database("parquet")
         session.post.assert_not_called()
 
@@ -498,7 +498,7 @@ class TestExport:
         session.post.return_value = _make_response(
             {"error": "Database not loaded: testdb"}, status=404
         )
-        with pytest.raises(VoLCAError, match="not loaded"):
+        with pytest.raises(VolcaError, match="not loaded"):
             client.export_database("simapro")
 
     def test_warnings_header_surfaced(self, mocked_client):
@@ -593,7 +593,7 @@ class TestExport:
         monkeypatch.setattr(client, "list_databases", lambda: [SimpleNamespace(name="testdb", keeps_its_changes_report=True)])
         _raw(session, b"PK zip")
         out = tmp_path / "export.csv"
-        with pytest.raises(VoLCAError, match="changes report"):
+        with pytest.raises(VolcaError, match="changes report"):
             client.export_to_file("simapro", str(out), metadata=False)
         assert not out.exists()
         session.post.assert_not_called()
@@ -609,11 +609,11 @@ class TestNoDefaultDb:
         return Client(base_url="http://test.local", db="")
 
     def test_copy_without_db_raises(self):
-        with pytest.raises(VoLCAError, match="No database specified"):
+        with pytest.raises(VolcaError, match="No database specified"):
             self._client().copy_database("clone")
 
     def test_export_without_db_raises(self):
-        with pytest.raises(VoLCAError, match="No database specified"):
+        with pytest.raises(VolcaError, match="No database specified"):
             self._client().export_database("simapro")
 
 
@@ -703,7 +703,7 @@ class TestCreateActivities:
         # database name; refuse before sending rather than let the caller guess.
         client, session = mocked_client
         _version_ok(session, wire=4)
-        with pytest.raises(VoLCAError, match="wire revision >= 5"):
+        with pytest.raises(VolcaError, match="wire revision >= 5"):
             client.create_activities([_cheese()])
         session.post.assert_not_called()
 
@@ -725,7 +725,7 @@ class TestReplaceActivity:
     def test_never_sent_to_an_engine_that_has_no_such_route(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=4)
-        with pytest.raises(VoLCAError, match="wire revision >= 5"):
+        with pytest.raises(VolcaError, match="wire revision >= 5"):
             client.replace_activity("a_b", _cheese())
         session.put.assert_not_called()
 
@@ -733,7 +733,7 @@ class TestReplaceActivity:
         client, session = mocked_client
         _version_ok(session, wire=139)
         lognormal = Uncertainty("lognormal", geometric_mean=8.0, geometric_sd=1.5)
-        with pytest.raises(VoLCAError, match="wire revision >= 140"):
+        with pytest.raises(VolcaError, match="wire revision >= 140"):
             client.replace_activity("a_b", _cheese(inputs=[TechInput(provider="act_prod", amount=8.0, spread=lognormal)]))
         session.put.assert_not_called()
 
@@ -827,7 +827,7 @@ class TestEditExchanges:
     def test_a_distribution_needs_wire_140(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=139)
-        with pytest.raises(VoLCAError, match="wire revision >= 140"):
+        with pytest.raises(VolcaError, match="wire revision >= 140"):
             client.edit_exchanges(
                 "a_b",
                 set_amounts=[SetAmount(ExchangeSelector.input_from("c_d"), 4.0, remove_spread=True)],
@@ -906,7 +906,7 @@ class TestEditExchanges:
     def test_parameters_never_sent_to_an_engine_that_cannot_edit_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=72)
-        with pytest.raises(VoLCAError, match="wire revision >= 73"):
+        with pytest.raises(VolcaError, match="wire revision >= 73"):
             client.edit_exchanges("a_b", remove_parameters=["old"])
         session.post.assert_not_called()
 
@@ -930,7 +930,7 @@ class TestEditExchanges:
     def test_prices_never_sent_to_an_engine_that_cannot_keep_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=83)
-        with pytest.raises(VoLCAError, match="wire revision >= 84"):
+        with pytest.raises(VolcaError, match="wire revision >= 84"):
             client.edit_exchanges("a_b", set_prices=[SetPrice("p-1", 0.42, "EUR2005")])
         session.post.assert_not_called()
 
@@ -979,9 +979,9 @@ class TestEditExchanges:
     def test_what_a_process_states_about_itself_is_never_sent_to_an_engine_that_ignores_it(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=142)
-        with pytest.raises(VoLCAError, match="wire revision >= 143"):
+        with pytest.raises(VolcaError, match="wire revision >= 143"):
             client.edit_exchanges("a_b", set_classifications={"ISIC": "1050"})
-        with pytest.raises(VoLCAError, match="wire revision >= 143"):
+        with pytest.raises(VolcaError, match="wire revision >= 143"):
             client.create_activities(_cheese(documentation={"Technology": "Pressed."}))
         session.post.assert_not_called()
 
@@ -999,23 +999,23 @@ class TestEditExchanges:
     def test_a_quality_rating_is_never_sent_to_an_engine_that_ignores_it(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=152)
-        with pytest.raises(VoLCAError, match="wire revision >= 153"):
+        with pytest.raises(VolcaError, match="wire revision >= 153"):
             client.edit_exchanges("a_b", set_quality_rating={"inventoryValues.precision": "2.0"})
-        with pytest.raises(VoLCAError, match="wire revision >= 153"):
+        with pytest.raises(VolcaError, match="wire revision >= 153"):
             client.create_activities(_cheese(quality_rating={"inventoryValues.precision": "2.0"}))
         session.post.assert_not_called()
 
     def test_wet_masses_never_sent_to_an_engine_that_cannot_keep_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=88)
-        with pytest.raises(VoLCAError, match="wire revision >= 89"):
+        with pytest.raises(VolcaError, match="wire revision >= 89"):
             client.edit_exchanges("a_b", set_wet_masses=[SetWetMass("p-1", 0.92)])
         session.post.assert_not_called()
 
     def test_dry_masses_never_sent_to_an_engine_that_cannot_keep_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=86)
-        with pytest.raises(VoLCAError, match="wire revision >= 87"):
+        with pytest.raises(VolcaError, match="wire revision >= 87"):
             client.edit_exchanges("a_b", set_dry_masses=[SetDryMass("p-1", 0.5915)])
         session.post.assert_not_called()
 
@@ -1029,21 +1029,21 @@ class TestEditExchanges:
     def test_note_never_sent_to_an_engine_that_cannot_keep_it(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=78)
-        with pytest.raises(VoLCAError, match="wire revision >= 79"):
+        with pytest.raises(VolcaError, match="wire revision >= 79"):
             client.edit_exchanges("a_b", name="milk", note="Measured on site")
         session.post.assert_not_called()
 
     def test_texts_never_sent_to_an_engine_that_cannot_restate_them(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=55)
-        with pytest.raises(VoLCAError, match="wire revision >= 56"):
+        with pytest.raises(VolcaError, match="wire revision >= 56"):
             client.edit_exchanges("a_b", location="CH")
         session.post.assert_not_called()
 
     def test_never_sent_to_an_engine_that_has_no_such_route(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=6)
-        with pytest.raises(VoLCAError, match="wire revision >= 7"):
+        with pytest.raises(VolcaError, match="wire revision >= 7"):
             client.edit_exchanges("a_b", remove=[ExchangeSelector.biosphere_flow("f-1")])
         session.post.assert_not_called()
 
@@ -1068,7 +1068,7 @@ class TestEditExchanges:
     def test_a_selector_by_flow_never_sent_to_an_engine_that_reads_none(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=75)
-        with pytest.raises(VoLCAError, match="wire revision >= 76"):
+        with pytest.raises(VolcaError, match="wire revision >= 76"):
             client.edit_exchanges("a_b", remove=[ExchangeSelector.input_of_flow("f-1")])
         session.post.assert_not_called()
 
@@ -1110,7 +1110,7 @@ class TestEditActivities:
     def test_never_sent_to_an_engine_that_cannot_edit_several(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=106)
-        with pytest.raises(VoLCAError, match="wire revision >= 107"):
+        with pytest.raises(VolcaError, match="wire revision >= 107"):
             client.edit_activities([ActivityEdit("a_b", name="milk")])
         session.post.assert_not_called()
 
@@ -1142,7 +1142,7 @@ class TestSupplyMissingProduct:
     def test_never_sent_to_an_engine_that_cannot_supply(self, mocked_client):
         client, session = mocked_client
         _version_ok(session, wire=108)
-        with pytest.raises(VoLCAError, match="wire revision >= 109"):
+        with pytest.raises(VolcaError, match="wire revision >= 109"):
             client.supply_missing_product("barley", "a_b")
         session.post.assert_not_called()
 
@@ -1326,7 +1326,7 @@ class TestExportOptions:
 
         client, session = mocked_client
         _at_wire(client, wire)
-        with pytest.raises(VoLCAError, match="needs engine wire revision"):
+        with pytest.raises(VolcaError, match="needs engine wire revision"):
             client.export_database("ilcd", **options(volca))
         session.post.assert_not_called()
 
@@ -1334,13 +1334,13 @@ class TestExportOptions:
         from volca import Aggregates
 
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="ILCD export only"):
+        with pytest.raises(VolcaError, match="ILCD export only"):
             client.export_database("ecospold2", aggregates=Aggregates(["p"]))
         session.post.assert_not_called()
 
     def test_empty_target_list_refused_before_request(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="at least one target"):
+        with pytest.raises(VolcaError, match="at least one target"):
             client.export_database("ilcd", flows_like=[])
         session.post.assert_not_called()
 
@@ -1356,6 +1356,6 @@ class TestExportOptions:
         from volca import MethodCollectionTarget
 
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="renaming report"):
+        with pytest.raises(VolcaError, match="renaming report"):
             client.export_to_file("ilcd", str(tmp_path / "out.zip"), metadata=False, flows_like=MethodCollectionTarget("EF-3.1"))
         session.post.assert_not_called()

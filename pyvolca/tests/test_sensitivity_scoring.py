@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca import VoLCAError
+from volca import VolcaError
 from volca.types import BatchScores, ParameterValue, SensitivityResult
 
 # A method id travels the URL as a UUID; anything else is a name the client
@@ -149,7 +149,7 @@ class TestScoreActivities:
     def test_score_table_names_every_process_left_unscored(self, mocked_client, make_response):
         client, session = mocked_client
         session.post.return_value = make_response({"results": [], "notFound": ["p1"], "invalid": ["bogus"]})
-        with pytest.raises(VoLCAError, match=r"\['p1', 'bogus'\]"):
+        with pytest.raises(VolcaError, match=r"\['p1', 'bogus'\]"):
             client.score_table(["p1", "bogus"], collection="methods")
 
     def test_reads_each_reference_amount_and_unit(self, mocked_client, make_response):
@@ -213,7 +213,7 @@ class TestScoreActivities:
         client, session = mocked_client
         client._checked = True
         client._server_wire = 67
-        with pytest.raises(VoLCAError, match="wire revision >= 68"):
+        with pytest.raises(VolcaError, match="wire revision >= 68"):
             client.score_activities(["p1"], collection="methods", parameter_sets=[[ParameterValue("yield", 2.0)]])
         session.post.assert_not_called()
 

@@ -1,4 +1,4 @@
-"""Data types for VoLCA API responses."""
+"""Data types for Volca API responses."""
 
 import dataclasses
 import re
@@ -238,7 +238,7 @@ class DatabaseStatus(_StrEnum):
     LOADED = "loaded"
 
 
-_NO_PACKAGE_FOR_VOLCA = "This engine makes no package for another VoLCA."
+_NO_PACKAGE_FOR_VOLCA = "This engine makes no package for another Volca."
 
 
 @dataclass
@@ -279,7 +279,7 @@ class DatabaseInfo(FromJson):
     database, and absent against an engine older than wire revision 148.
     ``None`` against an engine older than wire revision 79.
 
-    ``package_refusal`` says why it has no package for another VoLCA
+    ``package_refusal`` says why it has no package for another Volca
     (:meth:`Client.package_database`): it records no change, so its files are
     the whole of it, or it is divided by a system model. ``None`` when it has
     one. Against an engine older than wire revision 149, which makes none, it
@@ -1814,7 +1814,7 @@ class ConsumersResponse:
 class ExchangeFormula:
     """What makes an exchange's amount follow the dataset's parameters.
 
-    ``text`` is the formula in VoLCA's language; ``name`` is the name other
+    ``text`` is the formula in Volca's language; ``name`` is the name other
     formulas read the amount by, when the source gives one (wire revision 64).
     """
 
@@ -2466,7 +2466,7 @@ class Parameter:
     """A name a dataset's formulas read.
 
     An input parameter has a ``value`` and, when the source gives one, an
-    ``uncertainty``; a calculated one has a ``formula`` in VoLCA's language and
+    ``uncertainty``; a calculated one has a ``formula`` in Volca's language and
     the ``value`` it gives at the dataset's defaults, ``None`` when it gives
     none. ``unit`` is as the source spells it (wire revision 65).
     """
@@ -4162,7 +4162,7 @@ class SetAmount:
 
 @dataclass(frozen=True)
 class SetFormula:
-    """The lines to give a formula in VoLCA's language, or ``None`` to drop
+    """The lines to give a formula in Volca's language, or ``None`` to drop
     it and keep the amount; a named line keeps its name either way."""
 
     select: ExchangeSelector
@@ -4248,7 +4248,7 @@ class SetWetMass:
 class SetParameter:
     """A parameter to add, of an activity or of a database, or to replace whole
     under the same spelling: a ``value`` (with an ``uncertainty`` if it varies), or a
-    ``formula`` in VoLCA's language whose value the engine computes. A
+    ``formula`` in Volca's language whose value the engine computes. A
     ``unit``, ``description`` or ``uncertainty`` left out is dropped."""
 
     name: str

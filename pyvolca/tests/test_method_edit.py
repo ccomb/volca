@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca.client import VoLCAError
+from volca.client import VolcaError
 from volca.types import FactorMatch, LCIABatchResult, NewMethodFactor, ScoringRow
 from tests.conftest import _make_response
 
@@ -65,9 +65,9 @@ def test_import_category(mocked_client):
 def test_create_and_import_need_wire_130(mocked_client):
     client, session = mocked_client
     _engine(session, wire=129)
-    with pytest.raises(VoLCAError, match="wire revision >= 130"):
+    with pytest.raises(VolcaError, match="wire revision >= 130"):
         client.create_method_collection("My Method")
-    with pytest.raises(VoLCAError, match="wire revision >= 130"):
+    with pytest.raises(VolcaError, match="wire revision >= 130"):
         client.import_method_category("my-method", "x")
     session.post.assert_not_called()
 
@@ -155,7 +155,7 @@ def test_history_and_flows(mocked_client):
 def test_an_older_engine_is_refused(mocked_client):
     client, session = mocked_client
     _engine(session, wire=41)
-    with pytest.raises(VoLCAError, match="wire revision >= 42"):
+    with pytest.raises(VolcaError, match="wire revision >= 42"):
         client.set_method_factor("copy", "m", "f", 27.0)
     session.post.assert_not_called()
 
@@ -185,7 +185,7 @@ def test_category_changes(mocked_client, call, expected):
 def test_category_changes_need_wire_43(mocked_client):
     client, session = mocked_client
     _engine(session, wire=42)
-    with pytest.raises(VoLCAError, match="wire revision >= 43"):
+    with pytest.raises(VolcaError, match="wire revision >= 43"):
         client.add_method_category("copy", "Water use", "m3")
 
 
@@ -223,7 +223,7 @@ def test_scoring_set_changes(mocked_client, call, expected):
 def test_scoring_set_changes_need_wire_45(mocked_client):
     client, session = mocked_client
     _engine(session, wire=44)
-    with pytest.raises(VoLCAError, match="wire revision >= 45"):
+    with pytest.raises(VolcaError, match="wire revision >= 45"):
         client.add_scoring_row("copy", "Mine", _GAS)
     session.post.assert_not_called()
 

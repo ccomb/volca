@@ -2,10 +2,10 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-{- | Formulas: VoLCA's own language, and the ones the formats a database
+{- | Formulas: Volca's own language, and the ones the formats a database
 arrives in write theirs in.
 
-One grammar reads SimaPro, EcoSpold 2 and VoLCA, because they agree on
+One grammar reads SimaPro, EcoSpold 2 and Volca, because they agree on
 everything an expression is made of. Where they disagree is at the edges, and a
 'Dialect' says which set of edges a formula was written against: every entry
 point asks for one, so no formula is read in a language nobody chose for it.
@@ -13,10 +13,10 @@ openLCA's language departs from the others on precedence and on truth values,
 and Python's on its operators, so each is read by a grammar of its own
 ('pOlca', 'pPython'), sharing the tokens.
 
-Every dialect reads into the same tree, whose functions are VoLCA's: a
+Every dialect reads into the same tree, whose functions are Volca's: a
 dialect's name for a function is where its meaning is settled (SimaPro's @log@
 is 'Log10'), so one evaluator computes them all and 'translate' writes any of
-them in VoLCA's language.
+them in Volca's language.
 
 A formula is read first and given values second. The two steps fail for two
 reasons a reader acts on differently, text that is not a formula and a formula
@@ -100,7 +100,7 @@ data Dialect
       @and@ or @or@ cannot be read.
       -}
       SimaPro
-    | {- | VoLCA's own, in which a scoring set's formulas are written: the
+    | {- | Volca's own, in which a scoring set's formulas are written: the
       functions of 'functions', by the names 'reference' gives them and in any
       case, comparisons, a comma or @;@ between two arguments, and no comment
       and no word operator, so a name not followed by a parenthesis is always
@@ -141,12 +141,12 @@ data Dialect
       and @POW@, function names in any case, a comma or @;@ between two
       arguments. A name is at most 15 letters, digits, underscores or dashes and
       starts with a letter ('ilcdName'); a dash is read as a minus, as no
-      format VoLCA reads lets a name hold one.
+      format Volca reads lets a name hold one.
       -}
       Ilcd
     deriving (Eq, Show)
 
-{- | What a writer of VoLCA's language must know beyond its functions and
+{- | What a writer of Volca's language must know beyond its functions and
 operators, as 'Volca' reads it: 'readable' parts the arguments, 'pNumberToken'
 reads a number, 'pIdentTok' a name, 'evaluate' looks names up without case.
 -}
@@ -212,7 +212,7 @@ data Formula
 
 {- | A formula as a tree a program walks without reading text: a number is a
 number, a string a name (lowered, as every dialect reads names), and an array a
-function, its VoLCA name or operator first and its arguments after it. @-@ with
+function, its Volca name or operator first and its arguments after it. @-@ with
 one argument changes a sign, with two it subtracts.
 -}
 instance ToJSON Formula where
@@ -238,7 +238,7 @@ instance ToSchema Formula where
         pure . NamedSchema (Just "Formula") $
             mempty & description ?~ "A number, a name in lower case, or an array: a function or an operator, then its arguments."
 
--- | VoLCA's functions of one number.
+-- | Volca's functions of one number.
 data Unary
     = Negate
     | Not
@@ -266,7 +266,7 @@ data Unary
     | Tanh
     deriving (Eq, Show, Enum, Bounded)
 
--- | VoLCA's functions of two numbers, its operators among them.
+-- | Volca's functions of two numbers, its operators among them.
 data Binary
     = Add
     | Subtract
@@ -286,11 +286,11 @@ data Binary
     | Remainder
     deriving (Eq, Show, Enum, Bounded)
 
--- | VoLCA's functions of one number or more.
+-- | Volca's functions of one number or more.
 data Variadic = Minimum | Maximum | Sum | Average | And | Or
     deriving (Eq, Show, Enum, Bounded)
 
--- | Every function VoLCA's language has.
+-- | Every function Volca's language has.
 data Function
     = OneArgument Unary
     | TwoArguments Binary
@@ -301,7 +301,7 @@ data Function
 functions :: [Function]
 functions = map OneArgument [minBound ..] <> map TwoArguments [minBound ..] <> map AnyArguments [minBound ..] <> [Conditional]
 
--- | How a function is written in VoLCA's language.
+-- | How a function is written in Volca's language.
 data Spelling = Called Text | Infix Text | Prefix Text
     deriving (Eq, Show)
 
@@ -370,7 +370,7 @@ reference = \case
     called :: Text -> Text -> Text -> Text -> Double -> Reference
     called = Reference . Called
 
--- | The names VoLCA's language calls its functions by.
+-- | The names Volca's language calls its functions by.
 functionNames :: [Text]
 functionNames = [name | f <- functions, Called name <- [spelling (reference f)]]
 
@@ -520,12 +520,12 @@ grammar = \case
     Python -> pPython
     Ilcd -> pFormula ilcdLanguage
 
-{- | A formula of a dialect written in VoLCA's language.
+{- | A formula of a dialect written in Volca's language.
 
 What is written is read back and must give the very same formula, which is
-checked rather than trusted: a name VoLCA's language cannot write (openLCA
+checked rather than trusted: a name Volca's language cannot write (openLCA
 allows @$@ in one) is refused by name instead of changing what the formula
-computes. shortcut: openLCA's bare @pi@ and @e@ stay names, which a VoLCA
+computes. shortcut: openLCA's bare @pi@ and @e@ stay names, which a Volca
 formula resolves only through a parameter of that name; the openLCA importer
 supplies them when it keeps formulas.
 -}
@@ -533,18 +533,18 @@ translate :: Dialect -> Text -> Either Refusal Text
 translate dialect = readFormula dialect >=> written
 
 {- | 'translate' on a formula already read. A formula that reads back is
-written whatever its names, since a name VoLCA cannot write would not have
+written whatever its names, since a name Volca cannot write would not have
 read back; the names are looked at only to say why one does not.
 -}
 written :: Formula -> Either Refusal Text
 written formula
     | readFormula Volca text == Right formula = Right text
-    | name : _ <- [name | name <- namesIn formula, readFormula Volca name /= Right (Name name)] = Left (Unreadable ("VoLCA's formulas cannot write the name " <> name))
-    | otherwise = Left (Unreadable ("VoLCA's formulas read " <> text <> " as another formula"))
+    | name : _ <- [name | name <- namesIn formula, readFormula Volca name /= Right (Name name)] = Left (Unreadable ("Volca's formulas cannot write the name " <> name))
+    | otherwise = Left (Unreadable ("Volca's formulas read " <> text <> " as another formula"))
   where
     text = render formula
 
-{- | A formula in VoLCA's language multiplied by a number, as the amount it
+{- | A formula in Volca's language multiplied by a number, as the amount it
 gives is when a line is scaled. One that does not read is kept whole in
 parentheses, which multiplies it all the same.
 -}
@@ -554,7 +554,7 @@ times factor formula = case readFormula Volca formula of
     Right tree -> render (Binary Multiply tree (Literal factor))
     Left _ -> "(" <> formula <> ") * " <> render (Literal factor)
 
-{- | A formula in VoLCA's language divided by a number, as the amount it gives
+{- | A formula in Volca's language divided by a number, as the amount it gives
 is when a scaled line is brought back: the factor 'times' put on it is taken
 off when it ends in that very factor, else the formula is divided by it.
 -}
@@ -573,7 +573,7 @@ nothing, though its distance to any number is within that bound.
 agrees :: Double -> Double -> Bool
 agrees a b = not (isInfinite a || isInfinite b) && (a == b || abs (a - b) <= 1e-9 * max (abs a) (abs b))
 
-{- | VoLCA's operators by how tightly they bind, loosest first, as its grammar
+{- | Volca's operators by how tightly they bind, loosest first, as its grammar
 reads them from 'pComparison' to 'pPower'. Operators of two arguments chain
 from the left, but the power, which chains from the right and takes a sign in
 its exponent.
@@ -587,7 +587,7 @@ operators =
     , [TwoArguments Power]
     ]
 
-{- | How a language writes VoLCA's functions: each one's spelling, in the
+{- | How a language writes Volca's functions: each one's spelling, in the
 effect @f@ (a language with no name for a function gives none), and its
 operators by how tightly they bind, loosest first, each chaining from the left
 but the power, which chains as 'powerChains' says, the text between a call's
@@ -617,7 +617,7 @@ data ConditionForm = ConditionCalled | ValueIfElse
 volcaWriting :: (Applicative f) => Writing f
 volcaWriting = Writing{spelledAs = pure . spelling . reference, bindings = operators, powerChains = FromRight, argumentSeparator = "; ", conditions = ConditionCalled, reserves = const False, numerals = Shortest}
 
--- | A formula in VoLCA's language, with the parentheses its reading needs and no other.
+-- | A formula in Volca's language, with the parentheses its reading needs and no other.
 render :: Formula -> Text
 render = runIdentity . writeWith volcaWriting
 
@@ -701,7 +701,7 @@ writeWith writing = go 0
         whole :: Integer
         whole = truncate x
 
-{- | A formula of VoLCA's language as a dialect writes it, when the dialect
+{- | A formula of Volca's language as a dialect writes it, when the dialect
 reads the text back to the very same formula, names aside of their case. None
 when the formula does not read, when the dialect has no name for one of its
 functions, or when the text reads otherwise: SimaPro reads @a and b and c@ as
@@ -719,7 +719,7 @@ writtenIn dialect text = do
     folded :: Formula -> Formula
     folded = renamed T.toLower
 
-{- | A formula of VoLCA's language with each name it reads spelt as the map
+{- | A formula of Volca's language with each name it reads spelt as the map
 gives it by the name's lowercase form, any other left as it is: the names as
 their definitions spell them, for a format that reads a name in its case. A
 formula that does not read is left as it is.
@@ -737,7 +737,7 @@ renamed f = \case
     If c y n -> If (renamed f c) (renamed f y) (renamed f n)
     literal@(Literal _) -> literal
 
--- | How a dialect writes VoLCA's functions, for the dialects VoLCA writes formulas in.
+-- | How a dialect writes Volca's functions, for the dialects Volca writes formulas in.
 writingOf :: Dialect -> Maybe (Writing Maybe)
 writingOf = \case
     Volca -> Just volcaWriting
@@ -747,7 +747,7 @@ writingOf = \case
     Python -> Just pythonWriting
     Ilcd -> Just ilcdWriting
 
-{- | How an ILCD formula writes VoLCA's functions: as 'ilcdLanguage' reads
+{- | How an ILCD formula writes Volca's functions: as 'ilcdLanguage' reads
 them, the names of its calls in capitals as the modelling requirements spell
 them, and numbers in decimals, the requirements naming no exponent. It has no @<>@: a formula comparing that way is not written. A name it
 cannot hold is reserved, so a formula reading one is not written either.
@@ -779,7 +779,7 @@ ilcdName name = case T.uncons name of
     isAsciiLetter :: Char -> Bool
     isAsciiLetter x = isAscii x && isAlpha x
 
-{- | How Python, as Brightway evaluates it, writes VoLCA's functions: its
+{- | How Python, as Brightway evaluates it, writes Volca's functions: its
 operators binding as 'pPython' reads them, a condition as @y if c else n@, and
 for a function it calls by name, the first of its names in 'pythonCalls'. It
 writes no @and@, @or@ or @xor@ (Python's own give an operand, and Brightway's
@@ -870,7 +870,7 @@ pythonReserved =
         , "vsplit vstack where while with yield zeros zeros_like zip"
         ]
 
-{- | How openLCA writes VoLCA's functions: its operators, @xor@, @div@ and
+{- | How openLCA writes Volca's functions: its operators, @xor@, @div@ and
 @mod@ among them, binding as 'pOlcaExpression' reads them, and for a
 function it calls by name, the first of its names in 'olcaFunctions'. Where a
 truth value is wanted and a number given, the text does not read back, which
@@ -917,7 +917,7 @@ olcaWriting =
         Constant _ -> Nothing
         Refused _ -> Nothing
 
-{- | How a language read by 'pFormula' writes VoLCA's functions: the operators
+{- | How a language read by 'pFormula' writes Volca's functions: the operators
 of the grammar they share, @and@ and @or@ as words where it reads them so, and
 for a function it calls by name, the first of its names that builds that
 function.
@@ -1042,7 +1042,7 @@ symbol = L.symbol sc
 -- | What a dialect's name for a function builds from its arguments, or, given the wrong number of them, how many it takes.
 type Builder = [Formula] -> Either String Formula
 
--- | A VoLCA function called with its arguments.
+-- | A Volca function called with its arguments.
 builder :: Function -> Builder
 builder = \case
     OneArgument f -> \case
@@ -1267,7 +1267,7 @@ pCallWith known argument separator = do
 
 {- | EcoSpold 2's @UnitConversion@, read as the amount times its factor: the
 units are names, which no other part of a formula is, so the call is settled
-here and nothing of it is left to write in VoLCA's language.
+here and nothing of it is left to write in Volca's language.
 -}
 pUnitConversion :: Language -> UnitConversions -> Parser Formula
 pUnitConversion language conversions = do
@@ -1722,7 +1722,7 @@ settle :: Dialect -> M.Map Text Double -> [(Text, Text)] -> (M.Map Text Double, 
 settle dialect known calculated = let (values, refused, _) = settling dialect known calculated in (values, refused)
 
 {- | The calculated parameters 'settle' gives a value, each with its formula, in
-the order it computes them: each after those it reads. In VoLCA's language a
+the order it computes them: each after those it reads. In Volca's language a
 formula fails only on a name without a value, so the list is the same whatever
 the known values are, and computing it top to bottom at other values gives
 what 'settle' gives at those values.

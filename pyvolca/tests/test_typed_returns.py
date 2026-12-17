@@ -51,7 +51,7 @@ from volca import (
     SupplyChainEdge,
     SupplyChainEntry,
     TechRole,
-    VoLCAError,
+    VolcaError,
 )
 from volca.client import _substitution_body
 
@@ -397,7 +397,7 @@ class TestSubstitution:
 
     def test_substitution_dict_missing_required_raises_locally(self):
         # ``from``/``to`` stay required; a missing one fails before the engine.
-        with pytest.raises(VoLCAError, match="missing keys"):
+        with pytest.raises(VolcaError, match="missing keys"):
             _substitution_body([{"from": "A", "comsumer": "C"}])
 
     def test_substitution_is_frozen_and_hashable(self):

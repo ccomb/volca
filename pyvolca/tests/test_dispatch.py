@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from volca.client import Client, VoLCAError, _candidate_wire_names, _Operation, _parse_spec, _resolve_wire_name
+from volca.client import Client, VolcaError, _candidate_wire_names, _Operation, _parse_spec, _resolve_wire_name
 from volca.types import (
     BasisDatabase,
     BasisMethods,
@@ -258,13 +258,13 @@ class TestDispatcher:
     def test_search_activities_mixing_page_and_offset_raises(self, mocked_client):
         """Mixing page-style and wire-style pagination must raise."""
         client, _ = mocked_client
-        with pytest.raises(VoLCAError, match="Mix of page-style"):
+        with pytest.raises(VolcaError, match="Mix of page-style"):
             client.search_activities(page=2, offset=10)
 
     def test_search_activities_page_without_page_size_raises(self, mocked_client):
         """page=N alone is ambiguous: we don't fabricate a page size to derive offset."""
         client, _ = mocked_client
-        with pytest.raises(VoLCAError, match="page=N requires an explicit page_size"):
+        with pytest.raises(VolcaError, match="page=N requires an explicit page_size"):
             client.search_activities(page=2)
 
     def test_kebab_case_query_param_translation(self, mocked_client, make_response):
@@ -363,7 +363,7 @@ class TestDispatcher:
         client, session = mocked_client
         client._checked = True
         client._server_wire = 65
-        with pytest.raises(VoLCAError, match="wire revision >= 66"):
+        with pytest.raises(VolcaError, match="wire revision >= 66"):
             client.get_impacts_batch("abc_def", collection="EF3.1", parameters=[ParameterValue("yield", 2.0)])
         session.post.assert_not_called()
 
@@ -544,31 +544,31 @@ class TestDispatcher:
         client, session = mocked_client
         client._checked = True
         client._server_wire = 69
-        with pytest.raises(VoLCAError, match="wire revision >= 70"):
+        with pytest.raises(VolcaError, match="wire revision >= 70"):
             client.get_impacts_batch("abc_def", collection="EF3.1", exchange_contributions=True)
         session.get.assert_not_called()
 
     def test_get_impacts_batch_requires_db(self, fixture_spec, make_response):
         client = Client(base_url="http://test.local", db="")
         client._operations = _parse_spec(fixture_spec)
-        with pytest.raises(VoLCAError, match="requires a database"):
+        with pytest.raises(VolcaError, match="requires a database"):
             client.get_impacts_batch("abc_def")
 
     def test_unknown_operation_raises(self, mocked_client):
         client, _ = mocked_client
-        with pytest.raises(VoLCAError, match="Unknown operationId"):
+        with pytest.raises(VolcaError, match="Unknown operationId"):
             client.call("does_not_exist")
 
     def test_body_on_get_operation_raises(self, mocked_client):
         client, session = mocked_client
-        with pytest.raises(VoLCAError, match="takes no JSON body"):
+        with pytest.raises(VolcaError, match="takes no JSON body"):
             client.call("list_databases", body={"x": 1})
         session.get.assert_not_called()
 
     def test_unknown_kwarg_raises(self, mocked_client, make_response):
         client, session = mocked_client
         session.get.return_value = make_response({"dlrDatabases": []})
-        with pytest.raises(VoLCAError, match="unknown kwargs"):
+        with pytest.raises(VolcaError, match="unknown kwargs"):
             client.call("list_databases", nonsense_param="foo")
 
     def test_auto_injects_db_name_from_instance(self, mocked_client, make_response, empty_envelope):
@@ -590,7 +590,7 @@ class TestDispatcher:
         """Client(db='') with an operation that needs dbName should raise."""
         client = Client(base_url="http://test.local", db="")
         client._operations = _parse_spec(fixture_spec)
-        with pytest.raises(VoLCAError, match="requires a database"):
+        with pytest.raises(VolcaError, match="requires a database"):
             client.call("search_activities", name="x")
 
     def test_bool_query_param_formats_as_true_false(self, mocked_client, make_response):
@@ -622,7 +622,7 @@ class TestMethodResolution:
         client, session = mocked_client
         client._methods_cache[:] = [_method("Water use", "EF3.1")]
         session.get.return_value = make_response([])
-        with pytest.raises(VoLCAError, match="No loaded method"):
+        with pytest.raises(VolcaError, match="No loaded method"):
             client.get_impacts("abc_def", method_id="EF3.1-water-use")
 
     def test_same_name_in_two_collections_refuses_to_guess(self, mocked_client):
@@ -631,7 +631,7 @@ class TestMethodResolution:
             _method("Water use", "EF3.1"),
             _method("Water use", "EF3.0", id="00000000-0000-0000-0000-000000000003"),
         ]
-        with pytest.raises(VoLCAError, match="matches several loaded methods"):
+        with pytest.raises(VolcaError, match="matches several loaded methods"):
             client.get_impacts("abc_def", method_id="Water use")
 
     def test_a_uuid_reaches_a_collection_less_url_without_a_lookup(self, mocked_client, make_response):
@@ -655,19 +655,19 @@ class TestMethodResolution:
         client, session = mocked_client
         client._methods_cache[:] = [_method("Water use", "EF3.1")]
         session.get.return_value = make_response([])
-        with pytest.raises(VoLCAError, match="No loaded method"):
+        with pytest.raises(VolcaError, match="No loaded method"):
             client.get_impacts("abc_def", method_id=f"urn:uuid:{_WATER_USE_ID}", collection="EF3.1")
         assert not [c for c in session.get.call_args_list if "/impacts/" in c[0][0]]
 
     def test_a_method_id_that_is_not_text_says_so(self, mocked_client):
         client, _ = mocked_client
-        with pytest.raises(VoLCAError, match="must be a method UUID or a method name"):
+        with pytest.raises(VolcaError, match="must be a method UUID or a method name"):
             client.get_impacts("abc_def", method_id=None)
 
     def test_a_cold_cache_is_read_once_before_refusing(self, mocked_client, make_response):
         client, session = mocked_client
         session.get.return_value = make_response([])
-        with pytest.raises(VoLCAError, match="No loaded method"):
+        with pytest.raises(VolcaError, match="No loaded method"):
             client.get_impacts("abc_def", method_id="Water use")
         assert session.get.call_count == 1
 
@@ -679,7 +679,7 @@ class TestMethodResolution:
             make_response([{"id": _WATER_USE_ID, "name": "Water use", "category": "Water use", "unit": "m3", "factorCount": 1, "collection": "EF3.1"}]),
             make_response({"results": [], "functionalUnit": _ONE_KG}),
         ]
-        with pytest.raises(VoLCAError, match="No loaded collection carries a method"):
+        with pytest.raises(VolcaError, match="No loaded collection carries a method"):
             client.get_impacts_batch("abc_def")
         client.get_impacts_batch("abc_def")
         assert session.get.call_args[0][0].endswith("/impacts/EF3.1")
@@ -713,7 +713,7 @@ class TestMethodResolution:
             _method("Water use", "EF3.1"),
             _method("Land use", "plain-indicators", id="00000000-0000-0000-0000-000000000004"),
         ]
-        with pytest.raises(VoLCAError, match="Several method collections"):
+        with pytest.raises(VolcaError, match="Several method collections"):
             client.get_impacts_batch("abc_def")
 
     def test_a_miss_refetches_before_giving_up(self, mocked_client, make_response):

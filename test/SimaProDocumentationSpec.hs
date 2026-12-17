@@ -98,7 +98,7 @@ spec = describe "SimaPro documentation" $ do
     describe "written and read again" $ do
         it "names the engine in its banner and the format version it follows" $ do
             written <- write =<< load bakeryCSV
-            written `shouldSatisfy` BS.isPrefixOf "{VoLCA "
+            written `shouldSatisfy` BS.isPrefixOf "{Volca "
             written `shouldSatisfy` BS.isInfixOf "}\r\n{CSV Format version: 9.0.0}\r\n"
 
         it "keeps the trailing blocks and the free-text documentation" $ do
@@ -153,7 +153,7 @@ spec = describe "SimaPro documentation" $ do
             map documentName (dbdocSystems (sdbDocumentation db)) `shouldBe` ["Bakery"]
 
         it "reads its own method export as a method file" $
-            isSimaProMethodCSV "{VoLCA 0.15.0}\r\n{methods}\r\n" `shouldBe` True
+            isSimaProMethodCSV "{Volca 0.15.0}\r\n{methods}\r\n" `shouldBe` True
 
 load :: BS.ByteString -> IO SimpleDatabase
 load bytes = withSystemTempFile "documentation-spec.csv" $ \path h -> do

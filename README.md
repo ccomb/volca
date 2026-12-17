@@ -1,6 +1,6 @@
-# VoLCA
+# Volca
 
-**VoLCA** is an open-source Life Cycle Assessment engine. It loads LCA
+**Volca** is an open-source Life Cycle Assessment engine. It loads LCA
 databases, computes their inventories and impact scores, and lets you trace
 every number back to the data it comes from. It runs in memory, on your own
 machine or server, and answers from the command line, over HTTP, from Python
@@ -54,7 +54,7 @@ and through MCP for AI assistants.
 ## What you can build on it
 
 The engine is a computation layer: you bring the interface. The
-[hosted VoLCA app](https://app.volca.run/) is one example of what can be built
+[hosted Volca app](https://app.volca.run/) is one example of what can be built
 on it: a web interface over a managed instance of the engine. The
 [desktop app](https://www.volca.run/desktop/) is another, the same interface on
 your own machine. The [runnable examples](https://www.volca.run/examples/) are
@@ -157,7 +157,7 @@ peak, not on what the data weighs.
 The full documentation is on the site, at
 **[www.volca.run/docs](https://www.volca.run/docs/)**:
 
-- [Ways to use VoLCA](https://www.volca.run/docs/guides/entry-points/): the
+- [Ways to use Volca](https://www.volca.run/docs/guides/entry-points/): the
   hosted app, the desktop app, the CLI, the HTTP API, Python or MCP;
 - [Configuration](https://www.volca.run/docs/guides/configuration/): how to
   write `volca.toml`;
@@ -183,15 +183,15 @@ meet a characterization factor) and [AGENTS.md](AGENTS.md) (the conventions).
 
 ## Contributors
 
-VoLCA is written by Christophe Combelles, with contributions from:
+Volca is written by Christophe Combelles, with contributions from:
 
 - [Michiel De Backker](https://github.com/backkem): reading openLCA packages of schema versions 4 and 5, and linking a MUMPS built from source.
 
 ## License & third-party software
 
-VoLCA is licensed under the **Apache License 2.0** – see [LICENSE](LICENSE).
+Volca is licensed under the **Apache License 2.0** – see [LICENSE](LICENSE).
 
-Third-party components bundled with or linked into VoLCA are inventoried in
+Third-party components bundled with or linked into Volca are inventoried in
 [NOTICE](NOTICE) and [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md): they
 are Haskell libraries, predominantly BSD-3 and MIT.
 

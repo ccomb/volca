@@ -1,6 +1,6 @@
 # pyvolca
 
-Python client for [VoLCA](https://github.com/ccomb/volca), the in-memory Life Cycle Assessment engine that reads EcoSpold 1 and 2, SimaPro CSV, ILCD, openLCA JSON-LD and Brightway Excel databases.
+Python client for [Volca](https://github.com/ccomb/volca), the in-memory Life Cycle Assessment engine that reads EcoSpold 1 and 2, SimaPro CSV, ILCD, openLCA JSON-LD and Brightway Excel databases.
 
 > **Full guide and tutorials**: <https://www.volca.run/docs/python/>  
 > **Issues / source**: <https://github.com/ccomb/volca>  
@@ -12,7 +12,7 @@ Python client for [VoLCA](https://github.com/ccomb/volca), the in-memory Life Cy
 pip install pyvolca
 ```
 
-Requires Python ≥ 3.10 and a running VoLCA engine. Use `Server` (below) to run one as a child process, or point `Client` at any reachable instance.
+Requires Python ≥ 3.10 and a running Volca engine. Use `Server` (below) to run one as a child process, or point `Client` at any reachable instance.
 
 ## Compatibility
 
@@ -24,23 +24,23 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.16.0** speaks wire formats **113 to 153** and requires a VoLCA engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.16.0** speaks wire formats **113 to 153** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
 ## First choose: connect to an existing server, or start one locally
 
-`pyvolca` is only the Python client library. It does not contain the VoLCA databases and it does not install the VoLCA engine binary.
+`pyvolca` is only the Python client library. It does not contain the Volca databases and it does not install the Volca engine binary.
 
 Most users should start with one of these two modes:
 
-- **You already have access to a VoLCA server** (for example a hosted server prepared by someone else): use `Client` only. You do not need `volca.toml`, and you do not need to install the VoLCA server locally.
-- **You want Python to start a local VoLCA engine process for you**: use `download()` once to fetch the VoLCA engine binary and reference data into the shared volca install dir (see [Where artefacts are installed](#where-artefacts-are-installed)), then use `Server` to start it from Python. `volca.toml` is still a normal file path passed to `Server(config=...)`; put it in your project directory, or pass an absolute path. Do not put it inside your virtualenv or inside `site-packages`.
+- **You already have access to a Volca server** (for example a hosted server prepared by someone else): use `Client` only. You do not need `volca.toml`, and you do not need to install the Volca server locally.
+- **You want Python to start a local Volca engine process for you**: use `download()` once to fetch the Volca engine binary and reference data into the shared volca install dir (see [Where artefacts are installed](#where-artefacts-are-installed)), then use `Server` to start it from Python. `volca.toml` is still a normal file path passed to `Server(config=...)`; put it in your project directory, or pass an absolute path. Do not put it inside your virtualenv or inside `site-packages`.
 
 For a hosted server, the minimal connection looks like this:
 
 ```python
-# no-test: replace with your real hosted VoLCA server URL and credentials.
+# no-test: replace with your real hosted Volca server URL and credentials.
 from volca import Client
 
 c = Client(
@@ -362,15 +362,15 @@ The amounts whose formulas read those values are computed again for this call on
 > *The activity doesn't exist, the engine is down, or the request is malformed: what do I catch?*
 
 ```python
-from volca import VoLCAError
+from volca import VolcaError
 
 try:
     score = c.get_impacts("nonexistent-pid", method_id="Climate change")
-except VoLCAError as e:
+except VolcaError as e:
     print(f"  failed: {e}")
 ```
 
-`VoLCAError.status_code` is the HTTP status when the engine returned one, and `body` the raw response body. Both are empty when the client refuses on its own, which is what happens to a method name nothing carries or a collection you had to choose: print the exception itself and you get either explanation.
+`VolcaError.status_code` is the HTTP status when the engine returned one, and `body` the raw response body. Both are empty when the client refuses on its own, which is what happens to a method name nothing carries or a collection you had to choose: print the exception itself and you get either explanation.
 
 ## Switch databases
 
@@ -385,7 +385,7 @@ ei_results = ei.search_activities(name="electricity, high voltage")
 
 ## Refresh IDE autocomplete after upgrading the engine
 
-> *I just upgraded the VoLCA server. How do I get my editor to see the new endpoints?*
+> *I just upgraded the Volca server. How do I get my editor to see the new endpoints?*
 
 ```python
 c.refresh_stubs()
@@ -447,7 +447,7 @@ as EcoSpold 1 writes it.
 
 ### `Client`
 
-HTTP client for the VoLCA HTTP API.
+HTTP client for the Volca HTTP API.
 
 Usage::
 
@@ -472,7 +472,7 @@ Accept ``database`` in place of a release a packaged database requires.
 
 ``release`` is one of the releases the setup's ``requiredReleases``
 lists, as it lists it. Returns the setup as it now links (see
-`get_setup`). Raises VoLCAError on an HTTP error: a 404 for an
+`get_setup`). Raises VolcaError on an HTTP error: a 404 for an
 unknown database or a release it does not require, a 409 for a
 database already loaded with the links it has. Needs wire revision 50.
 
@@ -721,7 +721,7 @@ Copy a loaded database in memory under a new name.
 
 ``new_name`` is a path segment; the source defaults to ``self.db``.
 Returns the engine's ``ActivateResponse`` dict
-(``{"success", "message", "database"?}``). Raises VoLCAError if the
+(``{"success", "message", "database"?}``). Raises VolcaError if the
 engine refuses the copy.
 
 ##### `Client.copy_method_collection(collection: str, new_name: str) -> dict`
@@ -896,7 +896,7 @@ engine guess.
 Returns the ``DeleteSelectionResponse`` dict (``{"success", "message",
 "deleted", "spared", "transient", "warnings"}``); ``spared`` counts the
 matched processes kept because the remaining ones use them. Raises
-VoLCAError on ``success=false``.
+VolcaError on ``success=false``.
 
 ``note`` says why, in a sentence: it is kept in the database's history
 (`database_history`) and in the changes report its export
@@ -910,7 +910,7 @@ kept beside the reason. Needs wire revision 111.
 
 Delete a database entirely: unload it and remove its uploaded files.
 
-Returns the ``ActivateResponse`` dict; raises VoLCAError if the
+Returns the ``ActivateResponse`` dict; raises VolcaError if the
 engine refuses it.
 
 ##### `Client.delete_method_collection(name: str) -> dict`
@@ -964,7 +964,7 @@ The bytes of a file a database ships with a literature entry.
 
 ``path`` is one of the ``files`` a literature entry of the database's
 setup ``documentation`` lists, such as ``external_docs/report.pdf``;
-only an ILCD package ships any. Raises VoLCAError on an HTTP error,
+only an ILCD package ships any. Raises VolcaError on an HTTP error,
 a 404 when the documentation lists no such file or the package does
 not hold it, a 403 when the database's ``licence`` refuses downloads.
 
@@ -972,13 +972,13 @@ not hold it, a 403 when the database's ``licence`` refuses downloads.
 
 Download a flow-synonyms set as its raw CSV bytes.
 
-Raises VoLCAError on an HTTP error (e.g. the set does not exist).
+Raises VolcaError on an HTTP error (e.g. the set does not exist).
 
 ##### `Client.download_units(name: str) -> bytes`
 
 Download a unit table as its raw CSV bytes.
 
-Raises VoLCAError on an HTTP error (e.g. the table does not exist).
+Raises VolcaError on an HTTP error (e.g. the table does not exist).
 
 ##### `Client.drop_scenario(name: str, *, db_name: str | None = None) -> list[Scenario]`
 
@@ -1168,7 +1168,7 @@ targets: run it at the top of a script and it converges on the same
 loaded database every time instead of re-uploading. A match that is
 already loaded, even partially linked, is left untouched.
 
-A staged copy that is not ready to finalize raises VoLCAError naming
+A staged copy that is not ready to finalize raises VolcaError naming
 the blocker (missing suppliers, no activities parsed); fix it with
 `add_dependency` or `set_data_path`, then
 `finalize_database`. The gate also holds on re-runs: an upload
@@ -1211,7 +1211,7 @@ Export a loaded database, returning the bytes of a zip: the export
 with its metadata.
 
 ``fmt`` is one of ``simapro|ecospold1|ecospold2|ilcd|brightway|openlca``,
-validated client-side; an unknown value raises VoLCAError before any
+validated client-side; an unknown value raises VolcaError before any
 request. ``openlca`` needs wire revision 61.
 
 The zip holds the LCA file at its root (a single file, or a zip for
@@ -1226,7 +1226,7 @@ release declared (see `set_release`) is named as such.
 an original's (see `DatabaseInfo.keeps_its_changes_report`; not
 one written from an empty database) keeps its metadata, which carry
 ``CHANGES.md``, the report of every change and its reason: pyvolca
-asks for them anyway and warns that it did. For another VoLCA to make
+asks for them anyway and warns that it did. For another Volca to make
 the database again with its history, see `package_database`. ``package="ro-crate"``
 asks for the default by name, with a `DeprecationWarning`; it
 keeps working until pyvolca 1.0 removes it.
@@ -1260,7 +1260,7 @@ The engine streams the payload as raw bytes. What the export says about
 itself arrives in the ``X-Volca-Export-Report`` response header and is
 surfaced through `warnings`, one `ExportNoteWarning` per
 note with its level (an engine before wire revision 134 sends only
-``X-Volca-Export-Warnings``, surfaced line by line). Raises VoLCAError on an HTTP error, a 403 when the
+``X-Volca-Export-Warnings``, surfaced line by line). Raises VolcaError on an HTTP error, a 403 when the
 database's ``licence`` refuses downloads.
 
 ##### `Client.export_method_collection(name: str, fmt: str = 'simapro') -> bytes`
@@ -1274,7 +1274,7 @@ categories), or ``ilcd`` (a zip of an ILCD LCIA-method package,
 one method dataset per impact category plus its flow datasets).
 What the format cannot carry faithfully arrives in the
 ``X-Volca-Export-Report`` response header and is surfaced through
-`warnings`, one `ExportNoteWarning` per note. Raises VoLCAError
+`warnings`, one `ExportNoteWarning` per note. Raises VolcaError
 on an HTTP error, including a collection that is not loaded.
 
 ##### `Client.export_to_file(fmt: str, out_path: str, db_name: str | None = None, *, metadata: bool = True, package: str | None = None, flows_like: FlowsTarget | Sequence[FlowsTarget] | None = None, software: str | None = None, aggregates: Aggregates | None = None, declarations: ComplianceDeclarations | None = None) -> None`
@@ -1284,7 +1284,7 @@ a zip holding the file and its metadata, or with ``metadata=False`` the file alo
 
 A database whose data modify an original's exports only with its
 metadata, and an export under other flow names comes with its renaming
-report, so ``metadata=False`` on either raises VoLCAError rather than
+report, so ``metadata=False`` on either raises VolcaError rather than
 write a zip under the file's name.
 
 ##### `Client.finalize_database(db_name: str | None = None) -> dict`
@@ -1292,7 +1292,7 @@ write a zip under the file's name.
 Build matrices for a staged database and load it (``ActivateResponse``).
 
 Call after dependencies resolve (`get_setup` reports
-``isReady``). Raises VoLCAError if the engine refuses it (e.g.
+``isReady``). Raises VolcaError if the engine refuses it (e.g.
 unresolved suppliers).
 
 ##### `Client.forget_usage(boot: str, through: int) -> None`
@@ -1300,7 +1300,7 @@ unresolved suppliers).
 Forget the usage lines collected, up to ``seq`` ``through``.
 
 ``boot`` is the one `usage` returned; a cursor from another
-start of the engine raises VoLCAError with a 409. Needs wire
+start of the engine raises VolcaError with a 409. Needs wire
 revision 53.
 
 ##### `Client.formula_language()`
@@ -1811,7 +1811,7 @@ configuration declares has an empty history.
 
 ##### `Client.package_database(db_name: str | None = None) -> bytes`
 
-The package of a loaded database for another VoLCA, which makes it
+The package of a loaded database for another Volca, which makes it
 again with its history, returned as the bytes of a zip.
 
 It holds ``journal.jsonl``, every change byte for byte as the engine
@@ -1822,7 +1822,7 @@ for a database written from an empty one, or the files of the original.
 No data written in a format: `export_database` writes those for a
 software. Needs wire revision 149.
 
-Raises VoLCAError on an HTTP error: a 400 for a database that records
+Raises VolcaError on an HTTP error: a 400 for a database that records
 no change or is divided by a system model, which
 `DatabaseInfo.package_refusal` says before asking, a 403 when the
 database's ``licence`` refuses downloads.
@@ -2064,7 +2064,7 @@ scores under the set's then the score's name: ``"ECS total"`` for a
 set declared with a ``total`` formula, ``"ECS Single score"`` for one
 built with `create_scoring_set`. The ids go in batches of ``chunk`` (a hosted engine caps a
 batch), ``workers`` at a time. ``exclude_long_term`` is as in
-`score_activities`. Raises VoLCAError naming every id the
+`score_activities`. Raises VolcaError naming every id the
 engine did not score.
 
 ##### `Client.scoring_sets(collection: str) -> list[dict]`
@@ -2186,7 +2186,7 @@ Describe an uploaded database, or clear its description with None
 or a blank text.
 
 Returns the description kept, without the spaces around it, or None.
-Raises VoLCAError on an HTTP error: a 404 for an unknown database, a
+Raises VolcaError on an HTTP error: a 404 for an unknown database, a
 409 for one the configuration file declares. Needs wire revision 94.
 
 ##### `Client.set_display_name(name: str, db_name: str | None = None) -> str`
@@ -2196,7 +2196,7 @@ name it is addressed by, which its links and the databases depending
 on it keep.
 
 Returns the name kept, without the spaces around it. Raises
-VoLCAError on an HTTP error: a 400 for a blank name, a 404 for an
+VolcaError on an HTTP error: a 400 for a blank name, a 404 for an
 unknown database, a 409 for one the configuration file declares.
 Needs wire revision 92.
 
@@ -2216,7 +2216,7 @@ licence this returns can be sent back as it came. A database whose
 licence refuses ``download`` answers `export_database` and
 `document_file` with a 403, and so does every copy of it.
 Returns the licence now in force, with the permissions it settles.
-Raises VoLCAError on an HTTP error: a 409 for a database whose licence
+Raises VolcaError on an HTTP error: a 409 for a database whose licence
 is written elsewhere, in the configuration file or on the source a
 copy reads.
 
@@ -2252,7 +2252,7 @@ the system model only when the publisher ships several (the setup's
 ``systemModels`` lists those its activities state); ``None`` clears
 it. A package exported from a database that links to this one names
 it by this release. Returns the release now declared. Raises
-VoLCAError on an HTTP error: a 404 for an unknown database, a 409 for
+VolcaError on an HTTP error: a 404 for an unknown database, a 409 for
 one the configuration file declares. Needs wire revision 48.
 
 ##### `Client.set_score(collection: str, set_name: str, score: str, formula: str) -> dict`
@@ -2386,7 +2386,7 @@ every later call targets. Then inspect `get_setup`, wire missing
 dependencies with `add_dependency`, and call
 `finalize_database` to build matrices and load it.
 
-Raises VoLCAError on any rejection (uploads disabled on the plan, size
+Raises VolcaError on any rejection (uploads disabled on the plan, size
 cap exceeded, unreadable archive).
 
 ##### `Client.upload_method_collection(source: str | Path | bytes, name: str, *, description: str | None = None, flows_from: str | None = None) -> dict`
@@ -2395,7 +2395,7 @@ Upload a method file as a staged method collection.
 
 ``source`` is a path to the method archive (or its raw ``bytes``).
 Same streamed-body + query-param shape as `upload_database`;
-returns the ``UploadResponse`` dict and raises VoLCAError on rejection.
+returns the ``UploadResponse`` dict and raises VolcaError on rejection.
 
 A workbook of characterization factors, one per row (``Method,
 Category, Indicator, Name, Compartment, Subcompartment, CF``), becomes
@@ -2423,7 +2423,7 @@ Returns ``{"boot", "lines", "more"}``: each line carries ``seq``,
 ``activityName``, ``productName`` and ``location`` the database gives
 the process, wire revision 54), ``reader`` and ``counted``, the
 releases the computation is counted for, each with what its publisher
-sees; ``more`` says more lines wait after these. Raises VoLCAError
+sees; ``more`` says more lines wait after these. Raises VolcaError
 with a 404 on an engine that keeps no log. Needs wire revision 53.
 
 ##### `Client.use(db_name: str) -> 'Client'`
@@ -2480,7 +2480,7 @@ or a CAS: ``"methane"`` takes fossil and biogenic methane, never a CFC.
 
 ### `Server`
 
-Manages the VoLCA server process.
+Manages the Volca server process.
 
 Usage::
 
@@ -2606,11 +2606,11 @@ each item on a line of its own.
 
 **Constructor**: `ExportNoteWarning(level: str, sentence: str, items: list[str], count: int)`
 
-### `VoLCAError`
+### `VolcaError`
 
-Error from the VoLCA API.
+Error from the Volca API.
 
-**Constructor**: `VoLCAError(message: str, status_code: int | None = None, body: str = '')`
+**Constructor**: `VolcaError(message: str, status_code: int | None = None, body: str = '')`
 
 ## Data types
 
@@ -3055,7 +3055,7 @@ categories differ from its files.
 
 What makes an exchange's amount follow the dataset's parameters.
 
-``text`` is the formula in VoLCA's language; ``name`` is the name other
+``text`` is the formula in Volca's language; ``name`` is the name other
 formulas read the amount by, when the source gives one (wire revision 64).
 
 | Field | Type | Default |
@@ -3080,7 +3080,7 @@ Two activities the cascade paired, one from each database, and the rung that pai
 A name a dataset's formulas read.
 
 An input parameter has a ``value`` and, when the source gives one, an
-``uncertainty``; a calculated one has a ``formula`` in VoLCA's language and
+``uncertainty``; a calculated one has a ``formula`` in Volca's language and
 the ``value`` it gives at the dataset's defaults, ``None`` when it gives
 none. ``unit`` is as the source spells it (wire revision 65).
 
@@ -3923,7 +3923,7 @@ one modifies, which its data never leave without their changes report;
 database, and absent against an engine older than wire revision 148.
 ``None`` against an engine older than wire revision 79.
 
-``package_refusal`` says why it has no package for another VoLCA
+``package_refusal`` says why it has no package for another Volca
 (`Client.package_database`): it records no change, so its files are
 the whole of it, or it is divided by a system model. ``None`` when it has
 one. Against an engine older than wire revision 149, which makes none, it
@@ -5316,7 +5316,7 @@ new amount, or ``remove_spread`` takes it away.
 
 ### `SetFormula`
 
-The lines to give a formula in VoLCA's language, or ``None`` to drop
+The lines to give a formula in Volca's language, or ``None`` to drop
 it and keep the amount; a named line keeps its name either way.
 
 | Field | Type | Default |
@@ -5417,7 +5417,7 @@ unit of the product, in ``currency`` as written (``"EUR2005"``). An
 
 A parameter to add, of an activity or of a database, or to replace whole
 under the same spelling: a ``value`` (with an ``uncertainty`` if it varies), or a
-``formula`` in VoLCA's language whose value the engine computes. A
+``formula`` in Volca's language whose value the engine computes. A
 ``unit``, ``description`` or ``uncertainty`` left out is dropped.
 
 | Field | Type | Default |
@@ -5779,7 +5779,7 @@ Type alias: `Union[FlowListTarget, DatabaseTarget, MethodCollectionTarget]`.
 ## See also
 
 - Full guide and tutorials: <https://www.volca.run/docs/python/>
-- VoLCA engine: <https://github.com/ccomb/volca>
+- Volca engine: <https://github.com/ccomb/volca>
 - Runnable examples: <https://www.volca.run/examples/>
 
 ## License

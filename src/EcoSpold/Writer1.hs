@@ -47,7 +47,7 @@ __canonical and deterministic__:
     whitespace beyond a single newline between top-level lines;
   * the @timestamp@ is the activity's own creation date, or the export day
     'WriterOptions' pins for an undated dataset, and the @generator@ is always
-    "VoLCA", so a write→parse→write round-trip with the same options is
+    "Volca", so a write→parse→write round-trip with the same options is
     byte-stable.
 
 The mapping mirrors 'EcoSpold.Parser1.buildExchange' exactly:
@@ -1114,7 +1114,7 @@ the day of the export, said as such.
 -}
 datasetLines :: WriterOptions -> Resolvers -> Int -> ((UUID, UUID), Activity) -> [Text]
 datasetLines opts res num (key, act) =
-    [ indent 1 <> "<dataset number=" <> attr (T.pack (show num)) <> " generator=\"VoLCA\" timestamp=" <> attr stamp <> ">"
+    [ indent 1 <> "<dataset number=" <> attr (T.pack (show num)) <> " generator=\"Volca\" timestamp=" <> attr stamp <> ">"
     , indent 2 <> "<metaInformation>"
     , indent 3 <> "<processInformation>"
     , indent 4 <> "<referenceFunction" <> refFunctionAttrs (referenceFunctionName res key act) act referenceAmount <> "/>"
@@ -1132,7 +1132,7 @@ datasetLines opts res num (key, act) =
            , indent 3 <> "<administrativeInformation>"
            , indent 4 <> "<dataEntryBy person=\"1\"/>"
            , indent 4 <> "<dataGeneratorAndPublication person=\"1\" copyright=" <> attr (if underCopyright (woLicence opts) then "true" else "false") <> "/>"
-           , indent 4 <> "<person number=\"1\" name=\"VoLCA\" address=" <> attr unstated <> " companyCode=\"VoLCA\" countryCode=\"FR\"/>"
+           , indent 4 <> "<person number=\"1\" name=\"Volca\" address=" <> attr unstated <> " companyCode=\"Volca\" countryCode=\"FR\"/>"
            , indent 3 <> "</administrativeInformation>"
            , indent 2 <> "</metaInformation>"
            , indent 2 <> "<flowData>"

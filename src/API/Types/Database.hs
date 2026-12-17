@@ -117,7 +117,7 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     , dsaRelease :: Maybe Release -- Which published database it is, as its owner declared
     , dsaModification :: Modification -- How its data differs from the files it reads
     , dsaPackageRefusal :: Maybe Text
-    {- ^ Why the database has no package for another VoLCA (@POST /db/{name}/package@):
+    {- ^ Why the database has no package for another Volca (@POST /db/{name}/package@):
     its files are the whole of it, or it is divided by a system model. None
     when it has one: its journal records a change.
     -}

@@ -1,4 +1,4 @@
-# Building and testing VoLCA
+# Building and testing Volca
 
 Most people only need a released binary: see the installation section of the
 [README](../README.md). This page is for building the engine from source.

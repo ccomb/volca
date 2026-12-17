@@ -671,7 +671,7 @@ data ActivityForAPI = ActivityForAPI
 data ParameterAPI = ParameterAPI
     { prmName :: Text
     , prmValue :: Maybe Double -- Nothing for a calculated parameter whose formula gives none
-    , prmFormula :: Maybe Text -- In VoLCA's formula language; Nothing for an input parameter
+    , prmFormula :: Maybe Text -- In Volca's formula language; Nothing for an input parameter
     , prmUnit :: Maybe Text -- As the source spells it
     , prmDescription :: Text
     , prmUncertainty :: Maybe Uncertainty -- An input parameter's only: a calculated one varies with what it reads

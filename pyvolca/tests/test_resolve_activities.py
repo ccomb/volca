@@ -12,7 +12,7 @@ from unittest import mock
 
 import pytest
 
-from volca.client import Client, VoLCAError
+from volca.client import Client, VolcaError
 
 
 def _act(name: str, product: str = "p") -> SimpleNamespace:
@@ -77,7 +77,7 @@ def test_duplicates_searched_once(client: Client):
 
 
 def test_invalid_by_is_refused(client: Client):
-    with pytest.raises(VoLCAError, match="'name' or 'product'"):
+    with pytest.raises(VolcaError, match="'name' or 'product'"):
         client.resolve_activities(["Wheat"], by="location")  # type: ignore[arg-type]
     client.search_activities.assert_not_called()
 
@@ -88,6 +88,6 @@ def test_empty_input_makes_no_calls(client: Client):
 
 
 def test_search_error_propagates(client: Client):
-    client.search_activities.side_effect = VoLCAError("boom", status_code=500)
-    with pytest.raises(VoLCAError, match="boom"):
+    client.search_activities.side_effect = VolcaError("boom", status_code=500)
+    with pytest.raises(VolcaError, match="boom"):
         client.resolve_activities(["Wheat", "Rye"])

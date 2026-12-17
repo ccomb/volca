@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | Canonical enumeration of user-facing VoLCA operations.
+{- | Canonical enumeration of user-facing Volca operations.
 
 This module names every user-facing operation once, and two surfaces read it:
 the MCP tool metadata ("API.MCP") and the published OpenAPI document
@@ -50,7 +50,7 @@ import ReducedModel (maxProcesses)
 import Types (Permission (..))
 import Usage (UsageKind (..))
 
-{- | Every operation VoLCA exposes through its user-facing surfaces.
+{- | Every operation Volca exposes through its user-facing surfaces.
 
 What belongs here is what an analyst does. That covers the analysis operations,
 and loading, unloading or re-keying a database: those change which databases
@@ -652,7 +652,7 @@ The server's instructions ("API.MCP") say it too, but a client may show its
 model the tool list alone, and models left without it print bare ids.
 -}
 webUrlTip :: Text
-webUrlTip = " Show each 'web_url' as a clickable link: it opens the VoLCA page."
+webUrlTip = " Show each 'web_url' as a clickable link: it opens the Volca page."
 
 {- | Description of the resource operation.
 
@@ -1269,7 +1269,7 @@ description r = case r of
         "LCA / ACV: characterization coverage of a database against \
         \loaded method collections, for maintainers. Lists flows an \
         \impact category scores ONLY through a name bridge (synonym \
-        \or CAS): VoLCA scores them, a tool matching factors \
+        \or CAS): Volca scores them, a tool matching factors \
         \by exact name scores them zero, silently. Grouped under the impact \
         \category's own name (rename target). One entry per method \
         \collection, so two versions compare side by side; optionally one."
@@ -1795,7 +1795,7 @@ params r = case r of
     GetFormulaLanguage -> []
     CheckFormula ->
         [ pDatabase
-        , Param "formula" "string" Required "The formula, in VoLCA's language (get_formula_language)"
+        , Param "formula" "string" Required "The formula, in Volca's language (get_formula_language)"
         , Param "process_id" "string" Optional "The process whose parameters and named lines the formula reads; the database's parameters alone when absent"
         , Param "exchange" "integer" Optional "The line the formula would be written on, by its position among the process's exchanges as get_activity lists them"
         ]

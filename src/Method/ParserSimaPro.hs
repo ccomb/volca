@@ -57,7 +57,7 @@ parseSimaProMethodCSVBytes raw =
 
 {- | Detect whether bytes are a SimaPro method CSV export.
 Checks for a banner on line 1 (@{SimaPro …}@, or the tool that wrote the file
-in SimaPro's format, such as @{VoLCA …}@) and a method-type marker on
+in SimaPro's format, such as @{Volca …}@) and a method-type marker on
 line 2.  SimaPro localises the file-type keyword: English "{methods}",
 French "{méthodes}", German/Dutch "{methoden}", Italian "{metodi}",
 Spanish "{métodos}" – all start with the ASCII prefix "{m" or "{M}".

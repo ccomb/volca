@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Sign correctness for waste-treatment scoring across the two reference
-conventions VoLCA's parsers emit:
+conventions Volca's parsers emit:
 
   * EcoSpold2 (ecoinvent): a treatment's reference is a NEGATIVE technosphere
     output (e.g. -1 kg of the waste it treats) → 'activityNormFactor' = -1.

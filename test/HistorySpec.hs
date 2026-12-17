@@ -58,7 +58,7 @@ spec :: Spec
 spec = describe "Database.History" $ do
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))
-        take 3 (T.lines report) `shouldBe` ["# Changes to duvet", "", "Written in VoLCA from an empty database, change by change."]
+        take 3 (T.lines report) `shouldBe` ["# Changes to duvet", "", "Written in Volca from an empty database, change by change."]
         report `shouldNotSatisfy` T.isInfixOf "publisher of the original"
     it "reports a change made through the assistant tools, and the source it cites" $
         reportOf [Entry "t" Nothing (Just ThroughMcp) (Change (Stated Nothing (either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha")))) (Deleted ["a_b"]))]

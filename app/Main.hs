@@ -22,7 +22,7 @@ import System.FilePath ((</>))
 import System.IO (hFlush, stderr, stdout)
 import Text.Read (readMaybe)
 
--- VoLCA imports
+-- Volca imports
 import API.Auth (authMiddleware)
 import API.Terms (termsMiddleware)
 import App.Idle (IdleState (..), idleTrackingMiddleware, idleWatchdog, newIdleState, stampIdle, whileWorking)

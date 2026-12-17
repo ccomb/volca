@@ -286,7 +286,7 @@ changesReport :: Provenance -> Carried (Journal Text) -> Text
 changesReport provenance carried =
     T.unlines $
         ["# Changes to " <> pvDatabase provenance, ""]
-            <> maybe ["Written in VoLCA from an empty database, change by change."] modifiedFrom (pvOriginal provenance)
+            <> maybe ["Written in Volca from an empty database, change by change."] modifiedFrom (pvOriginal provenance)
             <> maybe [] (\key -> ["", reallocated key]) (pvReallocated provenance)
             <> foldMap fromParent (carriedFromParent carried)
             <> concatMap section (journalLines (carriedOwn carried))

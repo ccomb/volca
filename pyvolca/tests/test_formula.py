@@ -2,7 +2,7 @@
 
 import pytest
 
-from volca import ParameterValue, Scenario, SetParameter, Uncertainty, VoLCAError
+from volca import ParameterValue, Scenario, SetParameter, Uncertainty, VolcaError
 
 
 def test_formula_language_dispatch(mocked_client, make_response):
@@ -47,9 +47,9 @@ def test_formula_routes_need_revision_72(mocked_client):
     client, session = mocked_client
     client._checked = True
     client._server_wire = 71
-    with pytest.raises(VoLCAError, match="wire revision >= 72"):
+    with pytest.raises(VolcaError, match="wire revision >= 72"):
         client.check_formula("1")
-    with pytest.raises(VoLCAError, match="wire revision >= 72"):
+    with pytest.raises(VolcaError, match="wire revision >= 72"):
         client.formula_language()
     session.post.assert_not_called()
     session.get.assert_not_called()
@@ -101,7 +101,7 @@ def test_edit_flows_needs_revision_145(mocked_client):
     client, session = mocked_client
     client._checked = True
     client._server_wire = 144
-    with pytest.raises(VoLCAError, match="wire revision >= 145"):
+    with pytest.raises(VolcaError, match="wire revision >= 145"):
         client.edit_flows({"f1": "7446-09-5"})
     session.post.assert_not_called()
 
@@ -110,7 +110,7 @@ def test_edit_flows_subcompartment_dispatch_and_revision(mocked_client, make_res
     client, session = mocked_client
     client._checked = True
     client._server_wire = 146
-    with pytest.raises(VoLCAError, match="wire revision >= 147"):
+    with pytest.raises(VolcaError, match="wire revision >= 147"):
         client.edit_flows(set_subcompartment={"f1": "in ground"})
     session.post.assert_not_called()
     client._server_wire = 147
@@ -124,9 +124,9 @@ def test_database_parameters_need_revision_74(mocked_client):
     client, session = mocked_client
     client._checked = True
     client._server_wire = 73
-    with pytest.raises(VoLCAError, match="wire revision >= 74"):
+    with pytest.raises(VolcaError, match="wire revision >= 74"):
         client.database_parameters()
-    with pytest.raises(VoLCAError, match="wire revision >= 74"):
+    with pytest.raises(VolcaError, match="wire revision >= 74"):
         client.edit_database_parameters(remove_parameters=["old"])
     session.post.assert_not_called()
     session.get.assert_not_called()
@@ -161,9 +161,9 @@ def test_scenarios_need_revision_75(mocked_client):
     client, session = mocked_client
     client._checked = True
     client._server_wire = 74
-    with pytest.raises(VoLCAError, match="wire revision >= 75"):
+    with pytest.raises(VolcaError, match="wire revision >= 75"):
         client.scenarios()
-    with pytest.raises(VoLCAError, match="wire revision >= 75"):
+    with pytest.raises(VolcaError, match="wire revision >= 75"):
         client.save_scenario("x", [ParameterValue("salt_kg", 1)])
     session.get.assert_not_called()
     session.put.assert_not_called()

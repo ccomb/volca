@@ -56,7 +56,7 @@ spec = do
             mapM reallocated [original, derived] `shouldReturn` [False, True]
         it "judges a copy against the files, not against the database it copies" $
             mapM reallocated [copyOfDerived, backToDeclared] `shouldReturn` [True, False]
-        it "gives no package for another VoLCA to a database that records no change, nor to one divided by a model" $ do
+        it "gives no package for another Volca to a database that records no change, nor to one divided by a model" $ do
             refusals <- mapM (workRefusal configs) [original, derived]
             map (fmap (T.isInfixOf "records no change")) refusals `shouldBe` [Just True, Just False]
             map (fmap (T.isInfixOf "system model")) refusals `shouldBe` [Just False, Just True]

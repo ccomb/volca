@@ -580,7 +580,7 @@ serializeMethodCollection fmt name mc =
 {- | Drop the exclusion rows before writing a format that has no notion of one.
 A @"!Occupation, sea*"@ row would otherwise land as a flow characterized at the
 number its value cell only ever used to name a category – the export would
-characterize exactly what the exception takes out. The columnar CSV is VoLCA's
+characterize exactly what the exception takes out. The columnar CSV is Volca's
 own method format and reads the marker back, so it keeps them and round-trips.
 -}
 withoutExclusions :: MethodCollection -> MethodCollection

@@ -3,7 +3,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
-{- | Serialize a VoLCA 'Database'/'SimpleDatabase' to an ILCD process-dataset
+{- | Serialize a Volca 'Database'/'SimpleDatabase' to an ILCD process-dataset
 package – the inverse of "ILCD.Parser".
 
 The output is a canonical, deterministic ILCD directory tree (and, optionally,
@@ -82,7 +82,7 @@ opposite amount and comes back as one.
 
 The flow→unit indirection mirrors the parser's resolution chain
 @flow → flowProperty → unitGroup@: we emit one flowProperty and one unitGroup
-per VoLCA unit, all sharing the unit's UUID, so the parser reconstructs the
+per Volca unit, all sharing the unit's UUID, so the parser reconstructs the
 same unit key.
 -}
 module ILCD.Writer (
