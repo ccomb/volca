@@ -10,4 +10,5 @@
   format, and the ILCD reader reads it back; a rating left incomplete, or a
   format with no place for it, is said in the export's notes. A primary profile
   of the Environmental Footprint 4.0 states no quality in its review, whose
-  ratings the export writes "Not applicable", and refuses a process rated 5.0.
+  ratings the export writes "Not applicable"; a process rated 5.0 is written
+  with its rating, and the notes warn that an EF checker may refuse it.

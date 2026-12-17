@@ -351,7 +351,7 @@ refused for it.
 fitted :: Int -> (SimpleDatabase -> [[Cell]]) -> SimpleDatabase -> Fitted
 fitted room rowsOf db
     | null (drop room rows) || rows == bare = Fitted{ftRows = rows, ftNotes = []}
-    | otherwise = Fitted{ftRows = bare, ftNotes = [changed "The documentation, classifications, dates and years of the processes are left out: with them, the database takes more rows than a sheet holds."]}
+    | otherwise = Fitted{ftRows = bare, ftNotes = [changed "The documentation, classifications, dates, years and quality ratings of the processes are left out: with them, the database takes more rows than a sheet holds."]}
   where
     rows, bare :: [[Cell]]
     rows = rowsOf db

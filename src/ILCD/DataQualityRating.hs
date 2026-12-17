@@ -119,18 +119,24 @@ readRatings :: [StatedRating] -> (QualityRating, [Text])
 readRatings = foldl' step (noQualityRating, [])
   where
     step :: (QualityRating, [Text]) -> StatedRating -> (QualityRating, [Text])
-    step (q, leftOut) stated = either (\why -> (q, leftOut <> [why])) (\rate -> (rate q, leftOut)) (rated stated)
+    step (q, leftOut) stated = either (\why -> (q, leftOut <> [why])) (\rate -> rate q leftOut) (rated stated)
 
-    rated :: StatedRating -> Either Text (QualityRating -> QualityRating)
+    -- A criterion stated twice with two ratings reads as neither: which one the file means is not ours to choose.
+    rated :: StatedRating -> Either Text (QualityRating -> [Text] -> (QualityRating, [Text]))
     rated stated = do
         component <- maybe (Left ("a data quality rating of type \"" <> srType stated <> "\", which is none of the components")) Right (find ((T.strip (srType stated) `elem`) . componentSpellings) [minBound .. maxBound])
         facet <- maybe (Left (named component <> " rates \"" <> srName stated <> "\", neither precision nor representativeness")) Right (find ((== T.strip (srName stated)) . ratingWord . FacetWord) [minBound .. maxBound])
         criterion <- maybe (Left (named component <> " has no precision")) Right (criterionOf component facet)
         rating <- applicable component facet stated
         case (criterion, rating) of
-            (Left c, Graded g) -> Right (rateInventory c (Just g))
+            (Left c, Graded g) -> Right (once (inventoryGrade c) (rateInventory c) g)
             (Left _, NotApplicable) -> Left (named component <> ": inventory values are always rated, never not applicable")
-            (Right c, linked) -> Right (rateLinked c (Just linked))
+            (Right c, linked) -> Right (once (linkedGrade c) (rateLinked c) linked)
+      where
+        once :: (Eq a) => (QualityRating -> Maybe a) -> (Maybe a -> QualityRating -> QualityRating) -> a -> QualityRating -> [Text] -> (QualityRating, [Text])
+        once held rate new q leftOut = case held q of
+            Just old | old /= new -> (rate Nothing q, leftOut <> ["the data quality rating states " <> T.strip (srType stated) <> ", " <> T.strip (srName stated) <> " twice, with two ratings: neither is read"])
+            _ -> (rate (Just new) q, leftOut)
 
     applicable :: Component -> Facet -> StatedRating -> Either Text Applicable
     applicable component facet stated = case T.strip (srNumeric stated) of

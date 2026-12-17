@@ -55,7 +55,8 @@ line's formula through the parameter it refers to, the process's parameters
 (formula, value, the spreads ILCD's fields state, comment; the database's own
 copied into each process that reads them, under names ILCD holds), the
 exchanged flows (names, CAS, biosphere compartment, flow type, the flow→unit
-reference) and the unit catalog. These are exactly the fields "ILCD.Parser" reads back;
+reference), the unit catalog, and a whole quality rating (a partial one is
+written by neither side). These are exactly the fields "ILCD.Parser" reads back;
 fields the parser drops (synonyms, pedigree) are not representable in this
 ILCD profile and are not emitted. An aggregated
 dataset's impact scores (@LCIAResults@), and a unit process's when asked, are

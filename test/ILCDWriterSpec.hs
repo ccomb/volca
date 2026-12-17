@@ -755,6 +755,17 @@ spec = describe "ILCD.Writer round-trip" $ do
             q `shouldBe` noQualityRating{qrIncludedPrecision = Graded <$> gradeFromHalves 6, qrIncludedRepresentativeness = Graded <$> gradeFromHalves 8, qrInventoryRepresentativeness = gradeFromHalves 5}
             length leftOut `shouldBe` 4
 
+        it "reads neither of two ratings stated for one criterion, and keeps one stated twice alike" $ do
+            let (q, leftOut) =
+                    readRatings
+                        [ StatedRating "Inventory values" "Precision" "Very Good" "2.0"
+                        , StatedRating "Inventory values" "Precision" "Fair" "3.5"
+                        , StatedRating "Included datasets" "Precision" "Good" "3.0"
+                        , StatedRating "Included data sets" "Precision" "Good" "3.0"
+                        ]
+            q `shouldBe` noQualityRating{qrIncludedPrecision = Graded <$> gradeFromHalves 6}
+            length leftOut `shouldBe` 1
+
         it "says when a process rated as linked to no other dataset buys from a supplier" $ do
             let db = rating reportExample{qrIncludedPrecision = Just NotApplicable, qrIncludedRepresentativeness = Just NotApplicable, qrConnectionsRepresentativeness = Just NotApplicable} twoMakersDb
                 buying = [activityName a | a <- M.elems (sdbActivities db), not (null [() | TechnosphereExchange{techRole = Input} <- exchanges a])]

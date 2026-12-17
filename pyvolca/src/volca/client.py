@@ -116,6 +116,7 @@ from .types import (
     ParameterValue,
     PathResult,
     Preset,
+    PrimaryProfile,
     ReducedModel,
     SearchCounts,
     ScoreDifference,
@@ -2208,6 +2209,8 @@ class Client:
             self._require_wire(138 if targets else 136, "export_database(aggregates=...)" + (" with flows_like" if targets else ""), engine_hint="0.21.0")
         if declarations is not None:
             self._require_wire(137, "export_database(declarations=...)", engine_hint="0.21.0")
+            if isinstance(declarations.profile, PrimaryProfile) and declarations.profile.review.quality is None:
+                self._require_wire(153, "export_database(declarations=...) with a review stating no quality", engine_hint="0.21.0")
         body: dict = {"format": fmt_norm}
         if targets:
             body["flowsLike"] = targets[0].to_wire() if len(targets) == 1 else [t.to_wire() for t in targets]
