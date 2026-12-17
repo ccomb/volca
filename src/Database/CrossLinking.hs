@@ -528,40 +528,7 @@ extractBracketedLocation name =
 This should be called once when a database is loaded
 -}
 buildIndexedDatabase :: Text -> SynonymDB -> SimpleDatabase -> IndexedDatabase
-buildIndexedDatabase dbName synDB db =
-    let entries = buildSupplierEntries db
-        -- Index by normalized product name, and by nothing else: a prefix of
-        -- a product name is a different product.
-        byName =
-            M.fromListWith
-                (++)
-                [ (normalizeText prodName, [entry])
-                | (prodName, entry) <- entries
-                , not (T.null (normalizeText prodName))
-                ]
-        -- Index by synonym group (for synonym matching)
-        bySynonym =
-            M.fromListWith
-                (++)
-                [ (groupId, [entry])
-                | (prodName, entry) <- entries
-                , Just groupId <- [lookupSynonymGroup synDB (normalizeName prodName)]
-                ]
-        wasteEntries = buildWasteTreatmentEntries db
-        wasteByUUID = M.fromListWith (++) [(uuid, [entry]) | (uuid, _, entry) <- wasteEntries]
-        wasteByName = M.fromListWith (++) [(normalizeText name, [entry]) | (_, name, entry) <- wasteEntries, not (T.null (normalizeText name))]
-        byActProd = indexByActivityProduct entries
-        byActAndProdName = indexByActivityAndProductName entries
-     in IndexedDatabase
-            { idbName = dbName
-            , idbByProductName = byName
-            , idbBySynonymGroup = bySynonym
-            , idbWasteTreatmentByFlowUUID = wasteByUUID
-            , idbWasteTreatmentByCanonicalName = wasteByName
-            , idbByActivityAndProductName = byActAndProdName
-            , idbByActivityProduct = byActProd
-            , idbOpenLcaProducts = M.empty
-            }
+buildIndexedDatabase dbName synDB db = indexedFrom dbName synDB (buildSupplierEntries db) (buildWasteTreatmentEntries db)
 
 {- | An index whose database came from openLCA, given each process's product as
 openLCA identifies it. A line of an openLCA package names its supplier and
@@ -671,8 +638,14 @@ buildWasteTreatmentEntries db =
 This is the preferred method as it works with cached databases
 -}
 buildIndexedDatabaseFromDB :: Text -> SynonymDB -> Database -> IndexedDatabase
-buildIndexedDatabaseFromDB dbName synDB db =
-    let entries = buildSupplierEntriesFromDB db
+buildIndexedDatabaseFromDB dbName synDB db = indexedFrom dbName synDB (buildSupplierEntriesFromDB db) (buildWasteTreatmentEntriesFromDB db)
+
+{- | The cross-database index of a database, from its suppliers by product name
+and its waste treatments by flow and name.
+-}
+indexedFrom :: Text -> SynonymDB -> [(Text, SupplierEntry)] -> [(UUID, Text, SupplierEntry)] -> IndexedDatabase
+indexedFrom dbName synDB entries wasteEntries =
+    let
         -- Index by normalized product name, and by nothing else: a prefix of
         -- a product name is a different product.
         byName =
@@ -690,12 +663,12 @@ buildIndexedDatabaseFromDB dbName synDB db =
                 | (prodName, entry) <- entries
                 , Just groupId <- [lookupSynonymGroup synDB (normalizeName prodName)]
                 ]
-        wasteEntries = buildWasteTreatmentEntriesFromDB db
         wasteByUUID = M.fromListWith (++) [(uuid, [entry]) | (uuid, _, entry) <- wasteEntries]
         wasteByName = M.fromListWith (++) [(normalizeText name, [entry]) | (_, name, entry) <- wasteEntries, not (T.null (normalizeText name))]
         byActProd = indexByActivityProduct entries
         byActAndProdName = indexByActivityAndProductName entries
-     in IndexedDatabase
+     in
+        IndexedDatabase
             { idbName = dbName
             , idbByProductName = byName
             , idbBySynonymGroup = bySynonym
