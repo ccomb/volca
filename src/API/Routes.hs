@@ -4500,8 +4500,7 @@ groupFailure = \case
     GroupsWithheld why -> throwError err403{errBody = BSL.fromStrict (T.encodeUtf8 why)}
 
 postGroupContributions :: Text -> Text -> DM.CollectionName -> Maybe Bool -> GroupsRequest -> AppM GroupContributions
-postGroupContributions dbName processIdText collectionName mExcludeLT request = counted Contributing dbName (ProcessKey processIdText) $ do
-    DBHandlers.refuseUnlessGranted SeeDetailedScores dbName
+postGroupContributions dbName processIdText collectionName mExcludeLT request = askingAboutGroup dbName processIdText $ do
     dbManager <- asks aeDbManager
     (db, solver) <- requireDatabaseByName dbName
     (methods, _) <- loadCollection collectionName
@@ -4510,39 +4509,43 @@ postGroupContributions dbName processIdText collectionName mExcludeLT request = 
     liftIO (groupContributionsOf dbManager root methods request)
         >>= either groupFailure pure
 
-postGroupMembers :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> GroupMembersRequest -> AppM ContributingActivitiesResult
-postGroupMembers dbName processIdText collectionName methodIdText mExcludeLT request = counted Contributing dbName (ProcessKey processIdText) $ do
+{- | A question about the group rooted at a process: counted against the
+database, and refused to a caller who may not see detailed scores. Every group
+route goes through here, so the rule on who may ask is written once.
+-}
+askingAboutGroup :: Text -> Text -> AppM a -> AppM a
+askingAboutGroup dbName processIdText k = counted Contributing dbName (ProcessKey processIdText) $ do
     DBHandlers.refuseUnlessGranted SeeDetailedScores dbName
+    k
+
+-- | A question about the group rooted at a process, under one method.
+onGroup :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> (DatabaseManager -> GroupRoot -> Method -> AppM a) -> AppM a
+onGroup dbName processIdText collectionName methodIdText mExcludeLT k = askingAboutGroup dbName processIdText $
     withActivityAndMethod dbName collectionName processIdText methodIdText $ \db solver pid activity method -> do
         dbManager <- asks aeDbManager
-        let root = groupRootOf dbName db solver pid activity collectionName mExcludeLT
+        k dbManager (groupRootOf dbName db solver pid activity collectionName mExcludeLT) method
+
+postGroupMembers :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> GroupMembersRequest -> AppM ContributingActivitiesResult
+postGroupMembers dbName processIdText collectionName methodIdText mExcludeLT request =
+    onGroup dbName processIdText collectionName methodIdText mExcludeLT $ \dbManager root method -> do
         GroupMembers{gmSolution = sol, gmParts = members} <- liftIO (groupMembersOf dbManager root method request) >>= either groupFailure pure
         basis <- liftIO (activityBasis dbManager collectionName (checkedSolution sol) Nothing)
         let heading = Heading{hdName = methodName method, hdUnit = methodUnit method, hdCutoffs = checkedCutoffs sol, hdBasis = basis, hdFunctionalUnit = grFunctionalUnit root}
         liftIO (activitiesResult dbManager dbName heading (FirstRows (fromMaybe 10 (gmqLimit request))) members)
 
 postGroupFlows :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> GroupMembersRequest -> AppM ContributingFlowsResult
-postGroupFlows dbName processIdText collectionName methodIdText mExcludeLT request = counted Contributing dbName (ProcessKey processIdText) $ do
-    DBHandlers.refuseUnlessGranted SeeDetailedScores dbName
-    withActivityAndMethod dbName collectionName processIdText methodIdText $ \db solver pid activity method -> do
-        dbManager <- asks aeDbManager
-        let root = groupRootOf dbName db solver pid activity collectionName mExcludeLT
+postGroupFlows dbName processIdText collectionName methodIdText mExcludeLT request =
+    onGroup dbName processIdText collectionName methodIdText mExcludeLT $ \dbManager root method ->
         liftIO (groupFlowsOf dbManager root method request) >>= either groupFailure pure
 
 postGroupSubstances :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> GroupsRequest -> AppM GroupSubstances
-postGroupSubstances dbName processIdText collectionName methodIdText mExcludeLT request = counted Contributing dbName (ProcessKey processIdText) $ do
-    DBHandlers.refuseUnlessGranted SeeDetailedScores dbName
-    withActivityAndMethod dbName collectionName processIdText methodIdText $ \db solver pid activity method -> do
-        dbManager <- asks aeDbManager
-        let root = groupRootOf dbName db solver pid activity collectionName mExcludeLT
+postGroupSubstances dbName processIdText collectionName methodIdText mExcludeLT request =
+    onGroup dbName processIdText collectionName methodIdText mExcludeLT $ \dbManager root method ->
         liftIO (groupSubstancesOf dbManager root method request) >>= either groupFailure pure
 
 postGroupCandidates :: Text -> Text -> DM.CollectionName -> Text -> Maybe Bool -> GroupCandidatesRequest -> AppM GroupCandidates
-postGroupCandidates dbName processIdText collectionName methodIdText mExcludeLT request = counted Contributing dbName (ProcessKey processIdText) $ do
-    DBHandlers.refuseUnlessGranted SeeDetailedScores dbName
-    withActivityAndMethod dbName collectionName processIdText methodIdText $ \db solver pid activity method -> do
-        dbManager <- asks aeDbManager
-        let root = groupRootOf dbName db solver pid activity collectionName mExcludeLT
+postGroupCandidates dbName processIdText collectionName methodIdText mExcludeLT request =
+    onGroup dbName processIdText collectionName methodIdText mExcludeLT $ \dbManager root method ->
         liftIO (groupCandidatesOf dbManager root method request) >>= either groupFailure pure
 
 getGroupSets :: Text -> AppM [GroupSet]
