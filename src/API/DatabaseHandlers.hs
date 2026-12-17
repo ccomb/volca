@@ -239,7 +239,7 @@ import Data.Char (toLower)
 import Data.Foldable (toList)
 import Data.Indexing (repeated)
 import Data.Int (Int32)
-import Data.JournalFile (Author (..), Source, channelCode)
+import Data.JournalFile (Author (..), Origin, Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust, maybeToList)
@@ -983,21 +983,26 @@ replaceActivityHandler dbName processId note source body =
     runWrite dbName (statedFrom note source) (ReplaceActivity processId) [body]
 
 runWrite :: Text -> Stated -> WriteVerb -> [ActivityInput] -> AppM ActivityWriteResponse
-runWrite dbName stated verb inputs = do
+runWrite dbName stated verb inputs =
+    writeHandler (toAuthoredActivities inputs) stated (\m o s -> writeActivities m dbName o s verb) $ \report ->
+        ActivityWriteResponse
+            { awpWritten = wrWritten report
+            , awpTransient = not (wrPersisted report)
+            , awpWarnings = wrWarnings report
+            }
+
+{- | A write asked over HTTP: refused on a read-only engine, refused with every
+complaint when the request does not read, else applied by its author as one
+change and answered in its wire shape.
+-}
+writeHandler :: Either [Text] e -> Stated -> (DatabaseManager -> Origin -> Stated -> e -> IO (Either WriteRefusal r)) -> (r -> a) -> AppM a
+writeHandler parsed stated apply toAPI = do
     guardMutation
     dbManager <- asks aeDbManager
     origin <- httpOrigin
-    authored <- either (writeErr err400 . T.intercalate "\n") pure (toAuthoredActivities inputs)
-    outcome <- liftIO (writeActivities dbManager dbName origin stated verb authored)
-    case outcome of
-        Left refusal -> writeErr (statusFor refusal) (refusalMessage refusal)
-        Right report ->
-            pure
-                ActivityWriteResponse
-                    { awpWritten = wrWritten report
-                    , awpTransient = not (wrPersisted report)
-                    , awpWarnings = wrWarnings report
-                    }
+    edits <- either (writeErr err400 . T.intercalate "\n") pure parsed
+    outcome <- liftIO (apply dbManager origin stated edits)
+    either refuseWrite (pure . toAPI) outcome
 
 {- | Change the inventory of one activity the database already holds.
 
@@ -1007,25 +1012,15 @@ activity the database does not hold is a 404; a selector that reaches nothing
 is a 400, listing every complaint at once.
 -}
 editExchangesHandler :: Text -> Text -> ExchangeEditRequest -> AppM ExchangeEditResponse
-editExchangesHandler dbName processId req = do
-    guardMutation
-    dbManager <- asks aeDbManager
-    origin <- httpOrigin
-    edits <- either (writeErr err400 . T.intercalate "\n") pure (toExchangeEdits req)
-    outcome <- liftIO (editExchanges dbManager dbName origin (statedFrom (eerNote req) (eerSource req)) processId edits)
-    either refuseWrite (pure . editReportToAPI) outcome
+editExchangesHandler dbName processId req =
+    writeHandler (toExchangeEdits req) (statedFrom (eerNote req) (eerSource req)) (\m o s -> editExchanges m dbName o s processId) editReportToAPI
 
 {- | Change the inventories of several activities as one change. Refused whole
 when one edit is, with the codes 'editExchangesHandler' answers.
 -}
 editActivitiesHandler :: Text -> ActivitiesEditRequest -> AppM ActivitiesEditResponse
-editActivitiesHandler dbName req = do
-    guardMutation
-    dbManager <- asks aeDbManager
-    origin <- httpOrigin
-    edits <- either (writeErr err400 . T.intercalate "\n") pure (toActivityEdits req)
-    outcome <- liftIO (editActivities dbManager dbName origin (statedFrom (aqNote req) (aqSource req)) edits)
-    either refuseWrite (pure . activitiesReportToAPI) outcome
+editActivitiesHandler dbName req =
+    writeHandler (toActivityEdits req) (statedFrom (aqNote req) (aqSource req)) (`editActivities` dbName) activitiesReportToAPI
 
 {- | Give a missing product a supplier wherever the database asks for it, as
 one change of the activities holding those lines. Refused with the codes
@@ -1073,13 +1068,8 @@ editReportToAPI report =
 
 -- | Set or remove a database's parameters, and restate the processes that read them.
 editDatabaseParametersHandler :: Text -> ParametersEditRequest -> AppM ParametersEditResponse
-editDatabaseParametersHandler dbName req = do
-    guardMutation
-    dbManager <- asks aeDbManager
-    origin <- httpOrigin
-    edits <- either (writeErr err400 . T.intercalate "\n") pure (toParameterEdits req)
-    outcome <- liftIO (editDatabaseParameters dbManager dbName origin (statedFrom (pqNote req) (pqSource req)) edits)
-    either refuseWrite (pure . parametersReportToAPI) outcome
+editDatabaseParametersHandler dbName req =
+    writeHandler (toParameterEdits req) (statedFrom (pqNote req) (pqSource req)) (`editDatabaseParameters` dbName) parametersReportToAPI
 
 parametersReportToAPI :: ParametersReport -> ParametersEditResponse
 parametersReportToAPI report =
@@ -1093,13 +1083,8 @@ parametersReportToAPI report =
 
 -- | Give flows of a database a CAS number, or file them at a subcompartment.
 editFlowsHandler :: Text -> FlowsEditRequest -> AppM FlowsEditResponse
-editFlowsHandler dbName req = do
-    guardMutation
-    dbManager <- asks aeDbManager
-    origin <- httpOrigin
-    edits <- either (writeErr err400 . T.intercalate "\n") pure (toFlowEdits req)
-    outcome <- liftIO (editFlows dbManager dbName origin (statedFrom (fqNote req) (fqSource req)) edits)
-    either refuseWrite (pure . flowsReportToAPI) outcome
+editFlowsHandler dbName req =
+    writeHandler (toFlowEdits req) (statedFrom (fqNote req) (fqSource req)) (`editFlows` dbName) flowsReportToAPI
 
 flowsReportToAPI :: FlowsReport -> FlowsEditResponse
 flowsReportToAPI report =
