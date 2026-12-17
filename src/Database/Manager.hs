@@ -3,6 +3,7 @@
 {-# LANGUAGE DerivingVia #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE MultiWayIf #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -135,7 +136,8 @@ module Database.Manager (
     systemModelOf,
     madeFrom,
     workPackage,
-    workRefusal,
+    packageOffer,
+    originalFiles,
     arrivalAt,
     processTraced,
     termsToAccept,
@@ -233,12 +235,12 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.Vector as V
-import Database.Crate (Division (..), FilesRead (..), Identity (..), MadeFrom (..), Replay (..), Replays (..), Shipped (..))
+import Database.Crate (Division (..), FilesRead (..), Identity (..), MadeFrom (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), Shipped (..), carriedNameRefusal)
 import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
-import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, removeDirectoryRecursive, removeFile)
-import System.FilePath (addTrailingPathSeparator, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, makeAbsolute, pathIsSymbolicLink, removeDirectoryRecursive, removeFile)
+import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isRelative, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
@@ -420,7 +422,7 @@ import qualified UnitConversion
 import API.Types (BasisDatabase (..), BasisMethods (..), DepLoadResult (..), ParameterValue, ScoreBasis (..), Substitution)
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
-import Database.Arrival (Arrival, readArrival)
+import Database.Arrival (Arrival, arrivalFile, readArrival)
 import Database.Author (editingContext)
 import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
@@ -673,6 +675,7 @@ data DatabaseStatus = DatabaseStatus
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
     , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another VoLCA; none when it has one
+    , dsPackageOriginal :: !(Maybe PackageOriginal) -- The original its package replays on, when it has a package that replays on one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
     }
@@ -698,6 +701,7 @@ instance ToJSON DatabaseStatus where
             , "dsRelease" .= dsRelease
             , "dsModification" .= dsModification
             , "dsPackageRefusal" .= dsPackageRefusal
+            , "dsPackageOriginal" .= dsPackageOriginal
             , "dsAdded" .= dsAdded
             , "dsArrival" .= dsArrival
             ]
@@ -732,6 +736,8 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsModification" A..!= unmodified
             -- Before the package for another VoLCA was on the wire no database had one.
             <*> (fromMaybe (Just "This engine makes no package for another VoLCA.") <$> v A..:! "dsPackageRefusal")
+            -- Before the original was on the wire no package could carry its files.
+            <*> v .:? "dsPackageOriginal"
             -- Before the moment was on the wire none was known.
             <*> v .:? "dsAdded"
             -- Before imports were on the wire no database came from a work package.
@@ -2686,7 +2692,7 @@ listDatabases manager = do
         !status <- maybe (pure Unloaded) (loadStatusOf manager name . ldDatabase) mLoaded
         let !actCount = maybe 0 (V.length . dbActivities . ldDatabase) mLoaded
         modification <- databaseModification availableDbs config
-        refusal <- workRefusal availableDbs config
+        offer <- packageOffer availableDbs config
         arrival <- arrivalAt config
         return
             DatabaseStatus
@@ -2706,7 +2712,8 @@ listDatabases manager = do
                 , dsLicence = licenceOf availableDbs config
                 , dsRelease = dcRelease config
                 , dsModification = modification
-                , dsPackageRefusal = refusal
+                , dsPackageRefusal = either Just (const Nothing) offer
+                , dsPackageOriginal = fromRight Nothing offer
                 , dsAdded = dcAdded config
                 , dsArrival = arrival
                 }
@@ -3713,13 +3720,128 @@ workPackage configs config = runExceptT $ do
     scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
     pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
 
-{- | Why a database has no work package, if it has none: its journal records
-no change, so its files are the whole of it, or it is divided by a system
-model, which its package names with its parent. Read without the journal's
-lines, for every database a listing shows.
+{- | A database's package for another VoLCA, as its status says it: why it
+has none ('Left'), or the original its journal replays on, if it replays on
+one, with why its files cannot travel in the package when they cannot. A
+database has none when its journal records no change, so its files are the
+whole of it, or when it is divided by a system model, which its package names
+with its parent. Read without the journal's lines, for every database a
+listing shows.
 -}
-workRefusal :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Maybe Text)
-workRefusal configs config = either Just (const Nothing) <$> workHome configs config
+packageOffer :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe PackageOriginal))
+packageOffer configs config =
+    workHome configs config
+        >>= traverse
+            ( \WorkHome{whReplays = replays} -> case replays of
+                OnNothing -> pure Nothing
+                OnOriginal _ -> Just . PackageOriginal (dcName owner) (dcDisplayName owner) <$> carryRefusal owner
+            )
+  where
+    owner :: DatabaseConfig
+    owner = filesOwner configs config
+
+{- | Why an original's files cannot travel in a work package, if they cannot:
+they are not on this disk, or this engine's configuration corrects what they
+say, which another VoLCA would not do while the journal replays on the
+corrected data.
+-}
+carryRefusal :: DatabaseConfig -> IO (Maybe Text)
+carryRefusal owner = do
+    present <- doesPathExist (dcPath owner)
+    pure $
+        if
+            | not present -> Just ("The files of " <> dcDisplayName owner <> " are not on this engine's disk, only what was read from them: they cannot travel in its package.")
+            | corrected -> Just (dcDisplayName owner <> " is corrected by this engine's configuration (its amounts, locations or geography), which another VoLCA would not do: its history replays on the corrected data, and its files would travel without the corrections.")
+            | otherwise -> Nothing
+  where
+    corrected :: Bool
+    corrected = not (null (dcPatches owner)) || not (M.null (dcLocationAliases owner)) || dcGeographyPolicy owner /= GeoGlobal
+
+{- | The files of the original a database's work package replays on, for the
+package to carry them: refused with the reason the status gives, or for a link
+that leads out of them. An uploaded original travels as its home holds it,
+without the files the engine keeps there; a configured one as its path names
+it, with the master data beside its datasets when there is any.
+-}
+originalFiles :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text OriginalFiles)
+originalFiles configs config = runExceptT $ do
+    offer <- ExceptT (packageOffer configs config)
+    PackageOriginal{poRefusal = refusal} <- maybe (throwE (dcDisplayName config <> " is written from its journal alone, on no original: its package already holds all it replays on.")) pure offer
+    mapM_ throwE refusal
+    Layout{lyRoot = root, lyDataPath = dataPath, lyTops = tops} <- liftIO (layout =<< editHome owner)
+    files <- ExceptT (carriedUnder root tops)
+    mapM_ throwE (carriedNameRefusal files)
+    pure
+        OriginalFiles
+            { ogRoot = root
+            , ogFiles = files
+            , ogDataPath = dataPath
+            , ogDisplayName = dcDisplayName owner
+            , ogReading = allocationKeyText (readingKey (dcReading owner))
+            }
+  where
+    owner :: DatabaseConfig
+    owner = filesOwner configs config
+
+    -- Both made absolute, so that one lies under the other whichever way the configuration spells them.
+    layout :: Maybe FilePath -> IO Layout
+    layout home = do
+        path <- dropTrailingPathSeparator <$> makeAbsolute (dcPath owner)
+        within <- traverse (fmap dropTrailingPathSeparator . makeAbsolute) home
+        isFile <- doesFileExist path
+        beside <- doesDirectoryExist (takeDirectory path </> "MasterData")
+        pure $ case within of
+            Just h
+                | let under = makeRelative h path
+                , isRelative under ->
+                    Layout h (normalise under) ["."]
+            _
+                | isFile -> Layout (takeDirectory path) (takeFileName path) [takeFileName path]
+                | beside && takeFileName path /= "MasterData" -> Layout (takeDirectory path) (takeFileName path) [takeFileName path, "MasterData"]
+                | otherwise -> Layout path "." ["."]
+
+-- | Where an original's files are named from, what it reads under that folder, and the places under it that travel.
+data Layout = Layout
+    { lyRoot :: !FilePath
+    , lyDataPath :: !FilePath
+    , lyTops :: ![FilePath]
+    }
+
+{- | Every file under these places of a folder, by its path under it, but the
+files the engine keeps in a database's home. A link travels as the file it
+leads to, when that file lies in the folder; any other refuses, since following
+it would send a file that is not the original's.
+-}
+carriedUnder :: FilePath -> [FilePath] -> IO (Either Text [FilePath])
+carriedUnder root tops = do
+    within <- addTrailingPathSeparator <$> canonicalizePath root
+    runExceptT (concat <$> traverse (walk within) tops)
+  where
+    walk :: FilePath -> FilePath -> ExceptT Text IO [FilePath]
+    walk within place = do
+        let full = root </> place
+        link <- liftIO (pathIsSymbolicLink full)
+        isDirectory <- liftIO (doesDirectoryExist full)
+        if
+            | link -> do
+                target <- liftIO (canonicalizePath full)
+                isFile <- liftIO (doesFileExist target)
+                if isFile && within `isPrefixOf` target
+                    then pure [place]
+                    else throwE (T.pack place <> " is a link to a place outside the original's files, or to a folder: the package carries no link. Put the file itself there, then package again.")
+            | isDirectory -> do
+                entries <- liftIO (sort <$> listDirectory full)
+                concat <$> traverse (walk within . tidy . (place </>)) (filter (keeps place) entries)
+            | otherwise -> pure [place]
+
+    tidy :: FilePath -> FilePath
+    tidy = normalise
+
+    -- The engine's own files, in a home: none of the original's. A matrix cache lies beside the data, at any depth, one for each database reading them.
+    keeps :: FilePath -> FilePath -> Bool
+    keeps place name =
+        not ("volca.cache." `T.isPrefixOf` T.pack name)
+            && (normalise place /= "." || name `notElem` [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"])
 
 {- | What the work package a database was imported from asked for, and what
 stands for it here. A record that no longer reads is said in the log, not taken
@@ -3756,7 +3878,7 @@ workHome configs config = runExceptT $ do
             ByModel _ -> onFiles
 
     onFiles :: Replays
-    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config}
+    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing}
 
     original :: DatabaseConfig
     original = filesOwner configs config

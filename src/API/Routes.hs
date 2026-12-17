@@ -242,8 +242,9 @@ type LCAAPI =
                 -- Export a loaded database, with its metadata unless asked without, streamed;
                 -- its notes travel percent-encoded in a response header too
                 :<|> "db" :> Capture "dbName" Text :> "export" :> ReqBody '[JSON] DatabaseExportRequest :> StreamPost NoFraming OctetStream (Headers DatabaseExportHeaders StreamedContent)
-                -- Package a database for another VoLCA, which makes it again with its history
-                :<|> "db" :> Capture "dbName" Text :> "package" :> StreamPost NoFraming OctetStream (Headers '[Header "Content-Disposition" Text] StreamedContent)
+                -- Package a database for another VoLCA, which makes it again with its history;
+                -- with ?original, the package carries the files of the original it replays on
+                :<|> "db" :> Capture "dbName" Text :> "package" :> QueryFlag "original" :> StreamPost NoFraming OctetStream (Headers '[Header "Content-Disposition" Text] StreamedContent)
                 -- A file a database ships with a literature entry, by the path
                 -- the entry lists it under
                 :<|> "db" :> Capture "dbName" Text :> "files" :> CaptureAll "path" Text :> Get '[OctetStream] (Headers '[Header "Content-Disposition" Text] BinaryContent)
@@ -2352,7 +2353,12 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 153: the @qualityRating@ a process carries, the criteria of its
+(revision 154: a work package that carries the files of the original its
+journal replays on (@?original@ on the @package@ route), an import that lands
+on them when this engine holds no database of the original's release, the
+@packageOriginal@ of a database's status, and the @carried@ of an imported
+database's origin;
+revision 153: the @qualityRating@ a process carries, the criteria of its
 data quality rating an expert set, @setQualityRating@ and @qualityRating@ that
 set them, and a primary profile of the Environmental Footprint 4.0, whose
 review states no quality;
@@ -2730,7 +2736,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 153
+currentWireVersion = 154
 
 getVersion :: AppM Value
 getVersion = do

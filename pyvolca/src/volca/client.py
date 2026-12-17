@@ -2249,7 +2249,7 @@ class Client:
         _warn_export_notes(resp.headers, packaged=wire >= 135 and metadata)
         return resp.content
 
-    def package_database(self, db_name: str | None = None) -> bytes:
+    def package_database(self, db_name: str | None = None, include_original: bool = False) -> bytes:
         """The package of a loaded database for another VoLCA, which makes it
         again with its history, returned as the bytes of a zip.
 
@@ -2261,15 +2261,23 @@ class Client:
         No data written in a format: :meth:`export_database` writes those for a
         software. Needs wire revision 149.
 
+        With ``include_original``, it also carries the files of that original
+        under ``original/``, as they were read, each by its digest: a VoLCA
+        holding no database of the original's release makes one of them.
+        Needs wire revision 154.
+
         Raises VoLCAError on an HTTP error: a 400 for a database that records
         no change or is divided by a system model, which
-        :attr:`DatabaseInfo.package_refusal` says before asking, a 403 when the
-        database's ``licence`` refuses downloads.
+        :attr:`DatabaseInfo.package_refusal` says before asking, or for an
+        original whose files cannot travel, which
+        :attr:`DatabaseInfo.package_original` says; a 403 when the database's
+        ``licence`` refuses downloads.
         """
-        self._require_wire(149, "package_database", engine_hint="0.21.0")
+        self._require_wire(154 if include_original else 149, "package_database", engine_hint="0.21.0")
         target = self._db(db_name)
         resp = self._session.post(
             f"{self.base_url}/api/v1/db/{target}/package",
+            params={"original": "true"} if include_original else None,
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
