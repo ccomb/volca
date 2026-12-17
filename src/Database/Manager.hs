@@ -4665,7 +4665,13 @@ directory: an uploaded archive can hold a link pointing anywhere.
 -}
 readDocumentFile :: DatabaseManager -> Text -> Text -> IO (Either Text BS.ByteString)
 readDocumentFile manager dbName path = runExceptT $ do
-    (docs, config) <- ExceptT (maybe (Left ("Database not loaded: " <> dbName)) Right <$> documented)
+    (docs, config) <-
+        ExceptT $
+            loadedOrStaged
+                (\ld -> (dbDocumentation (ldDatabase ld), ldConfig ld))
+                (\sd -> (sdbDocumentation (sdSimpleDB sd), sdConfig sd))
+                manager
+                dbName
     unless (path `elem` concatMap documentFiles (dbdocLiterature docs)) $
         throwE ("The documentation of " <> dbName <> " lists no file " <> path)
     root <- ExceptT (resolveDataPath (dcPath config) >>= traverse Upload.findDataDirectory)
@@ -4677,14 +4683,6 @@ readDocumentFile manager dbName path = runExceptT $ do
     unless inside $
         throwE ("The documentation of " <> dbName <> " lists " <> path <> ", which leads out of its package")
     liftIO (BS.readFile file)
-  where
-    documented :: IO (Maybe (DatabaseDocumentation, DatabaseConfig))
-    documented = do
-        loaded <- getDatabase manager dbName
-        staged <- getStagedDatabase manager dbName
-        pure $
-            ((\ld -> (dbDocumentation (ldDatabase ld), ldConfig ld)) <$> loaded)
-                <|> ((\sd -> (sdbDocumentation (sdSimpleDB sd), sdConfig sd)) <$> staged)
 
 {- | Supplier-gap report for a loaded or staged database: what is still
 missing to fully supply its demands from the pinned dependencies, aggregated
@@ -4692,7 +4690,7 @@ per (product, location, unit) with the consumers that demand it.
 -}
 databaseGapReport :: DatabaseManager -> Text -> IO (Either Text Loader.GapReport)
 databaseGapReport manager dbName =
-    reportOn
+    loadedOrStaged
         (Loader.gapReportForLoaded dbName . ldDatabase)
         (\staged -> Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
         manager
@@ -4704,15 +4702,15 @@ maker gets the same answer before and after building the matrices.
 -}
 databaseQualityReport :: DatabaseManager -> Text -> IO (Either Text Quality.QualityReport)
 databaseQualityReport manager dbName =
-    reportOn
+    loadedOrStaged
         (Quality.qualityReport dbName . toSimpleDatabase . ldDatabase)
         (Quality.qualityReport dbName . sdSimpleDB)
         manager
         dbName
 
--- | A report on the named database, read from it loaded when it is, else staged; refused when it is neither.
-reportOn :: (LoadedDatabase -> r) -> (StagedDatabase -> r) -> DatabaseManager -> Text -> IO (Either Text r)
-reportOn ofLoaded ofStaged manager dbName = do
+-- | What the named database gives, read from it loaded when it is, else staged; refused when it is neither.
+loadedOrStaged :: (LoadedDatabase -> r) -> (StagedDatabase -> r) -> DatabaseManager -> Text -> IO (Either Text r)
+loadedOrStaged ofLoaded ofStaged manager dbName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     stagedDbs <- readTVarIO (dmStagedDbs manager)
     pure $ case (M.lookup dbName loadedDbs, M.lookup dbName stagedDbs) of

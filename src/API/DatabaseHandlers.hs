@@ -20,9 +20,11 @@ module API.DatabaseHandlers (
     relinkDatabaseHandler,
     gapReportHandler,
     gapReportToAPI,
+    gapReportOn,
     editReportToAPI,
     qualityReportHandler,
     qualityReportToAPI,
+    qualityReportOn,
     computedQualityReportToAPI,
     coverageReportHandler,
     coverageReportToAPI,
@@ -570,7 +572,11 @@ unsupplied after internal resolution and cross-DB linking. The natural
 follow-up read after a relink: POST relink, then GET gap-report.
 -}
 gapReportHandler :: Text -> Maybe Int -> AppM GapReportAPI
-gapReportHandler = reportHandler databaseGapReport gapReportToAPI
+gapReportHandler = reportHandler gapReportOn
+
+-- | The supplier-gap report of a database, cut to the limit, in the shape REST and MCP both send.
+gapReportOn :: DatabaseManager -> Text -> Maybe Int -> IO (Either Text GapReportAPI)
+gapReportOn dbManager dbName mLimit = fmap (gapReportToAPI mLimit) <$> databaseGapReport dbManager dbName
 
 {- | Project the domain gap report onto its wire shape, keeping at most
 @limit@ gap entries (they are ranked by demanding edges, so a cap keeps the
@@ -620,17 +626,18 @@ supplier-gap report: that one says what a database is missing, this one says
 what is malformed in it.
 -}
 qualityReportHandler :: Text -> Maybe Int -> AppM QualityReportAPI
-qualityReportHandler = reportHandler databaseQualityReport qualityReportToAPI
+qualityReportHandler = reportHandler qualityReportOn
 
--- | A report on a database the caller may read, cut to the limit asked; a database that is not there is a 404.
-reportHandler :: (DatabaseManager -> Text -> IO (Either Text r)) -> (Maybe Int -> r -> a) -> Text -> Maybe Int -> AppM a
-reportHandler report toAPI dbName mLimit = do
+-- | The quality report of a database, cut to the limit, in the shape REST and MCP both send.
+qualityReportOn :: DatabaseManager -> Text -> Maybe Int -> IO (Either Text QualityReportAPI)
+qualityReportOn dbManager dbName mLimit = fmap (qualityReportToAPI mLimit) <$> databaseQualityReport dbManager dbName
+
+-- | A report on a database the caller may read; a database that is not there is a 404.
+reportHandler :: (DatabaseManager -> Text -> Maybe Int -> IO (Either Text a)) -> Text -> Maybe Int -> AppM a
+reportHandler report dbName mLimit = do
     refuseUnlessGranted ReadInventory dbName
     dbManager <- asks aeDbManager
-    res <- liftIO $ report dbManager dbName
-    case res of
-        Left err -> throwError err404{errBody = BSL.fromStrict $ T.encodeUtf8 err}
-        Right r -> return (toAPI mLimit r)
+    liftIO (report dbManager dbName mLimit) >>= either (failWith err404) pure
 
 {- | Project the domain quality report onto its wire shape, keeping at most
 @limit@ findings per check (they are sorted worst-first, so a cap keeps the
