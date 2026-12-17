@@ -2209,7 +2209,7 @@ newtype ProductIndex = ProductIndex
     }
     deriving (Generic, NFData, Store)
 
--- | Empty product index (used as default when loading old cache files)
+-- | A product index with no product.
 emptyProductIndex :: ProductIndex
 emptyProductIndex = ProductIndex M.empty
 
