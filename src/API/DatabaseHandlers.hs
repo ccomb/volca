@@ -570,13 +570,7 @@ unsupplied after internal resolution and cross-DB linking. The natural
 follow-up read after a relink: POST relink, then GET gap-report.
 -}
 gapReportHandler :: Text -> Maybe Int -> AppM GapReportAPI
-gapReportHandler dbName mLimit = do
-    refuseUnlessGranted ReadInventory dbName
-    dbManager <- asks aeDbManager
-    res <- liftIO $ databaseGapReport dbManager dbName
-    case res of
-        Left err -> throwError err404{errBody = BSL.fromStrict $ T.encodeUtf8 err}
-        Right report -> return (gapReportToAPI mLimit report)
+gapReportHandler = reportHandler databaseGapReport gapReportToAPI
 
 {- | Project the domain gap report onto its wire shape, keeping at most
 @limit@ gap entries (they are ranked by demanding edges, so a cap keeps the
@@ -626,13 +620,17 @@ supplier-gap report: that one says what a database is missing, this one says
 what is malformed in it.
 -}
 qualityReportHandler :: Text -> Maybe Int -> AppM QualityReportAPI
-qualityReportHandler dbName mLimit = do
+qualityReportHandler = reportHandler databaseQualityReport qualityReportToAPI
+
+-- | A report on a database the caller may read, cut to the limit asked; a database that is not there is a 404.
+reportHandler :: (DatabaseManager -> Text -> IO (Either Text r)) -> (Maybe Int -> r -> a) -> Text -> Maybe Int -> AppM a
+reportHandler report toAPI dbName mLimit = do
     refuseUnlessGranted ReadInventory dbName
     dbManager <- asks aeDbManager
-    res <- liftIO $ databaseQualityReport dbManager dbName
+    res <- liftIO $ report dbManager dbName
     case res of
         Left err -> throwError err404{errBody = BSL.fromStrict $ T.encodeUtf8 err}
-        Right report -> return (qualityReportToAPI mLimit report)
+        Right r -> return (toAPI mLimit r)
 
 {- | Project the domain quality report onto its wire shape, keeping at most
 @limit@ findings per check (they are sorted worst-first, so a cap keeps the

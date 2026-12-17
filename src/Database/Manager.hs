@@ -4691,26 +4691,33 @@ missing to fully supply its demands from the pinned dependencies, aggregated
 per (product, location, unit) with the consumers that demand it.
 -}
 databaseGapReport :: DatabaseManager -> Text -> IO (Either Text Loader.GapReport)
-databaseGapReport manager dbName = do
-    loadedDbs <- readTVarIO (dmLoadedDbs manager)
-    stagedDbs <- readTVarIO (dmStagedDbs manager)
-    pure $ case (M.lookup dbName loadedDbs, M.lookup dbName stagedDbs) of
-        (Just loaded, _) -> Right (Loader.gapReportForLoaded dbName (ldDatabase loaded))
-        (Nothing, Just staged) ->
-            Right (Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
-        (Nothing, Nothing) -> Left ("Database not loaded: " <> dbName)
+databaseGapReport manager dbName =
+    reportOn
+        (Loader.gapReportForLoaded dbName . ldDatabase)
+        (\staged -> Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
+        manager
+        dbName
 
 {- | Dataset-soundness report for a loaded or staged database: the structural
 defects a score can't reveal. Both phases reduce to the same pure scan, so a
 maker gets the same answer before and after building the matrices.
 -}
 databaseQualityReport :: DatabaseManager -> Text -> IO (Either Text Quality.QualityReport)
-databaseQualityReport manager dbName = do
+databaseQualityReport manager dbName =
+    reportOn
+        (Quality.qualityReport dbName . toSimpleDatabase . ldDatabase)
+        (Quality.qualityReport dbName . sdSimpleDB)
+        manager
+        dbName
+
+-- | A report on the named database, read from it loaded when it is, else staged; refused when it is neither.
+reportOn :: (LoadedDatabase -> r) -> (StagedDatabase -> r) -> DatabaseManager -> Text -> IO (Either Text r)
+reportOn ofLoaded ofStaged manager dbName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     stagedDbs <- readTVarIO (dmStagedDbs manager)
     pure $ case (M.lookup dbName loadedDbs, M.lookup dbName stagedDbs) of
-        (Just loaded, _) -> Right (Quality.qualityReport dbName (toSimpleDatabase (ldDatabase loaded)))
-        (Nothing, Just staged) -> Right (Quality.qualityReport dbName (sdSimpleDB staged))
+        (Just loaded, _) -> Right (ofLoaded loaded)
+        (Nothing, Just staged) -> Right (ofStaged staged)
         (Nothing, Nothing) -> Left ("Database not loaded: " <> dbName)
 
 {- | Characterization-coverage report: the database flows a method collection

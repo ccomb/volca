@@ -3061,10 +3061,7 @@ Same wire shape as the REST endpoint ('gapReportToAPI'), so both surfaces
 stay in lock-step.
 -}
 callGetGapReport :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
-callGetGapReport dbManager rid args = runTool rid $ do
-    dbName <- except (requireText "database" args)
-    report <- ExceptT (DM.databaseGapReport dbManager dbName)
-    return $ toolSuccessJson rid (toJSON (gapReportToAPI (intArg "limit" args) report))
+callGetGapReport = callReport DM.databaseGapReport gapReportToAPI
 
 {- | The tool that creates processes. It reads the same activities the HTTP
 endpoint reads, spelt as the other tools spell their arguments, and goes
@@ -3334,10 +3331,14 @@ wire shape as the REST endpoint ('qualityReportToAPI'), so both surfaces stay
 in lock-step.
 -}
 callGetQualityReport :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
-callGetQualityReport dbManager rid args = runTool rid $ do
+callGetQualityReport = callReport DM.databaseQualityReport qualityReportToAPI
+
+-- | A report on the database the arguments name, cut to their limit, in the REST endpoint's shape.
+callReport :: (ToJSON a) => (DatabaseManager -> Text -> IO (Either Text r)) -> (Maybe Int -> r -> a) -> DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callReport report toAPI dbManager rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
-    report <- ExceptT (DM.databaseQualityReport dbManager dbName)
-    return $ toolSuccessJson rid (toJSON (qualityReportToAPI (intArg "limit" args) report))
+    r <- ExceptT (report dbManager dbName)
+    return $ toolSuccessJson rid (toJSON (toAPI (intArg "limit" args) r))
 
 {- | Computed-checks report: what a loaded database computes, judged against
 the catalogue's own norms. Same wire shape as the REST endpoint, so both
