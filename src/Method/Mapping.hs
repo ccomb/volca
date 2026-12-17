@@ -3993,8 +3993,9 @@ buildBatchedTables entries =
     intersections (x : xs) = foldr Set.intersection x xs
 
 {- | Score an inventory against every method in a 'MethodSetTables', emitting
-@(methodId, Right score)@ on success and @(methodId, Left err)@ for a
-regional method whose coverage is incomplete (mirrors 'computeRegionalizedLCIAScore').
+@(methodId, Right score)@ on success and @(methodId, Left err)@ for an
+integrity error of a regional method, such as weights never precomputed. A
+coverage gap gives a partial 'Right', as in 'computeRegionalizedLCIAScore'.
 
 The two halves of the set are scored by separate code paths and merged by
 methodId so the result list follows the input order ('msAllMethods'):

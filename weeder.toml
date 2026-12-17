@@ -21,7 +21,12 @@ roots = [
   "^Main\\.main$",       # executable entry point
 
   # Called by the performance benchmark, which lives outside this repository.
+  # Some of them only the tests call here: rooted, a run without the tests
+  # does not list them as kept alive by the tests alone.
   "^Method\\.Mapping\\.buildMapContext$",
   "^Method\\.Parser\\.parseMethodFile$",
+  "^Matrix\\.computeInventoryMatrix$",
+  "^SharedSolver\\.computeInventoryMatrixCached$",
+  "^Database\\.CrossLinking\\.buildIndexedDatabase$",
 ]
 type-class-roots = true   # instance methods are reachable via their class
