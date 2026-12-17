@@ -83,7 +83,7 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
                 )
 
             reportMatrixOperation "Building product index"
-            let !productIndex = buildProductIndex (itActivities tables) (itProcessIdTable tables) techFlowDB
+            let !productIndex = buildProductIndex (itProcessIdTable tables) techFlowDB
             reportMatrixOperation ("Product index: " ++ show (M.size (piByUUID productIndex)) ++ " products indexed")
 
             pure $
@@ -180,31 +180,19 @@ flowIndex activities = M.map (\(_, start, count) -> VU.slice start count filled)
             VUM.write written rank (done + 1)
         pure rowsOf
 
-{- | Build ProductIndex for product-based lookups
-Used for: (1) SimaPro upstream link resolution, (2) future product search
-Maps product flow UUIDs and names to the activities that produce them
--}
-buildProductIndex :: V.Vector Activity -> V.Vector (UUID, UUID) -> TechFlowDB -> ProductIndex
-buildProductIndex activities processIdTable techFlowDb =
-    let
-        -- Build list of (ProcessId, productUUID, productName, location) for each activity
-        entries =
-            [ (pid, prodUUID, prodName, actLoc)
+-- | The rows producing each product flow, in row order.
+buildProductIndex :: V.Vector (UUID, UUID) -> TechFlowDB -> ProductIndex
+buildProductIndex processIdTable techFlowDb =
+    -- One flow, every row producing it: several is the ordinary shape of a
+    -- product made in more than one geography, and 'M.fromList' would have
+    -- kept whichever row came last.
+    ProductIndex
+        ( groupInOrder
+            [ (prodUUID, pid)
             | (pid, (_, prodUUID)) <- zip [0 ..] (V.toList processIdTable)
-            , let act = activities V.! fromIntegral pid
-            , let actLoc = activityLocation act
-            , Just flow <- [M.lookup prodUUID techFlowDb]
-            , let prodName = T.toLower (tfName flow)
+            , M.member prodUUID techFlowDb
             ]
-     in
-        ProductIndex
-            { -- One flow, every row producing it: several is the ordinary shape of a
-              -- product made in more than one geography, and 'M.fromList' would
-              -- have kept whichever row came last.
-              piByUUID = groupInOrder [(prodUUID, pid) | (pid, prodUUID, _, _) <- entries]
-            , piByName = M.fromListWith (++) [(name, [pid]) | (pid, _, name, _) <- entries]
-            , piByLocation = M.fromListWith (++) [(loc, [pid]) | (pid, _, _, loc) <- entries, not (T.null loc)]
-            }
+        )
 
 -- | Multi-word AND match: all words must appear in at least one of the given text fields (substring).
 allWordsMatch :: Text -> (Activity -> [Text]) -> Activity -> Bool

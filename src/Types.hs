@@ -2203,19 +2203,15 @@ getSize x = case size of
     ConstSize n -> n
     VarSize f -> f x
 
-{- | Index for looking up activities by their reference product attributes
-Used for: (1) upstream link resolution for SimaPro data, (2) future product search
--}
-data ProductIndex = ProductIndex
-    { piByUUID :: !(M.Map UUID (NonEmpty ProcessId)) -- Product flow UUID → the rows producing it (for upstream links)
-    , piByName :: !(M.Map Text [ProcessId]) -- Normalized product name → [ProcessId] (for search)
-    , piByLocation :: !(M.Map Text [ProcessId]) -- Location → [ProcessId] (for search)
+-- | The rows producing each product flow, for upstream link resolution and for counting a product's suppliers.
+newtype ProductIndex = ProductIndex
+    { piByUUID :: M.Map UUID (NonEmpty ProcessId)
     }
     deriving (Generic, NFData, Store)
 
--- | Empty product index (used as default when loading old cache files)
+-- | A product index with no product.
 emptyProductIndex :: ProductIndex
-emptyProductIndex = ProductIndex M.empty M.empty M.empty
+emptyProductIndex = ProductIndex M.empty
 
 {- | What a patch does to the value it matched. A sum, so a patch is either a
 rescale or a hard override, never an ambiguous combination of both.
@@ -2396,7 +2392,7 @@ data Database = Database
       dbProcessIdTable :: !(V.Vector (UUID, UUID)) -- ProcessId (Int32) → (activityUUID, productUUID)
     , dbProcessIdLookup :: !(M.Map (UUID, UUID) ProcessId) -- reverse lookup
     , dbActivityUUIDIndex :: !(M.Map UUID (NonEmpty ProcessId)) -- Activity UUID → the rows that activity was written as, which is also the products of one source block
-    , dbProductIndex :: !ProductIndex -- Product flow → ProcessId lookups (for SimaPro links & product search)
+    , dbProductIndex :: !ProductIndex -- Product flow → ProcessId lookups (for SimaPro links)
     , dbActivities :: !ActivityDB -- Vector of activities indexed by ProcessId
     , dbTechFlows :: !TechFlowDB -- Technosphere flows by UUID
     , dbBioFlows :: !BioFlowDB -- Biosphere flows by UUID

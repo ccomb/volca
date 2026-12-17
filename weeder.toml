@@ -28,5 +28,6 @@ roots = [
   "^Matrix\\.computeInventoryMatrix$",
   "^SharedSolver\\.computeInventoryMatrixCached$",
   "^Database\\.CrossLinking\\.buildIndexedDatabase$",
+  "^Types\\.emptyProductIndex$",
 ]
 type-class-roots = true   # instance methods are reachable via their class
