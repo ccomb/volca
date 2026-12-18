@@ -1,0 +1,1 @@
+- A flow or synonym cache that cannot be read, saved or cleared is now named in the log with the reason, where it was set aside without a word and the engine simply reparsed.

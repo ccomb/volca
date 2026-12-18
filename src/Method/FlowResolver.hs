@@ -188,7 +188,7 @@ loadFlowCache cacheFile dir = do
                                     removeFile cacheFile
                                     return Nothing
                 )
-                (\(_ :: SomeException) -> return Nothing)
+                (\(err :: SomeException) -> Nothing <$ reportProgress Warning ("[FLOWS-CACHE] Could not be read, reparsing: " <> show err))
 
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
@@ -200,7 +200,7 @@ dropSupersededCache dir =
                 stale <- doesFileExist old
                 when stale (removeFile old)
             )
-            (\(_ :: SomeException) -> return ())
+            (\(err :: SomeException) -> reportProgress Warning ("[FLOWS-CACHE] Could not remove the superseded " <> name <> ": " <> show err))
 
 -- | Save parsed flow info to cache
 saveFlowCache :: FilePath -> CachedFlows -> IO ()
@@ -212,7 +212,7 @@ saveFlowCache cacheFile flows =
             BS.writeFile cacheFile compressed
             reportProgress Info $ "[FLOWS-CACHE] Saved " <> show (M.size (cfByUUID flows)) <> " flow definitions to cache"
         )
-        (\(_ :: SomeException) -> return ())
+        (\(err :: SomeException) -> reportProgress Warning ("[FLOWS-CACHE] Could not be saved, the next start reparses: " <> show err))
 
 -- | SAX parse state for flow XML
 data FlowParseState = FlowParseState

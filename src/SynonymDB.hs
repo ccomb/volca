@@ -62,6 +62,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32)
+import Progress (ProgressLevel (..), reportProgress)
 import System.Directory (doesFileExist, getModificationTime)
 
 import SubstanceRegistry (equivalenceClasses)
@@ -300,11 +301,11 @@ loadFromCSVFileWithCache csvPath = do
                                                 return (Just result)
                                     _ -> return Nothing
                     )
-                    (\(_ :: SomeException) -> return Nothing)
+                    (\(err :: SomeException) -> Nothing <$ reportProgress Warning ("The synonym cache " <> cachePath <> " could not be read, reparsing: " <> show err))
     saveCache cachePath db =
         catch
             (BS.writeFile cachePath (Zstd.compress 1 (encode (synonymDBCacheVersion, db))))
-            (\(_ :: SomeException) -> return ())
+            (\(err :: SomeException) -> reportProgress Warning ("The synonym cache " <> cachePath <> " could not be saved, the next start reparses: " <> show err))
 
 {- | Schema version of the serialized 'SynonymDB' cache. Bump when the 'Store'
 shape of 'SynonymDB' changes so stale @.cache.zst@ files are reparsed instead of
