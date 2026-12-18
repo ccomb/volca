@@ -1,8 +1,10 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE TypeApplications #-}
 
 {- | Parse ILCD flow XML files to extract baseName, compartment, and CAS.
 
@@ -27,23 +29,23 @@ module Method.FlowResolver (
     splitIlcdSynonyms,
 ) where
 
-import qualified Codec.Compression.Zstd as Zstd
 import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
-import Control.Exception (SomeException, catch, evaluate)
+import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM_, when)
 import qualified Data.ByteString as BS
+import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
-import Data.Store (Store, decodeEx, encode)
+import Data.Store (Store)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import GHC.Generics (Generic)
-import System.Directory (doesDirectoryExist, doesFileExist, getModificationTime, removeFile)
+import System.Directory (doesDirectoryExist, doesFileExist, removeFile)
 import System.FilePath (takeDirectory, (</>))
 import qualified Xeno.SAX as X
 
@@ -158,7 +160,9 @@ before a flow's CAS was told apart from a text that is not one holds it as text.
 flowCacheFile :: FilePath -> FilePath
 flowCacheFile dir = dir </> ".volca.flows.v4.cache.zst"
 
--- | Load flow info from cache if valid (file exists and is newer than directory)
+{- | The flows the cache keeps, when it is there and no older than the
+directory; otherwise the log says why it is not used, and the directory is read.
+-}
 loadFlowCache :: FilePath -> FilePath -> IO (Maybe CachedFlows)
 loadFlowCache cacheFile dir = do
     dropSupersededCache dir
@@ -166,53 +170,29 @@ loadFlowCache cacheFile dir = do
     if not exists
         then return Nothing
         else
-            catch
-                ( do
-                    cacheTime <- getModificationTime cacheFile
-                    dirTime <- getModificationTime dir
-                    if cacheTime < dirTime
-                        then do
-                            reportProgress Info "[FLOWS-CACHE] Stale, reparsing"
-                            removeFile cacheFile
-                            return Nothing
-                        else do
-                            compressed <- BS.readFile cacheFile
-                            case Zstd.decompress compressed of
-                                Zstd.Decompress raw -> do
-                                    let !flows = decodeEx raw
-                                    result <- evaluate (force flows)
-                                    reportProgress Info $ "[FLOWS-CACHE] Loaded " <> show (M.size (cfByUUID result)) <> " flow definitions from cache"
-                                    return (Just result)
-                                _ -> do
-                                    reportProgress Warning "[FLOWS-CACHE] Decompression failed, reparsing"
-                                    removeFile cacheFile
-                                    return Nothing
-                )
-                (\(_ :: SomeException) -> return Nothing)
+            readCacheFile cacheFile (ReadFrom dir) >>= \case
+                Left why -> Nothing <$ reportProgress Info ("[FLOWS-CACHE] " <> cacheFile <> " not used, reparsing: " <> why)
+                Right flows -> do
+                    result <- evaluate (force flows)
+                    reportProgress Info $ "[FLOWS-CACHE] Loaded " <> show (M.size (cfByUUID result)) <> " flow definitions from cache"
+                    return (Just result)
 
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst"] $ \name ->
-        catch
-            ( do
-                let old = dir </> name
-                stale <- doesFileExist old
-                when stale (removeFile old)
-            )
-            (\(_ :: SomeException) -> return ())
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst"] $ \name -> do
+        let old = dir </> name
+        stale <- doesFileExist old
+        when stale $
+            try @IOException (removeFile old)
+                >>= either (\err -> reportProgress Warning ("[FLOWS-CACHE] Could not remove the superseded " <> old <> ": " <> show err)) pure
 
--- | Save parsed flow info to cache
+-- | Keep the flows read, for the next start.
 saveFlowCache :: FilePath -> CachedFlows -> IO ()
 saveFlowCache cacheFile flows =
-    catch
-        ( do
-            let serialized = encode flows
-                compressed = Zstd.compress 1 serialized
-            BS.writeFile cacheFile compressed
-            reportProgress Info $ "[FLOWS-CACHE] Saved " <> show (M.size (cfByUUID flows)) <> " flow definitions to cache"
-        )
-        (\(_ :: SomeException) -> return ())
+    writeCacheFile cacheFile flows >>= \case
+        Left why -> reportProgress Warning ("[FLOWS-CACHE] " <> cacheFile <> " could not be saved, every start will reparse: " <> why)
+        Right () -> reportProgress Info $ "[FLOWS-CACHE] Saved " <> show (M.size (cfByUUID flows)) <> " flow definitions to cache"
 
 -- | SAX parse state for flow XML
 data FlowParseState = FlowParseState

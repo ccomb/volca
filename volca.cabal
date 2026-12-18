@@ -46,6 +46,7 @@ library
                      , App.Idle
                      , Data.Indexing
                      , Data.JournalFile
+                     , Data.CacheFile
                      , Data.Validation
                      , Progress
                      , UnitConversion

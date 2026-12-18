@@ -110,6 +110,16 @@ spec = do
                     Right flows ->
                         map ilcdBaseName (M.elems flows) `shouldBe` ["Carbon dioxide, second edition"]
 
+        it "says why a damaged cache is not used, and reads the directory instead" $
+            withTwinFlows $ \dir -> do
+                _ <- parseFlowDirectory dir
+                BS.writeFile (dir </> ".volca.flows.v4.cache.zst") "not a cache"
+                (since, _) <- getLogLines 0
+                result <- parseFlowDirectory dir
+                (_, after) <- getLogLines since
+                fmap (map ilcdBaseName . M.elems) result `shouldBe` Right ["Carbon dioxide, second edition"]
+                any (\l -> ".volca.flows.v4.cache.zst not used, reparsing: it holds no frame" `isInfixOf` llText l) after `shouldBe` True
+
         it "names the superseded file again when the flows come from the cache" $
             withTwinFlows $ \dir -> do
                 _ <- parseFlowDirectory dir

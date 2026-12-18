@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 
@@ -47,22 +48,21 @@ module SynonymDB (
     emptySynonymDB,
 ) where
 
-import qualified Codec.Compression.Zstd as Zstd
 import Control.DeepSeq (force)
-import Control.Exception (SomeException, catch, evaluate)
-import qualified Data.ByteString as BS
+import Control.Exception (evaluate)
 import qualified Data.ByteString.Lazy as BL
+import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import Data.Char (isDigit)
 import Data.Csv (FromRecord (..), HasHeader (..), Parser, decode, (.!))
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Data.Store (decodeEx, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32)
-import System.Directory (doesFileExist, getModificationTime)
+import Progress (ProgressLevel (..), reportProgress)
+import System.Directory (doesFileExist)
 
 import SubstanceRegistry (equivalenceClasses)
 import SynonymDB.Types (
@@ -278,33 +278,19 @@ loadFromCSVFileWithCache csvPath = do
         if not exists
             then return Nothing
             else
-                catch
-                    ( do
-                        cacheTime <- getModificationTime cachePath
-                        srcTime <- getModificationTime srcPath
-                        if cacheTime < srcTime
-                            then return Nothing
-                            else do
-                                compressed <- BS.readFile cachePath
-                                case Zstd.decompress compressed of
-                                    Zstd.Decompress raw -> do
-                                        -- Version-tagged payload: a cache written by
-                                        -- an older schema (different 'SynonymDB' Store
-                                        -- shape) fails the version check or the decode,
-                                        -- so it is reparsed rather than trusted.
-                                        let (ver, db) = decodeEx raw
-                                        if ver /= synonymDBCacheVersion
-                                            then return Nothing
-                                            else do
-                                                result <- evaluate (force (db :: SynonymDB))
-                                                return (Just result)
-                                    _ -> return Nothing
-                    )
-                    (\(_ :: SomeException) -> return Nothing)
+                readCacheFile cachePath (ReadFrom srcPath) >>= \case
+                    Left why -> notUsed why
+                    -- A cache written by an older schema carries another version,
+                    -- or fails to decode at all: either way it is reparsed, not trusted.
+                    Right (ver, db)
+                        | ver /= synonymDBCacheVersion -> notUsed ("it was written by schema version " <> show ver)
+                        | otherwise -> Just <$> evaluate (force (db :: SynonymDB))
+      where
+        notUsed :: String -> IO (Maybe SynonymDB)
+        notUsed why = Nothing <$ reportProgress Info ("The synonym cache " <> cachePath <> " is not used, reparsing: " <> why)
     saveCache cachePath db =
-        catch
-            (BS.writeFile cachePath (Zstd.compress 1 (encode (synonymDBCacheVersion, db))))
-            (\(_ :: SomeException) -> return ())
+        writeCacheFile cachePath (synonymDBCacheVersion, db)
+            >>= either (\why -> reportProgress Warning ("The synonym cache " <> cachePath <> " could not be saved, every start will reparse: " <> why)) pure
 
 {- | Schema version of the serialized 'SynonymDB' cache. Bump when the 'Store'
 shape of 'SynonymDB' changes so stale @.cache.zst@ files are reparsed instead of
