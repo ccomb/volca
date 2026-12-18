@@ -18,6 +18,62 @@ git cliff --unreleased --tag pyvolca-v0.X.Y   # render as a released section
 
 Then paste the rendered block at the top of this file and tighten wording.
 
+## [0.17.0] - 2026-12-18
+
+This release speaks wire revisions 113 to 155 and still needs engine 0.19.0.
+Each capability below checks the revision it needs and names the engine release
+that brings it when it is missing: 0.20.0 for exports under other flow names,
+0.21.0 for the rest.
+
+### Changed
+
+- The client's exception is named `VolcaError`. A script that imports or
+  catches `VoLCAError`, its name until now, still runs.
+- `get_inventory()` gives one row per place for a flow whose lines state
+  places of their own, and `InventoryFlow.location` names it: a process that
+  lists its ammonia country by country gives one row per country, so a script
+  that kept one row per flow has to sum them (wire revision 142).
+- `export_database()` and `export_to_file()` with `metadata=False` give the
+  file alone of a database written from an empty one. Only a database whose
+  data modify an original's keeps its metadata, which
+  `DatabaseInfo.keeps_its_changes_report` says (wire revision 148).
+
+### Added
+
+- `explain_score_difference()` says why two processes score differently in one
+  impact category: the gap is split onto the lines they pair, each into what
+  its amount changed and what its supplier changed (wire revision 151).
+- `run_monte_carlo()` draws the exchanges that state a distribution and gives
+  each process the mean, the median, the deviation and the 2.5 and 97.5
+  percentiles of its scores, and how many of its exchanges were drawn (wire
+  revision 141).
+- An exchange read carries the distribution its source states, `spread` (wire
+  revision 139). A line created or added takes one, and `SetAmount` keeps,
+  replaces or removes it (wire revision 140).
+- `edit_flows()` gives a flow its CAS number (wire revision 145) or files a
+  resource at a subcompartment (wire revision 147). Exchanges read carry the
+  `cas` of their flow.
+- A process created or edited states its documentation, classifications, dates
+  and edition (wire revision 143), and the data quality rating an expert gives
+  it (wire revision 153). `ActivityDetail` reads `documentation`, `edition` and
+  `quality_rating`.
+- `package_database()` returns the package another Volca makes a database again
+  from, with its history (wire revision 149), and with `include_original=True`
+  the files it was made from (wire revision 154). `upload_database()` takes such
+  a package, and `DatabaseInfo.arrival` says what stands here for each database
+  it was written on (wire revision 152).
+- `export_database()` and `export_to_file()` take `flows_like`, which writes
+  the flows under the names of a list, a database or a method collection (wire
+  revisions 131 and 133), and `software`, the software the file is for (wire
+  revision 135). `list_flow_lists()` and `list_software()` list what the engine
+  knows.
+- An ILCD export takes `aggregates`, which writes chosen processes a second
+  time as aggregated datasets (wire revisions 136 and 138), and `declarations`,
+  the owner and the Environmental Footprint profile written on each dataset
+  (wire revision 137).
+- `ProbableMiss.written_as` gives the names a method writes a substance under
+  when the flow has another one (wire revision 150).
+
 ## [0.16.0] - 2026-12-04
 
 This release speaks wire revisions 113 to 135 and, like 0.15.0, needs engine
