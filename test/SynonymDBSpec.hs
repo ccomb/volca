@@ -2,17 +2,35 @@
 
 module SynonymDBSpec (spec) where
 
+import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy.Char8 as BLC
+import Data.Either (isRight)
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text, pack)
+import Progress (LogLine (..), getLogLines)
+import System.Directory (copyFile)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import SynonymDB (BridgeDirection (..), RegistryRow (..), SynEdge (..), SynViews (..), buildFromCSV, buildFromEdges, buildFromPairs, excludeJunkSynonyms, excludeOverFrequentSynonyms, getSynonyms, inputView, isJunkSynonymName, loadFromCSVFileWithCache, lookupSynonymGroup, mergeSynonymDBs, normalizeName, outputView, oversizedClasses, parseRegistryCSV, reopenedBridges, synEdges, synViews, uncoveredUnitSuffixes)
 
 spec :: Spec
 spec = do
-    describe "loadFromCSVFileWithCache" $
+    describe "loadFromCSVFileWithCache" $ do
+        it "says why a damaged cache is not used, and reads the CSV instead" $
+            withSystemTempDirectory "synonyms" $ \dir -> do
+                let csv = dir </> "flows.csv"
+                copyFile "data/flows.csv" csv
+                BC.writeFile (csv <> ".cache.zst") "not a cache"
+                (since, _) <- getLogLines 0
+                loaded <- loadFromCSVFileWithCache csv
+                (_, after) <- getLogLines since
+                isRight loaded `shouldBe` True
+                any (\l -> "flows.csv.cache.zst is not used, reparsing: it holds no frame" `isInfixOf` llText l) after `shouldBe` True
+
         it "returns Left for a missing CSV instead of throwing" $ do
             -- Regression: the load used a bare readFile, so a missing
             -- reference file threw an uncaught IOException and took down
