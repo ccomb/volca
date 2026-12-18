@@ -63,7 +63,7 @@ xcode-select --install
 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
 eval "$(/opt/homebrew/bin/brew shellenv)"
 
-brew install ghcup python3 curl node rust elm upx
+brew install ghcup python3 curl node rust elm
 
 # Haskell toolchain
 ghcup install ghc 9.12.4 --set
