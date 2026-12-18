@@ -51,7 +51,7 @@ module SynonymDB (
 import Control.DeepSeq (force)
 import Control.Exception (evaluate)
 import qualified Data.ByteString.Lazy as BL
-import Data.CacheFile (readCacheFile, writeCacheFile)
+import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import Data.Char (isDigit)
 import Data.Csv (FromRecord (..), HasHeader (..), Parser, decode, (.!))
 import Data.List (sortOn)
@@ -278,7 +278,7 @@ loadFromCSVFileWithCache csvPath = do
         if not exists
             then return Nothing
             else
-                readCacheFile srcPath cachePath >>= \case
+                readCacheFile cachePath (ReadFrom srcPath) >>= \case
                     Left why -> notUsed why
                     -- A cache written by an older schema carries another version,
                     -- or fails to decode at all: either way it is reparsed, not trusted.
@@ -286,6 +286,7 @@ loadFromCSVFileWithCache csvPath = do
                         | ver /= synonymDBCacheVersion -> notUsed ("it was written by schema version " <> show ver)
                         | otherwise -> Just <$> evaluate (force (db :: SynonymDB))
       where
+        notUsed :: String -> IO (Maybe SynonymDB)
         notUsed why = Nothing <$ reportProgress Info ("The synonym cache " <> cachePath <> " is not used, reparsing: " <> why)
     saveCache cachePath db =
         writeCacheFile cachePath (synonymDBCacheVersion, db)

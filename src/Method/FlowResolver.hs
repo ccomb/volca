@@ -35,7 +35,7 @@ import Control.DeepSeq (NFData, force)
 import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM_, when)
 import qualified Data.ByteString as BS
-import Data.CacheFile (readCacheFile, writeCacheFile)
+import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
 import Data.Store (Store)
@@ -170,7 +170,7 @@ loadFlowCache cacheFile dir = do
     if not exists
         then return Nothing
         else
-            readCacheFile dir cacheFile >>= \case
+            readCacheFile cacheFile (ReadFrom dir) >>= \case
                 Left why -> Nothing <$ reportProgress Info ("[FLOWS-CACHE] " <> cacheFile <> " not used, reparsing: " <> why)
                 Right flows -> do
                     result <- evaluate (force flows)
