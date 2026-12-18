@@ -42,7 +42,7 @@ matrixHeader :: Text
 matrixHeader = "row;column;coefficient;uncertainty type;varianceWithPedigreeUncertainty;minValue;mostLikelyValue;maxValue"
 
 -- | One entry of a matrix, its uncertainty columns left empty.
-matrixLine :: (Show i, Show j) => i -> j -> Double -> Text
+matrixLine :: Int32 -> Int32 -> Double -> Text
 matrixLine row col coefficient = T.pack (show row ++ ";" ++ show col ++ ";" ++ show coefficient) <> emptyCsvUncertainty
 
 -- | Matrix debug information container
@@ -353,7 +353,7 @@ exportAMatrix filePath db = do
         activityCount = dbActivityCount db
         signs = referenceSigns db
 
-        diagonalEntries = [matrixLine i i (signs U.! i) | i <- [0 .. fromIntegral activityCount - 1 :: Int]]
+        diagonalEntries = [matrixLine i i (signs U.! fromIntegral i) | i <- [0 .. activityCount - 1]]
         offDiagonalRows =
             [ matrixLine row col (negate value * (signs U.! fromIntegral col))
             | SparseTriple row col value <- U.toList techTriples
