@@ -1,1 +1,0 @@
-- A flow or synonym cache that cannot be used or saved is now named in the log with the reason, where it was set aside without a word: a cache that cannot be written, for instance, made every start reread the files and nothing said why.

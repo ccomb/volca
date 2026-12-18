@@ -1,2 +1,0 @@
-- A database no longer loads while a database it depends on is not loaded, or a release it requires has no database loaded here: its lines would have linked to another database holding the same process, or to none, and its scores changed without a word. The refusal names each one missing and what to do: load it, upload it, or accept another release in its place.
-- A database another one depends on can no longer be deleted: the other would no longer load. Take it out of their dependencies, or delete them, first.

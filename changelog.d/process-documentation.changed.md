@@ -1,1 +1,0 @@
-- Rewriting a process (`replace_activity`) keeps the documentation, classifications, dates and years it had, which a rewrite used to erase without a word.
