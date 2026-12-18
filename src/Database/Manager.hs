@@ -128,7 +128,6 @@ module Database.Manager (
     managerGeographies,
 
     -- * Staged Database Operations
-    getStagedDatabase,
     readDocumentFile,
     databaseLicence,
     releasesRead,
@@ -4773,12 +4772,6 @@ removeFromMemory manager dbName = do
 --------------------------------------------------------------------------------
 -- Staged Database Operations
 --------------------------------------------------------------------------------
-
--- | Get a staged database by name
-getStagedDatabase :: DatabaseManager -> Text -> IO (Maybe StagedDatabase)
-getStagedDatabase manager dbName = do
-    stagedDbs <- readTVarIO (dmStagedDbs manager)
-    return $ M.lookup dbName stagedDbs
 
 {- | A file a database ships with one of its literature entries, by the path
 the entry lists it under. Only a path the documentation lists is read, and

@@ -42,9 +42,9 @@ spec = describe "the wire shape of an exchange" $ do
         keyOf "supplierClaim" (toJSON techEx)
             `shouldBe` Just (object ["tag" .= ("ClaimByProduct" :: T.Text)])
 
-    it "marks a product divided line by line, beside the 100 % an older client reads until the next minor" $
+    it "marks a product divided line by line, and gives it no percentage" $
         keyOf "share" (toJSON techEx{techShare = Just ShareByLine})
-            `shouldBe` Just (object ["byLine" .= True, "percent" .= (100 :: Double), "formula" .= Null, "by" .= Null])
+            `shouldBe` Just (object ["byLine" .= True])
 
     it "keeps the shape of a declared share" $
         keyOf "share" (toJSON techEx{techShare = Just (ShareDeclared (DeclaredShare 80 Nothing Nothing))})

@@ -507,11 +507,8 @@ instance ToSchema FunctionalUnit where
 -- FromJSON instances needed for API conversion
 -- (FromJSON (SearchResults a) above)
 
-{- | The two headers an export answers with: the notes as lines of text, which
-clients of revision 133 and earlier read, and the same notes as a JSON report,
-each with its level.
--}
-type ExportHeaders = '[Header "X-Volca-Export-Warnings" Text, Header "X-Volca-Export-Report" Text]
+-- | The header an export answers with: its notes as a JSON report, each with its level.
+type ExportHeaders = '[Header "X-Volca-Export-Report" Text]
 
 -- | A database export's headers: the name of the download, then the notes.
 type DatabaseExportHeaders = Header "Content-Disposition" Text ': ExportHeaders

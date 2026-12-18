@@ -14,7 +14,7 @@ empty 'Database.Manager.DatabaseManager' (no databases loaded), exactly as
 -}
 module ExportHandlerSpec (spec) where
 
-import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, encodeExportWarnings, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
+import API.DatabaseHandlers (HeaderItems (..), encodeExportReport, exportDatabaseHandler, exportHeaders, flowListsHandler, packageRequirements, softwareHandler)
 import API.Types (AggregatesRequest (..), DatabaseExportHeaders, DatabaseExportRequest (..), FlowListInfo (..), FlowsLike (..), FlowsLikeTargets (..), ModelsRequest (..), ParameterValue (..), SoftwareInfo (..))
 import App.Env (AppEnv (..), runApp)
 import Codec.Archive.Zip.Conduit.Types (ZipEntry (..))
@@ -39,7 +39,7 @@ import Data.Time (getCurrentTime, utctDay)
 import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import Database.Crate (DownloadName (..), Required (..), Shape (..), exportName)
-import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines, reportPointer, summary)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized)
 import Database.FlowTarget (simaProFlowId)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager, LoadedDatabase (..), addDatabase, getDatabase, getMergedUnitConfig, getMethodCollection, initDatabaseManager, loadDatabase, mapMethodToTablesCached, mkDepSolverLookup)
 import Database.Upload (WritableFormat (..))
@@ -197,7 +197,7 @@ withSimaProLists body =
 -- | Export the sample database under the target given.
 exportLike :: DatabaseManager -> Text -> Maybe Bool -> FlowsLike -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
 exportLike dbm fmt metadata target =
-    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt Nothing metadata Nothing (Just (FlowsLikeTargets (target :| []))) Nothing Nothing)))
+    traverse drained =<< runHandler (runApp (envOf dbm) (exportDatabaseHandler "sample" (DatabaseExportRequest fmt metadata Nothing (Just (FlowsLikeTargets (target :| []))) Nothing Nothing)))
 
 -- | Export the sample database as asked, from a manager listing one software, @Brightway@.
 exportAs :: DatabaseExportRequest -> IO (Either ServerError (Headers DatabaseExportHeaders BL.ByteString))
@@ -212,7 +212,7 @@ brightway = SoftwareConfig "Brightway" Nothing (WriteEcoSpold2 :| [WriteSimaPro]
 
 -- | A request for this format, naming nothing else.
 asking :: Text -> DatabaseExportRequest
-asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing Nothing Nothing
+asking fmt = DatabaseExportRequest fmt Nothing Nothing Nothing Nothing Nothing
 
 -- | An ILCD export request with the declarations given, as a client sends it, read as the engine reads it.
 declaring :: Text -> Maybe DatabaseExportRequest
@@ -821,15 +821,9 @@ spec = do
             res <- exportAs (asking "ecospold2"){derSoftware = Just "Open \"LCA\"/2"}
             either (const Nothing) disposition res `shouldBe` Just (T.encodeUtf8 ("attachment; filename=\"sample." <> T.pack (show day) <> ".open-lca-2.zip\""))
 
-        it "refuses package and metadata false together" $
-            (statusOf <$> exportAs (asking "ecospold2"){derPackage = Just "ro-crate", derMetadata = Just False}) `shouldReturn` Just 400
-
     describe "DatabaseExportRequest" $ do
-        it "refuses a misspelt package rather than export without it" $
-            isNothing (A.decode "{\"format\":\"ecospold2\",\"packge\":\"ro-crate\"}" :: Maybe DatabaseExportRequest) `shouldBe` True
-
-        it "reads a request that names no package" $
-            (derPackage <$> A.decode "{\"format\":\"ecospold2\"}") `shouldBe` Just Nothing
+        it "refuses the package asked by name, the default since revision 135, naming the key" $
+            either (T.isInfixOf "package" . T.pack) (const False) (A.eitherDecode "{\"format\":\"ecospold2\",\"package\":\"ro-crate\"}" :: Either String DatabaseExportRequest) `shouldBe` True
 
         it "reads the three kinds of target a request can name its flows after" $
             map (fmap derFlowsLike . A.decode) ["{\"format\":\"simapro\",\"flowsLike\":{\"flowList\":\"a\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"database\":\"b\"}}", "{\"format\":\"simapro\",\"flowsLike\":{\"methodCollection\":\"c\"}}"]
@@ -1001,51 +995,16 @@ spec = do
                 packaged <- exportLike dbm "ecospold2" (Just True) (LikeFlowList "fixture")
                 either (const []) (map snd . getHeaders) packaged `shouldSatisfy` \said -> any (BC.isInfixOf "left%20out") said && not (any (BC.isInfixOf "EXPORT-REPORT.json") said)
 
-        it "says the same notes in the report as in the lines, each with its level" $
-            withRenamingManager $ \dbm -> do
-                res <- exportLike dbm "ecospold1" (Just False) (LikeFlowList "fixture")
-                let headers = either (const []) getHeaders res
-                    decoded = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" headers
-                    lines' = maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) (lookup "X-Volca-Export-Warnings" headers)
-                fmap (sort . concatMap (T.splitOn "\n" . noteLines) . erNotes) decoded `shouldBe` Just (sort lines')
-
-    describe "encodeExportWarnings" $ do
-        it "carries a short list whole" $ do
-            let encoded = encodeExportWarnings Nothing ["first thing", "second thing"]
-            T.isInfixOf "first" encoded `shouldBe` True
-            T.isInfixOf "second" encoded `shouldBe` True
-            T.isInfixOf "further" encoded `shouldBe` False
-
-        it "stays small enough to be a header when a writer has thousands to say" $ do
-            let plenty = [T.pack ("approximated activity number " <> show n) | n <- [1 :: Int .. 20000]]
-            T.length (encodeExportWarnings Nothing plenty) `shouldSatisfy` (< 4096)
-
-        it "says how many it left out rather than dropping them in silence" $ do
-            let plenty = [T.pack ("warning " <> show n) | n <- [1 :: Int .. 20000]]
-                encoded = encodeExportWarnings Nothing plenty
-            T.isInfixOf "warning%201%0A" encoded `shouldBe` True
-            T.isInfixOf "further%20warnings" encoded `shouldBe` True
-
-        it "ends on its closing line however many warnings come before, within its budget" $ do
-            let plenty = [T.pack ("warning " <> show n) | n <- [1 :: Int .. 20000]]
-                encoded = encodeExportWarnings (Just reportPointer) plenty
-            T.length encoded `shouldSatisfy` (<= 1000)
-            take 1 (reverse (T.splitOn "\n" (T.decodeUtf8 (urlDecode False (T.encodeUtf8 encoded))))) `shouldBe` [reportPointer]
-
     describe "exportHeaders" $ do
         let note = itemized Changed "3 inputs link to no supplier:" ["a", "b", "c"]
-            linesOf h = filter (not . T.null) (maybe [] (T.splitOn "\n" . T.decodeUtf8 . urlDecode False) (lookup "X-Volca-Export-Warnings" (getHeaders h)))
-            reportOf h = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" (getHeaders h)
-        it "in a package, says each note without its items, then where to read them" $ do
-            let headers = exportHeaders InTheReport [note] ()
-            linesOf headers `shouldBe` ["3 inputs link to no supplier.", reportPointer]
-            reportOf headers `shouldBe` Just (ExportReport [ExportNote Changed "3 inputs link to no supplier." [] 3] 0)
-        it "with the file alone, keeps the items and points nowhere" $
-            linesOf (exportHeaders FirstTen [note] ()) `shouldBe` ["3 inputs link to no supplier:", "  a", "  b", "  c"]
-        it "in a package with no note, says nothing" $
-            linesOf (exportHeaders InTheReport [] ()) `shouldBe` []
-        it "in a package whose notes name nothing, points nowhere" $
-            linesOf (exportHeaders InTheReport [changed "2 saved scenarios are not in the export."] ()) `shouldBe` ["2 saved scenarios are not in the export."]
+            reportedBy h = A.decodeStrict . urlDecode False =<< lookup "X-Volca-Export-Report" (getHeaders h)
+        it "answers with the report alone" $
+            map fst (getHeaders (exportHeaders FirstTen [note] ())) `shouldBe` ["X-Volca-Export-Report"]
+        it "in a package, says each note without its items, and how many it names" $
+            reportedBy (exportHeaders InTheReport [note] ()) `shouldBe` Just (ExportReport [ExportNote Changed "3 inputs link to no supplier." [] 3] 0)
+        it "with the file alone, keeps the first ten items" $
+            fmap (map enItems . erNotes) (reportedBy (exportHeaders FirstTen [note, itemized Changed "12 names:" (map (T.pack . show) [1 :: Int .. 12])] ()))
+                `shouldBe` Just [["a", "b", "c"], map (T.pack . show) [1 :: Int .. 10]]
 
     describe "encodeExportReport" $ do
         let decoded = A.decodeStrict . urlDecode False . T.encodeUtf8 . encodeExportReport
@@ -1059,11 +1018,6 @@ spec = do
             T.length encoded `shouldSatisfy` (<= 3000)
             fmap (\r -> length (erNotes r) + erOmitted r) (decoded plenty) `shouldBe` Just 500
             fmap (all ((== 1) . enCount) . erNotes) (decoded plenty) `shouldBe` Just True
-
-        it "keeps both headers together within 3000 characters, under the 4 kB a proxy allows the headers of an answer" $ do
-            let plenty = [itemized Changed (T.pack ("note " <> show n)) [T.replicate 40 "x"] | n <- [1 :: Int .. 500]]
-            T.length (encodeExportWarnings Nothing (map noteLines plenty)) + T.length (encodeExportReport plenty) `shouldSatisfy` (<= 3000)
-            T.length (encodeExportWarnings (Just reportPointer) (map (enSentence . summary) plenty)) + T.length (encodeExportReport (map summary plenty)) `shouldSatisfy` (<= 3000)
 
         it "gives every note its sentence before any note its items" $ do
             let long = itemized Refused "14 datasets name a place too long:" [T.replicate 250 (T.pack (show n)) | n <- [1 :: Int .. 14]]

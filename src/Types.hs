@@ -65,7 +65,7 @@ import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.List (find, nub, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.OpenApi (Definitions, NamedSchema (..), OpenApiType (..), Referenced (..), Schema, ToSchema (..), declareSchemaRef, deprecated, enum_, genericDeclareNamedSchema, oneOf, properties, required, type_)
+import Data.OpenApi (Definitions, NamedSchema (..), OpenApiType (..), Referenced (..), Schema, ToSchema (..), declareSchemaRef, enum_, genericDeclareNamedSchema, oneOf, properties, required, type_)
 import Data.OpenApi.Declare (Declare)
 import Data.OpenApi.Internal.Schema (GToSchema)
 import Data.Ord (Down (..))
@@ -331,16 +331,11 @@ data ProductShare
 {- | On the wire, a declared share as it always was,
 @{"percent":80,"formula":null,"by":null}@, and a division by line as
 @{"byLine":true}@.
-
-A division by line also carries the 100 % an engine of wire revision 122 or
-older wrote in its place, so a client reading @percent@ on every share keeps
-working until the next minor release, which drops it. A client that knows
-@byLine@ reads it first and ignores the rest.
 -}
 instance ToJSON ProductShare where
     toJSON share = case share of
         ShareDeclared declared -> toJSON declared
-        ShareByLine -> object ["byLine" .= True, "percent" .= (100 :: Double), "formula" .= Null, "by" .= Null]
+        ShareByLine -> object ["byLine" .= True]
 
 instance FromJSON ProductShare where
     parseJSON value = byLine value <|> (ShareDeclared <$> parseJSON value)
@@ -356,13 +351,7 @@ instance ToSchema ProductShare where
         let byLine =
                 mempty
                     & type_ ?~ OpenApiObject
-                    & properties
-                        .~ InsOrdHashMap.fromList
-                            [ ("byLine", Inline (mempty & type_ ?~ OpenApiBoolean & enum_ ?~ [toJSON True]))
-                            , ("percent", Inline (mempty & type_ ?~ OpenApiNumber & deprecated ?~ True))
-                            , ("formula", Inline (mempty & type_ ?~ OpenApiNull & deprecated ?~ True))
-                            , ("by", Inline (mempty & type_ ?~ OpenApiNull & deprecated ?~ True))
-                            ]
+                    & properties .~ InsOrdHashMap.singleton "byLine" (Inline (mempty & type_ ?~ OpenApiBoolean & enum_ ?~ [toJSON True]))
                     & required .~ ["byLine"]
         pure (NamedSchema (Just "ProductShare") (mempty & oneOf ?~ [declared, Inline byLine]))
 

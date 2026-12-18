@@ -606,8 +606,6 @@ no package, so it keeps 'ExportRequest'.
 -}
 data DatabaseExportRequest = DatabaseExportRequest
     { derFormat :: Text
-    , derPackage :: Maybe Text
-    -- ^ @ro-crate@, the default it now is: read until the minor release after the one that makes it the default
     , derMetadata :: Maybe Bool
     -- ^ @false@ for the export alone, without the files that describe it
     , derSoftware :: Maybe Text
@@ -664,7 +662,7 @@ instance FromJSON AggregatesRequest where
 instance ToJSON DatabaseExportRequest where
     toJSON = genericToJSON stripLowerPrefix{omitNothingFields = True}
 
--- Closed: a misspelt @package@ would be read as absent, and the export sent without its description.
+-- Closed: a misspelt @flowsLike@ would be read as absent, and the export sent with its flows under their own names.
 instance FromJSON DatabaseExportRequest where
     parseJSON = parseClosed
 

@@ -35,7 +35,7 @@ module Database.Crate (
     modelFile,
     traceFile,
     Packaging (..),
-    parsePackaging,
+    packagingAsked,
     exportName,
     DownloadName (..),
     Shape (..),
@@ -119,20 +119,9 @@ import qualified Zip
 data Packaging = Plain | RoCrate
     deriving (Show, Eq)
 
-{- | How an export request asks to be handed over: with its metadata unless it
-says @"metadata": false@. A @package@ still reads, as the default it now is;
-asked with @"metadata": false@ it contradicts it, and is refused.
--}
-parsePackaging :: Maybe Text -> Maybe Bool -> Either Text Packaging
-parsePackaging package metadata = case (package, metadata) of
-    (Just _, Just False) -> Left "Ask either \"package\" or \"metadata\": false, not both: the first asks for the export with its metadata, the second for the file alone."
-    (Just named', _) -> named (T.toLower (T.strip named'))
-    (Nothing, Just False) -> Right Plain
-    (Nothing, _) -> Right RoCrate
-  where
-    named :: Text -> Either Text Packaging
-    named "ro-crate" = Right RoCrate
-    named other = Left ("unknown package: " <> other <> " (expected ro-crate)")
+-- | How an export request asks to be handed over: with its metadata unless it says @"metadata": false@.
+packagingAsked :: Maybe Bool -> Packaging
+packagingAsked metadata = if metadata == Just False then Plain else RoCrate
 
 {- | The databases a package links to: each by its published release, or by
 its name when it declares none, so the package says what it was built on as

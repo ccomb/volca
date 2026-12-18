@@ -69,7 +69,6 @@ module API.DatabaseHandlers (
     HeaderItems (..),
     exportHeaders,
     encodeExportReport,
-    encodeExportWarnings,
     uploadDatabaseHandler,
     uploadMethodHandler,
     availableMethodCollectionsHandler,
@@ -135,7 +134,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as T
 import Data.Word (Word64)
-import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, noteLines, reportPointer, summary)
+import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, summary)
 import Network.HTTP.Types.URI (urlEncode)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
@@ -242,7 +241,7 @@ import Data.Int (Int32)
 import Data.JournalFile (Author (..), Origin, Source, channelCode)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
-import Data.Maybe (fromMaybe, isJust, maybeToList)
+import Data.Maybe (fromMaybe, isJust)
 import Data.Time (Day)
 import Data.Time.Clock (getCurrentTime, utctDay)
 import Data.Traversable (for)
@@ -253,7 +252,7 @@ import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, carrying, exportName, openPackage, packageExport, packageWork, parsePackaging, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, carrying, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -1146,14 +1145,13 @@ export alone (EcoSpold 2, ILCD and openLCA trees zipped), refused for a database
 whose data modify an original's, whose changes report travels in the package;
 one written from an empty database modifies no one's data. The notes also ride the
 @X-Volca-Export-Report@ header: from a package each note's sentence and count,
-its items left to @EXPORT-REPORT.json@ (to which @X-Volca-Export-Warnings@
-ends on a line sending the reader, when a note names any); from the file alone,
+its items left to @EXPORT-REPORT.json@; from the file alone,
 the first ten items of each note too. @software@, one the engine
 lists, names the download (@Content-Disposition@) and the page; it renames no
 flow. With @flowsLike@, its elementary flows are written under the names of the
 targets, asked in order, and the report on every flow ('renamingFile') goes with
 the export: in the package, or else in a zip holding the two. Failures surface
-as HTTP errors: 400 for an unknown format, package or software, a format the
+as HTTP errors: 400 for an unknown format or software, a format the
 software does not read, declarations asked of another format than ILCD,
 data the target format cannot represent,
 or a configured flow list whose file cannot be read, 403 for a target
@@ -1166,7 +1164,6 @@ exportDatabaseHandler dbName req = do
     dbManager <- asks aeDbManager
     written <- either (failWith err400) pure (parseWritableFormat (derFormat req))
     let fmt = writtenAs written
-    packaging <- either (failWith err400) pure (parsePackaging (derPackage req) (derMetadata req))
     software <- either (failWith err400) pure (traverse (softwareFor (dmSoftware dbManager) written) (derSoftware req))
     -- One day for the package's date, the export's own and the download's name.
     today <- liftIO (utctDay <$> getCurrentTime)
@@ -1174,7 +1171,7 @@ exportDatabaseHandler dbName req = do
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure mLoaded
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     modification <- liftIO (databaseModification configs (ldConfig ld))
-    crate <- case packaging of
+    crate <- case packagingAsked (derMetadata req) of
         Plain
             | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
             | otherwise -> pure Nothing
@@ -1748,8 +1745,8 @@ settingRefused (SettingHeldElsewhere msg) = failWith err409 msg
 settingRefused (SettingUnrecordable msg) = failWith err500 msg
 
 {- | Export a loaded method collection over the same transport as the database
-export: raw octet-stream body, projection warnings percent-encoded in the
-@X-Volca-Export-Warnings@ header, 400 for a format without a method writer,
+export: raw octet-stream body, projection notes in the
+@X-Volca-Export-Report@ header, 400 for a format without a method writer,
 404 for a collection that is not loaded.
 -}
 exportMethodHandler :: Text -> ExportRequest -> AppM (Headers ExportHeaders BinaryContent)
@@ -1761,26 +1758,21 @@ exportMethodHandler name req = do
     (bytes, warnings) <- either (failWith err400) pure (serializeMethodCollection fmt name coll)
     pure (exportHeaders FirstTen warnings (BinaryContent bytes))
 
--- | Where the reader of an export's headers finds the items of its notes.
+-- | Where the reader of an export's header finds the items of its notes.
 data HeaderItems
-    = -- | In the headers, the first ten of each note: nothing else in the answer names them.
+    = -- | In the header, the first ten of each note: nothing else in the answer names them.
       FirstTen
-    | -- | In the package's @EXPORT-REPORT.json@: the headers say each note's sentence, then, when a note names any, where to read them.
+    | -- | In the package's @EXPORT-REPORT.json@: the header says each note's sentence and how many items it names.
       InTheReport
 
--- | Both headers of an export, from its notes.
+-- | The header of an export, from its notes.
 exportHeaders :: HeaderItems -> [ExportNote] -> a -> Headers ExportHeaders a
-exportHeaders items notes = addHeader (encodeExportWarnings closing (map noteLines summed)) . addHeader (encodeExportReport summed)
+exportHeaders items = addHeader . encodeExportReport . map shown
   where
-    summed :: [ExportNote]
-    summed = case items of
-        FirstTen -> [note{enItems = take 10 (enItems note)} | note <- notes]
-        InTheReport -> map summary notes
-
-    closing :: Maybe Text
-    closing = case items of
-        FirstTen -> Nothing
-        InTheReport -> if any ((> 0) . enCount) notes then Just reportPointer else Nothing
+    shown :: ExportNote -> ExportNote
+    shown = case items of
+        FirstTen -> \note -> note{enItems = take 10 (enItems note)}
+        InTheReport -> summary
 
 {- | The notes of an export as the JSON report a client sorts by level:
 @{"notes": [...], "omitted": k}@, percent-encoded, within
@@ -1813,59 +1805,14 @@ encodeExportReport notes = encode (ExportReport (withItems [] kept) (length note
     encode :: ExportReport -> Text
     encode = T.decodeUtf8 . urlEncode False . BSL.toStrict . A.encode
 
-{- | Join export warnings for the response header, percent-encoded because
-flow and activity names are arbitrary Unicode.
-
-A header is not a log. An ILCD export of a full database names every activity it
-approximated, which on a twenty-thousand-activity database runs to hundreds of kilobytes,
-and a header that long is refused by every proxy and HTTP client on the way back: the
-archive itself is lost along with the warnings. So the header carries as many whole
-warnings as fit in 'linesHeaderBudget' and then says how many it left out, which is the
-one thing a caller cannot work out for itself. A closing line, when given, ends
-the header whatever else fits.
--}
-encodeExportWarnings :: Maybe Text -> [Text] -> Text
-encodeExportWarnings closing warnings = encode (kept ++ [omitted (length dropped) | not (null dropped)] ++ maybeToList closing)
-  where
-    encode :: [Text] -> Text
-    encode = T.decodeUtf8 . urlEncode False . T.encodeUtf8 . T.intercalate "\n"
-
-    -- Room kept for the line counting the rest, at its longest, and for the closing line, so neither pushes the header past the budget.
-    kept :: [Text]
-    kept = fitting (linesHeaderBudget - T.length (encode (omitted (length warnings) : maybeToList closing)) - 3) warnings
-
-    dropped :: [Text]
-    dropped = drop (length kept) warnings
-
-    omitted :: Int -> Text
-    omitted n = "and " <> T.pack (show n) <> plural <> ", too many to carry in a header"
-      where
-        plural :: Text
-        plural = if n == 1 then " further warning" else " further warnings"
-
-    -- The longest prefix whose encoding stays inside the budget, measured warning by
-    -- warning so the header always ends on a whole one.
-    fitting :: Int -> [Text] -> [Text]
-    fitting _ [] = []
-    fitting left (w : rest)
-        | cost > left = []
-        | otherwise = w : fitting (left - cost) rest
-      where
-        cost :: Int
-        cost = T.length (encode [w]) + 3 -- the encoded newline that joins it
-
-{- | How much encoded text the report header may hold. With 'linesHeaderBudget',
-3000 for both: well under the 4 kB a reverse proxy typically allows all the
-headers of an answer, which is itself well under what an HTTP client will read.
+{- | How much encoded text the report header may hold: an ILCD export of a full
+database has a note for every process it approximated, and a header that long
+is refused by every proxy and HTTP client on the way back, the export lost with
+it. This stays well under the 4 kB a reverse proxy typically allows all the
+headers of an answer.
 -}
 reportHeaderBudget :: Int
 reportHeaderBudget = 2000
-
-{- | How much encoded text the header of lines may hold, the smaller share: it
-serves only clients older than the report, until it goes.
--}
-linesHeaderBudget :: Int
-linesHeaderBudget = 1000
 
 -- | Fail with this status, the sentence as the body a client shows.
 failWith :: ServerError -> Text -> AppM a

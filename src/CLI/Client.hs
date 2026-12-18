@@ -498,9 +498,8 @@ relinkMappingBody depDb csv =
         ]
 
 {- | Remote export: POST the target format and write the raw bytes the server
-returns (serialization happens server-side) to @--out@. Approximation warnings
-arrive percent-encoded in the @X-Volca-Export-Warnings@ header and are
-reported, not fatal. Failures (bad format, db not loaded) surface loudly
+returns (serialization happens server-side) to @--out@. Approximation notes
+arrive in the header 'exportWarnings' reads and are reported, not fatal. Failures (bad format, db not loaded) surface loudly
 rather than writing a partial/empty file.
 -}
 executeRemoteExport :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> DbExportArgs -> IO ()
@@ -509,7 +508,7 @@ executeRemoteExport mgr rc fmt jp args = do
     request <- case exportAsk wire args of
         Ask request -> pure request
         AskAlone request warning -> reportProgress Warning (T.unpack warning) >> pure request
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") (toJSON request)
+    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") request
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
@@ -539,18 +538,24 @@ cannot package an export, and the file comes alone with a warning. The file
 alone from an engine before 135 is its default: the request names nothing.
 -}
 data ExportAsk
-    = Ask DatabaseExportRequest
-    | AskAlone DatabaseExportRequest Text
+    = Ask Value
+    | AskAlone Value Text
 
 exportAsk :: Int -> DbExportArgs -> ExportAsk
 exportAsk wire args
-    | not (deaMetadata args) = Ask (request Nothing (if wire >= 135 then Just False else Nothing))
-    | wire >= 135 = Ask (request Nothing Nothing)
-    | wire >= 49 = Ask (request (Just "ro-crate") Nothing)
-    | otherwise = AskAlone (request Nothing Nothing) "this engine cannot package an export: the file comes alone"
+    | not (deaMetadata args) = Ask (request (if wire >= 135 then Just False else Nothing))
+    | wire >= 135 = Ask (request Nothing)
+    | wire >= 49 = Ask (byName (request Nothing))
+    | otherwise = AskAlone (request Nothing) "this engine cannot package an export: the file comes alone"
   where
-    request :: Maybe Text -> Maybe Bool -> DatabaseExportRequest
-    request package metadata = DatabaseExportRequest (deaFormat args) package metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args)) Nothing Nothing
+    request :: Maybe Bool -> Value
+    request metadata = toJSON (DatabaseExportRequest (deaFormat args) metadata Nothing (FlowsLikeTargets <$> NE.nonEmpty (deaFlowsLike args)) Nothing Nothing)
+
+    -- The key an engine of these revisions reads; this one no longer does, so its request type has none.
+    byName :: Value -> Value
+    byName = \case
+        Object fields -> Object (KM.insert "package" "ro-crate" fields)
+        other -> other
 
 -- | Where an export's notes are in full, with their items.
 data FullReport
