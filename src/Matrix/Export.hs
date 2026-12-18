@@ -37,6 +37,14 @@ with tools expecting the Ecoinvent universal matrix exchange format.
 emptyCsvUncertainty :: Text
 emptyCsvUncertainty = ";;;;;"
 
+-- | The header of a matrix written in the universal matrix exchange format.
+matrixHeader :: Text
+matrixHeader = "row;column;coefficient;uncertainty type;varianceWithPedigreeUncertainty;minValue;mostLikelyValue;maxValue"
+
+-- | One entry of a matrix, its uncertainty columns left empty.
+matrixLine :: (Show i, Show j) => i -> j -> Double -> Text
+matrixLine row col coefficient = T.pack (show row ++ ";" ++ show col ++ ";" ++ show coefficient) <> emptyCsvUncertainty
+
 -- | Matrix debug information container
 data MatrixDebugInfo = MatrixDebugInfo
     { mdActivities :: ActivityDB
@@ -345,26 +353,12 @@ exportAMatrix filePath db = do
         activityCount = dbActivityCount db
         signs = referenceSigns db
 
-        diagonalEntries =
-            [ T.pack (show i ++ ";" ++ show i ++ ";" ++ show (signs U.! i)) <> emptyCsvUncertainty
-            | i <- [0 .. fromIntegral activityCount - 1 :: Int]
-            ]
-
+        diagonalEntries = [matrixLine i i (signs U.! i) | i <- [0 .. fromIntegral activityCount - 1 :: Int]]
         offDiagonalRows =
-            U.foldr
-                ( \(SparseTriple row col value) acc ->
-                    let coefficient = negate value * (signs U.! fromIntegral col)
-                        rowStr =
-                            T.pack (show row ++ ";" ++ show col ++ ";" ++ show coefficient)
-                                <> emptyCsvUncertainty
-                     in rowStr : acc
-                )
-                []
-                techTriples
-
-        header = "row;column;coefficient;uncertainty type;varianceWithPedigreeUncertainty;minValue;mostLikelyValue;maxValue"
-        allRows = diagonalEntries ++ offDiagonalRows
-        content = T.unlines (header : allRows)
+            [ matrixLine row col (negate value * (signs U.! fromIntegral col))
+            | SparseTriple row col value <- U.toList techTriples
+            ]
+        content = T.unlines (matrixHeader : diagonalEntries ++ offDiagonalRows)
 
     TIO.writeFile filePath content
     reportProgress Info $
@@ -381,20 +375,8 @@ exportBMatrix filePath db = do
     let bioTriples = dbBiosphereTriples db
         signs = referenceSigns db
 
-        rows =
-            U.foldr
-                ( \(SparseTriple row col value) acc ->
-                    let coefficient = value * (signs U.! fromIntegral col)
-                        rowStr =
-                            T.pack (show row ++ ";" ++ show col ++ ";" ++ show coefficient)
-                                <> emptyCsvUncertainty
-                     in rowStr : acc
-                )
-                []
-                bioTriples
-
-        header = "row;column;coefficient;uncertainty type;varianceWithPedigreeUncertainty;minValue;mostLikelyValue;maxValue"
-        content = T.unlines (header : rows)
+        rows = [matrixLine row col (value * (signs U.! fromIntegral col)) | SparseTriple row col value <- U.toList bioTriples]
+        content = T.unlines (matrixHeader : rows)
 
     TIO.writeFile filePath content
     reportProgress Info $ "B_public: " ++ show (U.length bioTriples) ++ " entries → " ++ filePath
