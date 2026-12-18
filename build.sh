@@ -268,13 +268,11 @@ for cmd in ghc cabal; do
     fi
 done
 
-# UPX (needed for binary compression)
-if ! check_command "upx"; then
+# UPX (needed for binary compression, which macOS binaries do not get)
+if [[ "$OS" != "macos" ]] && ! check_command "upx"; then
     MISSING_DEPS=true
     if [[ "$OS" == "windows" ]]; then
         log_warn "Install UPX with: pacman -S mingw-w64-ucrt-x86_64-upx"
-    elif [[ "$OS" == "macos" ]]; then
-        log_warn "Install UPX with: brew install upx"
     else
         log_warn "Install UPX with: sudo apt install upx-ucl  (or: sudo pacman -S upx)"
     fi

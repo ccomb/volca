@@ -5,7 +5,7 @@ inputs:
   matrix-os:      { required: true,  description: linux | windows | macos }
   matrix-name:    { required: true,  description: matrix entry name (e.g. linux-amd64), used in the GHCup cache key }
   ghc-version:    { required: true,  description: GHC version to install. }
-  install-upx:    { required: false, default: 'false', description: Install UPX for binary compression. }
+  install-upx:    { required: false, default: 'false', description: Install UPX on Linux and Windows. macOS binaries are never compressed. }
   cache-ghcup:    { required: false, default: 'false', description: Restore GHCup install from actions/cache on Linux/macOS. }
 
 outputs:
@@ -90,11 +90,6 @@ runs:
           github-cli \
           libxml2-utils \
           ${{ inputs.install-upx == 'true' && 'upx' || '' }}
-
-    - name: Install UPX (macOS)
-      if: inputs.matrix-os == 'macos' && inputs.install-upx == 'true'
-      shell: bash
-      run: brew install upx
 
     - name: Restore GHCup cache (Linux/macOS)
       id: cache
