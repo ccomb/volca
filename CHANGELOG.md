@@ -1,5 +1,343 @@
 # Changelog
 
+## [0.21.0] - 2026-12-18
+
+### Added
+
+- The CAS number of a flow can be corrected in a database, for every process
+  that exchanges the flow (`POST /db/{db}/flows`, the assistant tool
+  `edit_flows`, pyvolca's `Client.edit_flows`). The new number links the flow to
+  the factors of methods that name the same substance otherwise, so scores may
+  move. The change is kept in the database's history, with the number it
+  replaced. A database whose journal holds such a change needs an engine of this
+  release or later.
+- The flow search and the lines of a process give the CAS number of each flow,
+  or the text the database has in its place when that is not one (`cas`, wire
+  revision 145).
+- An openLCA package or a Brightway workbook now keeps the documentation of its processes, written and read: the sections, the dates, the years the data holds for and the version. In openLCA, a section with no field of its own goes in the description of the process, under its title, and the export says which. A Brightway workbook has a row for each section, named after it (`documentation: Technology`), and for each classification; a database too large for an Excel sheet with these rows is written without them, and the export says so.
+- A line added to a process, or written in a new one, can state the distribution of its amount (`spread`), and an amount set keeps the distribution of the lines it sets, scaled to the new amount, replaces it (`spread`) or removes it (`removeSpread`). The database's history and its journal keep which, so a derived base replays it (wire revision 140; pyvolca's `TechInput`, `BioExchange`, `WasteOutput` and `SetAmount` send it).
+- Each exchange keeps how its amount may vary, as its source states it, in
+  EcoSpold 1, EcoSpold 2, SimaPro CSV and Brightway workbooks: a lognormal,
+  normal, triangular or uniform distribution. It is kept relative to the
+  amount, so it follows the amount when an allocation or a copy scales it, and
+  an activity's exchanges show it in a new `spread` field, in the numbers of
+  the amount, as a parameter's uncertainty (wire revision 139). A distribution
+  that does not read leaves the amount fixed and is named in the loading
+  warnings.
+- An EcoSpold 2, EcoSpold 1, ILCD or SimaPro export now keeps all the documentation a process states. Each section goes in the field the format has for it, and one it has no field for goes in the comment of the process, under its own title; the export says which. EcoSpold 2 and EcoSpold 1 also write the years the data holds for, and EcoSpold 2 the version of the dataset. An EcoSpold 1 text holds 32000 characters at most: a section with no room left is named and left out whole.
+- An ILCD database export can write chosen processes a second time as aggregated datasets: each holds the emissions and resources of its whole chain for one unit of its product, under a product flow of its own, and the scores of a method collection's methods when the request names one. A process whose chain buys from another database is left out, and the export's notes say so. Asked with `aggregates` in the export request (wire revision 136).
+- An ILCD database export can declare, on every process and aggregated dataset, who owns the data and the Environmental Footprint profile it meets: a supporting dataset of one Environmental Footprint version, or a primary dataset with its version, the rules it follows and its review (kind of review, reviewers, report, and five quality ratings each given in words and as a score from 1 to 5). The package carries the contacts and sources these name, and the export's notes say the declarations come from the request. Asked with `declarations` in the export request (wire revision 137); refused for any other format.
+- An ILCD export now says, for each process, the year its data stands for, the year it holds until, the technology it describes and what it includes, how its period was chosen, its version and its description, whenever the database read states them; and reading an ILCD package keeps them. An EcoSpold 1 or EcoSpold 2 database gives its years and its version this way, and a year or a version that does not read is left out, with one warning for the whole database saying how many datasets it concerns.
+- ILCD and openLCA packages read and write the distribution each exchange states for its amount, and Brightway workbooks write it, as EcoSpold and SimaPro already did. A distribution that does not read keeps its line at a fixed amount, and the load says why. ILCD writes a lognormal's squared deviation, for an exchange or a parameter, rounded to the three decimals its field keeps, and leaves out what its fields cannot state (a normal, a triangle off the middle of its bounds, a squared deviation of 100 or more); the export notes name those processes, and those whose merged lines stated different distributions.
+- An ILCD database export can name its emissions and resources after a target and write aggregated datasets at once: the aggregated inventories and the life cycle models name each flow as the unit processes do, two flows the target names alike summed into one. An aggregated dataset holding a flow that the database writes in units the renaming converts differently (kg in one process, g in another) is left out, and the export's notes say which. The scores stay those of the flows as the database names them. Asked with both `flowsLike` and `aggregates` in the export request (wire revision 138).
+- Every process of an ILCD export now declares that it is written in the ILCD format 1.1, as the data network and the Environmental Footprint profile require, and the package carries the dataset describing that format.
+- An ILCD database export can write, beside each aggregated dataset, its life cycle model in the eILCD form: every process of the chain, each as many times as it takes part in one unit of the product (a product the chain displaces, written as a negative input, counting negatively), connected by the lines one supplies to another, and set to the parameter values the request gives, which the aggregated datasets and their scores are computed at too. A model a reader would not rebuild the aggregated dataset from is left out, and the export's notes say why: the product used inside its own chain, both ends of a link written on one side, a flow taken twice by one process, or a value that moves an amount whose formula is written as its value. Asked with `models` in the export request's `aggregates`, which needs the method collection (wire revision 136).
+- An ILCD export now writes each process's parameters, with their formulas, their values and the spreads ILCD can state (uniform, a triangle peaking halfway, lognormal), and each line computed from them refers to its parameter, so the amounts follow when a parameter changes in the tool that reads the package. ILCD has no parameter above a process's, so each process carries the database's parameters it reads. A line computed otherwise than as one parameter gets a parameter of its own. A name ILCD cannot hold (at most 15 letters, digits or underscores, a letter first) takes one it can, and a formula ILCD has no function for, or longer than 255 characters, is written as its value: the export says which.
+- Reading an ILCD package keeps each process's parameters, and a line whose amount is one of them reads it. A parameter name a formula cannot hold, such as one with a dash, takes one it can. The load says what it leaves aside: a formula it cannot read, a name defined twice, a line referring to a parameter the process lacks or stating an amount its parameter does not give.
+- An ILCD package's life cycle models are now read. Where a model says which
+  process feeds an input, the input is linked to it, ahead of the reader's own
+  choice by location and name; models that name different suppliers for one
+  input leave it to that choice, and the load says so. A process taking one
+  flow in at several locations is linked only where the model states which.
+  Each model is kept as a product system, and the parameter values of its
+  process instances become a scenario listed beside the database's, named
+  after the model. An input fed by a product of another flow is linked when
+  both flows share a unit, and then takes the supplier's flow, so a re-export
+  writes it under that flow. A waste sent to treatment is not linked from a
+  model yet: the load counts those connections.
+- An ILCD export with aggregated datasets can also give each unit process its impact scores, asked with `unitScores` in the export request's `aggregates`, which needs the method collection (wire revision 136). They score the emissions and resources the process writes itself, for its reference amount as written, zero for a process that writes none; the scores of the whole chain stay in its aggregated dataset. A process that is not allocated states none, and the export's notes name it.
+- An ILCD export of a database read with `allocation = "none"` now states the
+  share of each product of a block kept whole, weighed as the EcoSpold 1 and
+  openLCA exports weigh it: by the prices its products state, else by the
+  shares they declare. Read back under `declared`, the block is divided as the
+  source database would have been; under `none`, it is the block again, and a
+  process buying one of its coproducts stays linked to it. A share with more
+  digits than the schema's percentage holds is written rounded and kept whole
+  in the engine's extension. A process whose share is already applied to its
+  lines states none, so it is not divided a second time.
+- A Monte Carlo run says how uncertain the scores of a list of processes are. Each iteration draws every exchange that states a distribution, in the database and in each database its chain reaches, then scores every category of a collection. Per process, the answer gives the deterministic score, the mean, the standard deviation, the median and the 2.5 and 97.5 percentiles, and, when asked, the score of each iteration. It also says how many of the entries the chain scales state a distribution, and which iterations were left out and why. A seed and the iteration numbers fix the draws, so a run asked in slices gives the draws of the run asked at once, and two runs with one seed compare iteration by iteration (`POST /db/{dbName}/monte-carlo/{collection}`, the MCP tool `run_monte_carlo`, pyvolca's `run_monte_carlo()`; wire revision 141).
+- A database's package for another Volca can carry the files of the original
+  its history replays on (`POST /db/{name}/package?original=true`, wire
+  revision 154), as they were read and each by its digest: an engine that
+  holds no database of the original's release makes one of them, beside the
+  database, under a free name, and a database of the original's name there is
+  not taken for it; the import's answer names it, and counts it against the
+  plan's databases. An uploaded original travels without the files the engine
+  keeps beside it; a link leading out of the original's files, or a file name
+  a zip cannot hold, refuses the package. Each database's status names that original and says why its files
+  cannot travel when they cannot (`packageOriginal`): not on this engine's
+  disk, or corrected by its configuration. The arrival says when the original
+  came in the package (`carried`).
+- A database patch can give the lines it matches a distribution for Monte
+  Carlo, as factors of their amount (`spread = { distribution = "lognormal",
+  geometric-sd = 1.2 }`), or take theirs away (`distribution = "none"`),
+  with or without changing their amount. A patch that changes only the
+  amount keeps the line's distribution, which follows the new amount.
+- A process written in a database, or edited there, can state its documentation sections (Technology, Time period, Published in, or any other heading), its classifications, its dates, and its reference year, last year of validity and version. Each is set or erased alone, the others staying as they are, and the database's history names each change. A process read gives its years and version (`edition`). A database whose journal holds such a change needs an engine of this release or later (wire revision 143; pyvolca's `ActivityInput`, `edit_exchanges` and `ActivityEdit` send them).
+- Applying the changes of another version of a process can now set its dates.
+- A process carries the data quality rating an expert gives it, criterion by
+  criterion: the precision and the representativeness of its inventory values
+  and of the datasets it includes, and the representativeness of its data
+  connections, each from 1.0 to 4.0 by halves or 5.0, the last three "not
+  applicable" too for a process linked to no other dataset. It is set with
+  `setQualityRating` on a process, or `qualityRating` when one is written
+  (`set_quality_rating` in the assistant tools and in pyvolca), and read back as
+  `qualityRating` (`ActivityDetail.quality_rating`, wire revision 153). An ILCD
+  export writes a complete rating in the data quality rating extension of the
+  format, and the ILCD reader reads it back; a rating left incomplete, or a
+  format with no place for it, is said in the export's notes. A primary profile
+  of the Environmental Footprint 4.0 states no quality in its review, whose
+  ratings the export writes "Not applicable"; a process rated 5.0 is written
+  with its rating, and the notes warn that an EF checker may refuse it.
+- A resource that states no subcompartment can be filed at the one where the
+  same database files it, for every process that exchanges it
+  (`setSubcompartment` at `POST /db/{db}/flows`, `set_subcompartment` of the
+  assistant tool `edit_flows` and of pyvolca's `Client.edit_flows`). Its
+  exchanges go to the flow of the same name, medium and unit filed there, which
+  reads the factors an impact category writes only at that subcompartment, so
+  scores may move. The change is kept in the database's history. A database
+  whose journal holds such a change needs an engine of this release or later
+  (wire revision 147).
+- Say why two processes' scores differ: for one impact category, the gap split
+  onto their lines, each line's part split into what its amount and what its
+  supplier changed, and a supplier's part opened as the same split between the
+  two suppliers. Through the API (`GET
+  /db/{db}/activity/{process}/score-difference`), the MCP tool
+  `explain_score_difference` and pyvolca's `Client.explain_score_difference`
+  (wire revision 151).
+- The quality report names a resource that states no subcompartment while the
+  same database files it at one: "Coal, hard" with no subcompartment beside
+  "Coal, hard" "in ground". An impact category that writes the resource only
+  there gives those lines no factor, and the engine does not guess the
+  subcompartment for them (`resourcesWithoutSubcompartment`, wire revision 146).
+- A flow that reads no factor although the method writes its substance under a
+  synonym, where the flow reads, is now named: in the log when a database and a
+  method collection are loaded, and among the `probableMisses` of a score, with
+  what it would add to it. Each miss also carries `writtenAs`, the names the
+  method gives the substance (`ProbableMiss.written_as` in pyvolca, wire
+  revision 150).
+- A database's package for another Volca, uploaded to another engine, makes
+  the database again with its history. Each database it was written on is
+  found by its release, else by its name; when the engine lacks one, the
+  upload is refused and names each database to upload first. The database is
+  registered, not loaded: loading it replays its history, and it links only to
+  the databases found. The page of the database says which database stands
+  for each one asked, including a release other than the one it was written
+  on (`arrival` in its status, wire revision 152). The package now names each
+  database by the name it had where it was packaged.
+- A database written or changed in Volca has a package for another Volca, `POST /db/{name}/package` (wire revision 149), which makes it again with its history: its journal of changes, `journal.jsonl`, byte for byte as the engine wrote it, its changes report, and the relink mapping it is loaded with, if any. It holds no data written in a format: a software reads the export, Volca reads this. Its description says what the journal replays on, nothing for a database written from an empty one, or the files of the original, named with its release, its system model, the division of its multi-output processes and the digest of the patches applied to them, and the engine that packaged it. Saved scenarios do not travel in it, and its first page and description say so when the database holds some. It names no main entity, so an engine that reads packages of data refuses it rather than take the journal for data. A database that records no change, or one divided by a system model, has none: each database says why as `packageRefusal`. The journal keeps each change's author account as the server in front sent it. An export for a software no longer carries the journal.
+- An ILCD export of a database read without allocation now writes the
+  aggregated dataset and the life cycle model of a process whose chain runs
+  through a block of several products kept whole, where it refused them. The
+  chain is computed with the block divided by the shares its file states, so
+  a reader dividing the package the same way finds the same inventory. The
+  model holds the whole block, once for each of its products the chain buys,
+  as many times as the chain runs it. The block declares that its shares are
+  assigned explicitly, and every line its products share states each
+  product's share, since a reader dividing a block line by line otherwise
+  gives a line with no share whole to every product.
+- The EcoSpold 1, EcoSpold 2 and SimaPro exports write the distribution each exchange states for its amount, so another tool can run its own Monte Carlo on an exported database. Where the format has no place for it (a SimaPro product row, a SimaPro triangle peaking off its amount) the line is written at a fixed amount, and the export notes say so; EcoSpold 1 lines of one flow merged into one keep the distribution they share, and state none when they differ.
+
+### Changed
+
+- A database no longer loads while a database it depends on is not loaded, or a release it requires has no database loaded here: its lines would have linked to another database holding the same process, or to none, and its scores changed without a word. The refusal names each one missing and what to do: load it, upload it, or accept another release in its place.
+- A calculation whose chain runs a process the allocation gate refused (a
+  block of several products kept whole, or one missing a share) is refused,
+  naming that process and why. Such a process has no column, so the result
+  left it and its upstream out without a word: a process buying milk from a
+  dairy kept whole, or its cream, was scored without the dairy. The chain of
+  a database taken from is checked too. Agribalyse 3.2 read under
+  `declared` refuses no process.
+- A database another one depends on can no longer be deleted: the other would no longer load. Take it out of their dependencies, or delete them, first.
+- A method that states, for a factor, a CAS number that is not one (a `0`, a
+  wrong check digit) keeps that text, for the collection to show and export,
+  but the text no longer joins the factor to a flow stating the same one. A
+  patch of the configuration, or a change asked through the API, whose `cas`
+  selector is not a CAS number is refused with the reason, instead of matching
+  nothing; a blank one is refused too, instead of reaching every factor the
+  other fields select. A table of substances refuses one as a key, naming its
+  line.
+- A flow whose source states a CAS number that is not one (a `0`, a wrong check
+  digit) keeps that text, for the quality report and the search to show, but
+  the text no longer acts as a number: it matches no factor, no export writes
+  it, and it gives way to a valid number another dataset states for the same
+  flow. Every export now says which such texts it leaves out. Caches rebuild at
+  the first load.
+- A flow that a method category's own ILCD package defines now reads only the factors that name it by its identifier. Where the category writes none, the flow counts nothing there, as the package's author published, instead of borrowing another flow's factor through its name, a synonym or its CAS number. A database whose flows come from that package now scores what the package's publisher computes, to within rounding. A database with its own flow identifiers is not affected, and neither is a category read from a factor table, a CSV, an openLCA package or added by hand. `explain-cf` says when this rule declined a factor.
+- A method that writes the place in the name of its factors, as a SimaPro
+  method does ("Ammonia" at 3.02, "Ammonia, FR" at 0.857), now gives an
+  "ammonia" line that states FR, or a place within FR, the French factor,
+  whatever its process's place. It took 3.02 before, as it still does on a
+  line that states no place, even in a process at FR: a database whose lines
+  leave their place to their process scores as before. A line that states a
+  place the method names no factor at, for a substance it names places for,
+  reads the factor without a place, and the log counts those lines. A line
+  that states its own process's place now stands apart in an inventory, with
+  its `location`, and an aggregated ILCD dataset writes that place on its
+  line; summed over those rows, an inventory can differ from before in its
+  last digits.
+- A flow whose name ends in a place, such as "Ammonia, FR", is now read in
+  that place on every line that states no place of its own, or the globe,
+  whichever process emits it: in an inventory it is the same row as an
+  "ammonia" line stating FR. Under a method that locates its factors, such a
+  flow took France's factor when the method's line reached it by name, but
+  its process's place when it reached it by its CAS number; both ways now
+  give France's. A place the method does not locate is read at the wider
+  places the geographies table gives it, nearest first, on both ways: a flow
+  named after a North American grid region reads the United States. A name
+  ends in a place only when its last part is a code of the geographies table,
+  or one whose part before a hyphen is ("ES-CN").
+- An export renamed after another list of flows keeps the place a flow's name
+  ends in. "Ammonia, FR" is looked for as "Ammonia" when nothing but its CAS
+  number reaches a target under its whole name, and the renamed lines that
+  state no place, or the globe, now state FR, where scoring read them. A
+  target named after another place is no longer taken ("Ammonia, DE"). The
+  flow keeps its name when that place cannot be written: in a format that
+  writes no place on an elementary line (EcoSpold 1 and 2, SimaPro), for
+  `GLO`, or when a line of it states another place. It used to be renamed
+  by its CAS number and lose its place. The renaming report gains a
+  `name_place` column.
+- A CAS number is read the same way wherever it is checked: valid, invalid or
+  absent. The quality report and the EcoSpold 1 export accept the spellings of
+  a correct number that sources use (a zero-padded registry, blanks,
+  typographic dashes), and the export writes it in its canonical form. A `0` is an error of the source, not a missing number: the quality
+  report flags it, and the export leaves it out and says so.
+- The quality report says why a CAS number is invalid: the shape it should
+  have, or the check digit its other digits call for.
+- The `process-from-document` skill now writes what the document says about each process into its documentation: the technology, the years the data were collected, the place they come from, and the document's own reference (authors, year, title, table and page), with the first and last year of the period the data stand for. A section the document says nothing about is left out, and the answer names it.
+- An ILCD export that declares an Environmental Footprint profile writes a line's location only when the Environmental Footprint takes it as the region of a flow (its regionalisation list, which has neither RER nor GLO). The engine writes there the location of a line's supplier, which the profile refused on almost every line. A note names the processes concerned.
+- The ILCD export no longer refuses a database whose processes carry final wastes, as databases read from SimaPro do: it writes each as an elementary flow filed under "Final waste flows", with its subcompartment beneath, as openLCA writes the final wastes of a SimaPro database. An ILCD method export writes a characterization factor on a final waste the same way. A final waste whose identifier is also a waste flow is still refused anywhere but given out by an LCI result.
+- The ILCD reader places the elementary flows openLCA files under a SimaPro section then the subcompartment ("Emissions to air" / "high. pop.", "Resources" / "in ground", "Final waste flows" / "unspecified"), which used to load with the subcompartment taken for the medium and no characterization factor. Every reader now takes "Final waste flows" as the name of the final waste medium: a Brightway table or a method that names it so places the flow as a final waste, and identifies it as one, where it used to leave it without a compartment.
+- An ILCD export writes a line's comment of more than 500 characters cut to the 500 the format allows, ending with an ellipsis, and keeps the whole text in the line's extension slot, where the engine reads it back. Other tools show the cut comment. A note names the processes concerned. The files now pass the schema on these lines.
+- An ILCD export with life cycle models now writes a model for a process whose own chain uses its product: the process takes part once, its reference flow free, and a second instance of it makes what the chain uses. In such an export, the lines a process takes of one product from one supplier are written as one line, their amounts and formulas added, since a model's connection could not tell them apart; a note names the processes. The process a model is made for makes, in its first instance, the one unit its aggregated dataset states. Two lines of one flow from different places no longer refuse a model, the connection naming the place.
+- Rewriting a process (`replace_activity`) keeps the documentation, classifications, dates and years it had, which a rewrite used to erase without a word.
+- An export renamed after a method collection read from an ILCD package now also takes the package's emissions and resources no impact category characterises, asked after every target the export names. A flow every target passes on can be renamed into one of them; a flow renamed before keeps its target, and the renaming report names that list in `target_list`.
+- The name is now written Volca, no longer VoLCA, whose capitals read as
+  initials to spell out. It changes in every message and page, and in what an
+  export signs: the banner of a SimaPro CSV file, the `generator` and the
+  contact person of an EcoSpold 1 dataset. Files exported under the former
+  name are read as before. In pyvolca the error is `VolcaError`; `VoLCAError`
+  still names the same class, so a script that catches it needs no change.
+- A database written in Volca from an empty one no longer calls itself modified from itself: its `CHANGES.md` and its package say it was written in Volca, cite no original and name no publisher it is not endorsed by. Its export alone (`"metadata": false`) is no longer refused, since it modifies no one's data; a copy of it still names it as its original. A database's `modification` names that original as `original` (wire revision 148).
+- Loading a database from its cache no longer walks every value it has just
+  read a second time. A large database reloads about 0.1 s faster.
+- The search for suppliers in other databases, which runs on every load from
+  the cache, reads each process's lines once and skips its elementary flows.
+  A large database reloads about 0.08 s faster, with no more memory.
+- Loading a database from its cache no longer builds its supplier index a
+  second time when it checks its links to the other databases loaded. A large
+  database reloads about 0.2 s faster, as fast as in 0.19 again.
+
+### Removed
+
+- The `X-Volca-Export-Warnings` header of the exports, deprecated in 0.20.0:
+  read `X-Volca-Export-Report`, which gives each note with its level. Wire
+  revision 155.
+- Asking for an export's package by name, `"package": "ro-crate"` (API) or
+  `--package ro-crate` (command line), deprecated in 0.20.0: an export comes
+  with its metadata unless it asks otherwise, so leave it out. A request that
+  still names it is refused. pyvolca's `package` argument keeps working. Wire
+  revision 155.
+- The `percent`, `formula` and `by` of a `share` marked `"byLine": true`, which
+  said 100 % and nothing else: read `byLine` first. Wire revision 155.
+
+### Fixed
+
+- Extensive non-irrigated arable land no longer reads the factor of intensive
+  arable land. A German synonym written for both intensities joined them into
+  one class, and the matching then kept the larger of the two factors. The
+  registry no longer bridges that synonym: it names neither intensity, and each
+  flow reaches its factor by its own name. Built-in data version 22.
+- A flow written into a database in the first seconds after it was created or loaded now reads its factor at once. It used to read none through a synonym or the region its name ends in until the database was loaded again: `Water, river, TR` took the world factor of water use instead of Turkey's, and `Energy, from peat` counted nothing in fossil resource use.
+- A score reads the flows of the database it is asked of before those of the
+  other loaded databases. A flow two databases declare was read as the first
+  one in alphabetical order describes it, its CAS number included.
+- The dependencies the engine keeps for a database, those picked on its setup
+  page and those found by linking, now live in `uploads/dependencies.toml`,
+  beside the uploaded databases they speak of. A host that keeps only the
+  uploads between two starts used to lose them. An engine that finds only the
+  file an earlier release wrote at the top of the data directory reads it, and
+  moves it at its first change.
+- The Docker image builds from source again: it now takes the dependency choices of the engine's own build, so it no longer asks for the BZip2 headers that the zip library wants unless told not to.
+- Under the JRC EF 3.1 method, the land use EcoSpold 1 sources write is no
+  longer left out for urban and traffic areas, mosaic agriculture, natural,
+  tropical and normally managed forest, organic crops and pastures, and
+  diverse-intensive arable land. Each name now reaches the factor the adapted
+  EF 3.1 method gives it. An organic wheat grain scored -1004 points of land
+  use, counting the conversion from pasture but neither the arable land nor
+  its occupation; it now scores 101 points, where the adapted method, which
+  has no country factors, gives 42. Built-in data version 21.
+- An EcoSpold 1 file written by Volca and read back no longer gives its processes documentation nobody wrote: the period and the source Volca makes up because the format wants one, and the name of the place it writes as a code.
+- An EcoSpold 2 export writes the comment of a process inside its activity, where other software looks for it.
+- Land converted from urban/industrial fallow now reads its factor under the
+  JRC EF 3.1 method. The registry bridged the name of the conversion to that
+  land, "Transformation, to urban/industrial fallow (non-use)", but not the
+  one from it, which then scored nothing: a field cleared from degraded land
+  in China counted the arrival of agriculture (+683 points per m²) without the
+  departure from fallow, which the method credits. Built-in data version 24.
+- An export that names its elementary flows after a method collection read from ILCD now gives each flow the unit of the flow itself, not the unit of the indicator that charges it, so it renames them: an Environmental Footprint package used this way renamed eleven flows of a background database of some twelve thousand processes, and now renames more than sixteen hundred.
+- An avoided product is written to ILCD as an input of the opposite amount, as
+  the EcoSpold exports write it. Written as an output, it read back as a
+  coproduct with no share, and the process was refused.
+- An export now counts the coproducts of a block kept whole among the makers
+  of their product, as the reader does: an input buying that product from
+  another process is written with the place that tells the two apart, rather
+  than read back from the block.
+- An ILCD export moving a line into its flow's unit moves its price and
+  masses with it, which are stated per unit of the line. A price per gram on
+  a line rewritten in kilograms weighed its product a thousand times too
+  little.
+- Reloading a database from its cache, which had become slower in 0.20.0, is
+  quicker again: the inputs of each process are found without rebuilding
+  every one of its elementary flow lines. On a large database, most of the
+  slowdown is gone.
+- `get_characterization` and the coverage report no longer show a factor the score never applies. A line was listed for every flow bearing its name, whatever its compartment: `Water, river` stating no subcompartment was shown the "in water" factors of river water, and `Energy, from peat` filed as biotic the factor of peat in ground, while both scored 0. The MCP tool and the REST route now list the same pairs.
+- A database directory is now loaded as the format it is shown as. A folder of EcoSpold 1 files with an unrelated CSV beside it was loaded as SimaPro CSV, and a SimaPro export with an unrelated XML file beside it was shown with no format; an EcoSpold 1 file written in Latin-1 is also recognised.
+- When the configured geographies file cannot be read, a database now links
+  to the same suppliers at load and at every later relink, so its scores no
+  longer change after a relink. Every linking step now runs with no location
+  hierarchy, as the warning says, where loading used to bring the built-in one
+  back.
+- An openLCA export of an EcoSpold 1 database that came from openLCA now writes its own products as openLCA identifies them, on each process and on every line one of its processes supplies. Its processes already carried openLCA's identifiers, so the package names what the database openLCA holds names: imported beside it, it merges rather than doubles its products, and a database built on it links to either. The EcoSpold 1 reader keeps whether a process's file states it an infrastructure process, as a classification, since openLCA's identifier hashes it, and the identifier of a process tells whether openLCA hashed its location as the file wrote it or as its code.
+- An openLCA export of a database built on an EcoSpold 1 database that came from openLCA now names each product it buys from it as openLCA does, so imported beside that database in openLCA, its lines link to their providers. openLCA identifies such a product by its category, subcategory, name, unit, location and infrastructure flag, and the supplier's own identifier says how openLCA spelled them. The export notes name the suppliers whose spelling is assumed, those that keep the engine's identifier, and say that a line buying a treatment stays a bought product.
+- An openLCA export now writes its units under the identifiers every openLCA database holds them by, rather than in unit groups of its own. Imported beside a database that already holds the flows it buys, such as a background database, its lines now read in a unit of those flows, where almost none did. A unit openLCA names otherwise (`p` as `Item(s)`) or lacks is said in the export notes. The units come from the openLCA reference data, licensed CC BY-SA 4.0 and credited in `NOTICE`. Built-in data version 23.
+- A database made again from a package for another Volca is shown by the name
+  typed at its upload, not by the identifier made of it.
+- Comparing two databases recognizes a process that kept its identifier and changed names. In an EcoSpold 1 or SimaPro database the identifier of a product is made from its name, so a process renamed with its product was listed as removed and added, and each process buying it as losing one input and gaining another. Now a process whose activity makes one product is listed once, as changed, with its old and new names, and the processes of its database that buy it are not listed for it. The new values `SameActivityId` (how two processes were paired) and `SameSupplier` (how a line was found again) say so (wire revision 144).
+- A flow or synonym cache that cannot be used or saved is now named in the log with the reason, where it was set aside without a word: a cache that cannot be written, for instance, made every start reread the files and nothing said why.
+- A method that locates its factors, such as the EF 3.1 package of the JRC for
+  water use, land use, acidification and terrestrial eutrophication, now reads
+  an elementary exchange at the place its line states, not at its process's.
+  A process at `EU+EFTA+UK` that lists its emissions country by country was
+  scored as if every country were the process's region: on the JRC's own
+  representative products, water use came out 55 % above the published
+  result, land use 14 % below, and both now match it. Such a line stands apart
+  in an inventory, whose flows carry a new `location` field (wire revision
+  142), and an aggregated ILCD dataset writes it on its line. An EcoSpold 1
+  elementary exchange that states no place no longer takes its process's
+  place as if stated, so a process moved elsewhere takes its emissions with
+  it.
+- A SimaPro CSV export whose header lines were cut away, so that it starts on its first `Process` block, is shown as SimaPro CSV, where it was shown with no format, and still loads now that the same check decides both.
+- A distribution a source states for another amount than its line's is now
+  read through its own centre: a part of a line split among several
+  suppliers keeps the distribution of the whole line, and an amount a
+  formula recomputes keeps the distribution of the value first written. A
+  lognormal keeps its geometric deviation, a normal the ratio of its
+  deviation to its mean, a triangle's bounds are divided by its mean and a
+  uniform's by its middle. Such lines used to keep a fixed amount
+  (lognormal, normal), or to be drawn around the wrong value (triangular,
+  uniform), up to thousands of times their amount. A distribution an
+  author states for another amount is refused, bounds included.
+- Loading or unloading a set of flow synonyms now reaches the databases
+  already loaded: a process of one of them can supply a link the set makes,
+  without reloading it.
+- A flow named with its region reads the factor its method writes under a
+  synonym even when the database holds no flow of that name without a region.
+  Turbined water named only `Water, turbine use, unspecified natural origin, RER`
+  (or any other region) read no factor of the JRC's EF 3.1 package, while the
+  water released read its own: the water use of hydropower and nuclear
+  electricity came out strongly negative.
+
 ## [0.20.0] - 2026-12-04
 
 ### Added

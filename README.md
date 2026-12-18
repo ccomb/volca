@@ -26,6 +26,11 @@ and through MCP for AI assistants.
   the contribution of each flow, each upstream process and each group you
   name, of processes (transport, electricity…) or of substances (methane,
   wherever it is emitted), and scores a whole database in one solve.
+- **Says how far to trust a score**: a Monte Carlo run draws every exchange that
+  states a distribution, in each database of the chain, and gives the spread of
+  every impact category.
+- **Says why two processes' scores differ**: the gap split onto their lines, by
+  amount and by supplier, and opened supplier by supplier.
 - **Answers what-if questions**: swap a supplier at any depth, even in another
   database, or score a process at other parameter values, and save those
   values as named scenarios.
@@ -47,7 +52,8 @@ and through MCP for AI assistants.
   under the elementary flow names of the software that will read the file, in a
   zip with its licence, the databases it was built on and a report of what the
   format could not carry; or as a package another engine can open when your
-  model is built on a database you may not hand over.
+  model is built on a database you may not hand over, or makes again with its
+  history when you changed the database in Volca.
 - **Honours licences**: a database can refuse downloads, inventories or detailed
   scores, and ask its readers to accept its terms first.
 

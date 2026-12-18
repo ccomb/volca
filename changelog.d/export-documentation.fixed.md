@@ -1,2 +1,0 @@
-- An EcoSpold 1 file written by Volca and read back no longer gives its processes documentation nobody wrote: the period and the source Volca makes up because the format wants one, and the name of the place it writes as a code.
-- An EcoSpold 2 export writes the comment of a process inside its activity, where other software looks for it.
