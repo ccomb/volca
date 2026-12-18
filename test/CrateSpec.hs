@@ -557,13 +557,10 @@ spec = do
         it "keeps it apart from a device Windows reserves, whose name zip readers refuse" $
             map (\name -> payloadFile (payloadOf name SimaProCSV)) ["aux", "CON", "com1"] `shouldBe` ["aux-data.csv", "con-data.csv", "com1-data.csv"]
 
-    describe "parsePackaging" $ do
-        it "packages an export when the request says nothing" $ parsePackaging Nothing Nothing `shouldBe` Right RoCrate
-        it "sends the export alone without its metadata" $ parsePackaging Nothing (Just False) `shouldBe` Right Plain
-        it "reads ro-crate" $ parsePackaging (Just "RO-Crate") Nothing `shouldBe` Right RoCrate
-        it "refuses a package it does not know" $ parsePackaging (Just "bagit") Nothing `shouldBe` Left "unknown package: bagit (expected ro-crate)"
-        it "refuses a package asked without its metadata" $
-            parsePackaging (Just "ro-crate") (Just False) `shouldSatisfy` either (\e -> all (`T.isInfixOf` e) ["\"package\"", "\"metadata\": false"]) (const False)
+    describe "packagingAsked" $ do
+        it "packages an export when the request says nothing" $ packagingAsked Nothing `shouldBe` RoCrate
+        it "packages an export asked with its metadata" $ packagingAsked (Just True) `shouldBe` RoCrate
+        it "sends the export alone without its metadata" $ packagingAsked (Just False) `shouldBe` Plain
 
     describe "exportName" $ do
         let brightway = SoftwareConfig "Brightway" Nothing (WriteBrightway :| [WriteEcoSpold1, WriteEcoSpold2, WriteSimaPro]) Nothing

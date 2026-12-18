@@ -440,8 +440,8 @@ spec = do
                 Left err -> Left (BL8.pack err, "")
         it "reads --without-metadata" $
             (deaMetadata <$> exportArgs ["--without-metadata"]) `shouldBe` Right False
-        it "refuses --package ro-crate and --without-metadata together" $
-            isLeft (exportArgs ["--package", "ro-crate", "--without-metadata"]) `shouldBe` True
+        it "refuses --package, whose answer is the default" $
+            isLeft (exportArgs ["--package", "ro-crate"]) `shouldBe` True
         it "asks an engine at 135 for the package by saying nothing" $
             sent 135 [] `shouldBe` Right "{\"format\":\"simapro\"}"
         it "asks an engine at 135 for the file alone with metadata false" $
