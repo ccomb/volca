@@ -1,6 +1,6 @@
 [project]
 name = "pyvolca"
-version = "0.16.0"
+version = "0.17.0"
 description = "Python client for Volca, the Life Cycle Assessment engine"
 requires-python = ">=3.10"
 license = "Apache-2.0"
