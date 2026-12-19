@@ -1146,7 +1146,8 @@ description r = case r of
         \sets. exchange_contributions splits each score \
         \by the process's own lines, to group into stages \
         \(ingredients, transport, packaging); 'lineNames' names each line \
-        \by its position. 'scoringShares': what each impact category weighs \
+        \by its position. 'allScores' opens the answer: every score with its \
+        \name and unit, the rest being detail. 'scoringShares': what each impact category weighs \
         \in each weighted score, by set then score, largest first, signed \
         \'sharePct' beside 'absoluteSharePct' and 'cumulativeSharePct'. Inputs its \
         \publisher left unsupplied count as zero, in 'cutoffInputs'; \
@@ -1189,6 +1190,8 @@ description r = case r of
         \'columns' heads 'rows' (one scalar array per process): ['activity_name', \
         \'process_id', 'web_url', 'total', \
         \'cutoffs', <impact category keys...>]; \
+        \'column_labels' gives each key its impact category and its unit, the \
+        \scoring set's, not the impact category's own; \
         \'cutoffs' counts the row's upstream \
         \inputs no loaded database supplies \
         \(scored zero, listed in 'cutoff_inputs_by_process_id'). \

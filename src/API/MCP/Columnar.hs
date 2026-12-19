@@ -105,6 +105,7 @@ the columnar JSON shape:
 { "scoring_set":     "PEF"
 , "scoring_unit":    "µPts PEF"
 , "functional_unit": {"amount": 1, "unit": "m3", "product": "..."}   -- only when all rows agree
+, "column_labels": {"acd": {"label": "Acidification", "unit": "µPts PEF"}, ...}
 , "columns": ["activity_name", "process_id", "web_url", "total", "acd", ...]
 , "rows":    [[...], [...], ...]
 , "not_found": [...]
@@ -150,6 +151,7 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
         ]
             ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]]
             ++ ["refused_notice" .= refusedNotice | not (null refused)]
+            ++ ["column_labels" .= columnLabels | not summaryOnly]
             ++ topLevelFU
             ++ cutoffPairs
   where
@@ -200,6 +202,11 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
         _ -> []
     indicatorKeys :: [Text]
     indicatorKeys = M.keys (M.union (ssVariables ss) (ssComputed ss))
+    -- A key such as "cch" names nothing, and its values are the set's weighted ones, not the category's own unit.
+    columnLabels :: M.Map Text Value
+    columnLabels = M.fromList [(k, object ["label" .= label, "unit" .= scoringUnit]) | (k, label) <- M.toList labels, k `elem` indicatorKeys]
+    labels :: M.Map Text Text
+    labels = M.unions (map (M.map siCategory . M.findWithDefault M.empty setName . lbrScoringIndicators . bieImpacts) (birResults bir))
     webUrlCol = ["web_url" | isJust mBaseUrl]
     -- Only a batch scored at parameter sets has rows that differ by their set alone.
     atSets = any (isJust . bieParameterSet) (birResults bir)

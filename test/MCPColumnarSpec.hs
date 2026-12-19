@@ -106,7 +106,7 @@ mkEntry pid name fu setName total inds =
                 , lbrScoringUnits = M.singleton setName "µPts PEF"
                 , lbrScoringIndicators =
                     M.singleton setName $
-                        M.fromList [(k, ScoringIndicator k v) | (k, v) <- inds]
+                        M.fromList [(k, ScoringIndicator (M.findWithDefault k k (ssVariables pefSet)) v) | (k, v) <- inds]
                 , lbrScoringRows = M.empty
                 , lbrCutoffWaste = []
                 , lbrWithheld = []
@@ -231,6 +231,15 @@ spec = do
                         )
                     )
 
+        it "names each impact category key, with the unit its cells are in" $
+            KM.lookup (fromText "column_labels") km
+                `shouldBe` Just
+                    ( object
+                        [ "acd" .= object ["label" .= ("Acidification" :: Text), "unit" .= ("µPts PEF" :: Text)]
+                        , "cch" .= object ["label" .= ("Climate change" :: Text), "unit" .= ("µPts PEF" :: Text)]
+                        ]
+                    )
+
         it "packs each row as a flat array of scalars (no per-row functional_unit cell)" $ do
             let pidARow =
                     Array $
@@ -340,7 +349,7 @@ spec = do
                 Just (Array rs) -> case V.toList rs of
                     [Array a] ->
                         last (V.toList a)
-                            `shouldBe` object ["key" .= ("cch" :: Text), "label" .= ("cch" :: Text), "share_pct" .= (80.0 :: Double)]
+                            `shouldBe` object ["key" .= ("cch" :: Text), "label" .= ("Climate change" :: Text), "share_pct" .= (80.0 :: Double)]
                     other -> expectationFailure ("expected one row, got " <> show other)
                 other -> expectationFailure ("expected rows array, got " <> show other)
 

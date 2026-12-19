@@ -20,9 +20,10 @@ import Data.Aeson.Key (Key, fromText)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Either (isRight)
 import Data.Foldable (toList)
+import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust)
+import Data.Maybe (isJust, listToMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -573,6 +574,23 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
                     Array results <- KM.lookup "results" payload
                     pure [KM.member "cutoffInputs" o | Object o <- toList results]
             perMethod `shouldBe` Just [False]
+
+        it "open score_activity with every score, its name and its unit" $ do
+            payload <- mcp manager "score_activity" [("process_id", String pidR)]
+            let entries key = do
+                    Object scores <- KM.lookup "allScores" payload
+                    Array rows <- KM.lookup key scores
+                    pure (toList rows)
+                of' field row = do
+                    Object o <- Just row
+                    KM.lookup field o
+            (map (of' "name") <$> entries "scoringSets") `shouldBe` Just [Just (String "total")]
+            (map (of' "scoringSet") <$> entries "scoringSets") `shouldBe` Just [Just (String "Single")]
+            (map (\row -> map (`of'` row) ["name", "score", "unit"]) <$> entries "impactCategories")
+                `shouldBe` do
+                    Array results <- KM.lookup "results" payload
+                    pure [map (`of'` row) ["methodName", "score", "unit"] | row <- toList results]
+            listToMaybe (sort (KM.keys payload)) `shouldBe` Just "allScores"
 
         it "give each side of compare_impacts its own list" $ do
             reply <-

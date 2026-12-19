@@ -29,6 +29,7 @@ module API.MCP.Enrich (
 
     -- * payload slimming
     slimLCIAPanel,
+    allScores,
 
     -- * scoring_sets filter
     filterScoringSets,
@@ -54,6 +55,7 @@ import qualified Data.Aeson.Key as Key
 import Data.Aeson.KeyMap (KeyMap)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
+import qualified Data.Map as M
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -62,7 +64,7 @@ import Network.URI (escapeURIString, isUnreserved)
 import Numeric (showGFloat)
 import Types (mediumText)
 
-import API.Types (CutoffInput (..), GroupClassification (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupSpec (..), GroupsRequest (..), WithheldCutoffs (..))
+import API.Types (CutoffInput (..), GroupClassification (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupSpec (..), GroupsRequest (..), LCIABatchResult (..), LCIAResult (..), WithheldCutoffs (..))
 import Database.Cutoffs (Cutoffs (..))
 import Database.Manager (CollectionName (..))
 
@@ -233,6 +235,24 @@ slimLCIAPanel = overObject stripEntries
     cutoffInputsKey = fromText "cutoffInputs"
     withheldCutoffsKey = fromText "withheldCutoffs"
     basisKey = fromText "basis"
+
+{- | Every score of a panel with its name and unit, and nothing else: the
+impact categories, then the scores of the scoring sets asked for (all of them
+when none is named). Keys are written in alphabetical order, so under
+@allScores@ it opens the answer: a client that reads only the beginning of a
+long one still has every score.
+-}
+allScores :: [Text] -> LCIABatchResult -> Value
+allScores wantedSets panel =
+    object
+        [ "impactCategories" .= [object ["name" .= lrMethodName r, "score" .= lrScore r, "unit" .= lrUnit r] | r <- lbrResults panel]
+        , "scoringSets"
+            .= [ object ["scoringSet" .= set, "name" .= name, "score" .= score, "unit" .= M.lookup set (lbrScoringUnits panel)]
+               | (set, scores) <- M.toList (lbrScoringResults panel)
+               , null wantedSets || set `elem` wantedSets
+               , (name, score) <- M.toList scores
+               ]
+        ]
 
 -- ---------------------------------------------------------------------------
 -- scoring_sets filter
