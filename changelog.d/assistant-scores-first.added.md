@@ -1,0 +1,2 @@
+- Over MCP, `score_activity` opens with `allScores`: every impact category and every scoring set's score, each with its name and its unit. An assistant that reads only the beginning of a long answer now has all the scores, where it used to miss the last impact categories and the scoring sets.
+- Over MCP, `score_activities` says what each of its impact category columns is (`column_labels`): the category's name and the unit of its values, which is the scoring set's and not the category's own. A column such as `cch` could be taken for kilograms of CO₂.
