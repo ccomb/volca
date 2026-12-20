@@ -576,7 +576,7 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
             perMethod `shouldBe` Just [False]
 
         it "open score_activity with every score, its name and its unit" $ do
-            payload <- mcp manager "score_activity" [("process_id", String pidR)]
+            payload <- mcp manager "score_activity" [("process_id", String pidR), ("verbose", Bool True)]
             let entries key = do
                     Object scores <- KM.lookup "allScores" payload
                     Array rows <- KM.lookup key scores

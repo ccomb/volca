@@ -935,7 +935,7 @@ paramsToSchema ps =
                 .= object
                     [ "direction" .= stringField "resource (taken from the environment) | emission (released into it)"
                     , "amount" .= nullableNumberField "Amount exchanged, in the flow's own unit. Left out (or null) when you do not know it: the user is asked for it."
-                    , "flow" .= stringField "Id of a flow the database already has (from get_activity or search_flows)"
+                    , "flow" .= stringField "Id of a flow the database already has (from get_activity with verbose, or search_flows)"
                     , "name" .= stringField "Name of the flow instead, with its compartment and unit: the flow the database declares under them, or a new one when nothing does"
                     , "compartment" .= stringField "air | water | soil | natural resource"
                     , "subCompartment" .= stringField "Sub-compartment, e.g. \"low population density\". Part of what tells two flows of one name apart."
@@ -1904,9 +1904,12 @@ optionalBool key args = case KM.lookup (fromText key) args of
     Just (Bool b) -> Right (Just b)
     Just _ -> Left ("Parameter '" <> key <> "' must be true or false")
 
--- | Whether the call asks for the short form of the answer ("API.MCP.Brief").
+{- | Whether the answer takes its short form ("API.MCP.Brief"): unless the call
+asks for the whole record with @verbose@. A client over MCP is a model, which
+pays for every character and may read only the beginning of a long answer.
+-}
 briefAsked :: KeyMap Value -> Either Text Bool
-briefAsked = fmap (fromMaybe False) . optionalBool "brief"
+briefAsked = fmap (maybe True not) . optionalBool "verbose"
 
 {- | A list of processes with the address of their pages, once: a link in each
 row would weigh a third of it.

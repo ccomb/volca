@@ -1480,9 +1480,12 @@ pProcessId =
 pMethodId :: Param
 pMethodId = Param "method_id" "string" Required "Impact category UUID; over MCP its name or short key ('cch') too, as list_methods gives them"
 
--- | The short form of an answer, for an assistant that explains rather than edits.
-pBrief :: Text -> Param
-pBrief = Param "brief" "boolean" Optional
+{- | The whole record instead of the short form an answer takes by default over
+MCP, for an assistant that edits rather than explains. The text says what the
+short form is.
+-}
+pVerbose :: Text -> Param
+pVerbose shortForm = Param "verbose" "boolean" Optional ("True: the whole record. By default, the short form: " <> shortForm)
 
 {- | Optional collection disambiguator for the @method_id@-only tools. A method
 UUID is a hash of its name, so the same UUID can be loaded under several
@@ -1700,7 +1703,7 @@ params r = case r of
         , Param "exclude_location" "array" Optional "Locations to leave out: each removes every process located there or inside it. Blank ones are dropped."
         , Param "process" "array" Optional "Process IDs (activityUUID_productUUID) to list instead of searching, in the order given, through the geo, product, exact and classification filters; name and sort ignored. An ID not held is left out; a malformed one, or a bare activity UUID naming several processes, is refused."
         , pLimit "Max results (default 20)"
-        , pBrief "True: processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
+        , pVerbose "processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
         ]
     SearchFlows ->
         [ pDatabase
@@ -1713,7 +1716,7 @@ params r = case r of
         , Param "flow_id" "string" Required "Database flow UUID, as returned by search_flows"
         , Param "role" "string" Optional "producer | consumer | any (default)"
         , pLimit "Max processes listed (default 50)"
-        , pBrief "True: processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
+        , pVerbose "processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
         ]
     GetActivity ->
         [ pDatabase
@@ -1721,7 +1724,7 @@ params r = case r of
         , Param "exchange_type" "string" Optional "\"technosphere\" (products, inputs), \"biosphere\" (emissions, resources), \"waste\" (residuals sent to treatment) or \"all\" (default)"
         , Param "is_input" "boolean" Optional "True: inputs only; false: outputs only; omitted: both. Combines with exchange_type."
         , Param "flow" "string" Optional "Flow name or synonym, read as search_flows does: every word, case-blind, any order, punctuation optional"
-        , pBrief "True: what describes the process, then its lines in groups, what it makes and uses before what it emits; past a number of them, 'countsNotListed' counts the others: filter to read them. Comments come with 'flow'. Without selectors, formulas and uncertainty, which an edit needs."
+        , pVerbose "what describes the process, then its lines in groups, what it makes and uses before what it emits; past a number of them, 'countsNotListed' counts the others: filter to read them. Comments come with 'flow'. Without selectors, formulas and uncertainty: ask verbose before an edit."
         ]
     Aggregate ->
         [ pDatabase
@@ -1811,7 +1814,7 @@ params r = case r of
         ]
     ListMethods ->
         [ Param "collection" "string" Optional "Only this method collection's"
-        , pBrief "True: by method collection, each impact category's name, unit and short key, the two names the other tools take for it; no UUID."
+        , pVerbose "by method collection, each impact category's name, unit and short key, the two names the other tools take for it; no UUID."
         ]
     GetFlowMapping ->
         [ pDatabase
@@ -2017,7 +2020,7 @@ params r = case r of
         , Param "exchange_contributions" "boolean" Optional "True: each impact category's result lists what each of the process's lines adds ('exchangeContributions': position as get_activity numbers exchanges, contribution, share), largest first, summing to the score. Scoring-set scores not split. Not with 'substitutions'. Empty when the licence keeps detail or inventory to itself. Default false."
         , Param "top_flows" "integer" Optional "How many top contributing flows each impact category lists in 'topContributors' (default 5, or this engine's limit when lower). 0 leaves them out, for an answer a fraction of the size when get_contributing_flows gives the flows."
         , Param "method_id" "string" Optional "Details this impact category alone (name, short key or UUID): its flows, and its lines with exchange_contributions. The other scores stay in 'allScores'."
-        , pBrief "True: every score once, what it is for, its basis and its warnings; flows and lines only where method_id, top_flows or exchange_contributions ask for them, 'scoringShares' only for the scoring_sets named."
+        , pVerbose "every score once, what it is for, its basis and its warnings; flows and lines only where method_id, top_flows or exchange_contributions ask for them, 'scoringShares' only for the scoring_sets named."
         ]
     RunMonteCarlo ->
         [ pDatabase
@@ -2067,7 +2070,7 @@ params r = case r of
     EditExchanges ->
         [ pDatabase
         , pProcessId
-        , Param "remove" "array" Optional "Lines to drop, each by the selector get_activity gives: {kind, provider|flow, location?}; kind \"input\" or \"waste\" with the supplier's process_id (or flow id and location for a line naming no supplier), or \"biosphere\" with the flow id."
+        , Param "remove" "array" Optional "Lines to drop, each by the selector get_activity gives with verbose: {kind, provider|flow, location?}; kind \"input\" or \"waste\" with the supplier's process_id (or flow id and location for a line naming no supplier), or \"biosphere\" with the flow id."
         , Param "set_amounts" "array" Optional "Lines to restate: {select: {kind, provider|flow, location?}, amount, spread?, removeSpread?}. spread replaces the line's distribution, removeSpread: true drops it, neither keeps it scaled to the new amount. amount left out (or null) when you do not know it: the user is asked for it."
         , Param "add_inputs" "array" Optional "Consumed products to add: {provider, amount, unit?, comment?, spread?}, provider being the supplier process; the flow follows from it. amount left out (or null) when you do not know it: the user is asked for it."
         , Param "add_biosphere" "array" Optional "Emission and resource lines to add: {direction, amount, spread?} plus flow (an existing flow id) or name + compartment + unit, reaching the flow the database declares under them, new only when none does. amount left out (or null) when you do not know it: the user is asked for it."
