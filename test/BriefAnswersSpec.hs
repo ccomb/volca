@@ -161,7 +161,7 @@ spec = do
         atomically (modifyTVar' (dmLoadedMethods manager) (M.adjust (\c -> c{mcScoringSets = map (\n -> (keyed n [("cc", "Climate change")]){ssScores = M.singleton "total" "cc"}) ["A", "B"]}) collectionName))
         let args = [("process_ids", toArray [productD]), ("collection", String collectionName)]
         o <- reply manager "score_activities" args >>= either fail pure
-        (String "Climate change" `elem` rowsAt ["columns"] o, KM.member "scoring_set" o) `shouldBe` (True, False)
+        (String "scores" `elem` rowsAt ["columns"] o, KM.member "scoring_set" o) `shouldBe` (True, False)
         ranked <- reply manager "score_activities" (("summary_only", Bool True) : args)
         ranked `shouldSatisfy` not . isRight
 

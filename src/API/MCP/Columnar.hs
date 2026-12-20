@@ -136,7 +136,8 @@ batch is heterogeneous, the top-level field is dropped and a
 header reflects which shape was emitted.
 
 'OnCategories' leaves the scoring set out: no set, unit nor total, and one
-column per impact category, whose unit @column_labels@ gives.
+@scores@ cell holding every impact category's score under its name, whose unit
+@column_labels@ gives. Some thirty bare numbers in a row get read one column off.
 
 A row's @total@ cell is the @total@ score from @ssScores@ when present;
 otherwise null. An indicator cell is the @siValue@ of the matching entry
@@ -247,7 +248,7 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
         fixedColumns ++ case projection of
             OnScoringSet SummaryOnly _ -> ["total", "cutoffs", "dominant_indicator"]
             OnScoringSet EveryIndicator ss -> ["total", "cutoffs"] ++ indicatorKeys ss
-            OnCategories -> "cutoffs" : map lrMethodName categories
+            OnCategories -> ["cutoffs", "scores"]
     scoringUnit :: ScoringSet -> Text
     scoringUnit ss = case birResults bir of
         e : _ -> M.findWithDefault (ssUnit ss) (ssName ss) (lbrScoringUnits (bieImpacts e))
@@ -259,7 +260,6 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
         lbr = bieImpacts e
         totalRaw ss = M.lookup "total" (M.findWithDefault M.empty (ssName ss) (lbrScoringResults lbr))
         indicators ss = M.findWithDefault M.empty (ssName ss) (lbrScoringIndicators lbr)
-        scoreOf = M.fromList [(lrMethodId r, lrScore r) | r <- lbrResults lbr]
         fuCells
             | isHeterogeneous = [toJSON (rowFUOf e)]
             | otherwise = []
@@ -267,7 +267,7 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
         scoreCells = case projection of
             OnScoringSet SummaryOnly ss -> [toJSON (totalRaw ss), cutoffCell, dominantIndicatorCell (totalRaw ss) (indicators ss)]
             OnScoringSet EveryIndicator ss -> [toJSON (totalRaw ss), cutoffCell] ++ [toJSON (siValue <$> M.lookup k (indicators ss)) | k <- indicatorKeys ss]
-            OnCategories -> cutoffCell : [toJSON (M.lookup (lrMethodId c) scoreOf) | c <- categories]
+            OnCategories -> [cutoffCell, toJSON (M.fromList [(lrMethodName r, lrScore r) | r <- lbrResults lbr])]
         cells =
             [ toJSON (bieActivityName e)
             , toJSON (bieProcessId e)

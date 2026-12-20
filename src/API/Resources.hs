@@ -1198,8 +1198,8 @@ description r = case r of
         \'functional_unit' ({amount: 1, unit, product}: every score is for one \
         \unit of the reference product) top-level when all rows share it, else \
         \a column holding that object per row. No scoring set named among \
-        \several: no 'total', one column per impact category in its own unit, \
-        \to compare processes category by category. Unresolved IDs: not_found / \
+        \several: no 'total', one 'scores' cell per process giving each impact \
+        \category's score by name, in its own unit (column_labels). Unresolved IDs: not_found / \
         \invalid; refused allocation: unscorable; no solver answer (a loop \
         \consuming all it makes): unsolvable, one line per reason with its \
         \process_ids; a chain reaching inputs only a database not loaded would \

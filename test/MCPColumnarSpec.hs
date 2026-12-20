@@ -271,10 +271,10 @@ spec = do
         let entry = mkEntry "pidA" "oak forestry, RoW" wood "PEF" 10.0 []
             onCategories = entry{bieImpacts = (bieImpacts entry){lbrResults = [(lciaResult wood){lrMethodName = "Climate change", lrScore = 2.5}]}}
             Object km = toColumnarBatch Nothing "ei" "EF31" OnCategories emptyBir{birResults = [onCategories]}
-        it "gives each category a column in its own unit, and no total" $ do
-            KM.lookup (fromText "columns") km `shouldBe` Just (toJSON ["activity_name", "process_id", "cutoffs", "Climate change" :: Text])
+        it "names each category's score, in its own unit, and gives no total" $ do
+            KM.lookup (fromText "columns") km `shouldBe` Just (toJSON ["activity_name", "process_id", "cutoffs", "scores" :: Text])
             KM.lookup (fromText "column_labels") km `shouldBe` Just (object ["Climate change" .= object ["label" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]])
-            KM.lookup (fromText "rows") km `shouldBe` Just (toJSON [[String "oak forestry, RoW", String "pidA", Number 0, Number 2.5]])
+            KM.lookup (fromText "rows") km `shouldBe` Just (toJSON [[String "oak forestry, RoW", String "pidA", Number 0, object ["Climate change" .= (2.5 :: Double)]]])
         it "names no scoring set" $
             map (\k -> KM.member (fromText k) km) ["scoring_set", "scoring_unit", "reading_notice"] `shouldBe` [False, False, False]
 
