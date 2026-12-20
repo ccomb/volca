@@ -1,0 +1,196 @@
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | The short form of the answers an assistant reads most, which a call asks
+for with @brief@. A whole process, or a whole panel, is written to be edited or
+computed with; an assistant that only explains one pays for every field it
+does not read, and is cut off before the end of a long answer.
+
+What is left out is either said once elsewhere in the same answer or counted.
+-}
+module API.MCP.Brief (
+    -- * Lists of processes
+    briefProcesses,
+
+    -- * One process
+    Comments (..),
+    briefActivity,
+    briefLineLimit,
+
+    -- * Scores
+    briefPanel,
+
+    -- * Impact categories
+    briefCategories,
+) where
+
+import API.MCP.CategoryName (categoryKeys)
+import API.MCP.Enrich (overArray, overObject)
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..))
+import Data.Aeson (Value (..), object, toJSON, (.=))
+import Data.Aeson.Key (fromText)
+import qualified Data.Aeson.Key as Key
+import Data.Aeson.KeyMap (KeyMap)
+import qualified Data.Aeson.KeyMap as KM
+import Data.Containers.ListUtils (nubOrd)
+import Data.Indexing (groupInOrder)
+import Data.List (sortOn)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.Map as M
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Vector as V
+import Method.Types (Method (..), MethodCollection (..))
+import Types (BioDirection (..), Exchange (..), TechRole (..), exchangeAmount)
+
+{- | Without the fields that state nothing: null, an empty text, list or object,
+at any depth.
+-}
+withoutEmpties :: Value -> Value
+withoutEmpties = overObject (KM.filter (not . statesNothing) . KM.map withoutEmpties) . overArray withoutEmpties
+
+statesNothing :: Value -> Bool
+statesNothing = \case
+    Null -> True
+    String t -> T.null t
+    Array v -> V.null v
+    Object o -> KM.null o
+    Number _ -> False
+    Bool _ -> False
+
+without :: [Text] -> KeyMap Value -> KeyMap Value
+without keys o = foldr (KM.delete . fromText) o keys
+
+{- | A process as a list names it. The dataset block and the source's own type
+serve an edit; one product in the block, or all of it allocated to this one, is
+what a reader expects unless told otherwise.
+-}
+briefProcess :: Value -> Value
+briefProcess = withoutEmpties . overObject (dropWhen "blockProducts" 1 . dropWhen "allocationPercent" 100 . without ["block", "nativeType"])
+  where
+    dropWhen :: Text -> Double -> KeyMap Value -> KeyMap Value
+    dropWhen key usual = KM.filterWithKey (\k v -> Key.toText k /= key || v /= toJSON usual)
+
+-- | An answer listing processes under this key, each in its short form.
+briefProcesses :: Text -> Value -> Value
+briefProcesses key = overObject (KM.mapWithKey (\k -> if Key.toText k == key then overArray briefProcess else id))
+
+-- | Whether the lines of a short process carry the comment their dataset wrote on them.
+data Comments = WithComments | WithoutComments
+    deriving (Eq, Show)
+
+{- | What a line is to its process, in the order a short answer lists them: what
+it makes and uses before what it emits, since the emissions are the many.
+-}
+data LineGroup = Products | Inputs | AvoidedProducts | Waste | Resources | Emissions
+    deriving (Eq, Ord, Enum, Bounded, Show)
+
+groupKey :: LineGroup -> Text
+groupKey = \case
+    Products -> "products"
+    Inputs -> "inputs"
+    AvoidedProducts -> "avoidedProducts"
+    Waste -> "waste"
+    Resources -> "resources"
+    Emissions -> "emissions"
+
+-- | A treatment's reference is what it takes in, and stands with the products: it is what the amounts are for.
+groupOf :: Exchange -> LineGroup
+groupOf = \case
+    TechnosphereExchange{techRole = role} -> case role of
+        ReferenceProduct -> Products
+        Coproduct -> Products
+        ReferenceInput -> Products
+        AvoidedProduct -> AvoidedProducts
+        Input -> Inputs
+    WasteExchange{} -> Waste
+    BiosphereExchange{bioDirection = direction} -> case direction of
+        Resource -> Resources
+        Emission -> Emissions
+
+-- | The lines a short process lists at most; the others are counted by group.
+briefLineLimit :: Int
+briefLineLimit = 80
+
+{- | One process: what describes it, then its lines by group. Each line has its
+position, which names it in what each line adds to a score.
+-}
+briefActivity :: Comments -> ActivityInfo -> Value
+briefActivity comments info =
+    object $
+        [ "activity" .= withoutEmpties (overObject (onlySharedBlock . without ["exchanges", "nativeType", "synonyms", "qualityRating"]) (toJSON activity))
+        , "exchanges" .= grouped listed
+        ]
+            ++ ["notListed" .= M.map length (grouped left) | not (null left)]
+  where
+    activity :: ActivityForAPI
+    activity = piActivity info
+
+    (listed, left) = splitAt briefLineLimit (sortOn (groupOf . ewuExchange) (pfaExchanges activity))
+
+    grouped :: [ExchangeWithUnit] -> M.Map Text (NonEmpty Value)
+    grouped rows = groupInOrder [(groupKey (groupOf (ewuExchange row)), line row) | row <- rows]
+
+    -- One product is the process itself, already named.
+    onlySharedBlock :: KeyMap Value -> KeyMap Value
+    onlySharedBlock = case pfaAllProducts activity of
+        _ : _ : _ -> KM.mapWithKey (\k -> if Key.toText k == "allProducts" then overArray briefProcess else id)
+        _ -> without ["allProducts"]
+
+    line :: ExchangeWithUnit -> Value
+    line row =
+        withoutEmpties . object $
+            [ "position" .= ewuPosition row
+            , "flow" .= ewuFlowName row
+            , "amount" .= exchangeAmount (ewuExchange row)
+            , "unit" .= ewuUnitName row
+            , "compartment" .= ewuCompartment row
+            , "supplierId" .= ewuTargetProcessId row
+            , "location" .= ewuTargetLocation row
+            , "wasteRole" .= ewuWasteRole row
+            ]
+                ++ ["supplier" .= ewuTargetActivityName row | ewuTargetActivityName row /= Just (ewuFlowName row)]
+                ++ ["comment" .= ewuExComment row | comments == WithComments]
+
+{- | A panel as 'API.MCP.Enrich.allScores' sums it up: the scores, what they are
+for and rest on, and every warning. The maps by scoring set repeat those
+scores; the cut-off inputs are named in the notice. A category keeps an entry
+only for what it details: its flows, its lines, what it may have missed.
+-}
+briefPanel :: Value -> Value
+briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["scoringIndicators", "scoringResults", "scoringRows", "scoringUnits", "availableNWsets", "cutoffInputs"])
+  where
+    detailed :: Key.Key -> Value -> Value
+    detailed key
+        | Key.toText key == "results" = \case
+            Array entries -> Array (V.filter (not . namesOnly) (V.map (withoutEmpties . overObject (KM.mapWithKey missed . without repeated)) entries))
+            other -> overArray id other
+        | otherwise = id
+
+    repeated :: [Text]
+    repeated = ["category", "damageCategory", "mappedFlows", "methodId", "normalizedScore", "weightedScore", "score", "unit"]
+
+    -- "more: 0" alone says that nothing was missed.
+    missed :: Key.Key -> Value -> Value
+    missed key
+        | Key.toText key == "probableMisses" = overObject (KM.filterWithKey (\k v -> Key.toText k /= "more" || v /= toJSON (0 :: Int)))
+        | otherwise = id
+
+    namesOnly :: Value -> Bool
+    namesOnly entry = entry == overObject (KM.filterWithKey (\k _ -> Key.toText k == "methodName")) entry
+
+{- | The impact categories by collection, each with the names that ask for it: a
+tool takes either in place of the identifier.
+-}
+briefCategories :: M.Map Text MethodCollection -> Value
+briefCategories collections =
+    object ["collections" .= [object ["collection" .= name, "categories" .= nubOrd (map (category (keysByName held)) (mcMethods held))] | (name, held) <- M.toList collections]]
+  where
+    keysByName :: MethodCollection -> M.Map Text (NonEmpty Text)
+    keysByName held = groupInOrder [(name, key) | (key, name) <- M.toList (categoryKeys held)]
+
+    category :: M.Map Text (NonEmpty Text) -> Method -> M.Map Text Text
+    category keys method =
+        M.fromList $
+            [("name", methodName method), ("unit", methodUnit method)]
+                ++ [("key", key) | Just (key :| _) <- [M.lookup (methodName method) keys]]

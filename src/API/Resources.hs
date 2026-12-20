@@ -1182,8 +1182,8 @@ description r = case r of
         \iteration number to get the share of iterations where one process \
         \scores lower than another."
     ScoreActivities ->
-        "LCA / ACV: rank N processes on one \
-        \scoring set, one call. Columnar JSON \
+        "LCA / ACV: compare or rank N processes, on every impact \
+        \category or on one scoring set, one call. Columnar JSON \
         \{scoring_set, scoring_unit, functional_unit?, columns, rows, not_found, \
         \invalid, unscorable, unsolvable, refused, cutoff_notice?, \
         \cutoff_inputs_by_process_id?, withheld_cutoffs_by_process_id?}. \
@@ -1197,9 +1197,9 @@ description r = case r of
         \(scored zero, listed in 'cutoff_inputs_by_process_id'). \
         \'functional_unit' ({amount: 1, unit, product}: every score is for one \
         \unit of the reference product) top-level when all rows share it, else \
-        \a column holding that object per row. No \
-        \per-impact-category scores: score_activity \
-        \gives them. Unresolved IDs: not_found / \
+        \a column holding that object per row. No scoring set named among \
+        \several: no 'total', one column per impact category in its own unit, \
+        \to compare processes category by category. Unresolved IDs: not_found / \
         \invalid; refused allocation: unscorable; no solver answer (a loop \
         \consuming all it makes): unsolvable, one line per reason with its \
         \process_ids; a chain reaching inputs only a database not loaded would \
@@ -1209,7 +1209,7 @@ description r = case r of
         \ranked. 'basis' once for all (see \
         \score_activity); a row's parameter set is a position in 'parameterSets'. \
         \Set that weighs (list_scoring_sets): quote 'reading_notice' with any \
-        \comparison. Method collection with several sets: pass scoring_sets: \
+        \comparison. Ranking on one of several sets: scoring_sets: \
         \[\"<one>\"]. 'parameter_sets': each process scored at each set, \
         \'parameter_set' column after 'process_id'."
             <> webUrlTip
@@ -1478,7 +1478,11 @@ pProcessId =
         "Process ID (activityUUID_productUUID format)"
 
 pMethodId :: Param
-pMethodId = Param "method_id" "string" Required "Impact category UUID"
+pMethodId = Param "method_id" "string" Required "Impact category UUID; over MCP its name or short key ('cch') too, as list_methods gives them"
+
+-- | The short form of an answer, for an assistant that explains rather than edits.
+pBrief :: Text -> Param
+pBrief = Param "brief" "boolean" Optional
 
 {- | Optional collection disambiguator for the @method_id@-only tools. A method
 UUID is a hash of its name, so the same UUID can be loaded under several
@@ -1647,7 +1651,7 @@ pScoringSetsFilter =
         "Scoring set names (list_scoring_sets). score_activity: keeps only these \
         \in scoringResults / scoringUnits / scoringIndicators. score_activities: \
         \the one set to rank on, one name, auto-picked when the method collection has \
-        \one. An unknown name fails, listing the names."
+        \one; several and none named, each impact category in its own unit. An unknown name fails, listing the names."
 
 -- | Opt-in summary mode for 'score_activities'.
 pSummaryOnly :: Param
@@ -1696,6 +1700,7 @@ params r = case r of
         , Param "exclude_location" "array" Optional "Locations to leave out: each removes every process located there or inside it. Blank ones are dropped."
         , Param "process" "array" Optional "Process IDs (activityUUID_productUUID) to list instead of searching, in the order given, through the geo, product, exact and classification filters; name and sort ignored. An ID not held is left out; a malformed one, or a bare activity UUID naming several processes, is refused."
         , pLimit "Max results (default 20)"
+        , pBrief "True: processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
         ]
     SearchFlows ->
         [ pDatabase
@@ -1708,6 +1713,7 @@ params r = case r of
         , Param "flow_id" "string" Required "Database flow UUID, as returned by search_flows"
         , Param "role" "string" Optional "producer | consumer | any (default)"
         , pLimit "Max processes listed (default 50)"
+        , pBrief "True: processes without their source's block and type, nor fields stating nothing; 'process_page' is the address of any of them."
         ]
     GetActivity ->
         [ pDatabase
@@ -1715,6 +1721,7 @@ params r = case r of
         , Param "exchange_type" "string" Optional "\"technosphere\" (products, inputs), \"biosphere\" (emissions, resources), \"waste\" (residuals sent to treatment) or \"all\" (default)"
         , Param "is_input" "boolean" Optional "True: inputs only; false: outputs only; omitted: both. Combines with exchange_type."
         , Param "flow" "string" Optional "Flow name or synonym, read as search_flows does: every word, case-blind, any order, punctuation optional"
+        , pBrief "True: what describes the process, then its first 80 lines by group (products, inputs, waste, resources, emissions), 'notListed' counting the others: filter to read them. Comments come with 'flow'. Without selectors, formulas and uncertainty, which an edit needs."
         ]
     Aggregate ->
         [ pDatabase
@@ -1802,7 +1809,10 @@ params r = case r of
         , Param "process_id" "string" Optional "The process whose parameters and named lines the formula reads; the database's parameters alone when absent"
         , Param "exchange" "integer" Optional "The line the formula would be written on, by its position among the process's exchanges as get_activity lists them"
         ]
-    ListMethods -> []
+    ListMethods ->
+        [ Param "collection" "string" Optional "Only this method collection's"
+        , pBrief "True: by collection, each category's name, unit and short key, the two names the other tools take for it; no UUID."
+        ]
     GetFlowMapping ->
         [ pDatabase
         , pMethodId
@@ -1832,7 +1842,7 @@ params r = case r of
     GetContributingFlows ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pScoringCollection
         , pLimit "Max flows to return, largest contribution first in absolute value (default 20; the cap of cover_percent, 100 when omitted)"
         , pCoverPercent
@@ -1843,7 +1853,7 @@ params r = case r of
     GetContributingActivities ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pScoringCollection
         , pLimit "Max processes to return, largest contribution first in absolute value (default 10; the cap of cover_percent, 100 when omitted)"
         , pCoverPercent
@@ -1860,7 +1870,7 @@ params r = case r of
     GetGroupMembers ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pScoringCollection
         , pAttribution
         , pGroups
@@ -1871,7 +1881,7 @@ params r = case r of
     GetGroupFlows ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pScoringCollection
         , pAttribution
         , pGroups
@@ -1882,7 +1892,7 @@ params r = case r of
     GetGroupSubstances ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pScoringCollection
         , pAttribution
         , pGroups
@@ -1891,7 +1901,7 @@ params r = case r of
     GetGroupCandidates ->
         [ pDatabase
         , pProcessId
-        , Param "method_id" "string" Required "UUID of the impact category"
+        , pMethodId
         , pCollection
         , pAttribution
         , pGroups
@@ -1956,11 +1966,11 @@ params r = case r of
     CompareImpacts ->
         [ Param "database_a" "string" Required "First database name"
         , Param "process_id_a" "string" Required "Process ID in database_a (activityUUID_productUUID format)"
-        , Param "method_id_a" "string" Required "Impact category UUID for the A side"
+        , Param "method_id_a" "string" Required "Impact category UUID for the A side; over MCP its name or short key too"
         , Param "collection_a" "string" Optional "Method collection for the A side; this instance's default method collection when omitted, which 'basis' names."
         , Param "database_b" "string" Required "Second database name"
         , Param "process_id_b" "string" Required "Process ID in database_b (activityUUID_productUUID format)"
-        , Param "method_id_b" "string" Required "Impact category UUID for the B side"
+        , Param "method_id_b" "string" Required "Impact category UUID for the B side; over MCP its name or short key too"
         , Param "collection_b" "string" Optional "Method collection for the B side; this instance's default method collection when omitted, which 'basis' names."
         , Param "top_flows" "integer" Optional "Per-side flow drill-down depth (default 10)"
         ]
@@ -1968,7 +1978,7 @@ params r = case r of
         [ pDatabase
         , pProcessId
         , Param "other_process_id" "string" Required "Process ID of the process to explain the base's score against (activityUUID_productUUID format)"
-        , Param "method" "string" Required "Impact category UUID, of the method collection; a scoring set's total is not split"
+        , Param "method" "string" Required "Impact category UUID, of the method collection (over MCP its name or short key too); a scoring set's total is not split"
         , Param "other_database" "string" Optional "Loaded database holding that process, when it is not this one"
         , Param "collection" "string" Optional "Method collection (list_methods) the impact category is read from. Left out, this tool takes this instance's default method collection when it carries the impact category, else the only loaded method collection that does; the REST route and pyvolca take only the latter, and refuse when several carry it. The answer's 'collection' names the method collection used."
         , pLimit "How many parts to list, largest first, one or more; the others are summed in 'others' (default 10 over MCP, 20 on the REST route)"
@@ -2006,6 +2016,8 @@ params r = case r of
         , pScoringSetsFilter
         , Param "exchange_contributions" "boolean" Optional "True: each impact category's result lists what each of the process's lines adds ('exchangeContributions': position as get_activity numbers exchanges, contribution, share), largest first, summing to the score. Scoring-set scores not split. Not with 'substitutions'. Empty when the licence keeps detail or inventory to itself. Default false."
         , Param "top_flows" "integer" Optional "How many top contributing flows each impact category lists in 'topContributors' (default 5, or this engine's limit when lower). 0 leaves them out, for an answer a fraction of the size when get_contributing_flows gives the flows."
+        , Param "method_id" "string" Optional "Details this impact category alone (name, short key or UUID): its flows, and its lines with exchange_contributions. The other scores stay in 'allScores'."
+        , pBrief "True: every score once, what it is for, its basis and its warnings; flows and lines only where method_id, top_flows or exchange_contributions ask for them, 'scoringShares' only for the scoring_sets named."
         ]
     RunMonteCarlo ->
         [ pDatabase

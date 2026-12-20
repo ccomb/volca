@@ -10,7 +10,7 @@ the live server.
 -}
 module MCPColumnarSpec (spec) where
 
-import API.MCP.Columnar (dominantIndicatorCell, resolveSingleScoringSet, toColumnarBatch)
+import API.MCP.Columnar (Detail (..), Projection (..), dominantIndicatorCell, resolveSingleScoringSet, toColumnarBatch)
 import API.Types (
     BasisMethods (..),
     BatchImpactsEntry (..),
@@ -163,7 +163,7 @@ spec = do
             alone = normalized{ssName = "Alone", ssScores = M.fromList [("acd_n", "acd")]}
             coefficient = summed{ssName = "Coefficient", ssScores = M.fromList [("total", "0.5 * acd + cch")]}
             grouped = summed{ssName = "Grouped", ssComputed = M.fromList [("g", "2 * acd + cch")], ssWeighting = M.fromList [("g", 1)], ssScores = M.fromList [("total", "g")]}
-            noticeOf set = case toColumnarBatch False Nothing "ei" "EF31" set emptyBir of
+            noticeOf set = case toColumnarBatch Nothing "ei" "EF31" (OnScoringSet EveryIndicator set) emptyBir of
                 Object km -> KM.lookup (fromText "reading_notice") km
                 _ -> Nothing
         it "takes a category counted otherwise than once, or normalized categories added up, for a value choice" $
@@ -190,7 +190,7 @@ spec = do
                     , birBasis = basis
                     , birReadingNotice = Nothing
                     }
-            Object km = toColumnarBatch False (Just "https://x") "ei" "EF31" pefSet bir
+            Object km = toColumnarBatch (Just "https://x") "ei" "EF31" (OnScoringSet EveryIndicator pefSet) bir
 
         it "uses snake_case top-level keys throughout" $ do
             KM.lookup (fromText "scoring_set") km `shouldBe` Just (String "PEF")
@@ -203,7 +203,7 @@ spec = do
 
         it "lists what the solver has no answer for once per reason and set, with the processes it holds back" $ do
             let loop = "Database 'ei' has no answer to this demand: the upstream processes reach \"left\" (FR)"
-                Object refused = toColumnarBatch False Nothing "ei" "EF31" pefSet bir{birUnsolvable = [UnsolvableEntry "pidC" Nothing loop, UnsolvableEntry "pidD" Nothing loop, UnsolvableEntry "pidC" (Just 1) loop]}
+                Object refused = toColumnarBatch Nothing "ei" "EF31" (OnScoringSet EveryIndicator pefSet) bir{birUnsolvable = [UnsolvableEntry "pidC" Nothing loop, UnsolvableEntry "pidD" Nothing loop, UnsolvableEntry "pidC" (Just 1) loop]}
             KM.lookup (fromText "unsolvable") refused
                 `shouldBe` Just
                     ( toJSON
@@ -267,6 +267,17 @@ spec = do
                 Just (Array rs) -> V.toList rs `shouldBe` [pidARow, pidBRow]
                 other -> expectationFailure ("expected rows array, got " <> show other)
 
+    describe "toColumnarBatch (on the impact categories)" $ do
+        let entry = mkEntry "pidA" "oak forestry, RoW" wood "PEF" 10.0 []
+            onCategories = entry{bieImpacts = (bieImpacts entry){lbrResults = [(lciaResult wood){lrMethodName = "Climate change", lrScore = 2.5}]}}
+            Object km = toColumnarBatch Nothing "ei" "EF31" OnCategories emptyBir{birResults = [onCategories]}
+        it "gives each category a column in its own unit, and no total" $ do
+            KM.lookup (fromText "columns") km `shouldBe` Just (toJSON ["activity_name", "process_id", "cutoffs", "Climate change" :: Text])
+            KM.lookup (fromText "column_labels") km `shouldBe` Just (object ["Climate change" .= object ["label" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]])
+            KM.lookup (fromText "rows") km `shouldBe` Just (toJSON [[String "oak forestry, RoW", String "pidA", Number 0, Number 2.5]])
+        it "names no scoring set" $
+            map (\k -> KM.member (fromText k) km) ["scoring_set", "scoring_unit", "reading_notice"] `shouldBe` [False, False, False]
+
     describe "toColumnarBatch (heterogeneous FU – the silent-misrepresentation fix)" $ do
         let bir =
                 BatchImpactsResponse
@@ -282,7 +293,7 @@ spec = do
                     , birBasis = basis
                     , birReadingNotice = Nothing
                     }
-            Object km = toColumnarBatch False (Just "https://x") "agri" "EF31" pefSet bir
+            Object km = toColumnarBatch (Just "https://x") "agri" "EF31" (OnScoringSet EveryIndicator pefSet) bir
 
         it "drops the top-level functional_unit field when rows disagree" $
             KM.lookup (fromText "functional_unit") km `shouldBe` Nothing
@@ -327,7 +338,7 @@ spec = do
                     , birBasis = basis
                     , birReadingNotice = Nothing
                     }
-            Object km = toColumnarBatch True (Just "https://x") "ei" "EF31" pefSet bir
+            Object km = toColumnarBatch (Just "https://x") "ei" "EF31" (OnScoringSet SummaryOnly pefSet) bir
 
         it "replaces per-indicator columns with a single dominant_indicator column" $
             KM.lookup (fromText "columns") km
@@ -367,7 +378,7 @@ spec = do
                     , birBasis = basis
                     , birReadingNotice = Nothing
                     }
-            Object km = toColumnarBatch False Nothing "ei" "EF31" pefSet bir
+            Object km = toColumnarBatch Nothing "ei" "EF31" (OnScoringSet EveryIndicator pefSet) bir
 
         it "drops the web_url column from the header" $
             KM.lookup (fromText "columns") km
@@ -401,7 +412,7 @@ spec = do
                 other -> expectationFailure ("expected rows array, got " <> show other)
 
     describe "toColumnarBatch (edge: empty results)" $ do
-        let Object km = toColumnarBatch False (Just "https://x") "ei" "EF31" pefSet emptyBir
+        let Object km = toColumnarBatch (Just "https://x") "ei" "EF31" (OnScoringSet EveryIndicator pefSet) emptyBir
 
         it "omits top-level functional_unit (nothing to hoist)" $
             KM.lookup (fromText "functional_unit") km `shouldBe` Nothing

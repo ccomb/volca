@@ -19,6 +19,8 @@ module API.MCP.Columnar (
     resolveSingleScoringSet,
 
     -- * Columnar projection
+    Detail (..),
+    Projection (..),
     toColumnarBatch,
 
     -- * Internals exported for tests
@@ -31,6 +33,7 @@ import API.Types (
     BatchImpactsResponse (..),
     FunctionalUnit,
     LCIABatchResult (..),
+    LCIAResult (..),
     RefusedEntry (..),
     ScoringIndicator (..),
     UnsolvableEntry (..),
@@ -98,6 +101,17 @@ resolveSingleScoringSet wantedNames configured = case wantedNames of
 -- Columnar projection
 -- ---------------------------------------------------------------------------
 
+-- | Whether a row says only which indicator dominates it, or gives them all.
+data Detail = SummaryOnly | EveryIndicator
+    deriving (Eq, Show)
+
+{- | What the columns of a batch hold: one scoring set's total and indicators, in
+its unit, or every impact category, each in its own.
+-}
+data Projection
+    = OnScoringSet Detail ScoringSet
+    | OnCategories
+
 {- | Project a 'BatchImpactsResponse' against one chosen 'ScoringSet' into
 the columnar JSON shape:
 
@@ -121,11 +135,14 @@ batch is heterogeneous, the top-level field is dropped and a
 @functional_unit@ column is appended to each row instead. The columns
 header reflects which shape was emitted.
 
+'OnCategories' leaves the scoring set out: no set, unit nor total, and one
+column per impact category, whose unit @column_labels@ gives.
+
 A row's @total@ cell is the @total@ score from @ssScores@ when present;
 otherwise null. An indicator cell is the @siValue@ of the matching entry
 in @lbrScoringIndicators[setName]@; missing keys land as null.
 
-With @summaryOnly = True@, the per-indicator columns collapse to a
+Under 'SummaryOnly', the per-indicator columns collapse to a
 single @dominant_indicator@ column carrying an object
 @{key, share_pct}@ -- the variable with the largest absolute share of
 the total. Useful for ranking large batches before drilling into one
@@ -135,12 +152,10 @@ When the base URL is 'Nothing' (backend-only deployment, no Elm SPA
 bundled), the @web_url@ column is dropped from both the header and
 every row -- emitting a column of dead links would be a silent lie.
 -}
-toColumnarBatch :: Bool -> Maybe Text -> Text -> Text -> ScoringSet -> BatchImpactsResponse -> Value
-toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
+toColumnarBatch :: Maybe Text -> Text -> Text -> Projection -> BatchImpactsResponse -> Value
+toColumnarBatch mBaseUrl dbName coll projection bir =
     object $
-        [ "scoring_set" .= ssName ss
-        , "scoring_unit" .= scoringUnit
-        , "columns" .= columns
+        [ "columns" .= columns
         , "rows" .= map entryRow (birResults bir)
         , "not_found" .= birNotFound bir
         , "invalid" .= birInvalid bir
@@ -149,13 +164,15 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
         , "refused" .= refused
         , "basis" .= birBasis bir
         ]
-            ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]]
+            ++ ( case projection of
+                    OnScoringSet _ ss -> ["scoring_set" .= ssName ss, "scoring_unit" .= scoringUnit ss] ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]]
+                    OnCategories -> []
+               )
             ++ ["refused_notice" .= refusedNotice | not (null refused)]
-            ++ ["column_labels" .= columnLabels | not summaryOnly]
+            ++ ["column_labels" .= columnLabels | not (M.null columnLabels)]
             ++ topLevelFU
             ++ cutoffPairs
   where
-    setName = ssName ss
     -- One line per reason and set, naming every process it holds back: a loop
     -- holds back all that reach it, under the one sentence.
     unsolvable :: [Value]
@@ -200,44 +217,57 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
     topLevelFU = case uniqueFUs of
         [fu] -> ["functional_unit" .= fu]
         _ -> []
-    indicatorKeys :: [Text]
-    indicatorKeys = M.keys (M.union (ssVariables ss) (ssComputed ss))
-    -- A key such as "cch" names nothing, and its values are the set's weighted ones, not the category's own unit.
+    indicatorKeys :: ScoringSet -> [Text]
+    indicatorKeys ss = M.keys (M.union (ssVariables ss) (ssComputed ss))
+    -- Every row is scored on the same collection, so the first one names the categories of all.
+    categories :: [LCIAResult]
+    categories = case birResults bir of
+        e : _ -> lbrResults (bieImpacts e)
+        [] -> []
     columnLabels :: M.Map Text Value
-    columnLabels = M.fromList [(k, object ["label" .= label, "unit" .= scoringUnit]) | (k, label) <- M.toList labels, k `elem` indicatorKeys]
-    labels :: M.Map Text Text
-    labels = M.unions (map (M.map siCategory . M.findWithDefault M.empty setName . lbrScoringIndicators . bieImpacts) (birResults bir))
+    columnLabels = case projection of
+        OnScoringSet SummaryOnly _ -> M.empty
+        -- A key such as "cch" names nothing, and its values are the set's weighted ones, not the category's own unit.
+        OnScoringSet EveryIndicator ss -> M.fromList [(k, labelled label (scoringUnit ss)) | (k, label) <- M.toList (labels ss), k `elem` indicatorKeys ss]
+        OnCategories -> M.fromList [(lrMethodName r, labelled (lrMethodName r) (lrUnit r)) | r <- categories]
+    labelled :: Text -> Text -> Value
+    labelled label unit = object ["label" .= label, "unit" .= unit]
+    labels :: ScoringSet -> M.Map Text Text
+    labels ss = M.unions (map (M.map siCategory . M.findWithDefault M.empty (ssName ss) . lbrScoringIndicators . bieImpacts) (birResults bir))
     webUrlCol = ["web_url" | isJust mBaseUrl]
     -- Only a batch scored at parameter sets has rows that differ by their set alone.
     atSets = any (isJust . bieParameterSet) (birResults bir)
     setCol = ["parameter_set" | atSets]
     fixedColumns :: [Text]
     fixedColumns
-        | isHeterogeneous = ["activity_name", "process_id"] ++ setCol ++ webUrlCol ++ ["functional_unit", "total", "cutoffs"]
-        | otherwise = ["activity_name", "process_id"] ++ setCol ++ webUrlCol ++ ["total", "cutoffs"]
+        | isHeterogeneous = ["activity_name", "process_id"] ++ setCol ++ webUrlCol ++ ["functional_unit"]
+        | otherwise = ["activity_name", "process_id"] ++ setCol ++ webUrlCol
     columns :: [Text]
-    columns
-        | summaryOnly = fixedColumns ++ ["dominant_indicator"]
-        | otherwise = fixedColumns ++ indicatorKeys
-    scoringUnit = case birResults bir of
-        e : _ -> M.findWithDefault (ssUnit ss) setName (lbrScoringUnits (bieImpacts e))
+    columns =
+        fixedColumns ++ case projection of
+            OnScoringSet SummaryOnly _ -> ["total", "cutoffs", "dominant_indicator"]
+            OnScoringSet EveryIndicator ss -> ["total", "cutoffs"] ++ indicatorKeys ss
+            OnCategories -> "cutoffs" : map lrMethodName categories
+    scoringUnit :: ScoringSet -> Text
+    scoringUnit ss = case birResults bir of
+        e : _ -> M.findWithDefault (ssUnit ss) (ssName ss) (lbrScoringUnits (bieImpacts e))
         [] -> ssUnit ss
     entryRow :: BatchImpactsEntry -> Value
     entryRow e = toJSON cells
       where
         urlCells = toJSON <$> maybeToList (scoreActivityWebUrl mBaseUrl dbName (bieProcessId e) coll)
         lbr = bieImpacts e
-        scoreMap = M.findWithDefault M.empty setName (lbrScoringResults lbr)
-        indMap = M.findWithDefault M.empty setName (lbrScoringIndicators lbr)
-        totalRaw = M.lookup "total" scoreMap
-        total = maybe Null toJSON totalRaw
+        totalRaw ss = M.lookup "total" (M.findWithDefault M.empty (ssName ss) (lbrScoringResults lbr))
+        indicators ss = M.findWithDefault M.empty (ssName ss) (lbrScoringIndicators lbr)
+        scoreOf = M.fromList [(lrMethodId r, lrScore r) | r <- lbrResults lbr]
         fuCells
             | isHeterogeneous = [toJSON (rowFUOf e)]
             | otherwise = []
-        tailCells
-            | summaryOnly = [dominantIndicatorCell totalRaw indMap]
-            | otherwise = map indVal indicatorKeys
-        indVal k = maybe Null (toJSON . siValue) (M.lookup k indMap)
+        cutoffCell = toJSON (cutoffCount lbr)
+        scoreCells = case projection of
+            OnScoringSet SummaryOnly ss -> [toJSON (totalRaw ss), cutoffCell, dominantIndicatorCell (totalRaw ss) (indicators ss)]
+            OnScoringSet EveryIndicator ss -> [toJSON (totalRaw ss), cutoffCell] ++ [toJSON (siValue <$> M.lookup k (indicators ss)) | k <- indicatorKeys ss]
+            OnCategories -> cutoffCell : [toJSON (M.lookup (lrMethodId c) scoreOf) | c <- categories]
         cells =
             [ toJSON (bieActivityName e)
             , toJSON (bieProcessId e)
@@ -245,8 +275,7 @@ toColumnarBatch summaryOnly mBaseUrl dbName coll ss bir =
                 ++ [toJSON (bieParameterSet e) | atSets]
                 ++ urlCells
                 ++ fuCells
-                ++ [total, toJSON (cutoffCount lbr)]
-                ++ tailCells
+                ++ scoreCells
 
 {- | Format the dominant indicator of a row as a @{key, label, share_pct}@
 object -- @label@ is the indicator's display name ('siCategory'), so clients
