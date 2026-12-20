@@ -116,6 +116,9 @@ spec = do
                 found preferred = categoryNamed (Unnamed preferred) "Climate change" loaded
             found (Just "EF") `shouldBe` Right (methodId (category 1 ""))
             either id (T.pack . show) (found Nothing) `shouldSatisfy` T.isInfixOf "Pass 'collection', one of EF, other"
+        it "counts names that differ by case alone as one name, which the collection tells apart" $ do
+            let loaded = M.fromList [("EF", footprint), ("other", footprint{mcMethods = [category 9 "Climate Change"]})]
+            either id (T.pack . show) (categoryNamed (Unnamed Nothing) "climate change" loaded) `shouldSatisfy` T.isInfixOf "Pass 'collection', one of EF, other"
 
     describe "the tools given a category by name" $ do
         let given method = KM.lookup "processes" <$> answer "get_contributing_activities" [("process_id", String productD), ("collection", String collectionName), ("method_id", String method)]

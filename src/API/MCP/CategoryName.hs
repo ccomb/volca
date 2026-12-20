@@ -11,9 +11,7 @@ module API.MCP.CategoryName (
 
 import API.Routes (CollectionAsk (..), collectionNotLoadedMessage)
 import Data.Containers.ListUtils (nubOrd)
-import Data.Foldable (toList)
 import Data.List (find)
-import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -55,15 +53,18 @@ categoryNamed ask asked loaded = case ask of
         _ -> namedIn loaded
   where
     namedIn :: M.Map Text MethodCollection -> Either Text UUID
-    namedIn scope = case M.toList (M.fromListWith (<>) [(readId r, r :| []) | r <- readings scope]) of
-        [(found, _)] -> Right found
+    namedIn scope = case nubOrd (map readId found) of
+        [one] -> Right one
         [] -> Left ("No impact category is named " <> asked <> ". " <> known scope)
-        several -> Left (asked <> " names several impact categories" <> apart (concatMap (toList . snd) several))
+        _ -> Left (asked <> " names several impact categories" <> apart found)
+      where
+        found :: [Reading]
+        found = readings scope
 
     -- What tells them apart: their names, else the collections that hold that one name, else their identifiers.
     apart :: [Reading] -> Text
-    apart found = case (nubOrd (map readName found), nubOrd (map readIn found)) of
-        (names@(_ : _ : _), _) -> ": " <> T.intercalate "; " names <> ". Pass the whole name of one."
+    apart found = case (nubOrd (map (folded . readName) found), nubOrd (map readIn found)) of
+        (_ : _ : _, _) -> ": " <> T.intercalate "; " (nubOrd (map readName found)) <> ". Pass the whole name of one."
         (_, held@(_ : _ : _)) -> " of that name. Pass 'collection', one of " <> T.intercalate ", " held <> "."
         _ -> " of that name. Pass the identifier of one: " <> T.intercalate ", " (nubOrd (map (UUID.toText . readId) found)) <> "."
 
@@ -80,7 +81,11 @@ categoryNamed ask asked loaded = case ask of
     someWords _ m = not (null (queryWords asked)) && all (`elem` queryWords (T.toLower (methodName m))) (queryWords (T.toLower asked))
 
     same :: Text -> Text -> Bool
-    same a b = T.toCaseFold (T.strip a) == T.toCaseFold (T.strip b)
+    same a b = folded a == folded b
+
+    -- Two names this makes equal are one name to whoever asks.
+    folded :: Text -> Text
+    folded = T.toCaseFold . T.strip
 
     known :: M.Map Text MethodCollection -> Text
     known scope = case M.toList scope of
