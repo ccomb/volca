@@ -25,7 +25,7 @@ module API.MCP.Brief (
 ) where
 
 import API.MCP.CategoryName (categoryKeys)
-import API.MCP.Enrich (overArray, overObject)
+import API.MCP.Enrich (overArray, overItems, overObject)
 import API.Types (ActivityForAPI (..), ActivityInfo (..), ExchangeWithUnit (..))
 import Data.Aeson (Value (..), object, toJSON, (.=))
 import Data.Aeson.Key (fromText)
@@ -33,6 +33,7 @@ import qualified Data.Aeson.Key as Key
 import Data.Aeson.KeyMap (KeyMap)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Containers.ListUtils (nubOrd)
+import Data.Foldable (toList)
 import Data.Indexing (groupInOrder)
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -49,16 +50,6 @@ at any depth.
 -}
 withoutEmpties :: Value -> Value
 withoutEmpties = overObject (KM.filter (not . statesNothing) . KM.map withoutEmpties) . overItems (V.filter (not . statesNothing) . V.map withoutEmpties)
-
--- | The elements of an array changed together; any other value as it is.
-overItems :: (V.Vector Value -> V.Vector Value) -> Value -> Value
-overItems f = \case
-    Array v -> Array (f v)
-    Object o -> Object o
-    String t -> String t
-    Number n -> Number n
-    Bool b -> Bool b
-    Null -> Null
 
 statesNothing :: Value -> Bool
 statesNothing = \case
@@ -124,24 +115,27 @@ briefLineLimit :: Int
 briefLineLimit = 75
 
 {- | One process: what describes it, then its lines by group. Each line has its
-position, which names it in what each line adds to a score. The counts of what is
-left out sort before the lines: a client that cuts a long answer still has them.
+position, which names it in what each line adds to a score. A client that cuts a
+long answer still has what comes first: the groups are a list because an object's
+keys are written in alphabetical order, emissions ahead of products, and the
+counts of what is left out sort before it.
 -}
 briefActivity :: Comments -> ActivityInfo -> Value
 briefActivity comments info =
     object $
         [ "activity" .= withoutEmpties (overObject (onlySharedBlock . without ["exchanges", "nativeType", "synonyms", "qualityRating"]) (toJSON activity))
-        , "exchanges" .= grouped listed
+        , "exchanges" .= [object ["group" .= groupKey group, "lines" .= map line rows] | (group, rows) <- grouped listed]
         ]
-            ++ ["countsNotListed" .= M.map length (grouped left) | not (null left)]
+            ++ ["countsNotListed" .= object [fromText (groupKey group) .= length rows | (group, rows) <- grouped left] | not (null left)]
   where
     activity :: ActivityForAPI
     activity = piActivity info
 
+    listed, left :: [ExchangeWithUnit]
     (listed, left) = splitAt briefLineLimit (sortOn (groupOf . ewuExchange) (pfaExchanges activity))
 
-    grouped :: [ExchangeWithUnit] -> M.Map Text (NonEmpty Value)
-    grouped rows = groupInOrder [(groupKey (groupOf (ewuExchange row)), line row) | row <- rows]
+    grouped :: [ExchangeWithUnit] -> [(LineGroup, [ExchangeWithUnit])]
+    grouped rows = [(group, toList held) | (group, held) <- M.toList (groupInOrder [(groupOf (ewuExchange row), row) | row <- rows])]
 
     -- One product is the process itself, already named.
     onlySharedBlock :: KeyMap Value -> KeyMap Value

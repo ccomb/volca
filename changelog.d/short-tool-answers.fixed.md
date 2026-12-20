@@ -1,1 +1,1 @@
-- Over MCP, a tool asked about a database that is not loaded names the loaded ones.
+- Over MCP, a tool that reads or scores a database names the loaded ones when that database is not loaded.

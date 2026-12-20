@@ -21,6 +21,7 @@ module API.BatchImpacts (
     runMonteCarlo,
     runScoreDifference,
     translateError,
+    LoadedNames (..),
 ) where
 
 import API.Routes (PanelAsk, activityLCIABatchH, batchImpactsH, collectionNotLoadedPrefix, computedQualityReportH, databaseNotLoadedPrefix, monteCarloH, postReducedModel)
@@ -51,9 +52,9 @@ data BatchError
       -}
       CollectionNotLoaded Text [Text]
     | {- | Database not loaded into the running engine. Carries the
-      requested name.
+      requested name and the names of the loaded ones.
       -}
-      DatabaseNotLoaded Text
+      DatabaseNotLoaded Text [Text]
     | {- | Process ID could not be resolved to an activity, or its
       format was rejected. Carries the verbatim engine message.
       -}
@@ -188,21 +189,20 @@ runBare dbm hosting action = do
         Right r -> pure (Right r)
         Left se -> Left <$> translateErrorIO dbm se
 
-{- | IO-flavoured translator: snapshot the loaded-collection names from the
-live TVar only when we actually need them (i.e. on a failure path) and
-hand them to the pure 'translateError'. On the happy path the TVar is
-not read at all.
+{- | IO-flavoured translator: snapshot the loaded names from the live TVars
+only when we actually need them (i.e. on a failure path) and hand them to
+the pure 'translateError'. On the happy path no TVar is read at all.
 -}
 translateErrorIO :: DatabaseManager -> ServerError -> IO BatchError
 translateErrorIO dbm se = do
-    avail <- loadedCollectionNames dbm
-    pure (translateError avail se)
+    loaded <- LoadedNames <$> (M.keys <$> readTVarIO (dmLoadedMethods dbm)) <*> (M.keys <$> readTVarIO (dmLoadedDbs dbm))
+    pure (translateError loaded se)
 
-{- | Snapshot of currently-loaded method collection names. Read lock-free
-from the live TVar; used to enrich 'CollectionNotLoaded' messages.
--}
-loadedCollectionNames :: DatabaseManager -> IO [Text]
-loadedCollectionNames dbm = M.keys <$> readTVarIO (dmLoadedMethods dbm)
+-- | What the engine holds now, for a refusal to name.
+data LoadedNames = LoadedNames
+    { lnCollections :: [Text]
+    , lnDatabases :: [Text]
+    }
 
 {- | Translate a Servant 'ServerError' back to the typed 'BatchError' sum.
 
@@ -214,14 +214,14 @@ second line ('API.Routes.collectionNotLoadedMessage'), so only its first
 line is the requested name. What actually guards that is 'BatchImpactsSpec',
 which writes a message with that function and parses it with this one.
 -}
-translateError :: [Text] -> ServerError -> BatchError
-translateError availableCollections se
+translateError :: LoadedNames -> ServerError -> BatchError
+translateError loaded se
     | code == 404
     , Just rest <- T.stripPrefix collectionNotLoadedPrefix body =
-        CollectionNotLoaded (T.takeWhile (/= '\n') rest) availableCollections
+        CollectionNotLoaded (T.takeWhile (/= '\n') rest) (lnCollections loaded)
     | code == 404
     , Just rest <- T.stripPrefix databaseNotLoadedPrefix body =
-        DatabaseNotLoaded rest
+        DatabaseNotLoaded rest (lnDatabases loaded)
     | code == 404 = ActivityResolutionFailed body
     | code == 400 = ActivityResolutionFailed body
     | code == 422 = Unprocessable body

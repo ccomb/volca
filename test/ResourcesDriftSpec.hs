@@ -56,7 +56,7 @@ type Divergence = (Text, Text)
 
 Nearly all of them: 'API.OpenApi.enrichParameters'
 matches on the name, so each of these is a description that reaches the
-published spec for nobody. Three separate causes, none of them a typo:
+published spec for nobody. The causes, none of them a typo:
 
   * __Path captures are named by Servant.__ The registry says @database@ and
     @process_id@; the route says @dbName@ and @processId@. Every capture on
@@ -67,11 +67,15 @@ published spec for nobody. Three separate causes, none of them a typo:
     'R.Param' records a name and a JSON-Schema type, not where the value rides.
   * __Query parameters disagree on spelling.__ @exclude_long_term@ against
     @exclude-long-term@, @query@ against @q@, @max_depth@ against @max-depth@.
+  * __Some parameters exist over MCP alone.__ @brief@, or the category
+    @score_activity@ details, shape an answer for an assistant; the route
+    serves the whole record.
 
-Pinned rather than fixed: the first two want the registry to record what kind
-of parameter each is, and the third changes the query parameters clients send.
-Both are their own decisions. Pinned so the list can only shrink, and so the
-next name that drifts is one this test names rather than one nobody counts.
+Pinned rather than fixed: captures and body fields want the registry to record
+what kind of parameter each is, and the spellings change the query parameters
+clients send. Both are their own decisions. A parameter of MCP alone is meant,
+and is added here with it. Pinned so that the next name that drifts is one this
+test names rather than one nobody counts.
 -}
 knownDivergences :: [Divergence]
 knownDivergences =

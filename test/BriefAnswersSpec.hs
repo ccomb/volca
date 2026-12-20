@@ -93,6 +93,10 @@ rowsAt path o = case at path (Object o) of
     Just (Array rows) -> toList rows
     _ -> []
 
+-- | A short process's lines in this group.
+linesOf :: Text -> Object -> [Value]
+linesOf group o = concat [rowsAt ["lines"] held | Object held <- rowsAt ["exchanges"] o, KM.lookup "group" held == Just (String group)]
+
 spec :: Spec
 spec = do
     describe "an impact category asked by name" $ do
@@ -111,7 +115,10 @@ spec = do
             let loaded = M.fromList [("EF", footprint), ("other", footprint{mcMethods = [category 9 "Climate change"]})]
                 found preferred = categoryNamed (Unnamed preferred) "Climate change" loaded
             found (Just "EF") `shouldBe` Right (methodId (category 1 ""))
-            found Nothing `shouldSatisfy` not . isRight
+            either id (T.pack . show) (found Nothing) `shouldSatisfy` T.isInfixOf "Pass 'collection', one of EF, other"
+        it "counts names that differ by case alone as one name, which the collection tells apart" $ do
+            let loaded = M.fromList [("EF", footprint), ("other", footprint{mcMethods = [category 9 "Climate Change"]})]
+            either id (T.pack . show) (categoryNamed (Unnamed Nothing) "climate change" loaded) `shouldSatisfy` T.isInfixOf "Pass 'collection', one of EF, other"
 
     describe "the tools given a category by name" $ do
         let given method = KM.lookup "processes" <$> answer "get_contributing_activities" [("process_id", String productD), ("collection", String collectionName), ("method_id", String method)]
@@ -120,14 +127,26 @@ spec = do
             given "climate change" `shouldReturn` byId
             given "cc" `shouldReturn` byId
 
+        it "link a factor's page by the category's identifier" $ do
+            o <- answer "get_characterization" [("collection", String collectionName), ("method_id", String "cc")]
+            let flow = T.concat $ take 1 [f | Just (String f) <- map (at ["flow_id"]) (rowsAt ["factors"] o)]
+            explained <- answer "explain_cf" [("collection", String collectionName), ("method_id", String "cc"), ("flow_id", String flow)]
+            [("/method/" <> methodIdText <> "/characterization/") `T.isInfixOf` url | Just (String url) <- [KM.lookup "web_url" explained]] `shouldBe` [True]
+        it "refuse, for a score difference, a name no category has with the names there are" $ do
+            manager <- managerUnder LicenceUnstated
+            let difference method = reply manager "explain_score_difference" [("process_id", String productD), ("other_process_id", String productD), ("collection", String collectionName), ("method", String method)]
+            unknown <- difference "noise"
+            either T.pack (const "") unknown `shouldSatisfy` T.isInfixOf "No impact category is named noise"
+
     describe "a short process" $ do
         it "groups its lines, each at its position, with a link to its page" $ do
             o <- answer "get_activity" [("process_id", String productD), ("brief", Bool True)]
             at ["activity", "processId"] (Object o) `shouldSatisfy` (/= Nothing)
             at ["activity", "exchanges"] (Object o) `shouldBe` Nothing
-            [(at ["flow"] line, at ["amount"] line, at ["unit"] line) | line <- rowsAt ["exchanges", "emissions"] o]
+            [(at ["flow"] line, at ["amount"] line, at ["unit"] line) | line <- linesOf "emissions" o]
                 `shouldBe` [(Just (String "Carbon dioxide, fossil"), Just (Number 2), Just (String "kg"))]
-            map (at ["position"]) (rowsAt ["exchanges", "products"] o) `shouldSatisfy` notElem Nothing
+            map (at ["position"]) (linesOf "products" o) `shouldSatisfy` notElem Nothing
+            map (at ["group"]) (rowsAt ["exchanges"] o) `shouldBe` map (Just . String) ["products", "emissions"]
             KM.lookup "countsNotListed" o `shouldBe` Nothing
             [T.isPrefixOf "https://x/db/sample/activity/" url | Just (String url) <- [at ["web_url"] (Object o)]] `shouldBe` [True]
         it "is the whole record unless asked short" $ do
@@ -169,6 +188,8 @@ spec = do
         manager <- managerUnder LicenceUnstated
         said <- reply manager "search_activities" [("database", String "simple")]
         either T.pack (const "") said `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
+        scored <- reply manager "score_activities" [("database", String "simple"), ("process_ids", toArray [productD]), ("collection", String collectionName)]
+        either T.pack (const "") scored `shouldSatisfy` T.isInfixOf "Loaded databases: sample"
   where
     toArray :: [Text] -> Value
     toArray = Array . foldMap (pure . String)

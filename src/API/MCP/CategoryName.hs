@@ -16,6 +16,7 @@ import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
+import qualified Data.UUID as UUID
 import Method.Types (Method (..), MethodCollection (..), ScoringSet (..))
 import Search.Normalize (queryWords)
 
@@ -29,6 +30,13 @@ categoryKeys held = M.mapMaybe agreed (M.unionsWith (<>) (map (M.map pure . ssVa
     agreed names = case nubOrd names of
         [one] -> Just one
         _ -> Nothing
+
+-- | A category the words may mean, and the collection holding it.
+data Reading = Reading
+    { readId :: UUID
+    , readName :: Text
+    , readIn :: Text
+    }
 
 {- | The category these words name among the loaded collections: by its whole
 name, else by its key, else by words only its name holds. Words several
@@ -45,17 +53,27 @@ categoryNamed ask asked loaded = case ask of
         _ -> namedIn loaded
   where
     namedIn :: M.Map Text MethodCollection -> Either Text UUID
-    namedIn scope = case M.toList (M.fromList (readings scope)) of
-        [(found, _)] -> Right found
+    namedIn scope = case nubOrd (map readId found) of
+        [one] -> Right one
         [] -> Left ("No impact category is named " <> asked <> ". " <> known scope)
-        several -> Left (asked <> " names several impact categories: " <> T.intercalate "; " (nubOrd (map snd several)) <> ". Pass the whole name of one.")
+        _ -> Left (asked <> " names several impact categories" <> apart found)
+      where
+        found :: [Reading]
+        found = readings scope
+
+    -- What tells them apart: their names, else the collections that hold that one name, else their identifiers.
+    apart :: [Reading] -> Text
+    apart found = case (nubOrd (map (folded . readName) found), nubOrd (map readIn found)) of
+        (_ : _ : _, _) -> ": " <> T.intercalate "; " (nubOrd (map readName found)) <> ". Pass the whole name of one."
+        (_, held@(_ : _ : _)) -> " of that name. Pass 'collection', one of " <> T.intercalate ", " held <> "."
+        _ -> " of that name. Pass the identifier of one: " <> T.intercalate ", " (nubOrd (map (UUID.toText . readId) found)) <> "."
 
     -- The first way of reading the words that finds a category is the one meant.
-    readings :: M.Map Text MethodCollection -> [(UUID, Text)]
+    readings :: M.Map Text MethodCollection -> [Reading]
     readings scope = concat (find (not . null) (map (`matching` scope) [wholeName, key, someWords]))
 
-    matching :: (MethodCollection -> Method -> Bool) -> M.Map Text MethodCollection -> [(UUID, Text)]
-    matching holds scope = [(methodId m, methodName m) | held <- M.elems scope, m <- mcMethods held, holds held m]
+    matching :: (MethodCollection -> Method -> Bool) -> M.Map Text MethodCollection -> [Reading]
+    matching holds scope = [Reading (methodId m) (methodName m) name | (name, held) <- M.toList scope, m <- mcMethods held, holds held m]
 
     wholeName, key, someWords :: MethodCollection -> Method -> Bool
     wholeName _ m = same (methodName m) asked
@@ -63,7 +81,11 @@ categoryNamed ask asked loaded = case ask of
     someWords _ m = not (null (queryWords asked)) && all (`elem` queryWords (T.toLower (methodName m))) (queryWords (T.toLower asked))
 
     same :: Text -> Text -> Bool
-    same a b = T.toCaseFold (T.strip a) == T.toCaseFold (T.strip b)
+    same a b = folded a == folded b
+
+    -- Two names this makes equal are one name to whoever asks.
+    folded :: Text -> Text
+    folded = T.toCaseFold . T.strip
 
     known :: M.Map Text MethodCollection -> Text
     known scope = case M.toList scope of

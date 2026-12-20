@@ -47,6 +47,7 @@ module API.MCP.Enrich (
     -- * Value combinators (exported for tests)
     overObject,
     overArray,
+    overItems,
 ) where
 
 import Control.Monad (mfilter)
@@ -88,8 +89,12 @@ overObject f = \case
 
 -- | Apply 'f' to each element of a JSON Array; pass any other shape through.
 overArray :: (Value -> Value) -> Value -> Value
-overArray f = \case
-    Array v -> Array (V.map f v)
+overArray f = overItems (V.map f)
+
+-- | Apply 'f' to the elements of a JSON Array together; pass any other shape through.
+overItems :: (V.Vector Value -> V.Vector Value) -> Value -> Value
+overItems f = \case
+    Array v -> Array (f v)
     Object km -> Object km
     String s -> String s
     Number n -> Number n
