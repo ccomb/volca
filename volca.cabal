@@ -146,6 +146,8 @@ library
                      , API.MethodEditHandlers
                      , API.MCP
                      , API.MCP.Enrich
+                     , API.MCP.Brief
+                     , API.MCP.CategoryName
                      , API.MCP.Columnar
                      , API.OpenApi
                      , API.Resources
@@ -402,6 +404,7 @@ test-suite lca-tests
                      , SwapLinksSpec
                      , MethodResolveSpec
                      , DefaultCollectionSpec
+                     , BriefAnswersSpec
                      , ChemSynonymsSpec
                      , SubstanceRegistrySpec
                      , SynonymDBSpec

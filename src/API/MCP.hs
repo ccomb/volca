@@ -63,8 +63,10 @@ import Impact.Substances (SubstanceContribution (..), bySubstance, substanceComp
 import qualified API.BatchImpacts as BI
 import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn)
 import API.JsonOptions (parseClosed)
-import API.MCP.Columnar (resolveSingleScoringSet, toColumnarBatch)
-import API.MCP.Enrich (addWebUrlMaybe, allScores, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
+import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses)
+import API.MCP.CategoryName (categoryNamed)
+import API.MCP.Columnar (Detail (..), Projection (..), resolveSingleScoringSet, toColumnarBatch)
+import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
@@ -1671,11 +1673,11 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.DeriveDatabase -> callDeriveDatabase dbManager mHosting rid args
     R.CreateDatabase -> callCreateDatabase dbManager mHosting rid args
     R.ListPresets -> callListPresets presets rid
-    R.SearchActivities -> withDb dbManager rid args $ callSearchActivities (DM.managerGeographies dbManager) presets rid args
+    R.SearchActivities -> withDb dbManager rid args $ callSearchActivities (DM.managerGeographies dbManager) presets mBaseUrl rid args
     R.SearchFlows -> withDb dbManager rid args $ callSearchFlows (DM.dmChemSynonyms dbManager) rid args
-    R.GetFlowActivities -> withDb dbManager rid args $ callGetFlowActivities rid args
+    R.GetFlowActivities -> withDb dbManager rid args $ callGetFlowActivities mBaseUrl rid args
     R.CountSearchMatches -> withDb dbManager rid args $ callCountSearchMatches (DM.managerGeographies dbManager) (DM.dmChemSynonyms dbManager) rid args
-    R.GetActivity -> withDb dbManager rid args $ callGetActivity licence (DM.dmChemSynonyms dbManager) rid args
+    R.GetActivity -> withDb dbManager rid args $ callGetActivity licence (DM.dmChemSynonyms dbManager) mBaseUrl rid args
     R.GetSupplyChain -> callGetSupplyChain dbManager presets rid args
     R.Aggregate -> withDb dbManager rid args $ callAggregate dbManager presets rid args
     R.GetInventory -> callGetInventory dbManager rid args
@@ -1684,7 +1686,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.GetReducedModel -> callGetReducedModel dbManager mHosting rid args
     R.GetFormulaLanguage -> pure (toolSuccessJson rid (toJSON formulaLanguage))
     R.CheckFormula -> withDb dbManager rid args $ callCheckFormula dbManager rid args
-    R.ListMethods -> callListMethods dbManager rid
+    R.ListMethods -> callListMethods dbManager rid args
     R.GetFlowMapping -> callGetFlowMapping dbManager rid args
     R.GetCharacterization -> callGetCharacterization dbManager rid args
     R.ExplainCF -> callExplainCF dbManager mBaseUrl rid args
@@ -1781,7 +1783,11 @@ runTool rid = fmap (either (toolError rid) id) . runExceptT
 -}
 requireDatabase :: DatabaseManager -> Text -> ExceptT Text IO LoadedDatabase
 requireDatabase dbManager dbName =
-    ExceptT $ maybe (Left ("Database not loaded: " <> dbName)) Right <$> getDatabase dbManager dbName
+    liftIO (getDatabase dbManager dbName) >>= \case
+        Just ld -> pure ld
+        Nothing -> do
+            loaded <- liftIO (M.keys <$> readTVarIO (dmLoadedDbs dbManager))
+            throwE ("Database not loaded: " <> dbName <> ". " <> (if null loaded then "None is loaded." else "Loaded databases: " <> T.intercalate ", " loaded <> "."))
 
 -- | Resolve a loaded method collection by name, refusing with the loaded ones named.
 requireCollection :: DatabaseManager -> Text -> ExceptT Text IO MethodCollection
@@ -1899,6 +1905,16 @@ optionalBool key args = case KM.lookup (fromText key) args of
     Just Null -> Right Nothing
     Just (Bool b) -> Right (Just b)
     Just _ -> Left ("Parameter '" <> key <> "' must be true or false")
+
+-- | Whether the call asks for the short form of the answer ("API.MCP.Brief").
+briefAsked :: KeyMap Value -> Either Text Bool
+briefAsked = fmap (fromMaybe False) . optionalBool "brief"
+
+{- | A list of processes with the address of their pages, once: a link in each
+row would weigh a third of it.
+-}
+processPages :: Maybe Text -> Text -> Value -> Value
+processPages mBaseUrl dbName = overObject (<> KM.fromList ["process_page" .= (base <> activityPath dbName "" <> "{processId}") | Just base <- [mBaseUrl]])
 
 -- | Read an optional number, refusing any other value rather than taking it for absent.
 optionalNumber :: Text -> KeyMap Value -> Either Text (Maybe Double)
@@ -2102,8 +2118,10 @@ classificationFilters presets args = do
     explicit <- explicitClassFilters args
     pure explicit{cfKept = fromPreset ++ cfKept explicit}
 
-callSearchActivities :: Geographies -> [ClassificationPreset] -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
-callSearchActivities geographies presets rid args (db, _) = runTool rid $ do
+callSearchActivities :: Geographies -> [ClassificationPreset] -> Maybe Text -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
+callSearchActivities geographies presets mBaseUrl rid args (db, _) = runTool rid $ do
+    brief <- except (briefAsked args)
+    dbName <- except (requireText "database" args)
     ClassificationFilters{cfKept = classifications, cfLeftOut = excluded} <- except (classificationFilters presets args)
     excludedNames <- except (parseArrayArg "exclude_name" Nothing args)
     excludedLocations <- except (parseArrayArg "exclude_location" Nothing args)
@@ -2128,7 +2146,7 @@ callSearchActivities geographies presets rid args (db, _) = runTool rid $ do
         if null processes
             then liftIO (Service.searchActivities geographies db sf) >>= liftShow
             else toJSON <$> liftService (Service.searchNamed geographies db sf processes)
-    pure (toolSuccessJson rid val)
+    pure . toolSuccessJson rid $ if brief then processPages mBaseUrl dbName (briefProcesses "results" val) else val
 
 callListClassifications :: RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
 callListClassifications rid args (db, _) =
@@ -2209,14 +2227,16 @@ callSearchFlows chemicals rid args (db, _) =
 emission emitted by hundreds of processes would otherwise answer a page an
 assistant cannot read to the end.
 -}
-callGetFlowActivities :: RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
-callGetFlowActivities rid args (db, _) = runTool rid $ do
+callGetFlowActivities :: Maybe Text -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
+callGetFlowActivities mBaseUrl rid args (db, _) = runTool rid $ do
+    brief <- except (briefAsked args)
+    dbName <- except (requireText "database" args)
     flowIdText <- except (requireText "flow_id" args)
     side <- except $ maybe (Left "role must be one of: producer | consumer | any") Right (parseProducerFilter (textArg "role" args))
     flow <- except $ maybe (Left ("No flow with id " <> flowIdText <> " in this database")) Right (lookupFlow db =<< UUID.fromText (T.strip flowIdText))
     let processes = Service.getActivitiesUsingFlow db side (flowKindId flow)
     pure $
-        toolSuccessJson rid $
+        toolSuccessJson rid . (if brief then processPages mBaseUrl dbName . briefProcesses "processes" else id) $
             object
                 [ "flow" .= flowKindName flow
                 , "kind" .= kindOfFlow flow
@@ -2224,8 +2244,9 @@ callGetFlowActivities rid args (db, _) = runTool rid $ do
                 , "processes" .= take (fromMaybe 50 (intArg "limit" args)) processes
                 ]
 
-callGetActivity :: Licence -> ChemSynonyms -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
-callGetActivity licence chemicals rid args (db, _) = runTool rid $ do
+callGetActivity :: Licence -> ChemSynonyms -> Maybe Text -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
+callGetActivity licence chemicals mBaseUrl rid args (db, _) = runTool rid $ do
+    brief <- except (briefAsked args)
     dbName <- except (requireText "database" args)
     pid <- except (requireText "process_id" args)
     _ <- except validatedExchangeType
@@ -2239,7 +2260,7 @@ callGetActivity licence chemicals rid args (db, _) = runTool rid $ do
         Error _
             -- Unread, its amounts cannot be taken out, so it is not handed over.
             | not (granted licence ReadInventory) -> toolError rid "Could not read this process's exchanges to withhold their amounts"
-            | noFilters -> toolSuccessJson rid val
+            | noFilters && not brief -> toolSuccessJson rid val
             | otherwise -> toolError rid "Could not read this process's exchanges, so the filters asked for could not be applied"
         Success ai ->
             -- Single resolve: take the activity name from the 'ActivityInfo'
@@ -2248,7 +2269,10 @@ callGetActivity licence chemicals rid args (db, _) = runTool rid $ do
                 kept
                     | noFilters = ai
                     | otherwise = ai{piActivity = (piActivity ai){pfaExchanges = keptExchanges (pfaExchanges (piActivity ai))}}
-                payload = toJSON (Service.withholdExchangeAmounts dbName licence kept)
+                allowed = Service.withholdExchangeAmounts dbName licence kept
+                payload
+                    | brief = addWebUrlMaybe ((<> activityPath dbName (pfaProcessId (piActivity ai))) <$> mBaseUrl) (briefActivity (if isJust flowFilter then WithComments else WithoutComments) allowed)
+                    | otherwise = toJSON allowed
              in toolSuccessJson rid (attach payload)
   where
     exchangeType = textArg "exchange_type" args
@@ -3051,10 +3075,15 @@ subArgs suffix args = do
                 Just v -> Right v
                 Nothing -> Left ("Missing required parameter: " <> suffixed)
 
-callListMethods :: DatabaseManager -> RequestId -> IO Value
-callListMethods dbManager rid = do
-    loadedMethods <- DM.getLoadedMethods dbManager
-    return $ toolSuccessJson rid $ object ["methods" .= map methodSummary loadedMethods]
+callListMethods :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callListMethods dbManager rid args = runTool rid $ do
+    brief <- except (briefAsked args)
+    asked <- except (optionalText "collection" args)
+    collections <- maybe (liftIO (readTVarIO (dmLoadedMethods dbManager))) (\name -> M.singleton name <$> requireCollection dbManager name) asked
+    pure . toolSuccessJson rid $
+        if brief
+            then briefCategories collections
+            else object ["methods" .= [methodSummary (name, m) | (name, held) <- M.toList collections, m <- mcMethods held]]
 
 {- | Supplier-gap report: what is still unsupplied after cross-DB linking.
 Same wire shape as the REST endpoint ('gapReportOn'), so both surfaces
@@ -3633,16 +3662,16 @@ mkMcpCrossDBEntry dbManager rootDbName mBaseUrl view unitDB score Ranked{rkRow =
             ]
                 ++ webUrlPair
 
-{- | Resolve a method UUID (raw text) to its collection name and 'Method', in
-the collection asked. Thin IO edge over 'selectMethod'.
+{- | Resolve an impact category, by its UUID or by what 'categoryNamed' reads, to
+its collection name and 'Method', in the collection asked. Thin IO edge over
+'selectMethod'.
 -}
 resolveMethod :: DatabaseManager -> CollectionAsk -> Text -> IO (Either Text (DM.CollectionName, Method))
-resolveMethod dbManager ask methodIdText =
-    case UUID.fromText methodIdText of
-        Nothing -> return $ Left "Invalid impact category UUID format"
-        Just uuid ->
-            bimap methodRefusalMessage (first DM.CollectionName) . selectMethod ask uuid
-                <$> DM.getLoadedMethods dbManager
+resolveMethod dbManager ask asked = do
+    collections <- readTVarIO (dmLoadedMethods dbManager)
+    pure $ do
+        uuid <- maybe (categoryNamed ask asked collections) Right (UUID.fromText (T.strip asked))
+        bimap methodRefusalMessage (first DM.CollectionName) (selectMethod ask uuid [(name, m) | (name, held) <- M.toList collections, m <- mcMethods held])
 
 {- | What a tool does when the call names no method collection and several
 could serve. Only a tool whose answer names the collection it scored with
@@ -3736,7 +3765,7 @@ loadLcaRequest dbManager whenUnnamed args = do
             { lrDbName = dbName
             , lrLoaded = ld
             , lrResolved = ResolvedActivity pidText pid act functionalUnit
-            , lrMethodIdText = methodIdText
+            , lrMethodIdText = UUID.toText (methodId method)
             , lrCollection = col
             , lrMethod = method
             }
@@ -4181,13 +4210,17 @@ callScoreActivity dbManager mHosting mBaseUrl rid args =
         values <- except (parseArrayArg "parameters" Nothing args :: Either Text [ParameterValue])
         wantedSets <- except (parseArrayArg "scoring_sets" Nothing args :: Either Text [Text])
         coll <- scoringCollection dbManager wantedSets args
+        brief <- except (briefAsked args)
+        asked <- except (optionalText "method_id" args)
+        detailed <- traverse (fmap (methodId . snd) . ExceptT . resolveMethod dbManager (Named coll)) asked
         topFlows <- except (optionalWhole "top_flows" args)
+        _ <- requireDatabase dbManager dbName
         let ask =
                 PanelAsk
                     { paSubstitutions = if null subs && null values then Nothing else Just SubstitutionRequest{srSubstitutions = subs, srParameters = values}
                     , paLongTerm = longTermModeFromExclude (fromMaybe False (boolArg "exclude_long_term" args))
                     , paLines = scoreLinesFrom (boolArg "exchange_contributions" args)
-                    , paTopFlows = topFlows
+                    , paTopFlows = topFlows <|> (if brief && isNothing detailed then Just 0 else Nothing)
                     }
         res <- liftIO $ BI.runActivityLCIABatch dbManager mHosting dbName pidText coll ask
         case res of
@@ -4195,7 +4228,8 @@ callScoreActivity dbManager mHosting mBaseUrl rid args =
             Right lbr -> do
                 mActName <- liftIO $ lookupActivityName dbManager dbName pidText
                 mc <- requireCollection dbManager coll
-                names <- case nubOrd [ecPosition ec | r <- lbrResults lbr, ec <- lrExchangeContributions r] of
+                let shown = lbr{lbrResults = filter (\r -> maybe True (== lrMethodId r) detailed) (lbrResults lbr)}
+                names <- case nubOrd [ecPosition ec | r <- lbrResults shown, ec <- lrExchangeContributions r] of
                     [] -> pure M.empty
                     positions -> do
                         ld <- requireDatabase dbManager dbName
@@ -4205,14 +4239,14 @@ callScoreActivity dbManager mHosting mBaseUrl rid args =
                     shares = scoringShares (mcScoringSets mc) (lbrResults lbr)
                     panelFields =
                         ["allScores" .= allScores wantedSets lbr]
-                            <> ["scoringShares" .= shares | not (M.null shares)]
+                            <> ["scoringShares" .= shares | not (M.null shares), not (brief && null wantedSets)]
                             <> ["lineNames" .= M.mapKeys (T.pack . show) names | not (M.null names)]
                     enriched =
                         maybe id attachMarketHintByName mActName $
                             addWebUrlMaybe
                                 mTopUrl
-                                (withCutoffNotice (Cutoffs (lbrCutoffInputs lbr) (lbrWithheldCutoffs lbr) []) (overObject (<> KM.fromList panelFields) (slimLCIAPanel (toJSON lbr))))
-                except (toolSuccessJson rid <$> filterScoringSets (map ssName (mcScoringSets mc)) wantedSets enriched)
+                                (withCutoffNotice (Cutoffs (lbrCutoffInputs lbr) (lbrWithheldCutoffs lbr) []) (overObject (<> KM.fromList panelFields) (slimLCIAPanel (toJSON shown))))
+                except (toolSuccessJson rid . (if brief then briefPanel else id) <$> filterScoringSets (map ssName (mcScoringSets mc)) wantedSets enriched)
 
 {- | What each impact category weighs in every score of every set, by set then
 score, largest first in absolute value. A score that is no weighted sum, or
@@ -4285,15 +4319,15 @@ lookupActivityName dbManager dbName pidText = do
 
 Ranks N activities against every method in a collection in one
 solve of all their demands plus parallel characterization, then projects the
-result against a single 'ScoringSet' into a columnar JSON payload
-(@{scoringSet, scoringUnit, functionalUnit, columns, rows}@). The shape
+result against a single 'ScoringSet', or on every impact category, into a
+columnar JSON payload (@{scoringSet, scoringUnit, functionalUnit, columns, rows}@). The shape
 hoists the constant metadata once and packs each activity as a flat
 array of scalars -- typically ~6× smaller than a row-shaped JSON for a
 batch of 24+ activities. Unresolved process IDs land in
 @not_found@ \/ @invalid@, refused ones in @unscorable@ \/ @unsolvable@, and
 those whose chain reaches inputs no loaded database supplies in @refused@. The
-chosen scoring set is required to be
-unambiguous; see 'resolveSingleScoringSet' for the rules.
+set to rank on is never guessed: named, or the only one (see
+'resolveSingleScoringSet'); among several, none named gives each category.
 -}
 callScoreActivities :: DatabaseManager -> Maybe HostingConfig -> Maybe Text -> RequestId -> KeyMap Value -> IO Value
 callScoreActivities dbManager mHosting mBaseUrl rid args =
@@ -4308,11 +4342,14 @@ callScoreActivities dbManager mHosting mBaseUrl rid args =
         -- The set is chosen before the batch runs, so an unknown collection
         -- is refused here, by name, rather than read as one without sets.
         mc <- requireCollection dbManager coll
-        chosen <- except (resolveSingleScoringSet wantedSets (mcScoringSets mc))
+        projection <- case (wantedSets, mcScoringSets mc) of
+            ([], sets) | not summaryOnly && length sets /= 1 -> pure OnCategories
+            (_, sets) -> OnScoringSet (if summaryOnly then SummaryOnly else EveryIndicator) <$> except (resolveSingleScoringSet wantedSets sets)
+        _ <- requireDatabase dbManager dbName
         res <- liftIO $ BI.runBatchImpacts dbManager mHosting dbName coll Nothing ltMode pids parameterSets
         case res of
             Left e -> throwE (batchErrorMsg e)
-            Right bir -> pure (toolSuccessJson rid (toColumnarBatch summaryOnly mBaseUrl dbName coll chosen bir))
+            Right bir -> pure (toolSuccessJson rid (toColumnarBatch mBaseUrl dbName coll projection bir))
 
 -- | Handler for the 'run_monte_carlo' MCP tool: the REST route's answer, as it is.
 callRunMonteCarlo :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
@@ -4352,13 +4389,13 @@ callExplainScoreDifference dbManager mHosting rid args =
         limit <- except (optionalWhole "limit" args)
         excludeLongTerm <- except (optionalBool "exclude_long_term" args)
         open <- except (openedPair args)
-        coll <- categoryCollection dbManager method =<< except (optionalText "collection" args)
+        (category, coll) <- categoryCollection dbManager method =<< except (optionalText "collection" args)
         let ask =
                 DifferenceAsk
                     { daOtherProcess = otherPid
                     , daOtherDatabase = otherDb
                     , daCollection = coll
-                    , daCategory = method
+                    , daCategory = category
                     , daLimit = Just (fromMaybe 10 limit)
                     , daLongTerm = longTermModeFromExclude (fromMaybe False excludeLongTerm)
                     , daOpen = open
@@ -4366,17 +4403,19 @@ callExplainScoreDifference dbManager mHosting rid args =
         res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText ask
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
 
-{- | The collection that carries the category: the one named, else the
-instance's default when it carries it, else the only one that does. A name
-that is no id goes to the route as asked, which refuses a scoring set's total
-in its own sentence.
+{- | The category's id, and the collection that carries it: the one named, else
+the instance's default when it carries it, else the only one that does. A name
+that is no category's goes to the route as asked, which refuses a scoring set's
+total in its own sentence.
 -}
-categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO (Maybe Text)
-categoryCollection dbManager method mCol = case UUID.fromText method of
-    Nothing -> pure mCol
-    Just _ -> do
-        ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
-        Just . DM.unCollectionName . fst <$> ExceptT (resolveMethod dbManager ask method)
+categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO (Text, Maybe Text)
+categoryCollection dbManager asked mCol = do
+    ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
+    found <- liftIO (resolveMethod dbManager ask asked)
+    case (found, UUID.fromText asked) of
+        (Right (coll, method), _) -> pure (UUID.toText (methodId method), Just (DM.unCollectionName coll))
+        (Left _, Nothing) -> pure (asked, mCol)
+        (Left why, Just _) -> throwE why
 
 {- | The database and the process of each side of the @open@ argument, absent
 where it names none. A part's @open@ pasted as the answer gives it reads too:

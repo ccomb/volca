@@ -16,6 +16,7 @@ Callers stay free of wildcard patterns on the sum.
 module API.MCP.Enrich (
     -- * URL helpers
     encodeSegment,
+    activityPath,
     impactsPath,
     sensitivityPath,
     groupsPagePath,
@@ -108,7 +109,11 @@ is percent-encoded, so a name holding @/@ or @?@ does not fracture the path.
 -}
 activityPagePath :: Text -> Text -> Text -> CollectionName -> Text
 activityPagePath page dbName pidText coll =
-    "/db/" <> encodeSegment dbName <> "/activity/" <> encodeSegment pidText <> "/" <> page <> "/" <> encodeSegment (unCollectionName coll)
+    activityPath dbName pidText <> "/" <> page <> "/" <> encodeSegment (unCollectionName coll)
+
+-- | The page of a process.
+activityPath :: Text -> Text -> Text
+activityPath dbName pidText = "/db/" <> encodeSegment dbName <> "/activity/" <> encodeSegment pidText
 
 -- | The Impacts page; a fragment appended to it names the tab and the indicator.
 impactsPath :: Text -> Text -> CollectionName -> Text

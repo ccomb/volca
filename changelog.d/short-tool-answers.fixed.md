@@ -1,0 +1,1 @@
+- Over MCP, a tool asked about a database that is not loaded names the loaded ones.
