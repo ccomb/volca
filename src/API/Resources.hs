@@ -746,7 +746,8 @@ description r = case r of
         "LCA / ACV: one process in detail: \
         \name, location, exchanges, reference \
         \product, metadata, parameters its formulas read (own and database's), \
-        \input uncertainty. Amounts are as the process declares them, where \
+        \and, with verbose, each line's selector, formula and uncertainty, which an \
+        \edit needs. Amounts are as the process declares them, where \
         \computed tools are for 1 unit, the functional unit of their answer. \
         \exchange_type / is_input / flow filter exchanges. \
         \Metadata (description, documentation, source) comes with every filter; \
@@ -1147,7 +1148,8 @@ description r = case r of
         \by the process's own lines, to group into stages \
         \(ingredients, transport, packaging); 'lineNames' names each line \
         \by its position. 'allScores' opens the answer: every score with its \
-        \name and unit, the rest being detail. 'scoringShares': what each impact category weighs \
+        \name and unit, the rest being detail. 'scoringShares', for the \
+        \scoring_sets named or with verbose: what each impact category weighs \
         \in each weighted score, by set then score, largest first, signed \
         \'sharePct' beside 'absoluteSharePct' and 'cumulativeSharePct'. Inputs its \
         \publisher left unsupplied count as zero, in 'cutoffInputs'; \
@@ -1299,7 +1301,7 @@ description r = case r of
         \(synonyms, pedigree, coproducts). Inventory side only: \
         \input by its supplier's process_id, waste output by \
         \treatment process_id, emission or resource line by flow \
-        \id (get_activity); reference product and coproducts \
+        \id (get_activity with verbose); reference product and coproducts \
         \unreachable (they make the process what it is). Selector \
         \matching nothing: refused; matching several lines: all edited, count \
         \given. Formulas in the engine's language (get_formula_language; \
@@ -1401,7 +1403,7 @@ description r = case r of
         \of one's own (copy, upload or created empty), change, \
         \remove or add one characterization factor, or rescale or set every factor \
         \a selector reaches. 'op': set / remove name a factor by method_id \
-        \(list_methods), flow_id and location \
+        \(list_methods with verbose), flow_id and location \
         \(get_characterization or the impact category's factors), \
         \'value' (present value) choosing among several at that \
         \place; add names method_id and the whole factor; scale / set-all name a \
@@ -1416,7 +1418,7 @@ description r = case r of
         \'name' and 'unit' (optional 'impact_category', 'methodology'), starting \
         \with no factor (edit_method_factors adds them); import reads one impact \
         \category with its factors from 'csv'; rename, set-unit, remove name \
-        \'method_id' (list_methods). A rename carries along scoring sets and \
+        \'method_id' (list_methods with verbose). A rename carries along scoring sets and \
         \unregionalized impact categories naming it. Refused: \
         \a name in use, removing an impact category a scoring \
         \set weighs (set named), a malformed csv (each defect with its lines). \
@@ -1430,7 +1432,7 @@ description r = case r of
         \row of 'variable' (list_scoring_sets); set-formula of a computed \
         \'variable'; set-score a 'score' to a 'formula', remove-score. Row: \
         \{label, terms: [{methodId, coefficient}], normalization, weight, unit}, \
-        \impact categories by method_id (list_methods). \
+        \impact categories by method_id (list_methods with verbose). \
         \A weighted row joins the score \
         \summing the rows; other scores left alone. Refused, in a sentence: \
         \formula naming nothing the set holds, cycle, zero normalization, removing \
@@ -2018,7 +2020,7 @@ params r = case r of
         , pExcludeLongTerm
         , pScoringSetsFilter
         , Param "exchange_contributions" "boolean" Optional "True: each impact category's result lists what each of the process's lines adds ('exchangeContributions': position as get_activity numbers exchanges, contribution, share), largest first, summing to the score. Scoring-set scores not split. Not with 'substitutions'. Empty when the licence keeps detail or inventory to itself. Default false."
-        , Param "top_flows" "integer" Optional "How many top contributing flows each impact category lists in 'topContributors' (default 5, or this engine's limit when lower). 0 leaves them out, for an answer a fraction of the size when get_contributing_flows gives the flows."
+        , Param "top_flows" "integer" Optional "How many top contributing flows each impact category lists in 'topContributors' (default 5, or this engine's limit when lower; 0 in the short form unless method_id is given). 0 leaves them out, for an answer a fraction of the size when get_contributing_flows gives the flows."
         , Param "method_id" "string" Optional "Details this impact category alone (name, short key or UUID): its flows, and its lines with exchange_contributions. The other scores stay in 'allScores'."
         , pVerbose "every score once, what it is for, its basis and its warnings; flows and lines only where method_id, top_flows or exchange_contributions ask for them, 'scoringShares' only for the scoring_sets named."
         ]
@@ -2146,7 +2148,7 @@ params r = case r of
     EditMethodFactors ->
         [ Param "collection" "string" Required "Loaded method collection of one's own: a copy, an upload or one created empty"
         , Param "op" "string" Required "set, remove, add, scale or set-all"
-        , Param "method_id" "string" Optional "The impact category (from list_methods), for set, remove and add"
+        , Param "method_id" "string" Optional "The impact category's UUID (from list_methods with verbose), for set, remove and add"
         , Param "flow_id" "string" Optional "The factor's flow, for set and remove"
         , Param "location" "string" Optional "The factor's location, for set and remove; absent for a factor written for no location"
         , Param "value" "number" Optional "The factor's present value, for set and remove, when several factors answer at that place"
@@ -2158,7 +2160,7 @@ params r = case r of
     EditMethodCategories ->
         [ Param "collection" "string" Required "Loaded method collection of one's own: a copy, an upload or one created empty"
         , Param "op" "string" Required "add, import, rename, set-unit or remove"
-        , Param "method_id" "string" Optional "The impact category (from list_methods), for rename, set-unit and remove"
+        , Param "method_id" "string" Optional "The impact category's UUID (from list_methods with verbose), for rename, set-unit and remove"
         , Param "name" "string" Optional "The impact category's name, for add and rename"
         , Param "unit" "string" Optional "The impact category's unit, for add and set-unit"
         , Param "impact_category" "string" Optional "The group label the impact category carries; its own name when absent"

@@ -1,0 +1,1 @@
+- Over MCP, `search_activities`, `get_flow_activities`, `get_activity`, `score_activity` and `list_methods` answer in their short form unless the call asks for the whole record with `verbose: true`. A client that reads the fields of 0.21.0's answers, such as the selectors of a process's exchanges or the identifiers of `list_methods`, asks for `verbose`.
