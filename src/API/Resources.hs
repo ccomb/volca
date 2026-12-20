@@ -1721,7 +1721,7 @@ params r = case r of
         , Param "exchange_type" "string" Optional "\"technosphere\" (products, inputs), \"biosphere\" (emissions, resources), \"waste\" (residuals sent to treatment) or \"all\" (default)"
         , Param "is_input" "boolean" Optional "True: inputs only; false: outputs only; omitted: both. Combines with exchange_type."
         , Param "flow" "string" Optional "Flow name or synonym, read as search_flows does: every word, case-blind, any order, punctuation optional"
-        , pBrief "True: what describes the process, then its first 75 lines by group (products, inputs, waste, resources, emissions), 'countsNotListed' counting the others: filter to read them. Comments come with 'flow'. Without selectors, formulas and uncertainty, which an edit needs."
+        , pBrief "True: what describes the process, then its lines in groups, what it makes and uses before what it emits; past a number of them, 'countsNotListed' counts the others: filter to read them. Comments come with 'flow'. Without selectors, formulas and uncertainty, which an edit needs."
         ]
     Aggregate ->
         [ pDatabase
@@ -1811,7 +1811,7 @@ params r = case r of
         ]
     ListMethods ->
         [ Param "collection" "string" Optional "Only this method collection's"
-        , pBrief "True: by collection, each category's name, unit and short key, the two names the other tools take for it; no UUID."
+        , pBrief "True: by method collection, each impact category's name, unit and short key, the two names the other tools take for it; no UUID."
         ]
     GetFlowMapping ->
         [ pDatabase

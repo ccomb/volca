@@ -37,7 +37,7 @@ constructors and falls through to err500 for any other code.
 -}
 translateError' :: [Text] -> Int -> Text -> BatchError
 translateError' avail code body =
-    BI.translateError avail $ case code of
+    BI.translateError (BI.LoadedNames avail ["held"]) $ case code of
         400 -> err400{errBody = bodyBS}
         404 -> err404{errBody = bodyBS}
         422 -> err422{errBody = bodyBS}
@@ -62,7 +62,7 @@ spec = do
 
         it "maps 404 + 'Database not loaded: X' to DatabaseNotLoaded" $
             translateError' [] 404 "Database not loaded: agribalyse"
-                `shouldBe` DatabaseNotLoaded "agribalyse"
+                `shouldBe` DatabaseNotLoaded "agribalyse" ["held"]
 
         it "maps a bare 404 to ActivityResolutionFailed (verbatim body)" $
             translateError' [] 404 "Process not found"
@@ -87,7 +87,7 @@ spec = do
             -- LCIABatchResult has no Show instance, so we pattern-match
             -- rather than rely on 'shouldBe' over the whole Either.
             case res of
-                Left e -> e `shouldBe` DatabaseNotLoaded "no-such-db"
+                Left e -> e `shouldBe` DatabaseNotLoaded "no-such-db" []
                 Right _ -> expectationFailure "expected DatabaseNotLoaded; got a successful result"
 
     describe "runBatchImpacts (empty DatabaseManager)" $ do
@@ -95,5 +95,5 @@ spec = do
             dbm <- initDatabaseManager defaultConfig NoCache
             res <- runBatchImpacts dbm Nothing "no-such-db" "no-coll" Nothing IncludeLongTerm ["pidA", "pidB"] []
             case res of
-                Left e -> e `shouldBe` DatabaseNotLoaded "no-such-db"
+                Left e -> e `shouldBe` DatabaseNotLoaded "no-such-db" []
                 Right _ -> expectationFailure "expected DatabaseNotLoaded; got a successful result"

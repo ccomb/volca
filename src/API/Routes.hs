@@ -366,6 +366,11 @@ databaseNotLoadedPrefix = "Database not loaded: "
 collectionNotLoadedPrefix :: Text
 collectionNotLoadedPrefix = "Method collection not loaded: "
 
+-- | What a tool says of a database that is not loaded: the name asked for, then the ones that are.
+databaseNotLoadedMessage :: Text -> [Text] -> Text
+databaseNotLoadedMessage name loaded =
+    databaseNotLoadedPrefix <> name <> ". " <> if null loaded then "None is loaded." else "Loaded databases: " <> T.intercalate ", " loaded <> "."
+
 -- | Build the 404 body for a database that is not loaded.
 databaseNotLoadedBody :: Text -> BSL.ByteString
 databaseNotLoadedBody name = BSL.fromStrict (T.encodeUtf8 (databaseNotLoadedPrefix <> name))
@@ -1305,9 +1310,17 @@ collection asked or in any loaded one: refused before the name is read as an id.
 refuseScoringTotal :: Maybe Text -> Text -> AppM ()
 refuseScoringTotal mCollection category = do
     loaded <- liftIO . readTVarIO . dmLoadedMethods =<< asks aeDbManager
-    let sets = concatMap mcScoringSets (maybe (M.elems loaded) (\c -> toList (M.lookup c loaded)) mCollection)
-    when (any (\s -> ssName s == category || M.member category (ssScores s)) sets) $
+    when (namesScoringTotal mCollection category loaded) $
         badRequest "The difference is split for one impact category; a scoring set's total is not split."
+
+-- | Whether this is the name of a scoring set, or of one of its scores, in the collection asked or in any.
+namesScoringTotal :: Maybe Text -> Text -> M.Map Text MethodCollection -> Bool
+namesScoringTotal mCollection named loaded = any isIts (concatMap mcScoringSets scope)
+  where
+    scope :: [MethodCollection]
+    scope = maybe (M.elems loaded) (\c -> toList (M.lookup c loaded)) mCollection
+    isIts :: ScoringSet -> Bool
+    isIts s = ssName s == named || M.member named (ssScores s)
 
 -- | Whether a root's solution reaches a database, so its lines can be weighed on the root's path.
 reaches :: SharedSolver.CrossDBSolution -> Text -> Bool

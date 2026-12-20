@@ -258,12 +258,16 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
       where
         urlCells = toJSON <$> maybeToList (scoreActivityWebUrl mBaseUrl dbName (bieProcessId e) coll)
         lbr = bieImpacts e
+        totalRaw :: ScoringSet -> Maybe Double
         totalRaw ss = M.lookup "total" (M.findWithDefault M.empty (ssName ss) (lbrScoringResults lbr))
+        indicators :: ScoringSet -> M.Map Text ScoringIndicator
         indicators ss = M.findWithDefault M.empty (ssName ss) (lbrScoringIndicators lbr)
         fuCells
             | isHeterogeneous = [toJSON (rowFUOf e)]
             | otherwise = []
+        cutoffCell :: Value
         cutoffCell = toJSON (cutoffCount lbr)
+        scoreCells :: [Value]
         scoreCells = case projection of
             OnScoringSet SummaryOnly ss -> [toJSON (totalRaw ss), cutoffCell, dominantIndicatorCell (totalRaw ss) (indicators ss)]
             OnScoringSet EveryIndicator ss -> [toJSON (totalRaw ss), cutoffCell] ++ [toJSON (siValue <$> M.lookup k (indicators ss)) | k <- indicatorKeys ss]

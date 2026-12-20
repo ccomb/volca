@@ -68,7 +68,7 @@ import API.MCP.CategoryName (categoryNamed)
 import API.MCP.Columnar (Detail (..), Projection (..), resolveSingleScoringSet, toColumnarBatch)
 import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
-import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
+import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
 import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
@@ -1785,9 +1785,7 @@ requireDatabase :: DatabaseManager -> Text -> ExceptT Text IO LoadedDatabase
 requireDatabase dbManager dbName =
     liftIO (getDatabase dbManager dbName) >>= \case
         Just ld -> pure ld
-        Nothing -> do
-            loaded <- liftIO (M.keys <$> readTVarIO (dmLoadedDbs dbManager))
-            throwE ("Database not loaded: " <> dbName <> ". " <> (if null loaded then "None is loaded." else "Loaded databases: " <> T.intercalate ", " loaded <> "."))
+        Nothing -> throwE . databaseNotLoadedMessage dbName . M.keys =<< liftIO (readTVarIO (dmLoadedDbs dbManager))
 
 -- | Resolve a loaded method collection by name, refusing with the loaded ones named.
 requireCollection :: DatabaseManager -> Text -> ExceptT Text IO MethodCollection
@@ -3537,7 +3535,7 @@ callExplainCF dbManager mBaseUrl rid args = runTool rid $ do
             "/methods/"
                 <> encodeSegment (DM.unCollectionName collection)
                 <> "/method/"
-                <> methodIdText
+                <> UUID.toText (methodId method)
                 <> "/characterization/"
                 <> dbName
                 <> "?flow="
@@ -4185,7 +4183,7 @@ callCheckFormula dbManager rid args (db, _) = runTool rid $ do
 batchErrorMsg :: BI.BatchError -> Text
 batchErrorMsg err = case err of
     BI.CollectionNotLoaded name available -> collectionNotLoadedMessage name available
-    BI.DatabaseNotLoaded name -> "Database not loaded: " <> name
+    BI.DatabaseNotLoaded name loaded -> databaseNotLoadedMessage name loaded
     BI.ActivityResolutionFailed msg -> msg
     BI.Unprocessable msg -> msg
     BI.OtherBatchError code msg -> "HTTP " <> T.pack (show code) <> ": " <> msg
@@ -4214,7 +4212,6 @@ callScoreActivity dbManager mHosting mBaseUrl rid args =
         asked <- except (optionalText "method_id" args)
         detailed <- traverse (fmap (methodId . snd) . ExceptT . resolveMethod dbManager (Named coll)) asked
         topFlows <- except (optionalWhole "top_flows" args)
-        _ <- requireDatabase dbManager dbName
         let ask =
                 PanelAsk
                     { paSubstitutions = if null subs && null values then Nothing else Just SubstitutionRequest{srSubstitutions = subs, srParameters = values}
@@ -4345,7 +4342,6 @@ callScoreActivities dbManager mHosting mBaseUrl rid args =
         projection <- case (wantedSets, mcScoringSets mc) of
             ([], sets) | not summaryOnly && length sets /= 1 -> pure OnCategories
             (_, sets) -> OnScoringSet (if summaryOnly then SummaryOnly else EveryIndicator) <$> except (resolveSingleScoringSet wantedSets sets)
-        _ <- requireDatabase dbManager dbName
         res <- liftIO $ BI.runBatchImpacts dbManager mHosting dbName coll Nothing ltMode pids parameterSets
         case res of
             Left e -> throwE (batchErrorMsg e)
@@ -4389,13 +4385,13 @@ callExplainScoreDifference dbManager mHosting rid args =
         limit <- except (optionalWhole "limit" args)
         excludeLongTerm <- except (optionalBool "exclude_long_term" args)
         open <- except (openedPair args)
-        (category, coll) <- categoryCollection dbManager method =<< except (optionalText "collection" args)
+        category <- categoryCollection dbManager method =<< except (optionalText "collection" args)
         let ask =
                 DifferenceAsk
                     { daOtherProcess = otherPid
                     , daOtherDatabase = otherDb
-                    , daCollection = coll
-                    , daCategory = category
+                    , daCollection = caCollection category
+                    , daCategory = caCategory category
                     , daLimit = Just (fromMaybe 10 limit)
                     , daLongTerm = longTermModeFromExclude (fromMaybe False excludeLongTerm)
                     , daOpen = open
@@ -4403,19 +4399,26 @@ callExplainScoreDifference dbManager mHosting rid args =
         res <- liftIO . BI.runScoreDifference dbManager mHosting $ scoreDifferenceH dbName pidText ask
         either (throwE . batchErrorMsg) (pure . toolSuccessJson rid . toJSON) res
 
+-- | An impact category as the score-difference route takes it.
+data CategoryAsk = CategoryAsk
+    { caCategory :: Text
+    , caCollection :: Maybe Text
+    }
+
 {- | The category's id, and the collection that carries it: the one named, else
-the instance's default when it carries it, else the only one that does. A name
-that is no category's goes to the route as asked, which refuses a scoring set's
-total in its own sentence.
+the instance's default when it carries it, else the only one that does. A
+scoring set's total goes to the route as asked, which refuses it in its own
+sentence; a looser reading of its name would explain some category instead.
 -}
-categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO (Text, Maybe Text)
+categoryCollection :: DatabaseManager -> Text -> Maybe Text -> ExceptT Text IO CategoryAsk
 categoryCollection dbManager asked mCol = do
-    ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
-    found <- liftIO (resolveMethod dbManager ask asked)
-    case (found, UUID.fromText asked) of
-        (Right (coll, method), _) -> pure (UUID.toText (methodId method), Just (DM.unCollectionName coll))
-        (Left _, Nothing) -> pure (asked, mCol)
-        (Left why, Just _) -> throwE why
+    loaded <- liftIO (readTVarIO (dmLoadedMethods dbManager))
+    if namesScoringTotal mCol asked loaded
+        then pure (CategoryAsk asked mCol)
+        else do
+            ask <- liftIO (collectionAsk dbManager TakeTheDefault mCol)
+            (coll, method) <- ExceptT (resolveMethod dbManager ask asked)
+            pure (CategoryAsk (UUID.toText (methodId method)) (Just (DM.unCollectionName coll)))
 
 {- | The database and the process of each side of the @open@ argument, absent
 where it names none. A part's @open@ pasted as the answer gives it reads too:
