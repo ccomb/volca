@@ -404,7 +404,7 @@ spec = describe "a database at other values of its parameters" $ do
         manager <- scoringManager
         reply <-
             callTool anonymous manager [] Nothing Nothing noRequestId "score_activity" . KM.fromList $
-                [("database", String "bakery"), ("process_id", String (processIdText (aLoaf, pLoaf))), ("collection", String "model"), ("exchange_contributions", Bool True)]
+                [("database", String "bakery"), ("process_id", String (processIdText (aLoaf, pLoaf))), ("collection", String "model"), ("exchange_contributions", Bool True), ("verbose", Bool True)]
         let numbers = \case
                 Array rows -> [n | Object row <- V.toList rows, Just (Number n) <- [KM.lookup "sharePct" row]]
                 _ -> []

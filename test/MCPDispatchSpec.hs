@@ -517,7 +517,7 @@ spec = describe "MCP database load/unload tools" $ do
             resultText resp `shouldSatisfy` carriesTheFlow
 
         it "keeps its exchange in get_activity under that same query" $ do
-            resp <- callOnSampleWith "get_activity" [("process_id", emitter), ("flow", unpunctuated)]
+            resp <- callOnSampleWith "get_activity" [("process_id", emitter), ("flow", unpunctuated), ("verbose", Bool True)]
             -- The named exchange and nothing else: the activity also has its
             -- reference product, which an ignored filter would leave in.
             exchangeFlowNames resp `shouldBe` ["Carbon dioxide, fossil"]
@@ -538,7 +538,7 @@ spec = describe "MCP database load/unload tools" $ do
         it "filters nothing when the argument names no word" $ do
             inventory <- callOnSampleWith "get_inventory" [("process_id", emitter), ("flow", String "")]
             jsonField "shown_flows" inventory `shouldSatisfy` positiveNumber
-            activity <- callOnSampleWith "get_activity" [("process_id", emitter), ("flow", String " ")]
+            activity <- callOnSampleWith "get_activity" [("process_id", emitter), ("flow", String " "), ("verbose", Bool True)]
             exchangeFlowNames activity `shouldSatisfy` ((> 1) . length)
 
         it "states what the quantities of the inventory are for" $ do

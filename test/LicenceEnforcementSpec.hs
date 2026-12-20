@@ -142,9 +142,17 @@ spec = do
             reply <- callOn manager "get_contributing_flows" []
             errorText reply `shouldBe` Nothing
 
-        it "names an activity's exchanges without their amounts" $ do
+        it "gives a short activity without the amounts, saying why" $ do
             manager <- managerUnder inventoryKept
             o <- payload =<< callOn manager "get_activity" []
+            Just (Object activity) <- pure (KM.lookup "activity" o)
+            Just (Object withheld) <- pure (KM.lookup "withheld" activity)
+            KM.lookup "reason" withheld `shouldBe` Just (String "The licence of sample keeps the amounts of its exchanges to itself.")
+            T.pack (show (KM.lookup "lines" withheld, KM.lookup "exchanges" o)) `shouldSatisfy` (not . ("amount" `T.isInfixOf`))
+
+        it "names an activity's exchanges without their amounts" $ do
+            manager <- managerUnder inventoryKept
+            o <- payload =<< callOn manager "get_activity" [("verbose", Bool True)]
             Just (Object activity) <- pure (KM.lookup "activity" o)
             KM.lookup "exchanges" activity `shouldBe` Just (Array mempty)
             Just (Object withheld) <- pure (KM.lookup "withheld" activity)

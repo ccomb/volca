@@ -140,7 +140,7 @@ spec = do
 
     describe "a short process" $ do
         it "groups its lines, each at its position, with a link to its page" $ do
-            o <- answer "get_activity" [("process_id", String productD), ("brief", Bool True)]
+            o <- answer "get_activity" [("process_id", String productD)]
             at ["activity", "processId"] (Object o) `shouldSatisfy` (/= Nothing)
             at ["activity", "exchanges"] (Object o) `shouldBe` Nothing
             [(at ["flow"] line, at ["amount"] line, at ["unit"] line) | line <- linesOf "emissions" o]
@@ -149,29 +149,29 @@ spec = do
             map (at ["group"]) (rowsAt ["exchanges"] o) `shouldBe` map (Just . String) ["products", "emissions"]
             KM.lookup "countsNotListed" o `shouldBe` Nothing
             [T.isPrefixOf "https://x/db/sample/activity/" url | Just (String url) <- [at ["web_url"] (Object o)]] `shouldBe` [True]
-        it "is the whole record unless asked short" $ do
-            o <- answer "get_activity" [("process_id", String productD)]
+        it "is the whole record when asked verbose" $ do
+            o <- answer "get_activity" [("process_id", String productD), ("verbose", Bool True)]
             at ["activity", "exchanges"] (Object o) `shouldSatisfy` (/= Nothing)
 
     it "a short search gives what names each process, and the address of their pages once" $ do
-        o <- answer "search_activities" [("brief", Bool True)]
+        o <- answer "search_activities" []
         rowsAt ["results"] o `shouldSatisfy` not . null
         [key | Object row <- rowsAt ["results"] o, key <- ["block", "nativeType", "allocationBy"], KM.member key row] `shouldBe` []
         KM.lookup "process_page" o `shouldBe` Just (String "https://x/db/sample/activity/{processId}")
 
     describe "short scores" $ do
         it "give every score once, with what they are for and rest on" $ do
-            o <- answer "score_activity" [("process_id", String productD), ("collection", String collectionName), ("brief", Bool True)]
+            o <- answer "score_activity" [("process_id", String productD), ("collection", String collectionName)]
             map (at ["score"]) (rowsAt ["allScores", "impactCategories"] o) `shouldBe` [Just (Number 54)]
             map (at ["score"]) (rowsAt ["allScores", "scoringSets"] o) `shouldBe` [Just (Number 108)]
             map (`KM.member` o) ["functionalUnit", "basis", "web_url", "results", "scoringIndicators", "scoringShares"] `shouldBe` [True, True, True, False, False, False]
         it "detail the flows of the category asked" $ do
-            o <- answer "score_activity" [("process_id", String productD), ("collection", String collectionName), ("brief", Bool True), ("method_id", String "cc")]
+            o <- answer "score_activity" [("process_id", String productD), ("collection", String collectionName), ("method_id", String "cc")]
             [at ["methodName"] r | r <- rowsAt ["results"] o] `shouldBe` [Just (String "Climate change")]
             concat [rowsAt ["topContributors"] r | Object r <- rowsAt ["results"] o] `shouldSatisfy` not . null
 
     it "short categories carry the key that asks for each" $ do
-        o <- answer "list_methods" [("collection", String collectionName), ("brief", Bool True)]
+        o <- answer "list_methods" [("collection", String collectionName)]
         rowsAt ["collections"] o
             `shouldBe` [object ["collection" .= collectionName, "categories" .= [object ["key" .= ("cc" :: Text), "name" .= ("Climate change" :: Text), "unit" .= ("kg CO2 eq" :: Text)]]]]
 

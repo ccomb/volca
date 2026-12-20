@@ -67,7 +67,7 @@ published spec for nobody. The causes, none of them a typo:
     'R.Param' records a name and a JSON-Schema type, not where the value rides.
   * __Query parameters disagree on spelling.__ @exclude_long_term@ against
     @exclude-long-term@, @query@ against @q@, @max_depth@ against @max-depth@.
-  * __Some parameters exist over MCP alone.__ @brief@, or the category
+  * __Some parameters exist over MCP alone.__ @verbose@, or the category
     @score_activity@ details, shape an answer for an assistant; the route
     serves the whole record.
 
@@ -173,7 +173,7 @@ knownDivergences =
     , ("explain_score_difference", "exclude_long_term")
     , ("explain_score_difference", "open")
     , ("explain_score_difference", "process_id")
-    , ("get_activity", "brief")
+    , ("get_activity", "verbose")
     , ("get_activity", "database")
     , ("get_activity", "exchange_type")
     , ("get_activity", "flow")
@@ -287,7 +287,7 @@ knownDivergences =
     , ("list_scenarios", "database")
     , ("load_database", "database")
     , ("load_method_collection", "collection")
-    , ("list_methods", "brief")
+    , ("list_methods", "verbose")
     , ("list_methods", "collection")
     , ("run_monte_carlo", "database")
     , ("run_monte_carlo", "draws")
@@ -303,7 +303,7 @@ knownDivergences =
     , ("score_activities", "process_ids")
     , ("score_activities", "scoring_sets")
     , ("score_activities", "summary_only")
-    , ("score_activity", "brief")
+    , ("score_activity", "verbose")
     , ("score_activity", "database")
     , ("score_activity", "exchange_contributions")
     , ("score_activity", "exclude_long_term")
@@ -318,7 +318,7 @@ knownDivergences =
     , ("edit_flows", "set_subcompartment")
     , ("edit_flows", "source")
     , ("score_activity", "top_flows")
-    , ("search_activities", "brief")
+    , ("search_activities", "verbose")
     , ("search_activities", "classification_match")
     , ("search_activities", "classification_value")
     , ("search_activities", "classifications")

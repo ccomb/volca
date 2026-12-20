@@ -1,8 +1,8 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | The short form of the answers an assistant reads most, which a call asks
-for with @brief@. A whole process, or a whole panel, is written to be edited or
+{- | The short form of the answers an assistant reads most, which a call over MCP
+gets unless it asks for the whole record with @verbose@. A whole process, or a whole panel, is written to be edited or
 computed with; an assistant that only explains one pays for every field it
 does not read, and is cut off before the end of a long answer.
 
