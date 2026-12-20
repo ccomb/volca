@@ -37,6 +37,7 @@ import Data.Indexing (groupInOrder)
 import Data.List (sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map as M
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -110,7 +111,7 @@ groupOf = \case
 
 -- | The lines a short process lists at most; the others are counted by group.
 briefLineLimit :: Int
-briefLineLimit = 80
+briefLineLimit = 75
 
 {- | One process: what describes it, then its lines by group. Each line has its
 position, which names it in what each line adds to a score.
@@ -149,8 +150,17 @@ briefActivity comments info =
             , "location" .= ewuTargetLocation row
             , "wasteRole" .= ewuWasteRole row
             ]
-                ++ ["supplier" .= ewuTargetActivityName row | ewuTargetActivityName row /= Just (ewuFlowName row)]
+                ++ ["supplier" .= supplier | Just supplier <- [ewuTargetActivityName row], not (saidByFlow row supplier)]
                 ++ ["comment" .= ewuExComment row | comments == WithComments]
+
+{- | Whether the flow's name already holds the supplier's, its location aside: a
+product is often named after the process that makes it.
+-}
+saidByFlow :: ExchangeWithUnit -> Text -> Bool
+saidByFlow row supplier = T.toCaseFold bare `T.isInfixOf` T.toCaseFold (ewuFlowName row)
+  where
+    bare :: Text
+    bare = fromMaybe supplier (ewuTargetLocation row >>= \place -> T.stripSuffix (" " <> place) supplier)
 
 {- | A panel as 'API.MCP.Enrich.allScores' sums it up: the scores, what they are
 for and rest on, and every warning. The maps by scoring set repeat those
@@ -163,16 +173,17 @@ briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["sco
     detailed :: Key.Key -> Value -> Value
     detailed key
         | Key.toText key == "results" = \case
-            Array entries -> Array (V.filter (not . namesOnly) (V.map (withoutEmpties . overObject (KM.mapWithKey missed . without repeated)) entries))
+            Array entries -> Array (V.filter (not . namesOnly) (V.map (withoutEmpties . overObject (KM.mapWithKey detail . without repeated)) entries))
             other -> overArray id other
         | otherwise = id
 
     repeated :: [Text]
     repeated = ["category", "damageCategory", "mappedFlows", "methodId", "normalizedScore", "weightedScore", "score", "unit"]
 
-    -- "more: 0" alone says that nothing was missed.
-    missed :: Key.Key -> Value -> Value
-    missed key
+    -- What get_contributing_flows gives of a flow in full; and "more: 0" alone says that nothing was missed.
+    detail :: Key.Key -> Value -> Value
+    detail key
+        | Key.toText key == "topContributors" = overArray (overObject (without ["flowId", "matchKind", "cfValue", "absoluteSharePct", "cumulativeSharePct"]))
         | Key.toText key == "probableMisses" = overObject (KM.filterWithKey (\k v -> Key.toText k /= "more" || v /= toJSON (0 :: Int)))
         | otherwise = id
 
