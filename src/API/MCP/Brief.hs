@@ -48,7 +48,17 @@ import Types (BioDirection (..), Exchange (..), TechRole (..), exchangeAmount)
 at any depth.
 -}
 withoutEmpties :: Value -> Value
-withoutEmpties = overObject (KM.filter (not . statesNothing) . KM.map withoutEmpties) . overArray withoutEmpties
+withoutEmpties = overObject (KM.filter (not . statesNothing) . KM.map withoutEmpties) . overItems (V.filter (not . statesNothing) . V.map withoutEmpties)
+
+-- | The elements of an array changed together; any other value as it is.
+overItems :: (V.Vector Value -> V.Vector Value) -> Value -> Value
+overItems f = \case
+    Array v -> Array (f v)
+    Object o -> Object o
+    String t -> String t
+    Number n -> Number n
+    Bool b -> Bool b
+    Null -> Null
 
 statesNothing :: Value -> Bool
 statesNothing = \case
@@ -114,7 +124,8 @@ briefLineLimit :: Int
 briefLineLimit = 75
 
 {- | One process: what describes it, then its lines by group. Each line has its
-position, which names it in what each line adds to a score.
+position, which names it in what each line adds to a score. The counts of what is
+left out sort before the lines: a client that cuts a long answer still has them.
 -}
 briefActivity :: Comments -> ActivityInfo -> Value
 briefActivity comments info =
@@ -122,7 +133,7 @@ briefActivity comments info =
         [ "activity" .= withoutEmpties (overObject (onlySharedBlock . without ["exchanges", "nativeType", "synonyms", "qualityRating"]) (toJSON activity))
         , "exchanges" .= grouped listed
         ]
-            ++ ["notListed" .= M.map length (grouped left) | not (null left)]
+            ++ ["countsNotListed" .= M.map length (grouped left) | not (null left)]
   where
     activity :: ActivityForAPI
     activity = piActivity info
@@ -164,18 +175,20 @@ saidByFlow row supplier = T.toCaseFold bare `T.isInfixOf` T.toCaseFold (ewuFlowN
 
 {- | A panel as 'API.MCP.Enrich.allScores' sums it up: the scores, what they are
 for and rest on, and every warning. The maps by scoring set repeat those
-scores; the cut-off inputs are named in the notice. A category keeps an entry
+scores. A category keeps an entry
 only for what it details: its flows, its lines, what it may have missed.
 -}
 briefPanel :: Value -> Value
-briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["scoringIndicators", "scoringResults", "scoringRows", "scoringUnits", "availableNWsets", "cutoffInputs"])
+briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["scoringIndicators", "scoringResults", "scoringRows", "scoringUnits", "availableNWsets"])
   where
     detailed :: Key.Key -> Value -> Value
     detailed key
-        | Key.toText key == "results" = \case
-            Array entries -> Array (V.filter (not . namesOnly) (V.map (withoutEmpties . overObject (KM.mapWithKey detail . without repeated)) entries))
-            other -> overArray id other
+        | Key.toText key == "results" = overArray (withoutEmpties . onlyDetailed . withoutEmpties . overObject (KM.mapWithKey detail . without repeated))
         | otherwise = id
+
+    -- Emptied, it goes with the other fields that state nothing.
+    onlyDetailed :: Value -> Value
+    onlyDetailed = overObject (\entry -> if KM.keys entry == ["methodName"] then KM.empty else entry)
 
     repeated :: [Text]
     repeated = ["category", "damageCategory", "mappedFlows", "methodId", "normalizedScore", "weightedScore", "score", "unit"]
@@ -186,9 +199,6 @@ briefPanel = withoutEmpties . overObject (KM.mapWithKey detailed . without ["sco
         | Key.toText key == "topContributors" = overArray (overObject (without ["flowId", "matchKind", "cfValue", "absoluteSharePct", "cumulativeSharePct"]))
         | Key.toText key == "probableMisses" = overObject (KM.filterWithKey (\k v -> Key.toText k /= "more" || v /= toJSON (0 :: Int)))
         | otherwise = id
-
-    namesOnly :: Value -> Bool
-    namesOnly entry = entry == overObject (KM.filterWithKey (\k _ -> Key.toText k == "methodName")) entry
 
 {- | The impact categories by collection, each with the names that ask for it: a
 tool takes either in place of the identifier.

@@ -128,7 +128,7 @@ spec = do
             [(at ["flow"] line, at ["amount"] line, at ["unit"] line) | line <- rowsAt ["exchanges", "emissions"] o]
                 `shouldBe` [(Just (String "Carbon dioxide, fossil"), Just (Number 2), Just (String "kg"))]
             map (at ["position"]) (rowsAt ["exchanges", "products"] o) `shouldSatisfy` notElem Nothing
-            KM.lookup "notListed" o `shouldBe` Nothing
+            KM.lookup "countsNotListed" o `shouldBe` Nothing
             [T.isPrefixOf "https://x/db/sample/activity/" url | Just (String url) <- [at ["web_url"] (Object o)]] `shouldBe` [True]
         it "is the whole record unless asked short" $ do
             o <- answer "get_activity" [("process_id", String productD)]
