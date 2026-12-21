@@ -46,7 +46,7 @@ import qualified Data.Text as T
 import Data.UUID (UUID)
 import Data.UUID.V4 (nextRandom)
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, makeAbsolute, removeDirectoryRecursive)
-import System.FilePath ((</>))
+import System.FilePath (makeRelative, takeDirectory, (</>))
 
 import Builtin (builtinMethodName)
 import Config (MethodConfig (..), MethodOrigin (..), methodFiles)
@@ -56,6 +56,7 @@ import Database.Manager (
     CachePolicy (..),
     CollectionName (..),
     DatabaseManager (..),
+    PackageMethods (..),
     addMethodCollection,
     clearMethodCachesFor,
     configToScoringSet,
@@ -64,7 +65,7 @@ import Database.Manager (
     loadMethodCollectionLocked,
     readPackageMethods,
  )
-import Database.Upload (DatabaseFormat (UnknownFormat), detectMethodFormat, detectedFormatLabel, slugify)
+import Database.Upload (DatabaseFormat (OpenLcaImpactCategory, UnknownFormat), detectedFormatLabel, slugify)
 import qualified Database.UploadedDatabase as UploadedDB
 import Method.Cache (MethodRead (..))
 import Method.EditPlan (CategoryEdit, EditEffect, FactorEdit, Undo (..), blockedUndo, inEffect, inverseOf, planCategoryEdit, planEdit, restoreOf, seedLines, undoEffect, undoTarget)
@@ -164,13 +165,12 @@ are checked again under it.
 -}
 splitMethodPackage :: DatabaseManager -> MethodPackage -> IO (Either MethodEditRefusal [PackageCollection])
 splitMethodPackage manager package = runExceptT $ do
-    (unreadable, methods) <- liftIO (readPackageMethods (pkgRoot package))
-    refuseAny "these method files of the package could not be read: " unreadable
+    PackageMethods unreadable methods <- liftIO (readPackageMethods (pkgRoot package))
+    refuseAny "these method collection files of the package could not be read: " unreadable
     uploads <- liftIO UploadedDB.getMethodUploadsDir
-    format <- liftIO (detectedFormatLabel <$> detectMethodFormat (pkgRoot package))
     added <- liftIO addedNow
-    let configs = sortOn mcName (map (packageConfig package uploads format added . oimName) methods)
-    refuseAny "several methods of the package would be stored under the same name: " (repeated (map (slugify . mcName) configs))
+    let configs = sortOn mcName (map (packageConfig package uploads added . oimName) methods)
+    refuseAny "several method collections of the package would be stored under the same name: " (repeated (map (slugify . mcName) configs))
     refuseTaken uploads configs
     made <- traverse (ExceptT . readOne) configs
     ExceptT . withMVar (dmMethodEditLock manager) $ \() -> runExceptT (refuseTaken uploads configs >> record uploads configs)
@@ -213,8 +213,8 @@ homeIn :: FilePath -> Text -> FilePath
 homeIn uploads name = uploads </> T.unpack (slugify name)
 
 -- | The collection that reads one method of a package, as the registry lists it.
-packageConfig :: MethodPackage -> FilePath -> Maybe Text -> AddedAt -> Text -> MethodConfig
-packageConfig package uploads format added method =
+packageConfig :: MethodPackage -> FilePath -> AddedAt -> Text -> MethodConfig
+packageConfig package uploads added method =
     MethodConfig
         { mcName = name
         , mcOrigin = MethodFromFile (pkgRoot package)
@@ -224,13 +224,14 @@ packageConfig package uploads format added method =
         , mcSource = Nothing
         , mcDescription = pkgDescription package
         , mcAdded = Just added
-        , mcFormat = format
+        , mcFormat = detectedFormatLabel OpenLcaImpactCategory
         , mcScoringSets = []
         , mcGlobalMethods = []
         , mcPatches = []
         , mcPackageMethod = Just method
         }
   where
+    name :: Text
     name = pkgName package <> " · " <> method
 
 -- | Where a copy's journal starts.
@@ -270,7 +271,7 @@ recordMethodCopy home copy seed = do
                 exists <- doesFileExist from
                 when exists (copyFile from (journalPath home))
             SeedLines ops -> mapM_ (\op -> ExceptT (appendEntry home noOrigin (MethodLine op TakenFromConfiguration))) ops
-        dataPath <- liftIO (traverse makeAbsolute (methodFiles (mcOrigin copy)))
+        dataPath <- liftIO (traverse recordedPath (methodFiles (mcOrigin copy)))
         liftIO $
             UploadedDB.writeUploadMeta
                 home
@@ -294,6 +295,13 @@ recordMethodCopy home copy seed = do
         Right result -> first (\err -> "could not record the method collection " <> mcName copy <> ": " <> err) result
         Left (err :: SomeException) -> Left ("could not record the method collection " <> mcName copy <> ": " <> T.pack (show err))
   where
+    -- A source may lie anywhere. A package lies next to the collections made
+    -- from it, and is found again when the data directory moves with them.
+    recordedPath :: FilePath -> IO FilePath
+    recordedPath files
+        | Just _ <- mcSource copy = makeAbsolute files
+        | otherwise = pure (".." </> makeRelative (takeDirectory home) files)
+
     builtinOf :: MethodOrigin -> Maybe Text
     builtinOf = \case
         MethodFromFile _ -> Nothing

@@ -307,6 +307,7 @@ import Database.Manager (
     DependencyEdit (..),
     LoadedDatabase (..),
     MethodCollectionStatus (..),
+    PackageMethods (..),
     RefDataStatus (..),
     RelativeDataPath (..),
     RelinkResult (..),
@@ -2374,6 +2375,10 @@ uploadMethodHandler mName mDesc flowsFrom src =
                     , udContent = UploadedBytes zipBytes
                     }
         uploadsDir <- liftIO UploadedDB.getMethodUploadsDir
+        -- No collection listed bears the package's name, so the user is told what holds it.
+        packageKept <- liftIO (System.Directory.doesFileExist (uploadsDir </> T.unpack (slugify name) </> UploadedDB.sharedPackageMarker))
+        when packageKept $
+            failWith err409 ("The openLCA package uploaded as " <> name <> " is still stored, since method collections made from it remain. Delete them first, or give another name.")
         result <- liftIO $ handleUpload uploadsDir uploadData (\_ -> return ())
         case result of
             Left err -> failWith err400 err
@@ -2389,7 +2394,7 @@ uploadMethodHandler mName mDesc flowsFrom src =
                             failWith err400 "flows_from applies to a table of characterization factors only, and this upload holds none."
                         methodDir <- liftIO (findMethodDirectory uploadDir)
                         package <- liftIO (isOlcaMethodPackage methodDir)
-                        (unreadable, methods) <- if package then liftIO (readPackageMethods methodDir) else pure ([], [])
+                        PackageMethods unreadable methods <- if package then liftIO (readPackageMethods methodDir) else pure (PackageMethods [] [])
                         -- A method file that cannot be read counts: the split names it and refuses.
                         if length unreadable + length methods > 1
                             then uploadMethodPackage dbManager (MethodPackage name mDescription uploadDir methodDir)
@@ -2417,7 +2422,7 @@ uploadMethodPackage dbManager package =
             pure
                 UploadResponse
                     { uprSuccess = True
-                    , uprMessage = "One method collection made of each method of the package"
+                    , uprMessage = "The package holds several method collections, each now listed under a name of its own"
                     , uprSlug = Nothing
                     , uprFormat = Just (formatToText OpenLcaImpactCategory)
                     , uprFamilies = [UploadedFamily (pcName c) (slugify (pcName c)) (pcFactors c) | c <- made]

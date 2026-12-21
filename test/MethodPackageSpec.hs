@@ -6,8 +6,8 @@ import Data.Aeson (encode, object, (.=))
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory)
-import System.FilePath ((</>))
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory, removeDirectoryRecursive, renameDirectory)
+import System.FilePath (takeDirectory, (</>))
 import Test.Hspec
 
 import Config (MethodConfig (..), MethodOrigin (..), defaultConfig)
@@ -17,7 +17,7 @@ import Database.UploadedDatabase (getMethodUploadsDir)
 import Method.Edit (MethodEditRefusal (..), MethodPackage (..), PackageCollection (..), copyMethodCollection, splitMethodPackage)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import SubstanceRegistry (readCas)
-import TestHelpers (withScratchDataDir)
+import TestHelpers (withDataDirAt, withScratchDataDir)
 
 -- | A package as an upload leaves it, one folder down: each method with its one category.
 writePackage :: [(T.Text, T.Text)] -> IO MethodPackage
@@ -83,6 +83,36 @@ spec = describe "uploading an openLCA package of several methods" $ do
             _ <- unloadMethodCollection manager "mine"
             removeMethodCollection manager "mine" `shouldReturn` Right ()
             entries `shouldReturn` []
+
+    it "finds the package again when the uploads are moved together" $
+        withScratchDataDir $ do
+            package <- writePackage twoMethods
+            _ <- newManager >>= (`splitMethodPackage` package)
+            here <- takeDirectory . takeDirectory <$> getMethodUploadsDir
+            let there = here <> "-moved"
+            renameDirectory here there
+            createDirectoryIfMissing True here
+            withDataDirAt there $ do
+                moved <- newManager
+                loadMethodCollection moved "Pack · First" `shouldReturn` Right ()
+                _ <- unloadMethodCollection moved "Pack · First"
+                mapM (removeMethodCollection moved) ["Pack · First", "Pack · Second"] `shouldReturn` [Right (), Right ()]
+                entries `shouldReturn` []
+            removeDirectoryRecursive there
+
+    it "deletes nothing of a package the configuration declares, even one marked as shared" $
+        withScratchDataDir $ do
+            package <- writePackage twoMethods
+            uploads <- getMethodUploadsDir
+            let own = takeDirectory uploads </> "configured"
+            renameDirectory (pkgHome package) own
+            writeFile (own </> "shared-package") ""
+            manager <- newManager
+            addMethodCollection manager (named "declared"){mcOrigin = MethodFromFile (own </> "inner"), mcPackageMethod = Just "First"}
+            copyMethodCollection manager "declared" "mine" `shouldReturn` Right "mine"
+            _ <- unloadMethodCollection manager "mine"
+            removeMethodCollection manager "mine" `shouldReturn` Right ()
+            doesDirectoryExist own `shouldReturn` True
 
     it "makes nothing when one method cannot be read, and names it" $
         withScratchDataDir $ do

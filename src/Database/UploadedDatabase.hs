@@ -103,8 +103,9 @@ data UploadMeta = UploadMeta
     -}
     , umPackageMethod :: !(Maybe Text)
     {- ^ For a method collection read from an openLCA package, the method of it
-    the collection holds; 'umDataPath' then says where the package is, since
-    several collections read one. A copy keeps its source's. A file written before this
+    the collection holds; 'umDataPath' then says where the package is, from
+    the collection's own directory, since several collections read one. A copy
+    keeps its source's. A file written before this
     field existed names none, which is what it meant.
     -}
     , umAdded :: !(Maybe AddedAt)

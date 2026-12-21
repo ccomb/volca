@@ -2366,7 +2366,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 155: the @X-Volca-Export-Warnings@ header of the exports, the
+(revision 156: an openLCA package of several method collections uploads as one
+collection of each, listed under @families@, where it was refused;
+revision 155: the @X-Volca-Export-Warnings@ header of the exports, the
 @package@ a database export was asked by name, and the @percent@, @formula@ and
 @by@ of a share divided by line removed, as 0.20 announced;
 revision 154: a work package that carries the files of the original its
@@ -2752,7 +2754,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 155
+currentWireVersion = 156
 
 getVersion :: AppM Value
 getVersion = do
