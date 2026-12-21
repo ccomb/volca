@@ -1,0 +1,1 @@
+- An openLCA package that holds several methods can be uploaded as it is: each method becomes a method collection of its own, named after the upload and the method. The package is stored once, and is deleted with the last collection that reads it. Such an upload used to be refused.

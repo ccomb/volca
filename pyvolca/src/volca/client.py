@@ -4592,6 +4592,9 @@ class Client:
         CAS numbers from the EcoSpold 2 master data of an uploaded database:
         ``flows_from`` names it, and may be left out when only one database
         has master data (wire revision 101).
+
+        An openLCA package of several methods becomes one collection per
+        method, named ``<name> · <method>`` and listed under ``families``.
         """
         if flows_from is not None:
             self._require_wire(101, "upload_method_collection(flows_from=...)", engine_hint="0.16.1")

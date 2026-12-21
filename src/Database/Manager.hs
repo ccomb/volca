@@ -82,6 +82,7 @@ module Database.Manager (
     loadMethodCollectionFromConfig,
     loadMethodCollectionFromPath,
     loadOlcaPackageMethod,
+    readPackageMethods,
     applyMethodConfig,
     configToScoringSet,
     namedOnce,
@@ -2653,6 +2654,8 @@ originOf dirPath meta
                     (\b -> Right (MethodBuiltIn b, Nothing))
                     (find ((== name) . builtinMethodName) builtinMethods)
         (Nothing, Just _) -> fromFiles (UploadedDB.umDataPath meta)
+        -- One method of a package that lies outside this collection's home.
+        (Nothing, Nothing) | Just _ <- UploadedDB.umPackageMethod meta -> fromFiles (dirPath </> UploadedDB.umDataPath meta)
         -- Find the actual method directory (e.g., ILCD/lciamethods/)
         (Nothing, Nothing) -> fromFiles =<< findMethodDirectory dirPath
   where
@@ -6102,10 +6105,8 @@ loadOlcaPackageMethod wanted root = do
 -- | 'loadOlcaPackageMethod' handing back its warnings where it reports them.
 readOlcaPackageMethod :: Maybe Text -> FilePath -> IO (Either Text MethodRead)
 readOlcaPackageMethod wanted root = do
-    names <- sort . filter ((== ".json") . map toLower . takeExtension) <$> listDirectory (root </> "lcia_methods")
-    parsed <- forM names $ \f -> first (\e -> T.pack (f <> ": " <> e)) . OlcaSchema.parseOlcaImpactMethodBytes <$> BS.readFile (root </> "lcia_methods" </> f)
-    let (unreadable, methods) = partitionEithers parsed
-        leftOut = map ("  method file left out, " <>) unreadable
+    (unreadable, methods) <- readPackageMethods root
+    let leftOut = map ("  method file left out, " <>) unreadable
     sayingOnFailure leftOut . runExceptT $ do
         method <- except (OlcaSchema.choosePackageMethod wanted methods)
         categories <- forM (OlcaSchema.oimCategories method) $ \c -> do
@@ -6129,6 +6130,12 @@ readOlcaPackageMethod wanted root = do
                 <> show (length (Method.Types.mcScoringSets collection))
                 <> " scoring set(s)"
         pure (MethodRead collection (leftOut <> map ("  " <>) warnings) Nothing)
+
+-- | The methods an openLCA package holds, and what is wrong with each method file that could not be read.
+readPackageMethods :: FilePath -> IO ([Text], [OlcaSchema.OlcaImpactMethod])
+readPackageMethods root = do
+    names <- sort . filter ((== ".json") . map toLower . takeExtension) <$> listDirectory (root </> "lcia_methods")
+    partitionEithers <$> forM names (\f -> first (\e -> T.pack (f <> ": " <> e)) . OlcaSchema.parseOlcaImpactMethodBytes <$> BS.readFile (root </> "lcia_methods" </> f))
 
 {- | A reading that fails hands back no warnings, and what it had found wrong
 by then is often why it failed: a method file left out is the method the
@@ -6273,7 +6280,10 @@ removeMethodCollection manager name = withMVar (dmMethodEditLock manager) $ \() 
                 pathExists <- doesDirectoryExist uploadDir
                 if pathExists
                     then do
-                        result <- Control.Exception.try $ removeDirectoryRecursive uploadDir
+                        -- The package goes first: a failure then leaves the collection in the list, to delete again.
+                        result <- Control.Exception.try $ do
+                            packageReadByAlone mc (M.elems available) >>= mapM_ removeDirectoryRecursive
+                            removeDirectoryRecursive uploadDir
                         case result of
                             Left (e :: SomeException) ->
                                 return $ Left $ "Failed to delete: " <> T.pack (show e)
@@ -6294,14 +6304,34 @@ between holds nothing anyone reads.
 readersOf :: MethodConfig -> [MethodConfig] -> IO (Either Text [Text])
 readersOf mc others = case mcHome mc of
     Nothing -> pure (Right [])
-    Just home -> fmap (first unreadable) . Control.Exception.try $ do
-        root <- splitDirectories <$> canonicalizePath home
-        let under :: FilePath -> IO Bool
-            under path = isPrefixOf root . splitDirectories <$> canonicalizePath path
-        map mcName <$> filterM (maybe (pure False) under . methodFiles . mcOrigin) [o | o <- others, mcName o /= mcName mc]
+    Just home -> first unreadable <$> Control.Exception.try (othersReading home mc others)
   where
     unreadable :: SomeException -> Text
     unreadable err = "could not tell which method collections read the files of " <> mcName mc <> ": " <> T.pack (show err)
+
+-- | The collections other than this one that read their files from under a directory.
+othersReading :: FilePath -> MethodConfig -> [MethodConfig] -> IO [Text]
+othersReading dir mc others = do
+    root <- splitDirectories <$> canonicalizePath dir
+    let under :: FilePath -> IO Bool
+        under path = isPrefixOf root . splitDirectories <$> canonicalizePath path
+    map mcName <$> filterM (maybe (pure False) under . methodFiles . mcOrigin) [o | o <- others, mcName o /= mcName mc]
+
+{- | The uploaded package a collection reads one method of, when no other
+collection reads it any more. Only a directory marked as a shared package
+counts: a copy reads files that are another collection's own.
+-}
+packageReadByAlone :: MethodConfig -> [MethodConfig] -> IO (Maybe FilePath)
+packageReadByAlone mc others = do
+    uploads <- canonicalizePath =<< UploadedDB.getMethodUploadsDir
+    files <- traverse canonicalizePath (methodFiles (mcOrigin mc))
+    case splitDirectories . makeRelative uploads <$> files of
+        Just (entry : _) -> do
+            let package = uploads </> entry
+            shared <- doesFileExist (package </> UploadedDB.sharedPackageMarker)
+            readers <- if shared then othersReading package mc others else pure []
+            pure (if shared && null readers then Just package else Nothing)
+        _ -> pure Nothing
 
 --------------------------------------------------------------------------------
 -- Merged reference data helpers

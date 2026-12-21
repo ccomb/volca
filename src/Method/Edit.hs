@@ -11,12 +11,17 @@ changed in place: it is copied, and the copy lives under @uploads/methods/@
 with a journal of its own. The copy reads its source's files, so it holds
 nothing but that journal and the @meta.toml@ that points at them. A collection
 created empty reads no file at all: its journal writes every category it holds.
+A package of several methods, uploaded once, is read by one collection per
+method in the same way: from a home that points at the package's files.
 -}
 module Method.Edit (
     MethodEditRefusal (..),
     refusalText,
     copyMethodCollection,
     createMethodCollection,
+    MethodPackage (..),
+    PackageCollection (..),
+    splitMethodPackage,
     EditOutcome (..),
     editMethodFactors,
     editMethodCategories,
@@ -28,11 +33,12 @@ module Method.Edit (
 
 import Control.Concurrent.MVar (withMVar)
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Control.Exception (SomeException, try)
-import Control.Monad (when)
+import Control.Exception (IOException, SomeException, evaluate, try)
+import Control.Monad (filterM, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE)
 import Data.Bifunctor (first)
+import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
@@ -44,9 +50,10 @@ import System.FilePath ((</>))
 
 import Builtin (builtinMethodName)
 import Config (MethodConfig (..), MethodOrigin (..), methodFiles)
+import Data.Indexing (repeated)
 import Data.JournalFile (Author, Channel, Entry (..), Origin, appendEntry, journalPath, noOrigin, readEntries)
 import Database.Manager (
-    CachePolicy,
+    CachePolicy (..),
     CollectionName (..),
     DatabaseManager (..),
     addMethodCollection,
@@ -55,14 +62,16 @@ import Database.Manager (
     getMethodCollection,
     loadMethodCollectionFromConfig,
     loadMethodCollectionLocked,
+    readPackageMethods,
  )
-import Database.Upload (DatabaseFormat (UnknownFormat), slugify)
+import Database.Upload (DatabaseFormat (UnknownFormat), detectMethodFormat, detectedFormatLabel, slugify)
 import qualified Database.UploadedDatabase as UploadedDB
 import Method.Cache (MethodRead (..))
 import Method.EditPlan (CategoryEdit, EditEffect, FactorEdit, Undo (..), blockedUndo, inEffect, inverseOf, planCategoryEdit, planEdit, restoreOf, seedLines, undoEffect, undoTarget)
 import Method.Journal (LineKind (..), MethodLine (..), MethodOp (..), applyMethodOp, opCategory, replayMethodJournal)
+import Method.Parser.OlcaSchema (OlcaImpactMethod (..))
 import Method.ScoringEdit (ScoringEdit, planScoringEdit)
-import Method.Types (MethodCollection)
+import Method.Types (Method (..), MethodCollection (mcMethods))
 import Progress (ProgressLevel (..), reportProgress)
 import Types (AddedAt, FileReading (..), Licence (..), Reading (..), addedNow)
 
@@ -125,6 +134,104 @@ installCollection manager newName readSeed configFor = do
     loaded <- liftIO (loadMethodCollectionLocked manager slug)
     either (\err -> liftIO (discardCollection manager slug home) >> throwE (EditRefused err)) pure loaded
     pure slug
+
+-- | An uploaded openLCA package of several methods, extracted under @uploads/methods/@.
+data MethodPackage = MethodPackage
+    { pkgName :: Text
+    -- ^ The name it was uploaded under, which starts the name of each of its collections.
+    , pkgDescription :: Maybe Text
+    , pkgHome :: FilePath
+    -- ^ The directory the upload was extracted to.
+    , pkgRoot :: FilePath
+    -- ^ The directory of it that holds @lcia_methods@.
+    }
+
+-- | A collection made from one method of a package.
+data PackageCollection = PackageCollection
+    { pcName :: Text
+    , pcFactors :: Int
+    }
+    deriving (Eq, Show)
+
+{- | Make one collection of each method of a package, named
+"<name> · <method>". The package is kept once, where it was extracted, since
+its methods share most of their flow files; each collection has a home of its
+own that says which method it reads there, and the package goes with the last
+of them. Every method is read before anything is written, and a collection
+that cannot be recorded takes back those recorded before it. Reading a large
+package takes a minute, so it is done before the lock is taken, and the names
+are checked again under it.
+-}
+splitMethodPackage :: DatabaseManager -> MethodPackage -> IO (Either MethodEditRefusal [PackageCollection])
+splitMethodPackage manager package = runExceptT $ do
+    (unreadable, methods) <- liftIO (readPackageMethods (pkgRoot package))
+    refuseAny "these method files of the package could not be read: " unreadable
+    uploads <- liftIO UploadedDB.getMethodUploadsDir
+    format <- liftIO (detectedFormatLabel <$> detectMethodFormat (pkgRoot package))
+    added <- liftIO addedNow
+    let configs = sortOn mcName (map (packageConfig package uploads format added . oimName) methods)
+    refuseAny "several methods of the package would be stored under the same name: " (repeated (map (slugify . mcName) configs))
+    refuseTaken uploads configs
+    made <- traverse (ExceptT . readOne) configs
+    ExceptT . withMVar (dmMethodEditLock manager) $ \() -> runExceptT (refuseTaken uploads configs >> record uploads configs)
+    pure made
+  where
+    refuseTaken :: FilePath -> [MethodConfig] -> ExceptT MethodEditRefusal IO ()
+    refuseTaken uploads configs = do
+        available <- liftIO (readTVarIO (dmAvailableMethods manager))
+        taken <- liftIO (filterM (\c -> (M.member (mcName c) available ||) <$> doesDirectoryExist (homeIn uploads (mcName c))) configs)
+        refuseWith (NameTaken . T.intercalate ", ") (map mcName taken)
+
+    record :: FilePath -> [MethodConfig] -> ExceptT MethodEditRefusal IO ()
+    record uploads configs = do
+        recorded <- liftIO . runExceptT $ do
+            ExceptT (first unmarked <$> try (writeFile (pkgHome package </> UploadedDB.sharedPackageMarker) ""))
+            mapM_ (\c -> ExceptT (recordMethodCopy (homeIn uploads (mcName c)) c (SeedLines []))) configs
+        case recorded of
+            Left err -> do
+                liftIO $ filterM (doesDirectoryExist . homeIn uploads . mcName) configs >>= mapM_ (\c -> discardCollection manager (mcName c) (homeIn uploads (mcName c)))
+                throwE (EditRefused err)
+            Right () -> liftIO (mapM_ (addMethodCollection manager) configs)
+
+    refuseWith :: ([Text] -> MethodEditRefusal) -> [Text] -> ExceptT MethodEditRefusal IO ()
+    refuseWith refusal found = unless (null found) $ throwE (refusal found)
+
+    refuseAny :: Text -> [Text] -> ExceptT MethodEditRefusal IO ()
+    refuseAny why = refuseWith (EditRefused . (why <>) . T.intercalate ", ")
+
+    -- Only the count is kept: a package can hold millions of factors.
+    readOne :: MethodConfig -> IO (Either MethodEditRefusal PackageCollection)
+    readOne config =
+        loadMethodCollectionFromConfig NoCache config >>= \case
+            Left err -> pure (Left (EditRefused (mcName config <> ": " <> err)))
+            Right reading -> Right . PackageCollection (mcName config) <$> evaluate (sum (map (length . methodFactors) (mcMethods (mrCollection reading))))
+
+    unmarked :: IOException -> Text
+    unmarked err = "could not keep the package: " <> T.pack (show err)
+
+homeIn :: FilePath -> Text -> FilePath
+homeIn uploads name = uploads </> T.unpack (slugify name)
+
+-- | The collection that reads one method of a package, as the registry lists it.
+packageConfig :: MethodPackage -> FilePath -> Maybe Text -> AddedAt -> Text -> MethodConfig
+packageConfig package uploads format added method =
+    MethodConfig
+        { mcName = name
+        , mcOrigin = MethodFromFile (pkgRoot package)
+        , mcActive = False
+        , mcDefault = False
+        , mcHome = Just (homeIn uploads name)
+        , mcSource = Nothing
+        , mcDescription = pkgDescription package
+        , mcAdded = Just added
+        , mcFormat = format
+        , mcScoringSets = []
+        , mcGlobalMethods = []
+        , mcPatches = []
+        , mcPackageMethod = Just method
+        }
+  where
+    name = pkgName package <> " · " <> method
 
 -- | Where a copy's journal starts.
 data JournalSeed

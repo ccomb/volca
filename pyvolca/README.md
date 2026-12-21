@@ -2412,6 +2412,9 @@ CAS numbers from the EcoSpold 2 master data of an uploaded database:
 ``flows_from`` names it, and may be left out when only one database
 has master data (wire revision 101).
 
+An openLCA package of several methods becomes one collection per
+method, named ``<name> · <method>`` and listed under ``families``.
+
 ##### `Client.upload_reference_data(kind: RefDataKind, source: str | Path | bytes, name: str, *, description: str | None = None) -> dict`
 
 Upload a reference-data CSV of ``kind`` as a staged set.

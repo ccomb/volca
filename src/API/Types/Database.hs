@@ -746,14 +746,14 @@ data UploadResponse = UploadResponse
     , uprSlug :: Maybe Text -- Generated slug (if successful)
     , uprFormat :: Maybe Text -- Detected format (if successful)
     , uprFamilies :: [UploadedFamily]
-    -- ^ The collections a table of factors was split into, one per method family; empty for any other upload.
+    -- ^ The collections an upload was split into: one per method family of a table of factors, one per method of an openLCA package of several; empty for any other upload.
     , uprDropped :: Maybe DroppedFactors
     -- ^ The factors of that table left out; 'Nothing' for any other upload.
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped UploadResponse)
 
--- | One method family of an uploaded table of factors, saved as a collection of its own.
+-- | One method family of an uploaded table of factors, or one method of an uploaded package, saved as a collection of its own.
 data UploadedFamily = UploadedFamily
     { ufName :: Text
     , ufSlug :: Text

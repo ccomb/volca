@@ -74,6 +74,7 @@ module API.DatabaseHandlers (
     availableMethodCollectionsHandler,
     installMethodCollectionHandler,
     deleteMethodHandler,
+    refusalStatus,
 
     -- * Setup Page Handlers
     getDatabaseSetupHandler,
@@ -118,7 +119,7 @@ module API.DatabaseHandlers (
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
-import Control.Exception (SomeException, try)
+import Control.Exception (SomeException, onException, try)
 import Control.Monad (filterM, forM_, mfilter, unless, void, when)
 import Control.Monad.Catch (finally)
 import Control.Monad.IO.Class (liftIO)
@@ -359,6 +360,7 @@ import Database.Manager (
     originalFiles,
     packageOffer,
     readDocumentFile,
+    readPackageMethods,
     readRefDataSource,
     relinkDatabase,
     relinkDatabaseWithMapping,
@@ -417,6 +419,7 @@ import Matrix (accumulateDepDemandsWith, activityNormalizationFactor)
 import Matrix.Triples (SparseTriple (..), entriesOfColumn)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
+import Method.Edit (MethodEditRefusal (..), MethodPackage (..), PackageCollection (..), refusalText, splitMethodPackage)
 import qualified Method.Explain as Explain
 import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), LongTermMode (..), MethodTables, provenanceStrategyText, rowFactorsOf, strategyToText)
 import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable)
@@ -2384,7 +2387,42 @@ uploadMethodHandler mName mDesc flowsFrom src =
                         when (isJust flowsFrom) $ do
                             liftIO (removeTreeQuietly uploadDir)
                             failWith err400 "flows_from applies to a table of characterization factors only, and this upload holds none."
-                        uploadMethodFiles dbManager uploadDir name mDescription uploadResult
+                        methodDir <- liftIO (findMethodDirectory uploadDir)
+                        package <- liftIO (isOlcaMethodPackage methodDir)
+                        (unreadable, methods) <- if package then liftIO (readPackageMethods methodDir) else pure ([], [])
+                        -- A method file that cannot be read counts: the split names it and refuses.
+                        if length unreadable + length methods > 1
+                            then uploadMethodPackage dbManager (MethodPackage name mDescription uploadDir methodDir)
+                            else uploadMethodFiles dbManager uploadDir name mDescription uploadResult
+
+-- | One status per refusal, so a client never has to read the message to branch.
+refusalStatus :: MethodEditRefusal -> ServerError
+refusalStatus = \case
+    CollectionNotFound _ -> err404
+    CollectionNotLoaded _ -> err404
+    NotEditable _ -> err409
+    NameTaken _ -> err409
+    EditRefused _ -> err400
+
+{- | Upload an openLCA package of several methods: each becomes a collection
+of its own, listed under @families@. Refused, it leaves nothing behind.
+-}
+uploadMethodPackage :: DatabaseManager -> MethodPackage -> AppM UploadResponse
+uploadMethodPackage dbManager package =
+    liftIO (splitMethodPackage dbManager package `onException` removeTreeQuietly (pkgHome package)) >>= \case
+        Left refusal -> do
+            liftIO (removeTreeQuietly (pkgHome package))
+            failWith (refusalStatus refusal) (refusalText refusal)
+        Right made ->
+            pure
+                UploadResponse
+                    { uprSuccess = True
+                    , uprMessage = "One method collection made of each method of the package"
+                    , uprSlug = Nothing
+                    , uprFormat = Just (formatToText OpenLcaImpactCategory)
+                    , uprFamilies = [UploadedFamily (pcName c) (slugify (pcName c)) (pcFactors c) | c <- made]
+                    , uprDropped = Nothing
+                    }
 
 -- | The method collections the catalogue offers, each saying whether the engine already knows it.
 availableMethodCollectionsHandler :: AppM [AvailableMethodCollection]
@@ -2457,14 +2495,14 @@ uploadMethodFiles dbManager uploadDir name mDescription uploadResult = do
     -- detector: companion spreadsheets shipped alongside a method
     -- package would otherwise read as a Brightway Excel inventory.
     methodFormat <- liftIO $ detectMethodFormat methodDir
-    -- An upload names no method, so a package of several is refused here rather than at activation.
+    -- One name was asked for, so a package of several is refused here rather than at activation.
     package <- liftIO $ isOlcaMethodPackage methodDir
     when package $
         liftIO (loadOlcaPackageMethod Nothing methodDir) >>= \case
             Right _ -> pure ()
             Left err -> do
                 liftIO (removeTreeQuietly uploadDir)
-                failWith err400 ("An uploaded openLCA package must hold one method collection: " <> err <> ". Export that one alone from openLCA.")
+                failWith err400 ("The openLCA package could not be read as one method collection: " <> err)
 
     added <- liftIO addedNow
     liftIO $ registerUploadedMethod dbManager name mDescription methodFormat uploadDir methodDir added

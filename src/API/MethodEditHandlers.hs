@@ -38,9 +38,9 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
-import Servant (ServerError, err400, err404, err409, err500, errBody, throwError)
+import Servant (err500, errBody, throwError)
 
-import API.DatabaseHandlers (guardMutation)
+import API.DatabaseHandlers (guardMutation, refusalStatus)
 import API.Types (
     CategoryEditRequest,
     CompartmentAPI (..),
@@ -197,15 +197,6 @@ methodFlowsHandler collection q limit = do
 
 refuse :: MethodEditRefusal -> AppM a
 refuse refusal = throwError (refusalStatus refusal){errBody = BSL.fromStrict (TE.encodeUtf8 (refusalText refusal))}
-
--- | One status per refusal, so a client never has to read the message to branch.
-refusalStatus :: MethodEditRefusal -> ServerError
-refusalStatus = \case
-    CollectionNotFound _ -> err404
-    CollectionNotLoaded _ -> err404
-    NotEditable _ -> err409
-    NameTaken _ -> err409
-    EditRefused _ -> err400
 
 outcomeToAPI :: EditOutcome -> MethodEditResponse
 outcomeToAPI (EditOutcome line effect category) = MethodEditResponse line (eeTouched effect) (eeBefore effect) (eeAfter effect) category
