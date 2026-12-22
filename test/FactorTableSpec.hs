@@ -196,17 +196,17 @@ spec = do
             fmap omDatabase (choose [("older", Right master), ("own", Right own)]) `shouldBe` Right "own"
         it "takes, of two that define them all, the one that gives the CAS numbers" $
             fmap omDatabase (choose [("export", Right [f{mfCAS = CasAbsent} | f <- own]), ("own", Right own)]) `shouldBe` Right "own"
-        it "refuses the only database when it lacks a flow, naming the release, the database and the flow" $ do
+        it "refuses the only database when it lacks a flow, naming the release and the database" $ do
             let said = refusal (choose [("older", Right master)])
             said `shouldContain` "release 3.12, November 2025"
-            said `shouldContain` "older, lacks 1 of them, such as Mystery (water/unspecified)"
+            said `shouldContain` "older, lacks 1 of its flows"
         it "refuses without any database, saying what to upload" $
-            refusal (choose []) `shouldContain` "upload its EcoSpold 2 archive"
+            refusal (choose []) `shouldContain` "upload its EcoSpold 2 archive first"
         it "takes either of two that agree" $
             fmap omDatabase (choose [("cutoff", Right own), ("consequential", Right own)]) `shouldBe` Right "cutoff"
         it "refuses to guess between two that give a flow different units, naming them and the flow" $ do
             let said = refusal (choose [("a", Right own), ("b", Right [f{mfUnit = if mfName f == "Mystery" then "g" else mfUnit f} | f <- own])])
-            said `shouldContain` "a and b both define all its flows"
+            said `shouldContain` "a and b both fit this table"
             said `shouldContain` "Mystery (water/unspecified)"
         it "names a database that cannot be used, refused or not" $ do
             refusal (choose [("broken", Left "not XML")]) `shouldContain` "broken could not be used: not XML"

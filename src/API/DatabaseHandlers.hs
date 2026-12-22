@@ -2697,11 +2697,11 @@ would lose its factors and score zero.
 -}
 ownMasterData :: Maybe Text -> FactorTable -> [MasterList] -> Either Text OwnMasterData
 ownMasterData release table lists = case sortOn (Down . casNumbers) (filter (null . cdMissing) candidates) of
-    [] -> refuse ("No database here defines all its flows." : remedy : nearest)
+    [] -> refuse (needed : nearest)
     own : others -> case [(cdDatabase other, flows) | other <- others, flows@(_ : _) <- [contradictedFlows (cdStated own) (cdStated other)]] of
         [] -> Right (OwnMasterData (cdDatabase own) (cdFlows own) (unusedLists lists))
         (other, flows) : _ ->
-            refuse [cdDatabase own <> " and " <> other <> " both define all its flows, but give different units or CAS numbers to " <> examples flows <> ". Keep only the one it was made for, or name it in flows_from through the API."]
+            refuse [cdDatabase own <> " and " <> other <> " both fit this table but differ on " <> T.intercalate ", " (take 3 flows) <> ". Keep only the one it was made for."]
   where
     candidates :: [Candidate]
     candidates = [Candidate db flows stated (missingFlows table stated) | MasterList db (Right flows) <- lists, let stated = statedFlows table flows]
@@ -2710,19 +2710,17 @@ ownMasterData release table lists = case sortOn (Down . casNumbers) (filter (nul
     casNumbers = M.size . M.mapMaybe stCas . cdStated
 
     refuse :: [Text] -> Either Text OwnMasterData
-    refuse reasons = Left (T.unwords (madeFor : reasons <> map (<> ".") (unusedLists lists)))
+    refuse reasons = Left (T.unwords (reasons <> map (<> ".") (unusedLists lists)))
 
-    madeFor, remedy :: Text
-    madeFor = "This table of characterization factors leaves out the units and CAS numbers of its flows, which come from the database it was made for" <> maybe "." (\r -> ": release " <> r <> ".") release
-    remedy = "If that database is not here yet, upload its EcoSpold 2 archive as its publisher supplies it, then this table again. The database can be deleted afterwards."
+    needed :: Text
+    needed = case release of
+        Just r -> "This table needs the database of release " <> r <> ": upload its EcoSpold 2 archive first."
+        Nothing -> "This table needs the EcoSpold 2 database it was made for: upload it first."
 
     nearest :: [Text]
     nearest = case sortOn (length . cdMissing) candidates of
-        near : _ -> ["The nearest, " <> cdDatabase near <> ", lacks " <> T.pack (show (length (cdMissing near))) <> " of them, such as " <> examples (cdMissing near) <> ". The API uses it all the same, without their factors, when flows_from names it."]
+        near : _ -> ["The nearest here, " <> cdDatabase near <> ", lacks " <> T.pack (show (length (cdMissing near))) <> " of its flows."]
         [] -> []
-
-    examples :: [Text] -> Text
-    examples = T.intercalate ", " . take 3
 
 -- | Remove a directory and what it holds, whatever is left of it.
 removeTreeQuietly :: FilePath -> IO ()
