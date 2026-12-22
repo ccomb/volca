@@ -19,11 +19,11 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import API.DatabaseHandlers (chooseMasterData)
+import API.DatabaseHandlers (namedMasterData, ownMasterData)
 import Database.Upload (DatabaseFormat (..), detectMethodFormat)
 import EcoSpold.Parser2 (MasterFlow (..), parseElementaryExchanges)
 import Method.ParserCSV (parseMethodCSVBytes)
-import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable)
+import Method.ParserFactorTable (Dropped (..), familyCollections, isFactorTable, readFactorTable, tableRelease)
 import Method.Types
 import Method.WriterCSV (serializeColumnarMethodCSV)
 import TestWorkbook (Cell (..), buildWorkbook)
@@ -178,18 +178,39 @@ spec = do
             parseElementaryExchanges (BS8.pack "<validElementaryExchanges><elementaryExchange><name xml:lang=\"en\">X</name><compartment><compartment xml:lang=\"en\">air</compartment></compartment></elementaryExchange></validElementaryExchanges>")
                 `shouldSatisfy` isLeft
 
-    describe "chooseMasterData" $ do
+    describe "namedMasterData" $ do
         let candidates = [("ei-3.12", Just "/a/MasterData/ElementaryExchanges.xml"), ("agb", Nothing)]
-        it "takes the only database that has master data" $
-            chooseMasterData Nothing candidates `shouldBe` Right "/a/MasterData/ElementaryExchanges.xml"
         it "takes the one named" $
-            chooseMasterData (Just "ei-3.12") (("ei-3.11", Just "/b") : candidates) `shouldBe` Right "/a/MasterData/ElementaryExchanges.xml"
-        it "refuses to guess between several, naming them" $
-            chooseMasterData Nothing (("ei-3.11", Just "/b") : candidates) `shouldSatisfy` either (T.isInfixOf "ei-3.11, ei-3.12") (const False)
-        it "refuses a database without master data" $
-            chooseMasterData (Just "agb") candidates `shouldSatisfy` isLeft
-        it "refuses when no database has master data" $
-            chooseMasterData Nothing [("agb", Nothing)] `shouldSatisfy` isLeft
+            namedMasterData "ei-3.12" candidates `shouldBe` Right "/a/MasterData/ElementaryExchanges.xml"
+        it "refuses a database without master data, naming those that have some" $
+            namedMasterData "agb" candidates `shouldSatisfy` either (T.isInfixOf "ei-3.12") (const False)
+        it "refuses a database that does not exist" $
+            namedMasterData "x" candidates `shouldSatisfy` isLeft
+
+    describe "ownMasterData" $ do
+        let Right table = readFactorTable =<< openWorkbook (buildWorkbook standard)
+            own = MasterFlow "" "Mystery" "water" "unspecified" "kg" CasAbsent : master
+            choose = ownMasterData (Just "3.12, November 2025") table
+            refusal = either T.unpack (T.unpack . fst)
+        it "takes the database that defines every flow, among several" $
+            fmap fst (choose [("older", Right master), ("own", Right own)]) `shouldBe` Right "own"
+        it "takes, of two that define them all, the one that gives the CAS numbers" $
+            fmap fst (choose [("export", Right [f{mfCAS = CasAbsent} | f <- own]), ("own", Right own)]) `shouldBe` Right "own"
+        it "refuses the only database when it lacks a flow, naming the release, the database and the flow" $ do
+            let said = refusal (choose [("older", Right master)])
+            said `shouldContain` "release 3.12, November 2025"
+            said `shouldContain` "older, lacks 1 of them, such as Mystery (water/unspecified)"
+        it "refuses without any database, saying what to upload" $
+            refusal (choose []) `shouldContain` "Upload the EcoSpold 2 archive"
+        it "names a database whose master data cannot be read" $
+            refusal (choose [("broken", Left "not XML")]) `shouldContain` "broken could not be read: not XML"
+
+    describe "tableRelease" $ do
+        let release sheet = tableRelease <$> openWorkbook (buildWorkbook (("Read me", sheet) : drop 1 standard))
+        it "reads the cell after the label, wherever the row is" $
+            release [[CT "LCIA"], [CT "previous version", CT "3.11"], [CT "Database Version", CT "3.12, November 2025"]] `shouldBe` Right (Just "3.12, November 2025")
+        it "says nothing for a table that states none" $
+            release [[CT "previous version", CT "3.11"]] `shouldBe` Right Nothing
 
 masterXml :: BS.ByteString
 masterXml =

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 156** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 157** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2408,9 +2408,13 @@ A workbook of characterization factors, one per row (``Method,
 Category, Indicator, Name, Compartment, Subcompartment, CF``), becomes
 one collection per method family, listed under ``families``; the
 factors left out are under ``dropped``. Its flows take their units and
-CAS numbers from the EcoSpold 2 master data of an uploaded database:
-``flows_from`` names it, and may be left out when only one database
-has master data (wire revision 101).
+CAS numbers from the EcoSpold 2 master data of an uploaded database.
+Without ``flows_from`` the engine takes the database the workbook was
+made for, the one that defines every flow it names, and refuses the
+workbook when there is none (wire revision 157; an older engine
+guesses only when a single database has master data).
+``flows_from`` names a database to use all the same: the factors of
+the flows it does not define are then left out.
 
 An openLCA package of several method collections becomes one of
 each, named ``<name> · <its name in the package>`` and listed under

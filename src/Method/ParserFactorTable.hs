@@ -19,14 +19,18 @@ module Method.ParserFactorTable (
     Dropped (..),
     isFactorTable,
     readFactorTable,
+    tableRelease,
+    missingFlows,
+    statedCasNumbers,
     familyCollections,
 ) where
 
+import Control.Applicative ((<|>))
 import Data.Containers.ListUtils (nubOrd)
 import Data.Indexing (groupInOrder, repeated, uniqueIndex)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -65,6 +69,37 @@ data Dropped = Dropped
 
 isFactorTable :: Workbook -> Bool
 isFactorTable wb = all (`elem` sheetNames wb) ["CFs", "Indicators"]
+
+{- | The database release a table says it was made for, as it writes it
+("3.12, November 2025"): the cell after the label @Database Version@, on
+whichever sheet describes the table.
+-}
+tableRelease :: Workbook -> Maybe Text
+tableRelease wb = listToMaybe (mapMaybe stated (filter (`notElem` ["CFs", "Indicators"]) (sheetNames wb)))
+  where
+    stated :: Text -> Maybe Text
+    stated sheet = either (const Nothing) id (foldSheet wb sheet (\found row -> found <|> after (M.elems row)) Nothing)
+
+    after :: [CellValue] -> Maybe Text
+    after (label : value : _) | fmap T.toCaseFold (cellText label) == Just "database version" = cellText value
+    after _ = Nothing
+
+-- | The flows a table names that the master data does not define, each once, in sheet order.
+missingFlows :: [MasterFlow] -> FactorTable -> [Text]
+missingFlows masterFlows table = map describeFlow (nubOrd (filter (`S.notMember` defined) (map fFlow (ftFactors table))))
+  where
+    defined :: S.Set FlowKey
+    defined = S.fromList (map masterKey masterFlows)
+
+-- | How many of the flows a master data defines it gives a CAS number.
+statedCasNumbers :: [MasterFlow] -> Int
+statedCasNumbers = length . mapMaybe (validCas . mfCAS)
+
+masterKey :: MasterFlow -> FlowKey
+masterKey f = (mfName f, mfCompartment f, mfSubcompartment f)
+
+describeFlow :: FlowKey -> Text
+describeFlow (name, top, sub) = name <> " (" <> T.intercalate "/" (filter (not . T.null) [top, sub]) <> ")"
 
 -- | The factors read so far, newest first, and the rows that gave none.
 data Rows = Rows ![Factor] !Int
@@ -154,10 +189,8 @@ familyCollections masterFlows table = do
         families = nubOrd (map fFamily known)
         byFamily = NE.toList <$> groupInOrder [(fFamily f, f) | f <- known]
     collections <- traverse (collection facts byFamily) families
-    Right (collections, Dropped (length unknown) (take 10 (nubOrd [describe (fFlow f) | f <- unknown])))
+    Right (collections, Dropped (length unknown) (take 10 (nubOrd [describeFlow (fFlow f) | f <- unknown])))
   where
-    describe (name, top, sub) = name <> " (" <> T.intercalate "/" (filter (not . T.null) [top, sub]) <> ")"
-
     collection facts byFamily family = do
         let rows = M.findWithDefault [] family byFamily
             columns = nubOrd [(fCategory f, fIndicator f) | f <- rows]
@@ -218,11 +251,10 @@ A flow listed twice alike is one flow; listed twice with another unit or CAS
 number, the table cannot say which its factor is written per, and is refused.
 -}
 flowFacts :: [MasterFlow] -> Either Text (M.Map FlowKey FlowFacts)
-flowFacts flows = case uniqueIndex (nubOrd [(key f, FlowFacts (mfUnit f) (mfilterShared (cas f)) (wrong (mfCAS f))) | f <- flows]) of
+flowFacts flows = case uniqueIndex (nubOrd [(masterKey f, FlowFacts (mfUnit f) (mfilterShared (cas f)) (wrong (mfCAS f))) | f <- flows]) of
     Right facts -> Right facts
     Left twice -> Left ("the master data gives these flows two units or CAS numbers: " <> T.intercalate ", " [n <> " (" <> top <> "/" <> sub <> ")" | (n, top, sub) <- NE.toList twice])
   where
-    key f = (mfName f, mfCompartment f, mfSubcompartment f)
     cas = validCas . mfCAS
     owners = M.fromListWith S.union [(c, S.singleton (mfName f)) | f <- flows, Just c <- [cas f]]
     mfilterShared c = c >>= \n -> if maybe 0 S.size (M.lookup n owners) == 1 then Just n else Nothing

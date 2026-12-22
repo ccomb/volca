@@ -4589,9 +4589,13 @@ class Client:
         Category, Indicator, Name, Compartment, Subcompartment, CF``), becomes
         one collection per method family, listed under ``families``; the
         factors left out are under ``dropped``. Its flows take their units and
-        CAS numbers from the EcoSpold 2 master data of an uploaded database:
-        ``flows_from`` names it, and may be left out when only one database
-        has master data (wire revision 101).
+        CAS numbers from the EcoSpold 2 master data of an uploaded database.
+        Without ``flows_from`` the engine takes the database the workbook was
+        made for, the one that defines every flow it names, and refuses the
+        workbook when there is none (wire revision 157; an older engine
+        guesses only when a single database has master data).
+        ``flows_from`` names a database to use all the same: the factors of
+        the flows it does not define are then left out.
 
         An openLCA package of several method collections becomes one of
         each, named ``<name> · <its name in the package>`` and listed under
