@@ -24,6 +24,7 @@ module Database.UploadedDatabase (
     discoverUploadedMethods,
     getDatabaseUploadsDir,
     getMethodUploadsDir,
+    sharedPackageMarker,
     getRefDataUploadsDir,
 
     -- * Data directory
@@ -32,7 +33,7 @@ module Database.UploadedDatabase (
 ) where
 
 import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM)
+import Control.Monad (filterM, forM, unless)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -102,7 +103,9 @@ data UploadMeta = UploadMeta
     -}
     , umPackageMethod :: !(Maybe Text)
     {- ^ For a method collection read from an openLCA package, the method of it
-    the collection holds; a copy keeps its source's. A file written before this
+    the collection holds; 'umDataPath' then says where the package is, from
+    the collection's own directory, since several collections read one. A copy
+    keeps its source's. A file written before this
     field existed names none, which is what it meant.
     -}
     , umAdded :: !(Maybe AddedAt)
@@ -142,6 +145,13 @@ systemModelFileName = "system-model.toml"
 -- | Name of the metadata file in each upload directory
 metaFileName :: FilePath
 metaFileName = "meta.toml"
+
+{- | The file that says a directory of uploads holds a package several method
+collections read, each from a home of its own, rather than a collection whose
+@meta.toml@ is missing.
+-}
+sharedPackageMarker :: FilePath
+sharedPackageMarker = "shared-package"
 
 {- | Get the base data directory (uploads, cache, etc.)
 Uses VOLCA_DATA_DIR env var, falls back to current directory
@@ -506,9 +516,10 @@ scanUploadsIn dir = do
                 maybeMeta <- readUploadMeta dirPath
                 case maybeMeta of
                     Just meta -> pure (Just (slug, dirPath, meta))
-                    Nothing ->
-                        Nothing
-                            <$ reportProgress Warning (dirPath <> ": meta.toml could not be read, the database is left out")
+                    Nothing -> do
+                        shared <- doesFileExist (dirPath </> sharedPackageMarker)
+                        unless shared $ reportProgress Warning (dirPath <> ": meta.toml could not be read, the database is left out")
+                        pure Nothing
             return (catMaybes results)
 
 {- | Discover all uploaded databases by scanning the uploads directory

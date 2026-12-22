@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 155** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 156** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -2411,6 +2411,10 @@ factors left out are under ``dropped``. Its flows take their units and
 CAS numbers from the EcoSpold 2 master data of an uploaded database:
 ``flows_from`` names it, and may be left out when only one database
 has master data (wire revision 101).
+
+An openLCA package of several method collections becomes one of
+each, named ``<name> · <its name in the package>`` and listed under
+``families`` (wire revision 156).
 
 ##### `Client.upload_reference_data(kind: RefDataKind, source: str | Path | bytes, name: str, *, description: str | None = None) -> dict`
 
