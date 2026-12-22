@@ -111,6 +111,10 @@ placeAskedFirst = describe "a search for a place" $ do
         db <- lastInEurope
         placesOf (addBM25Index db) (Just "production") Nothing `shouldBe` ["RER", "FR", "FR"]
 
+    it "does so too for a sort the engine does not know" $ do
+        db <- lastInEurope
+        placesOf (addBM25Index db) (Just "production") (Just "relevance") `shouldBe` ["RER", "FR", "FR"]
+
     it "keeps to the sort a caller names" $ do
         db <- lastInEurope
         placesOf (addBM25Index db) (Just "production") (Just "name") `shouldBe` ["FR", "FR", "RER"]
