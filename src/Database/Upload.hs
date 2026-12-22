@@ -850,7 +850,10 @@ detectMethodFormat dir = do
     case listed of
         -- An unreadable directory is not a format guess, and must not abort the
         -- caller: discovery walks every uploaded collection in one pass.
-        Left err -> UnknownFormat <$ reportUnread err
+        Left err -> do
+            -- A copied collection names the file or the archive it reads, which is no folder.
+            isFile <- doesFileExist dir
+            UnknownFormat <$ unless isFile (reportUnread err)
         Right fs -> do
             let withExt e = [dir </> f | f <- fs, map toLower (takeExtension f) == e]
             firstMatch
@@ -1077,7 +1080,7 @@ passes readBytes test f = try @IOException (readBytes f) >>= either unread (pure
 
 -- | The error names the file or the directory itself.
 reportUnread :: IOException -> IO ()
-reportUnread err = Progress.reportProgress Progress.Warning ("Left out of the search for data files, since it cannot be read: " <> displayException err)
+reportUnread err = Progress.reportProgress Progress.Warning ("Not searched for a database or a method, since it cannot be read: " <> displayException err)
 
 -- | Convert name to URL-safe slug
 slugify :: Text -> Text

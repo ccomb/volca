@@ -229,6 +229,15 @@ spec = do
             withSystemTempDirectory "volca-method-format-gone" $ \tmp ->
                 detectMethodFormat (tmp </> "does-not-exist") `shouldReturn` UnknownFormat
 
+        it "says nothing of a file, which a copied collection may name" $
+            withSystemTempDirectory "volca-method-format-file" $ \tmp -> do
+                let file = tmp </> "factors.csv"
+                BL.writeFile file (BLC.pack "flow,cf\n")
+                (since, _) <- getLogLines 0
+                detectMethodFormat file `shouldReturn` UnknownFormat
+                (_, after) <- getLogLines since
+                filter (file `isInfixOf`) (map llText after) `shouldBe` []
+
         it "names in the log each method file it cannot read" $
             withSystemTempDirectory "volca-method-format-locked" $ \tmp ->
                 forM_ ["climate.xml", "category.json", "factors.csv"] $ \name -> do
