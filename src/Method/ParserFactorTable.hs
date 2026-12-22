@@ -20,13 +20,17 @@ module Method.ParserFactorTable (
     isFactorTable,
     readFactorTable,
     tableRelease,
+    FlowIdentity (..),
+    statedFlows,
     missingFlows,
-    statedCasNumbers,
+    contradictedFlows,
+    checkMasterFlows,
     familyCollections,
 ) where
 
 import Control.Applicative ((<|>))
 import Data.Containers.ListUtils (nubOrd)
+import Data.Either (fromRight)
 import Data.Indexing (groupInOrder, repeated, uniqueIndex)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -78,22 +82,41 @@ tableRelease :: Workbook -> Maybe Text
 tableRelease wb = listToMaybe (mapMaybe stated (filter (`notElem` ["CFs", "Indicators"]) (sheetNames wb)))
   where
     stated :: Text -> Maybe Text
-    stated sheet = either (const Nothing) id (foldSheet wb sheet (\found row -> found <|> after (M.elems row)) Nothing)
+    stated sheet = fromRight Nothing (foldSheet wb sheet (\found row -> found <|> after (M.elems row)) Nothing)
 
     after :: [CellValue] -> Maybe Text
     after (label : value : _) | fmap T.toCaseFold (cellText label) == Just "database version" = cellText value
     after _ = Nothing
 
--- | The flows a table names that the master data does not define, each once, in sheet order.
-missingFlows :: [MasterFlow] -> FactorTable -> [Text]
-missingFlows masterFlows table = map describeFlow (nubOrd (filter (`S.notMember` defined) (map fFlow (ftFactors table))))
-  where
-    defined :: S.Set FlowKey
-    defined = S.fromList (map masterKey masterFlows)
+-- | What a master data states of a flow.
+data FlowIdentity = FlowIdentity
+    { stUnit :: !Text
+    , stCas :: !(Maybe CASNumber)
+    }
+    deriving (Eq, Show)
 
--- | How many of the flows a master data defines it gives a CAS number.
-statedCasNumbers :: [MasterFlow] -> Int
-statedCasNumbers = length . mapMaybe (validCas . mfCAS)
+-- | What the master data states of the flows a table names, those it defines.
+statedFlows :: FactorTable -> [MasterFlow] -> M.Map FlowKey FlowIdentity
+statedFlows table masterFlows = M.restrictKeys stated (S.fromList (map fFlow (ftFactors table)))
+  where
+    stated :: M.Map FlowKey FlowIdentity
+    -- A flow listed twice is listed alike, or 'checkMasterFlows' refused the list.
+    stated = M.fromListWith (\_ first -> first) [(masterKey f, FlowIdentity (mfUnit f) (validCas (mfCAS f))) | f <- masterFlows]
+
+-- | The flows a table names that a master data does not define, each once, in sheet order.
+missingFlows :: FactorTable -> M.Map FlowKey FlowIdentity -> [Text]
+missingFlows table stated = map describeFlow (nubOrd (filter (`M.notMember` stated) (map fFlow (ftFactors table))))
+
+-- | The flows two master data give different units or CAS numbers; a number only one gives contradicts nothing.
+contradictedFlows :: M.Map FlowKey FlowIdentity -> M.Map FlowKey FlowIdentity -> [Text]
+contradictedFlows one other = map describeFlow (M.keys (M.filter id (M.intersectionWith differ one other)))
+  where
+    differ :: FlowIdentity -> FlowIdentity -> Bool
+    differ a b = stUnit a /= stUnit b || fromMaybe False ((/=) <$> stCas a <*> stCas b)
+
+-- | Refuses a master data that contradicts itself, as 'familyCollections' would.
+checkMasterFlows :: [MasterFlow] -> Either Text [MasterFlow]
+checkMasterFlows flows = flows <$ flowFacts flows
 
 masterKey :: MasterFlow -> FlowKey
 masterKey f = (mfName f, mfCompartment f, mfSubcompartment f)

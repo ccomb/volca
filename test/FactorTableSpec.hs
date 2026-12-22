@@ -19,7 +19,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import API.DatabaseHandlers (namedMasterData, ownMasterData)
+import API.DatabaseHandlers (MasterList (..), OwnMasterData (..), namedMasterData, ownMasterData)
 import Database.Upload (DatabaseFormat (..), detectMethodFormat)
 import EcoSpold.Parser2 (MasterFlow (..), parseElementaryExchanges)
 import Method.ParserCSV (parseMethodCSVBytes)
@@ -190,20 +190,27 @@ spec = do
     describe "ownMasterData" $ do
         let Right table = readFactorTable =<< openWorkbook (buildWorkbook standard)
             own = MasterFlow "" "Mystery" "water" "unspecified" "kg" CasAbsent : master
-            choose = ownMasterData (Just "3.12, November 2025") table
-            refusal = either T.unpack (T.unpack . fst)
+            choose = ownMasterData (Just "3.12, November 2025") table . map (uncurry MasterList)
+            refusal = either T.unpack (T.unpack . omDatabase)
         it "takes the database that defines every flow, among several" $
-            fmap fst (choose [("older", Right master), ("own", Right own)]) `shouldBe` Right "own"
+            fmap omDatabase (choose [("older", Right master), ("own", Right own)]) `shouldBe` Right "own"
         it "takes, of two that define them all, the one that gives the CAS numbers" $
-            fmap fst (choose [("export", Right [f{mfCAS = CasAbsent} | f <- own]), ("own", Right own)]) `shouldBe` Right "own"
+            fmap omDatabase (choose [("export", Right [f{mfCAS = CasAbsent} | f <- own]), ("own", Right own)]) `shouldBe` Right "own"
         it "refuses the only database when it lacks a flow, naming the release, the database and the flow" $ do
             let said = refusal (choose [("older", Right master)])
             said `shouldContain` "release 3.12, November 2025"
             said `shouldContain` "older, lacks 1 of them, such as Mystery (water/unspecified)"
         it "refuses without any database, saying what to upload" $
-            refusal (choose []) `shouldContain` "Upload the EcoSpold 2 archive"
-        it "names a database whose master data cannot be read" $
-            refusal (choose [("broken", Left "not XML")]) `shouldContain` "broken could not be read: not XML"
+            refusal (choose []) `shouldContain` "upload its EcoSpold 2 archive"
+        it "takes either of two that agree" $
+            fmap omDatabase (choose [("cutoff", Right own), ("consequential", Right own)]) `shouldBe` Right "cutoff"
+        it "refuses to guess between two that give a flow different units, naming them and the flow" $ do
+            let said = refusal (choose [("a", Right own), ("b", Right [f{mfUnit = if mfName f == "Mystery" then "g" else mfUnit f} | f <- own])])
+            said `shouldContain` "a and b both define all its flows"
+            said `shouldContain` "Mystery (water/unspecified)"
+        it "names a database that cannot be used, refused or not" $ do
+            refusal (choose [("broken", Left "not XML")]) `shouldContain` "broken could not be used: not XML"
+            fmap omUnused (choose [("broken", Left "not XML"), ("own", Right own)]) `shouldBe` Right ["broken could not be used: not XML"]
 
     describe "tableRelease" $ do
         let release sheet = tableRelease <$> openWorkbook (buildWorkbook (("Read me", sheet) : drop 1 standard))

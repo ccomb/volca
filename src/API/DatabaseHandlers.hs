@@ -110,6 +110,8 @@ module API.DatabaseHandlers (
     simpleAction,
     formatToText,
     namedMasterData,
+    MasterList (..),
+    OwnMasterData (..),
     ownMasterData,
     uploadSizeCap,
     uploadBodyCeiling,
@@ -120,7 +122,7 @@ module API.DatabaseHandlers (
 import Codec.Archive.Zip.Conduit.Zip (ZipData (..))
 import Conduit (sourceLazy, yieldMany)
 import Control.Applicative ((<|>))
-import Control.Exception (SomeException, onException, try)
+import Control.Exception (IOException, SomeException, onException, try)
 import Control.Monad (filterM, forM_, mfilter, unless, void, when)
 import Control.Monad.Catch (finally)
 import Control.Monad.IO.Class (liftIO)
@@ -425,7 +427,7 @@ import qualified Method.Coverage as Coverage
 import Method.Edit (MethodEditRefusal (..), MethodPackage (..), PackageCollection (..), refusalText, splitMethodPackage)
 import qualified Method.Explain as Explain
 import Method.Mapping (BuildProvenance (..), CF (..), CFUnit (..), LongTermMode (..), MethodTables, provenanceStrategyText, rowFactorsOf, strategyToText)
-import Method.ParserFactorTable (Dropped (..), FactorTable, familyCollections, isFactorTable, missingFlows, readFactorTable, statedCasNumbers, tableRelease)
+import Method.ParserFactorTable (Dropped (..), FactorTable, FlowIdentity (..), checkMasterFlows, contradictedFlows, familyCollections, isFactorTable, missingFlows, readFactorTable, statedFlows, tableRelease)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import Method.WriterCSV (serializeColumnarMethodCSV)
 import OlcaSchema.Package (isOlcaPackage, readPackage)
@@ -2589,12 +2591,18 @@ uploadFactorTable dbManager uploadsDir name mDescription flowsFrom workbook = do
     candidates <- liftIO $ traverse (\(db, cfg) -> (,) db <$> masterDataOf cfg) (M.toList databases)
     table <- either (failWith err400) pure (readFactorTable workbook)
     let flowsAt :: FilePath -> IO (Either Text [MasterFlow])
-        flowsAt path = either (Left . (\e -> T.pack path <> ": " <> T.pack e)) Right . parseElementaryExchanges <$> BS.readFile path
-    (source, masterFlows) <-
+        flowsAt path = either unopened (either (Left . T.pack) checkMasterFlows . parseElementaryExchanges) <$> try (BS.readFile path)
+
+        unopened :: IOException -> Either Text [MasterFlow]
+        unopened = Left . T.pack . show
+
+        listOf :: Text -> FilePath -> IO MasterList
+        listOf db path = MasterList db <$> flowsAt path
+    own <-
         either (failWith err400) pure =<< case flowsFrom of
-            Just db -> liftIO $ either (pure . Left) (fmap (fmap ((,) db)) . flowsAt) (namedMasterData db candidates)
-            Nothing -> liftIO $ ownMasterData (tableRelease workbook) table <$> traverse (traverse flowsAt) [(db, path) | (db, Just path) <- candidates]
-    (families, dropped) <- either (failWith err400) pure (familyCollections masterFlows table)
+            Just db -> liftIO $ either (pure . Left) (fmap onlyList . listOf db) (namedMasterData db candidates)
+            Nothing -> liftIO $ ownMasterData (tableRelease workbook) table <$> sequence [listOf db path | (db, Just path) <- candidates]
+    (families, dropped) <- either (failWith err400) pure (familyCollections (omFlows own) table)
     let named = [(name <> " · " <> family, collection) | (family, collection) <- families]
         dirOf collectionName = uploadsDir </> T.unpack (slugify collectionName)
     -- Two families whose names differ only in punctuation would share one folder.
@@ -2615,7 +2623,7 @@ uploadFactorTable dbManager uploadsDir name mDescription flowsFrom workbook = do
     pure
         UploadResponse
             { uprSuccess = True
-            , uprMessage = "Method families uploaded, with the units and CAS numbers of " <> source
+            , uprMessage = "Method families uploaded, with the units and CAS numbers of " <> T.intercalate ". " (omDatabase own : omUnused own)
             , uprSlug = Nothing
             , uprFormat = Just (formatToText ColumnarCSV)
             , uprFamilies = [UploadedFamily n (slugify n) (sum (map (length . methodFactors) (mcMethods c))) | (n, c, _) <- written]
@@ -2638,35 +2646,83 @@ namedMasterData db candidates = case lookup db candidates of
     Just Nothing -> Left (db <> " has no EcoSpold 2 master data (MasterData/ElementaryExchanges.xml)." <> offered)
     Just (Just path) -> Right path
   where
+    withMasterData :: [Text]
     withMasterData = [name | (name, Just _) <- candidates]
+
+    offered :: Text
     offered = if null withMasterData then "" else " Databases with EcoSpold 2 master data: " <> T.intercalate ", " withMasterData <> "."
+
+-- | The flows a database's master data defines, or why it gives none.
+data MasterList = MasterList
+    { mlDatabase :: !Text
+    , mlFlows :: !(Either Text [MasterFlow])
+    }
+
+-- | The database a table takes its units and CAS numbers from.
+data OwnMasterData = OwnMasterData
+    { omDatabase :: !Text
+    , omFlows :: ![MasterFlow]
+    , omUnused :: ![Text]
+    -- ^ The databases that could not be considered, each with the reason.
+    }
+
+onlyList :: MasterList -> Either Text OwnMasterData
+onlyList list = case mlFlows list of
+    Left _ -> Left (T.concat (unusedLists [list]))
+    Right flows -> Right (OwnMasterData (mlDatabase list) flows [])
+
+unusedLists :: [MasterList] -> [Text]
+unusedLists lists = [db <> " could not be used: " <> reason | MasterList db (Left reason) <- lists]
+
+-- | A database's master data held against the flows of one table.
+data Candidate = Candidate
+    { cdDatabase :: !Text
+    , cdFlows :: ![MasterFlow]
+    , cdStated :: !(M.Map (Text, Text, Text) FlowIdentity)
+    , cdMissing :: ![Text]
+    }
 
 {- | The database a table of factors was made for: the one whose master data
 defines every flow the table names. No EcoSpold 2 file says which release of
 its database it belongs to, but a release adds and withdraws flows, so another
-one's list falls short. Among databases that define them all, a custom export
-can lack the CAS numbers the release gives, so the one that gives most is taken.
+one's list falls short.
+
+Several can define them all: two system models of a release, or a custom export
+that lacks the CAS numbers the release gives. When they agree on these flows
+the one that gives most CAS numbers is taken; when they do not, only the caller
+can tell which is right.
 
 A list that falls short is refused rather than used, since each flow it lacks
 would lose its factors and score zero.
 -}
-ownMasterData :: Maybe Text -> FactorTable -> [(Text, Either Text [MasterFlow])] -> Either Text (Text, [MasterFlow])
-ownMasterData release table candidates = case sortOn (Down . statedCasNumbers . snd) [(db, flows) | (db, flows, []) <- short] of
-    own : _ -> Right own
-    [] -> Left (T.unwords (madeFor : "No database here defines all its flows." : remedy : nearest <> unread))
+ownMasterData :: Maybe Text -> FactorTable -> [MasterList] -> Either Text OwnMasterData
+ownMasterData release table lists = case sortOn (Down . casNumbers) (filter (null . cdMissing) candidates) of
+    [] -> refuse ("No database here defines all its flows." : remedy : nearest)
+    own : others -> case [(cdDatabase other, flows) | other <- others, flows@(_ : _) <- [contradictedFlows (cdStated own) (cdStated other)]] of
+        [] -> Right (OwnMasterData (cdDatabase own) (cdFlows own) (unusedLists lists))
+        (other, flows) : _ ->
+            refuse [cdDatabase own <> " and " <> other <> " both define all its flows, but give different units or CAS numbers to " <> examples flows <> ". Keep only the one it was made for, or name it in flows_from through the API."]
   where
-    short :: [(Text, [MasterFlow], [Text])]
-    short = [(db, flows, missingFlows flows table) | (db, Right flows) <- candidates]
+    candidates :: [Candidate]
+    candidates = [Candidate db flows stated (missingFlows table stated) | MasterList db (Right flows) <- lists, let stated = statedFlows table flows]
+
+    casNumbers :: Candidate -> Int
+    casNumbers = M.size . M.mapMaybe stCas . cdStated
+
+    refuse :: [Text] -> Either Text OwnMasterData
+    refuse reasons = Left (T.unwords (madeFor : reasons <> map (<> ".") (unusedLists lists)))
 
     madeFor, remedy :: Text
     madeFor = "This table of characterization factors leaves out the units and CAS numbers of its flows, which come from the database it was made for" <> maybe "." (\r -> ": release " <> r <> ".") release
-    remedy = "Upload the EcoSpold 2 archive of that release as its publisher supplies it, then this table again. The database can be deleted afterwards."
+    remedy = "If that database is not here yet, upload its EcoSpold 2 archive as its publisher supplies it, then this table again. The database can be deleted afterwards."
 
-    nearest, unread :: [Text]
-    nearest = case sortOn (\(_, _, missing) -> length missing) short of
-        (db, _, missing) : _ -> ["The nearest, " <> db <> ", lacks " <> T.pack (show (length missing)) <> " of them, such as " <> T.intercalate ", " (take 3 missing) <> ". To use it without their factors, name it in flows_from."]
+    nearest :: [Text]
+    nearest = case sortOn (length . cdMissing) candidates of
+        near : _ -> ["The nearest, " <> cdDatabase near <> ", lacks " <> T.pack (show (length (cdMissing near))) <> " of them, such as " <> examples (cdMissing near) <> ". The API uses it all the same, without their factors, when flows_from names it."]
         [] -> []
-    unread = [db <> " could not be read: " <> err <> "." | (db, Left err) <- candidates]
+
+    examples :: [Text] -> Text
+    examples = T.intercalate ", " . take 3
 
 -- | Remove a directory and what it holds, whatever is left of it.
 removeTreeQuietly :: FilePath -> IO ()
