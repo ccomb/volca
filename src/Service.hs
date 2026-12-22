@@ -1035,9 +1035,15 @@ tryBm25Retrieve :: Database -> SearchFilter -> Maybe [(ProcessId, Activity)]
 tryBm25Retrieve db (SearchFilter core exactMatch) = do
     q <- afcName core
     guard (not exactMatch)
-    guard (afcSort core /= Just "name" && afcSort core /= Just "location")
+    guard (not (namesSort core))
     guard (not (T.null (T.strip q)))
     bm25Retrieve db q
+
+{- | Whether the caller named a column activities are sorted by. Any other word,
+"relevance" for one, names none and leaves the ranking to the engine.
+-}
+namesSort :: ActivityFilterCore -> Bool
+namesSort core = afcSort core `elem` [Just "name", Just "location"]
 
 {- | Lex-comparator for activity rows. Defaults to name; 'Just "location"'
 picks the location key.
@@ -1110,12 +1116,20 @@ positiveMatches geographies db sFilter@(SearchFilter core exactMatch) =
     identifiedPids = IS.fromList [fromIntegral pid | (pid, _) <- identified]
 
     searched :: [(ProcessId, Activity)]
-    searched = case tryBm25Retrieve db sFilter of
+    searched = placeAskedFirst $ case tryBm25Retrieve db sFilter of
         -- BM25 path: ranked candidates → structured filters → preserve score order.
         Just ranked -> structured False ranked
         -- Non-BM25 path: AND-of-tokens name filter + lex sort.
         Nothing ->
             L.sortBy ordered (findActivitiesByFields geographies db (afcName core) (afcLocation core) (afcProduct core) (afcClassifications core) exactMatch)
+
+    -- A place answers with every place inside it: asked for "RER", the process
+    -- of Europe itself would otherwise be lost among those of its countries.
+    -- A caller naming a sort gets that sort alone.
+    placeAskedFirst :: [(ProcessId, Activity)] -> [(ProcessId, Activity)]
+    placeAskedFirst rows = case afcLocation core of
+        Just place | not (namesSort core) -> uncurry (<>) (L.partition (locationIs place . activityLocation . snd) rows)
+        _ -> rows
 
     structured :: Bool -> [(ProcessId, Activity)] -> [(ProcessId, Activity)]
     structured = applyStructuredFilters geographies db (afcLocation core) (afcProduct core) (afcClassifications core)
