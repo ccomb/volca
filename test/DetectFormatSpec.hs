@@ -3,8 +3,10 @@
 module DetectFormatSpec (spec) where
 
 import qualified Data.ByteString as BS
+import Data.List (isInfixOf)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
+import System.IO (IOMode (WriteMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -13,6 +15,7 @@ import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import Database.Manager (narrowToDataFile)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
+import Progress (LogLine (llText), getLogLines)
 import Types (SimpleDatabase (..))
 import UnitConversion (defaultUnitConfig)
 
@@ -161,6 +164,22 @@ spec = describe "detectDatabaseFormat" $ do
             writeFile (dir </> "notes.txt") "nothing to load here\n"
             detectDatabaseFormat dir `shouldReturn` UnknownFormat
 
+    -- Held open for writing, a file cannot be opened to be read in the same
+    -- program, on every platform; a permission would not stop root.
+    it "names in the log a file it cannot read" $
+        withSystemTempDirectory "unreadable-detect" $ \dir -> do
+            let export = dir </> "export.csv"
+            said <- logOf export $ withFile export WriteMode $ \_ ->
+                detectDatabaseFormat dir `shouldReturn` UnknownFormat
+            said `shouldSatisfy` any ("cannot be read" `isInfixOf`)
+
+    it "says nothing of a folder named like a data file" $
+        withSystemTempDirectory "folder-detect" $ \dir -> do
+            let folder = dir </> "exports.csv"
+            createDirectoryIfMissing True folder
+            said <- logOf folder $ detectDatabaseFormat dir `shouldReturn` UnknownFormat
+            said `shouldBe` []
+
     describe "an openLCA package" $ do
         it "is not taken for ILCD, though both have a processes folder" $
             withSystemTempDirectory "olca" $ \dir -> do
@@ -177,3 +196,11 @@ spec = describe "detectDatabaseFormat" $ do
                 writePackage dir
                 loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
+
+-- | The log lines naming a path, written while the action ran.
+logOf :: FilePath -> IO () -> IO [String]
+logOf path act = do
+    (since, _) <- getLogLines 0
+    act
+    (_, after) <- getLogLines since
+    pure (filter (path `isInfixOf`) (map llText after))
