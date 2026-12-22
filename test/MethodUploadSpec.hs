@@ -7,6 +7,7 @@ pre-existing bug where a JSON blob was mis-classified as CSV.
 -}
 module MethodUploadSpec (spec) where
 
+import Control.Monad (forM_)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.List (intercalate, isInfixOf, sort)
@@ -14,6 +15,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Text as T
 import System.Directory (createDirectoryIfMissing, doesFileExist, listDirectory)
 import System.FilePath (makeRelative, splitDirectories, (</>))
+import System.IO (IOMode (WriteMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
@@ -23,6 +25,7 @@ import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
 import Method.Types (Method (..), MethodCF (..), mcMethods)
+import Progress (LogLine (llText), getLogLines)
 import Zip (zipFiles)
 
 {- | A minimal, hand-written openLCA ImpactCategory JSON-LD document.
@@ -225,6 +228,25 @@ spec = do
         it "reports UnknownFormat instead of throwing on a missing directory" $
             withSystemTempDirectory "volca-method-format-gone" $ \tmp ->
                 detectMethodFormat (tmp </> "does-not-exist") `shouldReturn` UnknownFormat
+
+        it "says nothing of a file, which a copied collection may name" $
+            withSystemTempDirectory "volca-method-format-file" $ \tmp -> do
+                let file = tmp </> "factors.csv"
+                BL.writeFile file (BLC.pack "flow,cf\n")
+                (since, _) <- getLogLines 0
+                detectMethodFormat file `shouldReturn` UnknownFormat
+                (_, after) <- getLogLines since
+                filter (file `isInfixOf`) (map llText after) `shouldBe` []
+
+        it "names in the log each method file it cannot read" $
+            withSystemTempDirectory "volca-method-format-locked" $ \tmp ->
+                forM_ ["climate.xml", "category.json", "factors.csv"] $ \name -> do
+                    let dir = tmp </> takeWhile (/= '.') name
+                    createDirectoryIfMissing True dir
+                    (since, _) <- getLogLines 0
+                    withFile (dir </> name) WriteMode $ \_ -> detectMethodFormat dir `shouldReturn` UnknownFormat
+                    (_, after) <- getLogLines since
+                    map llText after `shouldSatisfy` any ((dir </> name) `isInfixOf`)
 
     describe "loadMethodCollectionFromConfig on the uploaded JSON" $
         it "produces one Method with one CF carrying the fixture's value" $

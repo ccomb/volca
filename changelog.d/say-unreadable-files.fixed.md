@@ -1,0 +1,1 @@
+- When a data or method file cannot be read (a missing permission, a file held by another program), the log names it and says why. The engine answered only that it found no supported format.
