@@ -1110,12 +1110,20 @@ positiveMatches geographies db sFilter@(SearchFilter core exactMatch) =
     identifiedPids = IS.fromList [fromIntegral pid | (pid, _) <- identified]
 
     searched :: [(ProcessId, Activity)]
-    searched = case tryBm25Retrieve db sFilter of
+    searched = placeAskedFirst $ case tryBm25Retrieve db sFilter of
         -- BM25 path: ranked candidates → structured filters → preserve score order.
         Just ranked -> structured False ranked
         -- Non-BM25 path: AND-of-tokens name filter + lex sort.
         Nothing ->
             L.sortBy ordered (findActivitiesByFields geographies db (afcName core) (afcLocation core) (afcProduct core) (afcClassifications core) exactMatch)
+
+    -- A place answers with every place inside it: asked for "RER", the process
+    -- of Europe itself would otherwise be lost among those of its countries.
+    -- A caller naming a sort gets that sort alone.
+    placeAskedFirst :: [(ProcessId, Activity)] -> [(ProcessId, Activity)]
+    placeAskedFirst rows = case (afcSort core, afcLocation core) of
+        (Nothing, Just place) -> uncurry (<>) (L.partition (locationIs place . activityLocation . snd) rows)
+        _ -> rows
 
     structured :: Bool -> [(ProcessId, Activity)] -> [(ProcessId, Activity)]
     structured = applyStructuredFilters geographies db (afcLocation core) (afcProduct core) (afcClassifications core)

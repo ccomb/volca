@@ -9,8 +9,10 @@ codes overlap as text and the same filter narrows a delete.
 module StructuredFiltersSpec (spec) where
 
 import Data.Text (Text)
+import qualified Data.Vector as V
 import Database (findActivitiesByFields, locationAnswers, locationIs)
 import Search.BM25 (addBM25Index)
+import Service (ActivityFilterCore (..), SearchFilter (..), SortOrder (..), activityMatches, noExclusions)
 import Test.Hspec
 import TestHelpers (loadSampleDatabase, shippedGeographies)
 import Types
@@ -19,6 +21,7 @@ spec :: Spec
 spec = do
     exactProductFilter
     geographyFilter
+    placeAskedFirst
     blankName
 
 blankName :: Spec
@@ -96,6 +99,52 @@ geographyFilter = describe "a geography filter names a place" $ do
         -- of the two filters was asked.
         map (uncurry locationIs) [(" FR ", "fr"), ("US", "US-WECC"), ("F", "FR")]
             `shouldBe` [True, False, False]
+
+placeAskedFirst :: Spec
+placeAskedFirst = describe "a search for a place" $ do
+    it "lists the place asked for ahead of the places inside it" $ do
+        db <- lastInEurope
+        [take 1 (placesOf indexed name Nothing) | indexed <- [db, addBM25Index db], name <- [Nothing, Just "production"]]
+            `shouldBe` replicate 4 ["RER"]
+
+    it "keeps the places inside it" $ do
+        db <- lastInEurope
+        placesOf (addBM25Index db) (Just "production") Nothing `shouldBe` ["RER", "FR", "FR"]
+
+    it "keeps to the sort a caller names" $ do
+        db <- lastInEurope
+        placesOf (addBM25Index db) (Just "production") (Just "name") `shouldBe` ["FR", "FR", "RER"]
+  where
+    -- The last process by name is Europe's, the others are French.
+    lastInEurope :: IO Database
+    lastInEurope = do
+        db <- loadSampleDatabase "SAMPLE.min"
+        pure db{dbActivities = V.map settled (dbActivities db)}
+
+    settled :: Activity -> Activity
+    settled activity = activity{activityLocation = if activityName activity == "production of product D" then "RER" else "FR"}
+
+    placesOf :: Database -> Maybe Text -> Maybe Text -> [Text]
+    placesOf db name sort =
+        map (activityLocation . snd) $
+            activityMatches
+                shippedGeographies
+                db
+                SearchFilter
+                    { sfCore =
+                        ActivityFilterCore
+                            { afcName = name
+                            , afcLocation = Just "RER"
+                            , afcProduct = Nothing
+                            , afcClassifications = []
+                            , afcExcluded = noExclusions
+                            , afcLimit = Nothing
+                            , afcOffset = Nothing
+                            , afcSort = sort
+                            , afcOrder = Forward
+                            }
+                    , sfExactMatch = False
+                    }
 
 {- | The filter asked against the location table the engine actually ships, not
 a fixture: the pairs above are the ones real databases write, and a hand-made
