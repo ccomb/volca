@@ -52,7 +52,7 @@ module Database.Upload (
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, displayException, try)
-import Control.Monad (filterM, forM)
+import Control.Monad (filterM, forM, unless)
 import Data.Aeson (FromJSON (..), ToJSON (..), withText)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
@@ -760,7 +760,7 @@ findAllDataDirectories :: FilePath -> IO [FilePath]
 findAllDataDirectories = go
   where
     go dir = do
-        result <- try @SomeException $ do
+        result <- try @IOException $ do
             hasData <- anyDataFilesIn dir
             entries <- listDirectory dir
             subdirs <- filterM doesDirectoryExist (map (dir </>) entries)
@@ -770,7 +770,8 @@ findAllDataDirectories = go
                 else return childResults
         case result of
             Right paths -> return paths
-            Left _ -> return [] -- skip inaccessible directories
+            -- No directory holds no data. One that cannot be listed may, and the others still count.
+            Left err -> [] <$ unless (isDoesNotExistError err) (reportUnread err)
 
 {- | The name a home keeps the mapping of its last relink under.
 
@@ -845,11 +846,14 @@ otherwise be mistaken for a Brightway Excel inventory.
 -}
 detectMethodFormat :: FilePath -> IO DatabaseFormat
 detectMethodFormat dir = do
-    listed <- try @SomeException (listDirectory dir)
+    listed <- try @IOException (listDirectory dir)
     case listed of
         -- An unreadable directory is not a format guess, and must not abort the
         -- caller: discovery walks every uploaded collection in one pass.
-        Left _ -> return UnknownFormat
+        Left err -> do
+            -- A copied collection names the file or the archive it reads, which is no folder.
+            isFile <- doesFileExist dir
+            UnknownFormat <$ unless isFile (reportUnread err)
         Right fs -> do
             let withExt e = [dir </> f | f <- fs, map toLower (takeExtension f) == e]
             firstMatch
@@ -923,34 +927,21 @@ anyM p (x : xs) = p x >>= \b -> if b then return True else anyM p xs
 
 -- | Check if an XML file is an ILCD LCIA method dataset
 isMethodXml :: FilePath -> IO Bool
-isMethodXml f = do
-    result <- try $ BS.readFile f
-    case result of
-        Left (_ :: SomeException) -> return False
-        Right content ->
-            let header = BS.take 2048 content
-             in return $
-                    BS.isInfixOf "LCIAMethodDataSet" header
-                        || BS.isInfixOf "lciamethods" header
+isMethodXml = fileReads (namesMethod . BS.take 2048)
+  where
+    namesMethod :: BS.ByteString -> Bool
+    namesMethod header = BS.isInfixOf "LCIAMethodDataSet" header || BS.isInfixOf "lciamethods" header
 
 -- | Check if a .json file is an openLCA ImpactCategory document.
 isOlcaJsonFile :: FilePath -> IO Bool
-isOlcaJsonFile f = do
-    result <- try $ BS.readFile f
-    case result of
-        Left (_ :: SomeException) -> return False
-        Right content -> return $ OlcaSchema.isOlcaImpactCategoryJson content
+isOlcaJsonFile = passes BS.readFile OlcaSchema.isOlcaImpactCategoryJson
 
 {- | Whether a CSV file is a method table: a @substance;compartment@ label row
 under its few header rows. Only the head of the file is read, since such a
 table runs to tens of megabytes.
 -}
 isColumnarMethodCSV :: FilePath -> IO Bool
-isColumnarMethodCSV f = do
-    result <- try (withFile f ReadMode (`BS.hGetSome` 65536))
-    pure $ case result of
-        Left (_ :: SomeException) -> False
-        Right start -> any isLabelRow (take 4 (filter (\l -> not (BS.null l || BS8.isPrefixOf "#" l)) (BS8.lines start)))
+isColumnarMethodCSV = fileReads (any isLabelRow . take 4 . filter (\l -> not (BS.null l || BS8.isPrefixOf "#" l)) . BS8.lines)
 
 -- | Count data files based on format
 countDataFiles :: FilePath -> DatabaseFormat -> IO Int
@@ -1066,13 +1057,30 @@ checkForSimaProCSV = anyM (fileReads (opensExport . BS8.dropWhile isSpace)) . wi
 withSuffix :: String -> [FilePath] -> [FilePath]
 withSuffix suffix = filter ((suffix `isSuffixOf`) . map toLower)
 
-{- | Whether the head of a file passes the test; a file that cannot be read
-does not. Only the head: the checks try every candidate, and a database or a
-method table runs to tens of megabytes, while the marker they look for (the
-root element, the header line) sits at its start.
+{- | Whether the head of a file passes the test. Only the head: the checks try
+every candidate, and a database or a method table runs to tens of megabytes,
+while the marker they look for (the root element, the header line) sits at its
+start.
 -}
 fileReads :: (BS.ByteString -> Bool) -> FilePath -> IO Bool
-fileReads test f = either (\(_ :: SomeException) -> False) test <$> try (withFile f ReadMode (`BS.hGetSome` 65536))
+fileReads = passes (\f -> withFile f ReadMode (`BS.hGetSome` 65536))
+
+{- | Whether what is read of a file passes the test. A file that cannot be read
+does not, and the log says why: the refusal that follows would only say that
+no known format was found.
+-}
+passes :: (FilePath -> IO BS.ByteString) -> (BS.ByteString -> Bool) -> FilePath -> IO Bool
+passes readBytes test f = try @IOException (readBytes f) >>= either unread (pure . test)
+  where
+    unread :: IOException -> IO Bool
+    unread err = do
+        -- Candidates are taken by name, and a folder may be called "exports.csv".
+        isFolder <- doesDirectoryExist f
+        False <$ unless isFolder (reportUnread err)
+
+-- | The error names the file or the directory itself.
+reportUnread :: IOException -> IO ()
+reportUnread err = Progress.reportProgress Progress.Warning ("Not searched for a database or a method, since it cannot be read: " <> displayException err)
 
 -- | Convert name to URL-safe slug
 slugify :: Text -> Text
