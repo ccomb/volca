@@ -551,6 +551,12 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
             KM.lookup "cutoff_notice" payload
                 `shouldBe` Just (String "This result counts 1 input no loaded database supplies as zero: M (6.500 kg); each listed input says why no database supplies it, and the gap report has them all.")
 
+        it "give the flows a method leaves out with the notice of what the chain counts as zero" $ do
+            let mapping pid = mcp manager "get_flow_mapping" [("process_id", String pid), ("verbose", Bool True)]
+            payloads <- mapM mapping [pidR, pidZ]
+            map (KM.member "unmatched_db_flows") payloads `shouldBe` [True, True]
+            map (KM.member "cutoff_notice") payloads `shouldBe` [True, False]
+
         it "say nothing when the chain meets none" $ do
             payload <- mcp manager "get_inventory" [("process_id", String pidZ)]
             KM.member "cutoff_notice" payload `shouldBe` False

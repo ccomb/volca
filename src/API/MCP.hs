@@ -3427,9 +3427,7 @@ callGetFlowMapping dbManager rid args = runTool rid $ do
                             ]
                 -- Without a process there is no list, rather than an empty one.
                 byProcess <- traverse (unmatchedDbFlows dbManager dbName collection ld method maxUnm) =<< except (optionalText "process_id" args)
-                pure $
-                    ("unmatched_cfs" .= unmatchedCFs)
-                        : maybe [] (\(flows, withheld) -> ("unmatched_db_flows" .= flows) : ["withheld" .= withheld | not (null withheld)]) byProcess
+                pure $ ("unmatched_cfs" .= unmatchedCFs) : concat byProcess
     pure $
         toolSuccessJson rid $
             object $
@@ -3441,12 +3439,13 @@ callGetFlowMapping dbManager rid args = runTool rid $ do
                 ]
                     ++ extra
 
-{- | The flows of a process's inventory no factor of a method reaches, short of
-those too small to weigh, or the databases whose licence withholds them. Whatever
-keeps them from being worked out is an error, or an empty list would read as a
-method that leaves nothing out.
+{- | The fields giving the flows of a process's inventory no factor of a method
+reaches, short of those too small to weigh, with the licences that withhold them
+and the inputs the inventory counts as zero. Whatever keeps the inventory from
+being worked out is an error, or an empty list would read as a method that
+leaves nothing out.
 -}
-unmatchedDbFlows :: DatabaseManager -> Text -> DM.CollectionName -> LoadedDatabase -> Method -> Int -> Text -> ExceptT Text IO ([Value], [Text])
+unmatchedDbFlows :: DatabaseManager -> Text -> DM.CollectionName -> LoadedDatabase -> Method -> Int -> Text -> ExceptT Text IO [Pair]
 unmatchedDbFlows dbManager dbName collection ld method maxN pidText = do
     let db = ldDatabase ld
     (pid, activity) <- liftService (Service.resolveScorable db pidText)
@@ -3454,7 +3453,8 @@ unmatchedDbFlows dbManager dbName collection ld method maxN pidText = do
     (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
     raw <- ExceptT $ computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName (ldSharedSolver ld) pid
     -- Ranked by what the chain emits: a chain a score would refuse is refused here too.
-    sol <- checkedSolution <$> checkedIn dbManager ReadInventory (activityName activity) raw
+    checkedSol <- checkedIn dbManager ReadInventory (activityName activity) raw
+    let sol = checkedSolution checkedSol
     liftIO $ do
         -- Each flow carries its quantity in the aggregated inventory,
         -- which a licence keeping its amounts keeps out, as in 'diagnosticsOf'.
@@ -3465,10 +3465,10 @@ unmatchedDbFlows dbManager dbName collection ld method maxN pidText = do
         idx <- DM.mapMethodToIndexCached dbManager dbName collection method
         let opts = defaultUncharacterizedOpts{Mapping.uoMaxFlows = maxN, Mapping.uoMaxSimilar = 3}
             uncharacterized = Mapping.findUncharacterized unitCfg mUnits mFlows (SharedSolver.csInventory sol) tables (DM.dmChemSynonyms dbManager) idx opts
-        pure
-            ( if null kept then map encodeUncharacterized uncharacterized else []
-            , map (`withheldSentence` ReadInventory) kept
-            )
+        pure $
+            ("unmatched_db_flows" .= (if null kept then map encodeUncharacterized uncharacterized else []))
+                : ["withheld" .= map (`withheldSentence` ReadInventory) kept | not (null kept)]
+                ++ cutoffFields (checkedCutoffs checkedSol)
 
 {- | Why one flow scores with the factor it does.
 
