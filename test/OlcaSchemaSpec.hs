@@ -121,6 +121,14 @@ spec = do
                 `shouldBe` Left "factor 2 (Methane): openLCA: field 'value' is not a number"
             factorValues (second "{\"flow\":{\"name\":\"Methane\"}}")
                 `shouldBe` Left "factor 2 (Methane): openLCA: missing required field 'value'"
+            -- Read as no location, it would count everywhere.
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"@id\":\"x\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: its location has neither code nor name"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":\"FR\"}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: field 'location' is not an object"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":null}") `shouldBe` Right [1, 2]
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\",\"cas\":74828}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: field 'cas' is not a string"
             factorValues (second "{\"value\":2}") `shouldBe` Left "factor 2 names no flow"
             factorValues (second "{\"value\":2,\"flow\":{\"@id\":\"x\"}}") `shouldBe` Left "factor 2 names no flow"
             factorValues (second "7") `shouldBe` Left "factor 2 names no flow"

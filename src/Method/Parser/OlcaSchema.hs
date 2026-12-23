@@ -114,7 +114,7 @@ flowsWithoutCas methods = nubOrd [mcfFlowRef cf | m <- methods, cf <- methodFact
 parseOlcaFlowCas :: BS.ByteString -> Either String Cas
 parseOlcaFlowCas bytes =
     eitherDecodeStrict bytes >>= \case
-        Object o -> Right (foldMap readCas (lookupText o "cas"))
+        Object o -> foldMap readCas <$> textField o "cas"
         _ -> Left "openLCA Flow: expected a top-level JSON object"
 
 -- | Give each factor without a CAS number the one its flow has.
@@ -268,16 +268,12 @@ parseImpactFactor docDirection position (Object o)
     , Just flowName <- lookupText flow "name" =
         first (("factor " <> show position <> " (" <> T.unpack flowName <> "): ") <>) $ do
             value <- numberField o "value" >>= maybe (Left "openLCA: missing required field 'value'") Right
+            flowCas <- foldMap readCas <$> textField flow "cas"
+            loc <- factorLocation o
             let flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
-                flowCas = foldMap readCas (lookupText flow "cas")
                 unitName = case objectField o "unit" of
                     Just u -> fromMaybe "" (lookupText u "name")
                     Nothing -> ""
-                loc = case objectField o "location" of
-                    Just l -> case lookupText l "code" of
-                        Just c -> Just c
-                        Nothing -> lookupText l "name"
-                    Nothing -> Nothing
                 direction = factorDirection docDirection o flow
                 {- A category with a direction counts the flows on the other side against
                 it, whatever the sign written: that is how openLCA's water use credits the
@@ -298,6 +294,19 @@ parseImpactFactor docDirection position (Object o)
                     , mcfConsumerLocation = loc
                     }
 parseImpactFactor _ position _ = Left ("factor " <> show position <> " names no flow")
+
+{- | Where a factor applies, everywhere when it states no location. One that
+states a location without naming it is refused: it would count everywhere.
+-}
+factorLocation :: KM.KeyMap Value -> Either String (Maybe Text)
+factorLocation factor = case KM.lookup "location" factor of
+    Just (Object l) -> do
+        code <- textField l "code"
+        name <- textField l "name"
+        maybe (Left "openLCA: its location has neither code nor name") (Right . Just) (code <|> name)
+    Just Null -> Right Nothing
+    Just _ -> Left "openLCA: field 'location' is not an object"
+    Nothing -> Right Nothing
 
 {- | Turn the flow's category path into a 'Compartment'. The path is
 slash-separated: after dropping the @Elementary flows@ root that openLCA's
@@ -404,6 +413,14 @@ lookupText :: KM.KeyMap Value -> Text -> Maybe Text
 lookupText o k = case KM.lookup (K.fromText k) o of
     Just (String t) | not (T.null t) -> Just t
     _ -> Nothing
+
+-- | The text a field states, if it states one; another value than a text is refused.
+textField :: KM.KeyMap Value -> Text -> Either String (Maybe Text)
+textField o k = case KM.lookup (K.fromText k) o of
+    Just (String t) -> Right (if T.null t then Nothing else Just t)
+    Just Null -> Right Nothing
+    Just _ -> Left ("openLCA: field '" <> T.unpack k <> "' is not a string")
+    Nothing -> Right Nothing
 
 objectField :: KM.KeyMap Value -> Text -> Maybe (KM.KeyMap Value)
 objectField o k = case KM.lookup (K.fromText k) o of
