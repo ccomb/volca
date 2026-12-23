@@ -470,8 +470,8 @@ spec = do
             (KM.lookup "total_score" members, numbersAt "processes" "contribution" members) `shouldBe` (Just (Number 4), [4])
             flows (Just "CO2") `shouldReturn` (Just (Number 4), [4])
             Just loaded <- DM.getDatabase manager "root"
-            cached <- M.lookup ("root", DM.CollectionName collection, methodId regionalClimate) <$> readTVarIO (DM.dmMethodTablesCache manager)
-            summedOver <- traverse (makeStableName <=< evaluate . rawSummedOver) (mtRegionalActivityWeights =<< cached)
+            cached <- M.lookup ("root", DM.CollectionName collection, (DM.AsLoaded, methodId regionalClimate)) <$> readTVarIO (DM.dmMethodTablesCache manager)
+            summedOver <- traverse (makeStableName <=< evaluate . rawSummedOver) (mtRegionalActivityWeights . (\(DM.BuiltFrom _ tables) -> tables) =<< cached)
             asLoaded <- makeStableName =<< evaluate (dbBiosphereTriples (DM.ldDatabase loaded))
             (summedOver == Just asLoaded) `shouldBe` True
             flows Nothing `shouldReturn` (Just (Number 25), [25])

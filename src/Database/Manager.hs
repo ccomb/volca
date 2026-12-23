@@ -178,6 +178,8 @@ module Database.Manager (
     mapMethodToTablesCached,
     mapMethodSetToTablesCached,
     mapMethodToIndexCached,
+    Standing (..),
+    BuiltFrom (..),
 
     -- * Internal (for tests: lowest-level loader, says where the load came from)
     loadDatabaseRawWithCrossDB,
@@ -346,6 +348,7 @@ import Types (
     AllocationKey (..),
     AttributeFallback (..),
     BioFlowDB,
+    BioRow,
     BiosphereFlow (..),
     BlockerReason (..),
     BuildInputs (..),
@@ -830,10 +833,11 @@ data DatabaseManager = DatabaseManager
     while carrying different CF lists. Invalidated on database/method/synonym
     reload.
     -}
-    , dmMethodTablesCache :: !(TVar (Map (Text, CollectionName, UUID) MethodTables))
+    , dmMethodTablesCache :: !(TVar (Map (Text, CollectionName, (Standing, UUID)) (BuiltFrom MethodTables)))
     {- ^ Cached LCIA-score lookup tables built from mappings.
     These depend only on (db, collection, method), so building them once per
-    triple saves O(n log n) Map constructions on every LCIA call.
+    triple saves O(n log n) Map constructions on every LCIA call. Read through
+    'servedToItsVersion', as they are indexed by one version's rows and columns.
     -}
     , dmMethodVocabularyCache :: !(TVar (Map CollectionName MethodVocabulary))
     {- ^ The places each collection writes factors at ('methodVocabulary'),
@@ -841,7 +845,7 @@ data DatabaseManager = DatabaseManager
     whole collection, shared by every method and database its tables are
     built for, and invalidated with them.
     -}
-    , dmMethodTablesInflight :: !(TVar (Map (Text, CollectionName, UUID) (TMVar (Either SomeException MethodTables))))
+    , dmMethodTablesInflight :: !(TVar (Map (Text, CollectionName, (Standing, UUID)) (TMVar (Either SomeException (BuiltFrom MethodTables)))))
     {- ^ Single-flight slots guarding 'dmMethodTablesCache' builds. The first
     caller for a key installs an empty 'TMVar' and runs the (expensive) build;
     concurrent callers, including the load-time warm-up, await that slot
@@ -854,13 +858,17 @@ data DatabaseManager = DatabaseManager
     load-time warm-up is matching a method awaits that match instead of
     running it a second time beside it.
     -}
-    , dmMethodSetTablesCache :: !(TVar (Map (Text, CollectionName, [UUID]) MethodSetTables))
+    , dmMethodSetTablesCache :: !(TVar (Map (Text, CollectionName, (Standing, [UUID])) (BuiltFrom MethodSetTables)))
     {- ^ Cached stacked CF tables for multi-method scoring.
     Key is (dbName, collection, sortedMethodIds) so subset-arbitrary requests
     share cache entries with named-collection ones whenever the method ids
     match within the same collection. Purged together with
     'dmMethodTablesCache' on any reload that invalidates the per-method cache
     (collection / synonym / DB load).
+    -}
+    , dmMethodSetTablesInflight :: !(TVar (Map (Text, CollectionName, (Standing, [UUID])) (TMVar (Either SomeException (BuiltFrom MethodSetTables)))))
+    {- ^ Single-flight slots guarding 'dmMethodSetTablesCache' builds, so that a
+    purge landing during a build keeps its result out of the cache.
     -}
     , dmMethodIndexCache :: !(TVar (Map (Text, CollectionName, UUID) MethodIndex))
     {- ^ Cached inverted indices over a method (CF tokens, by-medium, by-CAS).
@@ -1109,6 +1117,58 @@ loadedAtDefaults manager dbName db = do
             sameObject <- (==) <$> identityOf base <*> identityOf db
             pure (if sameVersion && not sameObject then Just base else Nothing)
 
+{- | Whether a request holds the version of a database loaded under its name, or
+one an edit replaced since the request took it.
+-}
+data Standing = AsLoaded | Superseded
+    deriving stock (Eq, Ord, Show)
+
+{- | A value indexed by the rows and columns of one version of a database, with
+that version. The rows' identity stands for it: every rebuild makes them anew,
+and a reading at other parameter values keeps them ('loadedAtDefaults').
+Comparing them by value would not do, as an edit that only moves a process to
+another place leaves them equal.
+-}
+data BuiltFrom a = BuiltFrom !(StableName (V.Vector BioRow)) !a
+
+{- | A cached value served only to the version of the database it was built
+from, and built at most once at a time. The versions an edit replaced have an
+entry apart, so a long request that outlives an edit neither reads the edited
+database's tables, nor leaves it its own, nor builds them again at each use.
+-}
+servedToItsVersion ::
+    (Ord k) =>
+    DatabaseManager ->
+    Text ->
+    Database ->
+    TVar (Map k (BuiltFrom a)) ->
+    TVar (Map k (TMVar (Either SomeException (BuiltFrom a)))) ->
+    (Standing -> k) ->
+    -- | What decides whether a value built is still worth keeping
+    (STM () -> STM ()) ->
+    (Database -> IO a) ->
+    IO a
+servedToItsVersion manager dbName db cache inflight keyFor whenCurrent build = do
+    version <- identityOf (dbBiosphereOrder db)
+    loaded <- fmap ldDatabase <$> getDatabase manager dbName
+    loadedVersion <- traverse (identityOf . dbBiosphereOrder) loaded
+    let (standing, base) = case loaded of
+            Just current | loadedVersion == Just version -> (AsLoaded, current)
+            Just _ -> (Superseded, db)
+            Nothing -> (AsLoaded, db)
+        key = keyFor standing
+    cached <- M.lookup key <$> readTVarIO cache
+    case cached of
+        Just (BuiltFrom builtFrom value) | builtFrom == version -> pure value
+        _ -> do
+            BuiltFrom builtFrom value <-
+                singleFlight inflight key (whenCurrent . modifyTVar' cache . M.insert key) $
+                    BuiltFrom version <$> (Control.Exception.evaluate =<< build base)
+            if builtFrom == version
+                then pure value
+                else -- The build joined was started before an edit: ask again, its slot is free now.
+                    servedToItsVersion manager dbName db cache inflight keyFor whenCurrent build
+
 {- | The name of a method collection. A newtype because it travels next to a
 database name, of the same type, through every cache lookup below: swapped,
 the two would read and fill the wrong cache entry and nothing would say so.
@@ -1200,20 +1260,17 @@ readMethodMappings manager dbName collection db method = do
 
 -- | Cached prepared CF tables: built once per (db, method), reused across inventories.
 mapMethodToTablesCached :: DatabaseManager -> Text -> CollectionName -> Database -> Method -> IO MethodTables
-mapMethodToTablesCached manager dbName collection db method = do
-    let key = (dbName, collection, methodId method)
-    cache <- readTVarIO (dmMethodTablesCache manager)
-    weighedFor db =<< case M.lookup key cache of
-        Just tables -> pure tables
-        Nothing -> do
-            base <- fromMaybe db <$> loadedAtDefaults manager dbName db
-            -- Single-flight: the expensive build runs once per key even under a
-            -- concurrent panel request + load-time warm-up racing on it.
-            singleFlight
-                (dmMethodTablesInflight manager)
-                key
-                (cacheIfCurrent manager collection [method] . modifyTVar' (dmMethodTablesCache manager) . M.insert key)
-                (buildMethodTablesFor manager dbName collection base method)
+mapMethodToTablesCached manager dbName collection db method =
+    weighedFor db
+        =<< servedToItsVersion
+            manager
+            dbName
+            db
+            (dmMethodTablesCache manager)
+            (dmMethodTablesInflight manager)
+            (\standing -> (dbName, collection, (standing, methodId method)))
+            (cacheIfCurrent manager collection [method])
+            (\base -> buildMethodTablesFor manager dbName collection base method)
 
 {- | The tables with regionalized weights summed over this database's biosphere:
 as cached when they were, summed again when the request reads the database at
@@ -1487,30 +1544,34 @@ warmMethodTables manager dbName = void $ forkIO $ withLogScope dbName $ do
 broadcasts into a dense matrix when none of the methods are regionalized.
 -}
 mapMethodSetToTablesCached :: DatabaseManager -> Text -> CollectionName -> Database -> [Method] -> IO MethodSetTables
-mapMethodSetToTablesCached manager dbName collection db methods = do
-    -- Canonical key = (dbName, collection, sorted methodIds). Stable regardless
-    -- of input ordering so subset-arbitrary requests don't fragment the cache.
-    let sortedMethods = sortOn methodId methods
-        key = (dbName, collection, map methodId sortedMethods)
-    cache <- readTVarIO (dmMethodSetTablesCache manager)
-    case M.lookup key cache of
-        Just mst -> setWeighedFor mst
-        Nothing -> do
-            -- mapConcurrently here parallelizes the per-method 'MethodTables'
-            -- build across the whole collection. On first request for a
-            -- method set, this concretely parallelizes the expensive
-            -- regionalized 'fillRegionalActivityWeights' walks (one per
-            -- regio method × biosphere-triple stream). For EF 3.1 (5 regio
-            -- methods over agribalyse) this trades a ~110s sequential warm-up
-            -- for a ~25-30s parallel one. Concurrent cache writes on the
-            -- per-method cache are idempotent under STM (last write wins,
-            -- same value).
-            base <- fromMaybe db <$> loadedAtDefaults manager dbName db
-            tables <- mapConcurrently (mapMethodToTablesCached manager dbName collection base) sortedMethods
-            let !mst = buildMethodSetTables (zip sortedMethods tables)
-            atomically $ cacheIfCurrent manager collection sortedMethods (modifyTVar' (dmMethodSetTablesCache manager) (M.insert key mst))
-            setWeighedFor mst
+mapMethodSetToTablesCached manager dbName collection db methods =
+    setWeighedFor
+        =<< servedToItsVersion
+            manager
+            dbName
+            db
+            (dmMethodSetTablesCache manager)
+            (dmMethodSetTablesInflight manager)
+            (\standing -> (dbName, collection, (standing, map methodId sortedMethods)))
+            (cacheIfCurrent manager collection sortedMethods)
+            stacked
   where
+    -- Stable regardless of input ordering, so subset-arbitrary requests don't fragment the cache.
+    sortedMethods :: [Method]
+    sortedMethods = sortOn methodId methods
+    -- mapConcurrently here parallelizes the per-method 'MethodTables'
+    -- build across the whole collection. On first request for a
+    -- method set, this concretely parallelizes the expensive
+    -- regionalized 'fillRegionalActivityWeights' walks (one per
+    -- regio method × biosphere-triple stream). For EF 3.1 (5 regio
+    -- methods over agribalyse) this trades a ~110s sequential warm-up
+    -- for a ~25-30s parallel one. Concurrent cache writes on the
+    -- per-method cache are idempotent under STM (last write wins,
+    -- same value).
+    stacked :: Database -> IO MethodSetTables
+    stacked base = do
+        tables <- mapConcurrently (mapMethodToTablesCached manager dbName collection base) sortedMethods
+        pure (buildMethodSetTables (zip sortedMethods tables))
     -- Only the regional half reads the weights; the broadcast matrix holds for any amounts.
     setWeighedFor :: MethodSetTables -> IO MethodSetTables
     setWeighedFor mst = do
@@ -1585,6 +1646,7 @@ clearMethodMappingCache manager = atomically $ do
     writeTVar (dmMethodTablesInflight manager) M.empty
     writeTVar (dmMethodMappingInflight manager) M.empty
     writeTVar (dmMethodSetTablesCache manager) M.empty
+    writeTVar (dmMethodSetTablesInflight manager) M.empty
     writeTVar (dmMethodIndexCache manager) M.empty
     writeTVar (dmMergedFlowMetadataCache manager) M.empty
     writeTVar (dmMergedUnitConfigCache manager) Nothing
@@ -1603,6 +1665,7 @@ clearMethodCachesFor manager collection = atomically $ do
     modifyTVar' (dmMethodTablesInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodMappingInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodSetTablesCache manager) (M.filterWithKey keep)
+    modifyTVar' (dmMethodSetTablesInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodIndexCache manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodVocabularyCache manager) (M.delete collection)
   where
@@ -1626,6 +1689,7 @@ clearMethodMappingCacheForDb manager dbName = atomically $ do
     modifyTVar' (dmMethodTablesInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodMappingInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodSetTablesCache manager) (M.filterWithKey keep)
+    modifyTVar' (dmMethodSetTablesInflight manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodIndexCache manager) (M.filterWithKey keep)
     modifyTVar' (dmFlowClosureCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
     modifyTVar' (dmGapIndexCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
@@ -1925,6 +1989,7 @@ newManager ManagerSeed{..} = do
     methodTablesInflightVar <- newTVarIO M.empty
     methodMappingInflightVar <- newTVarIO M.empty
     methodSetTablesCacheVar <- newTVarIO M.empty
+    methodSetTablesInflightVar <- newTVarIO M.empty
     methodIndexCacheVar <- newTVarIO M.empty
     mergedFlowMetadataCacheVar <- newTVarIO M.empty
     mergedSynonymCacheVar <- newTVarIO Nothing
@@ -1966,6 +2031,7 @@ newManager ManagerSeed{..} = do
             , dmMethodTablesInflight = methodTablesInflightVar
             , dmMethodMappingInflight = methodMappingInflightVar
             , dmMethodSetTablesCache = methodSetTablesCacheVar
+            , dmMethodSetTablesInflight = methodSetTablesInflightVar
             , dmMethodIndexCache = methodIndexCacheVar
             , dmChemSynonyms = msChemSynonyms
             , dmSubstanceEdges = msSubstanceEdges
