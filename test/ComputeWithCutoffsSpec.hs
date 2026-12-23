@@ -381,6 +381,11 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
             reply <- mcpReply manager "get_impacts" [("process_id", String pid)]
             reply `shouldSatisfy` T.isInfixOf "Refused: the chain of X reaches 1 input that a database would supply once loaded and linked (K); its upstream names them."
 
+        it "refuses the flows a method leaves out of it, rather than listing none" $ do
+            reply <- mcpReply manager "get_flow_mapping" [("process_id", String pid), ("verbose", Bool True)]
+            reply `shouldSatisfy` T.isInfixOf "Refused: the chain of X reaches 1 input that a database would supply once loaded and linked (K); its upstream names them."
+            reply `shouldSatisfy` not . T.isInfixOf "unmatched_db_flows"
+
         it "refuses that row of a batch and scores the others" $ do
             pidZ <- pidOf db (actZ, zFlow)
             payload <- mcp manager "score_activities" [("process_ids", Array (V.fromList [String pid, String pidZ]))]
@@ -545,6 +550,12 @@ spec = describe "computing a database whose inputs stay unsupplied" $ do
             payload <- mcp manager "get_inventory" [("process_id", String pidR)]
             KM.lookup "cutoff_notice" payload
                 `shouldBe` Just (String "This result counts 1 input no loaded database supplies as zero: M (6.500 kg); each listed input says why no database supplies it, and the gap report has them all.")
+
+        it "give the flows a method leaves out with the notice of what the chain counts as zero" $ do
+            let mapping pid = mcp manager "get_flow_mapping" [("process_id", String pid), ("verbose", Bool True)]
+            payloads <- mapM mapping [pidR, pidZ]
+            map (KM.member "unmatched_db_flows") payloads `shouldBe` [True, True]
+            map (KM.member "cutoff_notice") payloads `shouldBe` [True, False]
 
         it "say nothing when the chain meets none" $ do
             payload <- mcp manager "get_inventory" [("process_id", String pidZ)]

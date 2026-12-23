@@ -1822,8 +1822,8 @@ params r = case r of
         [ pDatabase
         , pMethodId
         , pCollection
-        , Param "verbose" "boolean" Optional "True: beyond coverage stats, unmatched_cfs (CFs with no database flow) and unmatched_db_flows (ranked when process_id is set)."
-        , Param "process_id" "string" Optional "Ranks unmatched_db_flows by their share of this process's inventory."
+        , Param "verbose" "boolean" Optional "True: beyond coverage stats, unmatched_cfs (CFs with no database flow) and, with process_id, unmatched_db_flows (flows no CF reaches, from 0.1% of its inventory)."
+        , Param "process_id" "string" Optional "With verbose, the process whose inventory unmatched_db_flows reads, largest share first."
         , Param "max_unmatched" "integer" Optional "Cap on each unmatched list (default 50)"
         ]
     GetCharacterization ->
