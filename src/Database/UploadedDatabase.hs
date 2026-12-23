@@ -24,6 +24,7 @@ module Database.UploadedDatabase (
     -- * Discovery
     UploadFolder (..),
     databaseFolders,
+    methodFolders,
     discoverUploadedDatabases,
     discoverUploadedMethods,
     getDatabaseUploadsDir,
@@ -571,10 +572,14 @@ absent folder = case ufMeta folder of
 discoverUploadedDatabases :: IO [(Text, FilePath, UploadMeta)]
 discoverUploadedDatabases = readable =<< databaseFolders
 
+-- | The folders of ./uploads/methods/: the collections, and the packages several of them read.
+methodFolders :: IO [UploadFolder]
+methodFolders = foldersIn =<< getMethodUploadsDir
+
 -- | Discover all uploaded methods by scanning the methods upload directory
 discoverUploadedMethods :: IO [(Text, FilePath, UploadMeta)]
 discoverUploadedMethods = do
-    folders <- foldersIn =<< getMethodUploadsDir
+    folders <- methodFolders
     readable =<< filterM (fmap not . holdsPackage) folders
   where
     -- A package several collections read has no meta.toml of its own.

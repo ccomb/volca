@@ -22,7 +22,7 @@ import Method.EditPlan (CategoryEdit (..))
 import Method.Journal (MethodLine (..), opName)
 import Method.Types (MethodCollection, ScoringSet (..), ScoringSetOrigin (..))
 import qualified Method.Types
-import TestHelpers (withScratchDataDir)
+import TestHelpers (heldOpen, refuseMeta, withScratchDataDir)
 import Types (PatchOp (..))
 
 -- | A columnar method with one category and one flow written twice at one place.
@@ -148,6 +148,50 @@ spec = describe "copying a method collection" $ do
             refused <- removeMethodCollection manager "ecotox"
             either T.unpack (const "deleted") refused `shouldContain` "second"
             loadMethodCollection manager "second" `shouldReturn` Right ()
+
+    it "keeps the files of a collection while a copy left out at start may read them" $
+        withScratchDataDir $ do
+            uploads <- getMethodUploadsDir
+            writeUpload (uploads </> "ecotox")
+            manager <- initDatabaseManager defaultConfig NoCache
+            _ <- loadMethodCollection manager "ecotox"
+            copyMethodCollection manager "ecotox" "mine" `shouldReturn` Right "mine"
+            refused <- heldOpen (uploads </> "mine" </> "meta.toml") $ do
+                restarted <- initDatabaseManager defaultConfig NoCache
+                removeMethodCollection restarted "ecotox"
+            either T.unpack (const "deleted") refused `shouldContain` (uploads </> "mine")
+            doesFileExist (uploads </> "ecotox" </> "method.csv") `shouldReturn` True
+
+    it "keeps them for a copy of a deleted copy too, which names neither" $
+        withScratchDataDir $ do
+            uploads <- getMethodUploadsDir
+            writeUpload (uploads </> "ecotox")
+            manager <- initDatabaseManager defaultConfig NoCache
+            _ <- loadMethodCollection manager "ecotox"
+            copyMethodCollection manager "ecotox" "first" `shouldReturn` Right "first"
+            copyMethodCollection manager "first" "second" `shouldReturn` Right "second"
+            _ <- unloadMethodCollection manager "first"
+            removeMethodCollection manager "first" `shouldReturn` Right ()
+            refuseMeta (uploads </> "second")
+            restarted <- initDatabaseManager defaultConfig NoCache
+            refused <- removeMethodCollection restarted "ecotox"
+            either T.unpack (const "deleted") refused `shouldContain` (uploads </> "second")
+            doesFileExist (uploads </> "ecotox" </> "method.csv") `shouldReturn` True
+
+    it "deletes a collection the copy left out was not made from, and a copy, which nobody reads" $
+        withScratchDataDir $ do
+            uploads <- getMethodUploadsDir
+            writeUpload (uploads </> "ecotox")
+            writeUpload (uploads </> "other")
+            TIO.writeFile (uploads </> "other" </> "meta.toml") . T.replace "\"ecotox\"" "\"other\"" =<< TIO.readFile (uploads </> "ecotox" </> "meta.toml")
+            manager <- initDatabaseManager defaultConfig NoCache
+            _ <- loadMethodCollection manager "ecotox"
+            copyMethodCollection manager "ecotox" "mine" `shouldReturn` Right "mine"
+            copyMethodCollection manager "ecotox" "yours" `shouldReturn` Right "yours"
+            refuseMeta (uploads </> "mine")
+            restarted <- initDatabaseManager defaultConfig NoCache
+            removeMethodCollection restarted "other" `shouldReturn` Right ()
+            heldOpen (uploads </> "mine" </> "meta.toml") (removeMethodCollection restarted "yours") `shouldReturn` Right ()
 
     it "renames a category a scoring set weighs, the set following, and gives the name back on undo" $
         withScratchDataDir $
