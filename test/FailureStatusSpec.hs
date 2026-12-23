@@ -39,8 +39,11 @@ import API.Routes (loadMethodCollectionHandler, unloadMethodCollectionHandler)
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (HostingConfig (..), defaultConfig)
 import Database.Manager (CachePolicy (..), initDatabaseManager)
+import Database.UploadedDatabase (getMethodUploadsDir)
 import Servant (ServerError (..), runHandler)
 import Servant.Types.SourceT (source)
+import System.Directory (listDirectory)
+import Zip (zipFiles)
 
 envWith :: Maybe HostingConfig -> IO AppEnv
 envWith hc = do
@@ -126,6 +129,18 @@ spec = describe "A failed request" $ do
         failure env (loadDatabaseHandler "nope") >>= \case
             Just (_, body) -> body `shouldContain` "nope"
             Nothing -> expectationFailure "the load of a missing database answered 200"
+
+    it "says why a workbook sent as a method collection does not open, and keeps nothing of it" $
+        withScratchDataDir $ do
+            env <- envWith Nothing
+            let archive = either (error . T.unpack) BSL.toStrict (zipFiles [("tables/factors.xlsx", "not a workbook")])
+                send = failure env (uploadMethodHandler (Just "factors") Nothing Nothing (source [UploadChunk archive]))
+            send >>= \case
+                Just (status, body) -> do
+                    status `shouldBe` 400
+                    body `shouldContain` "tables/factors.xlsx does not open as a workbook"
+                Nothing -> expectationFailure "an upload holding no readable method answered 200"
+            (listDirectory =<< getMethodUploadsDir) `shouldReturn` []
 
     it "answers 403 when the hosting quota refuses it" $
         withScratchDataDir $ do

@@ -414,16 +414,18 @@ journalHasEntries home = do
     exists <- doesFileExist path
     if exists then (> 0) <$> getFileSize path else pure False
 
--- | The stamp the cache was last saved with, empty when there is none.
+-- | The stamp the cache was last saved with, empty when there is none or when it cannot be read, which is said.
 readAppliedStamp :: FilePath -> IO Text
 readAppliedStamp home = do
     let path = appliedPath home
     exists <- doesFileExist path
     if not exists
         then pure ""
-        else either (const "") T.strip <$> readStamp path
+        else try (TIO.readFile path) >>= either unread (pure . T.strip)
   where
-    readStamp path = try (TIO.readFile path) :: IO (Either SomeException Text)
+    unread :: SomeException -> IO Text
+    unread err =
+        "" <$ reportProgress Warning ("Could not read which edits the cache of " <> home <> " holds (" <> show err <> "); the sources are read again.")
 
 -- | Record that the cache now holds everything this journal describes.
 writeAppliedStamp :: FilePath -> Text -> IO ()

@@ -255,7 +255,7 @@ readUploadMeta uploadDir =
         Just _ -> first (\err -> "its system model cannot be read: " <> T.pack (displayException err)) <$> readIfThere (uploadDir </> systemModelFileName)
 
     parsed :: Text -> Maybe Text -> Either Text UploadMeta
-    parsed content model = maybe (Left (fromMaybe "a setting it needs is missing, or does not read" (readingRefusal model content))) Right (parseMetaTomlWith model content)
+    parsed content model = parseMetaTomlWith model content
 
     sourceOf :: Text -> Maybe Text
     sourceOf content = unquote <$> lookup "source" (fst (requiresBlocks content))
@@ -271,13 +271,7 @@ writeUploadMeta uploadDir meta = do
 
 -- | 'parseMetaTomlWith' for a database that keeps no system model.
 parseMetaToml :: Text -> Maybe UploadMeta
-parseMetaToml = parseMetaTomlWith Nothing
-
-{- | Why the reading a meta.toml names cannot be read, when that is what stops
-it: a property no longer read from the files, a model missing or not parsing.
--}
-readingRefusal :: Maybe Text -> Text -> Maybe Text
-readingRefusal model content = either Just (const Nothing) (readingOf model (fst (requiresBlocks content)))
+parseMetaToml = either (const Nothing) Just . parseMetaTomlWith Nothing
 
 -- | The reading a meta.toml's keys name, with the system model kept beside it.
 readingOf :: Maybe Text -> [(Text, Text)] -> Either Text Reading
@@ -287,51 +281,55 @@ readingOf model pairs = case (lookup "system_model_file" pairs, unquote <$> look
     (Nothing, Just other) -> Left ("reading = \"" <> other <> "\" is not a way to read a database; \"journal\" is the one this key names")
     (Nothing, Nothing) -> FromFiles <$> parseFileReading (maybe "declared" unquote (lookup "allocation" pairs))
 
-{- | Parse meta.toml content, given the system model kept beside it if any.
-Simple key=value parser (not a full TOML parser)
+{- | Parse meta.toml content, given the system model kept beside it if any, or
+say which setting stops it. Simple key=value parser (not a full TOML parser)
 -}
-parseMetaTomlWith :: Maybe Text -> Text -> Maybe UploadMeta
+parseMetaTomlWith :: Maybe Text -> Text -> Either Text UploadMeta
 parseMetaTomlWith model content = do
     let (top, blocks) = requiresBlocks content
         getValue key = lookup key top
+        setting :: Text -> (Text -> Maybe a) -> Either Text (Maybe a)
+        setting key readIt = traverse (\raw -> maybe (Left (key <> " = " <> raw <> " does not read")) Right (readIt raw)) (getValue key)
+        needed :: Text -> (Text -> Maybe a) -> Either Text a
+        needed key readIt = setting key readIt >>= maybe (Left ("it states no " <> key)) Right
         -- A list or a flag nobody can read stops the file, as a bad key does.
         licenceKeysOf =
             LicenceKeys (unquote <$> getValue "licence") (unquote <$> getValue "licence_text")
-                <$> traverse parseStrictStringList (getValue "refuses")
-                <*> traverse parseBool (getValue "attribution")
-                <*> traverse parseBool (getValue "accept")
+                <$> setting "refuses" parseStrictStringList
+                <*> setting "attribution" parseBool
+                <*> setting "accept" parseBool
                 <*> pure (unquote <$> getValue "usage")
 
-    version <- getValue "version" >>= readMaybe . T.unpack
-    displayName <- unquote <$> getValue "displayName"
+    version <- needed "version" (readMaybe . T.unpack)
+    displayName <- needed "displayName" (Just . unquote)
     let description = unquote <$> getValue "description"
-    format <- getValue "format" >>= parseFormat . unquote
-    dataPath <- T.unpack . unquote <$> getValue "dataPath"
+    format <- needed "format" (parseFormat . unquote)
+    dataPath <- needed "dataPath" (Just . T.unpack . unquote)
 
     -- A key nobody wrote is the declared one, which is what every file
     -- written before this field existed means. A key nobody can read stops
     -- the whole file: dividing a database on a guess would restate its
     -- inventory in silence, where a database the scan refuses is named in
     -- the log and still on disk for a binary that knows the key.
-    reading <- either (const Nothing) Just (readingOf model top)
+    reading <- readingOf model top
 
     -- Same rule: a refusal nobody can read must not come back as granted.
     -- The downloads switch these keys replaced was never released, and stops
     -- the file rather than be read as no licence at all.
     licence <- case getValue "downloads" of
-        Just _ -> Nothing
-        Nothing -> either (const Nothing) Just . licenceFromKeys =<< licenceKeysOf
+        Just _ -> Left "downloads is no setting: its licence says what may be downloaded"
+        Nothing -> licenceFromKeys =<< licenceKeysOf
 
     -- A release missing its name or its version is no release: read as one,
     -- it would match whichever database shares the half that is there.
     release <- case (getValue "release_name", getValue "release_version") of
-        (Nothing, Nothing) -> Just Nothing
-        (Just name, Just ver) -> Just (Just Release{releaseName = unquote name, releaseVersion = unquote ver, releaseSystemModel = unquote <$> getValue "release_system_model"})
-        _ -> Nothing
+        (Nothing, Nothing) -> Right Nothing
+        (Just name, Just ver) -> Right (Just Release{releaseName = unquote name, releaseVersion = unquote ver, releaseSystemModel = unquote <$> getValue "release_system_model"})
+        _ -> Left "release_name and release_version are stated together or not at all"
 
     -- Same rule again: a requirement read without its version would accept
     -- every release of that name.
-    requires <- traverse requirementOf blocks
+    requires <- maybe (Left "a [[requires]] block needs a name and a version") Right (traverse requirementOf blocks)
 
     return
         UploadMeta
