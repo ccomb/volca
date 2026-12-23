@@ -3425,12 +3425,11 @@ callGetFlowMapping dbManager rid args = runTool rid $ do
                                 ]
                             | (cf, Nothing) <- mappings
                             ]
-                (unmatchedFlows, withheld) <- liftIO $ buildUnmatchedDbFlows dbManager dbName collection db method args maxUnm
+                -- Without a process there is no list, rather than an empty one.
+                byProcess <- traverse (unmatchedDbFlows dbManager dbName collection ld method maxUnm) =<< except (optionalText "process_id" args)
                 pure $
-                    [ "unmatched_cfs" .= unmatchedCFs
-                    , "unmatched_db_flows" .= unmatchedFlows
-                    ]
-                        ++ ["withheld" .= withheld | not (null withheld)]
+                    ("unmatched_cfs" .= unmatchedCFs)
+                        : maybe [] (\(flows, withheld) -> ("unmatched_db_flows" .= flows) : ["withheld" .= withheld | not (null withheld)]) byProcess
     pure $
         toolSuccessJson rid $
             object $
@@ -3442,80 +3441,36 @@ callGetFlowMapping dbManager rid args = runTool rid $ do
                 ]
                     ++ extra
 
-{- | Verbose-mode helper: rank unmatched DB flows for a method.
-
-When @process_id@ is given, runs 'findUncharacterized' on that activity's
-inventory -- the most actionable view (which uncharacterized flows actually
-contribute to the score that user is auditing). Without @process_id@, falls
-back to an empty list with a hint, so callers know how to ask for the
-useful version. The "scan the whole biosphere matrix" mode promised by the
-plan would belong here too -- left for a follow-up commit if the
-process-scoped view turns out to be insufficient in practice.
+{- | The flows of a process's inventory no factor of a method reaches, the most
+useful view of what a score leaves out, and why some are withheld. Whatever
+keeps them from being worked out is an error, or an empty list would read as a
+method that leaves nothing out.
 -}
-buildUnmatchedDbFlows ::
-    DatabaseManager ->
-    Text ->
-    DM.CollectionName ->
-    Database ->
-    Method ->
-    KeyMap Value ->
-    Int ->
-    IO ([Value], [Text])
-buildUnmatchedDbFlows dbManager dbName collection db method args maxN =
-    case textArg "process_id" args of
-        Nothing -> pure ([], []) -- caller didn't pin a process; nothing actionable to rank by
-        Just pidText -> do
-            mLoaded <- getDatabase dbManager dbName
-            case mLoaded of
-                Nothing -> pure ([], [])
-                Just ld -> case Service.resolveActivityAndProcessId db pidText of
-                    Left _ -> pure ([], [])
-                    Right (pid, activity) -> do
-                        unitCfg <- DM.getMergedUnitConfig dbManager
-                        (mFlows, mUnits) <- DM.getMergedFlowMetadata dbManager dbName
-                        invE <-
-                            computeInventoryMatrixWithDepsCached
-                                unitCfg
-                                (DM.mkDepSolverLookup dbManager)
-                                db
-                                dbName
-                                (ldSharedSolver ld)
-                                pid
-                        case invE of
-                            Left _ -> pure ([], [])
-                            Right raw ->
-                                -- Ranked by what the chain emits: a chain a score would refuse is refused here too.
-                                Impact.checkSolution dbManager ReadInventory raw >>= \case
-                                    Left refusal -> pure ([], [chainRefusalSentence (activityName activity) refusal])
-                                    Right checkedSol -> do
-                                        let sol = checkedSolution checkedSol
-                                        -- Each flow carries its quantity in the aggregated inventory,
-                                        -- which a licence keeping its amounts keeps out, as in 'diagnosticsOf'.
-                                        licence <- fromMaybe LicenceUnstated <$> DM.databaseLicence dbManager dbName
-                                        deps <- Impact.withheldDatabases dbManager ReadInventory sol
-                                        let kept = [dbName | not (granted licence ReadInventory)] ++ deps
-                                            inventory = SharedSolver.csInventory sol
-                                        tables <- DM.mapMethodToTablesCached dbManager dbName collection db method
-                                        idx <- DM.mapMethodToIndexCached dbManager dbName collection method
-                                        let opts =
-                                                defaultUncharacterizedOpts
-                                                    { Mapping.uoMaxFlows = maxN
-                                                    , Mapping.uoMaxSimilar = 3
-                                                    }
-                                            uncharacterized =
-                                                Mapping.findUncharacterized
-                                                    unitCfg
-                                                    mUnits
-                                                    mFlows
-                                                    inventory
-                                                    tables
-                                                    (DM.dmChemSynonyms dbManager)
-                                                    idx
-                                                    opts
-                                        pure
-                                            ( if null kept then map encodeUncharacterized uncharacterized else []
-                                            , map (`withheldSentence` ReadInventory) kept
-                                            )
+unmatchedDbFlows :: DatabaseManager -> Text -> DM.CollectionName -> LoadedDatabase -> Method -> Int -> Text -> ExceptT Text IO ([Value], [Text])
+unmatchedDbFlows dbManager dbName collection ld method maxN pidText = do
+    let db = ldDatabase ld
+    (pid, activity) <- liftService (Service.resolveScorable db pidText)
+    unitCfg <- liftIO $ DM.getMergedUnitConfig dbManager
+    (mFlows, mUnits) <- liftIO $ DM.getMergedFlowMetadata dbManager dbName
+    raw <- ExceptT $ computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName (ldSharedSolver ld) pid
+    -- Ranked by what the chain emits: a chain a score would refuse is refused here too.
+    liftIO (Impact.checkSolution dbManager ReadInventory raw) >>= \case
+        Left refusal -> pure ([], [chainRefusalSentence (activityName activity) refusal])
+        Right checkedSol -> liftIO $ do
+            let sol = checkedSolution checkedSol
+            -- Each flow carries its quantity in the aggregated inventory,
+            -- which a licence keeping its amounts keeps out, as in 'diagnosticsOf'.
+            licence <- fromMaybe LicenceUnstated <$> DM.databaseLicence dbManager dbName
+            deps <- Impact.withheldDatabases dbManager ReadInventory sol
+            let kept = [dbName | not (granted licence ReadInventory)] ++ deps
+            tables <- DM.mapMethodToTablesCached dbManager dbName collection db method
+            idx <- DM.mapMethodToIndexCached dbManager dbName collection method
+            let opts = defaultUncharacterizedOpts{Mapping.uoMaxFlows = maxN, Mapping.uoMaxSimilar = 3}
+                uncharacterized = Mapping.findUncharacterized unitCfg mUnits mFlows (SharedSolver.csInventory sol) tables (DM.dmChemSynonyms dbManager) idx opts
+            pure
+                ( if null kept then map encodeUncharacterized uncharacterized else []
+                , map (`withheldSentence` ReadInventory) kept
+                )
 
 {- | Why one flow scores with the factor it does.
 
