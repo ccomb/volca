@@ -323,6 +323,19 @@ spec = do
                 read' <- loadMethodCollectionFromConfig NoCache (bareConfig tmp)
                 fmap mrWarnings read' `shouldBe` Right []
 
+        it "converts a method table saved in Windows-1252 and says so, and nothing of one in UTF-8" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                let path = tmp </> "table.csv"
+                    converted = ["  table.csv holds Windows-1252 characters, which are converted: check the accented letters and the dashes of its names"]
+                    readingOf name = do
+                        BL.writeFile path (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", name <> ";air;1.5"])
+                        fmap (\r -> (concatMap (map mcfFlowName . methodFactors) (mcMethods (mrCollection r)), mrWarnings r))
+                            <$> loadMethodCollectionFromConfig NoCache (bareConfig path)
+                readingOf "Ac\xE9tone \x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                -- An earlier conversion left the dash as a control character, in valid UTF-8.
+                readingOf "Ac\xC3\xA9tone \xC2\x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                readingOf "Ac\xC3\xA9tone" >>= (`shouldBe` Right (["Ac\233tone"], []))
+
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 let path = tmp </> "not-a-method.txt"

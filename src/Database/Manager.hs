@@ -222,12 +222,12 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import Data.Either (fromRight, isLeft, lefts, partitionEithers, rights)
+import Data.Either (fromRight, isLeft, lefts, partitionEithers)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
-import Data.List (find, intercalate, isPrefixOf, nub, sort, sortOn)
+import Data.List (find, intercalate, isPrefixOf, nub, partition, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
@@ -456,6 +456,7 @@ import Method.ParserSimaPro (isSimaProMethodCSV, parseSimaProMethodCSVBytes)
 import qualified Method.Patch
 import Method.SimaProScoring (SimaProMethodFile (..), simaProCollection)
 import OlcaSchema.ProductKey (productKeys)
+import SimaPro.Parser (ensureUtf8)
 import SynonymDB.Extract (SynonymCandidate (..), extractFromEcoSpold2, extractFromILCDFlows, synonymCandidate)
 import qualified Version
 
@@ -5882,6 +5883,8 @@ data ParsedMethodFiles = ParsedMethodFiles
     , pmfCsvFileCount :: !Int
     , pmfJsonMethods :: ![Method]
     , pmfErrors :: ![String]
+    , pmfEncodings :: ![Text]
+    -- ^ the tabular CSVs whose characters were converted, which their text cannot confirm
     }
 
 -- | Load the methods a MethodConfig names, from the binary or from disk.
@@ -6011,7 +6014,7 @@ readMethodPath packageMethod path = runExceptT $ do
         pure
             MethodRead
                 { mrCollection = collection
-                , mrWarnings = leftOut <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
+                , mrWarnings = leftOut <> map ("  " <>) scoringWarnings <> pmfEncodings parsed <> map T.pack (parseFailures parsed)
                 , mrSynonyms = synonymCandidate (extractFromILCDFlows (cfByUUID flows))
                 }
     {- What the path turned out to hold. A bare method file carries its own CFs
@@ -6118,12 +6121,7 @@ readMethodPath packageMethod path = runExceptT $ do
         xmlResults <- forM (mfXml files) $ \f ->
             first (namedBy f) <$> Method.Parser.parseMethodFileWithFlows flowInfo (dir </> f)
         -- Split CSV files into SimaPro method exports and tabular CSVs
-        csvResults <- forM (mfCsv files) $ \f -> do
-            bytes <- stripBOM <$> BS.readFile (dir </> f)
-            pure . first (namedBy f) $
-                if isSimaProMethodCSV bytes
-                    then fmap Left (parseSimaProMethodCSVBytes bytes)
-                    else fmap Right (parseMethodCSVBytes bytes)
+        csvFiles <- forM (mfCsv files) $ \f -> (,) f . stripBOM <$> BS.readFile (dir </> f)
         {- openLCA JSON-LD ImpactCategory files (carries optional regionalized
         CFs). Only files that actually carry @type=ImpactCategory are parsed;
         others are skipped silently since arbitrary .json files can sit
@@ -6135,16 +6133,23 @@ readMethodPath packageMethod path = runExceptT $ do
                     then Just (first (namedBy f) (OlcaSchema.parseOlcaImpactCategoryBytes bytes))
                     else Nothing
         let (xmlErrs, xmlMethods) = partitionEithers xmlResults
-            (csvErrs, csvOks) = partitionEithers csvResults
+            (simaProFiles, tableFiles) = partition (isSimaProMethodCSV . snd) csvFiles
+            (simaProErrs, simaProMethods) = partitionEithers [first (namedBy f) (parseSimaProMethodCSVBytes bytes) | (f, bytes) <- simaProFiles]
+            (tableErrs, tables) = partitionEithers [first (namedBy f) (parseMethodCSVBytes (ensureUtf8 bytes)) | (f, bytes) <- tableFiles]
             (jsonErrs, jsonMethods) = partitionEithers (catMaybes jsonResults)
         pure
             ParsedMethodFiles
                 { pmfXmlMethods = xmlMethods
-                , pmfCsvCollections = lefts csvOks
-                , pmfCsvMethods = concat (rights csvOks)
-                , pmfCsvFileCount = length csvOks
+                , pmfCsvCollections = simaProMethods
+                , pmfCsvMethods = concat tables
+                , pmfCsvFileCount = length simaProMethods + length tables
                 , pmfJsonMethods = jsonMethods
-                , pmfErrors = xmlErrs ++ csvErrs ++ jsonErrs
+                , pmfErrors = xmlErrs ++ simaProErrs ++ tableErrs ++ jsonErrs
+                , pmfEncodings =
+                    [ "  " <> T.pack f <> " holds Windows-1252 characters, which are converted: check the accented letters and the dashes of its names"
+                    | (f, bytes) <- tableFiles
+                    , ensureUtf8 bytes /= bytes
+                    ]
                 }
 
     {- Merge: SimaPro CSVs are whole method files, tabular CSVs are [Method].
