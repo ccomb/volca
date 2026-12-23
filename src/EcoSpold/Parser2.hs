@@ -1384,7 +1384,7 @@ parseWithXeno conversions xmlContent = do
             -- 'pdWarnings' never reaches.
             case (exchanges activity, reverse (psWarnings st)) of
                 ([], []) -> Left "not an EcoSpold2 dataset: no exchange found"
-                ([], reading) -> Left (intercalate "; " reading)
+                ([], reading) -> Left (intercalate "; " ("no exchange was kept" : reading))
                 (_ : _, _) ->
                     Right
                         ParsedDataset

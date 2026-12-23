@@ -725,7 +725,7 @@ accumulateExchange :: ExchangeData -> BuiltExchange -> ParseState -> ParseState
 accumulateExchange edata BuiltExchange{beExchange = exchange, beFlow = parsedFlow, beUnit = unit} state =
     (popElement state)
         { psExchanges = ReadLine (exNumber edata) (exOutputGroup edata == Just OutAllocatedProduct) exchange : psExchanges state
-        , psUnreadableNumbers = ["number \"" <> stated <> "\" of exchange \"" <> exName edata <> "\"" | Just stated <- [exNumberUnread edata]] <> psUnreadableNumbers state
+        , psUnreadableNumbers = ["number \"" <> stated <> "\" of " <> exchangeNamed (exName edata) | Just stated <- [exNumberUnread edata]] <> psUnreadableNumbers state
         , psOddOutputs = case (exchange, oddOutputGroup (exOutputGroup edata)) of
             (TechnosphereExchange{techRole = Coproduct}, Just what) -> M.insertWith S.union what (S.singleton (exName edata)) (psOddOutputs state)
             _ -> psOddOutputs state
@@ -1062,6 +1062,11 @@ unplacedMediaSeen st
     quoted :: Text -> Text
     quoted "" = "no category"
     quoted t = "\"" <> t <> "\""
+
+-- A row can carry no name at all, and @exchange ""@ would name nothing.
+exchangeNamed :: Text -> Text
+exchangeNamed "" = "an exchange without a name"
+exchangeNamed t = "exchange \"" <> t <> "\""
 
 {- | The exchanges of this dataset that stated no amount a reader could make
 sense of, said once for the dataset rather than once per row.
