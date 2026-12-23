@@ -284,3 +284,10 @@ substance it names places for, also reads 3.02, and the log says so. A factor
 the method writes at a place (an ILCD factor with a location) comes before
 one named with the same place; one named with a place comes before one written
 at a wider place. `GLO` and `RoW` in a name are not places a line reads.
+
+A flow named after a place the method writes no factor at, "Ammonia, RER",
+reads the line without a place last (`region_base_name`): the one its name has
+once the place is taken off, else the one a synonym of that name has, whether
+or not the database holds a flow of the bare name. Two synonyms whose factors
+differ give it none (`explain-cf` says `ambiguous`). A wildcard line and a
+proxy edge do not reach further through a synonym here.

@@ -887,7 +887,7 @@ description r = case r of
         \if_absent (subcompartment without line, sent to another by the \
         \compartment table), resource_unspecified (resource read at its name's \
         \unspecified line), cas_number (same CAS), region_base_name (base \
-        \substance, region suffix untagged by the \
+        \substance or a synonym, region suffix untagged by the \
         \impact category), energy_content (charge \
         \per energy, or the carrier family's factor over its energy content, \
         \applied to the content the name states), ore_base_element (graded ore's \

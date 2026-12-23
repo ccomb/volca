@@ -10,9 +10,9 @@ import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (LoanDeclined (..), MatchStrategy (..), MethodTables, Placing (..), Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow, methodVocabulary, withSynonymNames)
+import Method.Mapping (LoanDeclined (..), MatchStrategy (..), MethodTables (..), Placing (..), Resolution (..), RungId (..), RungOutcome (..), buildMethodTables, cascadeTrail, cfValue, lookupCFForFlow, methodVocabulary, withSynonymNames)
 import Method.Types (Compartment (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), MethodCF (..), extractLocationSuffix, lookupEnergyDensity)
-import SynonymDB (buildFromPairs, normalizeName)
+import SynonymDB (BridgeDirection (..), SynEdge (..), buildFromEdges, buildFromPairs, normalizeName)
 import Types (
     BiosphereFlow (..),
     Medium (..),
@@ -129,6 +129,35 @@ spec = do
                     buildMethodTables (Placing mempty (methodVocabulary mempty (line : collection))) defaultUnitConfig M.empty [(line, Just (Resolution flow ByCAS))]
                 score tables = fmap cfValue (lookupCFForFlow M.empty tables (mkUUID 98) (Just flow{bfId = mkUUID 98}))
              in (score (tablesWith []), score (tablesWith [baseCF "Ammonia, FR" 30])) `shouldBe` (Just 11.5, Nothing)
+
+    describe "a regional name whose base substance the method writes under a synonym" $ do
+        let turbined = "Water, turbine use, RER"
+            bridged edges tables = tables{mtSynonyms = buildFromEdges edges}
+            toTurbine = SynEdge "Water to turbine" "Water, turbine use" BridgeInput
+            withdrawal name val = (baseCF name val){mcfDirection = Input, mcfCompartment = Just (Compartment "natural resource" "" "")}
+            withdrawn = (mkFlow 99 turbined){bfCompartment = Just (VT.Compartment NaturalResource Nothing)}
+            built collection = buildMethodTables (Placing mempty (methodVocabulary mempty collection)) defaultUnitConfig M.empty
+            step tables flow = lookup RungRegionBase (cascadeTrail M.empty tables (M.singleton (bfId flow) flow) (bfId flow))
+            score tables flow = fmap cfValue (lookupCFForFlow M.empty tables (bfId flow) (Just flow))
+            world = withdrawal "Water to turbine" 42.95
+        it "reads the line the synonym has without a place" $
+            score (bridged [toTurbine] (built [] [(world, Nothing)])) withdrawn `shouldBe` Just 42.95
+        it "never reads the synonym's line for another place" $
+            score (bridged [toTurbine] (built [] [(withdrawal "Water to turbine, AF" 57.2, Nothing)])) withdrawn `shouldBe` Nothing
+        it "keeps a line that reached the flow at its own place" $
+            score (bridged [toTurbine] (built [] [(world, Nothing), (withdrawal "Water to turbine, RER" 6.98, Just (Resolution withdrawn BySynonym))])) withdrawn `shouldBe` Just 6.98
+        it "gives a release nothing through a synonym of withdrawals" $ do
+            let release = (baseCF "Water to turbine" 42.95){mcfCompartment = Just (Compartment "water" "" "")}
+                released = withdrawn{bfCompartment = Just (VT.Compartment Water Nothing)}
+            score (bridged [toTurbine] (built [] [(release, Nothing)])) released `shouldBe` Nothing
+        it "declines a regional name the collection writes in another category" $
+            step (bridged [toTurbine] (built [withdrawal turbined 1] [(world, Nothing)])) withdrawn `shouldBe` Just (RungDeclined WrittenByCollection)
+        it "picks none of two synonyms that disagree" $ do
+            let toMill = SynEdge "Water to mill" "Water, turbine use" BridgeInput
+            step (bridged [toTurbine, toMill] (built [] [(world, Nothing), (withdrawal "Water to mill" 1, Nothing)])) withdrawn `shouldBe` Just RungAmbiguous
+        it "does not stretch a wildcard line to the synonyms of the flow it took" $ do
+            let taken = (mkFlow 1 "Water to turbine"){bfCompartment = bfCompartment withdrawn}
+            score (bridged [toTurbine] (built [] [(withdrawal "Water to*" 42.95, Just (Resolution taken ByPattern))])) withdrawn `shouldBe` Nothing
 
     describe "lookupEnergyDensity strips the same suffix the CF lookup strips" $ do
         -- A borrowed CF carries the base substance's unit, so the density that
