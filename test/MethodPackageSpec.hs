@@ -4,6 +4,7 @@ module MethodPackageSpec (spec) where
 
 import Data.Aeson (encode, object, (.=))
 import qualified Data.ByteString.Lazy as BL
+import Data.List (find, isSuffixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, listDirectory, removeDirectoryRecursive, renameDirectory)
@@ -17,7 +18,7 @@ import Database.UploadedDatabase (getMethodUploadsDir)
 import Method.Edit (MethodEditRefusal (..), MethodPackage (..), PackageCollection (..), copyMethodCollection, splitMethodPackage)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (mcMethods))
 import SubstanceRegistry (readCas)
-import TestHelpers (withDataDirAt, withScratchDataDir)
+import TestHelpers (heldOpen, refuseMeta, withDataDirAt, withScratchDataDir)
 
 -- | A package as an upload leaves it, one folder down: each method with its one category.
 writePackage :: [(T.Text, T.Text)] -> IO MethodPackage
@@ -83,6 +84,23 @@ spec = describe "uploading an openLCA package of several methods" $ do
             _ <- unloadMethodCollection manager "mine"
             removeMethodCollection manager "mine" `shouldReturn` Right ()
             entries `shouldReturn` []
+
+    it "keeps the package while a collection left out at start may read it" $
+        withScratchDataDir $ do
+            package <- writePackage twoMethods
+            _ <- newManager >>= (`splitMethodPackage` package)
+            uploads <- getMethodUploadsDir
+            first <- maybe (fail "no collection was made") pure . find ("first" `isSuffixOf`) =<< entries
+            (manager, unread) <- heldOpen (uploads </> first </> "meta.toml") $ do
+                manager <- newManager
+                (,) manager <$> removeMethodCollection manager "Pack · Second"
+            either T.unpack (const "deleted") unread `shouldContain` first
+            repaired <- removeMethodCollection manager "Pack · Second"
+            either T.unpack (const "deleted") repaired `shouldContain` first
+            refuseMeta (uploads </> first)
+            refused <- newManager >>= (`removeMethodCollection` "Pack · Second")
+            either T.unpack (const "deleted") refused `shouldContain` first
+            doesDirectoryExist (pkgHome package) `shouldReturn` True
 
     it "finds the package again when the uploads are moved together" $
         withScratchDataDir $ do

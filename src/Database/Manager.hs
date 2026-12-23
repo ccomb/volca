@@ -229,7 +229,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToParamSchema, ToSchema (..), enum_, type_)
 import Data.Ord (Down (..))
 import qualified Data.Set as S
@@ -6304,14 +6304,23 @@ removeMethodCollection manager name = withMVar (dmMethodEditLock manager) $ \() 
                 pathExists <- doesDirectoryExist uploadDir
                 if pathExists
                     then do
-                        -- The package goes first: a failure then leaves the collection in the list, to delete again.
                         result <- Control.Exception.try $ do
-                            packageReadByAlone mc (M.elems available) >>= mapM_ removeDirectoryRecursive
-                            removeDirectoryRecursive uploadDir
+                            package <- packageReadByAlone mc (M.elems available)
+                            unread <- unreadReaders uploadDir package mc available
+                            -- The package goes first: a failure then leaves the collection in the list, to delete again.
+                            when (null unread) $ mapM_ removeDirectoryRecursive package >> removeDirectoryRecursive uploadDir
+                            pure unread
                         case result of
                             Left (e :: SomeException) ->
                                 return $ Left $ "Failed to delete: " <> T.pack (show e)
-                            Right () -> do
+                            Right unread@(_ : _) ->
+                                return . Left $
+                                    "Cannot delete "
+                                        <> name
+                                        <> ": a method collection left out when the engine started may read its files. "
+                                        <> T.intercalate "; " unread
+                                        <> ". Repair it and start the engine again, or remove its folder, first."
+                            Right [] -> do
                                 reportProgress Info $ "Deleted method: " <> uploadDir
                                 atomically $ modifyTVar' (dmAvailableMethods manager) (M.delete name)
                                 return $ Right ()
@@ -6335,11 +6344,46 @@ readersOf mc others = case mcHome mc of
 
 -- | The collections other than this one that read their files from under a directory.
 othersReading :: FilePath -> MethodConfig -> [MethodConfig] -> IO [Text]
-othersReading dir mc others = do
+othersReading dir mc others = map mcName <$> filterM (readsUnder dir . mcOrigin) [o | o <- others, mcName o /= mcName mc]
+
+readsUnder :: FilePath -> MethodOrigin -> IO Bool
+readsUnder dir origin = do
     root <- splitDirectories <$> canonicalizePath dir
-    let under :: FilePath -> IO Bool
-        under path = isPrefixOf root . splitDirectories <$> canonicalizePath path
-    map mcName <$> filterM (maybe (pure False) under . methodFiles . mcOrigin) [o | o <- others, mcName o /= mcName mc]
+    files <- traverse canonicalizePath (methodFiles origin)
+    pure (maybe False (isPrefixOf root . splitDirectories) files)
+
+{- | Why each upload left out of the collections may read what deleting this one
+takes: its home, and the package it is the last to read. A copy names the copy
+it was made from, not the collection whose files it reads: so a source the
+engine does not know may lead here, while a known one was asked already. An
+upload that names no source holds its own files, or reads a package. One
+repaired since the engine started says itself what it reads.
+-}
+unreadReaders :: FilePath -> Maybe FilePath -> MethodConfig -> M.Map Text MethodConfig -> IO [Text]
+unreadReaders home package mc available = do
+    ownFiles <- readsUnder home (mcOrigin mc)
+    folders <- UploadedDB.methodFolders
+    if ownFiles || isJust package then catMaybes <$> traverse mayRead (filter leftOut folders) else pure []
+  where
+    leftOut :: UploadedDB.UploadFolder -> Bool
+    leftOut folder = UploadedDB.ufPath folder `notElem` mapMaybe mcHome (M.elems available)
+
+    mayRead :: UploadedDB.UploadFolder -> IO (Maybe Text)
+    mayRead folder = case UploadedDB.ufMeta folder of
+        Right meta -> do
+            reading <- either (const (pure False)) (readsWhatGoes . fst) =<< originOf (UploadedDB.ufPath folder) meta
+            pure (if reading then Just (T.pack (UploadedDB.ufPath folder) <> " can be read now") else Nothing)
+        Left UploadedDB.MetaAbsent -> pure Nothing
+        Left fault@(UploadedDB.MetaUnreadable _) -> pure (Just (UploadedDB.metaFaultText (UploadedDB.ufPath folder) fault))
+        Left fault@(UploadedDB.MetaRefused source _)
+            | maybe (isJust package) mayLeadHere source -> pure (Just (UploadedDB.metaFaultText (UploadedDB.ufPath folder) fault))
+            | otherwise -> pure Nothing
+
+    readsWhatGoes :: MethodOrigin -> IO Bool
+    readsWhatGoes origin = or <$> traverse (`readsUnder` origin) (home : maybeToList package)
+
+    mayLeadHere :: Text -> Bool
+    mayLeadHere source = source == mcName mc || M.notMember source available
 
 {- | The uploaded package a collection reads one method of, when no other
 collection reads it any more. Only a directory under @uploads/methods/@ marked
