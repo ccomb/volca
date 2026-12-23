@@ -93,15 +93,9 @@ parseMethodCSVBytes :: BS.ByteString -> Either String [Method]
 parseMethodCSVBytes bytes = do
     table <- first (T.unpack . cdReason) (readTable bytes)
     let rows = splitRows table
-    refusingUnread (unreadValues table rows) (methodsOf table rows)
-  where
-    unreadValues :: Table -> [Row] -> [Text]
-    unreadValues t rows =
-        [ "line " <> tshow n <> ": " <> reason
-        | Row n cells <- rows
-        , col <- tColumns t
-        , Just (Left reason) <- [cellFactor (tKeys t) col cells]
-        ]
+    refusingUnread
+        ["line " <> tshow n <> ": " <> reason | Row n cells <- rows, reason <- unreadCells table cells]
+        (methodsOf table rows)
 
 {- | Read a method CSV as written or not at all: what the lenient reader drops
 or guesses at is refused, every defect with its line, so the author fixes the
@@ -112,7 +106,7 @@ parseMethodCSVStrict :: UnitConfig -> BS.ByteString -> Either [CsvDefect] [Metho
 parseMethodCSVStrict units bytes = do
     table <- first pure (readTable bytes)
     case tableDefects units table of
-        [] -> Right (tableMethods table)
+        [] -> Right (methodsOf table (splitRows table))
         defects -> Left defects
 
 -- | A line of the text with its 1-based number.
@@ -155,14 +149,11 @@ readTable bytes =
         (comments, rest) = span (\l -> BC.isPrefixOf "#" (lineBytes l) || BS.null (lineBytes l)) allLines
      in splitHeaderFromData (extractMethodology (map lineBytes comments)) rest
 
--- | Each named column read as one method.
-tableMethods :: Table -> [Method]
-tableMethods t = methodsOf t (splitRows t)
-
 -- | Split each data row once; every method column reads the same cells.
 splitRows :: Table -> [Row]
 splitRows t = [Row n (splitRow (tDelim t) bytes) | Line n bytes <- tRows t]
 
+-- | Each named column read as one method.
 methodsOf :: Table -> [Row] -> [Method]
 methodsOf t rows = [mkMethod (tMethodology t) (tKeys t) col [cells | Row _ cells <- rows] | col <- tColumns t]
 
@@ -384,7 +375,7 @@ strictRow delim (Line n bs)
 
 -- | Why a row cannot be taken as written, each cause named once.
 rowDefects :: UnitConfig -> Table -> Row -> [CsvDefect]
-rowDefects units t (Row n cells) = map (CsvDefect n) (surplus <> unnamed <> valueless <> blanks <> unit <> compartment <> values)
+rowDefects units t (Row n cells) = map (CsvDefect n) (surplus <> unnamed <> valueless <> blanks <> unit <> compartment <> unreadCells t cells)
   where
     keys :: KeyColumns
     keys = tKeys t
@@ -442,8 +433,10 @@ rowDefects units t (Row n cells) = map (CsvDefect n) (surplus <> unnamed <> valu
     comp = cellAt cells 1
     compartment :: [Text]
     compartment = [reason | not (T.null comp), Just reason <- [compartmentDefect comp]]
-    values :: [Text]
-    values = [reason | col <- tColumns t, Just (Left reason) <- [cellFactor keys col cells]]
+
+-- | Why each value cell of a row that is not a number is refused.
+unreadCells :: Table -> [Text] -> [Text]
+unreadCells t cells = [reason | col <- tColumns t, Just (Left reason) <- [cellFactor (tKeys t) col cells]]
 
 tshow :: Int -> Text
 tshow = T.pack . show

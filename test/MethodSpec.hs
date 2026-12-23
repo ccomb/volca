@@ -638,9 +638,9 @@ spec = do
                                 ]
                     values = fmap (map mcfValue . methodFactors) . parseMethodBytes . xml
                 values "<meanValue>29.8</meanValue>" `shouldBe` Right [29.8]
-                values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '29,8' for 'Methane'"
-                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '-' for 'Methane' in CH"
-                values "" `shouldBe` Left "1 value(s) not read as numbers: '' for 'Methane'"
+                values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '29,8' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '-' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee) in CH"
+                values "" `shouldBe` Left "1 value(s) not read as numbers: '' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
 
     describe "parseMethodBytesWithFlows" $ do
         let minimalXML =

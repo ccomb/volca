@@ -147,7 +147,7 @@ closeTag state tagName
         let flowUUID = resolveFlowUUID (psCurrentFlowId state) (psCurrentFlowURI state)
             flowName = extractFlowName (psCurrentFlowName state)
             place = if T.null (psCurrentLocation state) then "" else " in " <> psCurrentLocation state
-            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "'" <> place
+            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "' (" <> UUID.toText flowUUID <> ")" <> place
             read' = readAmount (psCurrentValue state)
             factor value =
                 MethodCF
