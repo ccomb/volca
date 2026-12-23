@@ -6212,7 +6212,7 @@ readOlcaPackageMethod wanted root = do
     PackageMethods unreadable methods <- readPackageMethods root
     let leftOut = map ("  method file left out, " <>) unreadable
     sayingOnFailure leftOut . runExceptT $ do
-        method <- except (OlcaSchema.choosePackageMethod wanted methods)
+        method <- except (OlcaSchema.choosePackageMethod wanted unreadable methods)
         categories <- forM (OlcaSchema.oimCategories method) $ \c -> do
             let file = root </> "lcia_categories" </> T.unpack c <> ".json"
                 named = "\"" <> OlcaSchema.oimName method <> "\" names category " <> c
@@ -6220,11 +6220,14 @@ readOlcaPackageMethod wanted root = do
             unless present $ throwE (named <> ", which the package does not hold")
             bytes <- liftIO (BS.readFile file)
             except (first (\e -> named <> ", which could not be read: " <> T.pack e) (OlcaSchema.parseOlcaImpactCategoryBytes bytes))
-        cas <- liftIO $ fmap (M.fromList . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
-            let file = root </> "flows" </> UUID.toString u <> ".json"
+        (unreadFlows, cas) <- liftIO $ fmap (partitionEithers . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
+            let name = UUID.toString u <> ".json"
+                file = root </> "flows" </> name
             present <- doesFileExist file
-            if present then Just . (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
-        let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas cas) categories) [] (OlcaSchema.oimNWSets method))
+            if present
+                then Just . bimap (\e -> T.pack (name <> ": " <> e)) (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file
+                else pure Nothing
+        let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas (M.fromList cas)) categories) [] (OlcaSchema.oimNWSets method))
         liftIO . reportProgress Info $
             "  Read \""
                 <> T.unpack (OlcaSchema.oimName method)
@@ -6233,7 +6236,7 @@ readOlcaPackageMethod wanted root = do
                 <> " categories, "
                 <> show (length (Method.Types.mcScoringSets collection))
                 <> " scoring set(s)"
-        pure (MethodRead collection (leftOut <> map ("  " <>) warnings) Nothing)
+        pure (MethodRead collection (leftOut <> map ("  flow file not read, so its factors carry no CAS number: " <>) unreadFlows <> map ("  " <>) warnings) Nothing)
 
 -- | The method files of an openLCA package.
 data PackageMethods = PackageMethods
