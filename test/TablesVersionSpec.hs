@@ -117,12 +117,13 @@ spec = describe "factor tables of a database edited while a request holds the ve
         beforeEdit <- tablesOf manager inFrance
         version <- makeStableName =<< evaluate (dbBiosphereOrder inFrance)
         slot <- newEmptyTMVarIO
-        let key = ("db", collection, (DM.AsLoaded, methodId regional))
-        atomically $ modifyTVar' (DM.dmMethodTablesInflight manager) (M.insert key slot)
+        let key = DM.TablesKey "db" collection DM.AsLoaded (methodId regional)
+            inflight = DM.vcInflight (DM.dmMethodTablesCache manager)
+        atomically $ modifyTVar' inflight (M.insert key slot)
         withAsync (tablesOf manager inGermany) $ \waiting -> do
             timeout 100000 (weightsOf <$> wait waiting) `shouldReturn` Nothing
             atomically $ do
-                modifyTVar' (DM.dmMethodTablesInflight manager) (M.delete key)
+                modifyTVar' inflight (M.delete key)
                 putTMVar slot (Right (DM.BuiltFrom version beforeEdit))
             weightsOf <$> wait waiting `shouldReturn` Just [5]
 
