@@ -74,7 +74,6 @@ import Data.Indexing (collisions)
 import Method.CSV (detectDelimiter, parseDouble, quotedCells, splitRow)
 import Method.Mapping (foldSub)
 import Method.Types
-import SimaPro.Parser (ensureUtf8)
 import SubstanceRegistry (readCas)
 import SynonymDB (normalizeNameKeepUnit)
 import Types (mediumText)
@@ -140,7 +139,7 @@ data Table = Table
 
 readTable :: BS.ByteString -> Either CsvDefect Table
 readTable bytes =
-    let allLines = zipWith Line [1 ..] (map stripCR (BC.lines (ensureUtf8 (stripBOM bytes))))
+    let allLines = zipWith Line [1 ..] (map stripCR (BC.lines (stripBOM bytes)))
         (comments, rest) = span (\l -> BC.isPrefixOf "#" (lineBytes l) || BS.null (lineBytes l)) allLines
      in splitHeaderFromData (extractMethodology (map lineBytes comments)) rest
 

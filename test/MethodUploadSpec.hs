@@ -296,14 +296,18 @@ spec = do
                 Left err -> expectationFailure ("load failed: " ++ show err)
                 Right collection -> mcMethods collection `shouldSatisfy` (not . null)
 
-        it "says that a method table is read as Windows-1252, and nothing of one in UTF-8" $
+        it "converts a method table saved in Windows-1252 and says so, and nothing of one in UTF-8" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 let path = tmp </> "table.csv"
-                    saidOf accent = do
-                        BL.writeFile path (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ac" <> accent <> "tone;air;1.5"])
-                        fmap mrWarnings <$> loadMethodCollectionFromConfig NoCache (bareConfig path)
-                saidOf "\xE9" >>= (`shouldBe` Right ["  table.csv is not in UTF-8 and is read as Windows-1252: check the accented letters of its names"])
-                saidOf "\xC3\xA9" >>= (`shouldBe` Right [])
+                    converted = ["  table.csv holds Windows-1252 characters, which are converted: check the accented letters and the dashes of its names"]
+                    readingOf name = do
+                        BL.writeFile path (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", name <> ";air;1.5"])
+                        fmap (\r -> (concatMap (map mcfFlowName . methodFactors) (mcMethods (mrCollection r)), mrWarnings r))
+                            <$> loadMethodCollectionFromConfig NoCache (bareConfig path)
+                readingOf "Ac\xE9tone \x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                -- An earlier conversion left the dash as a control character, in valid UTF-8.
+                readingOf "Ac\xC3\xA9tone \xC2\x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                readingOf "Ac\xC3\xA9tone" >>= (`shouldBe` Right (["Ac\233tone"], []))
 
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
