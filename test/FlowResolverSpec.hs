@@ -134,9 +134,12 @@ spec = do
             withTwinFlows $ \dir -> do
                 BS.writeFile (dir </> "broken.xml") "<flowDataSet><UUID>aaaaaaaa"
                 let named = either (T.isInfixOf "broken.xml") (const False)
+                (since, _) <- getLogLines 0
                 first' <- parseFlowDirectory dir
                 second <- parseFlowDirectory dir
                 map named [first', second] `shouldBe` [True, True]
+                (_, said) <- getLogLines since
+                map llText said `shouldSatisfy` any (isInfixOf "not saved, some files cannot be read")
                 BS.writeFile (dir </> "broken.xml") (twinFlow "03.00.000" "Carbon dioxide, repaired")
                 repaired <- parseFlowDirectory dir
                 fmap (map ilcdBaseName . M.elems) repaired `shouldBe` Right ["Carbon dioxide, repaired"]

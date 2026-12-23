@@ -432,7 +432,7 @@ import Database.History (Carried (..))
 import qualified Database.Journal as Journal
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases, unmetRequirements)
-import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
+import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory, visibleEntries)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
 import ILCD.Common (Indexed (..), unreadLine)
@@ -5967,7 +5967,7 @@ readMethodPath packageMethod path = runExceptT $ do
         {- listDirectory order is filesystem-dependent; sort so a collection
         loads its methods in the same order on every machine (and a re-export
         of it is byte-stable). -}
-        entries <- sort . filter ((/= ".") . take 1) <$> listDirectory dir
+        entries <- sort <$> visibleEntries dir
         pure
             MethodFiles
                 { mfDirectory = dir
@@ -6159,7 +6159,7 @@ data PackageMethods = PackageMethods
 
 readPackageMethods :: FilePath -> IO PackageMethods
 readPackageMethods root = do
-    names <- sort . filter ((== ".json") . map toLower . takeExtension) <$> listDirectory (root </> "lcia_methods")
+    names <- sort . filter ((== ".json") . map toLower . takeExtension) <$> visibleEntries (root </> "lcia_methods")
     uncurry PackageMethods . partitionEithers <$> forM names (\f -> first (\e -> T.pack (f <> ": " <> e)) . OlcaSchema.parseOlcaImpactMethodBytes <$> BS.readFile (root </> "lcia_methods" </> f))
 
 {- | A reading that fails hands back no warnings, and what it had found wrong

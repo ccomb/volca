@@ -113,7 +113,7 @@ readFlowDirectory dir = do
             forM_ parsed $ \flows ->
                 if null (cfUnread flows)
                     then saveFlowCache cacheFile flows
-                    else reportProgress Warning ("[FLOWS-CACHE] " <> cacheFile <> " not saved, every start will reparse: some files cannot be read")
+                    else reportProgress Warning ("[FLOWS-CACHE] " <> cacheFile <> " not saved, some files cannot be read: the next read of the flows will reparse them all")
             return parsed
 
 {- | Parse all flow XMLs from scratch using worker-based parallelism.
