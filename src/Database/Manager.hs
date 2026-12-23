@@ -5967,7 +5967,7 @@ readMethodPath packageMethod path = runExceptT $ do
         {- listDirectory order is filesystem-dependent; sort so a collection
         loads its methods in the same order on every machine (and a re-export
         of it is byte-stable). -}
-        entries <- sort <$> listDirectory dir
+        entries <- sort . filter ((/= ".") . take 1) <$> listDirectory dir
         pure
             MethodFiles
                 { mfDirectory = dir

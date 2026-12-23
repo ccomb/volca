@@ -110,7 +110,10 @@ readFlowDirectory dir = do
             parsed <- parseFlowDirectoryFresh dir
             -- Repairing a file in place leaves the directory's date as it was,
             -- so a cache kept now would go on saying the file does not read.
-            forM_ parsed $ \flows -> when (null (cfUnread flows)) $ saveFlowCache cacheFile flows
+            forM_ parsed $ \flows ->
+                if null (cfUnread flows)
+                    then saveFlowCache cacheFile flows
+                    else reportProgress Warning ("[FLOWS-CACHE] " <> cacheFile <> " not saved, every start will reparse: some files cannot be read")
             return parsed
 
 {- | Parse all flow XMLs from scratch using worker-based parallelism.

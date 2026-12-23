@@ -296,6 +296,13 @@ spec = do
                 Left err -> expectationFailure ("load failed: " ++ show err)
                 Right collection -> mcMethods collection `shouldSatisfy` (not . null)
 
+        it "passes over the hidden file a copy from macOS leaves beside a method file" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                BL.writeFile (tmp </> "table.csv") (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ammonia;air;1.5"])
+                BL.writeFile (tmp </> "._table.csv") "\0\5\22\7"
+                read' <- loadMethodCollectionFromConfig NoCache (bareConfig tmp)
+                fmap mrWarnings read' `shouldBe` Right []
+
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 let path = tmp </> "not-a-method.txt"
