@@ -35,6 +35,7 @@ import SharedSolver (
  )
 import qualified SharedSolver
 import SubstanceRegistry (Cas (..))
+import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import TestHelpers (loadSampleDatabase, unitDef)
 import Types
@@ -233,6 +234,7 @@ spec = do
                     , mtResolution = M.empty
                     , mtJudged = S.empty
                     , mtSiblingLines = M.empty
+                    , mtSynonyms = emptySynonymDB
                     , mtVocabulary = mempty
                     , mtBroadcast = M.empty
                     , mtRegionalActivityWeights = Nothing

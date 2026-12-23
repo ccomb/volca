@@ -1052,6 +1052,12 @@ data MethodTables = MethodTables
     at every warmup. The lines 'synonymLines' finds are read at the warmup, which
     names them in the log.
     -}
+    , mtSynonyms :: !SynonymDB
+    {- ^ The database's synonyms, through which a regional name reaches the line
+    its substance has without a place ('RungRegionBase'). The name before the
+    region may be one no database flow bears, so the expansions by flow name do
+    not cover it. Empty after 'buildMethodTables', set per database.
+    -}
     , mtBroadcast :: !(M.Map UUID Double)
     {- ^ Pre-multiplied broadcast CFs: flow UUID → effective CF (CF value × flow→CF unit conversion).
     Collapses the UUID/exact/fallback cascade into a single Map and absorbs unit conversion
@@ -1460,10 +1466,10 @@ locations by ISO-2 country only, while inventory names also carry sub-national
 codes and aggregates (@"RoW"@, @"GLO"@, @"WEU"@). Without it, the release side
 of such a water balance is fully counted – the bare @"Water"@ release CF is
 reachable by name at score time – while the withdrawal side of the same volume
-scores zero (its base name only resolves through a synonym bridge, which the
-score-time region fallback does not traverse), flipping the sign of net water
-use. Outside water, an untabulated region is left to the score-time region
-fallback, which declines to borrow a name the collection writes itself.
+scores zero where the synonyms of its base name disagree, which the score-time
+region fallback refuses to settle, flipping the sign of net water use. Outside
+water, an untabulated region is left to that fallback, which declines to borrow
+a name the collection writes itself.
 -}
 projectRegionalFlows ::
     M.Map Location [Location] ->
@@ -1996,6 +2002,7 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
         , mtResolution = M.empty -- filled alongside 'mtBroadcast'
         , mtJudged = S.empty -- filled alongside 'mtBroadcast'
         , mtSiblingLines = M.empty -- filled alongside 'mtBroadcast'
+        , mtSynonyms = emptySynonymDB -- set per database, before 'fillBroadcastVector'
         , mtBroadcast = M.empty -- fill via 'fillBroadcastVector' to enable the fast path
         , mtRegionalActivityWeights = Nothing -- fill via 'fillRegionalActivityWeights' for regional fast path
         }
@@ -3250,10 +3257,16 @@ cascadeTrail unitDB tables flowDB fid =
 
         ownRegion = extractLocationSuffix (bfName flow)
 
-        lend Nothing = RungMiss
-        lend (Just entry)
+        lend = lendOutcome . maybe RungMiss RungHit
+
+        lendOutcome :: RungOutcome -> RungOutcome
+        lendOutcome (RungHit entry)
             | namedByCollection = RungDeclined WrittenByCollection
             | otherwise = RungHit entry
+        lendOutcome RungMiss = RungMiss
+        lendOutcome RungNotApplicable = RungNotApplicable
+        lendOutcome RungAmbiguous = RungAmbiguous
+        lendOutcome (RungDeclined why) = RungDeclined why
 
         -- A SimaPro region-suffixed flow ("Ammonia, FR") whose region the method
         -- doesn't tag falls back to the base substance's CF: an unregionalized CF
@@ -3261,6 +3274,9 @@ cascadeTrail unitDB tables flowDB fid =
         -- after every direct lookup misses, and only when the suffix is a real
         -- region code (extractLocationSuffix leaves "Methane, fossil" untouched),
         -- and never to a regional name its collection writes ('namedByCollection').
+        -- The base substance is reached by its name, else by a synonym of it: a
+        -- withdrawal left without a factor for want of one, beside a release
+        -- that has its own, turns a water balance negative.
         --
         -- The borrowed CF keeps the base substance's *unit*, which may differ in
         -- dimension from the flow's. 'lookupEnergyDensity' therefore strips the
@@ -3268,8 +3284,25 @@ cascadeTrail unitDB tables flowDB fid =
         -- up: whatever name lends the factor must also lend the density, or the
         -- flow holds a factor it cannot be converted to and scores 0.
         regionOutcome = case ownRegion of
-            (base, Just _) -> lend (resourceCF (SR.NormName (normalizeName base)))
+            (base, Just _) -> lendOutcome (maybe (synonymCF base) RungHit (resourceCF (SR.NormName (normalizeName base))))
             (_, Nothing) -> RungNotApplicable
+
+        -- The factor the synonyms of a name agree on. A wildcard or proxy line
+        -- was written for the flow it reached, not for that flow's synonyms.
+        synonymCF :: Text -> RungOutcome
+        synonymCF base = case entries of
+            [] -> RungMiss
+            _ -> maybe RungAmbiguous RungHit (agreedValue entries)
+          where
+            entries :: [TableEntry]
+            entries =
+                [ entry
+                | synonym <- synonymClass (viewFor side (mtSynonyms tables)) base
+                , Just entry <- [resourceCF (SR.NormName (normalizeName synonym))]
+                , not (any writtenForTheFlow (bpStrategy (teProvenance entry)))
+                ]
+            side :: FlowDirection
+            side = if baseMed == Just NaturalResource then Input else Output
 
         -- An extracted energy carrier whose name states its content ("Coal, 18 MJ
         -- per kg", "Uranium ore, 1.11 GJ per kg") is characterized by what the

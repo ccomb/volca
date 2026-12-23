@@ -300,6 +300,7 @@ import Method.Mapping (
     mtRegionalizedCF,
     mtSiblingLines,
     mtStatedPlaceCF,
+    mtSynonyms,
     projectRegionalFlows,
     readMappings,
     reweigh,
@@ -1292,7 +1293,7 @@ buildMethodTablesFor manager dbName collection db method = do
     globalMethods <- maybe [] mcUnregionalized <$> getMethodCollection manager (unCollectionName collection)
     let synDB = fromMaybe emptySynonymDB (dbSynonymDB db)
         placing = Placing cmap (withSynonymNames synDB vocabulary)
-        !raw0 = buildMethodTables placing unitConfig energyDensities expanded
+        !raw0 = (buildMethodTables placing unitConfig energyDensities expanded){mtSynonyms = synDB}
         !raw =
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
