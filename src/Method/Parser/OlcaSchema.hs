@@ -72,8 +72,9 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
+import Data.Either (partitionEithers)
 import Data.Foldable (fold)
-import Data.List (find, sort)
+import Data.List (find, intercalate, sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toRealFloat)
@@ -135,7 +136,7 @@ parseOlcaImpactCategoryBytes bytes = do
                 unit = fromMaybe "" (lookupText o "referenceUnitName" <|> lookupText o "refUnit")
                 docDirection = parseDirection =<< lookupText o "direction"
             factors <- case KM.lookup "impactFactors" o of
-                Just (Array v) -> zipWithM (parseImpactFactor docDirection) [1 ..] (V.toList v)
+                Just (Array v) -> allRead (zipWith (parseImpactFactor docDirection) [1 ..] (V.toList v))
                 Just Null -> Right []
                 Just _ -> Left "openLCA: field 'impactFactors' is not a list"
                 Nothing -> Right []
@@ -177,8 +178,8 @@ parseOlcaImpactMethodBytes bytes = do
         Object o -> do
             assertType o "ImpactMethod"
             name <- requireText o "name"
-            categories <- traverse (`requireText` "@id") (objectsIn o "impactCategories")
-            nwSets <- traverse normWeightSet (objectsIn o "nwSets")
+            categories <- zipWithM categoryId [1 ..] =<< objectsIn o "impactCategories"
+            nwSets <- traverse normWeightSet =<< objectsIn o "nwSets"
             Right
                 OlcaImpactMethod
                     { oimName = name
@@ -187,13 +188,16 @@ parseOlcaImpactMethodBytes bytes = do
                     }
         _ -> Left "openLCA ImpactMethod: expected a top-level JSON object"
   where
+    categoryId :: Int -> KM.KeyMap Value -> Either String Text
+    categoryId position category =
+        first (("impact category " <> show position <> " of the method: ") <>) (requireText category "@id")
     normWeightSet :: KM.KeyMap Value -> Either String NormWeightSet
     normWeightSet nw = do
         -- Scores are reported by set name, and a package may leave a set unnamed.
         let setName = fromMaybe "" (lookupText nw "name" <|> lookupText nw "@id")
         {- A factor is matched to its category by name; one without a name would
         leave its category out of the single score without a word. -}
-        factors <- traverse (factorOf setName) (objectsIn nw "factors")
+        factors <- traverse (factorOf setName) =<< objectsIn nw "factors"
         normalisations <- traverse (stated setName "normalisationFactor") factors
         weights <- traverse (stated setName "weightingFactor") factors
         Right
@@ -227,11 +231,29 @@ choosePackageMethod wanted methods = case (wanted, methods) of
   where
     held = T.intercalate ", " ["\"" <> n <> "\"" | n <- sort (map oimName methods)]
 
--- | The objects of an array field; anything else in it, or no such field, gives none.
-objectsIn :: KM.KeyMap Value -> Text -> [KM.KeyMap Value]
+-- | The objects of an array field, none without the field; anything else in it is refused.
+objectsIn :: KM.KeyMap Value -> Text -> Either String [KM.KeyMap Value]
 objectsIn o k = case KM.lookup (K.fromText k) o of
-    Just (Array v) -> [inner | Object inner <- V.toList v]
-    _ -> []
+    Just (Array v) -> traverse object (V.toList v)
+    Just Null -> Right []
+    Just _ -> refused
+    Nothing -> Right []
+  where
+    object :: Value -> Either String (KM.KeyMap Value)
+    object = \case
+        Object inner -> Right inner
+        _ -> refused
+    refused :: Either String a
+    refused = Left ("openLCA: field '" <> T.unpack k <> "' is not a list of objects")
+
+-- | Everything read, or what does not read: the first ten and a count of the others.
+allRead :: [Either String a] -> Either String [a]
+allRead results = case partitionEithers results of
+    ([], values) -> Right values
+    (unread, _) -> Left (intercalate "; " (take 10 unread) <> others (length (drop 10 unread)))
+  where
+    others :: Int -> String
+    others n = if n == 0 then "" else "; and " <> show n <> " more"
 
 {- | One factor of a category, or which one does not read and why. A factor
 without a flow name is one of those: every fallback of the matcher starts from
@@ -241,43 +263,38 @@ parseImpactFactor :: Maybe FlowDirection -> Int -> Value -> Either String Method
 parseImpactFactor docDirection position (Object o)
     | Just flow <- objectField o "flow"
     , Just flowName <- lookupText flow "name" =
-        first ((which <> " (" <> T.unpack flowName <> "): ") <>) $ do
+        first (("factor " <> show position <> " (" <> T.unpack flowName <> "): ") <>) $ do
             value <- numberField o "value" >>= maybe (Left "openLCA: missing required field 'value'") Right
-            Right (impactFactor docDirection o flow flowName value)
-  where
-    which = "factor " <> show position
+            let flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
+                flowCas = foldMap readCas (lookupText flow "cas")
+                unitName = case objectField o "unit" of
+                    Just u -> fromMaybe "" (lookupText u "name")
+                    Nothing -> ""
+                loc = case objectField o "location" of
+                    Just l -> case lookupText l "code" of
+                        Just c -> Just c
+                        Nothing -> lookupText l "name"
+                    Nothing -> Nothing
+                direction = factorDirection docDirection o flow
+                {- A category with a direction counts the flows on the other side against
+                it, whatever the sign written: that is how openLCA's water use credits the
+                water a process gives back while every factor in the file is positive. -}
+                signed
+                    | Just d <- docDirection, d /= direction = negate value
+                    | otherwise = value
+                compartment = parseCompartment flow
+            Right
+                MethodCF
+                    { mcfFlowRef = flowUuid
+                    , mcfFlowName = flowName
+                    , mcfDirection = direction
+                    , mcfValue = signed
+                    , mcfCompartment = compartment
+                    , mcfCAS = flowCas
+                    , mcfUnit = unitName
+                    , mcfConsumerLocation = loc
+                    }
 parseImpactFactor _ position _ = Left ("factor " <> show position <> " names no flow")
-
-impactFactor :: Maybe FlowDirection -> KM.KeyMap Value -> KM.KeyMap Value -> Text -> Double -> MethodCF
-impactFactor docDirection o flow flowName value =
-    let flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
-        flowCas = foldMap readCas (lookupText flow "cas")
-        unitName = case objectField o "unit" of
-            Just u -> fromMaybe "" (lookupText u "name")
-            Nothing -> ""
-        loc = case objectField o "location" of
-            Just l -> case lookupText l "code" of
-                Just c -> Just c
-                Nothing -> lookupText l "name"
-            Nothing -> Nothing
-        direction = factorDirection docDirection o flow
-        {- A category with a direction counts the flows on the other side against
-        it, whatever the sign written: that is how openLCA's water use credits the
-        water a process gives back while every factor in the file is positive. -}
-        signed
-            | Just d <- docDirection, d /= direction = negate value
-            | otherwise = value
-        compartment = parseCompartment flow
-     in MethodCF
-            { mcfFlowRef = flowUuid
-            , mcfFlowName = flowName
-            , mcfDirection = direction
-            , mcfValue = signed
-            , mcfCompartment = compartment
-            , mcfCAS = flowCas
-            , mcfUnit = unitName
-            , mcfConsumerLocation = loc
-            }
 
 {- | Turn the flow's category path into a 'Compartment'. The path is
 slash-separated: after dropping the @Elementary flows@ root that openLCA's
