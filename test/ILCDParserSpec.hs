@@ -203,9 +203,13 @@ withSampleAnd extra k = withSystemTempDirectory "ilcd-twin" $ \dir -> do
 
 -- | The sample package, whose process with a mean amount alone states this in its place.
 withStatedAmount :: Text -> (FilePath -> IO a) -> IO a
-withStatedAmount stated k = do
+withStatedAmount stated = withMeanAmountProcess ("<meanAmount>42.0</meanAmount>", stated)
+
+-- | The sample package, one text of its process with a mean amount alone replaced by another.
+withMeanAmountProcess :: (Text, Text) -> (FilePath -> IO a) -> IO a
+withMeanAmountProcess (written, instead) k = do
     process <- TE.decodeUtf8 <$> BS.readFile "test-data/SAMPLE.ilcd/processes/mean-amount.xml"
-    withSampleAnd [("mean-amount.xml", TE.encodeUtf8 (T.replace "<meanAmount>42.0</meanAmount>" stated process))] k
+    withSampleAnd [("mean-amount.xml", TE.encodeUtf8 (T.replace written instead process))] k
 
 -- | A flow file of the sample's unit group, of the given ILCD type.
 flowFile :: Text -> Text -> Text -> (FilePath, BS.ByteString)
@@ -755,7 +759,31 @@ spec = do
             it ("stops the load when a " <> T.unpack field <> " is not a number, naming the process and the line") $
                 withStatedAmount ("<" <> field <> ">1,5</" <> field <> ">") $ \dir -> do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
-                    fmap namesOf result `shouldBe` Left ("1 value(s) not read as numbers: Mean Amount Process, exchange 0: " <> field <> " \"1,5\"")
+                    fmap namesOf result `shouldBe` Left ("1 value(s) do not read: Mean Amount Process, exchange 0: " <> field <> " \"1,5\"")
+
+        -- Cut to its digits, or taken for the first line or for an output, such a value would link or count another line.
+        forM_
+            [ ("referenceToReferenceFlow", ("ReferenceFlow>0<", "ReferenceFlow>0a<"), "referenceToReferenceFlow \"0a\"")
+            , ("dataSetInternalID", ("InternalID=\"0\"", "InternalID=\"0a\""), "an exchange without a number: dataSetInternalID \"0a\"")
+            , ("exchangeDirection", (">Output<", ">Sideways<"), "exchange 0: exchangeDirection \"Sideways\"")
+            , ("internalReferenceToCoProduct", ("<meanAmount>", "<allocations><allocation internalReferenceToCoProduct=\"0a\" allocatedFraction=\"100\"/></allocations><meanAmount>"), "exchange 0: internalReferenceToCoProduct \"0a\"")
+            , ("allocatedFraction", ("<meanAmount>", "<allocations><allocation internalReferenceToCoProduct=\"0\" allocatedFraction=\"1,5\"/></allocations><meanAmount>"), "exchange 0: allocatedFraction \"1,5\"")
+            , ("volca:allocatedFraction", ("<meanAmount>", "<volca:allocatedFraction>1,5</volca:allocatedFraction><meanAmount>"), "exchange 0: volca:allocatedFraction \"1,5\"")
+            , ("meanValue", ("<exchanges>", "<mathematicalRelations><variableParameter name=\"load\"><meanValue>1,5</meanValue></variableParameter></mathematicalRelations><exchanges>"), "parameter load: meanValue \"1,5\"")
+            ]
+            $ \(field, broken, said) ->
+                it ("stops the load when a " <> field <> " does not read, naming the process and the field") $
+                    withMeanAmountProcess broken $ \dir -> do
+                        result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                        fmap namesOf result `shouldBe` Left ("1 value(s) do not read: Mean Amount Process, " <> said)
+
+        forM_ [("referenceToReferenceUnit", ("ReferenceUnit>0<", "ReferenceUnit>0a<")), ("dataSetInternalID", ("InternalID=\"1\"", "InternalID=\"1a\""))] $ \(field, (written, instead)) ->
+            it ("names the unit group whose " <> field <> " does not read") $
+                withSampleAnd [] $ \dir -> do
+                    let file = dir </> "unitgroups" </> "aaaaaaaa-0000-0000-0000-000000000001.xml"
+                    BS.writeFile file . TE.encodeUtf8 . T.replace written instead . TE.decodeUtf8 =<< BS.readFile file
+                    result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
 
         forM_ [("no amount", ""), ("an empty amount", "<meanAmount/>")] $ \(what, stated) -> it ("loads a line that states " <> what <> ", and says how many do") $
             withStatedAmount stated $ \dir -> do

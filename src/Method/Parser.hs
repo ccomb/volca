@@ -17,7 +17,7 @@ module Method.Parser (
 import Control.Monad (when)
 import qualified Data.ByteString as BS
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
@@ -61,7 +61,7 @@ data ParseState = ParseState
     , psCategory :: !Text
     , psMethodology :: !Text
     , psFactors :: ![MethodCF]
-    , psUnread :: ![Text] -- factor values that are not numbers (reversed)
+    , psUnread :: ![Text] -- factor values and directions that do not read (reversed)
     , -- Current factor being parsed
       psCurrentFlowId :: !Text
     , psCurrentFlowURI :: !Text
@@ -148,13 +148,17 @@ closeTag state tagName
         let flowUUID = resolveFlowUUID (psCurrentFlowId state) (psCurrentFlowURI state)
             flowName = extractFlowName (psCurrentFlowName state)
             place = if T.null (psCurrentLocation state) then "" else " in " <> psCurrentLocation state
-            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "' (" <> UUID.toText flowUUID <> ")" <> place
+            named written = "'" <> written <> "' for '" <> flowName <> "' (" <> UUID.toText flowUUID <> ")" <> place
             read' = readAmount (psCurrentValue state)
-            factor value =
+            direction' = parseDirection (psCurrentDirection state)
+            unread =
+                [named (psCurrentValue state) | isNothing read']
+                    <> ["exchangeDirection " <> named (psCurrentDirection state) | isNothing direction']
+            factor direction value =
                 MethodCF
                     { mcfFlowRef = flowUUID
                     , mcfFlowName = flowName
-                    , mcfDirection = parseDirection (psCurrentDirection state)
+                    , mcfDirection = direction
                     , mcfValue = value
                     , mcfCompartment = extractCompartmentFromDesc (psCurrentFlowName state)
                     , mcfCAS = CasAbsent -- enriched in buildMethod from flow XMLs
@@ -167,8 +171,8 @@ closeTag state tagName
          in state
                 { psPath = dropPath
                 , psInFactor = False
-                , psFactors = maybe id ((:) . factor) read' (psFactors state)
-                , psUnread = maybe (unread :) (const id) read' (psUnread state)
+                , psFactors = maybe id (:) (factor <$> direction' <*> read') (psFactors state)
+                , psUnread = unread <> psUnread state
                 , psCurrentFlowId = ""
                 , psCurrentFlowURI = ""
                 , psCurrentFlowName = ""
@@ -332,12 +336,13 @@ extractUUIDFromURI uri =
         stem = fromMaybe filename $ T.stripSuffix ".xml" filename
      in fromMaybe UUID.nil (UUID.fromText stem)
 
--- | Parse flow direction from text
-parseDirection :: Text -> FlowDirection
+-- | The direction a factor states, an output when it states none; nothing for a word that is neither.
+parseDirection :: Text -> Maybe FlowDirection
 parseDirection txt
-    | "Input" `T.isPrefixOf` txt = Input
-    | "input" `T.isPrefixOf` txt = Input
-    | otherwise = Output
+    | T.null txt = Just Output
+    | "input" `T.isPrefixOf` T.toLower txt = Just Input
+    | "output" `T.isPrefixOf` T.toLower txt = Just Output
+    | otherwise = Nothing
 
 {- | Extract flow name from shortDescription
 Format: "methane (fossil) (Mass, kg, Emissions to ...)"

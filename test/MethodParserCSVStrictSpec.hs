@@ -276,7 +276,7 @@ spec = describe "Method.ParserCSV strict" $ do
 
     it "has the lenient reader refuse a value that is not a number too" $
         void (parseMethodCSVBytes (TE.encodeUtf8 (table ["Ammonia;air;;kg;1,5", "Methane;air;;kg;"])))
-            `shouldBe` Left "1 value(s) not read as numbers: line 5: '1,5' is not a number"
+            `shouldBe` Left "1 value(s) do not read: line 5: '1,5' is not a number"
 
     it "leaves the lenient reader as it was" $ do
         let Right [m] = parseMethodCSVBytes (TE.encodeUtf8 (table ["Ammonia;groundwater;;g;54"]))
