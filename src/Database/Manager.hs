@@ -390,6 +390,8 @@ import Types (
     computeMinimalSelectedDeps,
     crossDBBySource,
     crossDBRedundantSources,
+    dbActivityCount,
+    dbBiosphereOrder,
     dbBiosphereTriples,
     deduplicateAttributeFallbacks,
     deduplicateFallbacks,

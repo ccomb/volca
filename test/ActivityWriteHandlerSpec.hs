@@ -98,6 +98,7 @@ import Types (
     UUID,
     Uncertainty (..),
     Unit (..),
+    dbActivityCount,
     exchanges,
     gradeFromHalves,
     noDates,

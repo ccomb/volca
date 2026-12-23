@@ -208,7 +208,7 @@ biosphereRowAmounts db supplyVec =
         inventoryVec = U.create $ do
             mv <- MU.replicate bioFlowCount 0.0
             U.iforM_ supplyVec $ \j x -> when (x /= 0) $
-                U.forM_ (entriesOfColumn (dbBiosphere db) j) $ \(SparseTriple i _ v) -> do
+                U.forM_ (entriesOfColumn (biosphereEntries (dbBiosphere db)) j) $ \(SparseTriple i _ v) -> do
                     let !ci = fromIntegral i :: Int
                     old <- MU.unsafeRead mv ci
                     MU.unsafeWrite mv ci (old + v * x)

@@ -421,6 +421,7 @@ import EcoSpold.Parser2 (MasterFlow, parseElementaryExchanges)
 import qualified ILCD.Writer as ILCD
 import qualified Impact
 import Matrix (accumulateDepDemandsWith, activityNormalizationFactor)
+import Matrix.Biosphere (biosphereEntries)
 import Matrix.Triples (SparseTriple (..), entriesOfColumn)
 import Method.Catalog (CatalogEntry (..), FetchFailure (..), fetchEntry, methodCatalog)
 import qualified Method.Coverage as Coverage
@@ -1492,7 +1493,7 @@ ownLineScores db factorsAt methods =
     columnSums :: ProcessId -> U.Vector Double
     columnSums pid =
         let column = dbActivityIndex db V.! fromIntegral pid
-         in U.foldl' (\acc (SparseTriple row _ v) -> U.zipWith (+) acc (U.fromList (map (* v) (factorsAt row column)))) (U.replicate (length methods) 0) (entriesOfColumn (dbBiosphere db) (fromIntegral column))
+         in U.foldl' (\acc (SparseTriple row _ v) -> U.zipWith (+) acc (U.fromList (map (* v) (factorsAt row column)))) (U.replicate (length methods) 0) (entriesOfColumn (biosphereEntries (dbBiosphere db)) (fromIntegral column))
 
 -- | The scores each unit process states, and the activities that state none since they are not allocated.
 data OwnScores = OwnScores

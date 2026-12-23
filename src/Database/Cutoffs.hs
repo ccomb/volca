@@ -52,7 +52,7 @@ import Database.Loader (GapEdge (..), GapReason (..), gapEdgesForLoaded, gapEdge
 import Database.MatrixBuild (wholeBlockSupplier)
 import Matrix (activityNormalizationFactor, linkConsumer, processScaling)
 import SharedSolver (CrossDBSolution (..), Reached (..))
-import Types (Activity (..), BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, blockerReason, exchangeAmount, exchangeIsReference, findProcessId, nonPlainExchanges)
+import Types (Activity (..), BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, blockerReason, dbActivityCount, exchangeAmount, exchangeIsReference, findProcessId, nonPlainExchanges)
 
 {- | A database's unsupplied edges, by the process that asks for them, and
 whether the database takes from another one, which decides what an identity

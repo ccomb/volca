@@ -70,7 +70,6 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
             let named = namePlaces bioFlowDB
                 !bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
                 !bioTriples = buildBioTriples named bioFlowUUIDs tables
-                bioFlowCount = fromIntegral (V.length bioFlowUUIDs)
 
             reportMatrixOperation ("Biosphere matrix: " ++ show (VU.length bioTriples) ++ " non-zero entries")
             reportMatrixOperation "Database with matrices built successfully"
@@ -86,7 +85,8 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
             let !productIndex = buildProductIndex (itProcessIdTable tables) techFlowDB
             reportMatrixOperation ("Product index: " ++ show (M.size (piByUUID productIndex)) ++ " products indexed")
 
-            pure $
+            pure $ do
+                biosphere <- biosphereMatrix bioFlowUUIDs activityCount bioTriples
                 Right
                     Database
                         { dbProcessIdTable = itProcessIdTable tables
@@ -100,11 +100,8 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
                         , dbUnits = unitDB
                         , dbIndexes = indexes
                         , dbTechnosphereTriples = techTriples
-                        , dbBiosphere = byColumn bioTriples
+                        , dbBiosphere = biosphere
                         , dbActivityIndex = V.generate (fromIntegral activityCount) fromIntegral
-                        , dbBiosphereOrder = bioFlowUUIDs
-                        , dbActivityCount = activityCount
-                        , dbBiosphereCount = bioFlowCount
                         , dbCrossDBLinks = []
                         , dbDependsOn = []
                         , dbLinkingStats = mempty

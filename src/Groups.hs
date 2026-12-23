@@ -601,12 +601,12 @@ emissionPart m wanted = M.mapMaybeWithKey keep
     keep :: Text -> (Database, Vector) -> Maybe (Database, Vector)
     keep name (db, v) = do
         let (columns, rows) = masksOf m name db
-            entries = dbBiosphereTriples db
-            kept = U.filter ((== wanted) . destination columns rows) entries
+            biosphere = keepingEntries ((== wanted) . destination columns rows) (dbBiosphere db)
+            kept = columnTriples (biosphereEntries biosphere)
             keeps = U.update (U.replicate (U.length v) False) (U.map (\(SparseTriple _ j _) -> (fromIntegral j, True)) kept)
         guard (not (U.null kept))
         pure
-            ( if U.length kept == U.length entries then db else db{dbBiosphere = byColumn kept}
+            ( if U.length kept == U.length (dbBiosphereTriples db) then db else db{dbBiosphere = biosphere}
             , U.zipWith (\x k -> if k then x else 0) v keeps
             )
 

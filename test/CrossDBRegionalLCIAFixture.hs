@@ -55,7 +55,7 @@ import qualified Data.Vector.Unboxed as U
 import Method.Mapping (MatchStrategy (..), MethodTables, Resolution (..), buildMethodTables, fillBroadcastVector, fillRegionalActivityWeights)
 import Method.Types (FlowDirection (..), MethodCF (..))
 import SubstanceRegistry (Cas (..))
-import TestHelpers (unitDef)
+import TestHelpers (biosphereOf, unitDef)
 import Types
 import qualified Types as VT
 import UnitConversion (UnitConfig (..), defaultDimensionOrder, defaultUnitConfig, mkUnitConfig)
@@ -150,11 +150,8 @@ mkDB offset locs bioTriples =
             , dbUnits = M.singleton (unitId kgUnit) kgUnit
             , dbIndexes = emptyIndexes
             , dbTechnosphereTriples = U.empty
-            , dbBiosphere = byColumn triples
+            , dbBiosphere = biosphereOf [BioRow flowUUID Nothing] n triples
             , dbActivityIndex = actIdx
-            , dbBiosphereOrder = V.singleton (BioRow flowUUID Nothing)
-            , dbActivityCount = fromIntegral n
-            , dbBiosphereCount = 1
             , dbCrossDBLinks = []
             , dbDependsOn = []
             , dbLinkingStats = mempty

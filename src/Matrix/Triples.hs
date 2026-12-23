@@ -1,4 +1,3 @@
-{-# LANGUAGE DeriveAnyClass #-}
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
@@ -13,7 +12,7 @@ module Matrix.Triples (
     entriesOfColumn,
 ) where
 
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..))
 import Control.Monad (forM_)
 import Data.Int (Int32)
 import Data.Store (Size (..), Store (..))
@@ -94,7 +93,10 @@ of a column sit together and a reader finds them without reading the others.
 Only 'byColumn' makes one.
 -}
 newtype ByColumn = ByColumn (VU.Vector SparseTriple)
-    deriving (Eq, Show, Generic, NFData)
+    deriving (Eq, Show)
+
+instance NFData ByColumn where
+    rnf = rnf . columnTriples
 
 columnTriples :: ByColumn -> VU.Vector SparseTriple
 columnTriples (ByColumn triples) = triples
