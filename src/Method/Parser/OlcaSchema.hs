@@ -1,4 +1,6 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | Parser for the openLCA JSON-LD schema (https://greendelta.github.io/olca-schema)
 restricted to 'ImpactCategory' / 'ImpactFactor' – the shape that encodes a
@@ -63,15 +65,17 @@ module Method.Parser.OlcaSchema (
 ) where
 
 import Control.Applicative ((<|>))
+import Control.Monad (zipWithM)
 import Data.Aeson (Value (..), eitherDecodeStrict)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
+import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (fold)
 import Data.List (find, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe)
 import Data.Scientific (toRealFloat)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -106,10 +110,11 @@ flowsWithoutCas :: [Method] -> [UUID]
 flowsWithoutCas methods = nubOrd [mcfFlowRef cf | m <- methods, cf <- methodFactors m, mcfCAS cf == CasAbsent]
 
 -- | What one openLCA @Flow@ document says of its CAS number.
-parseOlcaFlowCas :: BS.ByteString -> Cas
-parseOlcaFlowCas bytes = case eitherDecodeStrict bytes of
-    Right (Object o) -> foldMap readCas (lookupText o "cas")
-    _ -> CasAbsent
+parseOlcaFlowCas :: BS.ByteString -> Either String Cas
+parseOlcaFlowCas bytes =
+    eitherDecodeStrict bytes >>= \case
+        Object o -> Right (foldMap readCas (lookupText o "cas"))
+        _ -> Left "openLCA Flow: expected a top-level JSON object"
 
 -- | Give each factor without a CAS number the one its flow has.
 withFlowCas :: M.Map UUID Cas -> Method -> Method
@@ -129,9 +134,11 @@ parseOlcaImpactCategoryBytes bytes = do
                 description = lookupText o "description"
                 unit = fromMaybe "" (lookupText o "referenceUnitName" <|> lookupText o "refUnit")
                 docDirection = parseDirection =<< lookupText o "direction"
-                factors = case KM.lookup "impactFactors" o of
-                    Just (Array v) -> mapMaybe (parseImpactFactor docDirection) (V.toList v)
-                    _ -> []
+            factors <- case KM.lookup "impactFactors" o of
+                Just (Array v) -> zipWithM (parseImpactFactor docDirection) [1 ..] (V.toList v)
+                Just Null -> Right []
+                Just _ -> Left "openLCA: field 'impactFactors' is not a list"
+                Nothing -> Right []
             Right
                 Method
                     { methodId = fromMaybe (synthMethodId name) mid
@@ -170,11 +177,12 @@ parseOlcaImpactMethodBytes bytes = do
         Object o -> do
             assertType o "ImpactMethod"
             name <- requireText o "name"
+            categories <- traverse (`requireText` "@id") (objectsIn o "impactCategories")
             nwSets <- traverse normWeightSet (objectsIn o "nwSets")
             Right
                 OlcaImpactMethod
                     { oimName = name
-                    , oimCategories = mapMaybe (`lookupText` "@id") (objectsIn o "impactCategories")
+                    , oimCategories = categories
                     , oimNWSets = nwSets
                     }
         _ -> Left "openLCA ImpactMethod: expected a top-level JSON object"
@@ -186,12 +194,17 @@ parseOlcaImpactMethodBytes bytes = do
         {- A factor is matched to its category by name; one without a name would
         leave its category out of the single score without a word. -}
         factors <- traverse (factorOf setName) (objectsIn nw "factors")
+        normalisations <- traverse (stated setName "normalisationFactor") factors
+        weights <- traverse (stated setName "weightingFactor") factors
         Right
             NormWeightSet
                 { nwName = setName
-                , nwNormalization = M.fromList [(c, 1 / n) | (c, f) <- factors, Just n <- [numberField f "normalisationFactor"], n /= 0]
-                , nwWeighting = M.fromList [(c, w) | (c, f) <- factors, Just w <- [numberField f "weightingFactor"]]
+                , nwNormalization = M.fromList [(c, 1 / n) | (c, Just n) <- normalisations, n /= 0]
+                , nwWeighting = M.fromList [(c, w) | (c, Just w) <- weights]
                 }
+    stated :: Text -> Text -> (Text, KM.KeyMap Value) -> Either String (Text, Maybe Double)
+    stated setName field (c, f) =
+        first (T.unpack (c <> " in set \"" <> setName <> "\": ") <>) ((c,) <$> numberField f field)
     factorOf setName f = case objectField f "impactCategory" >>= (`lookupText` "name") of
         Just c -> Right (c, f)
         Nothing -> Left ("openLCA ImpactMethod: a factor of set \"" <> T.unpack setName <> "\" names no impact category")
@@ -220,12 +233,24 @@ objectsIn o k = case KM.lookup (K.fromText k) o of
     Just (Array v) -> [inner | Object inner <- V.toList v]
     _ -> []
 
-parseImpactFactor :: Maybe FlowDirection -> Value -> Maybe MethodCF
-parseImpactFactor docDirection (Object o) = do
-    value <- numberField o "value"
-    flow <- objectField o "flow"
-    let flowName = fromMaybe "" (lookupText flow "name")
-        flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
+{- | One factor of a category, or which one does not read and why. A factor
+without a flow name is one of those: every fallback of the matcher starts from
+the name, and leaving the factor out would lose its impact without a word.
+-}
+parseImpactFactor :: Maybe FlowDirection -> Int -> Value -> Either String MethodCF
+parseImpactFactor docDirection position (Object o)
+    | Just flow <- objectField o "flow"
+    , Just flowName <- lookupText flow "name" =
+        first ((which <> " (" <> T.unpack flowName <> "): ") <>) $ do
+            value <- numberField o "value" >>= maybe (Left "openLCA: missing required field 'value'") Right
+            Right (impactFactor docDirection o flow flowName value)
+  where
+    which = "factor " <> show position
+parseImpactFactor _ position _ = Left ("factor " <> show position <> " names no flow")
+
+impactFactor :: Maybe FlowDirection -> KM.KeyMap Value -> KM.KeyMap Value -> Text -> Double -> MethodCF
+impactFactor docDirection o flow flowName value =
+    let flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
         flowCas = foldMap readCas (lookupText flow "cas")
         unitName = case objectField o "unit" of
             Just u -> fromMaybe "" (lookupText u "name")
@@ -243,24 +268,16 @@ parseImpactFactor docDirection (Object o) = do
             | Just d <- docDirection, d /= direction = negate value
             | otherwise = value
         compartment = parseCompartment flow
-    -- A factor without a flow name is unmatchable; drop it. (UUID alone could
-    -- in theory match by id, but in practice the name carries the matching
-    -- signal too and is required by every fallback strategy.)
-    if T.null flowName
-        then Nothing
-        else
-            Just
-                MethodCF
-                    { mcfFlowRef = flowUuid
-                    , mcfFlowName = flowName
-                    , mcfDirection = direction
-                    , mcfValue = signed
-                    , mcfCompartment = compartment
-                    , mcfCAS = flowCas
-                    , mcfUnit = unitName
-                    , mcfConsumerLocation = loc
-                    }
-parseImpactFactor _ _ = Nothing
+     in MethodCF
+            { mcfFlowRef = flowUuid
+            , mcfFlowName = flowName
+            , mcfDirection = direction
+            , mcfValue = signed
+            , mcfCompartment = compartment
+            , mcfCAS = flowCas
+            , mcfUnit = unitName
+            , mcfConsumerLocation = loc
+            }
 
 {- | Turn the flow's category path into a 'Compartment'. The path is
 slash-separated: after dropping the @Elementary flows@ root that openLCA's
@@ -373,10 +390,13 @@ objectField o k = case KM.lookup (K.fromText k) o of
     Just (Object inner) -> Just inner
     _ -> Nothing
 
-numberField :: KM.KeyMap Value -> Text -> Maybe Double
+-- | The number a field states, if it states one; another value than a number is refused.
+numberField :: KM.KeyMap Value -> Text -> Either String (Maybe Double)
 numberField o k = case KM.lookup (K.fromText k) o of
-    Just (Number n) -> Just (toRealFloat n)
-    _ -> Nothing
+    Just (Number n) -> Right (Just (toRealFloat n))
+    Just Null -> Right Nothing
+    Just _ -> Left ("openLCA: field '" <> T.unpack k <> "' is not a number")
+    Nothing -> Right Nothing
 
 parseUuidField :: KM.KeyMap Value -> Text -> Maybe UUID
 parseUuidField o k = lookupText o k >>= UUID.fromText

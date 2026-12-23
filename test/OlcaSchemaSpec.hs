@@ -113,6 +113,20 @@ spec = do
                 Left _ -> pure ()
                 Right _ -> expectationFailure "expected parse failure on @type=Process"
 
+        it "refuses a factor it cannot read, and says which one" $ do
+            let factors written = "{\"@type\":\"ImpactCategory\",\"name\":\"D\",\"impactFactors\":" <> written <> "}"
+                second written = factors ("[{\"value\":1,\"flow\":{\"name\":\"Ammonia\"}}," <> written <> "]")
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"}}") `shouldBe` Right [1, 2]
+            factorValues (second "{\"value\":\"22,15\",\"flow\":{\"name\":\"Methane\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: field 'value' is not a number"
+            factorValues (second "{\"flow\":{\"name\":\"Methane\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: missing required field 'value'"
+            factorValues (second "{\"value\":2}") `shouldBe` Left "factor 2 names no flow"
+            factorValues (second "{\"value\":2,\"flow\":{\"@id\":\"x\"}}") `shouldBe` Left "factor 2 names no flow"
+            factorValues (second "7") `shouldBe` Left "factor 2 names no flow"
+            factorValues (factors "{}") `shouldBe` Left "openLCA: field 'impactFactors' is not a list"
+            factorValues (factors "null") `shouldBe` Right []
+
     describe "parseImpactFactor flow.category → Compartment" $ do
         -- Regression gate for d8a054d & 3d2f7e5: openLCA flows with identical
         -- 'name' values but different category paths (e.g. Agribalyse has 3
@@ -298,6 +312,18 @@ spec = do
              in parseOlcaImpactMethodBytes (BL.toStrict (encode unnamed))
                     `shouldSatisfy` either (T.isInfixOf "names no impact category" . T.pack) (const False)
 
+        it "refuses a normalisation or a weight that is not a number" $ do
+            let scoring field =
+                    "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\",\"nwSets\":[{\"name\":\"w\",\"factors\":[{\"impactCategory\":{\"name\":\"Acidification\"}," <> field <> "}]}]}"
+                weights = fmap (map nwWeighting . oimNWSets) . parseOlcaImpactMethodBytes . scoring
+            weights "\"weightingFactor\":0.5" `shouldBe` Right [M.singleton "Acidification" 0.5]
+            weights "\"weightingFactor\":\"0,5\"" `shouldBe` Left "Acidification in set \"w\": openLCA: field 'weightingFactor' is not a number"
+            weights "\"normalisationFactor\":\"n/a\"" `shouldBe` Left "Acidification in set \"w\": openLCA: field 'normalisationFactor' is not a number"
+
+        it "refuses a category it could not find the file of" $
+            fmap oimCategories (parseOlcaImpactMethodBytes "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\",\"impactCategories\":[{\"@id\":\"a\"},{\"name\":\"Acidification\"}]}")
+                `shouldBe` Left "openLCA: missing required field '@id'"
+
         it "loads the method a configuration names, with its single score" $
             withSystemTempDirectory "olca-package" $ \root -> do
                 createDirectoryIfMissing True (root </> "lcia_methods")
@@ -341,6 +367,11 @@ spec = do
                 BS.writeFile (root </> "flows" </> "9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json") "{\"@type\":\"Flow\",\"cas\":\"76-14-2\"}"
                 loaded <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
                 fmap (map mcfCAS . concatMap methodFactors . mcMethods . mrCollection) loaded `shouldBe` Right [readCas "76-14-2"]
+                fmap mrWarnings loaded `shouldBe` Right []
+                BS.writeFile (root </> "flows" </> "9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json") "[]"
+                unread <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
+                fmap mrWarnings unread
+                    `shouldBe` Right ["  flow file not read, so its factors carry no CAS number: 9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json: openLCA Flow: expected a top-level JSON object"]
 
     describe "buildMethodTables on parsed openLCA methods" $ do
         it "leaves mtRegionalizedCF empty when no flow matched (Nothing in mappings)" $ do
