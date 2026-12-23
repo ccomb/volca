@@ -27,7 +27,7 @@ module ILCD.Parser (
     classifyFlowType,
 ) where
 
-import Amount (readAmount)
+import Amount (readAmount, refusingUnread)
 import Builtin (BuiltinTable (..), builtinContent)
 import Control.Applicative ((<|>))
 import Control.Concurrent (getNumCapabilities)
@@ -36,7 +36,7 @@ import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
 import Control.Monad (foldM, forM_, unless, void)
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad.Trans.Except (ExceptT (..), runExceptT)
+import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Char (isAlpha, isAlphaNum, isAscii)
@@ -94,6 +94,7 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
     , iprSpreadsUnread :: ![(Int, Text)] -- the exchanges whose distribution does not read, by internal ID, and why
+    , iprAmountsUnread :: ![Text] -- the amounts of its exchanges that are not numbers, each with its exchange and its field
     , iprQuality :: !QualityRating -- the rating of the Environmental Footprint's extension, each criterion that reads
     , iprRatingsUnread :: ![Text] -- each criterion of that rating that does not read, and why
     }
@@ -185,13 +186,17 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (\raw -> ProcessRead (erLeftOut (iprEdition raw)) (rpRenamed (readParameters raw)) [iprName raw <> ", exchange " <> T.pack (show i) <> ": " <> why | (i, why) <- iprSpreadsUnread raw] (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw)) processFiles
-    processes <- ExceptT (oneDataSetPerUUID claimedProcesses)
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB) processFiles
+    claimed <- ExceptT (oneDataSetPerUUID claimedProcesses)
+    processes <- except (first T.pack (refusingUnread (concatMap prAmountsUnread (M.elems claimed)) claimed))
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
     -- One line for the directory: a package can hold thousands of such exchanges.
     liftIO $ case concatMap prSpreadsUnread (M.elems processes) of
         [] -> pure ()
         unread@(firstOne : _) -> reportProgress Warning $ printf "%d exchanges state a distribution that does not read, and keep a fixed amount; the first, %s" (length unread) (T.unpack firstOne)
+    liftIO $ case concatMap prAmountless (M.elems processes) of
+        [] -> pure ()
+        amountless@(firstOne : _) -> reportProgress Warning $ printf "%d exchanges state no amount, and count for nothing; the first, %s" (length amountless) (T.unpack firstOne)
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
@@ -682,11 +687,12 @@ data ProcState = ProcState
     , psExchanges :: ![ILCDExchangeRaw]
     , psInExchange :: !Bool
     , psSpreadsUnread :: ![(Int, Text)] -- the exchanges so far whose distribution does not read, reversed
+    , psAmountsUnread :: ![Text] -- the amounts so far that are not numbers, reversed
     , psExSpread :: !Spread -- the distribution the open exchange's fields state, as written
     , psExInternalId :: !Int
     , psExFlowRef :: !Text
     , psExDirection :: !(Maybe ILCDDirection)
-    , psExAmount :: !Double
+    , psExResulting :: !(Maybe Double)
     , psExLocation :: !Text
     , psLocationPool :: !(M.Map Text Text)
     {- ^ The location codes this file has stated, each held once. A process
@@ -728,7 +734,6 @@ data ProcState = ProcState
     -- ^ (xml:lang, short description) of the open citation, English winning.
     , psExVariable :: !(Maybe Text)
     , psExMean :: !(Maybe Double)
-    , psExStated :: !Bool
     , psParameter :: !(Maybe ILCDParameterRaw)
     -- ^ The open @<variableParameter>@.
     , psParameters :: ![ILCDParameterRaw]
@@ -773,11 +778,12 @@ parseProcessXML bytes =
             , psExchanges = []
             , psInExchange = False
             , psSpreadsUnread = []
+            , psAmountsUnread = []
             , psExSpread = unstated
             , psExInternalId = -1
             , psExFlowRef = ""
             , psExDirection = Nothing
-            , psExAmount = 0
+            , psExResulting = Nothing
             , psExLocation = ""
             , psLocationPool = M.empty
             , psExComment = Nothing
@@ -799,7 +805,6 @@ parseProcessXML bytes =
             , psCitedName = Nothing
             , psExVariable = Nothing
             , psExMean = Nothing
-            , psExStated = False
             , psParameter = Nothing
             , psParameters = []
             , psInDataSetInformation = False
@@ -832,7 +837,7 @@ parseProcessXML bytes =
                 , psExInternalId = -1
                 , psExFlowRef = ""
                 , psExDirection = Nothing
-                , psExAmount = 0
+                , psExResulting = Nothing
                 , psExLocation = ""
                 , psExComment = Nothing
                 , psExFullText = Nothing
@@ -842,7 +847,6 @@ parseProcessXML bytes =
                 , psAllocFraction = Nothing
                 , psExVariable = Nothing
                 , psExMean = Nothing
-                , psExStated = False
                 , psExSpread = unstated
                 }
         | isElement tag "variableParameter" && not (psInExchange s) =
@@ -958,10 +962,11 @@ parseProcessXML bytes =
         | isElement tag "exchangeDirection" && psInExchange s =
             s{psExDirection = readDirection (accum s), psTextAccum = []}
         | isElement tag "resultingAmount" && psInExchange s =
-            s{psExAmount = parseDouble (accum s), psExStated = True, psTextAccum = []}
+            let (resulting, unread) = amountIn "resultingAmount" s
+             in s{psExResulting = resulting, psAmountsUnread = unread, psTextAccum = []}
         | isElement tag "meanAmount" && psInExchange s =
-            let mean = readAmount (accum s)
-             in s{psExAmount = if psExAmount s == 0 then Data.Maybe.fromMaybe 0 mean else psExAmount s, psExMean = mean, psTextAccum = []}
+            let (mean, unread) = amountIn "meanAmount" s
+             in s{psExMean = mean, psAmountsUnread = unread, psTextAccum = []}
         | isElement tag "referenceToVariable" && psInExchange s =
             s{psExVariable = if T.null (accum s) then Nothing else Just (accum s), psTextAccum = []}
         | isElement tag "location" && psInExchange s =
@@ -1003,18 +1008,19 @@ parseProcessXML bytes =
                         { ierInternalId = psExInternalId s
                         , ierFlowRef = Data.Maybe.fromMaybe UUID.nil (UUID.fromText (psExFlowRef s))
                         , ierDirection = psExDirection s
-                        , ierAmount = psExAmount s
+                        , ierAmount = amount
                         , ierLocation = psExLocation s
                         , ierComment = either id id comment
                         , ierShare = exactShare (psExExactShare s) <$> soleSelfAllocation (psExInternalId s) (psExAllocations s)
                         , ierVariable = psExVariable s
                         , ierMean = psExMean s
-                        , ierStated = psExStated s
+                        , ierStated = Data.Maybe.isJust (psExResulting s)
                         , ierSpread = fromRight Nothing spread
                         }
+                amount = Data.Maybe.fromMaybe 0 (psExResulting s <|> psExMean s)
                 comment = wholeComment (snd <$> psExComment s) (psExFullText s)
                 -- The bounds are amounts of the mean, which a parameter multiplies.
-                mean = Data.Maybe.fromMaybe (psExAmount s) (psExMean s)
+                mean = Data.Maybe.fromMaybe amount (psExMean s)
                 spread = statedUncertainty mean (psExSpread s) >>= maybe (Right Nothing) (statedAround mean)
              in s
                     { psInExchange = False
@@ -1067,7 +1073,11 @@ parseProcessXML bytes =
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (psTextAccum s)
 
-    parseDouble t = Data.Maybe.fromMaybe 0 (readAmount t)
+    -- The amount a field of the open exchange closes on, and the amounts so far that are not numbers.
+    amountIn :: Text -> ProcState -> (Maybe Double, [Text])
+    amountIn field s = case readAmount (accum s) of
+        Nothing -> (Nothing, "exchange " <> T.pack (show (psExInternalId s)) <> ": " <> field <> " \"" <> accum s <> "\"" : psAmountsUnread s)
+        read' -> (read', psAmountsUnread s)
 
     buildProcess s = do
         uuid <- UUID.fromText (psUUID s)
@@ -1092,6 +1102,7 @@ parseProcessXML bytes =
                         , iprUnreadDates = lefts [void revisedAt, void enteredAt]
                         , iprStaleComments = reverse (psStaleComments s)
                         , iprSpreadsUnread = reverse (psSpreadsUnread s)
+                        , iprAmountsUnread = reverse (psAmountsUnread s)
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
@@ -1195,11 +1206,35 @@ data ProcessRead = ProcessRead
     { prLeftOut :: ![Text] -- what the file left out of its edition
     , prRenamed :: !(M.Map Text Text) -- its parameters renamed to Volca's
     , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
+    , prAmountsUnread :: ![Text] -- its amounts that are not numbers, each named with its process
+    , prAmountless :: ![Text] -- its exchanges no amount is stated for, each named with its process
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
 
 instance NFData ProcessRead where
-    rnf (ProcessRead leftOut renamed unread keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf keyed
+    rnf (ProcessRead leftOut renamed unread amounts amountless keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf amounts `seq` rnf amountless `seq` rnf keyed
+
+-- | What the load keeps of one process file.
+processRead :: Allocating -> M.Map UUID ILCDFlowInfo -> TechFlowDB -> BioFlowDB -> WasteFlowDB -> ILCDProcessRaw -> ProcessRead
+processRead alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw =
+    ProcessRead
+        { prLeftOut = erLeftOut (iprEdition raw)
+        , prRenamed = rpRenamed reading
+        , prSpreadsUnread = [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
+        , prAmountsUnread = [iprName raw <> ", " <> unread | unread <- iprAmountsUnread raw]
+        , prAmountless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
+        , prKeyed = keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw
+        }
+  where
+    reading :: ReadParameters
+    reading = readParameters raw
+
+    exchangeNamed :: Int -> Text
+    exchangeNamed i = iprName raw <> ", exchange " <> T.pack (show i)
+
+    -- A parameter that reads gives the amount the line leaves out.
+    amountless :: ILCDExchangeRaw -> Bool
+    amountless ex = not (ierStated ex) && Data.Maybe.isNothing (ierMean ex) && maybe True isLeft (lineReading reading ex)
 
 -- | The activity map of a directory, out of what each of its processes gave.
 buildActivityMap :: M.Map UUID [((UUID, UUID), Activity)] -> ActivityMap

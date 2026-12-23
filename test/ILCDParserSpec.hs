@@ -201,6 +201,12 @@ withSampleAnd extra k = withSystemTempDirectory "ilcd-twin" $ \dir -> do
     forM_ extra $ \(name, bytes) -> BS.writeFile (dir </> "processes" </> name) bytes
     k dir
 
+-- | The sample package, whose process with a mean amount alone states this in its place.
+withStatedAmount :: Text -> (FilePath -> IO a) -> IO a
+withStatedAmount stated k = do
+    process <- TE.decodeUtf8 <$> BS.readFile "test-data/SAMPLE.ilcd/processes/mean-amount.xml"
+    withSampleAnd [("mean-amount.xml", TE.encodeUtf8 (T.replace "<meanAmount>42.0</meanAmount>" stated process))] k
+
 -- | A flow file of the sample's unit group, of the given ILCD type.
 flowFile :: Text -> Text -> Text -> (FilePath, BS.ByteString)
 flowFile uuid name kind =
@@ -744,6 +750,20 @@ spec = do
                 result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                 either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
 
+        -- Read as zero, such an amount would leave its flow out of every score.
+        forM_ ["resultingAmount", "meanAmount"] $ \field ->
+            it ("stops the load when a " <> T.unpack field <> " is not a number, naming the process and the line") $
+                withStatedAmount ("<" <> field <> ">1,5</" <> field <> ">") $ \dir -> do
+                    result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    fmap namesOf result `shouldBe` Left ("1 value(s) not read as numbers: Mean Amount Process, exchange 0: " <> field <> " \"1,5\"")
+
+        it "loads a line that states no amount, and says how many do" $
+            withStatedAmount "" $ \dir -> do
+                said <- logOf "Mean Amount Process, exchange 0" $ do
+                    result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    fmap (not . null . namesOf) result `shouldBe` Right True
+                said `shouldBe` ["[WARN] 1 exchanges state no amount, and count for nothing; the first, Mean Amount Process, exchange 0"]
+
         it "refuses a method cut after its first factor" $
             withSystemTempDirectory "ilcd-method" $ \dir -> do
                 let file = dir </> "method.xml"
@@ -895,6 +915,12 @@ spec = do
             -- coal extraction has two Output exchanges; verify direction parsing works
             let dirs = map ierDirection (iprExchanges raw)
             dirs `shouldContain` [Just DirectionOutput]
+
+        it "keeps a resulting amount of zero, whichever amount the file states first" $ do
+            xml <- TE.decodeUtf8 <$> BS.readFile "test-data/SAMPLE.ilcd/processes/mean-amount.xml"
+            let stating amounts = map ierAmount . iprExchanges <$> parseProcessXML (TE.encodeUtf8 (T.replace "<meanAmount>42.0</meanAmount>" amounts xml))
+            stating "<meanAmount>42.0</meanAmount><resultingAmount>0</resultingAmount>" `shouldBe` Just [0]
+            stating "<resultingAmount>0</resultingAmount><meanAmount>42.0</meanAmount>" `shouldBe` Just [0]
 
         it "falls back to meanAmount when resultingAmount is absent" $ do
             xml <- BS.readFile "test-data/SAMPLE.ilcd/processes/mean-amount.xml"
