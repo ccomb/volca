@@ -105,10 +105,9 @@ import Database.Manager (
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
-import Progress (LogLine (..), getLogLines)
 import Service (noExclusions)
 import SharedSolver (SharedSolver, createSharedSolver)
-import TestHelpers (casNumber, heldOpen, modelDividingBy, withDataDirAt)
+import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -200,10 +199,8 @@ spec = describe "persisting an edit" $ do
                 keys <- processKeysOf manager "bafu-like"
                 _ <- deleteFirst manager "bafu-like" keys
                 BL.writeFile (home </> "journal.applied") "\xff\xfe"
-                (since, _) <- getLogLines 0
-                reloadOf manager "bafu-like" `shouldReturn` drop 1 keys
-                (_, after) <- getLogLines since
-                map llText after `shouldSatisfy` any (("Could not read which edits the cache of" `isInfixOf`) . T.pack)
+                said <- logOf home (reloadOf manager "bafu-like" `shouldReturn` drop 1 keys)
+                said `shouldSatisfy` any (("Could not read which edits the cache of" `isInfixOf`) . T.pack)
 
         it "refuses to load at all when the journal names something it cannot apply" $
             -- Half-applying it would hand back a database that silently

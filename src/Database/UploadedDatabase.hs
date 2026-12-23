@@ -247,15 +247,12 @@ readUploadMeta uploadDir =
     readIfThere (uploadDir </> metaFileName) >>= \case
         Left err -> pure (Left (MetaUnreadable err))
         Right Nothing -> pure (Left MetaAbsent)
-        Right (Just content) -> first (MetaRefused (sourceOf content)) . (>>= parsed content) <$> readModel content
+        Right (Just content) -> first (MetaRefused (sourceOf content)) . (>>= (`parseMetaTomlWith` content)) <$> readModel content
   where
     readModel :: Text -> IO (Either Text (Maybe Text))
     readModel content = case lookup "system_model_file" (fst (requiresBlocks content)) of
         Nothing -> pure (Right Nothing)
         Just _ -> first (\err -> "its system model cannot be read: " <> T.pack (displayException err)) <$> readIfThere (uploadDir </> systemModelFileName)
-
-    parsed :: Text -> Maybe Text -> Either Text UploadMeta
-    parsed content model = parseMetaTomlWith model content
 
     sourceOf :: Text -> Maybe Text
     sourceOf content = unquote <$> lookup "source" (fst (requiresBlocks content))
@@ -286,20 +283,6 @@ say which setting stops it. Simple key=value parser (not a full TOML parser)
 -}
 parseMetaTomlWith :: Maybe Text -> Text -> Either Text UploadMeta
 parseMetaTomlWith model content = do
-    let (top, blocks) = requiresBlocks content
-        getValue key = lookup key top
-        setting :: Text -> (Text -> Maybe a) -> Either Text (Maybe a)
-        setting key readIt = traverse (\raw -> maybe (Left (key <> " = " <> raw <> " does not read")) Right (readIt raw)) (getValue key)
-        needed :: Text -> (Text -> Maybe a) -> Either Text a
-        needed key readIt = setting key readIt >>= maybe (Left ("it states no " <> key)) Right
-        -- A list or a flag nobody can read stops the file, as a bad key does.
-        licenceKeysOf =
-            LicenceKeys (unquote <$> getValue "licence") (unquote <$> getValue "licence_text")
-                <$> setting "refuses" parseStrictStringList
-                <*> setting "attribution" parseBool
-                <*> setting "accept" parseBool
-                <*> pure (unquote <$> getValue "usage")
-
     version <- needed "version" (readMaybe . T.unpack)
     displayName <- needed "displayName" (Just . unquote)
     let description = unquote <$> getValue "description"
@@ -348,6 +331,26 @@ parseMetaTomlWith model content = do
             , umPackageMethod = unquote <$> getValue "package_method"
             , umAdded = parseAdded . unquote =<< getValue "added"
             }
+  where
+    (top, blocks) = requiresBlocks content
+
+    getValue :: Text -> Maybe Text
+    getValue key = lookup key top
+
+    setting :: Text -> (Text -> Maybe a) -> Either Text (Maybe a)
+    setting key readIt = traverse (\raw -> maybe (Left (key <> " = " <> raw <> " does not read")) Right (readIt raw)) (getValue key)
+
+    needed :: Text -> (Text -> Maybe a) -> Either Text a
+    needed key readIt = setting key readIt >>= maybe (Left ("it states no " <> key)) Right
+
+    -- A list or a flag nobody can read stops the file, as a bad key does.
+    licenceKeysOf :: Either Text LicenceKeys
+    licenceKeysOf =
+        LicenceKeys (unquote <$> getValue "licence") (unquote <$> getValue "licence_text")
+            <$> setting "refuses" parseStrictStringList
+            <*> setting "attribution" parseBool
+            <*> setting "accept" parseBool
+            <*> pure (unquote <$> getValue "usage")
 
 {- | The key-value pairs before the first @[[requires]]@ header, and those of
 each block after one. A line-based reading, enough for the file the writer

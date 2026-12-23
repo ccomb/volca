@@ -141,6 +141,7 @@ import qualified Data.Text.IO as T
 import Data.Word (Word64)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, summary)
 import Network.HTTP.Types.URI (urlEncode)
+import Progress (ProgressLevel (Warning), reportProgress)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
 import System.Directory (doesDirectoryExist, listDirectory)
@@ -2588,7 +2589,9 @@ findFactorTable uploadDir = do
         case workbook of
             Right wb | isFactorTable wb -> pure (Right wb)
             Right _ -> firstFactorTable rest
-            Left err -> either (Left . (notOpened f err :)) Right <$> firstFactorTable rest
+            Left err -> do
+                reportProgress Warning (T.unpack (notOpened f err))
+                either (Left . (notOpened f err :)) Right <$> firstFactorTable rest
 
     notOpened :: FilePath -> Text -> Text
     notOpened f err = T.pack (makeRelative uploadDir f) <> " does not open as a workbook: " <> err <> "."
