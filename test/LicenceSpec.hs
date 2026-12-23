@@ -109,7 +109,7 @@ spec = do
             withUpload $ \manager home -> do
                 setUploadLicence manager "upload" refused `shouldReturn` Right refused
                 databaseLicence manager "upload" `shouldReturn` Just refused
-                fmap UploadedDB.umLicence <$> UploadedDB.readUploadMeta home `shouldReturn` Just refused
+                fmap UploadedDB.umLicence <$> UploadedDB.readUploadMeta home `shouldReturn` Right refused
 
         it "serves a copy under the licence its source was given after the copy was made" $
             withUpload $ \manager _ -> do
@@ -138,7 +138,7 @@ spec = do
             withUpload $ \manager home -> do
                 writeFile (home </> "meta.toml") "not a meta file"
                 setUploadLicence manager "upload" refused
-                    `shouldReturn` Left (SettingUnrecordable ("No readable meta.toml under " <> T.pack home <> ": the licence of upload would be lost at the next restart"))
+                    `shouldReturn` Left (SettingUnrecordable (T.pack (home </> "meta.toml") <> " is not taken: a setting it needs is missing, or does not read; the licence of upload would be lost at the next restart"))
                 databaseLicence manager "upload" `shouldReturn` Just LicenceUnstated
 
         it "refuses a name the engine does not know" $
@@ -152,7 +152,7 @@ spec = do
         it "records the release of an upload where a restart reads it, and lists it" $
             withUpload $ \manager home -> do
                 setUploadRelease manager "upload" (Just release) `shouldReturn` Right (Just release)
-                fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Just (Just release)
+                fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Right (Just release)
                 listed <- listDatabases manager
                 [dsRelease s | s <- listed, dsName s == "upload"] `shouldBe` [Just release]
 
@@ -160,7 +160,7 @@ spec = do
             withUpload $ \manager home -> do
                 _ <- setUploadRelease manager "upload" (Just release)
                 setUploadRelease manager "upload" Nothing `shouldReturn` Right Nothing
-                fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Just Nothing
+                fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Right Nothing
 
         it "refuses to set the release of a configured database, which is the configuration file's" $
             withScratchDataDir $ do
@@ -175,7 +175,7 @@ spec = do
         it "records the name of an upload where a restart reads it, and lists it" $
             withUpload $ \manager home -> do
                 setUploadDisplayName manager "upload" name `shouldReturn` Right name
-                fmap UploadedDB.umDisplayName <$> UploadedDB.readUploadMeta home `shouldReturn` Just "Cheeses"
+                fmap UploadedDB.umDisplayName <$> UploadedDB.readUploadMeta home `shouldReturn` Right "Cheeses"
                 listed <- listDatabases manager
                 [(dsName s, dsDisplayName s) | s <- listed] `shouldMatchList` [("upload", "Cheeses"), ("copy", "configured")]
 
@@ -206,7 +206,7 @@ spec = do
         it "records the description of an upload where a restart reads it, and lists it" $
             withUpload $ \manager home -> do
                 setUploadDescription manager "upload" description `shouldReturn` Right description
-                fmap UploadedDB.umDescription <$> UploadedDB.readUploadMeta home `shouldReturn` Just description
+                fmap UploadedDB.umDescription <$> UploadedDB.readUploadMeta home `shouldReturn` Right description
                 listed <- listDatabases manager
                 [dsDescription s | s <- listed, dsName s == "upload"] `shouldBe` [description]
 
@@ -214,7 +214,7 @@ spec = do
             withUpload $ \manager home -> do
                 _ <- setUploadDescription manager "upload" description
                 setUploadDescription manager "upload" Nothing `shouldReturn` Right Nothing
-                fmap UploadedDB.umDescription <$> UploadedDB.readUploadMeta home `shouldReturn` Just Nothing
+                fmap UploadedDB.umDescription <$> UploadedDB.readUploadMeta home `shouldReturn` Right Nothing
 
         it "describes a loaded database" $
             withUpload $ \manager _ -> do

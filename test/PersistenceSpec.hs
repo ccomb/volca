@@ -107,7 +107,7 @@ import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
 import Service (noExclusions)
 import SharedSolver (SharedSolver, createSharedSolver)
-import TestHelpers (casNumber, modelDividingBy, withDataDirAt)
+import TestHelpers (casNumber, heldOpen, modelDividingBy, withDataDirAt)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -271,7 +271,15 @@ spec = describe "persisting an edit" $ do
                 createDirectoryIfMissing True (home </> "other")
                 TIO.writeFile (home </> "other" </> "process.xml") (datasetBuying 1 "bread" "kg" [])
                 (void <$> setDataPath manager "bakery" (RelativeDataPath "other")) `shouldReturn` Left "Database not loaded: bakery"
-                fmap umDataPath <$> readUploadMeta home `shouldReturn` Just "data"
+                fmap umDataPath <$> readUploadMeta home `shouldReturn` Right "data"
+
+        it "keeps its data path when its meta.toml cannot be read, and says why" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                let home = homeOf dataRoot "bakery"
+                createDirectoryIfMissing True (home </> "other")
+                TIO.writeFile (home </> "other" </> "process.xml") (datasetBuying 1 "bread" "kg" [])
+                moved <- heldOpen (home </> "meta.toml") (setDataPath manager "bakery" (RelativeDataPath "other"))
+                moved `shouldSatisfy` failsWith "cannot be read"
 
         it "replays an edit that names a supplier in the dependency" $
             -- The edit was accepted against the dependencies the database had
@@ -536,8 +544,8 @@ spec = describe "persisting an edit" $ do
                 (void <$> copyDatabase manager "bafu-like" "bafu-mine") `shouldReturn` Right ()
                 let uploads = uploadsDirOf home
                 meta <- readUploadMeta (uploads </> "bafu-mine")
-                fmap umSource meta `shouldBe` Just (Just "bafu-like")
-                fmap umDataPath meta `shouldBe` Just (home </> "data")
+                fmap umSource meta `shouldBe` Right (Just "bafu-like")
+                fmap umDataPath meta `shouldBe` Right (home </> "data")
                 listDirectory (uploads </> "bafu-mine") `shouldReturn` ["meta.toml"]
 
         it "answers the name it was registered under, the slug of the one asked" $
@@ -565,6 +573,20 @@ spec = describe "persisting an edit" $ do
                 removed `shouldSatisfy` failsWith "made from it"
                 listDirectory (uploads </> "bafu-like") >>= (`shouldSatisfy` elem "data")
 
+        -- The files deleted would be the ones it reads: once its own file is repaired, it must still load.
+        it "keeps it all the same while its own meta.toml, or the system model beside it, does not read" $
+            withEcoSpold1Database $ \manager home -> do
+                (void <$> copyDatabase manager "bafu-like" "bafu-mine") `shouldReturn` Right ()
+                unloadDatabase manager "bafu-like" `shouldReturn` Right ()
+                let copied = uploadsDirOf home </> "bafu-mine"
+                    meta = copied </> "meta.toml"
+                    refusedWhile file = heldOpen file (removeDatabase manager "bafu-like") >>= (`shouldSatisfy` failsWith "bafu-mine")
+                refusedWhile meta
+                said <- TIO.readFile meta
+                TIO.writeFile meta (T.replace "allocation = \"declared\"" "system_model_file = \"system-model.toml\"" said)
+                refusedWhile (copied </> "system-model.toml")
+                doesDirectoryExist (home </> "data") `shouldReturn` True
+
     describe "a database created empty" $ do
         it "holds no process, and a home saying it is read from its journal" $
             withBakeryAndMill $ \dataRoot manager -> do
@@ -572,8 +594,8 @@ spec = describe "persisting an edit" $ do
                 fmap (dcName . ldConfig . fst) created `shouldBe` Right "lyocell-study"
                 processKeysOf manager "lyocell-study" `shouldReturn` []
                 meta <- readUploadMeta (homeOf dataRoot "lyocell-study")
-                fmap umReading meta `shouldBe` Just FromJournal
-                fmap umDepends meta `shouldBe` Just ["mill"]
+                fmap umReading meta `shouldBe` Right FromJournal
+                fmap umDepends meta `shouldBe` Right ["mill"]
                 -- Empty because nothing was written yet, not because a read failed.
                 fmap dsiIsReady <$> getDatabaseSetupInfo manager "lyocell-study" `shouldReturn` Right True
 
