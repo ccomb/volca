@@ -61,7 +61,7 @@ import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.VisibleFiles (listDirectoryRecursive, visibleEntries, visibleFiles)
+import Data.VisibleFiles (visibleEntries, visibleFiles)
 import GHC.Generics (Generic)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.Environment (lookupEnv)
@@ -433,7 +433,7 @@ unpackNested root = go maxNestingDepth 0 []
                 else pure (Left "not an archive")
         case result of
             Right () -> do
-                mapM_ (place here scratch (takeFileName archive)) =<< listDirectoryRecursive scratch
+                mapM_ (place here scratch (takeFileName archive)) =<< visibleFiles scratch
                 removeDirectoryRecursive scratch
                 removeFile archive
                 pure Nothing

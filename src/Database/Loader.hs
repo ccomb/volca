@@ -779,6 +779,8 @@ History of manual bumps:
 - 117: an ILCD directory with a file that does not read, or is cut short, is
      refused, where the database was built without it. Nothing changes type,
      so a cache written just before would keep serving that database.
+- 120: a hidden file is no dataset, nor is what a hidden folder holds, where an
+     EcoSpold or openLCA reader took one named so. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -786,7 +788,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 117
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 120
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
