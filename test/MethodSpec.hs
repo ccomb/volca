@@ -761,6 +761,11 @@ spec = do
                     [(mcfFlowName cf, mcfValue cf) | m <- methods, cf <- methodFactors m]
                         `shouldBe` [("N2O", 265.0)]
 
+        it "reads the accents of a table saved in Windows-1252" $ do
+            let csv = BC.unlines [";;Acidit\xE9", ";;kg eq", "substance;compartment;", "Ac\xE9tone \x96 m\xE9lange;air;1.5"]
+            fmap (map (\m -> (methodName m, map mcfFlowName (methodFactors m)))) (parseMethodCSVBytes csv)
+                `shouldBe` Right [("Acidité", ["Acétone – mélange"])]
+
         it "returns Left when fewer than 3 header rows" $ do
             let csv =
                     BC.unlines
