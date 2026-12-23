@@ -3,6 +3,8 @@
 
 module MethodSpec (spec) where
 
+import Control.Monad (forM_, void)
+import Data.Bifunctor (first)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Text as T
@@ -617,6 +619,29 @@ spec = do
                                        , (Nothing, 3.02)
                                        ]
 
+            it "refuses a factor whose value is not a number, and names it" $ do
+                let xml value =
+                        TE.encodeUtf8 $
+                            T.unlines
+                                [ "<LCIAMethodDataSet>"
+                                , "  <UUID>12345678-1234-1234-1234-123456789012</UUID>"
+                                , "  <name>Climate change</name>"
+                                , "  <characterisationFactors>"
+                                , "    <factor>"
+                                , "      <referenceToFlowDataSet refObjectId=\"aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\">"
+                                , "        <shortDescription>Methane (Mass, kg)</shortDescription>"
+                                , "      </referenceToFlowDataSet>"
+                                , "      " <> value
+                                , "    </factor>"
+                                , "  </characterisationFactors>"
+                                , "</LCIAMethodDataSet>"
+                                ]
+                    values = fmap (map mcfValue . methodFactors) . parseMethodBytes . xml
+                values "<meanValue>29.8</meanValue>" `shouldBe` Right [29.8]
+                values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '29,8' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '-' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee) in CH"
+                values "" `shouldBe` Left "1 value(s) not read as numbers: '' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+
     describe "parseMethodBytesWithFlows" $ do
         let minimalXML =
                 TE.encodeUtf8 $
@@ -742,10 +767,10 @@ spec = do
                     [mcfCompartment cf | m <- methods, cf <- methodFactors m]
                         `shouldBe` [Just (Compartment "water" "" "")]
 
-        it "drops a factor whose value cell is not a clean number" $ do
+        it "refuses a factor whose value cell is not a clean number" $ do
             -- "NaN" would poison every score it touches; "1,23" once imported
             -- as 1.0 (the parser stopped at the comma) – a silently truncated
-            -- value. Both must be dropped, never imported as something else.
+            -- value. Neither is imported as something else, nor left out unsaid.
             let csv =
                     BC.unlines
                         [ ";;Method A"
@@ -755,11 +780,8 @@ spec = do
                         , "Methane;air;1,23"
                         , "N2O;air;265.0"
                         ]
-            case parseMethodCSVBytes csv of
-                Left err -> expectationFailure $ "Parse failed: " ++ err
-                Right methods ->
-                    [(mcfFlowName cf, mcfValue cf) | m <- methods, cf <- methodFactors m]
-                        `shouldBe` [("N2O", 265.0)]
+            void (parseMethodCSVBytes csv)
+                `shouldBe` Left "2 value(s) not read as numbers: line 4: 'NaN' is not a number; line 5: '1,23' is not a number"
 
         it "returns Left when fewer than 3 header rows" $ do
             let csv =
@@ -1087,6 +1109,46 @@ spec = do
                     map nwName (smfNWSets coll) `shouldBe` ["Padded set (test values)"]
                     map (M.lookup "Human health" . nwWeighting) (smfNWSets coll)
                         `shouldBe` [Just 5401.459854]
+
+        forM_
+            [ ("a factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;n/a;kg", "'n/a' for 'Methane' (Air, (unspecified)) in the impact category 'Climate change'")
+            , ("a blank factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;;kg", "'' for 'Methane' (Air, (unspecified)) in the impact category 'Climate change'")
+            , ("the share of a damage", "Climate change;1.00E+00", "Climate change;one", "'one' for 'Climate change' in the damage category 'Human health'")
+            , ("a normalization", "Human health;2.0", "Human health;#REF!", "'#REF!' for 'Human health' in the normalization of 'Set'")
+            , ("a weight", "Human health;3.0", "Human health;3.0.1", "'3.0.1' for 'Human health' in the weighting of 'Set'")
+            ]
+            $ \(what, written, broken, reason) ->
+                it ("refuses a file where " <> what <> " is not a number, and names it") $ do
+                    let file =
+                            T.unlines
+                                [ "{SimaPro 10.2.0.0}"
+                                , "{methods}"
+                                , "{CSV separator: Semicolon}"
+                                , "{Decimal separator: .}"
+                                , ""
+                                , "Impact category"
+                                , "Climate change;kg CO2 eq"
+                                , "Substances"
+                                , "Air;(unspecified);Methane;000074-82-8;29.8;kg"
+                                , ""
+                                , "Damage category"
+                                , "Human health;DALY"
+                                , "Impact categories"
+                                , "Climate change;1.00E+00"
+                                , ""
+                                , "Normalization-Weighting set"
+                                , "Set"
+                                , "Normalization"
+                                , "Human health;2.0"
+                                , ""
+                                , "Weighting"
+                                , "Human health;3.0"
+                                , ""
+                                , "End"
+                                ]
+                        reading = first T.pack . void . parseSimaProMethodCSVBytes . TE.encodeUtf8
+                    reading file `shouldBe` Right ()
+                    reading (T.replace written broken file) `shouldBe` Left ("1 value(s) not read as numbers: " <> reason)
 
         it "refuses a file that yields no impact category" $ do
             let csv = "{SimaPro 9.6}\r\n{methods}\r\n{CSV separator: Semicolon}\r\n\r\nMethod\r\n\r\nName\r\nEmpty\r\n"

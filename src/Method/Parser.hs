@@ -24,7 +24,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Xeno.SAX as X
 
-import Amount (readAmount)
+import Amount (readAmount, refusingUnread)
 import EcoSpold.Common (bsToText, isElement)
 import ILCD.Common (readILCDFile)
 import Method.FlowResolver (ILCDFlowInfo (..))
@@ -61,6 +61,7 @@ data ParseState = ParseState
     , psCategory :: !Text
     , psMethodology :: !Text
     , psFactors :: ![MethodCF]
+    , psUnread :: ![Text] -- factor values that are not numbers (reversed)
     , -- Current factor being parsed
       psCurrentFlowId :: !Text
     , psCurrentFlowURI :: !Text
@@ -85,6 +86,7 @@ initialState =
         , psCategory = ""
         , psMethodology = ""
         , psFactors = []
+        , psUnread = []
         , psCurrentFlowId = ""
         , psCurrentFlowURI = ""
         , psCurrentFlowName = ""
@@ -144,12 +146,16 @@ closeTag state tagName
     -- End of factor element - build the CF (enrichment happens in buildMethod)
     | isElement tagName "factor" && psInFactor state =
         let flowUUID = resolveFlowUUID (psCurrentFlowId state) (psCurrentFlowURI state)
-            cf =
+            flowName = extractFlowName (psCurrentFlowName state)
+            place = if T.null (psCurrentLocation state) then "" else " in " <> psCurrentLocation state
+            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "' (" <> UUID.toText flowUUID <> ")" <> place
+            read' = readAmount (psCurrentValue state)
+            factor value =
                 MethodCF
                     { mcfFlowRef = flowUUID
-                    , mcfFlowName = extractFlowName (psCurrentFlowName state)
+                    , mcfFlowName = flowName
                     , mcfDirection = parseDirection (psCurrentDirection state)
-                    , mcfValue = parseDoubleSafe (psCurrentValue state)
+                    , mcfValue = value
                     , mcfCompartment = extractCompartmentFromDesc (psCurrentFlowName state)
                     , mcfCAS = CasAbsent -- enriched in buildMethod from flow XMLs
                     , mcfUnit = psUnit state
@@ -161,7 +167,8 @@ closeTag state tagName
          in state
                 { psPath = dropPath
                 , psInFactor = False
-                , psFactors = cf : psFactors state
+                , psFactors = maybe id ((:) . factor) read' (psFactors state)
+                , psUnread = maybe (unread :) (const id) read' (psUnread state)
                 , psCurrentFlowId = ""
                 , psCurrentFlowURI = ""
                 , psCurrentFlowName = ""
@@ -276,7 +283,7 @@ buildMethod flowInfo state = do
     let factors = reverse (psFactors state)
         enrichedFactors = map (enrichCF flowInfo) factors
 
-    Right $
+    refusingUnread (reverse (psUnread state)) $
         Method
             { methodId = methodUUID
             , methodName = psMethodName state
@@ -324,16 +331,6 @@ extractUUIDFromURI uri =
     let filename = T.takeWhileEnd (/= '/') uri
         stem = fromMaybe filename $ T.stripSuffix ".xml" filename
      in fromMaybe UUID.nil (UUID.fromText stem)
-
-{- | Parse a characterization-factor value, returning 0 on failure.
-
-Uses the correctly-rounded 'Amount.readAmount' – the same reader the ILCD
-database importer and every export round-trip guard share – rather than
-'Data.Text.Read.double', which is off by up to one ULP on ordinary magnitudes
-and so silently loaded CFs at a slightly wrong value.
--}
-parseDoubleSafe :: Text -> Double
-parseDoubleSafe = fromMaybe 0.0 . readAmount
 
 -- | Parse flow direction from text
 parseDirection :: Text -> FlowDirection

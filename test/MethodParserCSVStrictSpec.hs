@@ -3,6 +3,7 @@
 -- | Tests for the strict reading of a method CSV ("Method.ParserCSV").
 module MethodParserCSVStrictSpec (spec) where
 
+import Control.Monad (void)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -272,6 +273,10 @@ spec = describe "Method.ParserCSV strict" $ do
 
     it "refuses a header without a label row on line 1" $
         defectLines ";;GWP\n;;kg\n" `shouldBe` Left [1]
+
+    it "has the lenient reader refuse a value that is not a number too" $
+        void (parseMethodCSVBytes (TE.encodeUtf8 (table ["Ammonia;air;;kg;1,5", "Methane;air;;kg;"])))
+            `shouldBe` Left "1 value(s) not read as numbers: line 5: '1,5' is not a number"
 
     it "leaves the lenient reader as it was" $ do
         let Right [m] = parseMethodCSVBytes (TE.encodeUtf8 (table ["Ammonia;groundwater;;g;54"]))

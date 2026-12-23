@@ -52,6 +52,7 @@ module SimaPro.Parser (
     ensureUtf8,
     splitCSV,
     parseAmount,
+    readAmountCell,
     parseProductRow,
     ProductSection (..),
     parseTechRow,
@@ -618,9 +619,11 @@ downstream. An amount cell that is not a literal is an expression, and
 'fallbackAmounts' rather than approximated here.
 -}
 parseAmount :: Char -> BS.ByteString -> Double
-parseAmount decimalSep bs
-    | BS.null bs = 0.0
-    | otherwise = fromMaybe 0.0 (readAmount (decodeBS normalized))
+parseAmount decimalSep = fromMaybe 0.0 . readAmountCell decimalSep
+
+-- | Read a plain decimal cell, with the file's decimal separator, or nothing when it holds anything else.
+readAmountCell :: Char -> BS.ByteString -> Maybe Double
+readAmountCell decimalSep bs = readAmount (decodeBS normalized)
   where
     normalized
         | decimalSep == ',' = BS8.map (\c -> if c == ',' then '.' else c) bs

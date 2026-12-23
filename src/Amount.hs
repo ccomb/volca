@@ -7,12 +7,21 @@ This is the read side of the amount round-trip whose write side is
 importer and every export round-trip guard share the exact same parse, so the
 guards mirror what import will actually do.
 -}
-module Amount (readAmount) where
+module Amount (readAmount, refusingUnread) where
 
 import qualified Data.Attoparsec.Text as A
 import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
+
+{- | What a file reads as, or the reason to refuse it when values of it are not
+numbers: the first ten, and a count of all. Taken for zero, such a value would
+count in a score without a word.
+-}
+refusingUnread :: [Text] -> a -> Either String a
+refusingUnread [] a = Right a
+refusingUnread unread _ =
+    Left (show (length unread) <> " value(s) not read as numbers: " <> T.unpack (T.intercalate "; " (take 10 unread)))
 
 {- | Parse a decimal amount to a 'Double' with correct round-to-nearest
 rounding – the exact inverse of 'EcoSpold.Common.showFFloatTrim'.
