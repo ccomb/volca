@@ -39,11 +39,11 @@ long-term@), because matching reads two segments and loses a third.
 
 One CSV file → multiple 'Method' values (one per column).
 
-'parseMethodCSVBytes' reads files as they come, dropping a factor it cannot
-read and matching prose compartments by keyword. 'parseMethodCSVStrict' is
-for a table written to be imported: it takes only @top/sub@ paths, requires
-the @unit@ key column, and refuses every line it would otherwise drop or
-guess at.
+'parseMethodCSVBytes' reads files as they come, matching prose compartments
+by keyword; of the values, it refuses one that is not a number.
+'parseMethodCSVStrict' is for a table written to be imported: it takes only
+@top/sub@ paths, requires the @unit@ key column, and refuses every line it
+would otherwise drop or guess at.
 -}
 module Method.ParserCSV (
     parseMethodCSVBytes,
@@ -70,6 +70,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID.V5 as UUID5
 import Data.Word (Word8)
 
+import Amount (refusingUnread)
 import Data.Indexing (collisions)
 import Method.CSV (detectDelimiter, parseDouble, quotedCells, splitRow)
 import Method.Mapping (foldSub)
@@ -89,10 +90,21 @@ data CsvDefect = CsvDefect
 
 -- | Pure parser, exported for testing.
 parseMethodCSVBytes :: BS.ByteString -> Either String [Method]
-parseMethodCSVBytes = fmap tableMethods . first (T.unpack . cdReason) . readTable
+parseMethodCSVBytes bytes = do
+    table <- first (T.unpack . cdReason) (readTable bytes)
+    refusingUnread (unreadValues table) (tableMethods table)
+  where
+    unreadValues :: Table -> [Text]
+    unreadValues t =
+        [ "line " <> tshow n <> ": " <> reason
+        | Line n row <- tRows t
+        , let cells = splitRow (tDelim t) row
+        , col <- tColumns t
+        , Just (Left reason) <- [cellFactor (tKeys t) col cells]
+        ]
 
-{- | Read a method CSV as written or not at all: what the lenient reader drops
-or guesses at is refused, every defect with its line, so the author fixes the
+{- | Read a method CSV as written or not at all: what the lenient reader
+guesses at is refused, every defect with its line, so the author fixes the
 text instead of losing factors in silence. A table without a defect gives the
 same methods as the lenient reader.
 -}
@@ -290,7 +302,7 @@ columnUnit col = if T.null (colUnit col) then "unknown" else colUnit col
 
 {- | The factor one row gives one column: none when the value cell or the
 substance is blank, else the factor or why its value is not one. Both readers
-go through it; the lenient one drops what the strict one refuses.
+go through it, and both refuse a file holding such a value.
 -}
 cellFactor :: KeyColumns -> Column -> [Text] -> Maybe (Either Text MethodCF)
 cellFactor keys col cells
