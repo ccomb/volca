@@ -2585,7 +2585,8 @@ findFactorTable uploadDir = do
     firstFactorTable :: [FilePath] -> IO (Either [Text] Workbook)
     firstFactorTable [] = pure (Left [])
     firstFactorTable (f : rest) = do
-        workbook <- openWorkbook <$> BSL.readFile f
+        -- Read whole: a workbook that does not open would stay held, and Windows removes no file in use.
+        workbook <- openWorkbook . BSL.fromStrict <$> BS.readFile f
         case workbook of
             Right wb | isFactorTable wb -> pure (Right wb)
             Right _ -> firstFactorTable rest
