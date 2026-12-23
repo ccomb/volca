@@ -133,12 +133,12 @@ spec = describe "A failed request" $ do
     it "says why a workbook sent as a method collection does not open, and keeps nothing of it" $
         withScratchDataDir $ do
             env <- envWith Nothing
-            let archive = either (error . T.unpack) BSL.toStrict (zipFiles [("tables/factors.xlsx", "not a workbook")])
+            let archive = either (error . T.unpack) BSL.toStrict (zipFiles [("factors.xlsx", "not a workbook")])
                 send = failure env (uploadMethodHandler (Just "factors") Nothing Nothing (source [UploadChunk archive]))
             send >>= \case
                 Just (status, body) -> do
                     status `shouldBe` 400
-                    body `shouldContain` "tables/factors.xlsx does not open as a workbook"
+                    body `shouldContain` "factors.xlsx does not open as a workbook"
                 Nothing -> expectationFailure "an upload holding no readable method answered 200"
             (listDirectory =<< getMethodUploadsDir) `shouldReturn` []
 
