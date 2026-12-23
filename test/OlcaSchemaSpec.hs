@@ -298,11 +298,11 @@ spec = do
 
         it "names the methods it holds when it is not told which to read" $ do
             let held = [OlcaImpactMethod "EF 3.1" [] [], OlcaImpactMethod "IPCC 2021" [] []]
-            oimName <$> choosePackageMethod (Just "IPCC 2021") held `shouldBe` Right "IPCC 2021"
-            oimName <$> choosePackageMethod Nothing (take 1 held) `shouldBe` Right "EF 3.1"
-            choosePackageMethod Nothing held `shouldSatisfy` refusedWith "\"EF 3.1\", \"IPCC 2021\""
-            choosePackageMethod (Just "ReCiPe") held `shouldSatisfy` refusedWith "no method collection named \"ReCiPe\""
-            choosePackageMethod (Just "ReCiPe") [] `shouldBe` Left "the package holds no method collection"
+            oimName <$> choosePackageMethod (Just "IPCC 2021") [] held `shouldBe` Right "IPCC 2021"
+            oimName <$> choosePackageMethod Nothing [] (take 1 held) `shouldBe` Right "EF 3.1"
+            choosePackageMethod Nothing [] held `shouldSatisfy` refusedWith "\"EF 3.1\", \"IPCC 2021\""
+            choosePackageMethod (Just "ReCiPe") [] held `shouldSatisfy` refusedWith "no method collection named \"ReCiPe\""
+            choosePackageMethod (Just "ReCiPe") [] [] `shouldBe` Left "the package holds no method collection"
 
         it "refuses a single-score factor that names no category" $
             let unnamed =
@@ -324,14 +324,14 @@ spec = do
 
         it "refuses a category it could not find the file of" $
             fmap oimCategories (parseOlcaImpactMethodBytes "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\",\"impactCategories\":[{\"@id\":\"a\"},{\"name\":\"Acidification\"}]}")
-                `shouldBe` Left "impact category 2 of the method: openLCA: missing required field '@id'"
+                `shouldBe` Left "impact category 2 of the method collection: openLCA: missing required field '@id'"
 
         it "refuses a list holding something else than what it lists" $ do
             let method field = "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\"," <> field <> "}"
                 read' = fmap (\m -> (oimCategories m, length (oimNWSets m))) . parseOlcaImpactMethodBytes . method
             read' "\"impactCategories\":null" `shouldBe` Right ([], 0)
             read' "\"impactCategories\":[{\"@id\":\"a\"},\"b\"]" `shouldBe` Left "openLCA: field 'impactCategories' is not a list of objects"
-            read' "\"nwSets\":{}" `shouldBe` Left "openLCA: field 'nwSets' is not a list of objects"
+            read' "\"nwSets\":{}" `shouldBe` Left "openLCA: field 'nwSets' is not a list"
             read' "\"nwSets\":[{\"name\":\"w\",\"factors\":[7]}]" `shouldBe` Left "openLCA: field 'factors' is not a list of objects"
 
         it "loads the method a configuration names, with its single score" $
@@ -353,8 +353,8 @@ spec = do
                 notPackage <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") (root </> "lcia_categories")
                 notPackage `shouldSatisfy` refusedWith "is not an openLCA method package"
 
-        -- The refusal alone says the package holds no such method; the file
-        -- that does not parse is why, and a failed load hands no warning back.
+        -- Without the file that does not parse, the refusal would only say that
+        -- the package holds no such method.
         it "names the method file it could not read when the load then fails" $
             withSystemTempDirectory "olca-package" $ \root -> do
                 createDirectoryIfMissing True (root </> "lcia_methods")
@@ -375,7 +375,7 @@ spec = do
                 BS.writeFile (root </> "lcia_methods" </> "other.json") (methodDoc "Other" "acid" [])
                 BS.writeFile (root </> "lcia_categories" </> "acid.json") (categoryDoc "Acidification")
                 unnamed <- loadMethodCollectionFromPath Nothing Nothing root
-                unnamed `shouldSatisfy` refusedWith "ef.json"
+                mapM_ ((unnamed `shouldSatisfy`) . refusedWith) ["ef.json", "\"Other\"", "package-method"]
                 named <- loadMethodCollectionFromPath Nothing (Just "Other") root
                 fmap (map methodName . mcMethods . mrCollection) named `shouldBe` Right ["Acidification"]
 

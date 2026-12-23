@@ -6125,10 +6125,7 @@ readOlcaPackageMethod wanted root = do
     PackageMethods unreadable methods <- readPackageMethods root
     let leftOut = map ("  method file left out, " <>) unreadable
     sayingOnFailure leftOut . runExceptT $ do
-        -- With no method asked for, one that could not be read may be the one meant.
-        when (isNothing wanted && not (null unreadable)) $
-            throwE ("no method of the package is named, and some cannot be read: " <> T.intercalate "; " unreadable)
-        method <- except (first (<> foldMap ("; method file left out, " <>) unreadable) (OlcaSchema.choosePackageMethod wanted methods))
+        method <- except (OlcaSchema.choosePackageMethod wanted unreadable methods)
         categories <- forM (OlcaSchema.oimCategories method) $ \c -> do
             let file = root </> "lcia_categories" </> T.unpack c <> ".json"
                 named = "\"" <> OlcaSchema.oimName method <> "\" names category " <> c

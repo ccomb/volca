@@ -135,11 +135,7 @@ parseOlcaImpactCategoryBytes bytes = do
                 description = lookupText o "description"
                 unit = fromMaybe "" (lookupText o "referenceUnitName" <|> lookupText o "refUnit")
                 docDirection = parseDirection =<< lookupText o "direction"
-            factors <- case KM.lookup "impactFactors" o of
-                Just (Array v) -> allRead (zipWith (parseImpactFactor docDirection) [1 ..] (V.toList v))
-                Just Null -> Right []
-                Just _ -> Left "openLCA: field 'impactFactors' is not a list"
-                Nothing -> Right []
+            factors <- allRead . zipWith (parseImpactFactor docDirection) [1 ..] =<< listIn o "impactFactors"
             Right
                 Method
                     { methodId = fromMaybe (synthMethodId name) mid
@@ -190,7 +186,7 @@ parseOlcaImpactMethodBytes bytes = do
   where
     categoryId :: Int -> KM.KeyMap Value -> Either String Text
     categoryId position category =
-        first (("impact category " <> show position <> " of the method: ") <>) (requireText category "@id")
+        first (("impact category " <> show position <> " of the method collection: ") <>) (requireText category "@id")
     normWeightSet :: KM.KeyMap Value -> Either String NormWeightSet
     normWeightSet nw = do
         -- Scores are reported by set name, and a package may leave a set unnamed.
@@ -214,37 +210,41 @@ parseOlcaImpactMethodBytes bytes = do
         Nothing -> Left ("openLCA ImpactMethod: a factor of set \"" <> T.unpack setName <> "\" names no impact category")
 
 {- | The method of a package a collection reads: the one it names, or the
-package's only one. 'Left' lists the methods the package holds, which is what
-a reader needs to name one.
+package's only one. The only one that reads is not taken when others do not:
+the one meant may be among them. 'Left' lists the methods the package holds,
+which is what a reader needs to name one, and the files that do not read.
 -}
-choosePackageMethod :: Maybe Text -> [OlcaImpactMethod] -> Either Text OlcaImpactMethod
-choosePackageMethod wanted methods = case (wanted, methods) of
+choosePackageMethod :: Maybe Text -> [Text] -> [OlcaImpactMethod] -> Either Text OlcaImpactMethod
+choosePackageMethod wanted unreadable methods = first (<> foldMap ("; method file left out, " <>) unreadable) $ case (wanted, methods) of
     (_, []) -> Left "the package holds no method collection"
-    (Nothing, [only]) -> Right only
+    (Nothing, [only])
+        | null unreadable -> Right only
+        | otherwise -> Left ("some method collections of the package cannot be read and none is named (" <> keys <> "); it also holds " <> held)
     (Just name, _) | Just m <- find ((== name) . oimName) methods -> Right m
     (Just name, _) -> Left ("the package holds no method collection named \"" <> name <> "\"; it holds " <> held)
     (Nothing, _) ->
         Left
-            ( "the package holds several method collections and none is named (package-method in the configuration, package_method in an upload's meta.toml); it holds "
-                <> held
-            )
+            ("the package holds several method collections and none is named (" <> keys <> "); it holds " <> held)
   where
+    keys = "package-method in the configuration, package_method in an upload's meta.toml"
     held = T.intercalate ", " ["\"" <> n <> "\"" | n <- sort (map oimName methods)]
 
--- | The objects of an array field, none without the field; anything else in it is refused.
+-- | The objects of a list field; anything else in it is refused.
 objectsIn :: KM.KeyMap Value -> Text -> Either String [KM.KeyMap Value]
-objectsIn o k = case KM.lookup (K.fromText k) o of
-    Just (Array v) -> traverse object (V.toList v)
-    Just Null -> Right []
-    Just _ -> refused
-    Nothing -> Right []
+objectsIn o k = traverse object =<< listIn o k
   where
     object :: Value -> Either String (KM.KeyMap Value)
     object = \case
         Object inner -> Right inner
-        _ -> refused
-    refused :: Either String a
-    refused = Left ("openLCA: field '" <> T.unpack k <> "' is not a list of objects")
+        _ -> Left ("openLCA: field '" <> T.unpack k <> "' is not a list of objects")
+
+-- | What a list field holds, nothing when it is absent or null.
+listIn :: KM.KeyMap Value -> Text -> Either String [Value]
+listIn o k = case KM.lookup (K.fromText k) o of
+    Just (Array v) -> Right (V.toList v)
+    Just Null -> Right []
+    Just _ -> Left ("openLCA: field '" <> T.unpack k <> "' is not a list")
+    Nothing -> Right []
 
 -- | Everything read, or what does not read: the first ten and a count of the others.
 allRead :: [Either String a] -> Either String [a]
