@@ -6,6 +6,7 @@
 #   LINK_MODE               "dynamic" (default), "musl", "darwin", "windows"
 #   OUTPUT_DIR              Where to write cabal.project.local (default: current dir)
 #   VOLCA_OPT_LEVEL         0, 1 or 2 (default 2) - see the block below
+#   VOLCA_CHECK_BOUNDS      "true" to check every array access (default: no)
 #
 # Output: writes cabal.project.local in OUTPUT_DIR
 
@@ -20,10 +21,10 @@ OUTPUT="${OUTPUT_DIR:-.}/cabal.project.local"
 # knob cheap: only volca's own modules move.
 #
 # The level follows what the build is for, and each caller picks its own:
-#   0  anything that only has to run the suite: the CI test rows, and
+#   0  anything that only has to run the suite: the CI test rows but one, and
 #      `build.sh --test` from a working copy
 #   1  a working-copy binary that is going to be run (`build.sh` with no
-#      --test), and a from-source image
+#      --test), a from-source image, and the CI row that checks array accesses
 #   2  anything published: the release rows, the engine image
 # Default 2, because an unset variable must never quietly under-optimise
 # something that ships.
@@ -51,11 +52,17 @@ else
     VOLCA_SPLIT_SECTIONS="  split-sections: True"
 fi
 
-# The sparse solver reads and writes its arrays unchecked, which is what makes
-# it fast and what would let a wrong index reach a neighbour's memory without a
-# word. Where the build only has to run the suite, every such access is
-# checked instead, so the suite stops on the first one out of bounds.
-if [ "$VOLCA_OPT_LEVEL" -eq 0 ]; then
+# The sparse solver and the scoring loops read and write their arrays unchecked,
+# which is what makes them fast and what would let a wrong index reach a
+# neighbour's memory without a word. A suite built with this stops on the first
+# access out of bounds instead. Never for a level 0 build: the access is written
+# in the array libraries, and only an optimised build brings it into our modules,
+# where the flag applies. At level 0 it is accepted and checks nothing.
+if [ "${VOLCA_CHECK_BOUNDS:-false}" = "true" ]; then
+    if [ "$VOLCA_OPT_LEVEL" -eq 0 ]; then
+        echo "ERROR: VOLCA_CHECK_BOUNDS needs VOLCA_OPT_LEVEL 1 or more" >&2
+        exit 1
+    fi
     VOLCA_BOUNDS_CHECK="-fcheck-prim-bounds "
 else
     VOLCA_BOUNDS_CHECK=""

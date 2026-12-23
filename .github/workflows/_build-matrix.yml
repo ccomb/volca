@@ -103,6 +103,9 @@ jobs:
           - name: linux-amd64
             runner: ubuntu-latest
             os: linux
+            # The row that stops the suite on an array access out of bounds,
+            # which an unoptimised build cannot see (gen-cabal-config.sh).
+            test_level: '1'
           - name: linux-arm64
             runner: ubuntu-24.04-arm
             os: linux
@@ -295,15 +298,15 @@ jobs:
 
       - name: Build and test
         if: needs.preflight.outputs.skip != 'true'
-        # PR/smoke builds compile volca's own code at -O0 (gen-cabal-config.sh
-        # turns this into a per-package override; deps stay -O2 so the prebuilt
-        # store still matches). This row exists to run the suite: the suite
-        # itself takes a few seconds longer unoptimised, against a compile it
-        # waits on that is more than ten times shorter. Release builds keep
-        # -O2, since the packaged binary is built in this very step, so the
-        # level has to be right here.
+        # PR/smoke builds compile volca's own code at -O0, or at the level their
+        # row asks for (gen-cabal-config.sh turns this into a per-package
+        # override; deps stay -O2 so the prebuilt store still matches). These
+        # rows exist to run the suite: the suite itself takes a few seconds
+        # longer unoptimised, against a compile it waits on that is more than
+        # ten times shorter. Release builds keep -O2, since the packaged binary
+        # is built in this very step, so the level has to be right here.
         env:
-          VOLCA_OPT_LEVEL: ${{ inputs.release && '2' || '0' }}
+          VOLCA_OPT_LEVEL: ${{ inputs.release && '2' || matrix.test_level || '0' }}
         run: |
           # Windows: re-source GHCup env in this MSYS2 shell since the wrapper
           # does not inherit PATH from the previous step.
