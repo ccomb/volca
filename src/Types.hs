@@ -14,6 +14,7 @@ module Types (
     module Types,
     UUID,
     module Matrix.Triples,
+    module Matrix.Biosphere,
     module Spread,
     module QualityRating,
 ) where
@@ -21,7 +22,7 @@ module Types (
 import API.JsonOptions (Stripped (..), strippedSchemaOptions)
 import Control.Applicative ((<|>))
 import Control.DeepSeq (NFData)
-import Control.Monad (mfilter, (<=<), (>=>))
+import Control.Monad (mfilter, when, (<=<), (>=>))
 import Crypto.Hash (SHA256 (..), hashWith)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, withText, (.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -33,7 +34,7 @@ import qualified Data.Map.Strict as MS
 import Data.Maybe (catMaybes, fromMaybe, isJust, listToMaybe, mapMaybe)
 import Data.Proxy (Proxy (..))
 import qualified Data.Set as S
-import Data.Store (Size (..), Store (..))
+import Data.Store (Peek, Size (..), Store (..))
 import Data.String (IsString (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -50,6 +51,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import GHC.Generics (Generic, Rep)
+import Matrix.Biosphere
 import Matrix.Triples
 import PackedLines (AtPosition, Packable (..), PackedLines, keptLines, keptLinesAt, pack, unpack, unpackWith)
 import QualityRating
@@ -2373,7 +2375,18 @@ data RedefinitionContext = OfDatabase | OfProcess !UUID | OfImpactCategory !UUID
 
 -- | The entries of B, biosphere flows × activities, as the vector they are held in.
 dbBiosphereTriples :: Database -> VU.Vector SparseTriple
-dbBiosphereTriples = columnTriples . dbBiosphere
+dbBiosphereTriples = columnTriples . biosphereEntries . dbBiosphere
+
+-- | What each row of B is: a flow, and each place a line of it is read at ('BioRows.bioRowAt').
+dbBiosphereOrder :: Database -> V.Vector BioRow
+dbBiosphereOrder = biosphereRows . dbBiosphere
+
+dbBiosphereCount :: Database -> Int32
+dbBiosphereCount = fromIntegral . V.length . dbBiosphereOrder
+
+-- | The number of activities: the columns of B, and the rows and columns of A.
+dbActivityCount :: Database -> Int32
+dbActivityCount = biosphereColumnCount . dbBiosphere
 
 -- | Complete database with indexes for efficient searches
 data Database = Database
@@ -2390,11 +2403,8 @@ data Database = Database
     , dbIndexes :: !Indexes
     , -- Pre-computed sparse matrices for efficient LCA calculations (unboxed for memory efficiency)
       dbTechnosphereTriples :: !(VU.Vector SparseTriple) -- A matrix: activities × activities (sparse, unboxed)
-    , dbBiosphere :: !ByColumn -- B matrix: biosphere flows × activities, column after column
+    , dbBiosphere :: !(Biosphere BioRow) -- B matrix: biosphere flows × activities, column after column
     , dbActivityIndex :: !(V.Vector Int32) -- ProcessId → matrix index mapping (direct vector indexing)
-    , dbBiosphereOrder :: !(V.Vector BioRow) -- B-matrix row order: each flow, and each place a line of it is read at ('BioRows.bioRowAt')
-    , dbActivityCount :: !Int32 -- Number of activities (matrix dimension)
-    , dbBiosphereCount :: !Int32 -- Number of biosphere flows (matrix dimension)
     -- Cross-database linking (serialized to cache)
     , dbCrossDBLinks :: ![CrossDBLink] -- Cross-database supplier links (for chained solving)
     , dbDependsOn :: ![Text] -- Names of databases this database depends on
@@ -2492,7 +2502,7 @@ instance Store Database where
         activityIndex <- peek
         biosphereOrder <- peek
         activityCount <- peek
-        biosphereCount <- peek
+        biosphereCount <- peek :: Peek Int32
         crossDBLinks <- peek
         dependsOn <- peek
         linkingStats <- peek
@@ -2501,6 +2511,8 @@ instance Store Database where
         parameters <- peek
         productSystems <- peek
         referenceConvention <- peek
+        when (fromIntegral biosphereCount /= V.length biosphereOrder) $ fail "the biosphere matrix does not have as many rows as the database says"
+        bioMatrix <- either (fail . T.unpack) pure (biosphereMatrix biosphereOrder activityCount bioTriples)
         return
             Database
                 { dbProcessIdTable = processIdTable
@@ -2514,11 +2526,8 @@ instance Store Database where
                 , dbUnits = units
                 , dbIndexes = indexes
                 , dbTechnosphereTriples = techTriples
-                , dbBiosphere = byColumn bioTriples
+                , dbBiosphere = bioMatrix
                 , dbActivityIndex = activityIndex
-                , dbBiosphereOrder = biosphereOrder
-                , dbActivityCount = activityCount
-                , dbBiosphereCount = biosphereCount
                 , -- Cross-database linking fields
                   dbCrossDBLinks = crossDBLinks
                 , dbDependsOn = dependsOn

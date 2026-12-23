@@ -98,7 +98,7 @@ spec = describe "a Monte Carlo iteration" $ do
             amount = exchangeAmount (exchanges act !! lineAt)
             linked = linkDatabases consumer supplier "supplier" amount
             withAnswer = linked{dbCrossDBLinks = [(head (dbCrossDBLinks linked)){cdlAnswers = Just (AnsweredExchange lineAt 1)}]}
-            DrawnBase drawn _ = drawnDatabase (Seed 2) (Iteration 1) (uncertainIndex defaultUnitConfig withAnswer) withAnswer
+            Right (DrawnBase drawn _) = drawnDatabase (Seed 2) (Iteration 1) (uncertainIndex defaultUnitConfig withAnswer) withAnswer
             Just drawnLine = drawnLineAt (fst (dbProcessIdTable consumer V.! 0)) (exchanges act) lineAt
             Just lineSpread = exchangeSpread (exchanges act !! lineAt)
             factor = factorValue (drawFactor (drawKey (iterationHash (Seed 2) (Iteration 1)) drawnLine) lineSpread)

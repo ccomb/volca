@@ -48,6 +48,7 @@ import Data.List (sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import Data.Word (Word64)
@@ -70,17 +71,19 @@ factorisation and the biosphere sum with it; and each link answering a drawn
 line asking its supplier for that line's drawn amount. A matrix with no drawn
 line is kept as it was loaded, so what was computed from it still serves.
 -}
-drawnDatabase :: Seed -> Iteration -> UncertainIndex -> Database -> DrawnBase
-drawnDatabase seed iteration index db =
-    DrawnBase
-        { dbDrawn =
-            db
-                { dbTechnosphereTriples = if V.null (uiTechnosphere index) then dbTechnosphereTriples db else dbTechnosphereTriples db <> dcAdded technosphere
-                , dbBiosphere = if V.null (uiBiosphere index) then dbBiosphere db else byColumn (dbBiosphereTriples db <> dcAdded biosphere)
-                , dbCrossDBLinks = zipWith drawnLink [0 ..] (dbCrossDBLinks db)
-                }
-        , dbCutAtZero = dcCutAtZero technosphere <> dcCutAtZero biosphere <> S.fromList [drawnLineKey (ulLine l) | (l, CutAtZero) <- M.elems linkFactors]
-        }
+drawnDatabase :: Seed -> Iteration -> UncertainIndex -> Database -> Either Text DrawnBase
+drawnDatabase seed iteration index db = do
+    drawnBiosphere <- if V.null (uiBiosphere index) then Right (dbBiosphere db) else withEntries (dbBiosphereTriples db <> dcAdded biosphere) (dbBiosphere db)
+    pure
+        DrawnBase
+            { dbDrawn =
+                db
+                    { dbTechnosphereTriples = if V.null (uiTechnosphere index) then dbTechnosphereTriples db else dbTechnosphereTriples db <> dcAdded technosphere
+                    , dbBiosphere = drawnBiosphere
+                    , dbCrossDBLinks = zipWith drawnLink [0 ..] (dbCrossDBLinks db)
+                    }
+            , dbCutAtZero = dcCutAtZero technosphere <> dcCutAtZero biosphere <> S.fromList [drawnLineKey (ulLine l) | (l, CutAtZero) <- M.elems linkFactors]
+            }
   where
     technosphere, biosphere :: DrawnCells
     technosphere = drawnCells seed iteration (uiTechnosphere index)
@@ -194,16 +197,14 @@ runIterations run summarise iterations = do
                 }
 
     drawBase :: Iteration -> Text -> Base -> IO Drawn
-    drawBase iteration name base
-        | V.null (uiTechnosphere (baseIndex base)) = pure (Drawn drawnOne (baseSolver base) Nothing)
-        | otherwise = do
-            Factorised solver held <- factorisedSolver name (dbTechnosphereTriples drawnDb) (fromIntegral (dbActivityCount drawnDb))
-            pure (Drawn drawnOne solver (Just (smallestPivot held)))
-      where
-        drawnOne :: DrawnBase
-        drawnOne = drawnDatabase (runSeed run) iteration (baseIndex base) (baseDatabase base)
-        drawnDb :: Database
-        drawnDb = dbDrawn drawnOne
+    drawBase iteration name base = do
+        drawnOne <- either (throwIO . userError . T.unpack) pure (drawnDatabase (runSeed run) iteration (baseIndex base) (baseDatabase base))
+        let drawnDb = dbDrawn drawnOne
+        if V.null (uiTechnosphere (baseIndex base))
+            then pure (Drawn drawnOne (baseSolver base) Nothing)
+            else do
+                Factorised solver held <- factorisedSolver name (dbTechnosphereTriples drawnDb) (fromIntegral (dbActivityCount drawnDb))
+                pure (Drawn drawnOne solver (Just (smallestPivot held)))
 
     validity :: M.Map Text Drawn -> Validity
     validity reached = case [(name, pivot) | (name, Drawn{drawnPivot = Just pivot}) <- M.toList reached, pivot < trustedPivot] of

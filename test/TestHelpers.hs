@@ -34,6 +34,8 @@ module TestHelpers (
     lostFrom,
 
     -- * Hand-built databases
+    biosphereOf,
+    withBiosphere,
     kgUnit,
     units,
     mkActivity,
@@ -100,6 +102,14 @@ factors. Only a typo repeated across every row of a fixture reaches it.
 -}
 unitDef :: Text -> Double -> UnitDef
 unitDef dimExpr = UnitDef (fromRight [] (parseDimension defaultDimensionOrder dimExpr))
+
+-- | A biosphere matrix of these rows, that many columns and these entries, which the example says are inside.
+biosphereOf :: [BioRow] -> Int -> U.Vector SparseTriple -> Biosphere BioRow
+biosphereOf rows columns = either (error . T.unpack) id . biosphereMatrix (V.fromList rows) (fromIntegral columns)
+
+-- | The database with these biosphere rows and entries, its processes the same.
+withBiosphere :: [BioRow] -> U.Vector SparseTriple -> Database -> Database
+withBiosphere rows entries db = db{dbBiosphere = biosphereOf rows (fromIntegral (dbActivityCount db)) entries}
 
 {- | Run an example with the engine's data directory pointed at a scratch
 tree. Anything that writes there - an upload, a copy, an edit journal - then

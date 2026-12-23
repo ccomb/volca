@@ -23,7 +23,7 @@ import Data.UUID (UUID)
 import qualified Data.Vector as V
 
 import Geographies (placeInName)
-import Types (Activity, BioRow (..), BiosphereFlow (..), Database (..), ExchangeLocation (..), elementaryLinesWith)
+import Types (Activity, BioRow (..), BiosphereFlow (..), Database (..), ExchangeLocation (..), dbBiosphereOrder, elementaryLinesWith)
 
 {- | The place each flow's name ends in, for the flows whose name ends in one
 ('placeInName'). Built only from a flow table, once per database.

@@ -18,7 +18,6 @@ import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, putTMVa
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
-import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import SubstanceRegistry (Cas (..), readCas)
 import System.Timeout (timeout)
@@ -39,7 +38,7 @@ import SynonymDB (buildFromPairs)
 import Types
 
 import CrossDBRegionalLCIAFixture (buildTables, kgUnit, kgUnitConfig, mkDB, mkUUID)
-import TestHelpers (install)
+import TestHelpers (install, withBiosphere)
 
 collection :: DM.CollectionName
 collection = DM.CollectionName "EF-3.1"
@@ -233,7 +232,7 @@ spec = do
             -- One activity emitting 1 kg of the flow, and a method whose only
             -- factor is global: the regionalized dispatch still has to count it.
             let db = withOwnFlows [riverWater] (mkDB 1 ["FR"] [(0, 1.0)])
-                emitting = db{dbBiosphereOrder = V.singleton (BioRow (bfId riverWater) Nothing)}
+                emitting = withBiosphere [BioRow (bfId riverWater) Nothing] (dbBiosphereTriples db) db
                 mappings =
                     [
                         ( (namedCF "Water, river" 6.98){mcfFlowRef = bfId riverWater}

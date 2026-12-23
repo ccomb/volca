@@ -185,7 +185,7 @@ import Method.Types
 import Progress (ProgressLevel (..), reportProgress)
 import qualified SubstanceRegistry as SR
 import SynonymDB
-import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbBiosphereTriples, ownFlowClosure, parseMedium)
+import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbActivityCount, dbBiosphereOrder, dbBiosphereTriples, ownFlowClosure, parseMedium)
 import qualified Types as VT
 import UnitConversion (UnitConfig, convertOntoFactorBasis, convertUnit, isKnownUnit, normalizeToCanonical, unitKey)
 

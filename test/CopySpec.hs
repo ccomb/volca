@@ -78,6 +78,7 @@ import Types (
     TechnosphereFlow (..),
     UUID,
     Unit (..),
+    dbActivityCount,
     noDates,
     noDocumentation,
     noEdition,

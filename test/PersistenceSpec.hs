@@ -136,6 +136,7 @@ import Types (
     TechnosphereFlow (..),
     UUID,
     Unit (..),
+    dbActivityCount,
     exchanges,
     flowCasIn,
     noDates,
