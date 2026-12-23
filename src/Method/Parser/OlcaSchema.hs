@@ -216,7 +216,9 @@ which is what a reader needs to name one, and the files that do not read.
 -}
 choosePackageMethod :: Maybe Text -> [Text] -> [OlcaImpactMethod] -> Either Text OlcaImpactMethod
 choosePackageMethod wanted unreadable methods = first (<> foldMap ("; method file left out, " <>) unreadable) $ case (wanted, methods) of
-    (_, []) -> Left "the package holds no method collection"
+    (_, [])
+        | null unreadable -> Left "the package holds no method collection"
+        | otherwise -> Left "no method collection of the package can be read"
     (Nothing, [only])
         | null unreadable -> Right only
         | otherwise -> Left ("some method collections of the package cannot be read and none is named (" <> keys <> "); it also holds " <> held)
@@ -226,6 +228,7 @@ choosePackageMethod wanted unreadable methods = first (<> foldMap ("; method fil
         Left
             ("the package holds several method collections and none is named (" <> keys <> "); it holds " <> held)
   where
+    keys :: Text
     keys = "package-method in the configuration, package_method in an upload's meta.toml"
     held = T.intercalate ", " ["\"" <> n <> "\"" | n <- sort (map oimName methods)]
 

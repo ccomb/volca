@@ -303,6 +303,7 @@ spec = do
             choosePackageMethod Nothing [] held `shouldSatisfy` refusedWith "\"EF 3.1\", \"IPCC 2021\""
             choosePackageMethod (Just "ReCiPe") [] held `shouldSatisfy` refusedWith "no method collection named \"ReCiPe\""
             choosePackageMethod (Just "ReCiPe") [] [] `shouldBe` Left "the package holds no method collection"
+            choosePackageMethod Nothing ["ef.json: cut"] [] `shouldBe` Left "no method collection of the package can be read; method file left out, ef.json: cut"
 
         it "refuses a single-score factor that names no category" $
             let unnamed =
