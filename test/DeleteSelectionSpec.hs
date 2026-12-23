@@ -99,6 +99,7 @@ import Types (
     TechnosphereFlow (..),
     UUID,
     Unit (..),
+    dbActivityCount,
     exchanges,
     findProcessId,
     noDates,

@@ -33,7 +33,7 @@ import Method.Types (
     MethodCF (..),
  )
 import SynonymDB (buildFromPairs, emptySynonymDB, normalizeName)
-import TestHelpers (unitDef)
+import TestHelpers (biosphereOf, unitDef, withBiosphere)
 import Types (
     Activity (..),
     BiosphereFlow (..),
@@ -45,7 +45,9 @@ import Types (
     ReferenceConvention (..),
     SparseTriple (..),
     Unit (..),
-    byColumn,
+    dbActivityCount,
+    dbBiosphereCount,
+    dbBiosphereOrder,
     dbBiosphereTriples,
     emptyProductIndex,
     noDates,
@@ -137,11 +139,8 @@ mkDB locsAndEmissions =
             , dbUnits = M.singleton (unitId kgUnit) kgUnit
             , dbIndexes = emptyIdx
             , dbTechnosphereTriples = U.empty
-            , dbBiosphere = byColumn triples
+            , dbBiosphere = biosphereOf [VT.BioRow flowUUID Nothing] n triples
             , dbActivityIndex = actIdx
-            , dbBiosphereOrder = V.singleton (VT.BioRow flowUUID Nothing)
-            , dbActivityCount = fromIntegral n
-            , dbBiosphereCount = 1
             , dbCrossDBLinks = []
             , dbDependsOn = []
             , dbLinkingStats = mempty
@@ -204,25 +203,19 @@ methaneFlow = testFlow{bfId = methaneUUID, bfName = "Methane"}
 
 withUniversalFlow :: Database -> Database
 withUniversalFlow db =
-    db
-        { dbBioFlows = M.insert methaneUUID methaneFlow (dbBioFlows db)
-        , dbBiosphereOrder = dbBiosphereOrder db <> V.singleton (VT.BioRow methaneUUID Nothing)
-        , dbBiosphereCount = 2
-        , dbBiosphere =
-            byColumn $
-                dbBiosphereTriples db
-                    <> U.fromList [SparseTriple 1 (fromIntegral c) 1 | c <- [0 .. fromIntegral (dbActivityCount db) - 1 :: Int]]
-        }
+    withBiosphere
+        (V.toList (dbBiosphereOrder db) <> [VT.BioRow methaneUUID Nothing])
+        (dbBiosphereTriples db <> U.fromList [SparseTriple 1 c 1 | c <- [0 .. dbActivityCount db - 1]])
+        db{dbBioFlows = M.insert methaneUUID methaneFlow (dbBioFlows db)}
 
 -- The first process also emits the flow on a line stating its own place: a
 -- row of its own, as the load gives it.
 withLineAt :: Text -> Double -> Database -> Database
 withLineAt place amount db =
-    db
-        { dbBiosphereOrder = dbBiosphereOrder db <> V.singleton (VT.BioRow flowUUID (Just place))
-        , dbBiosphereCount = dbBiosphereCount db + 1
-        , dbBiosphere = byColumn (dbBiosphereTriples db <> U.singleton (SparseTriple (dbBiosphereCount db) 0 amount))
-        }
+    withBiosphere
+        (V.toList (dbBiosphereOrder db) <> [VT.BioRow flowUUID (Just place)])
+        (dbBiosphereTriples db <> U.singleton (SparseTriple (dbBiosphereCount db) 0 amount))
+        db
 
 universalMapping :: Double -> [(MethodCF, Maybe Resolution)]
 universalMapping v =
@@ -355,7 +348,7 @@ spec = do
                 cf loc v = MethodCF{mcfFlowRef = mkUUID 77, mcfFlowName = "Carbon dioxide", mcfDirection = Output, mcfValue = v, mcfCompartment = Just (Compartment "air" "" ""), mcfCAS = readCas "124-38-9", mcfUnit = "kg", mcfConsumerLocation = loc}
                 tables name place how =
                     let flow = named name
-                        db = (mkDB [("PL", 10)]){dbBioFlows = M.singleton flowUUID flow, dbBiosphereOrder = V.singleton (VT.BioRow flowUUID (Just place))}
+                        db = withBiosphere [VT.BioRow flowUUID (Just place)] (dbBiosphereTriples (mkDB [("PL", 10)])) (mkDB [("PL", 10)]){dbBioFlows = M.singleton flowUUID flow}
                      in (flow, buildTables db hier (projectRegionalFlows hier emptySynonymDB (dbBioFlows db) [(c, how flow) | c <- [cf (Just "FR") 2, cf (Just "EU") 7, cf (Just "PL") 3, cf Nothing 1]]))
                 inGrid name place = fmap (U.toList . rawWeights) (mtRegionalActivityWeights (snd (tables name place (\f -> Just (Resolution f ByCAS)))))
                 projected name place = let (flow, t) = tables name place (const Nothing) in cfValue <$> lookupCFForFlow M.empty t flowUUID (Just flow)

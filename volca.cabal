@@ -47,6 +47,7 @@ library
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
+                     , Data.VisibleFiles
                      , Data.Validation
                      , Progress
                      , UnitConversion
@@ -69,6 +70,7 @@ library
                      , Matrix.Dense
                      , Matrix.Sparse
                      , Matrix.Triples
+                     , Matrix.Biosphere
                      , PackedLines
                      , Matrix.Sparse.Arrays
                      , Matrix.Sparse.Order
@@ -323,6 +325,7 @@ test-suite lca-tests
                      , RefDataUploadSpec
                      , RelinkMappingSpec
                      , MatrixConstructionSpec
+                     , BiosphereMatrixSpec
                      , FlowIndexSpec
                      , PackedLinesSpec
                      , WasteTreatmentSignSpec
@@ -397,6 +400,7 @@ test-suite lca-tests
                      , MethodSetTablesSpec
                      , MethodCollectionCacheSpec
                      , DependencyFlowClosureSpec
+                     , TablesVersionSpec
                      , DependencyLicenceSpec
                      , CrossDBEdgesSpec
                      , PathToSpec

@@ -39,7 +39,7 @@ import Groups
 import Matrix (Demand (..), Vector, buildDemandVector)
 import Method.ChemSynonyms (ChemSynonyms, parseChemSynonymsCSV)
 import SharedSolver (CrossDBSolution (..), DepSolverLookup, Reached (..), SharedSolver, chainWeights, computeInventoryMatrixWithDepsCached, goWithDeps, weightAt)
-import TestHelpers (mkSolverFromDb, shippedGeographies, unitDef)
+import TestHelpers (mkSolverFromDb, shippedGeographies, unitDef, withBiosphere)
 import Types hiding (Attribution)
 import UnitConversion (defaultDimensionOrder, mkUnitConfig)
 
@@ -119,12 +119,10 @@ fieldFlows =
 -- | Root 0, field 1, transport 2; each triple is (row, column, amount).
 fields :: Database
 fields =
-    base
-        { dbBiosphere = byColumn (U.fromList [SparseTriple r c v | (r, c, v) <- emissions])
-        , dbBiosphereOrder = V.fromList [BioRow (mkUUID (100 + k)) Nothing | k <- [0 .. 7]]
-        , dbBiosphereCount = 8
-        , dbBioFlows = M.fromList [(bfId f, f) | f <- fieldFlows]
-        }
+    withBiosphere
+        [BioRow (mkUUID (100 + k)) Nothing | k <- [0 .. 7]]
+        (U.fromList [SparseTriple r c v | (r, c, v) <- emissions])
+        base{dbBioFlows = M.fromList [(bfId f, f) | f <- fieldFlows]}
   where
     base :: Database
     base = (producing 1400 [(0, 0), (1, 0), (2, 0)] [SparseTriple 1 0 1, SparseTriple 2 0 1]){dbActivities = V.imap (\i act -> act{activityName = ["root", "field", "transport"] !! i}) (dbActivities (producing 1400 [(0, 0), (1, 0), (2, 0)] []))}

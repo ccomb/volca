@@ -89,6 +89,7 @@ import Types (
     WasteFlow (..),
     WasteRole (..),
     activityReferenceShare,
+    dbActivityCount,
     exchangeAmount,
     exchangeSpread,
     exchanges,

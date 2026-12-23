@@ -509,11 +509,12 @@ withActivities unitConfig db changed
     | otherwise = do
         columns <- traverse column (M.toList changed)
         let (tech, bio) = fold columns
+        biosphere <- withEntries (replaced (dbBiosphereTriples db) bio) (dbBiosphere db)
         pure
             db
                 { dbActivities = activities
                 , dbTechnosphereTriples = replaced (dbTechnosphereTriples db) tech
-                , dbBiosphere = byColumn (replaced (dbBiosphereTriples db) bio)
+                , dbBiosphere = biosphere
                 , dbCrossDBLinks = map followed (dbCrossDBLinks db)
                 }
   where

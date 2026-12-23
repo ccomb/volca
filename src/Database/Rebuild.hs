@@ -69,7 +69,7 @@ import Types (
     TechnosphereFlow (..),
     UUID,
     WasteFlow (..),
-    byColumn,
+    biosphereMatrix,
     exchanges,
     findProcessId,
     findProcessIdByActivityUUID,
@@ -217,37 +217,34 @@ rebuildFromActivities unitConfig db activities =
         bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
         bioTriples = buildBioTriples named bioFlowUUIDs tables
         productIndex = buildProductIndex (itProcessIdTable tables) (dbTechFlows db)
-     in case buildTechTriples unitConfig (dbUnits db) tables supplierRefUnits of
-            Left err -> Left err
-            Right (techTriples, _warnings) ->
-                Right
-                    db
-                        { dbProcessIdTable = itProcessIdTable tables
-                        , dbProcessIdLookup = itProcessIdLookup tables
-                        , dbActivityUUIDIndex = itActivityUUIDIndex tables
-                        , dbProductIndex = productIndex
-                        , dbActivities = itActivities tables
-                        , dbIndexes = indexes
-                        , dbTechnosphereTriples = techTriples
-                        , dbBiosphere = byColumn bioTriples
-                        , dbActivityIndex = V.generate (fromIntegral (itActivityCount tables)) fromIntegral
-                        , dbBiosphereOrder = bioFlowUUIDs
-                        , dbActivityCount = itActivityCount tables
-                        , dbBiosphereCount = fromIntegral (V.length bioFlowUUIDs)
-                        , -- Cross-DB links may now reference deleted activities; clear so a
-                          -- subsequent relink rebuilds them against the surviving set.
-                          dbCrossDBLinks = []
-                        , -- Linking stats describe the pre-delete set (input count, completeness,
-                          -- missing suppliers); reset to the fresh-load default so the setup/status
-                          -- endpoint never reports stale numbers until the next relink.
-                          dbLinkingStats = mempty
-                        , -- Runtime-only indexes are reset; re-attached by the effectful caller.
-                          dbSynonymDB = Nothing
-                        , dbFlowsByName = FlowsByName M.empty
-                        , dbFlowsByCAS = FlowsByCAS M.empty
-                        , dbProductSearchIndex = M.empty
-                        , dbBM25Index = Nothing
-                        }
+     in do
+            (techTriples, _warnings) <- buildTechTriples unitConfig (dbUnits db) tables supplierRefUnits
+            biosphere <- biosphereMatrix bioFlowUUIDs (itActivityCount tables) bioTriples
+            Right
+                db
+                    { dbProcessIdTable = itProcessIdTable tables
+                    , dbProcessIdLookup = itProcessIdLookup tables
+                    , dbActivityUUIDIndex = itActivityUUIDIndex tables
+                    , dbProductIndex = productIndex
+                    , dbActivities = itActivities tables
+                    , dbIndexes = indexes
+                    , dbTechnosphereTriples = techTriples
+                    , dbBiosphere = biosphere
+                    , dbActivityIndex = V.generate (fromIntegral (itActivityCount tables)) fromIntegral
+                    , -- Cross-DB links may now reference deleted activities; clear so a
+                      -- subsequent relink rebuilds them against the surviving set.
+                      dbCrossDBLinks = []
+                    , -- Linking stats describe the pre-delete set (input count, completeness,
+                      -- missing suppliers); reset to the fresh-load default so the setup/status
+                      -- endpoint never reports stale numbers until the next relink.
+                      dbLinkingStats = mempty
+                    , -- Runtime-only indexes are reset; re-attached by the effectful caller.
+                      dbSynonymDB = Nothing
+                    , dbFlowsByName = FlowsByName M.empty
+                    , dbFlowsByCAS = FlowsByCAS M.empty
+                    , dbProductSearchIndex = M.empty
+                    , dbBM25Index = Nothing
+                    }
 
 -- ---------------------------------------------------------------------------
 -- Insert / replace

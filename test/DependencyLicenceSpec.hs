@@ -68,6 +68,7 @@ import Usage (anonymous)
 
 import CrossDBRegionalLCIAFixture (actUUID, kgUnit, linkAt, mkDB, mkUUID, prodUUID, testFlow)
 import DependencyFlowClosureSpec (install)
+import TestHelpers (withBiosphere)
 
 methane :: BiosphereFlow
 methane = testFlow{bfId = mkUUID 502, bfName = "Methane"}
@@ -129,10 +130,10 @@ referenceOf offset =
 
 dependency :: Database
 dependency =
-    (producing 1 [(0, 2.0)])
-        { dbBioFlows = M.singleton (bfId methane) methane
-        , dbBiosphereOrder = V.singleton (BioRow (bfId methane) Nothing)
-        }
+    withBiosphere [BioRow (bfId methane) Nothing] (dbBiosphereTriples emitting) emitting{dbBioFlows = M.singleton (bfId methane) methane}
+  where
+    emitting :: Database
+    emitting = producing 1 [(0, 2.0)]
 
 root :: Database
 root = (linkAt (producing 100 [(0, 1.0)]) dependency "dep" 0 1.0){dbDependsOn = ["dep"]}
@@ -290,12 +291,10 @@ substanceSplit o =
 -- | The root emitting 1 kg of carbon dioxide and 0.5 kg of methane; the dependency emits 2 kg of methane, one flow with it.
 twoFlowRoot :: Database
 twoFlowRoot =
-    root
-        { dbBiosphere = byColumn (U.fromList [SparseTriple 0 0 1, SparseTriple 1 0 0.5])
-        , dbBiosphereOrder = V.fromList [BioRow (bfId testFlow) Nothing, BioRow (bfId methane) Nothing]
-        , dbBiosphereCount = 2
-        , dbBioFlows = M.fromList [(bfId testFlow, testFlow), (bfId methane, methane)]
-        }
+    withBiosphere
+        [BioRow (bfId testFlow) Nothing, BioRow (bfId methane) Nothing]
+        (U.fromList [SparseTriple 0 0 1, SparseTriple 1 0 0.5])
+        root{dbBioFlows = M.fromList [(bfId testFlow, testFlow), (bfId methane, methane)]}
 
 -- | The climate method with factors read where each process stands: 4 for carbon dioxide, 10 for methane, in France.
 regionalClimate :: Method
@@ -470,8 +469,8 @@ spec = do
             (KM.lookup "total_score" members, numbersAt "processes" "contribution" members) `shouldBe` (Just (Number 4), [4])
             flows (Just "CO2") `shouldReturn` (Just (Number 4), [4])
             Just loaded <- DM.getDatabase manager "root"
-            cached <- M.lookup ("root", DM.CollectionName collection, methodId regionalClimate) <$> readTVarIO (DM.dmMethodTablesCache manager)
-            summedOver <- traverse (makeStableName <=< evaluate . rawSummedOver) (mtRegionalActivityWeights =<< cached)
+            cached <- M.lookup (DM.TablesKey "root" (DM.CollectionName collection) DM.AsLoaded (methodId regionalClimate)) <$> readTVarIO (DM.vcBuilt (DM.dmMethodTablesCache manager))
+            summedOver <- traverse (makeStableName <=< evaluate . rawSummedOver) (mtRegionalActivityWeights . (\(DM.BuiltFrom _ tables) -> tables) =<< cached)
             asLoaded <- makeStableName =<< evaluate (dbBiosphereTriples (DM.ldDatabase loaded))
             (summedOver == Just asLoaded) `shouldBe` True
             flows Nothing `shouldReturn` (Just (Number 25), [25])

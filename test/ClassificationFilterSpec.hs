@@ -70,6 +70,7 @@ import Types (
     TechnosphereFlow (..),
     UUID,
     Unit (..),
+    dbActivityCount,
     findProcessId,
     noDates,
     noDocumentation,
