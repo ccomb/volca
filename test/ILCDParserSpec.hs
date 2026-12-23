@@ -733,6 +733,20 @@ spec = do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     either (T.isInfixOf (T.pack (sub </> "broken.xml"))) (const False) result `shouldBe` True
 
+        -- Cut in its text, a file still reads up to there: a process would load with half its exchanges.
+        it "stops the load when a process is cut after its first exchange" $
+            withSampleAnd [] $ \dir -> do
+                let file = dir </> "processes" </> "aaaaaaaa-0000-0000-0000-000000000005.xml"
+                (kept, _) <- BS.breakSubstring "</exchange>" <$> BS.readFile file
+                BS.writeFile file (kept <> "</exchange>\n    ")
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
+
+        it "leaves aside a hidden file, as the copies some systems keep beside each file" $
+            withSampleAnd [("._aaaaaaaa.xml", "\0\5\22\7")] $ \dir -> do
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                fmap (not . null . namesOf) result `shouldBe` Right True
+
         forM_ ["sources", "lifecyclemodels"] $ \sub ->
             it ("is named and left out, among the " <> sub) $
                 withBroken sub $ \dir -> do

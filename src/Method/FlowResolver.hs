@@ -134,11 +134,11 @@ parseFlowDirectoryFresh dir = do
     parseWorker = mapM parseOneFile
     parseOneFile :: FilePath -> IO (Either FilePath (Claimed ILCDFlowInfo))
     parseOneFile path = do
-        bytes <- readILCDFile path
+        whole <- readILCDFile path
         -- Parsed here and not where the result is used, or the whole directory
         -- would be parsed on whichever thread first looks at the list, with
         -- every file's bytes held until it does.
-        parsed <- evaluate (force (parseFlowXML bytes))
+        parsed <- evaluate (force (parseFlowXML =<< whole))
         return (maybe (Left path) (Right . uncurry (Claimed path)) parsed)
 
 {- | What a flows directory read comes to: one flow per UUID, the lines about

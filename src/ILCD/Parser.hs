@@ -233,7 +233,7 @@ readIndexed dir parse = latestByUUID =<< claimsIn dir parse
 claimsIn :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO [Either FilePath (Claimed a)]
 claimsIn dir parse = do
     files <- listXMLFiles dir
-    mapM (\f -> maybe (Left f) (Right . uncurry (Claimed f)) . parse <$> readILCDFile f) files
+    mapM (\f -> maybe (Left f) (Right . uncurry (Claimed f)) . (parse =<<) <$> readILCDFile f) files
 
 {- | One dataset per UUID out of what a directory was read as, saying which
 files a newer version superseded. A file that does not read is refused: the
@@ -1173,8 +1173,7 @@ parseProcessFilesParallel built files = do
     parseWorker = mapM parseOneFile
     parseOneFile :: FilePath -> IO (Either FilePath (Claimed a))
     parseOneFile path = do
-        bytes <- readILCDFile path
-        let parsed = parseProcessXML bytes
+        parsed <- (parseProcessXML =<<) <$> readILCDFile path
         forM_ (maybe [] iprUnreadDates parsed) $ \reason ->
             reportProgress Warning (path ++ ": " ++ T.unpack reason)
         forM_ (maybe [] iprRatingsUnread parsed) $ \reason ->

@@ -1,6 +1,8 @@
 - An ILCD database with a file that cannot be read no longer loads without it.
   A malformed process, flow, flow property or unit group was left out without a
-  word, and the inventories were computed as if it did not exist. The load now
-  stops and names the files. A source or a life cycle model is named in the log
-  and left out, and a method collection names, among the warnings of its load,
-  the flows and units it could not read.
+  word, and a process cut short by a copy was taken with the exchanges written
+  before the cut. The load now stops and names the files. A source or a life
+  cycle model is named in the log and left out, and a method collection names,
+  among the warnings of its load, the flows and units it could not read. Hidden
+  files are passed over. The first start reads every database again, since a
+  cache may hold one that was built without such a file.

@@ -29,6 +29,7 @@ module ILCD.Common (
     schemaPercent,
 ) where
 
+import Control.Monad (mfilter)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (isSpace, toLower)
@@ -115,13 +116,41 @@ tightCloseTags = BS.concat . go
                 let (name, after) = BS8.break (\c -> isSpace c || c == '>') (BS.drop 2 rest)
                  in before : "</" : name : go (BS8.dropWhile isSpace after)
 
-{- | An ILCD file's bytes, ready for the SAX parser: every reader goes through
-here, so none depends on its caller having tightened the closing tags.
+{- | An ILCD file's bytes, ready for the SAX parser, or nothing for a file cut
+short: every reader goes through here, so none depends on its caller having
+tightened the closing tags or looked for the end.
 -}
-readILCDFile :: FilePath -> IO BS.ByteString
-readILCDFile = fmap tightCloseTags . BS.readFile
+readILCDFile :: FilePath -> IO (Maybe BS.ByteString)
+readILCDFile = fmap (mfilter closesItsRoot . Just . tightCloseTags) . BS.readFile
 
-{- | The XML files of a directory, in one order.
+{- | Whether the last closing tag is the root element's.
+
+The SAX parser does not ask: a file cut in its text reads up to there, and a
+process would be taken with the exchanges written before the cut.
+-}
+closesItsRoot :: BS.ByteString -> Bool
+closesItsRoot bytes = lastClosed bytes == rootOpened bytes
+  where
+    -- The declaration and the comments before the root are passed over whole.
+    rootOpened :: BS.ByteString -> BS.ByteString
+    rootOpened s
+        | "?" `BS.isPrefixOf` tag = rootOpened (snd (BS.breakSubstring "?>" tag))
+        | "!--" `BS.isPrefixOf` tag = rootOpened (snd (BS.breakSubstring "-->" tag))
+        | "!" `BS.isPrefixOf` tag = rootOpened tag
+        | otherwise = BS8.takeWhile (\c -> not (isSpace c || c == '>')) tag
+      where
+        tag :: BS.ByteString
+        tag = BS.drop 1 (BS8.dropWhile (/= '<') s)
+
+    lastClosed :: BS.ByteString -> BS.ByteString
+    lastClosed s = case BS8.breakEnd (== '<') s of
+        (before, tag)
+            | BS.null before -> ""
+            | "/" `BS.isPrefixOf` tag -> BS8.takeWhile (/= '>') (BS.drop 1 tag)
+            | otherwise -> lastClosed (BS.init before)
+
+{- | The XML files of a directory, in one order. A hidden one is no dataset:
+some systems keep one beside each file they copy.
 
 Sorted, because 'listDirectory' answers in whatever order the file system holds
 them: an unsorted listing makes a database depend on the machine it was read on
@@ -130,7 +159,7 @@ before anything else has a chance to.
 listXMLFiles :: FilePath -> IO [FilePath]
 listXMLFiles d = do
     fs <- listDirectory d
-    return (sort [d </> f | f <- fs, map toLower (takeExtension f) == ".xml"])
+    return (sort [d </> f | f <- fs, map toLower (takeExtension f) == ".xml", take 1 f /= "."])
 
 {- | The version an ILCD dataset declares, as the numbers it is compared on.
 
@@ -208,7 +237,7 @@ thousands.
 -}
 unreadLine :: [FilePath] -> Maybe Text
 unreadLine [] = Nothing
-unreadLine files = Just (T.pack (show (length files)) <> " file(s) malformed, or without what an ILCD dataset must state (identifier, name, reference unit): " <> T.intercalate ", " (map T.pack (take 10 files)) <> more)
+unreadLine files = Just (T.pack (show (length files)) <> " file(s) malformed, cut short, or without what an ILCD dataset must state (identifier, name, reference unit): " <> T.intercalate ", " (map T.pack (take 10 files)) <> more)
   where
     more :: Text
     more = if length files > 10 then ", and " <> T.pack (show (length files - 10)) <> " more" else ""
@@ -242,7 +271,7 @@ latestByUUID offered = decided <$> traverse rank grouped
     rank (_, claims) = NE.sortBy (comparing (Down . declVersion)) <$> traverse declaring claims
 
     declaring :: Claimed a -> IO (Declared a)
-    declaring c = Declared c . declaredVersion <$> readILCDFile (claimFile c)
+    declaring c = Declared c . (declaredVersion =<<) <$> readILCDFile (claimFile c)
 
     decided :: [NonEmpty (Declared a)] -> Either Text (Indexed a)
     decided ranked = case concatMap tied ranked of
