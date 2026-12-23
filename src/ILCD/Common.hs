@@ -147,7 +147,7 @@ closesItsRoot bytes = lastClosed bytes == rootOpened bytes
         (before, tag)
             | BS.null before -> ""
             | "/" `BS.isPrefixOf` tag -> BS8.takeWhile (/= '>') (BS.drop 1 tag)
-            | otherwise -> lastClosed (BS.init before)
+            | otherwise -> lastClosed (BS.dropEnd 1 before)
 
 {- | The XML files of a directory, in one order. A hidden one is no dataset:
 some systems keep one beside each file they copy.

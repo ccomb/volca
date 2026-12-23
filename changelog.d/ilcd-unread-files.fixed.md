@@ -3,6 +3,7 @@
   word, and a process cut short by a copy was taken with the exchanges written
   before the cut. The load now stops and names the files. A source or a life
   cycle model is named in the log and left out, and a method collection names,
-  among the warnings of its load, the flows and units it could not read. Hidden
-  files are passed over. The first start reads every database again, since a
-  cache may hold one that was built without such a file.
+  among the warnings of its load, the flows and units it could not read. An ILCD
+  method file cut short is refused, where it gave the factors written before the
+  cut. Hidden files are passed over. The first start reads every database again,
+  since a cache may hold one that was built without such a file.

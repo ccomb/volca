@@ -16,6 +16,8 @@ import qualified Expr
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
 import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReadParameters (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, formulaSaid, lineReading, parseILCDDirectory, parseProcessXML, readParameters)
+import Method.Parser (parseMethodFile)
+import Method.Types (Method (..))
 import SubstanceRegistry (readCas)
 import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
@@ -741,6 +743,16 @@ spec = do
                 BS.writeFile file (kept <> "</exchange>\n    ")
                 result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                 either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
+
+        it "refuses a method cut after its first factor" $
+            withSystemTempDirectory "ilcd-method" $ \dir -> do
+                let file = dir </> "method.xml"
+                    start = "<LCIAMethodDataSet><UUID>12345678-1234-1234-1234-123456789012</UUID><name>Climate change</name><characterisationFactors><factor><meanValue>1</meanValue></factor>\n"
+                    factorCount = fmap (length . methodFactors) <$> parseMethodFile file
+                BS.writeFile file (start <> "</characterisationFactors></LCIAMethodDataSet>")
+                factorCount >>= (`shouldBe` Right 1)
+                BS.writeFile file start
+                factorCount >>= (`shouldBe` Left "the file is cut short: its first element is never closed")
 
         it "leaves aside a hidden file, as the copies some systems keep beside each file" $
             withSampleAnd [("._aaaaaaaa.xml", "\0\5\22\7")] $ \dir -> do
