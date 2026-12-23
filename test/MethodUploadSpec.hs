@@ -298,9 +298,9 @@ spec = do
 
         it "finds no method directory among the hidden files a copy from macOS leaves" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
-                mapM_ (createDirectoryIfMissing True . (tmp </>)) ["methods", "__MACOSX/methods"]
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) ["methods", "copied/methods"]
                 BL.writeFile (tmp </> "methods/table.csv") (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ammonia;air;1.5"])
-                BL.writeFile (tmp </> "__MACOSX/methods/._table.csv") "\0\5\22\7"
+                BL.writeFile (tmp </> "copied/methods/._table.csv") "\0\5\22\7"
                 findAllMethodDirectories tmp >>= (`shouldBe` [tmp </> "methods"])
 
         it "finds the openLCA package alone beside the mirror of it a copy from macOS leaves" $

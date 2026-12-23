@@ -754,9 +754,9 @@ findDataDirectory dir = do
             Just _ -> return r
             Nothing -> findFirst ds
 
-{- | The directories one directory holds, where a database or a method may be.
-An archive made on macOS mirrors its own folders under @__MACOSX@, with hidden
-files only, and the mirror would be taken for the data.
+{- | The directories one directory holds, where the directory of a database or
+of a method is looked for. An archive made on macOS mirrors its own folders
+under @__MACOSX@, with hidden files only, and the mirror could be the one found.
 -}
 subdirectories :: FilePath -> IO [FilePath]
 subdirectories dir = filterM doesDirectoryExist . map (dir </>) . filter (/= "__MACOSX") =<< listDirectory dir
