@@ -78,7 +78,7 @@ module Database.Edit (
 import Control.Applicative ((<|>))
 import Control.Concurrent.STM (STM, atomically, modifyTVar', readTVar, readTVarIO)
 import Control.Exception (SomeException, try)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM_, void, when, (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (bimap, first)
@@ -153,6 +153,7 @@ import Database.Manager (
     DepLoadResult,
     LoadedDatabase (..),
     clearMethodMappingCacheForDb,
+    deleteUpload,
     dependencyNames,
     editHome,
     filesOwner,
@@ -167,7 +168,6 @@ import Database.Manager (
     publishLoaded,
     recordDependencies,
     relinkDatabase,
-    removeDatabase,
     scenariosHome,
     solverFor,
     supplierMappingPath,
@@ -743,7 +743,9 @@ dividedRefusal unitConfig reading srcName db = case reading of
     wholeBlocks = V.length (V.filter severalProducts (dbActivities db))
 
 {- | Undo a derivation that will not be kept: unload it, then take its home
-and its cache with 'removeDatabase', which refuses a loaded database.
+and its cache. 'deleteUpload' rather than 'removeDatabase': nothing was made
+from a database this young, so another upload that does not read is no reason
+to keep it.
 
 The unload is skipped when the load is what failed, since nothing was
 registered to unload and the refusal it answers would be a second warning
@@ -756,8 +758,10 @@ the refusal that brought us here.
 discardDerived :: DatabaseManager -> Text -> IO ()
 discardDerived manager slug = do
     loaded <- M.member slug <$> readTVarIO (dmLoadedDbs manager)
-    when loaded $ unloadDatabase manager slug >>= warnLeftover "unload"
-    removeDatabase manager slug >>= warnLeftover "delete"
+    unloaded <- if loaded then unloadDatabase manager slug else pure (Right ())
+    warnLeftover "unload" unloaded
+    known <- M.lookup slug <$> readTVarIO (dmAvailableDbs manager)
+    when (isRight unloaded) $ mapM_ (deleteUpload manager >=> warnLeftover "delete") known
   where
     warnLeftover :: Text -> Either Text () -> IO ()
     warnLeftover step =

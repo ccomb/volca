@@ -123,7 +123,7 @@ spec = around_ withScratchDataDir $ describe "Database.Edit copy primitive" $ do
 
         _ <- copyDatabase manager "source" "mycopy"
         home <- (</> "mycopy") <$> UploadedDB.getDatabaseUploadsDir
-        fmap UploadedDB.umLicence <$> UploadedDB.readUploadMeta home `shouldReturn` Just refused
+        fmap UploadedDB.umLicence <$> UploadedDB.readUploadMeta home `shouldReturn` Right refused
 
     -- A copy is made to be changed, so it is the publisher's release only once
     -- its owner says so: the engine serves it without one, as the restart will.
@@ -140,7 +140,7 @@ spec = around_ withScratchDataDir $ describe "Database.Edit copy primitive" $ do
         served <- M.lookup "mycopy" <$> readTVarIO (dmAvailableDbs manager)
         dcRelease <$> served `shouldBe` Just Nothing
         home <- (</> "mycopy") <$> UploadedDB.getDatabaseUploadsDir
-        fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Just Nothing
+        fmap UploadedDB.umRelease <$> UploadedDB.readUploadMeta home `shouldReturn` Right Nothing
 
     it "is a deep, independent value: dropping the copy does not touch the source" $ do
         manager <- initDatabaseManager defaultConfig NoCache

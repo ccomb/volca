@@ -1,16 +1,20 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module UploadedDatabaseSpec (spec) where
 
+import Data.List (isInfixOf)
 import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.Clock (UTCTime (..))
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import qualified Data.Set as S
 import Database.UploadedDatabase
-import TestHelpers (modelDividingBy)
+import TestHelpers (heldOpen, logOf, modelDividingBy, withScratchDataDir)
 import Types (Acceptance (..), AllocationProperty (..), Attribution (..), Disclosure (..), FileReading (..), Licence (..), OwnLicence (..), Permission (..), Reading (..), Release (..), Requirement (..), StandardLicence (..), SystemModel (..), UsageCount (..), addedAt, addedText, parseAdded)
 
 -- | Minimal UploadMeta without description
@@ -125,6 +129,11 @@ spec = do
         it "is none where there is no such file" $
             withSystemTempDirectory "added" $
                 \dir -> readAdded dir `shouldReturn` Nothing
+
+        it "is none where the file cannot be read, which the log says" $
+            withSystemTempDirectory "added" $ \dir -> do
+                said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readAdded dir `shouldReturn` Nothing
+                said `shouldSatisfy` any ("cannot be read" `isInfixOf`)
 
     -- -----------------------------------------------------------------------
     -- parseMetaToml
@@ -281,23 +290,70 @@ spec = do
             fmap umDepends (parseMetaToml toml) `shouldBe` Just []
 
     -- -----------------------------------------------------------------------
+    -- discoverUploadedDatabases
+    -- -----------------------------------------------------------------------
+    describe "discoverUploadedDatabases" $ around_ withScratchDataDir $ do
+        it "leaves out a child whose system model cannot be read, and still finds the others" $ do
+            child <- uploadNamed "child" baseMeta{umSource = Just "plain", umReading = ByModel (modelDividingBy Price)}
+            _ <- uploadNamed "plain" baseMeta
+            said <- logOf child $ heldOpen (child </> "system-model.toml") $ found `shouldReturn` ["plain"]
+            said `shouldSatisfy` any ("cannot be read" `isInfixOf`)
+
+        it "says once why it refuses a meta.toml" $ do
+            home <- uploadNamed "old" baseMeta
+            writeFile (home </> "meta.toml") "version = 8\ndisplayName = \"DB\"\nformat = \"simapro\"\ndataPath = \"d\"\nallocation = \"price\"\n"
+            said <- logOf home $ found `shouldReturn` []
+            length said `shouldBe` 1
+            said `shouldSatisfy` all ("price" `isInfixOf`)
+
+        it "takes none of its own folders for a database, when there is none" $ do
+            uploads <- takeDirectory <$> getDatabaseUploadsDir
+            _ <- getMethodUploadsDir
+            createDirectoryIfMissing True (uploads </> "units")
+            logOf uploads (found `shouldReturn` []) `shouldReturn` []
+
+        it "still reads a database kept in the folder older versions wrote to" $ do
+            uploads <- takeDirectory <$> getDatabaseUploadsDir
+            createDirectoryIfMissing True (uploads </> "older")
+            writeUploadMeta (uploads </> "older") baseMeta
+            found `shouldReturn` ["older"]
+
+    -- -----------------------------------------------------------------------
     -- readUploadMeta / writeUploadMeta (IO roundtrip)
     -- -----------------------------------------------------------------------
     describe "readUploadMeta / writeUploadMeta" $ do
-        it "returns Nothing for a directory without meta.toml" $
+        it "tells a directory without meta.toml from one whose meta.toml cannot be read, or is refused" $
             withSystemTempDirectory "volca-test" $ \dir -> do
-                result <- readUploadMeta dir
-                result `shouldBe` Nothing
+                readUploadMeta dir `shouldReturn` Left MetaAbsent
+                writeUploadMeta dir baseMeta
+                unread <- heldOpen (dir </> "meta.toml") (readUploadMeta dir)
+                unread `shouldSatisfy` \case
+                    Left (MetaUnreadable _) -> True
+                    _ -> False
+                writeFile (dir </> "meta.toml") "source = \"plain\"\n"
+                readUploadMeta dir `shouldReturn` Left (MetaRefused (Just "plain") "a setting it needs is missing, or does not read")
 
         it "round-trips write then read" $
             withSystemTempDirectory "volca-test" $ \dir -> do
                 writeUploadMeta dir baseMeta
                 result <- readUploadMeta dir
-                result `shouldBe` Just baseMeta
+                result `shouldBe` Right baseMeta
 
         it "round-trips with description" $
             withSystemTempDirectory "volca-test" $ \dir -> do
                 let meta = baseMeta{umDescription = Just "test"}
                 writeUploadMeta dir meta
                 result <- readUploadMeta dir
-                result `shouldBe` Just meta
+                result `shouldBe` Right meta
+
+-- | The names of the uploaded databases the engine finds.
+found :: IO [T.Text]
+found = map (\(slug, _, _) -> slug) <$> discoverUploadedDatabases
+
+-- | The folder of an upload of this name, holding this meta.toml.
+uploadNamed :: FilePath -> UploadMeta -> IO FilePath
+uploadNamed name meta = do
+    home <- (</> name) <$> getDatabaseUploadsDir
+    createDirectoryIfMissing True home
+    writeUploadMeta home meta
+    pure home

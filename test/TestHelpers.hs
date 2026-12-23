@@ -7,6 +7,8 @@ module TestHelpers (
     modelDividingBy,
     withScratchDataDir,
     withDataDirAt,
+    logOf,
+    heldOpen,
     loadSampleDatabase,
     loadSampleDatabaseWithPath,
     withinTolerance,
@@ -53,7 +55,7 @@ import Control.Exception (bracket)
 import Control.Monad (zipWithM_)
 import qualified Data.ByteString.Lazy as BL
 import Data.Either (fromRight)
-import Data.List (sortOn)
+import Data.List (isInfixOf, sortOn)
 import qualified Data.Map as M
 import qualified Data.Map.Strict as MS
 import Data.Maybe (fromMaybe)
@@ -71,9 +73,11 @@ import Database.MatrixBuild (withActivities)
 import Draw (Iteration, Seed, drawFactor, drawKey, drawnLineAt, factorValue, iterationHash)
 import Geographies (shippedTable)
 import PackedLines (pack)
+import Progress (LogLine (llText), getLogLines)
 import qualified SharedSolver as SS
 import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.IO (IOMode (AppendMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import Types
@@ -116,6 +120,20 @@ withDataDirAt dir act =
         (lookupEnv "VOLCA_DATA_DIR" <* setEnv "VOLCA_DATA_DIR" dir)
         (maybe (unsetEnv "VOLCA_DATA_DIR") (setEnv "VOLCA_DATA_DIR"))
         (const act)
+
+-- | The log lines naming a path, written while the action ran.
+logOf :: FilePath -> IO () -> IO [String]
+logOf path act = do
+    (since, _) <- getLogLines 0
+    act
+    (_, after) <- getLogLines since
+    pure (filter (path `isInfixOf`) (map llText after))
+
+{- | Run while a file cannot be read: held open for writing, it cannot be opened
+to be read in the same program, on every platform; a permission would not stop root.
+-}
+heldOpen :: FilePath -> IO a -> IO a
+heldOpen path act = withFile path AppendMode (const act)
 
 -- | Load a SAMPLE database for testing
 loadSampleDatabase :: String -> IO Database

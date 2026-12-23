@@ -59,6 +59,7 @@ module Database.Manager (
     RelinkResult (..),
     addDatabase,
     removeDatabase,
+    deleteUpload,
     editHome,
     databaseModification,
     journalsCarried,
@@ -2415,7 +2416,7 @@ writeUploadSetting manager dbName UploadSetting{..} = runExceptT $ do
     config <- ExceptT (maybe (Left (SettingUnknown ("Database not found: " <> dbName))) Right . M.lookup dbName <$> readTVarIO (dmAvailableDbs manager))
     maybe (pure ()) (throwE . SettingHeldElsewhere) (inConfigurationFile config <|> usHeldElsewhere config)
     uploadRoot <- liftIO ((</> T.unpack dbName) <$> UploadedDB.getDatabaseUploadsDir)
-    meta <- liftIO (UploadedDB.readUploadMeta uploadRoot) >>= maybe (throwE (SettingUnrecordable ("No readable meta.toml under " <> T.pack uploadRoot <> ": the " <> usNoun <> " of " <> dbName <> " would be lost at the next restart"))) pure
+    meta <- withExceptT (\fault -> SettingUnrecordable (UploadedDB.metaFaultText uploadRoot fault <> "; the " <> usNoun <> " of " <> dbName <> " would be lost at the next restart")) (ExceptT (UploadedDB.readUploadMeta uploadRoot))
     liftIO $ do
         UploadedDB.writeUploadMeta uploadRoot (usMeta meta)
         -- A staged and a loaded database each keep the config they were made
@@ -4571,9 +4572,16 @@ removeDatabase manager dbName = do
                 -- A copy owns no data: it reads this database's files and keeps
                 -- only its own edits, so taking the files would leave it unable
                 -- to load at all.
-                copies <- copiesOf dbName
-                case copies of
-                    []
+                others <- filter ((/= dbName) . UploadedDB.ufSlug) <$> UploadedDB.databaseFolders
+                case (mapMaybe copyOfIt others, mapMaybe maybeCopyOfIt others) of
+                    ([], unread@(_ : _)) ->
+                        return . Left $
+                            "Cannot delete "
+                                <> dbName
+                                <> ": a database that does not read may be made from it and read its files. "
+                                <> T.intercalate "; " unread
+                                <> ". Repair it, or remove its folder, first."
+                    ([], [])
                         | dependents@(_ : _) <- dependentsIn (M.union (stagedPin <$> stagedDbs) availableDbs) ->
                             return . Left $
                                 "Cannot delete "
@@ -4581,8 +4589,8 @@ removeDatabase manager dbName = do
                                     <> ": "
                                     <> T.intercalate ", " dependents
                                     <> " depend on it, and would no longer load. Take it out of their dependencies, or delete them, first."
-                        | otherwise -> deleteUpload dbConfig
-                    names ->
+                        | otherwise -> deleteUpload manager dbConfig
+                    (names, _) ->
                         return $
                             Left $
                                 "Cannot delete "
@@ -4591,39 +4599,59 @@ removeDatabase manager dbName = do
                                     <> T.intercalate ", " names
                                     <> " were made from it and read its files. Delete them first."
   where
-    tryIO :: IO a -> IO (Either SomeException a)
-    tryIO = Control.Exception.try
     -- The databases that link to this one: none of them loads without it.
     dependentsIn :: M.Map Text DatabaseConfig -> [Text]
     dependentsIn known = [dcName c | c <- M.elems known, dbName `elem` dependsNames (dcDepends c)]
-    -- The databases copied from this one, which still read its files.
-    copiesOf :: Text -> IO [Text]
-    copiesOf name = do
-        uploads <- UploadedDB.discoverUploadedDatabases
-        pure [slug | (slug, _, meta) <- uploads, UploadedDB.umSource meta == Just name, readsFiles (UploadedDB.umReading meta)]
+    -- A database copied from this one, which still reads its files.
+    copyOfIt :: UploadedDB.UploadFolder -> Maybe Text
+    copyOfIt folder = case UploadedDB.ufMeta folder of
+        Right meta | UploadedDB.umSource meta == Just dbName, readsFiles (UploadedDB.umReading meta) -> Just (UploadedDB.ufSlug folder)
+        Right _ -> Nothing
+        Left UploadedDB.MetaAbsent -> Nothing
+        Left (UploadedDB.MetaUnreadable _) -> Nothing
+        Left (UploadedDB.MetaRefused _ _) -> Nothing
+    -- Why a folder may hold such a copy all the same: it names this one as its
+    -- source and is not taken, or nothing in it can be read.
+    maybeCopyOfIt :: UploadedDB.UploadFolder -> Maybe Text
+    maybeCopyOfIt folder = case UploadedDB.ufMeta folder of
+        Left fault@(UploadedDB.MetaRefused source _) | source == Just dbName -> Just (UploadedDB.metaFaultText (UploadedDB.ufPath folder) fault)
+        Left (UploadedDB.MetaRefused _ _) -> Nothing
+        Left fault@(UploadedDB.MetaUnreadable _) -> Just (UploadedDB.metaFaultText (UploadedDB.ufPath folder) fault)
+        Left UploadedDB.MetaAbsent -> Nothing
+        Right _ -> Nothing
     -- A copy of a database read from its journal holds its own snapshot of it.
     readsFiles :: Reading -> Bool
     readsFiles = \case
         FromJournal -> False
         FromFiles _ -> True
         ByModel _ -> True
-    deleteUpload :: DatabaseConfig -> IO (Either Text ())
-    deleteUpload dbConfig = do
-        uploadsDir <- UploadedDB.getDatabaseUploadsDir
-        let uploadDir = uploadsDir </> T.unpack dbName
-        pathExists <- doesDirectoryExist uploadDir
-        if pathExists
-            then
-                tryIO (removeDirectoryRecursive uploadDir) >>= \case
-                    Left (e :: SomeException) -> return $ Left $ "Failed to delete: " <> T.pack (show e)
-                    Right () -> do
-                        reportProgress Info $ "Deleted: " <> uploadDir
-                        deleteMatrixCache dbName (dcPath dbConfig)
-                        removeFromMemory manager dbName
-            else do
-                -- Directory already missing, just remove from memory
-                reportProgress Info $ "Directory already missing: " <> uploadDir
-                removeFromMemory manager dbName
+
+{- | Take an upload's home, its cache and its registry entry, asking nothing of
+the databases that may read its files: 'removeDatabase' does. For a database
+made a moment ago, which nothing was made from.
+-}
+deleteUpload :: DatabaseManager -> DatabaseConfig -> IO (Either Text ())
+deleteUpload manager dbConfig = do
+    uploadsDir <- UploadedDB.getDatabaseUploadsDir
+    let uploadDir = uploadsDir </> T.unpack dbName
+    pathExists <- doesDirectoryExist uploadDir
+    if pathExists
+        then
+            tryIO (removeDirectoryRecursive uploadDir) >>= \case
+                Left (e :: SomeException) -> return $ Left $ "Failed to delete: " <> T.pack (show e)
+                Right () -> do
+                    reportProgress Info $ "Deleted: " <> uploadDir
+                    deleteMatrixCache dbName (dcPath dbConfig)
+                    removeFromMemory manager dbName
+        else do
+            -- Directory already missing, just remove from memory
+            reportProgress Info $ "Directory already missing: " <> uploadDir
+            removeFromMemory manager dbName
+  where
+    dbName :: Text
+    dbName = dcName dbConfig
+    tryIO :: IO a -> IO (Either SomeException a)
+    tryIO = Control.Exception.try
 
 deleteMatrixCache :: Text -> FilePath -> IO ()
 deleteMatrixCache name sourcePath = do
@@ -5376,12 +5404,11 @@ setDataPath manager dbName (RelativeDataPath newRelPath) = runExceptT $ do
 
     {- meta.toml carries the same two fields, and it is the only durable copy:
     the in-memory config is rebuilt from it at every start. Read it before
-    changing anything, so a missing one refuses the whole call rather than
-    leaving a new path that lasts until the next restart. An upload always has
-    one, since that is what 'discoverUploadedDatabases' recognises it by. -}
+    changing anything, so one that gives no upload refuses the whole call rather
+    than leaving a new path that lasts until the next restart. -}
     meta <-
-        liftIO (UploadedDB.readUploadMeta uploadRoot)
-            >>= maybe (throwE (noMetaMessage uploadRoot)) pure
+        withExceptT (\fault -> UploadedDB.metaFaultText uploadRoot fault <> "; the data path would live in memory only and be lost at restart") $
+            ExceptT (UploadedDB.readUploadMeta uploadRoot)
 
     newFormat <- liftIO $ Upload.detectDatabaseFormat newFullPath
     liftIO $ do
@@ -5400,17 +5427,6 @@ setDataPath manager dbName (RelativeDataPath newRelPath) = runExceptT $ do
 
     -- Re-stage and return fresh setup info
     withExceptT setupErrorMessage $ ExceptT (getDatabaseSetupInfo manager dbName)
-
-{- | Why a data path cannot be changed when the upload has lost its meta.toml.
-'UploadedDB.readUploadMeta' answers the same for a file that is absent, one
-that cannot be read and one that does not parse, so the message claims no more
-than it knows.
--}
-noMetaMessage :: FilePath -> Text
-noMetaMessage uploadRoot =
-    "No readable meta.toml under "
-        <> T.pack uploadRoot
-        <> "; the data path would live in memory only and be lost at restart"
 
 {- | Build the combined list of dependency choices.
 Excludes the current database, tags each remaining DB as selected,

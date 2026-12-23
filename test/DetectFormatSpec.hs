@@ -15,7 +15,7 @@ import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import Database.Manager (narrowToDataFile)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
-import Progress (LogLine (llText), getLogLines)
+import TestHelpers (logOf)
 import Types (SimpleDatabase (..))
 import UnitConversion (defaultUnitConfig)
 
@@ -196,11 +196,3 @@ spec = describe "detectDatabaseFormat" $ do
                 writePackage dir
                 loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
-
--- | The log lines naming a path, written while the action ran.
-logOf :: FilePath -> IO () -> IO [String]
-logOf path act = do
-    (since, _) <- getLogLines 0
-    act
-    (_, after) <- getLogLines since
-    pure (filter (path `isInfixOf`) (map llText after))

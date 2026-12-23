@@ -1,7 +1,7 @@
 {-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE ScopedTypeVariables #-}
 
 module Database.UploadedDatabase (
     -- * Types
@@ -9,6 +9,8 @@ module Database.UploadedDatabase (
     DatabaseFormat (..),
     metaVersion,
     metaFileName,
+    MetaFault (..),
+    metaFaultText,
 
     -- * Meta file operations
     readUploadMeta,
@@ -20,6 +22,8 @@ module Database.UploadedDatabase (
     parseFormat,
 
     -- * Discovery
+    UploadFolder (..),
+    databaseFolders,
     discoverUploadedDatabases,
     discoverUploadedMethods,
     getDatabaseUploadsDir,
@@ -32,8 +36,10 @@ module Database.UploadedDatabase (
     isUploadedPath,
 ) where
 
-import Control.Exception (SomeException, try)
-import Control.Monad (filterM, forM, unless)
+import Control.Exception (IOException, displayException, try)
+import Control.Monad (filterM)
+import Data.Bifunctor (first)
+import Data.Either (isRight)
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -42,6 +48,7 @@ import GHC.Generics (Generic)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
 import System.Environment (lookupEnv)
 import System.FilePath (splitDirectories, (</>))
+import System.IO.Error (isDoesNotExistError)
 import Text.Read (readMaybe)
 
 -- Re-export DatabaseFormat from Database.Upload (single definition)
@@ -197,47 +204,60 @@ isUploadedPath path =
 {- | When the @meta.toml@ of a directory says it was made, whatever else the
 file holds: a reference table writes a shorter file of its own, which
 'readUploadMeta' would refuse for want of a format. Nothing when there is no
-file, it cannot be read, or it names no moment.
+file, it cannot be read, or it names no moment: the date is only shown, so the
+table is served without it, and the log says when the file cannot be read.
 -}
 readAdded :: FilePath -> IO (Maybe AddedAt)
-readAdded dir = do
-    let path = dir </> metaFileName
-    exists <- doesFileExist path
-    if not exists
-        then pure Nothing
-        else do
-            result <- try (TIO.readFile path)
-            pure $ case result of
-                Left (_ :: SomeException) -> Nothing
-                Right content -> parseAdded . unquote =<< lookup "added" (fst (requiresBlocks content))
+readAdded dir =
+    readIfThere (dir </> metaFileName) >>= \case
+        Left err -> Nothing <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its date is left out")
+        Right content -> pure (parseAdded . unquote =<< lookup "added" . fst . requiresBlocks =<< content)
 
-{- | Read meta.toml from an upload directory
-Returns Nothing if file doesn't exist or can't be parsed
--}
-readUploadMeta :: FilePath -> IO (Maybe UploadMeta)
-readUploadMeta uploadDir = do
-    let metaPath = uploadDir </> metaFileName
-    exists <- doesFileExist metaPath
-    if not exists
-        then return Nothing
-        else do
-            result <- try $ TIO.readFile metaPath
-            case result of
-                Left (_ :: SomeException) -> return Nothing
-                Right content -> do
-                    model <- readModel
-                    let meta = parseMetaTomlWith model content
-                    -- Say why, where the scan would only say it could not read the file.
-                    case (meta, readingRefusal model content) of
-                        (Nothing, Just why) -> reportProgress Warning (uploadDir <> ": " <> T.unpack why)
-                        _ -> pure ()
-                    return meta
+-- | Why the @meta.toml@ of a folder gives no upload.
+data MetaFault
+    = -- | There is none.
+      MetaAbsent
+    | -- | It is there and cannot be read, so nothing is known of the upload.
+      MetaUnreadable !IOException
+    | -- | It was read and is not taken: the database it says it is a copy of, if any, and why.
+      MetaRefused !(Maybe Text) !Text
+    deriving (Show, Eq)
+
+-- | A fault as a sentence naming the folder, for the log and for whoever asked.
+metaFaultText :: FilePath -> MetaFault -> Text
+metaFaultText dir = \case
+    MetaAbsent -> T.pack dir <> " has no " <> T.pack metaFileName
+    -- The error names the file.
+    MetaUnreadable err -> T.pack metaFileName <> " cannot be read: " <> T.pack (displayException err)
+    MetaRefused _ why -> T.pack (dir </> metaFileName) <> " is not taken: " <> why
+
+-- | The text of a file, none when there is no such file.
+readIfThere :: FilePath -> IO (Either IOException (Maybe Text))
+readIfThere path =
+    try (TIO.readFile path) >>= \case
+        Right content -> pure (Right (Just content))
+        Left err
+            | isDoesNotExistError err -> pure (Right Nothing)
+            | otherwise -> pure (Left err)
+
+-- | Read the @meta.toml@ of an upload directory, with the system model beside it when it names one.
+readUploadMeta :: FilePath -> IO (Either MetaFault UploadMeta)
+readUploadMeta uploadDir =
+    readIfThere (uploadDir </> metaFileName) >>= \case
+        Left err -> pure (Left (MetaUnreadable err))
+        Right Nothing -> pure (Left MetaAbsent)
+        Right (Just content) -> first (MetaRefused (sourceOf content)) . (>>= parsed content) <$> readModel content
   where
-    readModel :: IO (Maybe Text)
-    readModel = do
-        let path = uploadDir </> systemModelFileName
-        present <- doesFileExist path
-        if present then Just <$> TIO.readFile path else pure Nothing
+    readModel :: Text -> IO (Either Text (Maybe Text))
+    readModel content = case lookup "system_model_file" (fst (requiresBlocks content)) of
+        Nothing -> pure (Right Nothing)
+        Just _ -> first (\err -> "its system model cannot be read: " <> T.pack (displayException err)) <$> readIfThere (uploadDir </> systemModelFileName)
+
+    parsed :: Text -> Maybe Text -> Either Text UploadMeta
+    parsed content model = maybe (Left (fromMaybe "a setting it needs is missing, or does not read" (readingRefusal model content))) Right (parseMetaTomlWith model content)
+
+    sourceOf :: Text -> Maybe Text
+    sourceOf content = unquote <$> lookup "source" (fst (requiresBlocks content))
 
 {- | Write meta.toml to an upload directory, and a child's system model
 beside it, as its author wrote it.
@@ -502,43 +522,63 @@ formatMetaToml UploadMeta{..} =
     formatToText ColumnarCSV = "columnar-csv"
     formatToText UnknownFormat = "unknown"
 
--- | Scan a directory for subdirectories with meta.toml
-scanUploadsIn :: FilePath -> IO [(Text, FilePath, UploadMeta)]
-scanUploadsIn dir = do
+-- | A folder of the uploads directory, and what its @meta.toml@ gives.
+data UploadFolder = UploadFolder
+    { ufSlug :: !Text
+    , ufPath :: !FilePath
+    , ufMeta :: !(Either MetaFault UploadMeta)
+    }
+
+-- | Every folder of a directory of uploads.
+foldersIn :: FilePath -> IO [UploadFolder]
+foldersIn dir = do
     exists <- doesDirectoryExist dir
     if not exists
         then return []
         else do
             entries <- listDirectory dir
-            let fullPaths = [(T.pack entry, dir </> entry) | entry <- entries]
-            dirsOnly <- filterM (doesDirectoryExist . snd) fullPaths
-            results <- forM dirsOnly $ \(slug, dirPath) -> do
-                maybeMeta <- readUploadMeta dirPath
-                case maybeMeta of
-                    Just meta -> pure (Just (slug, dirPath, meta))
-                    Nothing -> do
-                        shared <- doesFileExist (dirPath </> sharedPackageMarker)
-                        unless shared $ reportProgress Warning (dirPath <> ": meta.toml could not be read, the database is left out")
-                        pure Nothing
-            return (catMaybes results)
+            named <- filterM (doesDirectoryExist . (dir </>)) entries
+            mapM (\entry -> UploadFolder (T.pack entry) (dir </> entry) <$> readUploadMeta (dir </> entry)) named
 
-{- | Discover all uploaded databases by scanning the uploads directory
-Scans ./uploads/databases/ first, then legacy ./uploads/ for backward compat
+-- | The uploads of these folders, the log saying why each other one is left out.
+readable :: [UploadFolder] -> IO [(Text, FilePath, UploadMeta)]
+readable folders = catMaybes <$> mapM kept folders
+  where
+    kept :: UploadFolder -> IO (Maybe (Text, FilePath, UploadMeta))
+    kept UploadFolder{..} = case ufMeta of
+        Right meta -> pure (Just (ufSlug, ufPath, meta))
+        Left fault -> Nothing <$ reportProgress Warning (T.unpack (metaFaultText ufPath fault) <> "; it is left out")
+
+{- | The folders of the uploaded databases: those of ./uploads/databases/, and,
+when none of them reads, those older versions kept in ./uploads/ itself. A
+folder there without a meta.toml is one of the engine's own, not an upload.
 -}
+databaseFolders :: IO [UploadFolder]
+databaseFolders = do
+    current <- foldersIn =<< getDatabaseUploadsDir
+    if any (isRight . ufMeta) current
+        then pure current
+        else (current <>) . filter (not . absent) <$> (foldersIn . (</> "uploads") =<< getDataDir)
+
+absent :: UploadFolder -> Bool
+absent folder = case ufMeta folder of
+    Left MetaAbsent -> True
+    Left (MetaUnreadable _) -> False
+    Left (MetaRefused _ _) -> False
+    Right _ -> False
+
+-- | Discover all uploaded databases, see 'databaseFolders'.
 discoverUploadedDatabases :: IO [(Text, FilePath, UploadMeta)]
-discoverUploadedDatabases = do
-    dbDir <- getDatabaseUploadsDir
-    newResults <- scanUploadsIn dbDir
-    if not (null newResults)
-        then return newResults
-        else do
-            -- Legacy fallback: scan ./uploads/ directly
-            base <- getDataDir
-            let legacyDir = base </> "uploads"
-            scanUploadsIn legacyDir
+discoverUploadedDatabases = readable =<< databaseFolders
 
 -- | Discover all uploaded methods by scanning the methods upload directory
 discoverUploadedMethods :: IO [(Text, FilePath, UploadMeta)]
 discoverUploadedMethods = do
-    methodDir <- getMethodUploadsDir
-    scanUploadsIn methodDir
+    folders <- foldersIn =<< getMethodUploadsDir
+    readable =<< filterM (fmap not . holdsPackage) folders
+  where
+    -- A package several collections read has no meta.toml of its own.
+    holdsPackage :: UploadFolder -> IO Bool
+    holdsPackage folder
+        | absent folder = doesFileExist (ufPath folder </> sharedPackageMarker)
+        | otherwise = pure False

@@ -25,6 +25,7 @@ What that has to get right is checked here:
 module DeriveSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
+import Control.Monad (void)
 import qualified Data.ByteString.Char8 as BS
 import Data.Either (fromLeft, isRight)
 import Data.JournalFile (noOrigin)
@@ -36,6 +37,7 @@ import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -63,8 +65,9 @@ import Database.Manager (
  )
 import Database.SystemModel (Traced (..), parseSystemModel, takenProcesses, traceOf, tracedRule)
 import Database.Upload (DatabaseFormat (..))
+import Database.UploadedDatabase (getDatabaseUploadsDir)
 import Service (noExclusions)
-import TestHelpers (modelDividingBy, withScratchDataDir, withinTolerance)
+import TestHelpers (heldOpen, modelDividingBy, withScratchDataDir, withinTolerance)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -118,6 +121,17 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                     err `shouldSatisfy` isInfixOf "divided 0 of the 1 blocks"
                     available <- readTVarIO (dmAvailableDbs manager)
                     M.member "cheese-dry" available `shouldBe` False
+
+    it "registers nothing either while another upload's meta.toml cannot be read" $
+        withSource farmCSV $ \manager -> do
+            _ <- either (fail . show) pure =<< deriveDatabase manager source parentName AsParent
+            uploads <- getDatabaseUploadsDir
+            createDirectoryIfMissing True (uploads </> "old")
+            derived <- heldOpen (uploads </> "old" </> "meta.toml") $ deriveDatabase manager parentName "cheese-dry" (AsChild (modelDividingBy DryMass))
+            void derived `shouldSatisfy` either (isInfixOf "divided 0 of the 1 blocks") (const False)
+            available <- readTVarIO (dmAvailableDbs manager)
+            M.member "cheese-dry" available `shouldBe` False
+            doesDirectoryExist (uploads </> "cheese-dry") `shouldReturn` False
 
     it "reads a block whole as a parent, the cheese and the whey in one process" $
         withSource coproductCSV $ \manager -> do
