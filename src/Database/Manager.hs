@@ -5797,6 +5797,8 @@ data ParsedMethodFiles = ParsedMethodFiles
     , pmfCsvFileCount :: !Int
     , pmfJsonMethods :: ![Method]
     , pmfErrors :: ![String]
+    , pmfEncodings :: ![Text]
+    -- ^ the tabular CSVs that are not UTF-8, and what they were read as
     }
 
 -- | Load the methods a MethodConfig names, from the binary or from disk.
@@ -5925,7 +5927,7 @@ readMethodPath packageMethod path = runExceptT $ do
         pure
             MethodRead
                 { mrCollection = collection
-                , mrWarnings = cfSuperseded flows <> ixSuperseded properties <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
+                , mrWarnings = cfSuperseded flows <> ixSuperseded properties <> map ("  " <>) scoringWarnings <> pmfEncodings parsed <> map T.pack (parseFailures parsed)
                 , mrSynonyms = synonymCandidate (extractFromILCDFlows (cfByUUID flows))
                 }
     {- What the path turned out to hold. A bare method file carries its own CFs
@@ -6031,12 +6033,14 @@ readMethodPath packageMethod path = runExceptT $ do
         xmlResults <- forM (mfXml files) $ \f ->
             first (namedBy f) <$> Method.Parser.parseMethodFileWithFlows flowInfo (dir </> f)
         -- Split CSV files into SimaPro method exports and tabular CSVs
-        csvResults <- forM (mfCsv files) $ \f -> do
-            bytes <- stripBOM <$> BS.readFile (dir </> f)
-            pure . first (namedBy f) $
-                if isSimaProMethodCSV bytes
-                    then fmap Left (parseSimaProMethodCSVBytes bytes)
-                    else fmap Right (parseMethodCSVBytes bytes)
+        csvFiles <- forM (mfCsv files) $ \f -> (,) f . stripBOM <$> BS.readFile (dir </> f)
+        let csvResults =
+                [ first (namedBy f) $
+                    if isSimaProMethodCSV bytes
+                        then fmap Left (parseSimaProMethodCSVBytes bytes)
+                        else fmap Right (parseMethodCSVBytes bytes)
+                | (f, bytes) <- csvFiles
+                ]
         {- openLCA JSON-LD ImpactCategory files (carries optional regionalized
         CFs). Only files that actually carry @type=ImpactCategory are parsed;
         others are skipped silently since arbitrary .json files can sit
@@ -6058,6 +6062,12 @@ readMethodPath packageMethod path = runExceptT $ do
                 , pmfCsvFileCount = length csvOks
                 , pmfJsonMethods = jsonMethods
                 , pmfErrors = xmlErrs ++ csvErrs ++ jsonErrs
+                , pmfEncodings =
+                    [ "  " <> T.pack f <> " is not in UTF-8 and is read as Windows-1252: check the accented letters of its names"
+                    | (f, bytes) <- csvFiles
+                    , not (isSimaProMethodCSV bytes)
+                    , isLeft (TE.decodeUtf8' bytes)
+                    ]
                 }
 
     {- Merge: SimaPro CSVs are whole method files, tabular CSVs are [Method].

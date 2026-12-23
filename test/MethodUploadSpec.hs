@@ -296,6 +296,15 @@ spec = do
                 Left err -> expectationFailure ("load failed: " ++ show err)
                 Right collection -> mcMethods collection `shouldSatisfy` (not . null)
 
+        it "says that a method table is read as Windows-1252, and nothing of one in UTF-8" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                let path = tmp </> "table.csv"
+                    saidOf accent = do
+                        BL.writeFile path (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ac" <> accent <> "tone;air;1.5"])
+                        fmap mrWarnings <$> loadMethodCollectionFromConfig NoCache (bareConfig path)
+                saidOf "\xE9" >>= (`shouldBe` Right ["  table.csv is not in UTF-8 and is read as Windows-1252: check the accented letters of its names"])
+                saidOf "\xC3\xA9" >>= (`shouldBe` Right [])
+
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 let path = tmp </> "not-a-method.txt"
