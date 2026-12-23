@@ -21,6 +21,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (formatToText)
 import Config (MethodConfig (..), MethodOrigin (..))
+import Data.VisibleFiles (listDirectoryRecursive)
 import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
@@ -153,6 +154,16 @@ spec = do
                 `shouldReturn` ( Right ()
                                , ["flowers/WARNING.txt", "flowers/lily.xml", "flowers/peony.xml", "flowers/rose.xml", "flowers/rose.zip__WARNING.txt"]
                                )
+
+        -- Renamed after its archive, a hidden file would no longer be one.
+        it "leaves out the hidden files of the archives inside" $
+            unpacked
+                ( zipped
+                    [ ("a.zip", zipped [("process.xml", "<a/>"), ("._process.xml", "a")])
+                    , ("b.zip", zipped [("process.xml", "<b/>"), ("._process.xml", "b")])
+                    ]
+                )
+                `shouldReturn` (Right (), ["b.zip__process.xml", "process.xml"])
 
         it "leaves an inner archive that will not extract as it was" $
             unpacked (zipped [("broken.zip", "not a zip"), ("data.xml", "<data/>")])
