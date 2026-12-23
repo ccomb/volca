@@ -91,8 +91,12 @@ spec = describe "uploading an openLCA package of several methods" $ do
             _ <- newManager >>= (`splitMethodPackage` package)
             uploads <- getMethodUploadsDir
             first <- maybe (fail "no collection was made") pure . find ("first" `isSuffixOf`) =<< entries
-            unread <- heldOpen (uploads </> first </> "meta.toml") $ newManager >>= (`removeMethodCollection` "Pack · Second")
+            (manager, unread) <- heldOpen (uploads </> first </> "meta.toml") $ do
+                manager <- newManager
+                (,) manager <$> removeMethodCollection manager "Pack · Second"
             either T.unpack (const "deleted") unread `shouldContain` first
+            repaired <- removeMethodCollection manager "Pack · Second"
+            either T.unpack (const "deleted") repaired `shouldContain` first
             refuseMeta (uploads </> first)
             refused <- newManager >>= (`removeMethodCollection` "Pack · Second")
             either T.unpack (const "deleted") refused `shouldContain` first

@@ -156,10 +156,13 @@ spec = describe "copying a method collection" $ do
             manager <- initDatabaseManager defaultConfig NoCache
             _ <- loadMethodCollection manager "ecotox"
             copyMethodCollection manager "ecotox" "mine" `shouldReturn` Right "mine"
-            refused <- heldOpen (uploads </> "mine" </> "meta.toml") $ do
+            (restarted, refused) <- heldOpen (uploads </> "mine" </> "meta.toml") $ do
                 restarted <- initDatabaseManager defaultConfig NoCache
-                removeMethodCollection restarted "ecotox"
+                (,) restarted <$> removeMethodCollection restarted "ecotox"
             either T.unpack (const "deleted") refused `shouldContain` (uploads </> "mine")
+            -- Readable again, the copy still waits for the next start to be seen.
+            repaired <- removeMethodCollection restarted "ecotox"
+            either T.unpack (const "deleted") repaired `shouldContain` (uploads </> "mine")
             doesFileExist (uploads </> "ecotox" </> "method.csv") `shouldReturn` True
 
     it "keeps them for a copy of a deleted copy too, which names neither" $
