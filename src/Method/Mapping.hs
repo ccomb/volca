@@ -1466,10 +1466,10 @@ locations by ISO-2 country only, while inventory names also carry sub-national
 codes and aggregates (@"RoW"@, @"GLO"@, @"WEU"@). Without it, the release side
 of such a water balance is fully counted – the bare @"Water"@ release CF is
 reachable by name at score time – while the withdrawal side of the same volume
-scores zero (its base name only resolves through a synonym bridge, which the
-score-time region fallback does not traverse), flipping the sign of net water
-use. Outside water, an untabulated region is left to the score-time region
-fallback, which declines to borrow a name the collection writes itself.
+scores zero where the synonyms of its base name disagree, which the score-time
+region fallback refuses to settle, flipping the sign of net water use. Outside
+water, an untabulated region is left to that fallback, which declines to borrow
+a name the collection writes itself.
 -}
 projectRegionalFlows ::
     M.Map Location [Location] ->
@@ -3260,8 +3260,13 @@ cascadeTrail unitDB tables flowDB fid =
         lend = lendOutcome . maybe RungMiss RungHit
 
         lendOutcome :: RungOutcome -> RungOutcome
-        lendOutcome (RungHit _) | namedByCollection = RungDeclined WrittenByCollection
-        lendOutcome outcome = outcome
+        lendOutcome (RungHit entry)
+            | namedByCollection = RungDeclined WrittenByCollection
+            | otherwise = RungHit entry
+        lendOutcome RungMiss = RungMiss
+        lendOutcome RungNotApplicable = RungNotApplicable
+        lendOutcome RungAmbiguous = RungAmbiguous
+        lendOutcome (RungDeclined why) = RungDeclined why
 
         -- A SimaPro region-suffixed flow ("Ammonia, FR") whose region the method
         -- doesn't tag falls back to the base substance's CF: an unregionalized CF

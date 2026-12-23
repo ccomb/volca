@@ -328,7 +328,7 @@ rungSentence (CFMatch rung _ provenance) = case rung of
     RungCasBridge ->
         "No factor carries this flow's name. " <> lineName <> " describes the same substance" <> casClause <> " in the same compartment, so its factor applies."
     RungRegionBase ->
-        "This flow's name ends in a region the impact category does not distinguish, so the factor of the base substance, " <> lineName <> ", applies."
+        "This flow's name ends in a region the impact category does not distinguish, so the factor written without a region for the same substance, under this name or a synonym of it, " <> lineName <> ", applies."
     RungEnergyResource
         | isEnergyUnit (mcfUnit source) ->
             "No factor carries this flow's name. The flow is an extracted energy carrier and its name states its energy content, so what the impact category charges for one unit of energy, from " <> lineName <> ", applies to that content."

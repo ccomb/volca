@@ -286,8 +286,9 @@ one named with the same place; one named with a place comes before one written
 at a wider place. `GLO` and `RoW` in a name are not places a line reads.
 
 A flow named after a place the method writes no factor at, "Ammonia, RER",
-reads the line without a place last (`region_base_name`): the one its name has
-once the place is taken off, else the one a synonym of that name has, whether
-or not the database holds a flow of the bare name. Two synonyms whose factors
-differ give it none (`explain-cf` says `ambiguous`). A wildcard line and a
-proxy edge do not reach further through a synonym here.
+reads the line without a place last (`region_base_name`): the one a flow of the
+bare name, "Ammonia", reads in the database, or the one the method writes under
+that name. When there is neither, it reads the line a synonym of the bare name
+has, and two synonyms whose factors differ give it none (`explain-cf` says
+`ambiguous`). A wildcard line and a proxy edge do not reach further through a
+synonym here.
