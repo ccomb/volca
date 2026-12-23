@@ -399,6 +399,7 @@ test-suite lca-tests
                      , MethodSetTablesSpec
                      , MethodCollectionCacheSpec
                      , DependencyFlowClosureSpec
+                     , TablesVersionSpec
                      , DependencyLicenceSpec
                      , CrossDBEdgesSpec
                      , PathToSpec
