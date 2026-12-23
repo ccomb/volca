@@ -296,6 +296,33 @@ spec = do
                 Left err -> expectationFailure ("load failed: " ++ show err)
                 Right collection -> mcMethods collection `shouldSatisfy` (not . null)
 
+        it "finds no method directory among the hidden files a copy from macOS leaves" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) ["methods", "copied/methods"]
+                BL.writeFile (tmp </> "methods/table.csv") (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ammonia;air;1.5"])
+                BL.writeFile (tmp </> "copied/methods/._table.csv") "\0\5\22\7"
+                findAllMethodDirectories tmp >>= (`shouldBe` [tmp </> "methods"])
+
+        it "finds the openLCA package alone beside the mirror of it a copy from macOS leaves" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) [top </> "pkg" </> d | top <- ["", "__MACOSX"], d <- ["lcia_methods", "lcia_categories"]]
+                BL.writeFile (tmp </> "pkg/lcia_methods/ef.json") "{}"
+                BL.writeFile (tmp </> "__MACOSX/pkg/lcia_methods/._ef.json") "\0\5\22\7"
+                findAllMethodDirectories tmp >>= (`shouldBe` [tmp </> "pkg"])
+
+        it "finds the ILCD database rather than the mirror of it a copy from macOS leaves" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) ["pkg/processes", "__MACOSX/pkg/processes"]
+                findDataDirectory tmp >>= (`shouldBe` tmp </> "pkg")
+                findAllDataDirectories tmp >>= (`shouldBe` [tmp </> "pkg"])
+
+        it "passes over the hidden file a copy from macOS leaves beside a method file" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                BL.writeFile (tmp </> "table.csv") (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ammonia;air;1.5"])
+                BL.writeFile (tmp </> "._table.csv") "\0\5\22\7"
+                read' <- loadMethodCollectionFromConfig NoCache (bareConfig tmp)
+                fmap mrWarnings read' `shouldBe` Right []
+
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 let path = tmp </> "not-a-method.txt"

@@ -26,6 +26,7 @@ import qualified Xeno.SAX as X
 
 import Amount (readAmount)
 import EcoSpold.Common (bsToText, isElement)
+import ILCD.Common (readILCDFile)
 import Method.FlowResolver (ILCDFlowInfo (..))
 import Method.Types
 import SubstanceRegistry (Cas (..))
@@ -37,8 +38,8 @@ parseMethodFile = parseMethodFileWithFlows M.empty
 -- | Parse with ILCD flow info enrichment
 parseMethodFileWithFlows :: M.Map UUID ILCDFlowInfo -> FilePath -> IO (Either String Method)
 parseMethodFileWithFlows flowInfo path = do
-    bytes <- BS.readFile path
-    return $ parseMethodBytesWithFlows flowInfo bytes
+    whole <- readILCDFile path
+    return $ maybe (Left "the file is cut short: its first element is never closed") (parseMethodBytesWithFlows flowInfo) whole
 
 -- | Parse ILCD LCIA Method XML from ByteString
 parseMethodBytes :: BS.ByteString -> Either String Method

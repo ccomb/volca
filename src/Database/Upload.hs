@@ -36,6 +36,7 @@ module Database.Upload (
 
     -- * Filesystem helpers
     listDirectoryRecursive,
+    visibleEntries,
 
     -- * Method directory detection
     findMethodDirectory,
@@ -744,9 +745,7 @@ findDataDirectory dir = do
         if hasProcesses
             then return (Just d)
             else do
-                entries <- listDirectory d
-                subdirs <- filterM doesDirectoryExist (map (d </>) entries)
-                findFirst subdirs
+                findFirst =<< subdirectories d
 
     findFirst [] = return Nothing
     findFirst (d : ds) = do
@@ -755,6 +754,13 @@ findDataDirectory dir = do
             Just _ -> return r
             Nothing -> findFirst ds
 
+{- | The directories one directory holds, where the directory of a database or
+of a method is looked for. An archive made on macOS mirrors its own folders
+under @__MACOSX@, with hidden files only, and the mirror could be the one found.
+-}
+subdirectories :: FilePath -> IO [FilePath]
+subdirectories dir = filterM doesDirectoryExist . map (dir </>) . filter (/= "__MACOSX") =<< listDirectory dir
+
 -- | Find all directories containing recognized data files under a root.
 findAllDataDirectories :: FilePath -> IO [FilePath]
 findAllDataDirectories = go
@@ -762,9 +768,7 @@ findAllDataDirectories = go
     go dir = do
         result <- try @IOException $ do
             hasData <- anyDataFilesIn dir
-            entries <- listDirectory dir
-            subdirs <- filterM doesDirectoryExist (map (dir </>) entries)
-            childResults <- concat <$> mapM go subdirs
+            childResults <- concat <$> (mapM go =<< subdirectories dir)
             if hasData
                 then return (dir : childResults)
                 else return childResults
@@ -846,7 +850,7 @@ otherwise be mistaken for a Brightway Excel inventory.
 -}
 detectMethodFormat :: FilePath -> IO DatabaseFormat
 detectMethodFormat dir = do
-    listed <- try @IOException (listDirectory dir)
+    listed <- try @IOException (visibleEntries dir)
     case listed of
         -- An unreadable directory is not a format guess, and must not abort the
         -- caller: discovery walks every uploaded collection in one pass.
@@ -877,9 +881,7 @@ findAllMethodDirectories = go
     go dir = isOlcaMethodPackage dir >>= \package -> if package then return [dir] else scan dir
     scan dir = do
         hasMethod <- anyMethodFilesIn dir
-        entries <- listDirectory dir
-        subdirs <- filterM doesDirectoryExist (map (dir </>) entries)
-        childResults <- concat <$> mapM go subdirs
+        childResults <- concat <$> (mapM go =<< subdirectories dir)
         if hasMethod then return (dir : childResults) else return childResults
 
 {- | Whether a directory is an openLCA method package: its methods and their
@@ -892,7 +894,7 @@ isOlcaMethodPackage dir = (&&) <$> doesDirectoryExist (dir </> "lcia_methods") <
 -- | Count method files (ILCD XML, CSV, or openLCA JSON-LD) in a single directory (non-recursive).
 countMethodFilesIn :: FilePath -> IO Int
 countMethodFilesIn dir = do
-    fs <- listDirectory dir
+    fs <- visibleEntries dir
     let xmlFiles = [dir </> f | f <- fs, map toLower (takeExtension f) == ".xml"]
         jsonFiles = [dir </> f | f <- fs, map toLower (takeExtension f) == ".json"]
         csvCount = length [f | f <- fs, map toLower (takeExtension f) == ".csv"]
@@ -906,7 +908,7 @@ actually a method, avoiding false positives on contacts/, flows/, etc.
 -}
 anyMethodFilesIn :: FilePath -> IO Bool
 anyMethodFilesIn d = do
-    fs <- listDirectory d
+    fs <- visibleEntries d
     let csvFiles = [f | f <- fs, map toLower (takeExtension f) == ".csv"]
         xmlFiles = [d </> f | f <- fs, map toLower (takeExtension f) == ".xml"]
         jsonFiles = [d </> f | f <- fs, map toLower (takeExtension f) == ".json"]
@@ -958,6 +960,12 @@ countDataFiles d format = do
     isDataFile BrightwayExcel f = ".xlsx" `isSuffixOf` map toLower f
     isDataFile ColumnarCSV f = ".csv" `isSuffixOf` map toLower f
     isDataFile UnknownFormat _ = True
+
+{- | What a directory holds, hidden entries aside: macOS leaves a @._name@
+beside each file it copies, with the extension of the file and none of its content.
+-}
+visibleEntries :: FilePath -> IO [FilePath]
+visibleEntries dir = filter ((/= ".") . take 1) <$> listDirectory dir
 
 -- | Recursively list all files in a directory
 listDirectoryRecursive :: FilePath -> IO [FilePath]
