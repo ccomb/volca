@@ -142,6 +142,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import Data.VisibleFiles (visibleEntries, visibleFiles)
 import Data.Word (Word64)
 import Database.Allocation (
     Allocating (..),
@@ -178,7 +179,7 @@ import Database.CrossLinking (
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
 import Database.Patch (applyExchangePatches, describeExchangePatch)
-import Database.Upload (DatabaseFormat (..), listDirectoryRecursive, referenceConventionOf)
+import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (ParsedDataset (..), distributeFiles)
 import EcoSpold.Parser1 (streamParseAllDatasetsFromFile1)
 import EcoSpold.Parser2 (parseUnitConversions, streamParseActivityAndFlowsFromFile)
@@ -194,7 +195,7 @@ import PackedLines (AtPosition (..))
 import Progress
 import qualified SimaPro.Parser as SimaPro
 import SynonymDB (SynonymDB)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension, takeFileName, (</>))
 import Text.Printf (printf)
 import Types
@@ -1797,7 +1798,7 @@ sit in a subdirectory (e.g. ecoinvent's datasets/).
 -}
 findFilesByExtRecursive :: String -> FilePath -> IO [FilePath]
 findFilesByExtRecursive ext =
-    fmap (filter ((== ext) . map toLower . takeExtension)) . listDirectoryRecursive
+    fmap (filter ((== ext) . map toLower . takeExtension)) . visibleFiles
 
 {- | The unit conversions an EcoSpold 2 package ships in its master data, which
 its formulas read. Without that file, or with tables that do not read, a
@@ -1812,11 +1813,11 @@ readUnitConversions files =
 loadEcoSpoldDirectory :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadEcoSpoldDirectory opts dir = do
     reportProgress Info "Scanning directory for EcoSpold files"
-    files <- listDirectory dir
+    files <- visibleEntries dir
     -- .spold datasets may live in a subdirectory (e.g. ecoinvent's datasets/),
     -- so find them recursively. .xml (EcoSpold1) stays top-level to avoid
     -- sweeping up MasterData/metadata XML that sits beside the datasets.
-    entries <- listDirectoryRecursive dir
+    entries <- visibleFiles dir
     let spold2Files = filter ((== ".spold") . map toLower . takeExtension) entries
         conversionFiles = filter ((== "unitconversions.xml") . map toLower . takeFileName) entries
         spold1Files = [dir </> f | f <- files, map toLower (takeExtension f) == ".xml"]

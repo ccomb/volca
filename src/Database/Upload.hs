@@ -34,10 +34,6 @@ module Database.Upload (
     supplierMappingFile,
     sourceEntries,
 
-    -- * Filesystem helpers
-    listDirectoryRecursive,
-    visibleEntries,
-
     -- * Method directory detection
     findMethodDirectory,
     findAllMethodDirectories,
@@ -53,7 +49,7 @@ module Database.Upload (
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, displayException, try)
-import Control.Monad (filterM, forM, unless)
+import Control.Monad (filterM, unless)
 import Data.Aeson (FromJSON (..), ToJSON (..), withText)
 import qualified Data.Aeson as A
 import qualified Data.ByteString as BS
@@ -65,6 +61,7 @@ import Data.Maybe (catMaybes, fromMaybe, isJust)
 import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.VisibleFiles (listDirectoryRecursive, visibleEntries, visibleFiles)
 import GHC.Generics (Generic)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.Environment (lookupEnv)
@@ -409,7 +406,7 @@ unpackNested root = go maxNestingDepth 0 []
   where
     go :: Int -> Int -> [FilePath] -> IO (Either Text ())
     go depth unpacked leftAlone = do
-        files <- listDirectoryRecursive root
+        files <- visibleFiles root
         -- Sorted, so which of two clashing files keeps its name does not
         -- depend on the order the filesystem lists them in.
         case sort [f | f <- files, f `notElem` leftAlone, map toLower (takeExtension f) `elem` archiveExtensions] of
@@ -755,11 +752,10 @@ findDataDirectory dir = do
             Nothing -> findFirst ds
 
 {- | The directories one directory holds, where the directory of a database or
-of a method is looked for. An archive made on macOS mirrors its own folders
-under @__MACOSX@, with hidden files only, and the mirror could be the one found.
+of a method is looked for.
 -}
 subdirectories :: FilePath -> IO [FilePath]
-subdirectories dir = filterM doesDirectoryExist . map (dir </>) . filter (/= "__MACOSX") =<< listDirectory dir
+subdirectories dir = filterM doesDirectoryExist . map (dir </>) =<< visibleEntries dir
 
 -- | Find all directories containing recognized data files under a root.
 findAllDataDirectories :: FilePath -> IO [FilePath]
@@ -789,7 +785,7 @@ supplierMappingFile = "relink.csv"
 
 -- | What a directory holds that may be a database's files.
 sourceEntries :: FilePath -> IO [FilePath]
-sourceEntries dir = filter (/= supplierMappingFile) <$> listDirectory dir
+sourceEntries dir = filter (/= supplierMappingFile) <$> visibleEntries dir
 
 -- | Count files with data extensions (.spold, .xml, .csv) in a single directory (non-recursive).
 countDataFilesIn :: FilePath -> IO Int
@@ -948,7 +944,7 @@ isColumnarMethodCSV = fileReads (any isLabelRow . take 4 . filter (\l -> not (BS
 -- | Count data files based on format
 countDataFiles :: FilePath -> DatabaseFormat -> IO Int
 countDataFiles d format = do
-    fs <- listDirectoryRecursive d
+    fs <- visibleFiles d
     return $ length $ filter (isDataFile format) fs
   where
     isDataFile SimaProCSV f = ".csv" `isSuffixOf` map toLower f
@@ -960,24 +956,6 @@ countDataFiles d format = do
     isDataFile BrightwayExcel f = ".xlsx" `isSuffixOf` map toLower f
     isDataFile ColumnarCSV f = ".csv" `isSuffixOf` map toLower f
     isDataFile UnknownFormat _ = True
-
-{- | What a directory holds, hidden entries aside: macOS leaves a @._name@
-beside each file it copies, with the extension of the file and none of its content.
--}
-visibleEntries :: FilePath -> IO [FilePath]
-visibleEntries dir = filter ((/= ".") . take 1) <$> listDirectory dir
-
--- | Recursively list all files in a directory
-listDirectoryRecursive :: FilePath -> IO [FilePath]
-listDirectoryRecursive d = do
-    entries <- listDirectory d
-    results <- forM entries $ \entry -> do
-        let path = d </> entry
-        isDir <- doesDirectoryExist path
-        if isDir
-            then listDirectoryRecursive path
-            else return [path]
-    return $ concat results
 
 {- | Detect database format from extracted files or a single file.
 
@@ -1020,7 +998,7 @@ detectDatabaseFormat path = do
 
     filesFormat :: IO DatabaseFormat
     filesFormat = do
-        deep <- filter (/= path </> supplierMappingFile) <$> listDirectoryRecursive path
+        deep <- filter (/= path </> supplierMappingFile) <$> visibleFiles path
         top <- map (path </>) <$> sourceEntries path
         let withExt ext = filter ((== ext) . map toLower . takeExtension)
             hasDeep ext = pure (not (null (withExt ext deep)))

@@ -47,6 +47,7 @@ library
                      , Data.Indexing
                      , Data.JournalFile
                      , Data.CacheFile
+                     , Data.VisibleFiles
                      , Data.Validation
                      , Progress
                      , UnitConversion

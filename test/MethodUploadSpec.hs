@@ -21,6 +21,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (formatToText)
 import Config (MethodConfig (..), MethodOrigin (..))
+import Data.VisibleFiles (listDirectoryRecursive)
 import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
