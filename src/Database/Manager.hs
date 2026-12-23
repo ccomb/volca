@@ -178,6 +178,10 @@ module Database.Manager (
     mapMethodToTablesCached,
     mapMethodSetToTablesCached,
     mapMethodToIndexCached,
+    Standing (..),
+    BuiltFrom (..),
+    TablesKey (..),
+    VersionedCache (..),
 
     -- * Internal (for tests: lowest-level loader, says where the load came from)
     loadDatabaseRawWithCrossDB,
@@ -218,12 +222,12 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import Data.Either (fromRight, isLeft, lefts, partitionEithers, rights)
+import Data.Either (fromRight, isLeft, lefts, partitionEithers)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
-import Data.List (find, intercalate, isPrefixOf, nub, sort, sortOn)
+import Data.List (find, intercalate, isPrefixOf, nub, partition, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
@@ -347,6 +351,7 @@ import Types (
     AllocationKey (..),
     AttributeFallback (..),
     BioFlowDB,
+    BioRow,
     BiosphereFlow (..),
     BlockerReason (..),
     BuildInputs (..),
@@ -427,6 +432,7 @@ import qualified UnitConversion
 import API.Types (BasisDatabase (..), BasisMethods (..), DepLoadResult (..), ParameterValue, ScoreBasis (..), Substitution)
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
+import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
 import Database.Author (editingContext)
 import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
@@ -435,7 +441,7 @@ import Database.History (Carried (..))
 import qualified Database.Journal as Journal
 import Database.RelinkMapping (SupplierMapping (..), mappingAliases, readSupplierMapping)
 import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptSubstitute, admission, admits, linksTo, requiredDatabases, requiredReleases, unmetRequirements)
-import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory, visibleEntries)
+import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
 import ILCD.Common (Indexed (..), unreadLine)
@@ -451,6 +457,7 @@ import Method.ParserSimaPro (isSimaProMethodCSV, parseSimaProMethodCSVBytes)
 import qualified Method.Patch
 import Method.SimaProScoring (SimaProMethodFile (..), simaProCollection)
 import OlcaSchema.ProductKey (productKeys)
+import SimaPro.Parser (ensureUtf8)
 import SynonymDB.Extract (SynonymCandidate (..), extractFromEcoSpold2, extractFromILCDFlows, synonymCandidate)
 import qualified Version
 
@@ -833,7 +840,7 @@ data DatabaseManager = DatabaseManager
     while carrying different CF lists. Invalidated on database/method/synonym
     reload.
     -}
-    , dmMethodTablesCache :: !(TVar (Map (Text, CollectionName, UUID) MethodTables))
+    , dmMethodTablesCache :: !(VersionedCache UUID MethodTables)
     {- ^ Cached LCIA-score lookup tables built from mappings.
     These depend only on (db, collection, method), so building them once per
     triple saves O(n log n) Map constructions on every LCIA call.
@@ -844,22 +851,15 @@ data DatabaseManager = DatabaseManager
     whole collection, shared by every method and database its tables are
     built for, and invalidated with them.
     -}
-    , dmMethodTablesInflight :: !(TVar (Map (Text, CollectionName, UUID) (TMVar (Either SomeException MethodTables))))
-    {- ^ Single-flight slots guarding 'dmMethodTablesCache' builds. The first
-    caller for a key installs an empty 'TMVar' and runs the (expensive) build;
-    concurrent callers, including the load-time warm-up, await that slot
-    instead of each rebuilding the same tables. The slot is removed when the
-    build finishes, so a failed build is retried rather than cached.
-    -}
     , dmMethodMappingInflight :: !(TVar (Map (Text, CollectionName, UUID) (TMVar (Either SomeException [(MethodCF, Maybe Resolution)]))))
     {- ^ Single-flight slots guarding 'dmMethodMappingCache' builds, as
-    'dmMethodTablesInflight' guards the tables: a score arriving while the
+    'vcInflight' guards the tables: a score arriving while the
     load-time warm-up is matching a method awaits that match instead of
     running it a second time beside it.
     -}
-    , dmMethodSetTablesCache :: !(TVar (Map (Text, CollectionName, [UUID]) MethodSetTables))
+    , dmMethodSetTablesCache :: !(VersionedCache [UUID] MethodSetTables)
     {- ^ Cached stacked CF tables for multi-method scoring.
-    Key is (dbName, collection, sortedMethodIds) so subset-arbitrary requests
+    The methods are keyed by their sorted ids, so subset-arbitrary requests
     share cache entries with named-collection ones whenever the method ids
     match within the same collection. Purged together with
     'dmMethodTablesCache' on any reload that invalidates the per-method cache
@@ -1098,9 +1098,8 @@ identityOf x = makeStableName =<< Control.Exception.evaluate x
 
 {- | The loaded database, when @db@ is it read at other parameter values:
 'Database.MatrixBuild.withActivities' changes amounts and keeps the rest by
-identity. The caches keyed by a database's name hold what the loaded database
-gives, so such a request neither fills them with its own amounts nor evicts
-the loaded database's entry.
+identity. The gap index kept under a database's name is the loaded database's,
+so such a request neither fills it with its own amounts nor evicts it.
 -}
 loadedAtDefaults :: DatabaseManager -> Text -> Database -> IO (Maybe Database)
 loadedAtDefaults manager dbName db = do
@@ -1111,6 +1110,93 @@ loadedAtDefaults manager dbName db = do
             sameVersion <- (==) <$> identityOf (dbBiosphereOrder base) <*> identityOf (dbBiosphereOrder db)
             sameObject <- (==) <$> identityOf base <*> identityOf db
             pure (if sameVersion && not sameObject then Just base else Nothing)
+
+{- | Whether a request holds the version of a database loaded under its name, or
+one an edit replaced since the request took it.
+-}
+data Standing = AsLoaded | Superseded
+    deriving stock (Eq, Ord, Show)
+
+{- | A value indexed by the rows and columns of one version of a database, with
+that version. The rows' identity stands for it: every rebuild makes them anew,
+and a reading at other parameter values keeps them ('loadedAtDefaults').
+Comparing them by value would not do, as an edit that only moves a process to
+another place leaves them equal.
+-}
+data BuiltFrom a = BuiltFrom !(StableName (V.Vector BioRow)) !a
+
+-- | What cached tables answer for. The methods are one identifier, or the sorted ones of a set.
+data TablesKey k = TablesKey
+    { tkDatabase :: !Text
+    , tkCollection :: !CollectionName
+    , tkStanding :: !Standing
+    , tkMethods :: !k
+    }
+    deriving stock (Eq, Ord)
+
+{- | Tables read at the rows and columns of the version they were built from,
+with the slots guarding their builds. The first caller for a key installs an
+empty 'TMVar' and runs the (expensive) build; concurrent callers, including the
+load-time warm-up, await that slot instead of each rebuilding the same tables.
+The slot is removed when the build finishes, so a failed build is retried
+rather than cached. The two are purged together ('keepTables'): a purge that
+takes the slot of a running build keeps its result out of the cache.
+-}
+data VersionedCache k a = VersionedCache
+    { vcBuilt :: !(TVar (Map (TablesKey k) (BuiltFrom a)))
+    , vcInflight :: !(TVar (Map (TablesKey k) (TMVar (Either SomeException (BuiltFrom a)))))
+    }
+
+newVersionedCache :: IO (VersionedCache k a)
+newVersionedCache = VersionedCache <$> newTVarIO M.empty <*> newTVarIO M.empty
+
+-- | Purge the tables, built or being built, whose key fails the test.
+keepTables :: (TablesKey k -> Bool) -> VersionedCache k a -> STM ()
+keepTables kept cache = do
+    modifyTVar' (vcBuilt cache) (M.filterWithKey (const . kept))
+    modifyTVar' (vcInflight cache) (M.filterWithKey (const . kept))
+
+-- | Tables to serve from a cache, and how to build them where it has none.
+data TablesAsked k a = TablesAsked
+    { taCache :: !(VersionedCache k a)
+    , taCollection :: !CollectionName
+    , taMethods :: ![Method]
+    , taKey :: !k
+    , taBuild :: !(Database -> IO a)
+    }
+
+{- | Cached tables, served only to the version of the database they were built
+from. Versions an edit replaced share an entry apart, holding the last one
+asked for: a long request that outlives an edit neither reads the edited
+database's tables nor leaves it its own, and builds them again only when
+another replaced version asked in between. That entry is built from the
+request's own database, at the parameter values it reads.
+-}
+servedToItsVersion :: (Ord k) => DatabaseManager -> Text -> Database -> TablesAsked k a -> IO a
+servedToItsVersion manager dbName db asked = do
+    version <- identityOf (dbBiosphereOrder db)
+    loaded <- fmap ldDatabase <$> getDatabase manager dbName
+    loadedVersion <- traverse (identityOf . dbBiosphereOrder) loaded
+    let (standing, base) = case loaded of
+            Just current | loadedVersion == Just version -> (AsLoaded, current)
+            Just _ -> (Superseded, db)
+            Nothing -> (AsLoaded, db)
+        cache = taCache asked
+        key = TablesKey{tkDatabase = dbName, tkCollection = taCollection asked, tkStanding = standing, tkMethods = taKey asked}
+    cached <- M.lookup key <$> readTVarIO (vcBuilt cache)
+    case cached of
+        Just (BuiltFrom builtFrom tables) | builtFrom == version -> pure tables
+        _ -> do
+            BuiltFrom builtFrom tables <-
+                singleFlight
+                    (vcInflight cache)
+                    key
+                    (cacheIfCurrent manager (taCollection asked) (taMethods asked) . modifyTVar' (vcBuilt cache) . M.insert key)
+                    (BuiltFrom version <$> (Control.Exception.evaluate =<< taBuild asked base))
+            if builtFrom == version
+                then pure tables
+                else -- The build joined was started before an edit: ask again, its slot is free now.
+                    servedToItsVersion manager dbName db asked
 
 {- | The name of a method collection. A newtype because it travels next to a
 database name, of the same type, through every cache lookup below: swapped,
@@ -1203,20 +1289,19 @@ readMethodMappings manager dbName collection db method = do
 
 -- | Cached prepared CF tables: built once per (db, method), reused across inventories.
 mapMethodToTablesCached :: DatabaseManager -> Text -> CollectionName -> Database -> Method -> IO MethodTables
-mapMethodToTablesCached manager dbName collection db method = do
-    let key = (dbName, collection, methodId method)
-    cache <- readTVarIO (dmMethodTablesCache manager)
-    weighedFor db =<< case M.lookup key cache of
-        Just tables -> pure tables
-        Nothing -> do
-            base <- fromMaybe db <$> loadedAtDefaults manager dbName db
-            -- Single-flight: the expensive build runs once per key even under a
-            -- concurrent panel request + load-time warm-up racing on it.
-            singleFlight
-                (dmMethodTablesInflight manager)
-                key
-                (cacheIfCurrent manager collection [method] . modifyTVar' (dmMethodTablesCache manager) . M.insert key)
-                (buildMethodTablesFor manager dbName collection base method)
+mapMethodToTablesCached manager dbName collection db method =
+    weighedFor db
+        =<< servedToItsVersion
+            manager
+            dbName
+            db
+            TablesAsked
+                { taCache = dmMethodTablesCache manager
+                , taCollection = collection
+                , taMethods = [method]
+                , taKey = methodId method
+                , taBuild = \base -> buildMethodTablesFor manager dbName collection base method
+                }
 
 {- | The tables with regionalized weights summed over this database's biosphere:
 as cached when they were, summed again when the request reads the database at
@@ -1490,30 +1575,34 @@ warmMethodTables manager dbName = void $ forkIO $ withLogScope dbName $ do
 broadcasts into a dense matrix when none of the methods are regionalized.
 -}
 mapMethodSetToTablesCached :: DatabaseManager -> Text -> CollectionName -> Database -> [Method] -> IO MethodSetTables
-mapMethodSetToTablesCached manager dbName collection db methods = do
-    -- Canonical key = (dbName, collection, sorted methodIds). Stable regardless
-    -- of input ordering so subset-arbitrary requests don't fragment the cache.
-    let sortedMethods = sortOn methodId methods
-        key = (dbName, collection, map methodId sortedMethods)
-    cache <- readTVarIO (dmMethodSetTablesCache manager)
-    case M.lookup key cache of
-        Just mst -> setWeighedFor mst
-        Nothing -> do
-            -- mapConcurrently here parallelizes the per-method 'MethodTables'
-            -- build across the whole collection. On first request for a
-            -- method set, this concretely parallelizes the expensive
-            -- regionalized 'fillRegionalActivityWeights' walks (one per
-            -- regio method × biosphere-triple stream). For EF 3.1 (5 regio
-            -- methods over agribalyse) this trades a ~110s sequential warm-up
-            -- for a ~25-30s parallel one. Concurrent cache writes on the
-            -- per-method cache are idempotent under STM (last write wins,
-            -- same value).
-            base <- fromMaybe db <$> loadedAtDefaults manager dbName db
-            tables <- mapConcurrently (mapMethodToTablesCached manager dbName collection base) sortedMethods
-            let !mst = buildMethodSetTables (zip sortedMethods tables)
-            atomically $ cacheIfCurrent manager collection sortedMethods (modifyTVar' (dmMethodSetTablesCache manager) (M.insert key mst))
-            setWeighedFor mst
+mapMethodSetToTablesCached manager dbName collection db methods =
+    setWeighedFor
+        =<< servedToItsVersion
+            manager
+            dbName
+            db
+            TablesAsked
+                { taCache = dmMethodSetTablesCache manager
+                , taCollection = collection
+                , taMethods = sortedMethods
+                , taKey = map methodId sortedMethods
+                , taBuild = stacked
+                }
   where
+    -- Stable regardless of input ordering, so subset-arbitrary requests don't fragment the cache.
+    sortedMethods :: [Method]
+    sortedMethods = sortOn methodId methods
+    -- mapConcurrently here parallelizes the per-method 'MethodTables'
+    -- build across the whole collection. On first request for a
+    -- method set, this concretely parallelizes the expensive
+    -- regionalized 'fillRegionalActivityWeights' walks (one per
+    -- regio method × biosphere-triple stream). For EF 3.1 (5 regio
+    -- methods over agribalyse) this trades a ~110s sequential warm-up
+    -- for a ~25-30s parallel one.
+    stacked :: Database -> IO MethodSetTables
+    stacked base = do
+        tables <- mapConcurrently (mapMethodToTablesCached manager dbName collection base) sortedMethods
+        pure (buildMethodSetTables (zip sortedMethods tables))
     -- Only the regional half reads the weights; the broadcast matrix holds for any amounts.
     setWeighedFor :: MethodSetTables -> IO MethodSetTables
     setWeighedFor mst = do
@@ -1583,11 +1672,10 @@ Also drops the merged flow/unit snapshots: both caches depend on the loaded-DB s
 clearMethodMappingCache :: DatabaseManager -> IO ()
 clearMethodMappingCache manager = atomically $ do
     writeTVar (dmMethodMappingCache manager) M.empty
-    writeTVar (dmMethodTablesCache manager) M.empty
+    keepTables (const False) (dmMethodTablesCache manager)
     writeTVar (dmMethodVocabularyCache manager) M.empty
-    writeTVar (dmMethodTablesInflight manager) M.empty
     writeTVar (dmMethodMappingInflight manager) M.empty
-    writeTVar (dmMethodSetTablesCache manager) M.empty
+    keepTables (const False) (dmMethodSetTablesCache manager)
     writeTVar (dmMethodIndexCache manager) M.empty
     writeTVar (dmMergedFlowMetadataCache manager) M.empty
     writeTVar (dmMergedUnitConfigCache manager) Nothing
@@ -1602,10 +1690,9 @@ key already carries the collection it was built from.
 clearMethodCachesFor :: DatabaseManager -> CollectionName -> IO ()
 clearMethodCachesFor manager collection = atomically $ do
     modifyTVar' (dmMethodMappingCache manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodTablesCache manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodTablesInflight manager) (M.filterWithKey keep)
+    keepTables ((/= collection) . tkCollection) (dmMethodTablesCache manager)
     modifyTVar' (dmMethodMappingInflight manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodSetTablesCache manager) (M.filterWithKey keep)
+    keepTables ((/= collection) . tkCollection) (dmMethodSetTablesCache manager)
     modifyTVar' (dmMethodIndexCache manager) (M.filterWithKey keep)
     modifyTVar' (dmMethodVocabularyCache manager) (M.delete collection)
   where
@@ -1625,10 +1712,9 @@ clearMethodMappingCacheForDb manager dbName = atomically $ do
     let stale = dependentsClosure loaded dbName
         keep (dn, _, _) _ = not (S.member dn stale)
     modifyTVar' (dmMethodMappingCache manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodTablesCache manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodTablesInflight manager) (M.filterWithKey keep)
+    keepTables ((`S.notMember` stale) . tkDatabase) (dmMethodTablesCache manager)
     modifyTVar' (dmMethodMappingInflight manager) (M.filterWithKey keep)
-    modifyTVar' (dmMethodSetTablesCache manager) (M.filterWithKey keep)
+    keepTables ((`S.notMember` stale) . tkDatabase) (dmMethodSetTablesCache manager)
     modifyTVar' (dmMethodIndexCache manager) (M.filterWithKey keep)
     modifyTVar' (dmFlowClosureCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
     modifyTVar' (dmGapIndexCache manager) (M.filterWithKey (\dn _ -> not (S.member dn stale)))
@@ -1923,11 +2009,10 @@ newManager ManagerSeed{..} = do
     availableEnergyDensitiesVar <- byName (rdsEnergyDensities msRefData)
     loadedEnergyDensitiesVar <- newTVarIO M.empty
     methodMappingCacheVar <- newTVarIO M.empty
-    methodTablesCacheVar <- newTVarIO M.empty
+    methodTablesCache <- newVersionedCache
     methodVocabularyCacheVar <- newTVarIO M.empty
-    methodTablesInflightVar <- newTVarIO M.empty
     methodMappingInflightVar <- newTVarIO M.empty
-    methodSetTablesCacheVar <- newTVarIO M.empty
+    methodSetTablesCache <- newVersionedCache
     methodIndexCacheVar <- newTVarIO M.empty
     mergedFlowMetadataCacheVar <- newTVarIO M.empty
     mergedSynonymCacheVar <- newTVarIO Nothing
@@ -1964,11 +2049,10 @@ newManager ManagerSeed{..} = do
             , dmGeographies = msGeographies
             , dmLocationHierarchy = hierarchyFromGeographies msGeographies
             , dmMethodMappingCache = methodMappingCacheVar
-            , dmMethodTablesCache = methodTablesCacheVar
+            , dmMethodTablesCache = methodTablesCache
             , dmMethodVocabularyCache = methodVocabularyCacheVar
-            , dmMethodTablesInflight = methodTablesInflightVar
             , dmMethodMappingInflight = methodMappingInflightVar
-            , dmMethodSetTablesCache = methodSetTablesCacheVar
+            , dmMethodSetTablesCache = methodSetTablesCache
             , dmMethodIndexCache = methodIndexCacheVar
             , dmChemSynonyms = msChemSynonyms
             , dmSubstanceEdges = msSubstanceEdges
@@ -5800,6 +5884,8 @@ data ParsedMethodFiles = ParsedMethodFiles
     , pmfCsvFileCount :: !Int
     , pmfJsonMethods :: ![Method]
     , pmfErrors :: ![String]
+    , pmfEncodings :: ![Text]
+    -- ^ the tabular CSVs whose characters were converted, which their text cannot confirm
     }
 
 -- | Load the methods a MethodConfig names, from the binary or from disk.
@@ -5929,7 +6015,7 @@ readMethodPath packageMethod path = runExceptT $ do
         pure
             MethodRead
                 { mrCollection = collection
-                , mrWarnings = leftOut <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
+                , mrWarnings = leftOut <> map ("  " <>) scoringWarnings <> pmfEncodings parsed <> map T.pack (parseFailures parsed)
                 , mrSynonyms = synonymCandidate (extractFromILCDFlows (cfByUUID flows))
                 }
     {- What the path turned out to hold. A bare method file carries its own CFs
@@ -6036,12 +6122,7 @@ readMethodPath packageMethod path = runExceptT $ do
         xmlResults <- forM (mfXml files) $ \f ->
             first (namedBy f) <$> Method.Parser.parseMethodFileWithFlows flowInfo (dir </> f)
         -- Split CSV files into SimaPro method exports and tabular CSVs
-        csvResults <- forM (mfCsv files) $ \f -> do
-            bytes <- stripBOM <$> BS.readFile (dir </> f)
-            pure . first (namedBy f) $
-                if isSimaProMethodCSV bytes
-                    then fmap Left (parseSimaProMethodCSVBytes bytes)
-                    else fmap Right (parseMethodCSVBytes bytes)
+        csvFiles <- forM (mfCsv files) $ \f -> (,) f . stripBOM <$> BS.readFile (dir </> f)
         {- openLCA JSON-LD ImpactCategory files (carries optional regionalized
         CFs). Only files that actually carry @type=ImpactCategory are parsed;
         others are skipped silently since arbitrary .json files can sit
@@ -6053,16 +6134,23 @@ readMethodPath packageMethod path = runExceptT $ do
                     then Just (first (namedBy f) (OlcaSchema.parseOlcaImpactCategoryBytes bytes))
                     else Nothing
         let (xmlErrs, xmlMethods) = partitionEithers xmlResults
-            (csvErrs, csvOks) = partitionEithers csvResults
+            (simaProFiles, tableFiles) = partition (isSimaProMethodCSV . snd) csvFiles
+            (simaProErrs, simaProMethods) = partitionEithers [first (namedBy f) (parseSimaProMethodCSVBytes bytes) | (f, bytes) <- simaProFiles]
+            (tableErrs, tables) = partitionEithers [first (namedBy f) (parseMethodCSVBytes (ensureUtf8 bytes)) | (f, bytes) <- tableFiles]
             (jsonErrs, jsonMethods) = partitionEithers (catMaybes jsonResults)
         pure
             ParsedMethodFiles
                 { pmfXmlMethods = xmlMethods
-                , pmfCsvCollections = lefts csvOks
-                , pmfCsvMethods = concat (rights csvOks)
-                , pmfCsvFileCount = length csvOks
+                , pmfCsvCollections = simaProMethods
+                , pmfCsvMethods = concat tables
+                , pmfCsvFileCount = length simaProMethods + length tables
                 , pmfJsonMethods = jsonMethods
-                , pmfErrors = xmlErrs ++ csvErrs ++ jsonErrs
+                , pmfErrors = xmlErrs ++ simaProErrs ++ tableErrs ++ jsonErrs
+                , pmfEncodings =
+                    [ "  " <> T.pack f <> " holds Windows-1252 characters, which are converted: check the accented letters and the dashes of its names"
+                    | (f, bytes) <- tableFiles
+                    , ensureUtf8 bytes /= bytes
+                    ]
                 }
 
     {- Merge: SimaPro CSVs are whole method files, tabular CSVs are [Method].
@@ -6130,7 +6218,7 @@ readOlcaPackageMethod wanted root = do
     PackageMethods unreadable methods <- readPackageMethods root
     let leftOut = map ("  method file left out, " <>) unreadable
     sayingOnFailure leftOut . runExceptT $ do
-        method <- except (OlcaSchema.choosePackageMethod wanted methods)
+        method <- except (OlcaSchema.choosePackageMethod wanted unreadable methods)
         categories <- forM (OlcaSchema.oimCategories method) $ \c -> do
             let file = root </> "lcia_categories" </> T.unpack c <> ".json"
                 named = "\"" <> OlcaSchema.oimName method <> "\" names category " <> c
@@ -6138,11 +6226,14 @@ readOlcaPackageMethod wanted root = do
             unless present $ throwE (named <> ", which the package does not hold")
             bytes <- liftIO (BS.readFile file)
             except (first (\e -> named <> ", which could not be read: " <> T.pack e) (OlcaSchema.parseOlcaImpactCategoryBytes bytes))
-        cas <- liftIO $ fmap (M.fromList . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
-            let file = root </> "flows" </> UUID.toString u <> ".json"
+        (unreadFlows, cas) <- liftIO $ fmap (partitionEithers . catMaybes) . forM (OlcaSchema.flowsWithoutCas categories) $ \u -> do
+            let name = UUID.toString u <> ".json"
+                file = root </> "flows" </> name
             present <- doesFileExist file
-            if present then Just . (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file else pure Nothing
-        let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas cas) categories) [] (OlcaSchema.oimNWSets method))
+            if present
+                then Just . bimap (\e -> T.pack (name <> ": " <> e)) (u,) . OlcaSchema.parseOlcaFlowCas <$> BS.readFile file
+                else pure Nothing
+        let (collection, warnings) = simaProCollection (SimaProMethodFile (map (OlcaSchema.withFlowCas (M.fromList cas)) categories) [] (OlcaSchema.oimNWSets method))
         liftIO . reportProgress Info $
             "  Read \""
                 <> T.unpack (OlcaSchema.oimName method)
@@ -6151,7 +6242,7 @@ readOlcaPackageMethod wanted root = do
                 <> " categories, "
                 <> show (length (Method.Types.mcScoringSets collection))
                 <> " scoring set(s)"
-        pure (MethodRead collection (leftOut <> map ("  " <>) warnings) Nothing)
+        pure (MethodRead collection (leftOut <> map ("  flow file not read, so its factors carry no CAS number: " <>) unreadFlows <> map ("  " <>) warnings) Nothing)
 
 -- | The method files of an openLCA package.
 data PackageMethods = PackageMethods

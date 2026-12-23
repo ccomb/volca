@@ -21,6 +21,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (formatToText)
 import Config (MethodConfig (..), MethodOrigin (..))
+import Data.VisibleFiles (listDirectoryRecursive)
 import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
@@ -153,6 +154,16 @@ spec = do
                 `shouldReturn` ( Right ()
                                , ["flowers/WARNING.txt", "flowers/lily.xml", "flowers/peony.xml", "flowers/rose.xml", "flowers/rose.zip__WARNING.txt"]
                                )
+
+        -- Renamed after its archive, a hidden file would no longer be one.
+        it "leaves out the hidden files of the archives inside" $
+            unpacked
+                ( zipped
+                    [ ("a.zip", zipped [("process.xml", "<a/>"), ("._process.xml", "a")])
+                    , ("b.zip", zipped [("process.xml", "<b/>"), ("._process.xml", "b")])
+                    ]
+                )
+                `shouldReturn` (Right (), ["b.zip__process.xml", "process.xml"])
 
         it "leaves an inner archive that will not extract as it was" $
             unpacked (zipped [("broken.zip", "not a zip"), ("data.xml", "<data/>")])
@@ -322,6 +333,19 @@ spec = do
                 BL.writeFile (tmp </> "._table.csv") "\0\5\22\7"
                 read' <- loadMethodCollectionFromConfig NoCache (bareConfig tmp)
                 fmap mrWarnings read' `shouldBe` Right []
+
+        it "converts a method table saved in Windows-1252 and says so, and nothing of one in UTF-8" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                let path = tmp </> "table.csv"
+                    converted = ["  table.csv holds Windows-1252 characters, which are converted: check the accented letters and the dashes of its names"]
+                    readingOf name = do
+                        BL.writeFile path (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", name <> ";air;1.5"])
+                        fmap (\r -> (concatMap (map mcfFlowName . methodFactors) (mcMethods (mrCollection r)), mrWarnings r))
+                            <$> loadMethodCollectionFromConfig NoCache (bareConfig path)
+                readingOf "Ac\xE9tone \x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                -- An earlier conversion left the dash as a control character, in valid UTF-8.
+                readingOf "Ac\xC3\xA9tone \xC2\x96 pur" >>= (`shouldBe` Right (["Ac\233tone \8211 pur"], converted))
+                readingOf "Ac\xC3\xA9tone" >>= (`shouldBe` Right (["Ac\233tone"], []))
 
         it "reports an existing file of unsupported type as such, not as missing" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do

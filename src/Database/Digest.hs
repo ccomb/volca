@@ -19,7 +19,7 @@ import qualified Data.Text.Encoding as T
 import System.Directory (doesDirectoryExist)
 import System.FilePath (makeRelative, splitDirectories, (</>))
 
-import Database.Upload (listDirectoryRecursive)
+import Data.VisibleFiles (listDirectoryRecursive)
 
 {- | A file: the digest of its bytes. A directory: the digest of the listing
 @sha256sum@ prints for its files, their paths relative to it and sorted byte

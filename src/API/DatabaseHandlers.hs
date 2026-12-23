@@ -144,7 +144,7 @@ import Network.HTTP.Types.URI (urlEncode)
 import Progress (ProgressLevel (Warning), reportProgress)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
-import System.Directory (doesDirectoryExist, listDirectory)
+import System.Directory (doesDirectoryExist)
 import qualified System.Directory
 import System.FilePath (takeDirectory, takeExtension, (</>))
 import System.IO (hClose, openBinaryTempFile)
@@ -254,6 +254,7 @@ import Data.Traversable (for)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import Data.VisibleFiles (visibleEntries, visibleFiles)
 import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
@@ -410,7 +411,6 @@ import Database.Upload (
     formatDisplayText,
     handleUpload,
     isOlcaMethodPackage,
-    listDirectoryRecursive,
     parseWritableFormat,
     slugify,
     writableKeyword,
@@ -1564,7 +1564,7 @@ flowTargetOf manager configs units like = case like of
                     pkg <- readPackage resolved
                     pure (flowTargetFromPackage name <$> factors <*> pkg)
                 | folder -> do
-                    csvs <- filter ((== ".csv") . map toLower . takeExtension) <$> listDirectory resolved
+                    csvs <- filter ((== ".csv") . map toLower . takeExtension) <$> visibleEntries resolved
                     case csvs of
                         [one] -> readFile' (resolved </> one)
                         _ -> pure (Left "a folder of flows holds an openLCA package, or one CSV SimaPro wrote")
@@ -2579,7 +2579,7 @@ factors, or a sentence on each workbook that does not open, which may be one.
 -}
 findFactorTable :: FilePath -> IO (Either [Text] Workbook)
 findFactorTable uploadDir = do
-    files <- listDirectoryRecursive uploadDir
+    files <- visibleFiles uploadDir
     firstFactorTable [f | f <- files, map toLower (takeExtension f) == ".xlsx"]
   where
     firstFactorTable :: [FilePath] -> IO (Either [Text] Workbook)

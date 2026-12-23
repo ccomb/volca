@@ -37,6 +37,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import Data.VisibleFiles (visibleEntries)
 
 import Data.Indexing (groupInOrder)
 import EcoSpold.Parser1 (generateUnitUUID)
@@ -49,7 +50,7 @@ import qualified OlcaSchema.Package as P
 import OlcaSchema.Parser (compartmentOf, flowUnit, referenceUnits)
 import SimaPro.Parser (generateFlowUUID, normalizeSimaProCompartment)
 import SimaPro.Substances (SimaProSubstance (..), SubstanceList (..), UnreadSection (..))
-import System.Directory (doesDirectoryExist, listDirectory)
+import System.Directory (doesDirectoryExist)
 import System.FilePath (takeExtension, (</>))
 import Types (BiosphereFlow (..), Compartment (..), Database (..), Medium, Unit (..), UnitDB, mediumText, parseMedium)
 import UnitConversion (UnitConfig, isKnownUnit)
@@ -116,7 +117,7 @@ readPackageFactors :: FilePath -> IO (Either Text (M.Map UUID FactorRow))
 readPackageFactors dir = do
     let folder = dir </> "lcia_categories"
     present <- doesDirectoryExist folder
-    files <- if present then sort . filter ((== ".json") . takeExtension) <$> listDirectory folder else pure []
+    files <- if present then sort . filter ((== ".json") . takeExtension) <$> visibleEntries folder else pure []
     foldM (add folder) (Right M.empty) files
   where
     add :: FilePath -> Either Text (M.Map UUID FactorRow) -> FilePath -> IO (Either Text (M.Map UUID FactorRow))
