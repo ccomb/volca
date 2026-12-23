@@ -11,6 +11,7 @@ import Control.Concurrent.Async (wait, withAsync)
 import Control.Concurrent.STM (atomically, modifyTVar', newEmptyTMVarIO, putTMVar)
 import Control.Exception (evaluate)
 import qualified Data.Map.Strict as M
+import Data.Text (Text)
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import System.Mem.StableName (makeStableName)
@@ -19,12 +20,13 @@ import Test.Hspec
 
 import Config (defaultConfig)
 import qualified Database.Manager as DM
+import Database.Rebuild (deleteActivities)
 import Method.Mapping (MethodSetEntry (..), MethodSetTables (..), MethodTables, mtRegionalActivityWeights, rawWeights)
 import Method.Types (Method (..))
 import Types
 
-import CrossDBRegionalLCIAFixture (mkDB, mkUUID, regionalMappings)
-import TestHelpers (install)
+import CrossDBRegionalLCIAFixture (flowUUID, kgUnit, mkDB, mkUUID, prodUUID, regionalMappings)
+import TestHelpers (install, reference)
 
 collection :: DM.CollectionName
 collection = DM.CollectionName "EF-3.1"
@@ -47,8 +49,29 @@ same rows, same columns, same amounts, so nothing but which version they are
 tells the two apart.
 -}
 inFrance, inGermany :: Database
-inFrance = mkDB 1 ["FR"] [(0, 1)]
-inGermany = mkDB 1 ["DE"] [(0, 1)]
+inFrance = located "FR"
+inGermany = located "DE"
+
+{- | A process emitting one kilogram at a place, put through the rebuild every
+edit goes through: that rebuild is what tells one version from the next.
+-}
+located :: Text -> Database
+located place = either (error . show) id (deleteActivities [] base{dbActivities = V.map emitting (dbActivities base)})
+  where
+    base = mkDB 1 [place] []
+    emitting activity = activity{activityLines = packExchanges [(reference (prodUUID 1)){techUnitId = unitId kgUnit}, oneKilogram]}
+    oneKilogram =
+        BiosphereExchange
+            { bioFlowId = flowUUID
+            , bioAmount = 1
+            , bioUnitId = unitId kgUnit
+            , bioDirection = Emission
+            , bioLocation = LocationNone
+            , bioComment = Nothing
+            , bioPedigree = Nothing
+            , bioFormula = Nothing
+            , bioSpread = Nothing
+            }
 
 weightsOf :: MethodTables -> Maybe [Double]
 weightsOf = fmap (U.toList . rawWeights) . mtRegionalActivityWeights
