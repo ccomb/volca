@@ -50,7 +50,7 @@ import System.FilePath (takeDirectory, (</>))
 import qualified Xeno.SAX as X
 
 import EcoSpold.Common (bsToText, decodeXmlEntitiesFull, distributeFiles, isElement)
-import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile)
+import ILCD.Common (Claimed (..), Indexed (..), latestByUUID, listXMLFiles, readILCDFile, unreadLine)
 import Method.Types (Compartment (..))
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (Cas, readCas)
@@ -81,7 +81,9 @@ resolveFlowDirectory methodDir = do
     exists <- doesDirectoryExist flowsDir
     return $ if exists then Just flowsDir else Nothing
 
-{- | Parse all flow XMLs in a directory, returning UUID → ILCDFlowInfo map.
+{- | Parse all flow XMLs in a directory, returning UUID → ILCDFlowInfo map,
+or the refusal naming the files that do not read: the inventories would be
+computed without those flows.
   Uses a zstd-compressed cache to skip re-parsing on subsequent startups.
   Falls back to worker-based parallel parsing on cache miss.
 -}
@@ -92,11 +94,11 @@ parseFlowDirectory dir = do
     -- what that read said as well: a file a newer version superseded is named
     -- on every start, not only on the one that happened to build the cache.
     mapM_ (mapM_ (reportProgress Warning . T.unpack) . cfSuperseded) outcome
-    return (fmap cfByUUID outcome)
+    return (outcome >>= \flows -> maybe (Right (cfByUUID flows)) Left (unreadLine (cfUnread flows)))
 
 {- | 'parseFlowDirectory' handing back the lines about superseded files where
-it reports them, for a caller that keeps what a read said along with what it
-gave.
+it reports them, and the files that do not read where it refuses, for a caller
+that keeps what a read said along with what it gave.
 -}
 readFlowDirectory :: FilePath -> IO (Either Text CachedFlows)
 readFlowDirectory dir = do
@@ -106,7 +108,9 @@ readFlowDirectory dir = do
         Just flows -> return (Right flows)
         Nothing -> do
             parsed <- parseFlowDirectoryFresh dir
-            mapM_ (saveFlowCache cacheFile) parsed
+            -- Repairing a file in place leaves the directory's date as it was,
+            -- so a cache kept now would go on saying the file does not read.
+            forM_ parsed $ \flows -> when (null (cfUnread flows)) $ saveFlowCache cacheFile flows
             return parsed
 
 {- | Parse all flow XMLs from scratch using worker-based parallelism.
@@ -124,27 +128,26 @@ parseFlowDirectoryFresh dir = do
     outcome <- latestByUUID (concat workerResults)
     case outcome of
         Left err -> return (Left err)
-        Right indexed -> return (Right (CachedFlows (ixByUUID indexed) (ixSuperseded indexed)))
+        Right indexed -> return (Right (CachedFlows (ixByUUID indexed) (ixSuperseded indexed) (ixUnread indexed)))
   where
-    parseWorker :: [FilePath] -> IO [Claimed ILCDFlowInfo]
-    parseWorker paths = do
-        results <- mapM parseOneFile paths
-        return [Claimed path uuid info | (path, Just (uuid, info)) <- results]
-    parseOneFile :: FilePath -> IO (FilePath, Maybe (UUID, ILCDFlowInfo))
+    parseWorker :: [FilePath] -> IO [Either FilePath (Claimed ILCDFlowInfo)]
+    parseWorker = mapM parseOneFile
+    parseOneFile :: FilePath -> IO (Either FilePath (Claimed ILCDFlowInfo))
     parseOneFile path = do
         bytes <- readILCDFile path
         -- Parsed here and not where the result is used, or the whole directory
         -- would be parsed on whichever thread first looks at the list, with
         -- every file's bytes held until it does.
         parsed <- evaluate (force (parseFlowXML bytes))
-        return (path, parsed)
+        return (maybe (Left path) (Right . uncurry (Claimed path)) parsed)
 
-{- | What a flows directory read comes to: one flow per UUID, and the lines
-about the files a newer version superseded.
+{- | What a flows directory read comes to: one flow per UUID, the lines about
+the files a newer version superseded, and the files that do not read.
 -}
 data CachedFlows = CachedFlows
     { cfByUUID :: !(M.Map UUID ILCDFlowInfo)
     , cfSuperseded :: ![Text]
+    , cfUnread :: ![FilePath]
     }
     deriving (Generic, NFData, Store)
 
@@ -155,10 +158,11 @@ directory read learnt to arbitrate between two files holds a flow that was
 picked by the machine's core count, and it must not be read back as though the
 arbitration had happened; one written before the categories openLCA writes for
 SimaPro's flows were read holds those flows without a compartment; one written
-before a flow's CAS was told apart from a text that is not one holds it as text.
+before a flow's CAS was told apart from a text that is not one holds it as text;
+one written before a file that does not read was named may lack flows unsaid.
 -}
 flowCacheFile :: FilePath -> FilePath
-flowCacheFile dir = dir </> ".volca.flows.v4.cache.zst"
+flowCacheFile dir = dir </> ".volca.flows.v5.cache.zst"
 
 {- | The flows the cache keeps, when it is there and no older than the
 directory; otherwise the log says why it is not used, and the directory is read.
@@ -180,7 +184,7 @@ loadFlowCache cacheFile dir = do
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst"] $ \name -> do
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst", ".volca.flows.v4.cache.zst"] $ \name -> do
         let old = dir </> name
         stale <- doesFileExist old
         when stale $

@@ -229,7 +229,7 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToParamSchema, ToSchema (..), enum_, type_)
 import Data.Ord (Down (..))
 import qualified Data.Set as S
@@ -435,7 +435,7 @@ import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptS
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
-import ILCD.Common (Indexed (..))
+import ILCD.Common (Indexed (..), unreadLine)
 import ILCD.Parser (FlowClass (..), classifyFlowType, propertyReferenceUnits)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
 import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..))
@@ -5914,7 +5914,8 @@ readMethodPath packageMethod path = runExceptT $ do
         flows <- ExceptT $ flowDefinitionsFor source (mfDirectory files)
         properties <- ExceptT $ propertyUnitsFor source (mfDirectory files)
         parsed <- liftIO $ parseMethodFiles (cfByUUID flows) files
-        (read', scoringWarnings) <- ExceptT $ sayingOnFailure (cfSuperseded flows) (pure (collectionOf parsed))
+        let leftOut = cfSuperseded flows <> ixSuperseded properties <> maybeToList (unreadLine (cfUnread flows <> ixUnread properties))
+        (read', scoringWarnings) <- ExceptT $ sayingOnFailure leftOut (pure (collectionOf parsed))
         let collection =
                 read'
                     { mcFlowUnits = flowUnitsOf parsed (cfByUUID flows) (ixByUUID properties)
@@ -5925,7 +5926,7 @@ readMethodPath packageMethod path = runExceptT $ do
         pure
             MethodRead
                 { mrCollection = collection
-                , mrWarnings = cfSuperseded flows <> ixSuperseded properties <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
+                , mrWarnings = leftOut <> map ("  " <>) scoringWarnings <> map T.pack (parseFailures parsed)
                 , mrSynonyms = synonymCandidate (extractFromILCDFlows (cfByUUID flows))
                 }
     {- What the path turned out to hold. A bare method file carries its own CFs
@@ -5983,15 +5984,16 @@ readMethodPath packageMethod path = runExceptT $ do
 
     {- Scanning a coincidental neighbouring flows/ would parse unrelated flow
     XMLs and register foreign synonyms under this collection's name, so only a
-    real ILCD directory is looked at. Gives the definitions, and the lines
-    about the files a newer version superseded. -}
+    real ILCD directory is looked at. Gives the definitions, the lines about
+    the files a newer version superseded, and the files that do not read: a
+    method scores without them, so they are named, not refused. -}
     flowDefinitionsFor :: MethodSource -> FilePath -> IO (Either Text CachedFlows)
-    flowDefinitionsFor (BareMethodFile _) _ = pure (Right (CachedFlows M.empty []))
+    flowDefinitionsFor (BareMethodFile _) _ = pure (Right (CachedFlows M.empty [] []))
     flowDefinitionsFor (MethodDirectory _) dir =
         FlowResolver.resolveFlowDirectory dir >>= \case
             Nothing -> do
                 reportProgress Info "  No flows/ directory found, using shortDescription fallback"
-                pure (Right (CachedFlows M.empty []))
+                pure (Right (CachedFlows M.empty [] []))
             Just flowsDir -> do
                 reportProgress Info $ "  Loading ILCD flow XMLs from: " <> flowsDir
                 outcome <- FlowResolver.readFlowDirectory flowsDir
@@ -6000,9 +6002,9 @@ readMethodPath packageMethod path = runExceptT $ do
 
     -- Each flow property's reference unit, from the package that holds the flows/ read.
     propertyUnitsFor :: MethodSource -> FilePath -> IO (Either Text (Indexed Text))
-    propertyUnitsFor (BareMethodFile _) _ = pure (Right (Indexed M.empty []))
+    propertyUnitsFor (BareMethodFile _) _ = pure (Right (Indexed M.empty [] []))
     propertyUnitsFor (MethodDirectory _) dir =
-        FlowResolver.resolveFlowDirectory dir >>= maybe (pure (Right (Indexed M.empty []))) (propertyReferenceUnits . takeDirectory)
+        FlowResolver.resolveFlowDirectory dir >>= maybe (pure (Right (Indexed M.empty [] []))) (propertyReferenceUnits . takeDirectory)
 
     -- An elementary flow as its file states it, its unit through its
     -- reference flow property; a product or waste flow is not described.

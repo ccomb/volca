@@ -21,6 +21,7 @@ import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (logOf)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -716,6 +717,30 @@ spec = do
                         err `shouldSatisfy` T.isInfixOf "twin-a.xml"
                         err `shouldSatisfy` T.isInfixOf "twin-b.xml"
 
+    -- -----------------------------------------------------------------------
+    -- A dataset left out without a word is one the user believes they loaded:
+    -- a flow, a unit or a process missing changes what a score adds up.
+    -- -----------------------------------------------------------------------
+    describe "a file that does not read" $ do
+        let withBroken sub k = withSampleAnd [] $ \dir -> do
+                createDirectoryIfMissing True (dir </> sub)
+                BS.writeFile (dir </> sub </> "broken.xml") "<dataSet><UUID>aaaaaaaa"
+                k dir
+
+        forM_ ["processes", "flows", "flowproperties", "unitgroups"] $ \sub ->
+            it ("stops the load and is named, among the " <> sub) $
+                withBroken sub $ \dir -> do
+                    result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    either (T.isInfixOf (T.pack (sub </> "broken.xml"))) (const False) result `shouldBe` True
+
+        forM_ ["sources", "lifecyclemodels"] $ \sub ->
+            it ("is named and left out, among the " <> sub) $
+                withBroken sub $ \dir -> do
+                    said <- logOf (dir </> sub </> "broken.xml") $ do
+                        result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                        fmap (not . null . namesOf) result `shouldBe` Right True
+                    length said `shouldBe` 1
+
     describe "tightCloseTags" $
         it "removes the space before a closing tag's bracket and nothing else" $
             tightCloseTags "<a x=\"1 > 2\">t > u</a >\n</b\t></c>"
@@ -772,7 +797,7 @@ spec = do
                 Just _ -> expectationFailure "expected Nothing for invalid XML"
 
         it "returns Nothing when baseName is missing" $ do
-            xml <- BS.readFile "test-data/SAMPLE.ilcd/processes/no-basename.xml"
+            xml <- BS.readFile "test-data/ilcd-process-without-name.xml"
             case parseProcessXML xml of
                 Nothing -> return ()
                 Just _ -> expectationFailure "expected Nothing when baseName missing"

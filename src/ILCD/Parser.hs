@@ -67,7 +67,7 @@ import qualified Xeno.SAX as X
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (bsToText, decodeNumericRefs, decodeXmlEntities, distributeFiles, isElement, pickComment)
 import qualified Expr
-import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent)
+import ILCD.Common (Claimed (..), CommentParts (..), Indexed (..), commentParts, latestByUUID, listXMLFiles, readILCDFile, schemaPercent, unreadLine)
 import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.LifeCycleModel (Connected (..), LineKey, ModelRaw, firstChoices, lineKeyOf, parseModelXML, productSystems)
 import ILCD.Parameters (Spread (..), ilcdNames, statedUncertainty, uncertaintyOf)
@@ -220,32 +220,37 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
 
 {- | Read a directory of one kind of ILCD dataset into one value per UUID,
 saying which files a newer version superseded and refusing when two files
-declare one dataset at the same version.
+declare one dataset at the same version, or when a file does not read.
 -}
 readDataSets :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (M.Map UUID a))
 readDataSets dir parse = oneDataSetPerUUID =<< claimsIn dir parse
 
--- | 'readDataSets', handing back the lines about superseded files rather than saying them.
+-- | 'readDataSets', handing back the superseded files and those that do not read rather than saying or refusing them.
 readIndexed :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO (Either Text (Indexed a))
 readIndexed dir parse = latestByUUID =<< claimsIn dir parse
 
--- | The dataset each file of the directory declares, with its file; a file that does not read declares none.
-claimsIn :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO [Claimed a]
+-- | The dataset each file of the directory declares, with its file; the path alone of a file that does not read.
+claimsIn :: FilePath -> (BS.ByteString -> Maybe (UUID, a)) -> IO [Either FilePath (Claimed a)]
 claimsIn dir parse = do
     files <- listXMLFiles dir
-    Data.Maybe.catMaybes <$> mapM (\f -> fmap (uncurry (Claimed f)) . parse <$> readILCDFile f) files
+    mapM (\f -> maybe (Left f) (Right . uncurry (Claimed f)) . parse <$> readILCDFile f) files
 
 {- | One dataset per UUID out of what a directory was read as, saying which
-files a newer version superseded.
+files a newer version superseded. A file that does not read is refused: the
+inventories would be computed without it.
 -}
-oneDataSetPerUUID :: [Claimed a] -> IO (Either Text (M.Map UUID a))
+oneDataSetPerUUID :: [Either FilePath (Claimed a)] -> IO (Either Text (M.Map UUID a))
 oneDataSetPerUUID claims = do
     outcome <- latestByUUID claims
     case outcome of
         Left err -> return (Left err)
         Right indexed -> do
             mapM_ (reportProgress Warning . T.unpack) (ixSuperseded indexed)
-            return (Right (ixByUUID indexed))
+            return (maybe (Right (ixByUUID indexed)) Left (unreadLine (ixUnread indexed)))
+
+-- | Say which files a newer version superseded, and which do not read.
+sayLeftOut :: Indexed a -> IO ()
+sayLeftOut indexed = mapM_ (reportProgress Warning . T.unpack) (ixSuperseded indexed <> Data.Maybe.maybeToList (unreadLine (ixUnread indexed)))
 
 --------------------------------------------------------------------------------
 -- Unit Groups: unitGroupUUID → (refUnitName, refUnitInternalId)
@@ -311,8 +316,8 @@ parseUnitGroupXML bytes =
 
 {- | Each flow property's reference unit, by name, in an ILCD package whose
 @flowproperties/@ and @unitgroups/@ are in the directory given, with a line
-per file a newer version superseded; none for a package without them, which
-then states no flow's unit.
+per file a newer version superseded and the files that do not read; none for a
+package without them, which then states no flow's unit.
 -}
 propertyReferenceUnits :: FilePath -> IO (Either Text (Indexed Text))
 propertyReferenceUnits dir = runExceptT $ do
@@ -322,10 +327,11 @@ propertyReferenceUnits dir = runExceptT $ do
         Indexed
             { ixByUUID = M.mapMaybe (fmap fst . (`M.lookup` ixByUUID unitGroups)) (ixByUUID properties)
             , ixSuperseded = ixSuperseded unitGroups <> ixSuperseded properties
+            , ixUnread = ixUnread unitGroups <> ixUnread properties
             }
   where
     readIfPresent :: (BS.ByteString -> Maybe (UUID, a)) -> FilePath -> IO (Either Text (Indexed a))
-    readIfPresent parse sub = doesDirectoryExist sub >>= \present -> if present then readIndexed sub parse else pure (Right (Indexed M.empty []))
+    readIfPresent parse sub = doesDirectoryExist sub >>= \present -> if present then readIndexed sub parse else pure (Right (Indexed M.empty [] []))
 
 --------------------------------------------------------------------------------
 -- Flow Properties: flowPropertyUUID → unitGroupUUID
@@ -381,15 +387,21 @@ parseFlowPropertyXML bytes =
 
 Pictures, data set formats and compliance systems are left out: a logo, the
 ILCD format or a conformity scheme is cited by every dataset of a package and
-says nothing about where its numbers come from.
+says nothing about where its numbers come from. No amount depends on a source,
+so one that does not read is said and left out.
 -}
 parseSources :: FilePath -> IO (Either Text [LibraryDocument])
 parseSources dir = do
     present <- doesDirectoryExist dir
     if present
-        then fmap (S.toList . S.fromList . filter worthReading . M.elems) <$> readDataSets dir parseSourceXML
+        then readIndexed dir parseSourceXML >>= traverse documented
         else pure (Right [])
   where
+    documented :: Indexed LibraryDocument -> IO [LibraryDocument]
+    documented indexed = do
+        sayLeftOut indexed
+        pure (S.toList (S.fromList (filter worthReading (M.elems (ixByUUID indexed)))))
+
     worthReading :: LibraryDocument -> Bool
     worthReading d = documentCategory d `notElem` ["Images", "Data set formats", "Compliance systems"]
 
@@ -1144,22 +1156,22 @@ citationSections cited =
     ]
 
 {- | Parse process files in parallel using worker pattern, keeping of each
-file what @built@ makes of it.
+file what @built@ makes of it, or its path alone when it does not read.
 
 A file is built as soon as it is read, and in full, so that its raw form dies
 there. Kept until every file was read, the raw forms of a database of
 aggregated inventories weigh several times what its activities do.
 -}
-parseProcessFilesParallel :: forall a. (NFData a) => (ILCDProcessRaw -> a) -> [FilePath] -> IO [Claimed a]
+parseProcessFilesParallel :: forall a. (NFData a) => (ILCDProcessRaw -> a) -> [FilePath] -> IO [Either FilePath (Claimed a)]
 parseProcessFilesParallel built files = do
     numWorkers <- getNumCapabilities
     let workers = distributeFiles numWorkers files
     workerResults <- mapConcurrently parseWorker workers
     return (concat workerResults)
   where
-    parseWorker :: [FilePath] -> IO [Claimed a]
-    parseWorker paths = Data.Maybe.catMaybes <$> mapM parseOneFile paths
-    parseOneFile :: FilePath -> IO (Maybe (Claimed a))
+    parseWorker :: [FilePath] -> IO [Either FilePath (Claimed a)]
+    parseWorker = mapM parseOneFile
+    parseOneFile :: FilePath -> IO (Either FilePath (Claimed a))
     parseOneFile path = do
         bytes <- readILCDFile path
         let parsed = parseProcessXML bytes
@@ -1173,7 +1185,7 @@ parseProcessFilesParallel built files = do
             reportProgress Warning (path ++ ": " ++ T.unpack sentence)
         -- The claim is evaluated too: left to be built later, it would hold the
         -- raw form for its UUID.
-        traverse (\raw -> evaluate . Claimed path (iprUUID raw) =<< evaluate (force (built raw))) parsed
+        maybe (pure (Left path)) (\raw -> fmap Right . evaluate . Claimed path (iprUUID raw) =<< evaluate (force (built raw))) parsed
 
 --------------------------------------------------------------------------------
 -- Build ActivityMap from raw processes
@@ -1616,7 +1628,7 @@ readModels dir = do
             case outcome of
                 Left why -> M.empty <$ reportProgress Warning ("The life cycle models are not read: " <> T.unpack why)
                 Right indexed -> do
-                    mapM_ (reportProgress Warning . T.unpack) (ixSuperseded indexed)
+                    sayLeftOut indexed
                     let (unread, models) = M.mapEither id (ixByUUID indexed)
                     forM_ (M.toList unread) $ \(uuid, why) -> reportProgress Warning ("Life cycle model " <> UUID.toString uuid <> " is not read: " <> T.unpack why)
                     pure models

@@ -5,6 +5,7 @@ master data file, a loaded database or a loaded method collection.
 -}
 module FlowTargetSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
@@ -239,6 +240,10 @@ spec = do
             withIlcdMethod WithASupersededUnitGroup $ \loaded -> do
                 fmap (mcFlowUnits . mrCollection) loaded `shouldBe` Right (FlowUnits (M.fromList [(uuid massFlow, Just "kg"), (uuid volumeFlow, Just "m3"), (uuid strayFlow, Nothing)]))
                 fmap mrWarnings loaded `shouldSatisfy` either (const False) (any ("old-mass" `T.isInfixOf`))
+        it "loads without a file that does not read, and names it in what it read" $
+            withIlcdMethod WithFilesThatDoNotRead $ \loaded ->
+                forM_ ["cut-flow.xml", "cut-group.xml"] $ \name ->
+                    fmap mrWarnings loaded `shouldSatisfy` either (const False) (any (name `T.isInfixOf`))
 
     describe "an openLCA impact category" $
         it "states each factor in its flow's unit" $ do
@@ -258,12 +263,13 @@ unchargedFlow = "aaaaaaaa-0000-0000-0000-00000000000d"
 productFlow = "aaaaaaaa-0000-0000-0000-00000000000e"
 
 -- | Which unit groups 'withIlcdMethod' writes.
-data UnitGroups = WithUnitGroups | WithoutUnitGroups | WithASupersededUnitGroup
+data UnitGroups = WithUnitGroups | WithoutUnitGroups | WithASupersededUnitGroup | WithFilesThatDoNotRead
 
 {- | An ILCD package of one method in MJ charging three flows: one in kilograms,
 one in a volume group whose reference unit (m3) is not its first (l), and one
 whose property the package does not hold. A superseded unit group is an older
-version of the mass group, in grams.
+version of the mass group, in grams. The files that do not read are a flow and
+a unit group, cut short.
 -}
 withIlcdMethod :: UnitGroups -> (Either Text MethodRead -> IO ()) -> IO ()
 withIlcdMethod groups check =
@@ -302,6 +308,10 @@ withIlcdMethod groups check =
             WithASupersededUnitGroup -> do
                 writeGroups "<common:dataSetVersion>02.00.000</common:dataSetVersion>"
                 write "unitgroups" "old-mass" (unitGroupXml "aaaaaaaa-0000-0000-0000-000000000004" "<common:dataSetVersion>01.00.000</common:dataSetVersion>" 0 ["g"])
+            WithFilesThatDoNotRead -> do
+                writeGroups ""
+                write "flows" "cut-flow" "<flowDataSet><UUID>aaaaaaaa"
+                write "unitgroups" "cut-group" "<unitGroupDataSet><UUID>aaaaaaaa"
         check =<< loadMethodCollectionFromPath Nothing Nothing root
   where
     flowXml :: Text -> String -> Text -> String -> String
