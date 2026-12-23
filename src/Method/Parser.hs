@@ -146,7 +146,8 @@ closeTag state tagName
     | isElement tagName "factor" && psInFactor state =
         let flowUUID = resolveFlowUUID (psCurrentFlowId state) (psCurrentFlowURI state)
             flowName = extractFlowName (psCurrentFlowName state)
-            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "'"
+            place = if T.null (psCurrentLocation state) then "" else " in " <> psCurrentLocation state
+            unread = "'" <> psCurrentValue state <> "' for '" <> flowName <> "'" <> place
             read' = readAmount (psCurrentValue state)
             factor value =
                 MethodCF

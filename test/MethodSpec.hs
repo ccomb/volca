@@ -639,6 +639,7 @@ spec = do
                     values = fmap (map mcfValue . methodFactors) . parseMethodBytes . xml
                 values "<meanValue>29.8</meanValue>" `shouldBe` Right [29.8]
                 values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '29,8' for 'Methane'"
+                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '-' for 'Methane' in CH"
                 values "" `shouldBe` Left "1 value(s) not read as numbers: '' for 'Methane'"
 
     describe "parseMethodBytesWithFlows" $ do
@@ -1110,8 +1111,8 @@ spec = do
                         `shouldBe` [Just 5401.459854]
 
         forM_
-            [ ("a factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;n/a;kg", "'n/a' for 'Methane' in the impact category 'Climate change'")
-            , ("a blank factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;;kg", "'' for 'Methane' in the impact category 'Climate change'")
+            [ ("a factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;n/a;kg", "'n/a' for 'Methane' (Air, (unspecified)) in the impact category 'Climate change'")
+            , ("a blank factor", "Methane;000074-82-8;29.8;kg", "Methane;000074-82-8;;kg", "'' for 'Methane' (Air, (unspecified)) in the impact category 'Climate change'")
             , ("the share of a damage", "Climate change;1.00E+00", "Climate change;one", "'one' for 'Climate change' in the damage category 'Human health'")
             , ("a normalization", "Human health;2.0", "Human health;#REF!", "'#REF!' for 'Human health' in the normalization of 'Set'")
             , ("a weight", "Human health;3.0", "Human health;3.0.1", "'3.0.1' for 'Human health' in the weighting of 'Set'")

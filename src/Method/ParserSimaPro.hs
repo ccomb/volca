@@ -142,11 +142,11 @@ step cfg st line = case psStage st of
         | blank -> st
         | stripped == "Substances" -> st{psStage = ReadingCFs (CatAccum name unit [])}
         | otherwise -> st
-    ReadingCFs acc
+    ReadingCFs acc@(CatAccum name _ _)
         | blank -> finishCat acc st{psStage = BetweenSections}
         | stripped == "End" -> finishCat acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishCat acc st{psStage = stageFor m}
-        | Just row <- parseCFRow cfg line -> keeping ("the impact category " <> quoted (catName acc)) (\cf -> ReadingCFs (consCF cf acc)) row
+        | Just row <- parseCFRow cfg line -> keeping ("the impact category " <> quoted name) (\cf -> ReadingCFs (consCF cf acc)) row
         | otherwise -> st
     NeedDcLine
         | blank -> st
@@ -157,11 +157,11 @@ step cfg st line = case psStage st of
         | blank -> st
         | stripped == "Impact categories" -> st{psStage = ReadingDcImpacts (DamageAccum name unit [])}
         | otherwise -> st
-    ReadingDcImpacts acc
+    ReadingDcImpacts acc@(DamageAccum name _ _)
         | blank -> finishDamage acc st{psStage = BetweenSections}
         | stripped == "End" -> finishDamage acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishDamage acc st{psStage = stageFor m}
-        | Just row <- parseNameValue cfg line -> keeping ("the damage category " <> quoted (damageName acc)) (\nv -> ReadingDcImpacts (consImpact nv acc)) row
+        | Just row <- parseNameValue cfg line -> keeping ("the damage category " <> quoted name) (\nv -> ReadingDcImpacts (consImpact nv acc)) row
         | otherwise -> st
     NeedNWName
         | blank -> st
@@ -173,17 +173,17 @@ step cfg st line = case psStage st of
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishNW acc st{psStage = stageFor m}
         | otherwise -> st
-    ReadingNorm acc
+    ReadingNorm acc@(NWAccum name _ _)
         | blank -> st{psStage = NeedNWSection acc}
         | stripped == "Weighting" -> st{psStage = ReadingWeight acc}
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
-        | Just row <- parseNameValue cfg line -> keeping ("the normalization of " <> quoted (nwSetName acc)) (\(n, v) -> ReadingNorm (insertNorm n v acc)) row
+        | Just row <- parseNameValue cfg line -> keeping ("the normalization of " <> quoted name) (\(n, v) -> ReadingNorm (insertNorm n v acc)) row
         | otherwise -> st
-    ReadingWeight acc
+    ReadingWeight acc@(NWAccum name _ _)
         | blank -> st{psStage = NeedNWSection acc}
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishNW acc st{psStage = stageFor m}
-        | Just row <- parseNameValue cfg line -> keeping ("the weighting of " <> quoted (nwSetName acc)) (\(n, v) -> ReadingWeight (insertWeight n v acc)) row
+        | Just row <- parseNameValue cfg line -> keeping ("the weighting of " <> quoted name) (\(n, v) -> ReadingWeight (insertWeight n v acc)) row
         | otherwise -> st
   where
     stripped = trimLine cfg line
@@ -192,15 +192,6 @@ step cfg st line = case psStage st of
     -- The row taken into the stage being read, or its value noted as unread.
     keeping :: Text -> (a -> Stage) -> Either Text a -> ParseState
     keeping place stage = either (\reason -> st{psUnread = (reason <> " in " <> place) : psUnread st}) (\row -> st{psStage = stage row})
-
-    catName :: CatAccum -> Text
-    catName (CatAccum name _ _) = name
-
-    damageName :: DamageAccum -> Text
-    damageName (DamageAccum name _ _) = name
-
-    nwSetName :: NWAccum -> Text
-    nwSetName (NWAccum name _ _) = name
 
 {- | Append the completed category. A header with zero CF rows still emits an
 empty 'Method': a category can be declared before its factors are added, and
@@ -347,13 +338,13 @@ parseCFRow cfg line =
                         , mcfConsumerLocation = Nothing
                         }
              in -- Built now: left for later, it would hold the whole line.
-                Just (factor <$!> readValue cfg rawName cfVal)
+                Just (factor <$!> readValue cfg (quoted rawName <> " (" <> decodeBS (stripBytes comp) <> ", " <> decodeBS (stripBytes sub) <> ")") cfVal)
         _ -> Nothing
 
--- | The number a cell states for what the row names, or the cell and that name.
+-- | The number a cell states for what the row describes, or the cell and that description.
 readValue :: SimaProConfig -> Text -> BS.ByteString -> Either Text Double
-readValue cfg name cell =
-    maybe (Left (quoted (decodeBS (stripBytes cell)) <> " for " <> quoted name)) Right (readAmountCell (spDecimal cfg) (stripBytes cell))
+readValue cfg what cell =
+    maybe (Left (quoted (decodeBS (stripBytes cell)) <> " for " <> what)) Right (readAmountCell (spDecimal cfg) (stripBytes cell))
 
 quoted :: Text -> Text
 quoted t = "'" <> t <> "'"
@@ -366,7 +357,7 @@ parseNameValue cfg line =
     case splitCSV (spDelimiter cfg) line of
         (name : val : _) ->
             let named = decodeBS (stripBytes name)
-             in Just ((,) named <$> readValue cfg named val)
+             in Just ((,) named <$> readValue cfg (quoted named) val)
         _ -> Nothing
 
 -- | Parse a @Name;Unit@ header line. Total: a missing unit yields "".

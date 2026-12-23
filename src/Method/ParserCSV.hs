@@ -92,19 +92,19 @@ data CsvDefect = CsvDefect
 parseMethodCSVBytes :: BS.ByteString -> Either String [Method]
 parseMethodCSVBytes bytes = do
     table <- first (T.unpack . cdReason) (readTable bytes)
-    refusingUnread (unreadValues table) (tableMethods table)
+    let rows = splitRows table
+    refusingUnread (unreadValues table rows) (methodsOf table rows)
   where
-    unreadValues :: Table -> [Text]
-    unreadValues t =
+    unreadValues :: Table -> [Row] -> [Text]
+    unreadValues t rows =
         [ "line " <> tshow n <> ": " <> reason
-        | Line n row <- tRows t
-        , let cells = splitRow (tDelim t) row
+        | Row n cells <- rows
         , col <- tColumns t
         , Just (Left reason) <- [cellFactor (tKeys t) col cells]
         ]
 
-{- | Read a method CSV as written or not at all: what the lenient reader
-guesses at is refused, every defect with its line, so the author fixes the
+{- | Read a method CSV as written or not at all: what the lenient reader drops
+or guesses at is refused, every defect with its line, so the author fixes the
 text instead of losing factors in silence. A table without a defect gives the
 same methods as the lenient reader.
 -}
@@ -157,11 +157,14 @@ readTable bytes =
 
 -- | Each named column read as one method.
 tableMethods :: Table -> [Method]
-tableMethods t = [mkMethod (tMethodology t) (tKeys t) col cellRows | col <- tColumns t]
-  where
-    -- Split each data row once; every method column reads the same cells.
-    cellRows :: [[Text]]
-    cellRows = map (splitRow (tDelim t) . lineBytes) (tRows t)
+tableMethods t = methodsOf t (splitRows t)
+
+-- | Split each data row once; every method column reads the same cells.
+splitRows :: Table -> [Row]
+splitRows t = [Row n (splitRow (tDelim t) bytes) | Line n bytes <- tRows t]
+
+methodsOf :: Table -> [Row] -> [Method]
+methodsOf t rows = [mkMethod (tMethodology t) (tKeys t) col [cells | Row _ cells <- rows] | col <- tColumns t]
 
 {- | The key columns of the label row: the non-blank leading cells. Data
 columns start right after them.
