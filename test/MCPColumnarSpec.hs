@@ -199,11 +199,12 @@ spec = do
             KM.lookup (fromText "not_found") km `shouldBe` Just (Array (V.fromList []))
             KM.lookup (fromText "invalid") km `shouldBe` Just (Array (V.fromList []))
 
-        it "says once why the set it ranks on gives no score" $ do
-            let broken = bir{birResults = [e{bieImpacts = (bieImpacts e){lbrScoringErrors = M.singleton "PEF" "Score 'total': no value"}} | e <- birResults bir]}
+        it "says why the set it ranks on gives no score, naming the processes it gives none for" $ do
+            let broken = bir{birResults = [if bieProcessId e == "pidB" then e{bieImpacts = (bieImpacts e){lbrScoringErrors = M.singleton "PEF" "Score 'total': no value"}} else e | e <- birResults bir]}
                 Object said = toColumnarBatch Nothing "ei" "EF31" (OnScoringSet EveryIndicator pefSet) broken
-            KM.lookup (fromText "scoring_error") said `shouldBe` Just (String "Score 'total': no value")
-            KM.lookup (fromText "scoring_error") km `shouldBe` Nothing
+            KM.lookup (fromText "scoring_errors") said
+                `shouldBe` Just (toJSON [object ["reason" .= ("Score 'total': no value" :: Text), "parameter_set" .= (Nothing :: Maybe Int), "process_ids" .= ["pidB" :: Text]]])
+            KM.lookup (fromText "scoring_errors") km `shouldBe` Nothing
 
         it "says once what every score of the batch rests on" $
             KM.lookup (fromText "basis") km `shouldBe` Just (toJSON basis)
