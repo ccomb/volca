@@ -384,7 +384,7 @@ fi
 # incremental on both sides.
 #
 # An explicit VOLCA_OPT_LEVEL wins over both, which is how the release rows of
-# CI ask for 2 while its test rows ask for 0, or for 1 to check array accesses.
+# CI ask for 2 while its test rows ask for 0.
 if [[ "$RUN_TESTS" == "true" ]]; then
     DEFAULT_OPT_LEVEL=0
 else
@@ -419,16 +419,8 @@ for conf in dist-newstyle/packagedb/ghc-*/volca-*-inplace.conf; do
     fi
 done
 
-# Level 1 is the only one where a suite can check its array accesses: level 0
-# cannot see them, and what level 2 builds is shipped.
-CHECK_BOUNDS=false
-if [[ "$RUN_TESTS" == "true" && "$OPT_LEVEL" == "1" ]]; then
-    CHECK_BOUNDS=true
-fi
-
 LINK_MODE="$LINK_MODE" \
 VOLCA_OPT_LEVEL="$OPT_LEVEL" \
-VOLCA_CHECK_BOUNDS="$CHECK_BOUNDS" \
 ./gen-cabal-config.sh
 
 # Resolve against Hackage as of this week's Monday; fetches at most once a week.

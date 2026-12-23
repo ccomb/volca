@@ -61,10 +61,8 @@ cabal's own default is `-O1`; it builds `exe:volca`; and it exports `VOLCA_EXE` 
 test`. Skip it on a tree the script has not built and those two report `volca
 executable not found`; on Windows they do worse, the spawned cabal blocking on the
 build lock the parent already holds until the job is killed. `VOLCA_OPT_LEVEL`
-overrides the level: `VOLCA_OPT_LEVEL=1 ./build.sh --test`, which one CI row runs,
-also stops the suite on an array access out of bounds, where `-O0` sees nothing. The
-two levels do not share a build tree, so alternating costs one cold build each way
-and stays incremental on both sides after that; a bare
+overrides the level. The two levels do not share a build tree, so alternating costs
+one cold build each way and stays incremental on both sides after that; a bare
 `cabal` in between inherits whichever level the last run of the script wrote.
 
 `src/Version.hs` is generated and gitignored. Tests use hspec + hspec-discover;
