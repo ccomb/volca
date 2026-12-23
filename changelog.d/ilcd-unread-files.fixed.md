@@ -6,5 +6,6 @@
   among the warnings of its load, the flows and units it could not read. An ILCD
   method file cut short is refused, where it gave the factors written before the
   cut. Hidden files are passed over, in an ILCD database and in a method
-  collection. The first start reads every database again, since a cache may hold
+  collection, and so is the folder an archive made on macOS mirrors its own in,
+  which could be taken for the data. The first start reads every database again, since a cache may hold
   one that was built without such a file.

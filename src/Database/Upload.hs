@@ -745,9 +745,7 @@ findDataDirectory dir = do
         if hasProcesses
             then return (Just d)
             else do
-                entries <- listDirectory d
-                subdirs <- filterM doesDirectoryExist (map (d </>) entries)
-                findFirst subdirs
+                findFirst =<< subdirectories d
 
     findFirst [] = return Nothing
     findFirst (d : ds) = do
@@ -756,6 +754,13 @@ findDataDirectory dir = do
             Just _ -> return r
             Nothing -> findFirst ds
 
+{- | The directories one directory holds, where a database or a method may be.
+An archive made on macOS mirrors its own folders under @__MACOSX@, with hidden
+files only, and the mirror would be taken for the data.
+-}
+subdirectories :: FilePath -> IO [FilePath]
+subdirectories dir = filterM doesDirectoryExist . map (dir </>) . filter (/= "__MACOSX") =<< listDirectory dir
+
 -- | Find all directories containing recognized data files under a root.
 findAllDataDirectories :: FilePath -> IO [FilePath]
 findAllDataDirectories = go
@@ -763,9 +768,7 @@ findAllDataDirectories = go
     go dir = do
         result <- try @IOException $ do
             hasData <- anyDataFilesIn dir
-            entries <- listDirectory dir
-            subdirs <- filterM doesDirectoryExist (map (dir </>) entries)
-            childResults <- concat <$> mapM go subdirs
+            childResults <- concat <$> (mapM go =<< subdirectories dir)
             if hasData
                 then return (dir : childResults)
                 else return childResults
@@ -878,9 +881,7 @@ findAllMethodDirectories = go
     go dir = isOlcaMethodPackage dir >>= \package -> if package then return [dir] else scan dir
     scan dir = do
         hasMethod <- anyMethodFilesIn dir
-        entries <- listDirectory dir
-        subdirs <- filterM doesDirectoryExist (map (dir </>) entries)
-        childResults <- concat <$> mapM go subdirs
+        childResults <- concat <$> (mapM go =<< subdirectories dir)
         if hasMethod then return (dir : childResults) else return childResults
 
 {- | Whether a directory is an openLCA method package: its methods and their

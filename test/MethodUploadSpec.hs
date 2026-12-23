@@ -303,6 +303,19 @@ spec = do
                 BL.writeFile (tmp </> "__MACOSX/methods/._table.csv") "\0\5\22\7"
                 findAllMethodDirectories tmp >>= (`shouldBe` [tmp </> "methods"])
 
+        it "finds the openLCA package alone beside the mirror of it a copy from macOS leaves" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) [top </> "pkg" </> d | top <- ["", "__MACOSX"], d <- ["lcia_methods", "lcia_categories"]]
+                BL.writeFile (tmp </> "pkg/lcia_methods/ef.json") "{}"
+                BL.writeFile (tmp </> "__MACOSX/pkg/lcia_methods/._ef.json") "\0\5\22\7"
+                findAllMethodDirectories tmp >>= (`shouldBe` [tmp </> "pkg"])
+
+        it "finds the ILCD database rather than the mirror of it a copy from macOS leaves" $
+            withSystemTempDirectory "volca-method-load" $ \tmp -> do
+                mapM_ (createDirectoryIfMissing True . (tmp </>)) ["pkg/processes", "__MACOSX/pkg/processes"]
+                findDataDirectory tmp >>= (`shouldBe` tmp </> "pkg")
+                findAllDataDirectories tmp >>= (`shouldBe` [tmp </> "pkg"])
+
         it "passes over the hidden file a copy from macOS leaves beside a method file" $
             withSystemTempDirectory "volca-method-load" $ \tmp -> do
                 BL.writeFile (tmp </> "table.csv") (BLC.unlines [";;Acidity", ";;kg eq", "substance;compartment;", "Ammonia;air;1.5"])
