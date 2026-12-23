@@ -59,6 +59,7 @@ module Database.Manager (
     RelinkResult (..),
     addDatabase,
     removeDatabase,
+    deleteUpload,
     editHome,
     databaseModification,
     journalsCarried,
@@ -4588,7 +4589,7 @@ removeDatabase manager dbName = do
                                     <> ": "
                                     <> T.intercalate ", " dependents
                                     <> " depend on it, and would no longer load. Take it out of their dependencies, or delete them, first."
-                        | otherwise -> deleteUpload dbConfig
+                        | otherwise -> deleteUpload manager dbConfig
                     (names, _) ->
                         return $
                             Left $
@@ -4598,8 +4599,6 @@ removeDatabase manager dbName = do
                                     <> T.intercalate ", " names
                                     <> " were made from it and read its files. Delete them first."
   where
-    tryIO :: IO a -> IO (Either SomeException a)
-    tryIO = Control.Exception.try
     -- The databases that link to this one: none of them loads without it.
     dependentsIn :: M.Map Text DatabaseConfig -> [Text]
     dependentsIn known = [dcName c | c <- M.elems known, dbName `elem` dependsNames (dcDepends c)]
@@ -4608,7 +4607,9 @@ removeDatabase manager dbName = do
     copyOfIt folder = case UploadedDB.ufMeta folder of
         Right meta | UploadedDB.umSource meta == Just dbName, readsFiles (UploadedDB.umReading meta) -> Just (UploadedDB.ufSlug folder)
         Right _ -> Nothing
-        Left _ -> Nothing
+        Left UploadedDB.MetaAbsent -> Nothing
+        Left (UploadedDB.MetaUnreadable _) -> Nothing
+        Left (UploadedDB.MetaRefused _ _) -> Nothing
     -- Why a folder may hold such a copy all the same: it names this one as its
     -- source and is not taken, or nothing in it can be read.
     maybeCopyOfIt :: UploadedDB.UploadFolder -> Maybe Text
@@ -4624,23 +4625,33 @@ removeDatabase manager dbName = do
         FromJournal -> False
         FromFiles _ -> True
         ByModel _ -> True
-    deleteUpload :: DatabaseConfig -> IO (Either Text ())
-    deleteUpload dbConfig = do
-        uploadsDir <- UploadedDB.getDatabaseUploadsDir
-        let uploadDir = uploadsDir </> T.unpack dbName
-        pathExists <- doesDirectoryExist uploadDir
-        if pathExists
-            then
-                tryIO (removeDirectoryRecursive uploadDir) >>= \case
-                    Left (e :: SomeException) -> return $ Left $ "Failed to delete: " <> T.pack (show e)
-                    Right () -> do
-                        reportProgress Info $ "Deleted: " <> uploadDir
-                        deleteMatrixCache dbName (dcPath dbConfig)
-                        removeFromMemory manager dbName
-            else do
-                -- Directory already missing, just remove from memory
-                reportProgress Info $ "Directory already missing: " <> uploadDir
-                removeFromMemory manager dbName
+
+{- | Take an upload's home, its cache and its registry entry, asking nothing of
+the databases that may read its files: 'removeDatabase' does. For a database
+made a moment ago, which nothing was made from.
+-}
+deleteUpload :: DatabaseManager -> DatabaseConfig -> IO (Either Text ())
+deleteUpload manager dbConfig = do
+    uploadsDir <- UploadedDB.getDatabaseUploadsDir
+    let uploadDir = uploadsDir </> T.unpack dbName
+    pathExists <- doesDirectoryExist uploadDir
+    if pathExists
+        then
+            tryIO (removeDirectoryRecursive uploadDir) >>= \case
+                Left (e :: SomeException) -> return $ Left $ "Failed to delete: " <> T.pack (show e)
+                Right () -> do
+                    reportProgress Info $ "Deleted: " <> uploadDir
+                    deleteMatrixCache dbName (dcPath dbConfig)
+                    removeFromMemory manager dbName
+        else do
+            -- Directory already missing, just remove from memory
+            reportProgress Info $ "Directory already missing: " <> uploadDir
+            removeFromMemory manager dbName
+  where
+    dbName :: Text
+    dbName = dcName dbConfig
+    tryIO :: IO a -> IO (Either SomeException a)
+    tryIO = Control.Exception.try
 
 deleteMatrixCache :: Text -> FilePath -> IO ()
 deleteMatrixCache name sourcePath = do
