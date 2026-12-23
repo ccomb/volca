@@ -13,6 +13,7 @@ module Method.ParserSimaPro (
     isSimaProMethodCSV,
 ) where
 
+import Control.Monad ((<$!>))
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as BS8
 import Data.Char (toLower)
@@ -22,6 +23,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID.V5 as UUID5
 
+import Amount (refusingUnread)
 import Method.SimaProScoring (DamageCategory (..), NormWeightSet (..), SimaProMethodFile (..))
 import Method.Types
 import SubstanceRegistry (readCas)
@@ -33,7 +35,7 @@ import SimaPro.Parser (
     ensureUtf8,
     generateFlowUUID,
     normalizeSimaProCompartment,
-    parseAmount,
+    readAmountCell,
     simaproNamespace,
     splitCSV,
     stripBytes,
@@ -50,10 +52,11 @@ parseSimaProMethodCSVBytes raw =
         lns = BS8.lines utf8
         cfg = parseConfig lns
         methodologyName = parseMethodName cfg lns
-        parsed = finalize (foldl' (step cfg) (initState methodologyName) lns)
+        end = foldl' (step cfg) (initState methodologyName) lns
+        parsed = finalize end
      in if null (smfMethods parsed)
             then Left "no impact category found: the file has no \"Impact category\" section"
-            else Right parsed
+            else refusingUnread (reverse (psUnread end)) parsed
 
 {- | Detect whether bytes are a SimaPro method CSV export.
 Checks for a banner on line 1 (@{SimaPro …}@, or the tool that wrote the file
@@ -109,10 +112,11 @@ data ParseState = ParseState
     , psMethods :: ![Method] -- completed methods (reversed)
     , psDamageCats :: ![DamageCategory] -- completed damage categories (reversed)
     , psNWsets :: ![NormWeightSet] -- completed NW sets (reversed)
+    , psUnread :: ![Text] -- values that are not numbers (reversed)
     }
 
 initState :: Text -> ParseState
-initState methodology = ParseState Header methodology [] [] []
+initState methodology = ParseState Header methodology [] [] [] []
 
 -- ============================================================================
 -- State Machine
@@ -138,11 +142,11 @@ step cfg st line = case psStage st of
         | blank -> st
         | stripped == "Substances" -> st{psStage = ReadingCFs (CatAccum name unit [])}
         | otherwise -> st
-    ReadingCFs acc
+    ReadingCFs acc@(CatAccum name _ _)
         | blank -> finishCat acc st{psStage = BetweenSections}
         | stripped == "End" -> finishCat acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishCat acc st{psStage = stageFor m}
-        | Just cf <- parseCFRow cfg line -> st{psStage = ReadingCFs (consCF cf acc)}
+        | Just row <- parseCFRow cfg line -> keeping ("the impact category " <> quoted name) (\cf -> ReadingCFs (consCF cf acc)) row
         | otherwise -> st
     NeedDcLine
         | blank -> st
@@ -153,11 +157,11 @@ step cfg st line = case psStage st of
         | blank -> st
         | stripped == "Impact categories" -> st{psStage = ReadingDcImpacts (DamageAccum name unit [])}
         | otherwise -> st
-    ReadingDcImpacts acc
+    ReadingDcImpacts acc@(DamageAccum name _ _)
         | blank -> finishDamage acc st{psStage = BetweenSections}
         | stripped == "End" -> finishDamage acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishDamage acc st{psStage = stageFor m}
-        | Just nv <- parseNameValue cfg line -> st{psStage = ReadingDcImpacts (consImpact nv acc)}
+        | Just row <- parseNameValue cfg line -> keeping ("the damage category " <> quoted name) (\nv -> ReadingDcImpacts (consImpact nv acc)) row
         | otherwise -> st
     NeedNWName
         | blank -> st
@@ -169,21 +173,25 @@ step cfg st line = case psStage st of
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishNW acc st{psStage = stageFor m}
         | otherwise -> st
-    ReadingNorm acc
+    ReadingNorm acc@(NWAccum name _ _)
         | blank -> st{psStage = NeedNWSection acc}
         | stripped == "Weighting" -> st{psStage = ReadingWeight acc}
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
-        | Just (n, v) <- parseNameValue cfg line -> st{psStage = ReadingNorm (insertNorm n v acc)}
+        | Just row <- parseNameValue cfg line -> keeping ("the normalization of " <> quoted name) (\(n, v) -> ReadingNorm (insertNorm n v acc)) row
         | otherwise -> st
-    ReadingWeight acc
+    ReadingWeight acc@(NWAccum name _ _)
         | blank -> st{psStage = NeedNWSection acc}
         | stripped == "End" -> finishNW acc st{psStage = BetweenSections}
         | Just m <- detectMarker stripped -> finishNW acc st{psStage = stageFor m}
-        | Just (n, v) <- parseNameValue cfg line -> st{psStage = ReadingWeight (insertWeight n v acc)}
+        | Just row <- parseNameValue cfg line -> keeping ("the weighting of " <> quoted name) (\(n, v) -> ReadingWeight (insertWeight n v acc)) row
         | otherwise -> st
   where
     stripped = trimLine cfg line
     blank = BS.null stripped
+
+    -- The row taken into the stage being read, or its value noted as unread.
+    keeping :: Text -> (a -> Stage) -> Either Text a -> ParseState
+    keeping place stage = either (\reason -> st{psUnread = (reason <> " in " <> place) : psUnread st}) (\row -> st{psStage = stage row})
 
 {- | Append the completed category. A header with zero CF rows still emits an
 empty 'Method': a category can be declared before its factors are added, and
@@ -283,10 +291,10 @@ stageFor MImpactCat = NeedCatLine
 stageFor MDamageCat = NeedDcLine
 stageFor MNWSet = NeedNWName
 
-{- | Parse one substance/CF row into a 'MethodCF', or 'Nothing' if the row is
-too short to be a factor line.
+{- | Parse one substance/CF row into a 'MethodCF', or why its value is not one.
+'Nothing' if the row is too short to be a factor line.
 -}
-parseCFRow :: SimaProConfig -> BS.ByteString -> Maybe MethodCF
+parseCFRow :: SimaProConfig -> BS.ByteString -> Maybe (Either Text MethodCF)
 parseCFRow cfg line =
     case splitCSV (spDelimiter cfg) line of
         (comp : sub : name : cas : cfVal : cfUnit : _) ->
@@ -318,28 +326,38 @@ parseCFRow cfg line =
                     generateFlowUUID
                         rawName
                         (normalizeSimaProCompartment (decodeBS comp) (decodeBS sub))
-                !cf =
+                factor value =
                     MethodCF
                         { mcfFlowRef = flowRef
                         , mcfFlowName = rawName
                         , mcfDirection = direction comp
-                        , mcfValue = parseAmount (spDecimal cfg) (stripBytes cfVal)
+                        , mcfValue = value
                         , mcfCompartment = mkCompartment comp sub
                         , mcfCAS = readCas (decodeBS (stripBytes cas))
                         , mcfUnit = cfUnitT
                         , mcfConsumerLocation = Nothing
                         }
-             in Just cf
+             in -- Built now: left for later, it would hold the whole line.
+                Just (factor <$!> readValue cfg (quoted rawName <> " (" <> decodeBS (stripBytes comp) <> ", " <> decodeBS (stripBytes sub) <> ")") cfVal)
         _ -> Nothing
 
+-- | The number a cell states for what the row describes, or the cell and that description.
+readValue :: SimaProConfig -> Text -> BS.ByteString -> Either Text Double
+readValue cfg what cell =
+    maybe (Left (quoted (decodeBS (stripBytes cell)) <> " for " <> what)) Right (readAmountCell (spDecimal cfg) (stripBytes cell))
+
+quoted :: Text -> Text
+quoted t = "'" <> t <> "'"
+
 {- | Parse a two-column @name;value@ row (damage impacts, normalization,
-weighting), or 'Nothing' if the row lacks both columns.
+weighting), or why its value is not one. 'Nothing' if the row lacks both columns.
 -}
-parseNameValue :: SimaProConfig -> BS.ByteString -> Maybe (Text, Double)
+parseNameValue :: SimaProConfig -> BS.ByteString -> Maybe (Either Text (Text, Double))
 parseNameValue cfg line =
     case splitCSV (spDelimiter cfg) line of
         (name : val : _) ->
-            Just (decodeBS (stripBytes name), parseAmount (spDecimal cfg) (stripBytes val))
+            let named = decodeBS (stripBytes name)
+             in Just ((,) named <$> readValue cfg (quoted named) val)
         _ -> Nothing
 
 -- | Parse a @Name;Unit@ header line. Total: a missing unit yields "".

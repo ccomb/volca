@@ -16,11 +16,14 @@ import qualified Expr
 import GHC.Conc (getNumCapabilities, setNumCapabilities)
 import ILCD.Common (readDataSetVersion, tightCloseTags)
 import ILCD.Parser (ILCDDirection (..), ILCDExchangeRaw (..), ILCDProcessRaw (..), ILCDProducer (..), ReadParameters (..), ReferenceSide (..), buildSupplierIndex, fixActivityExchanges, formulaSaid, lineReading, parseILCDDirectory, parseProcessXML, readParameters)
+import Method.Parser (parseMethodFile)
+import Method.Types (Method (..))
 import SubstanceRegistry (readCas)
 import System.Directory (copyFile, createDirectoryIfMissing, listDirectory)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
+import TestHelpers (logOf)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -716,6 +719,54 @@ spec = do
                         err `shouldSatisfy` T.isInfixOf "twin-a.xml"
                         err `shouldSatisfy` T.isInfixOf "twin-b.xml"
 
+    -- -----------------------------------------------------------------------
+    -- A dataset left out without a word is one the user believes they loaded:
+    -- a flow, a unit or a process missing changes what a score adds up.
+    -- -----------------------------------------------------------------------
+    describe "a file that does not read" $ do
+        let withBroken sub k = withSampleAnd [] $ \dir -> do
+                createDirectoryIfMissing True (dir </> sub)
+                BS.writeFile (dir </> sub </> "broken.xml") "<dataSet><UUID>aaaaaaaa"
+                k dir
+
+        forM_ ["processes", "flows", "flowproperties", "unitgroups"] $ \sub ->
+            it ("stops the load and is named, among the " <> sub) $
+                withBroken sub $ \dir -> do
+                    result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    either (T.isInfixOf (T.pack (sub </> "broken.xml"))) (const False) result `shouldBe` True
+
+        -- Cut in its text, a file still reads up to there: a process would load with half its exchanges.
+        it "stops the load when a process is cut after its first exchange" $
+            withSampleAnd [] $ \dir -> do
+                let file = dir </> "processes" </> "aaaaaaaa-0000-0000-0000-000000000005.xml"
+                (kept, _) <- BS.breakSubstring "</exchange>" <$> BS.readFile file
+                BS.writeFile file (kept <> "</exchange>\n    ")
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
+
+        it "refuses a method cut after its first factor" $
+            withSystemTempDirectory "ilcd-method" $ \dir -> do
+                let file = dir </> "method.xml"
+                    start = "<LCIAMethodDataSet><UUID>12345678-1234-1234-1234-123456789012</UUID><name>Climate change</name><characterisationFactors><factor><meanValue>1</meanValue></factor>\n"
+                    factorCount = fmap (length . methodFactors) <$> parseMethodFile file
+                BS.writeFile file (start <> "</characterisationFactors></LCIAMethodDataSet>")
+                factorCount >>= (`shouldBe` Right 1)
+                BS.writeFile file start
+                factorCount >>= (`shouldBe` Left "the file is cut short: its first element is never closed")
+
+        it "leaves aside a hidden file, as the copies some systems keep beside each file" $
+            withSampleAnd [("._aaaaaaaa.xml", "\0\5\22\7")] $ \dir -> do
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                fmap (not . null . namesOf) result `shouldBe` Right True
+
+        forM_ ["sources", "lifecyclemodels"] $ \sub ->
+            it ("is named and left out, among the " <> sub) $
+                withBroken sub $ \dir -> do
+                    said <- logOf (dir </> sub </> "broken.xml") $ do
+                        result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                        fmap (not . null . namesOf) result `shouldBe` Right True
+                    length said `shouldBe` 1
+
     describe "tightCloseTags" $
         it "removes the space before a closing tag's bracket and nothing else" $
             tightCloseTags "<a x=\"1 > 2\">t > u</a >\n</b\t></c>"
@@ -772,7 +823,7 @@ spec = do
                 Just _ -> expectationFailure "expected Nothing for invalid XML"
 
         it "returns Nothing when baseName is missing" $ do
-            xml <- BS.readFile "test-data/SAMPLE.ilcd/processes/no-basename.xml"
+            xml <- BS.readFile "test-data/ilcd-process-without-name.xml"
             case parseProcessXML xml of
                 Nothing -> return ()
                 Just _ -> expectationFailure "expected Nothing when baseName missing"

@@ -9,6 +9,7 @@ module TestHelpers (
     withDataDirAt,
     logOf,
     heldOpen,
+    refuseMeta,
     loadSampleDatabase,
     loadSampleDatabaseWithPath,
     withinTolerance,
@@ -62,6 +63,7 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.IO as TIO
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
@@ -77,6 +79,7 @@ import Progress (LogLine (llText), getLogLines)
 import qualified SharedSolver as SS
 import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
+import System.FilePath ((</>))
 import System.IO (IOMode (AppendMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -134,6 +137,13 @@ to be read in the same program, on every platform; a permission would not stop r
 -}
 heldOpen :: FilePath -> IO a -> IO a
 heldOpen path act = withFile path AppendMode (const act)
+
+-- | Give an upload's @meta.toml@ an allocation the engine no longer reads.
+refuseMeta :: FilePath -> IO ()
+refuseMeta home = TIO.readFile meta >>= TIO.writeFile meta . T.replace "allocation = \"declared\"" "allocation = \"mass\""
+  where
+    meta :: FilePath
+    meta = home </> "meta.toml"
 
 -- | Load a SAMPLE database for testing
 loadSampleDatabase :: String -> IO Database

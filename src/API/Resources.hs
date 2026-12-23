@@ -887,7 +887,7 @@ description r = case r of
         \if_absent (subcompartment without line, sent to another by the \
         \compartment table), resource_unspecified (resource read at its name's \
         \unspecified line), cas_number (same CAS), region_base_name (base \
-        \substance, region suffix untagged by the \
+        \substance or a synonym, region suffix untagged by the \
         \impact category), energy_content (charge \
         \per energy, or the carrier family's factor over its energy content, \
         \applied to the content the name states), ore_base_element (graded ore's \
@@ -1822,8 +1822,8 @@ params r = case r of
         [ pDatabase
         , pMethodId
         , pCollection
-        , Param "verbose" "boolean" Optional "True: beyond coverage stats, unmatched_cfs (CFs with no database flow) and unmatched_db_flows (ranked when process_id is set)."
-        , Param "process_id" "string" Optional "Ranks unmatched_db_flows by their share of this process's inventory."
+        , Param "verbose" "boolean" Optional "True: beyond coverage stats, unmatched_cfs (CFs with no database flow) and, with process_id, unmatched_db_flows (flows no CF reaches, from 0.1% of its inventory)."
+        , Param "process_id" "string" Optional "With verbose, the process whose inventory unmatched_db_flows reads, largest share first."
         , Param "max_unmatched" "integer" Optional "Cap on each unmatched list (default 50)"
         ]
     GetCharacterization ->

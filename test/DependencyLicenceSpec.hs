@@ -663,3 +663,26 @@ spec = do
             (numbersAt "top_flows" "contribution" o, KM.lookup "withheld_databases" o) `shouldBe` ([20, 1], Nothing)
             Right chain <- supplyChain manager
             length (scrWithheldDatabases chain) `shouldBe` 0
+
+    describe "the uncharacterized flows of a flow mapping" $ do
+        it "are the chain's, none here" $ do
+            manager <- managerWith LicenceUnstated
+            o <- payload =<< callOn manager "get_flow_mapping" [("verbose", Bool True)]
+            KM.lookup "unmatched_db_flows" o `shouldBe` Just (Array mempty)
+
+        it "are refused for a process the database does not hold, naming it" $ do
+            manager <- managerWith LicenceUnstated
+            forM_ ["not-a-process", UUID.toText (mkUUID 9999)] $ \pid -> do
+                reply <- callOn manager "get_flow_mapping" [("verbose", Bool True), ("process_id", String pid)]
+                errorText reply `shouldSatisfy` maybe False (pid `T.isInfixOf`)
+
+        it "are refused for a process no score is given for, saying why" $ do
+            let twoProducts act = act{activityLines = packExchanges [referenceOf 100, (referenceOf 101){techAmount = 2}]}
+            manager <- managerOn root{dbActivities = V.map twoProducts (dbActivities root)} dependency LicenceUnstated
+            reply <- callOn manager "get_flow_mapping" [("verbose", Bool True)]
+            errorText reply `shouldSatisfy` maybe False ("cannot be scored" `T.isInfixOf`)
+
+        it "are not given when no process is named, rather than given as none" $ do
+            manager <- managerWith LicenceUnstated
+            o <- payload =<< callOn manager "get_flow_mapping" [("verbose", Bool True), ("process_id", Null)]
+            (KM.member "unmatched_cfs" o, KM.member "unmatched_db_flows" o) `shouldBe` (True, False)

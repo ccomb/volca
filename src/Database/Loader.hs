@@ -775,6 +775,9 @@ History of manual bumps:
      which the ILCD reader reads.
 - 116: the product index keeps the rows producing each product flow only, its
      name and location maps having had no reader.
+- 117: an ILCD directory with a file that does not read, or is cut short, is
+     refused, where the database was built without it. Nothing changes type,
+     so a cache written just before would keep serving that database.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -782,7 +785,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 116
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 117
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
