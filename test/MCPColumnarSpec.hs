@@ -108,6 +108,7 @@ mkEntry pid name fu setName total inds =
                     M.singleton setName $
                         M.fromList [(k, ScoringIndicator (M.findWithDefault k k (ssVariables pefSet)) v) | (k, v) <- inds]
                 , lbrScoringRows = M.empty
+                , lbrScoringErrors = M.empty
                 , lbrCutoffWaste = []
                 , lbrWithheld = []
                 , lbrCutoffInputs = []
@@ -197,6 +198,12 @@ spec = do
             KM.lookup (fromText "scoring_unit") km `shouldBe` Just (String "µPts PEF")
             KM.lookup (fromText "not_found") km `shouldBe` Just (Array (V.fromList []))
             KM.lookup (fromText "invalid") km `shouldBe` Just (Array (V.fromList []))
+
+        it "says once why the set it ranks on gives no score" $ do
+            let broken = bir{birResults = [e{bieImpacts = (bieImpacts e){lbrScoringErrors = M.singleton "PEF" "Score 'total': no value"}} | e <- birResults bir]}
+                Object said = toColumnarBatch Nothing "ei" "EF31" (OnScoringSet EveryIndicator pefSet) broken
+            KM.lookup (fromText "scoring_error") said `shouldBe` Just (String "Score 'total': no value")
+            KM.lookup (fromText "scoring_error") km `shouldBe` Nothing
 
         it "says once what every score of the batch rests on" $
             KM.lookup (fromText "basis") km `shouldBe` Just (toJSON basis)

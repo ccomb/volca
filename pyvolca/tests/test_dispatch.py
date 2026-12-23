@@ -384,6 +384,7 @@ class TestDispatcher:
             "scoringIndicators": {
                 "ECS": {"climate": {"category": "Climate change", "value": 1.42e-6}},
             },
+            "scoringErrors": {"Broken": "Score 'total': no value"},
         })
         result = client.get_impacts_batch("abc_def", collection="EF3.1")
         called_url = session.get.call_args[0][0]
@@ -392,6 +393,7 @@ class TestDispatcher:
         assert result.available_nw_sets == ["PEF", "ECS"]
         assert result.scoring_indicators["ECS"]["climate"].category == "Climate change"
         assert result.scoring_indicators["ECS"]["climate"].value == 1.42e-6
+        assert result.scoring_errors == {"Broken": "Score 'total': no value"}
 
     def test_get_impacts_batch_substitutions_post(self, mocked_client, make_response):
         client, session = mocked_client

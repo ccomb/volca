@@ -310,7 +310,7 @@ has already run in the caller.
 -}
 restrictScoringSets :: [Text] -> Value -> Value
 restrictScoringSets requested =
-    overObject (foldr ((.) . restrictAt . fromText) id ["scoringResults", "scoringUnits", "scoringIndicators", "scoringRows", "scoringShares"])
+    overObject (foldr ((.) . restrictAt . fromText) id ["scoringResults", "scoringUnits", "scoringIndicators", "scoringRows", "scoringShares", "scoringErrors"])
   where
     keep k _ = Key.toText k `elem` requested
     restrict = overObject (KM.filterWithKey keep)

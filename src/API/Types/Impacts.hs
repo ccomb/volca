@@ -461,6 +461,8 @@ data LCIABatchResult = LCIABatchResult
     weighted value), for every row of the set as list_scoring_sets reads it,
     including a row no score reads.
     -}
+    , lbrScoringErrors :: M.Map Text Text
+    -- ^ Scoring set name → why it gives no score, for each set of the collection that does not compute
     , lbrWithheld :: [Text]
     -- ^ What the licence of the scored database keeps to itself, one sentence each: the contributors, the amounts of its unlinked waste
     , lbrCutoffWaste :: [CutoffWasteFlow]

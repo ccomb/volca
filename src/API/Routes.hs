@@ -555,12 +555,12 @@ legacyIndex = maybe M.empty legacyReadings . legacySet
 mkLCIABatchResult ::
     FunctionalUnit ->
     [LCIAResult] ->
-    [(ScoringSet, ScoringEvaluation)] ->
+    ScoredSets ->
     [ScoringSet] ->
     [CutoffWasteFlow] ->
     Cutoffs ->
     LCIABatchResult
-mkLCIABatchResult functionalUnit results evaluated scoringSets cutoffWaste cutoffs =
+mkLCIABatchResult functionalUnit results ScoredSets{scComputed = evaluated, scFailed = failed} scoringSets cutoffWaste cutoffs =
     LCIABatchResult
         { lbrResults = results
         , lbrSingleScore = Nothing
@@ -571,6 +571,7 @@ mkLCIABatchResult functionalUnit results evaluated scoringSets cutoffWaste cutof
         , lbrScoringUnits = M.fromList [(ssName ss, ssUnit ss) | ss <- scoringSets]
         , lbrScoringIndicators = M.fromList [(ssName ss, scoringIndicators ss e) | (ss, e) <- evaluated]
         , lbrScoringRows = M.fromList [(ssName ss, scoringRows ss e) | (ss, e) <- evaluated]
+        , lbrScoringErrors = failed
         , lbrWithheld = []
         , lbrCutoffWaste = cutoffWaste
         , lbrCutoffInputs = cutoffShown cutoffs
@@ -1115,7 +1116,7 @@ activityLCIABatchH dbName processIdText collectionName PanelAsk{paSubstitutions 
                         <> " categories ("
                         <> showFFloat (Just 2) (realToFrac (diffUTCTime t2 t0) :: Double) ""
                         <> "s)"
-                forM_ (M.toList (scoresOf evaluated)) $ \(name, scores) ->
+                forM_ (M.toList (scoresOf (scComputed evaluated))) $ \(name, scores) ->
                     reportProgress Info $
                         "  Scoring '"
                             <> T.unpack name
@@ -2366,7 +2367,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 157: a workbook of factors uploaded without @flows_from@ finds the
+(revision 158: the @scoringErrors@ of a score, which say why a scoring set of
+the collection gives none;
+revision 157: a workbook of factors uploaded without @flows_from@ finds the
 database it was made for among several, and is refused when none is;
 revision 156: an openLCA package of several method collections uploads as one
 collection of each, listed under @families@, where it was refused;
@@ -2756,7 +2759,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 157
+currentWireVersion = 158
 
 getVersion :: AppM Value
 getVersion = do
@@ -5211,23 +5214,27 @@ SimaPro-adapted methods name == category, so their scoring is unchanged.
 rawScoreMapByName :: [LCIAResult] -> M.Map Text Double
 rawScoreMapByName results = M.fromList [(lrMethodName r, lrScore r) | r <- results]
 
-{- | Evaluate every scoring set against the raw impact score map.
-Scoring sets that fail to evaluate are logged as warnings and omitted.
+-- | What the scoring sets of a collection give: each that computes, evaluated, and why each other does not.
+data ScoredSets = ScoredSets
+    { scComputed :: [(ScoringSet, ScoringEvaluation)]
+    , scFailed :: M.Map Text Text
+    }
+
+{- | Evaluate every scoring set against the raw impact score map. One that does
+not compute is named with its reason, in the answer and in the log.
 Values are pre-multiplied by each set's displayMultiplier (default 1.0).
 -}
-computeAllScoringSets :: [ScoringSet] -> M.Map Text Double -> IO [(ScoringSet, ScoringEvaluation)]
+computeAllScoringSets :: [ScoringSet] -> M.Map Text Double -> IO ScoredSets
 computeAllScoringSets scoringSets rawScoreMap = do
-    evaluations <- forM scoringSets $ \ss ->
-        case computeFormulaScores ss rawScoreMap of
-            Right eval -> pure $ Just (ss, eval)
-            Left err -> do
-                reportProgress Warning $
-                    "  Scoring set '"
-                        <> T.unpack (ssName ss)
-                        <> "' failed: "
-                        <> err
-                pure Nothing
-    pure [(ss, e) | Just (ss, e) <- evaluations]
+    forM_ (M.toList failed) $ \(name, why) ->
+        reportProgress Warning ("  Scoring set '" <> T.unpack name <> "' failed: " <> T.unpack why)
+    pure ScoredSets{scComputed = [(ss, e) | (ss, Right e) <- outcomes], scFailed = failed}
+  where
+    outcomes :: [(ScoringSet, Either String ScoringEvaluation)]
+    outcomes = [(ss, computeFormulaScores ss rawScoreMap) | ss <- scoringSets]
+
+    failed :: M.Map Text Text
+    failed = M.fromList [(ssName ss, T.pack why) | (ss, Left why) <- outcomes]
 
 -- | Each set's scores, by the set's name.
 scoresOf :: [(ScoringSet, ScoringEvaluation)] -> M.Map Text (M.Map Text Double)

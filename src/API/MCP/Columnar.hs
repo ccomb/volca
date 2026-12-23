@@ -44,7 +44,7 @@ import Data.Aeson.Text (encodeToLazyText)
 import Data.Indexing (groupInOrder)
 import qualified Data.List as L
 import qualified Data.Map as M
-import Data.Maybe (isJust, maybeToList)
+import Data.Maybe (isJust, mapMaybe, maybeToList)
 import Data.Ord (comparing)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -166,7 +166,7 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
         , "basis" .= birBasis bir
         ]
             ++ ( case projection of
-                    OnScoringSet _ ss -> ["scoring_set" .= ssName ss, "scoring_unit" .= scoringUnit ss] ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]]
+                    OnScoringSet _ ss -> ["scoring_set" .= ssName ss, "scoring_unit" .= scoringUnit ss] ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]] ++ ["scoring_error" .= why | why <- take 1 (scoringErrors ss)]
                     OnCategories -> []
                )
             ++ ["refused_notice" .= refusedNotice | not (null refused)]
@@ -249,6 +249,9 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
             OnScoringSet SummaryOnly _ -> ["total", "cutoffs", "dominant_indicator"]
             OnScoringSet EveryIndicator ss -> ["total", "cutoffs"] ++ indicatorKeys ss
             OnCategories -> ["cutoffs", "scores"]
+    -- Whether a set computes does not depend on the process, so every row states the same reason.
+    scoringErrors :: ScoringSet -> [Text]
+    scoringErrors ss = mapMaybe (M.lookup (ssName ss) . lbrScoringErrors . bieImpacts) (birResults bir)
     scoringUnit :: ScoringSet -> Text
     scoringUnit ss = case birResults bir of
         e : _ -> M.findWithDefault (ssUnit ss) (ssName ss) (lbrScoringUnits (bieImpacts e))

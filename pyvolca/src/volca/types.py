@@ -768,6 +768,9 @@ class LCIABatchResult:
     scoring_units: dict[str, str] = field(default_factory=dict)
     scoring_indicators: dict[str, dict[str, ScoringIndicator]] = field(default_factory=dict)
     scoring_rows: dict[str, dict[str, ScoringIndicator]] = field(default_factory=dict)
+    scoring_errors: dict[str, str] = field(default_factory=dict)
+    """Why each scoring set absent from ``scoring_results`` gives no score
+    (wire revision 158)."""
     withheld: list[str] = field(default_factory=list)
     """What the database's licence keeps out of these scores, one sentence
     each (wire revision 44)."""
@@ -799,6 +802,7 @@ class LCIABatchResult:
                 for set_name, per_set in raw_indicators.items()
             },
             scoring_rows={set_name: {var: ScoringIndicator.from_json(si) for var, si in per_set.items()} for set_name, per_set in raw_rows.items()},
+            scoring_errors=d.get("scoringErrors", {}),
             withheld=d.get("withheld", []),
             cutoff_inputs=[CutoffInput.from_json(c) for c in d.get("cutoffInputs", [])],
             withheld_cutoffs=[WithheldCutoffs.from_json(w) for w in d.get("withheldCutoffs", [])],

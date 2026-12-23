@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 157** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 158** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -4452,6 +4452,7 @@ be counted in the same unit.
 | `scoring_units` | `dict[str, str]` | dict() |
 | `scoring_indicators` | `dict[str, dict[str, ScoringIndicator]]` | dict() |
 | `scoring_rows` | `dict[str, dict[str, ScoringIndicator]]` | dict() |
+| `scoring_errors` | `dict[str, str]` | dict() |
 | `withheld` | `list[str]` | list() |
 | `cutoff_inputs` | `list[CutoffInput]` | list() |
 | `withheld_cutoffs` | `list[WithheldCutoffs]` | list() |
