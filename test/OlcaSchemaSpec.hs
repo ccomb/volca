@@ -354,8 +354,6 @@ spec = do
                 notPackage <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") (root </> "lcia_categories")
                 notPackage `shouldSatisfy` refusedWith "is not an openLCA method package"
 
-        -- Without the file that does not parse, the refusal would only say that
-        -- the package holds no such method.
         it "names the method file it could not read when the load then fails" $
             withSystemTempDirectory "olca-package" $ \root -> do
                 createDirectoryIfMissing True (root </> "lcia_methods")
