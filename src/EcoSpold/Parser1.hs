@@ -36,7 +36,7 @@ import qualified Data.Text.Read as TR
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (asReference, noExchangeShares)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
-import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), PeriodText (..), bsToIntMaybe, bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, unstated)
+import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), PeriodText (..), bsToText, docSection, isElement, joinParts, nonEmptyText, placeOfCode, readMadeUp, statedNumber, unstated)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (readCas)
 import Types
@@ -198,7 +198,8 @@ readOutputGroup _ = Just OutputGroupUnrecognised
 All data comes from attributes on the <exchange> element
 -}
 data ExchangeData = ExchangeData
-    { exNumber :: !Int -- Exchange number (numeric ID)
+    { exNumber :: !Int -- Exchange number (numeric ID), 0 for none
+    , exNumberUnread :: !(Maybe Text) -- What the row states for its number when that is no whole number
     , exName :: !Text -- Flow name
     , exCategory :: !Text -- Category
     , exSubCategory :: !Text -- Subcategory
@@ -217,7 +218,7 @@ data ExchangeData = ExchangeData
 
 -- | Initial exchange data
 emptyExchangeData :: ExchangeData
-emptyExchangeData = ExchangeData 0 "" "" "" "" "" Nothing Nothing Nothing "" "" False "" M.empty
+emptyExchangeData = ExchangeData 0 Nothing "" "" "" "" "" Nothing Nothing Nothing "" "" False "" M.empty
 
 {- | One @\<source\>@ of the dataset's own bibliography. EcoSpold1 numbers them
 within the dataset, and @dataGeneratorAndPublication\@referenceToPublishedSource@
@@ -311,6 +312,11 @@ data ParseState = ParseState
     leaves it out of what it draws, and says so rather than letting a narrow
     interval pass for a sure result.
     -}
+    , psUnreadableNumbers :: ![Text] -- each number that is no whole number, with what states it, reversed
+
+    {- ^ A number names something: the dataset an input draws on, the line a key
+    applies to, a source. One that does not read names nothing, and is said.
+    -}
     , psCompletedActivities :: ![Either String ParsedDataset]
     }
 
@@ -339,6 +345,7 @@ initialParseState =
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
         , psUnreadableSpreads = []
+        , psUnreadableNumbers = []
         , psCompletedActivities = []
         }
 
@@ -404,7 +411,7 @@ onAttribute state name value = case psContext state of
         | isElement name "number"
         , currentElement : _ <- psPath state
         , isElement currentElement "dataset" =
-            state{psDatasetNumber = fromMaybe 0 (bsToIntMaybe value)}
+            numbered "dataset number" (\n st -> st{psDatasetNumber = n}) value state
         | otherwise = state
 
 {- | Attributes of the metadata elements a dataset states its provenance on.
@@ -421,9 +428,9 @@ docAttr name value state
     | on "representativeness" "extrapolations" = setDocs (\d -> d{ddExtrapolations = txt})
     | on "representativeness" "productionVolume" = setDocs (\d -> d{ddProductionVolume = txt})
     | on "validation" "proofReadingDetails" = setDocs (\d -> d{ddProofReading = txt})
-    | on "validation" "proofReadingValidator" = setDocs (\d -> d{ddValidator = num})
-    | on "dataGeneratorAndPublication" "referenceToPublishedSource" = setDocs (\d -> d{ddPublishedSource = num})
-    | on "source" "number" = setSource (\s -> s{s1Number = num})
+    | on "validation" "proofReadingValidator" = setNumber "proofReadingValidator" (\n d -> d{ddValidator = n})
+    | on "dataGeneratorAndPublication" "referenceToPublishedSource" = setNumber "referenceToPublishedSource" (\n d -> d{ddPublishedSource = n})
+    | on "source" "number" = setNumber "source number" (\n d -> d{ddPendingSource = (ddPendingSource d){s1Number = n}})
     | on "source" "firstAuthor" = setSource (\s -> s{s1FirstAuthor = txt})
     | on "source" "additionalAuthors" = setSource (\s -> s{s1AdditionalAuthors = txt})
     | on "source" "year" = setSource (\s -> s{s1Year = txt})
@@ -433,7 +440,7 @@ docAttr name value state
     | on "source" "placeOfPublications" = setSource (\s -> s{s1Place = txt})
     -- Some exporters write the line breaks of this text as a backslash and an n.
     | on "source" "text" = setSource (\s -> s{s1Text = T.strip (T.replace "\\n" "\n" txt)})
-    | on "person" "number" = setDocs (\d -> d{ddPendingPersonNumber = num})
+    | on "person" "number" = setNumber "person number" (\n d -> d{ddPendingPersonNumber = n})
     | on "person" "name" = setDocs (\d -> d{ddPendingPersonName = txt})
     | on "dataset" "timestamp" = setDocs (\d -> d{ddTimestamp = txt})
     | on "dataSetInformation" "version" = setDocs (\d -> d{ddVersion = txt})
@@ -442,12 +449,19 @@ docAttr name value state
     txt = bsToText value
     -- A number that will not parse leaves the reference at 0, which resolves to
     -- no source and no person rather than killing the load.
-    num = fromMaybe 0 (bsToIntMaybe value)
+    setNumber :: Text -> (Int -> DatasetDocs -> DatasetDocs) -> ParseState
+    setNumber what set = numbered what (\n st -> st{psDocs = set n (psDocs st)}) value state
     on element attr = case psPath state of
         current : _ -> isElement current element && isElement name attr
         [] -> False
     setDocs f = state{psDocs = f (psDocs state)}
     setSource f = setDocs (\d -> d{ddPendingSource = f (ddPendingSource d)})
+
+-- | Set what an attribute numbers, at 0 when it states no whole number, which the dataset then says.
+numbered :: Text -> (Int -> ParseState -> ParseState) -> BS.ByteString -> ParseState -> ParseState
+numbered what set value state = case statedNumber value of
+    Right n -> set (fromMaybe 0 n) state
+    Left stated -> set 0 state{psUnreadableNumbers = (what <> " \"" <> stated <> "\"") : psUnreadableNumbers state}
 
 -- | Apply a single referenceFunction attribute to the parse state.
 setRefFunctionAttr :: BS.ByteString -> BS.ByteString -> ParseState -> ParseState
@@ -471,7 +485,7 @@ setExchangeAttr name value e
     -- An unparseable number leaves the exchange at 0, which merges it with the
     -- other unnumbered exchanges of the same name and compartment rather than
     -- killing the load.
-    | isElement name "number" = e{exNumber = fromMaybe 0 (bsToIntMaybe value)}
+    | isElement name "number" = either (\stated -> e{exNumber = 0, exNumberUnread = Just stated}) (\n -> e{exNumber = fromMaybe 0 n}) (statedNumber value)
     | isElement name "name" = e{exName = bsToText value}
     | isElement name "category" = e{exCategory = bsToText value}
     | isElement name "subCategory" = e{exSubCategory = bsToText value}
@@ -711,6 +725,7 @@ accumulateExchange :: ExchangeData -> BuiltExchange -> ParseState -> ParseState
 accumulateExchange edata BuiltExchange{beExchange = exchange, beFlow = parsedFlow, beUnit = unit} state =
     (popElement state)
         { psExchanges = ReadLine (exNumber edata) (exOutputGroup edata == Just OutAllocatedProduct) exchange : psExchanges state
+        , psUnreadableNumbers = ["number \"" <> stated <> "\" of exchange \"" <> exName edata <> "\"" | Just stated <- [exNumberUnread edata]] <> psUnreadableNumbers state
         , psOddOutputs = case (exchange, oddOutputGroup (exOutputGroup edata)) of
             (TechnosphereExchange{techRole = Coproduct}, Just what) -> M.insertWith S.union what (S.singleton (exName edata)) (psOddOutputs state)
             _ -> psOddOutputs state
@@ -801,6 +816,7 @@ resetDataset state =
         , psUnplacedMedia = S.empty
         , psUnreadableAmounts = S.empty
         , psUnreadableSpreads = []
+        , psUnreadableNumbers = []
         }
 
 {- | The category an elementary exchange was filed under, when that word names
@@ -1187,6 +1203,7 @@ buildResult st =
                         ++ unplacedMediaSeen st
                         ++ unreadableAmountsSeen st
                         ++ unreadableSpreadsSeen st
+                        ++ [datasetPrefix st <> "these are no whole numbers, and are read as none: " <> T.intercalate "; " (reverse (psUnreadableNumbers st)) | not (null (psUnreadableNumbers st))]
                         ++ [datasetPrefix st <> "timestamp: " <> reason | Left reason <- [created]]
                         ++ oddOutputsSeen st
                         ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, \"" <> nameOf ex <> "\", as its reference"

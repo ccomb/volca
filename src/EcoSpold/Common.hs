@@ -8,7 +8,7 @@ module EcoSpold.Common (
     decodeXmlEntitiesFull,
     decodeNumericRefs,
     numericRefChar,
-    bsToIntMaybe,
+    statedNumber,
     isElement,
     distributeFiles,
     acrossCapabilities,
@@ -52,7 +52,7 @@ import Data.Time.LocalTime (TimeZone)
 import Data.UUID (UUID)
 import Database.Allocation (ExchangeShares)
 import Numeric (showFFloat)
-import Types (Activity, BiosphereFlow, DocSection (..), Edition (..), LibraryDocument, TechnosphereFlow, Unit, WasteFlow, Year, mkYear, wholeNumber, yearNumber)
+import Types (Activity, BiosphereFlow, DocSection (..), Edition (..), LibraryDocument, TechnosphereFlow, Unit, WasteFlow, Year, mkYear, statedAs, wholeNumber, yearNumber)
 
 {- | One dataset as a reader read it: the activity, the flows and units it
 names, and whatever the reader has to say about the reading.
@@ -174,14 +174,12 @@ numericRefChar body = case T.uncons body of
             | T.null leftover, n >= 0, n <= 0x10FFFF -> Just (chr (fromInteger n))
         _ -> Nothing
 
-{- | ByteString to Int conversion that returns Nothing on parse failure.
-Use for attribute values that are user-controlled or optional and where
-crashing the parser on malformed input is not acceptable.
+{- | The whole number an attribute states: none when it is empty, and what it
+says when that is no whole number. A number followed by anything else is not
+one: its leading digits would name what the author did not write.
 -}
-bsToIntMaybe :: BS.ByteString -> Maybe Int
-bsToIntMaybe bs = case TR.decimal (bsToText bs) of
-    Right (val, _) -> Just val
-    Left _ -> Nothing
+statedNumber :: BS.ByteString -> Either Text (Maybe Int)
+statedNumber = statedAs wholeNumber . bsToText
 
 {- | Check if element name matches (with or without namespace prefix)
 Handles both "tagName" and "prefix:tagName" forms
