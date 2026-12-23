@@ -186,7 +186,7 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB)) processFiles
     claimed <- ExceptT (oneDataSetPerUUID claimedProcesses)
     processes <- except (first T.pack (refusingUnread (concatMap prAmountsUnread (M.elems claimed)) claimed))
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
@@ -1073,9 +1073,10 @@ parseProcessXML bytes =
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (psTextAccum s)
 
-    -- The amount a field of the open exchange closes on, and the amounts so far that are not numbers.
+    -- The amount a field of the open exchange closes on, and the amounts so far that are not numbers. An empty field states none.
     amountIn :: Text -> ProcState -> (Maybe Double, [Text])
     amountIn field s = case readAmount (accum s) of
+        Nothing | T.null (accum s) -> (Nothing, psAmountsUnread s)
         Nothing -> (Nothing, "exchange " <> T.pack (show (psExInternalId s)) <> ": " <> field <> " \"" <> accum s <> "\"" : psAmountsUnread s)
         read' -> (read', psAmountsUnread s)
 
@@ -1214,16 +1215,16 @@ data ProcessRead = ProcessRead
 instance NFData ProcessRead where
     rnf (ProcessRead leftOut renamed unread amounts amountless keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf amounts `seq` rnf amountless `seq` rnf keyed
 
--- | What the load keeps of one process file.
-processRead :: Allocating -> M.Map UUID ILCDFlowInfo -> TechFlowDB -> BioFlowDB -> WasteFlowDB -> ILCDProcessRaw -> ProcessRead
-processRead alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw =
+-- | What the load keeps of one process file, its activities given by the function.
+processRead :: (ILCDProcessRaw -> [((UUID, UUID), Activity)]) -> ILCDProcessRaw -> ProcessRead
+processRead activitiesOf raw =
     ProcessRead
         { prLeftOut = erLeftOut (iprEdition raw)
         , prRenamed = rpRenamed reading
         , prSpreadsUnread = [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
         , prAmountsUnread = [iprName raw <> ", " <> unread | unread <- iprAmountsUnread raw]
         , prAmountless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
-        , prKeyed = keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB raw
+        , prKeyed = activitiesOf raw
         }
   where
     reading :: ReadParameters

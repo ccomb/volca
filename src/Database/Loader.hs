@@ -778,6 +778,9 @@ History of manual bumps:
 - 117: an ILCD directory with a file that does not read, or is cut short, is
      refused, where the database was built without it. Nothing changes type,
      so a cache written just before would keep serving that database.
+- 118: an ILCD directory with an amount that is not a number is refused, where
+     the exchange counted for zero, and a resulting amount of zero is kept
+     whatever its place in the file. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -785,7 +788,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 117
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 118
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

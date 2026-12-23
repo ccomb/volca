@@ -757,8 +757,8 @@ spec = do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     fmap namesOf result `shouldBe` Left ("1 value(s) not read as numbers: Mean Amount Process, exchange 0: " <> field <> " \"1,5\"")
 
-        it "loads a line that states no amount, and says how many do" $
-            withStatedAmount "" $ \dir -> do
+        forM_ [("no amount", ""), ("an empty amount", "<meanAmount/>")] $ \(what, stated) -> it ("loads a line that states " <> what <> ", and says how many do") $
+            withStatedAmount stated $ \dir -> do
                 said <- logOf "Mean Amount Process, exchange 0" $ do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     fmap (not . null . namesOf) result `shouldBe` Right True
