@@ -2,7 +2,7 @@
 
 module ILCDParserSpec (spec) where
 
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import qualified Data.ByteString as BS
 import Data.List (find, isPrefixOf, sortOn)
 import qualified Data.List.NonEmpty as NE
@@ -825,7 +825,24 @@ spec = do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     let suppliers db = [fmap UUID.toText link | wall <- M.elems (sdbActivities db), activityName wall == "Wall", TechnosphereExchange{techRole = Input, techActivityLinkId = link} <- exchanges wall]
                     fmap suppliers result `shouldBe` Right [Just "bbbbbbbb-0000-0000-0000-000000000002", Nothing, Nothing, Nothing, Nothing]
+                    -- Nothing says what a flow without a description is counted in, a kilogram no more than another unit.
+                    let unitsOf db = [(activityName act, activityUnit act) | act <- M.elems (sdbActivities db), activityName act `elem` ["Brick works", "Wall"]]
+                    fmap unitsOf result `shouldBe` Right [("Brick works", "unknown"), ("Wall", "kg")]
                 said `shouldBe` ["[WARN] 9 exchanges point at a flow the package does not describe, and are read as products without a name; the first, Brick works, exchange 0"]
+
+        it "gives the unit of its sole product to a process that points at no reference" $ do
+            let unpointed = TE.encodeUtf8 . T.replace "<referenceToReferenceFlow>0</referenceToReferenceFlow>" "" . T.replace "dataSetInternalID=\"0\"" "dataSetInternalID=\"1\"" . TE.decodeUtf8 $ twinProcess "01.00.000" "Unpointed"
+            withSampleAnd [("unpointed.xml", unpointed)] $ \dir -> do
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                fmap (\db -> [activityUnit act | act <- M.elems (sdbActivities db), activityName act == "Unpointed"]) result `shouldBe` Right ["kg"]
+
+        it "says how many processes have a product of unknown unit" $ do
+            let unmeasured = TE.encodeUtf8 . T.replace "aaaaaaaa-0000-0000-0000-000000000004" "Brick" . TE.decodeUtf8 $ twinProcess "01.00.000" "Brick works"
+                -- It makes no product, so it has no reference either: its unit is unknown for another reason.
+                unproductive = TE.encodeUtf8 . T.replace "<referenceToReferenceFlow>0</referenceToReferenceFlow>" "" . T.replace ">Output<" ">Input<" . T.replace "aaaaaaaa-0000-0000-0000-000000000009" "aaaaaaaa-0000-0000-0000-0000000000a9" . T.replace "dataSetInternalID=\"0\"" "dataSetInternalID=\"1\"" . TE.decodeUtf8 $ twinProcess "01.00.000" "A market"
+            withSampleAnd [("brick.xml", unmeasured), ("a-market.xml", unproductive)] $ \dir -> do
+                said <- logOf "does not say the unit" (void (parseILCDDirectory defaultUnitConfig ReadDeclared dir))
+                said `shouldBe` ["[WARN] 1 processes are given per unknown, since the package does not say the unit of their product; the first, Brick works"]
 
         it "refuses a method cut after its first factor" $
             withSystemTempDirectory "ilcd-method" $ \dir -> do
