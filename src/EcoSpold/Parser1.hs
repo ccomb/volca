@@ -776,11 +776,9 @@ withAllocatedReference rls
 -- | The outputs read as coproducts against their group, said once per group.
 oddOutputsSeen :: ParseState -> [Text]
 oddOutputsSeen st =
-    [ datasetPrefix st <> "outputs " <> T.intercalate ", " (map named (S.toList names)) <> " carry " <> what <> ", and are read as coproducts"
+    [ datasetPrefix st <> "outputs " <> quotedNames "without a name" names <> " carry " <> what <> ", and are read as coproducts"
     | (what, names) <- M.toList (psOddOutputs st)
     ]
-  where
-    named t = "\"" <> t <> "\""
 
 {- | Close a dataset: snapshot the completed activity and reset per-dataset
 accumulators for the next one (multi-dataset files).
@@ -1050,18 +1048,20 @@ unplacedMediaSeen st
     | otherwise =
         [ datasetPrefix st
             <> "elementary exchanges filed under "
-            <> T.intercalate ", " (map quoted (S.toList media))
+            <> quotedNames "no category" media
             <> " carry no compartment, so no method characterizes them"
         ]
   where
     media :: S.Set Text
     media = psUnplacedMedia st
 
-    -- A group-4 row can carry no category at all, and "filed under \"\"" would
-    -- name nothing; the absence is what there is to report about it.
-    quoted :: Text -> Text
-    quoted "" = "no category"
-    quoted t = "\"" <> t <> "\""
+-- | A name in quotes, or what to say of an empty one, since @""@ would name nothing.
+quotedOr :: Text -> Text -> Text
+quotedOr absent "" = absent
+quotedOr _ t = "\"" <> t <> "\""
+
+quotedNames :: Text -> S.Set Text -> Text
+quotedNames absent = T.intercalate ", " . map (quotedOr absent) . S.toList
 
 -- A row can carry no name at all, and @exchange ""@ would name nothing.
 exchangeNamed :: Text -> Text
@@ -1080,17 +1080,12 @@ unreadableAmountsSeen st
     | otherwise =
         [ datasetPrefix st
             <> "exchanges named "
-            <> T.intercalate ", " (map named (S.toList names))
+            <> quotedNames "no name" names
             <> " state no amount that reads as a number, and are left out"
         ]
   where
     names :: S.Set Text
     names = psUnreadableAmounts st
-
-    -- A row can carry no name at all, and "named \"\"" would name nothing.
-    named :: Text -> Text
-    named "" = "no name"
-    named t = "\"" <> t <> "\""
 
 -- | The exchanges whose distribution did not read, said once for the dataset.
 unreadableSpreadsSeen :: ParseState -> [Text]
@@ -1099,7 +1094,7 @@ unreadableSpreadsSeen st
     | otherwise =
         [ datasetPrefix st
             <> "exchanges whose distribution does not read keep a fixed amount: "
-            <> T.intercalate "; " ["\"" <> name <> "\", " <> reason | (name, reason) <- reverse spreads]
+            <> T.intercalate "; " [quotedOr "one without a name" name <> ", " <> reason | (name, reason) <- reverse spreads]
         ]
   where
     spreads :: [(Text, Text)]
@@ -1211,7 +1206,7 @@ buildResult st =
                         ++ [datasetPrefix st <> "these are no whole numbers, and are read as none: " <> T.intercalate "; " (reverse (psUnreadableNumbers st)) | not (null (psUnreadableNumbers st))]
                         ++ [datasetPrefix st <> "timestamp: " <> reason | Left reason <- [created]]
                         ++ oddOutputsSeen st
-                        ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, \"" <> nameOf ex <> "\", as its reference"
+                        ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, " <> quotedOr "one without a name" (nameOf ex) <> ", as its reference"
                            | Just ex <- [chosenReference]
                            ]
                         ++ [datasetPrefix st <> "an allocation key states a number or a fraction that does not read, so its keys are not applied and the block is kept whole" | Nothing <- [readKeys]]
