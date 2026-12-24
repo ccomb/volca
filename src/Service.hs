@@ -34,7 +34,7 @@ import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentif
 import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
 import Database.Author (lineSelector)
-import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf, cutoffsReached, gapIndexOf)
+import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
 import Matrix (Demand (..), DepDemands, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
@@ -2767,49 +2767,6 @@ sortAndPaginate core entries =
             Just "amount" -> \a b -> compare (abs (sceQuantityPerUnit a)) (abs (sceQuantityPerUnit b))
             _ -> \a b -> compare (abs (sceQuantityPerUnit b)) (abs (sceQuantityPerUnit a))
      in take limit . drop offset $ L.sortBy (inOrder (afcOrder core) comparator) entries
-
-{- | Pure function: build a SupplyChainResponse from a scaling vector.
-Used by both GET (normal) and POST (with substitutions) supply-chain endpoints.
--}
-buildSupplyChainFromScalingVector ::
-    Geographies ->
-    Database ->
-    Text ->
-    ProcessId ->
-    U.Vector Double ->
-    SupplyChainFilter ->
-    SupplyChainResponse
-buildSupplyChainFromScalingVector geographies db dbName processId supplyVec scf =
-    let rootActivity = dbActivities db V.! fromIntegral processId
-        Collected amounts entries edges _ =
-            countConsumers
-                ( settled (processIdToText db processId) scf $
-                    collectSupplyChainEntries
-                        geographies
-                        db
-                        dbName
-                        (RootLevel processId (dbTechnosphereTriples db))
-                        supplyVec
-                        scf
-                )
-     in SupplyChainResponse
-            { scrRoot = rootSummary db processId rootActivity
-            , scrFunctionalUnit = functionalUnitIn db rootActivity
-            , scrTotalActivities = M.size amounts
-            , scrFilteredActivities = length entries
-            , scrSupplyChain = sortAndPaginate (scfCore scf) entries
-            , scrEdges = case scfEdges scf of
-                WithEdges -> edges
-                EntriesOnly -> []
-            , scrWithheldDatabases = []
-            , scrWithheldInputs = []
-            , scrCutoffInputs = cutoffShown cutoffs
-            , scrWithheldCutoffs = cutoffWithheld cutoffs
-            }
-  where
-    -- One database, and one walk of it that follows no link: the index is scanned here rather than cached.
-    cutoffs :: Cutoffs
-    cutoffs = cutoffsReached (const (gapIndexOf db)) S.empty [SharedSolver.Reached dbName db supplyVec]
 
 {- | Cross-DB supply-chain expansion: starts with the root DB walk, then for
 every cross-DB link whose consumer carries non-zero scaling, solves the

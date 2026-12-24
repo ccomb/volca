@@ -34,14 +34,14 @@ import API.Types (
     SupplyChainResponse (..),
  )
 import Database (buildDatabaseWithMatrices)
-import Database.Cutoffs (noCutoffs)
+import Database.Cutoffs (gapIndexOf, noCutoffs)
 import Service (
     ActivityFilterCore (..),
     ConsumerFilter (..),
     Edges (..),
     SortOrder (..),
     SupplyChainFilter (..),
-    buildSupplyChainFromScalingVector,
+    buildSupplyChainFromScalingVectorCrossDB,
     convertActivityForAPI,
     convertToInventoryExport,
     functionalUnitOf,
@@ -49,9 +49,10 @@ import Service (
     mkActivitySummary,
     noExclusions,
     resolveActivityAndProcessId,
+    unswapped,
  )
 import Service.Compare (Sides (..), compareDatabases)
-import TestHelpers (mkActivity, mkTechFlow, shippedGeographies)
+import TestHelpers (mkActivity, mkDepLookupFromMap, mkTechFlow, shippedGeographies)
 import Types (
     Activity (..),
     BioDirection (..),
@@ -172,7 +173,9 @@ spec = describe "an activity's reference product" $ do
         let db = built{dbActivities = V.map (\act -> act{activityUnit = "kWh"}) (dbActivities built)}
             rootOf fx = do
                 (p, _) <- resolved db fx
-                let root = scrRoot (buildSupplyChainFromScalingVector shippedGeographies db "test-db" p (U.replicate (V.length (dbActivities db)) 0) wholeChain)
+                let solution = unswapped db (U.replicate (V.length (dbActivities db)) 0)
+                chain <- buildSupplyChainFromScalingVectorCrossDB defaultUnitConfig shippedGeographies (mkDepLookupFromMap M.empty) (const (pure . gapIndexOf)) db "test-db" p solution wholeChain
+                root <- either (fail . show) (pure . scrRoot) chain
                 pure (prsProductName root, prsProductAmount root, prsProductUnit root)
         mapM rootOf [cheese, noReference]
             `shouldReturn` [("Cheese", 2.0, "kg"), ("cheese tasting", 1.0, "kWh")]

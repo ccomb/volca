@@ -12,7 +12,6 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text, pack)
 import GoldenData
-import Matrix (computeScalingVector)
 import qualified Search.BM25 as BM25
 import Service (
     ActivityFilterCore (..),
@@ -24,7 +23,6 @@ import Service (
     SortOrder (..),
     SupplyChainFilter (..),
     bfsToPattern,
-    buildSupplyChainFromScalingVector,
     getConsumers,
     getPathTo,
     noExclusions,
@@ -72,11 +70,8 @@ spec = do
             db <- loadSampleDatabase "SAMPLE.min3"
 
             -- SAMPLE.min3: X → Y(0.6) → Z(0.24), all refAmounts = 1 kg
-            let rootProcessId = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootProcessId
-
-            let response = buildSupplyChainFromScalingVector shippedGeographies db "test-db" rootProcessId supplyVec emptySupply
-                entries = scrSupplyChain response
+            response <- supplyChainOf db 0 emptySupply
+            let entries = scrSupplyChain response
 
             mapM_
                 ( \entry ->
@@ -90,9 +85,8 @@ spec = do
             -- X written for 10 kg buys what it always bought, so one kilogram of
             -- it takes a tenth of that: 0.06 of Y and 0.024 of Z, not 0.6 and 0.24.
             db <- rebuilt . withActivityWrittenForTen 0 =<< loadSampleDatabase "SAMPLE.min3"
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db 0
-            let response = buildSupplyChainFromScalingVector shippedGeographies db "test-db" 0 supplyVec emptySupply
-                perUnit = M.fromList [(sceActivityName e, sceQuantityPerUnit e) | e <- scrSupplyChain response]
+            response <- supplyChainOf db 0 emptySupply
+            let perUnit = M.fromList [(sceActivityName e, sceQuantityPerUnit e) | e <- scrSupplyChain response]
             M.keys perUnit `shouldBe` ["production of product Y", "production of product Z"]
             mapM_
                 (\(name, expected) -> withinTolerance defaultTolerance expected (perUnit M.! name) `shouldBe` True)
@@ -102,9 +96,8 @@ spec = do
             -- A reference written as 0 has no amount to divide by: the column
             -- is divided by one, so Y and Z read 0.6 and 0.24 as written.
             db <- rebuilt . withActivityWrittenFor 0 0 =<< loadSampleDatabase "SAMPLE.min3"
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db 0
-            let response = buildSupplyChainFromScalingVector shippedGeographies db "test-db" 0 supplyVec emptySupply
-                perUnit = M.fromList [(sceActivityName e, sceQuantityPerUnit e) | e <- scrSupplyChain response]
+            response <- supplyChainOf db 0 emptySupply
+            let perUnit = M.fromList [(sceActivityName e, sceQuantityPerUnit e) | e <- scrSupplyChain response]
             M.keys perUnit `shouldBe` ["production of product Y", "production of product Z"]
             mapM_
                 (\(name, expected) -> withinTolerance defaultTolerance expected (perUnit M.! name) `shouldBe` True)
@@ -112,19 +105,15 @@ spec = do
 
         it "states its functional unit" $ do
             db <- loadSampleDatabase "SAMPLE.min3"
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db 0
-            let response = buildSupplyChainFromScalingVector shippedGeographies db "test-db" 0 supplyVec emptySupply
+            response <- supplyChainOf db 0 emptySupply
             scrFunctionalUnit response `shouldBe` FunctionalUnit "kg" "product X"
 
     describe "sceDepth (BFS from root)" $ do
         it "assigns positive depth to non-root entries" $ do
             db <- loadSampleDatabase "SAMPLE.min3"
 
-            let rootProcessId = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootProcessId
-
-            let response = buildSupplyChainFromScalingVector shippedGeographies db "test-db" rootProcessId supplyVec emptySupply
-                entries = scrSupplyChain response
+            response <- supplyChainOf db 0 emptySupply
+            let entries = scrSupplyChain response
 
             -- All entries should have depth > 0 (root is excluded from supply chain)
             mapM_ (\entry -> sceDepth entry `shouldSatisfy` (> 0)) entries
@@ -133,22 +122,12 @@ spec = do
         it "max-depth filter limits results" $ do
             db <- loadSampleDatabase "SAMPLE.min3"
 
-            let rootProcessId = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootProcessId
-
             -- No depth filter: should get Y (depth 1) and Z (depth 2)
-            let noFilter = buildSupplyChainFromScalingVector shippedGeographies db "test-db" rootProcessId supplyVec emptySupply
+            noFilter <- supplyChainOf db 0 emptySupply
             scrFilteredActivities noFilter `shouldSatisfy` (>= 2)
 
             -- Depth 1: should only get Y (direct supplier)
-            let depth1 =
-                    buildSupplyChainFromScalingVector
-                        shippedGeographies
-                        db
-                        "test-db"
-                        rootProcessId
-                        supplyVec
-                        emptySupply{scfMaxDepth = Just 1}
+            depth1 <- supplyChainOf db 0 emptySupply{scfMaxDepth = Just 1}
             scrFilteredActivities depth1 `shouldSatisfy` (< scrFilteredActivities noFilter)
 
     -- -----------------------------------------------------------------------
@@ -160,102 +139,69 @@ spec = do
     -- -----------------------------------------------------------------------
     describe "Fuzzy name filter on supply-chain" $ do
         let loadWithIndex = fmap BM25.addBM25Index (loadSampleDatabase "SAMPLE.min3")
-            buildWithName db pid vec nameQ =
-                buildSupplyChainFromScalingVector
-                    shippedGeographies
-                    db
-                    "test-db"
-                    pid
-                    vec
-                    (mapSupplyCore (\c -> c{afcName = nameQ}) emptySupply)
+            buildWithName db nameQ =
+                supplyChainOf db 0 (mapSupplyCore (\c -> c{afcName = nameQ}) emptySupply)
 
         it "narrows to single entry when token matches only one activity" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
             -- Only pid 1's name contains the token "y".
-            let entries = scrSupplyChain (buildWithName db rootPid supplyVec (Just "Y"))
+            entries <- scrSupplyChain <$> buildWithName db (Just "Y")
             map sceActivityName entries `shouldBe` ["production of product Y"]
 
         it "accepts typos via edit-distance expansion" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
             -- "prodcution" is "production" with two characters transposed.
-            let entries = scrSupplyChain (buildWithName db rootPid supplyVec (Just "prodcution"))
+            entries <- scrSupplyChain <$> buildWithName db (Just "prodcution")
             length entries `shouldSatisfy` (>= 1)
 
         it "accepts stems via prefix-coverage expansion" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
             -- "produc" is a stem of "production" – both Y and Z pass.
-            let entries = scrSupplyChain (buildWithName db rootPid supplyVec (Just "produc"))
+            entries <- scrSupplyChain <$> buildWithName db (Just "produc")
             length entries `shouldBe` 2
 
         it "is case-insensitive" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            let nUpper = scrFilteredActivities (buildWithName db rootPid supplyVec (Just "PRODUCT"))
-                nLower = scrFilteredActivities (buildWithName db rootPid supplyVec (Just "product"))
+            nUpper <- scrFilteredActivities <$> buildWithName db (Just "PRODUCT")
+            nLower <- scrFilteredActivities <$> buildWithName db (Just "product")
             nUpper `shouldBe` nLower
 
         it "blank name query is equivalent to no filter" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            let nNone = scrFilteredActivities (buildWithName db rootPid supplyVec Nothing)
-                nBlank = scrFilteredActivities (buildWithName db rootPid supplyVec (Just "   "))
+            nNone <- scrFilteredActivities <$> buildWithName db Nothing
+            nBlank <- scrFilteredActivities <$> buildWithName db (Just "   ")
             nBlank `shouldBe` nNone
 
         it "non-matching name query returns zero entries" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            scrFilteredActivities (buildWithName db rootPid supplyVec (Just "zzznomatch"))
-                `shouldBe` 0
+            (scrFilteredActivities <$> buildWithName db (Just "zzznomatch")) `shouldReturn` 0
 
         it "punctuation-only name query returns zero entries" $ do
             -- "???" survives the blank check but tokenizes to nothing, so
             -- its expansion is empty: a query that matches nothing, not an
             -- absent filter.
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            scrFilteredActivities (buildWithName db rootPid supplyVec (Just "???"))
-                `shouldBe` 0
+            (scrFilteredActivities <$> buildWithName db (Just "???")) `shouldReturn` 0
 
         it "preserves depth sort order across filtered entries" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            let resp =
-                    buildSupplyChainFromScalingVector
-                        shippedGeographies
-                        db
-                        "test-db"
-                        rootPid
-                        supplyVec
-                        (mapSupplyCore (\c -> c{afcName = Just "produc", afcSort = Just "depth"}) emptySupply)
+            resp <- supplyChainOf db 0 (mapSupplyCore (\c -> c{afcName = Just "produc", afcSort = Just "depth"}) emptySupply)
             map sceDepth (scrSupplyChain resp) `shouldBe` [1, 2]
 
         it "reverses the listing on desc, the default one included" $ do
             db <- loadWithIndex
-            let rootPid = 0 :: ProcessId
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db rootPid
-            let listed f =
-                    scrSupplyChain $
-                        buildSupplyChainFromScalingVector shippedGeographies db "test-db" rootPid supplyVec (mapSupplyCore f emptySupply)
+            let listed f = scrSupplyChain <$> supplyChainOf db 0 (mapSupplyCore f emptySupply)
                 byDepth c = c{afcName = Just "produc", afcSort = Just "depth"}
-                amounts = map (abs . sceQuantityPerUnit) . listed
-            map sceDepth (listed (\c -> (byDepth c){afcOrder = Reversed})) `shouldBe` [2, 1]
-            map sceDepth (listed (\c -> (byDepth c){afcOrder = sortOrderOf (Just "asc")})) `shouldBe` [1, 2]
+                depths = fmap (map sceDepth) . listed
+                amounts = fmap (map (abs . sceQuantityPerUnit)) . listed
+            depths (\c -> (byDepth c){afcOrder = Reversed}) `shouldReturn` [2, 1]
+            depths (\c -> (byDepth c){afcOrder = sortOrderOf (Just "asc")}) `shouldReturn` [1, 2]
             -- With no column named the largest amount comes first, so desc
             -- puts the smallest first.
-            amounts id `shouldBe` reverse (sort (amounts id))
-            amounts id `shouldNotBe` reverse (amounts id)
-            amounts (\c -> c{afcOrder = Reversed}) `shouldBe` reverse (amounts id)
+            forward <- amounts id
+            forward `shouldBe` reverse (sort forward)
+            forward `shouldNotBe` reverse forward
+            amounts (\c -> c{afcOrder = Reversed}) `shouldReturn` reverse forward
 
     describe "Fuzzy name filter on consumers" $ do
         let loadWithIndex = fmap BM25.addBM25Index (loadSampleDatabase "SAMPLE.min3")
