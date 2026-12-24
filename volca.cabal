@@ -370,6 +370,7 @@ test-suite lca-tests
                      , TreeSpec
                      , CoproductTargetSpec
                      , ServiceSpec
+                     , ActivityGraphSpec
                      , SearchCountsSpec
                      , CrossLinkingSpec
                      , CrossDBActivityLinkSpec
