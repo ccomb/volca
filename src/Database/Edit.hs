@@ -1068,9 +1068,13 @@ judgeWrite manager dbName verb stated =
     named :: AuthorContext -> Either WriteRefusal ([AuthoredActivity], ([ResolvedInsert], [Text]))
     named ctx = case verb of
         CreateActivities -> resolvedAs trimmed
-        ReplaceActivity _ -> either (const (resolvedAs trimmed)) Right (resolvedAs stated)
+        ReplaceActivity _ -> case resolvedAs stated of
+            Left (Malformed _) -> resolvedAs trimmed
+            other -> other
       where
+        trimmed :: [AuthoredActivity]
         trimmed = [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProductName = T.strip (aaProductName a)} | a <- stated]
+        resolvedAs :: [AuthoredActivity] -> Either WriteRefusal ([AuthoredActivity], ([ResolvedInsert], [Text]))
         resolvedAs authored = do
             read' <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (acDb ctx)) authored))
             maybe (Right (authored, read')) Left (presenceRefusal (acDb ctx) verb (fst read'))
