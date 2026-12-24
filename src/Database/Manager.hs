@@ -343,7 +343,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, parseSubstanceEdges)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, edgesWithoutEffect, parseSubstanceEdges)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -1954,7 +1954,7 @@ loadChemSynonymsOrEmpty (Just path) = do
     exists <- doesFileExist path
     if not exists
         then do
-            putStrLn $ "warning: no chem synonyms file at " <> path <> ", using the built-in list"
+            reportProgress Warning $ "No chem synonyms file at " <> path <> ", using the built-in list"
             pure shippedChemSynonyms
         else loadConfigured
   where
@@ -1962,7 +1962,7 @@ loadChemSynonymsOrEmpty (Just path) = do
         loadChemSynonyms path >>= \case
             Right cs -> pure cs
             Left err -> do
-                putStrLn $ "warning: could not load chem synonyms from " <> path <> ": " <> err
+                reportProgress Warning $ "Could not load chem synonyms from " <> path <> ": " <> err
                 pure emptyChemSynonyms
 
 loadSubstanceEdges :: Maybe FilePath -> IO [SubstanceEdge]
@@ -1971,22 +1971,27 @@ loadSubstanceEdges (Just path) = do
     isFile <- doesFileExist path
     if not isFile
         then do
-            putStrLn $ "warning: substance edges file not found: " <> path
+            reportProgress Warning $ "Substance edges file not found: " <> path
             pure []
         else do
             raw <- BL.readFile path
             case parseSubstanceEdges (NormName . normalizeName) raw of
-                Right es -> pure es
+                Right es -> do
+                    let idle = length (edgesWithoutEffect es)
+                    when (idle > 0) $
+                        reportProgress Warning $
+                            path <> ": " <> show idle <> " of its rows change no result: only proxyfor rows, and sameas rows between a name and a cas, are used"
+                    pure es
                 Left err -> do
-                    putStrLn $ "warning: could not load substance edges from " <> path <> ": " <> T.unpack err
+                    reportProgress Warning $ "Could not load substance edges from " <> path <> ": " <> T.unpack err
                     pure []
 
 -- | The name-to-CAS bindings the edges imply, announcing every name bound twice.
 bindSubstanceCas :: [SubstanceEdge] -> IO (Map NormName CASNumber)
 bindSubstanceCas edges = do
     forM_ conflicts $ \(NormName n, (kept, ignored)) ->
-        putStrLn $
-            "warning: substance_edges.csv binds flow name '"
+        reportProgress Warning $
+            "substance_edges.csv binds flow name '"
                 <> T.unpack n
                 <> "' to two CAS ("
                 <> T.unpack (casText kept)

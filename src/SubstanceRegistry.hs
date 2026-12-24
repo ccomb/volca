@@ -12,10 +12,9 @@ equivalence classes (connected components / transitive closure) – the "set of
 sets" that unifies a substance's many names across nomenclatures (ILCD,
 ecoinvent, SimaPro, BAFU).
 
-Identity is currently resolved by name pairs (see "SynonymDB"). The typed,
-provenanced edge layer (Subsumes / ProxyFor split-ratios, and CAS/UUID anchor
-nodes that fuse a substance's names across sources) builds on top of this
-closure primitive – none of which changes the primitive itself.
+Identity is resolved by name pairs (see "SynonymDB"), which is what the closure
+serves. The typed edges below do not go through it: a score reads the few that
+'edgesWithoutEffect' leaves out, each on its own.
 -}
 module SubstanceRegistry (
     -- * Closure primitive
@@ -31,8 +30,6 @@ module SubstanceRegistry (
     SubstanceKey (..),
     Relation (..),
     SubstanceEdge (..),
-    ClassResult (..),
-    classesFromEdges,
 
     -- * Reading a CAS field
     Cas (..),
@@ -46,6 +43,7 @@ module SubstanceRegistry (
     -- * CAS enrichment
     casBindings,
     casBindingsFromEdges,
+    edgesWithoutEffect,
 
     -- * On-disk format
     parseSubstanceEdges,
@@ -59,6 +57,7 @@ import Data.Csv (HasHeader (..), decode)
 import qualified Data.Graph as G
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isNothing, mapMaybe)
 import Data.OpenApi (ToSchema (..))
 import Data.Proxy (Proxy (..))
 import qualified Data.Set as S
@@ -123,10 +122,8 @@ newtype SourceId = SourceId Text
     deriving (Eq, Ord, Show)
 
 {- | How a source identifies a substance occurrence. CAS and UUID are /global/
-anchors – the same value from any source is the same node, which is exactly what
-makes the CAS bridge fall out of closure for free (two flows sharing a CAS share
-the node, no edge needed). A bare name collides across sources, so 'ByName' is
-scoped by its 'SourceId'.
+anchors: the same value from any source is the same substance. A bare name
+collides across sources, so 'ByName' is scoped by its 'SourceId'.
 -}
 data SubstanceKey
     = ByCAS !CASNumber
@@ -144,10 +141,10 @@ newtype SplitWeight = SplitWeight Double
 newtype ConversionFactor = ConversionFactor Double
     deriving (Eq, Show)
 
-{- | A typed relation between two substance anchors. Only 'SameAs' forms
-equivalence classes; 'Subsumes' (broader ⊃ narrower, weighted) and 'ProxyFor'
-(approximate, scaled) are a separate directional layer consumed at score time;
-'DistinctFrom' is recorded negative evidence that blocks accidental closure.
+{- | A typed relation between two substance anchors. 'SameAs' states that they
+are one substance and 'DistinctFrom' that they are not; 'Subsumes' (broader ⊃
+narrower, weighted) and 'ProxyFor' (approximate, scaled) are directional.
+'edgesWithoutEffect' says which ones a score reads.
 
 The weight lives inside 'Subsumes' and the factor inside 'ProxyFor', so a
 'SameAs' can never carry a scale – that would contradict "identical".
@@ -167,39 +164,6 @@ data SubstanceEdge = SubstanceEdge
     }
     deriving (Eq, Show)
 
-{- | Resolving a set of edges yields the @SameAs@-closure classes plus any
-'DistinctFrom' the closure /violated/ (two keys declared distinct that some
-@SameAs@ chain nonetheless merged). A contradicting edge set is a data bug to
-fix, so conflicts are surfaced here, never silently resolved.
--}
-data ClassResult = ClassResult
-    { crClasses :: ![[SubstanceKey]]
-    , crConflicts :: ![(SubstanceKey, SubstanceKey)]
-    }
-    deriving (Eq, Show)
-
-{- | Resolve typed edges into substance classes. Classes are the transitive
-closure of the @SameAs@ edges /only/; 'Subsumes' and 'ProxyFor' connect distinct
-classes and are ignored here (a later score-time layer applies them). Each
-'DistinctFrom' whose endpoints the @SameAs@ closure placed in one class is
-reported in 'crConflicts'.
--}
-classesFromEdges :: [SubstanceEdge] -> ClassResult
-classesFromEdges edges = ClassResult classes conflicts
-  where
-    classes = equivalenceClasses [(seFrom e, seTo e) | e <- edges, seRelation e == SameAs]
-    classOf = M.fromList [(k, i) | (i, ks) <- zip [0 :: Int ..] classes, k <- ks]
-    conflicts =
-        [ (a, b)
-        | e <- edges
-        , seRelation e == DistinctFrom
-        , let a = seFrom e
-        , let b = seTo e
-        , Just ia <- [M.lookup a classOf]
-        , Just ib <- [M.lookup b classOf]
-        , ia == ib
-        ]
-
 {- | Name→CAS identities asserted by @SameAs@ edges that link a name anchor to
 a CAS anchor (in either direction). CAS is a /global/ anchor, so the binding
 applies to a flow of that name in any source – the edge's 'SourceId' is
@@ -209,17 +173,28 @@ second component rather than silently resolved (the first wins, but the caller
 is told).
 -}
 casBindingsFromEdges :: [SubstanceEdge] -> (Map NormName CASNumber, [(NormName, (CASNumber, CASNumber))])
-casBindingsFromEdges edges = casBindings pairs
+casBindingsFromEdges = casBindings . mapMaybe nameWithCas
+
+-- | The name and the CAS an edge makes one, when that is what it says.
+nameWithCas :: SubstanceEdge -> Maybe (NormName, CASNumber)
+nameWithCas = \case
+    SubstanceEdge (ByName _ n) (ByCAS c) SameAs -> Just (n, c)
+    SubstanceEdge (ByCAS c) (ByName _ n) SameAs -> Just (n, c)
+    _ -> Nothing
+
+{- | The edges that change no result. Two kinds do: 'ProxyFor', which lends a
+factor, and 'SameAs' between a name and a CAS, which gives a flow its number.
+The others are read and checked, no more.
+-}
+edgesWithoutEffect :: [SubstanceEdge] -> [SubstanceEdge]
+edgesWithoutEffect = filter unread
   where
-    pairs =
-        [ nc
-        | e <- edges
-        , seRelation e == SameAs
-        , nc <- nameCasPair (seFrom e) (seTo e)
-        ]
-    nameCasPair (ByName _ n) (ByCAS c) = [(n, c)]
-    nameCasPair (ByCAS c) (ByName _ n) = [(n, c)]
-    nameCasPair _ _ = []
+    unread :: SubstanceEdge -> Bool
+    unread edge = case seRelation edge of
+        ProxyFor _ -> False
+        SameAs -> isNothing (nameWithCas edge)
+        Subsumes _ -> True
+        DistinctFrom -> True
 
 {- | What a CAS field says: nothing, a CAS registry number, or text that is not
 one. A field is read once into this, so that a consumer says what it does with

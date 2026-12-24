@@ -1,5 +1,6 @@
 module SubstanceRegistrySpec (spec) where
 
+import Control.Monad (void)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.Either (isLeft)
@@ -7,14 +8,17 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.UUID (nil)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (casNumber)
+import TestHelpers (casNumber, logOf)
 
+import Config (Config (..), defaultConfig)
+import Database.Manager (CachePolicy (..), initDatabaseManager)
 import SubstanceRegistry (
     CASNumber,
     Cas (..),
     CasDefect (..),
-    ClassResult (..),
     ConversionFactor (..),
     FlowUUID (..),
     NormName (..),
@@ -24,7 +28,7 @@ import SubstanceRegistry (
     SubstanceEdge (..),
     SubstanceKey (..),
     casBindingsFromEdges,
-    classesFromEdges,
+    edgesWithoutEffect,
     equivalenceClasses,
     parseSubstanceEdges,
     readCas,
@@ -142,47 +146,6 @@ spec = do
         it "returns no classes for no pairs" $
             equivalenceClasses ([] :: [(Int, Int)]) `shouldBe` []
 
-    describe "classesFromEdges" $ do
-        it "fuses a name and a CAS joined by SameAs into one class" $ do
-            let r = classesFromEdges [sameAs (nm "ei" "formaldehyde") (cas "50-00-0")]
-            map S.fromList (crClasses r)
-                `shouldBe` [S.fromList [nm "ei" "formaldehyde", cas "50-00-0"]]
-            crConflicts r `shouldBe` []
-
-        it "bridges two source-scoped names through a shared CAS anchor" $ do
-            let r =
-                    classesFromEdges
-                        [ sameAs (nm "ei" "formaldehyde") (cas "50-00-0")
-                        , sameAs (nm "sp" "methanal") (cas "50-00-0")
-                        ]
-            map S.fromList (crClasses r)
-                `shouldBe` [S.fromList [nm "ei" "formaldehyde", nm "sp" "methanal", cas "50-00-0"]]
-
-        it "does not fuse a Subsumes fan-out (SOx ⊃ SO2, SO) into a class" $ do
-            let sox = nm "ef" "sulfur oxides"
-                so2 = nm "ef" "sulfur dioxide"
-                so1 = nm "ef" "sulfur monoxide"
-                r =
-                    classesFromEdges
-                        [ SubstanceEdge sox so2 (Subsumes (SplitWeight 0.9))
-                        , SubstanceEdge sox so1 (Subsumes (SplitWeight 0.1))
-                        ]
-            crClasses r `shouldBe` []
-            crConflicts r `shouldBe` []
-
-        it "surfaces a DistinctFrom that the SameAs closure violates" $ do
-            let a = nm "ei" "carbon"
-                b = nm "ei" "toc total organic carbon"
-                r = classesFromEdges [sameAs a b, SubstanceEdge a b DistinctFrom]
-            crConflicts r `shouldBe` [(a, b)]
-
-        it "reports no conflict for a DistinctFrom the closure respects" $ do
-            let a = nm "ei" "sulfur dioxide"
-                b = nm "ei" "sulfur monoxide"
-                r = classesFromEdges [SubstanceEdge a b DistinctFrom]
-            crClasses r `shouldBe` []
-            crConflicts r `shouldBe` []
-
     describe "parseSubstanceEdges" $ do
         it "parses a name↔CAS SameAs edge, normalizing the name" $
             parseSubstanceEdges testNorm (edgesCsv "name,simapro,Formaldehyde,cas,,50-00-0,sameas,\n")
@@ -239,6 +202,22 @@ spec = do
                 `shouldSatisfy` either (T.isInfixOf (T.pack "7446-09-6")) (const False)
         it "refuses an empty CAS key" $
             parseSubstanceEdges testNorm (edgesCsv "name,a,x,cas,,,sameas,\n") `shouldSatisfy` isLeft
+
+    describe "edgesWithoutEffect" $ do
+        it "keeps the rows no score reads, and leaves the two kinds one does" $ do
+            let subsumes = SubstanceEdge (nm "ef" "sulfur oxides") (nm "ef" "sulfur dioxide") (Subsumes (SplitWeight 0.9))
+                distinct = SubstanceEdge (nm "a" "x") (cas "124-38-9") DistinctFrom
+                twoNames = sameAs (nm "a" "x") (nm "b" "y")
+                proxy = SubstanceEdge (cas "1336-36-3") (nm "jrc" "pcb") (ProxyFor (ConversionFactor 0.5))
+            edgesWithoutEffect [subsumes, distinct, twoNames, proxy, sameAs (nm "a" "x") (cas "124-38-9"), sameAs (cas "124-38-9") (nm "a" "x")]
+                `shouldBe` [subsumes, distinct, twoNames]
+
+        it "are counted in the log at startup, where the interface shows it" $
+            withSystemTempDirectory "volca-edges" $ \tmp -> do
+                let table = tmp </> "edges.csv"
+                BLC.writeFile table (edgesCsv "name,a,lead,cas,,7439-92-1,sameas,\nname,a,lead,name,b,plomb,distinctfrom,\n")
+                said <- logOf table (void (initDatabaseManager defaultConfig{cfgSubstanceEdges = Just table} NoCache))
+                said `shouldBe` ["[WARN] " ++ table ++ ": 1 of its rows change no result: only proxyfor rows, and sameas rows between a name and a cas, are used"]
 
     describe "casBindingsFromEdges" $ do
         let bindings = fst . casBindingsFromEdges
