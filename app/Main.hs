@@ -27,7 +27,7 @@ import API.Auth (authMiddleware)
 import API.Terms (termsMiddleware)
 import App.Idle (IdleState (..), idleTrackingMiddleware, idleWatchdog, newIdleState, stampIdle, whileWorking)
 import CLI.Client (executeRemoteCommand, newClientManager, resolveRemoteConfig)
-import CLI.Command (localCommand, requireDatabase)
+import CLI.Command (failedToLoad, localCommand, requireDatabase)
 import CLI.Parser (cliParserInfo)
 import CLI.Repl (LocalServer (..), runRepl)
 import CLI.Types
@@ -317,9 +317,12 @@ runConfigLoadOnly cliConfig cfgFile = do
 
     -- Initialize DatabaseManager (pre-loads databases with load=true)
     reportProgress Info "Loading all databases from config..."
-    _dbManager <- initDatabaseManager config (cachePolicyOf cliConfig)
+    dbManager <- initDatabaseManager config (cachePolicyOf cliConfig)
 
-    -- Report success
+    failed <- failedToLoad config dbManager
+    unless (null failed) $ do
+        reportError $ "Not loaded: " ++ T.unpack (T.intercalate ", " failed)
+        exitFailure
     let loadCount = length $ filter dcLoad (cfgDatabases config)
     reportProgress Info $ "No command specified - " ++ show loadCount ++ " database(s) loaded and cached"
     reportProgress Info "Cache files ready for deployment"

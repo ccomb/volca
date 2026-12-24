@@ -6,12 +6,15 @@ server: they write matrix files beside the caller, which a server has no way
 to hand back. Every other command goes through "CLI.Client".
 -}
 module CLI.Command (
+    failedToLoad,
     localCommand,
     requireDatabase,
 ) where
 
 import CLI.Types (Command (..), DebugMatricesOptions (..))
+import Config (Config (..), DatabaseConfig (..), MethodConfig (..), resolveLoadOrder)
 import Control.Concurrent.STM (readTVarIO)
+import Data.Either (fromRight)
 import qualified Data.Map as M
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -56,6 +59,24 @@ localCommand = \case
     Stop -> Nothing
     Repl -> Nothing
     Dump _ -> Nothing
+
+{- | What the configuration asks to load at startup, a dependency included, and
+the manager does not hold. A startup says each failure as it meets it and goes
+on, since a server is worth having without one database. The databases are the
+manager's own list, where the dependencies kept from a setup page or a linking
+have settled the configuration's.
+-}
+failedToLoad :: Config -> DatabaseManager -> IO [Text]
+failedToLoad config manager = do
+    known <- M.elems <$> readTVarIO (dmAvailableDbs manager)
+    databases <- readTVarIO (dmLoadedDbs manager)
+    methods <- readTVarIO (dmLoadedMethods manager)
+    pure $
+        filter (`M.notMember` databases) (asked known)
+            <> filter (`M.notMember` methods) [mcName m | m <- cfgMethods config, mcActive m]
+  where
+    asked :: [DatabaseConfig] -> [Text]
+    asked known = fromRight [dcName d | d <- known, dcLoad d] (resolveLoadOrder known)
 
 -- | Look up a database from the manager by name, or use the single loaded one
 requireDatabase :: DatabaseManager -> Maybe Text -> IO Database
