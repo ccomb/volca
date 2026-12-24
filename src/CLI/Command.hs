@@ -61,13 +61,14 @@ localCommand = \case
 requireDatabase :: DatabaseManager -> Maybe Text -> IO Database
 requireDatabase manager mName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    known <- readTVarIO (dmAvailableDbs manager)
     case mName of
         Just name ->
             case M.lookup name loadedDbs of
                 Just ld -> return (ldDatabase ld)
                 Nothing -> do
-                    let available = map T.unpack (M.keys loadedDbs)
-                    reportError $ "Database '" ++ T.unpack name ++ "' not found. Available: " ++ unwords available
+                    let missing = if M.member name known then "' is not loaded. Loaded: " else "' not found. Loaded: "
+                    reportError $ "Database '" ++ T.unpack name ++ missing ++ unwords (map T.unpack (M.keys loadedDbs))
                     exitFailure
         Nothing ->
             case M.elems loadedDbs of

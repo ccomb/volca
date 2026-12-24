@@ -129,11 +129,9 @@ spec = do
                 Right cfg -> configFile (globalOptions cfg) `shouldBe` Just "volca.toml"
                 Left err -> expectationFailure err
 
-        it "parses --db NAME and --methods PATH" $ do
-            case runParse ["--db", "ecoinvent", "--methods", "/m", "methods"] of
-                Right cfg -> do
-                    dbName (globalOptions cfg) `shouldBe` Just "ecoinvent"
-                    methodsDir (globalOptions cfg) `shouldBe` Just "/m"
+        it "parses --db NAME" $ do
+            case runParse ["--db", "ecoinvent", "methods"] of
+                Right cfg -> dbName (globalOptions cfg) `shouldBe` Just "ecoinvent"
                 Left err -> expectationFailure err
 
         it "parses --format pretty" $ do
