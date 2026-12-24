@@ -15,8 +15,10 @@ module Database.UploadedDatabase (
     -- * Meta file operations
     readUploadMeta,
     TableMeta (..),
+    AtStart (..),
     readTableMeta,
     writeTableMeta,
+    recordAtStart,
     writeUploadMeta,
     parseMetaToml,
     parseMetaTomlWith,
@@ -40,15 +42,15 @@ module Database.UploadedDatabase (
 ) where
 
 import Control.Exception (IOException, displayException, try)
-import Control.Monad (filterM)
+import Control.Monad (filterM, forM_, when)
 import Data.Bifunctor (first)
 import Data.Either (isRight)
-import Data.Maybe (catMaybes, fromMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.IO as TIO
 import GHC.Generics (Generic)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory, renameFile)
 import System.Environment (lookupEnv)
 import System.FilePath (splitDirectories, (</>))
 import System.IO.Error (isDoesNotExistError)
@@ -209,37 +211,72 @@ data TableMeta = TableMeta
     { tmDisplayName :: !(Maybe Text)
     , tmDescription :: !(Maybe Text)
     , tmAdded :: !(Maybe AddedAt)
+    , tmAtStart :: !(Maybe AtStart)
+    -- ^ Nothing in a file older than the @loaded@ key.
     }
     deriving (Show, Eq)
 
+-- | What the next start does with a reference table: it finds it as it was left.
+data AtStart = LoadAtStart | LeaveAtStart
+    deriving (Show, Eq)
+
 {- | Read the @meta.toml@ of a reference table. What it does not say is nothing,
-and so is everything when there is no file or it cannot be read: the table is
-still served, under the name of its folder, and the log says when the file
-cannot be read.
+and so is everything when there is no file: the table is still served, under
+the name of its folder. A file that cannot be read says nothing either, but
+leaves the table unloaded, which the log says.
 -}
 readTableMeta :: FilePath -> IO TableMeta
 readTableMeta dir =
     readIfThere (dir </> metaFileName) >>= \case
-        Left err -> said [] <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description and date are left out")
-        Right content -> pure (said (maybe [] (fst . requiresBlocks) content))
-  where
-    said :: [(Text, Text)] -> TableMeta
-    said keys =
-        TableMeta
-            { tmDisplayName = unquote <$> lookup "displayName" keys
-            , tmDescription = unquote <$> lookup "description" keys
-            , tmAdded = parseAdded . unquote =<< lookup "added" keys
-            }
+        Left err -> (tableMetaOf Nothing){tmAtStart = Just LeaveAtStart} <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description and date are left out, and the table is not loaded")
+        Right content -> do
+            forM_ (lookup "loaded" (tableKeys content)) $ \value ->
+                when (isNothing (parseBool value)) $
+                    reportProgress Warning ((dir </> metaFileName) <> ": loaded = " <> T.unpack value <> " is neither true nor false, so the table is not loaded")
+            pure (tableMetaOf content)
 
+tableKeys :: Maybe Text -> [(Text, Text)]
+tableKeys = maybe [] (fst . requiresBlocks)
+
+tableMetaOf :: Maybe Text -> TableMeta
+tableMetaOf content =
+    TableMeta
+        { tmDisplayName = unquote <$> lookup "displayName" keys
+        , tmDescription = unquote <$> lookup "description" keys
+        , tmAdded = parseAdded . unquote =<< lookup "added" keys
+        , tmAtStart = (\value -> if parseBool value == Just True then LoadAtStart else LeaveAtStart) <$> lookup "loaded" keys
+        }
+  where
+    keys :: [(Text, Text)]
+    keys = tableKeys content
+
+{- | Keep for the next start how a table was left. The table is loaded or
+unloaded whether or not this can be written, so a failure is a warning.
+-}
+recordAtStart :: FilePath -> AtStart -> IO ()
+recordAtStart dir atStart =
+    readIfThere (dir </> metaFileName) >>= \case
+        Left err -> lost err
+        Right content -> try (writeTableMeta dir (tableMetaOf content){tmAtStart = Just atStart}) >>= either lost pure
+  where
+    lost :: IOException -> IO ()
+    lost err = reportProgress Warning ("The next start will not know whether the table in " <> dir <> " was loaded: " <> displayException err)
+
+-- | Written beside and then renamed, so that a write cut short leaves the file as it was.
 writeTableMeta :: FilePath -> TableMeta -> IO ()
-writeTableMeta dir TableMeta{..} =
-    TIO.writeFile (dir </> metaFileName) . T.unlines $
+writeTableMeta dir TableMeta{..} = do
+    TIO.writeFile (path <> ".tmp") . T.unlines $
         "version = 1"
             : catMaybes
                 [ ("displayName = " <>) . quoteToml <$> tmDisplayName
                 , ("description = " <>) . quoteToml <$> tmDescription
                 , ("added = " <>) . quoteToml . addedText <$> tmAdded
+                , (\atStart -> "loaded = " <> if atStart == LoadAtStart then "true" else "false") <$> tmAtStart
                 ]
+    renameFile (path <> ".tmp") path
+  where
+    path :: FilePath
+    path = dir </> metaFileName
 
 -- | Why the @meta.toml@ of a folder gives no upload.
 data MetaFault

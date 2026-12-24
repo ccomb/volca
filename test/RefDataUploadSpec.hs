@@ -16,11 +16,11 @@ import System.FilePath ((</>))
 import Test.Hspec
 import TestHelpers (withScratchDataDir)
 
-import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHandler, loadRefData, refDataRows, refDataRowsHandler, uploadRefData)
+import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHandler, loadRefData, refDataRows, refDataRowsHandler, unloadRefData, uploadRefData)
 import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..), UploadResponse (..))
-import App.Env (AppEnv (..), runApp)
-import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs)
+import App.Env (AppEnv (..), AppM, runApp)
+import Config (Config (..), RefDataConfig (..), RefDataSource (..), defaultConfig)
+import Database.Manager (CachePolicy (..), DatabaseLoadStatus (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs, loadFlowSynonyms)
 import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
@@ -95,6 +95,43 @@ spec = do
                 _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "My Synonyms") described (source synonyms))) >>= either (fail . show) pure
                 autoCreateFlowSynonyms (aeDbManager env) "ef" (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
                 named >>= (`shouldMatchList` [("My Synonyms", described), ("auto-ef", Just "A method")])
+        it "is as it was left when the engine starts again" $
+            withScratchDataDir $ do
+                env <- envFor
+                let described = Just "Line one"
+                    uploads = fmap (map (\s -> (rdsStatus s, rdsDescription s)) . filter rdsIsUploaded) . listFlowSynonyms . aeDbManager
+                    run :: AppM a -> IO a
+                    run h = runHandler (runApp env h) >>= either (fail . show) pure
+                _ <- run (uploadRefData FlowSynonyms (Just "My Synonyms") described (source synonyms))
+                (uploads =<< envFor) `shouldReturn` [(Unloaded, described)]
+                _ <- run (loadRefData FlowSynonyms "My Synonyms")
+                (uploads =<< envFor) `shouldReturn` [(Loaded, described)]
+                _ <- run (unloadRefData FlowSynonyms "My Synonyms")
+                (uploads =<< envFor) `shouldReturn` [(Unloaded, described)]
+        it "is loaded at the start when its folder says nothing of it" $
+            withScratchDataDir $ do
+                dir <- (</> "uploads" </> "flow-synonyms" </> "mine") <$> getEnv "VOLCA_DATA_DIR"
+                createDirectoryIfMissing True dir
+                writeFile (dir </> "data.csv") "name1,name2\nalpha,beta\n"
+                statuses <- listFlowSynonyms . aeDbManager =<< envFor
+                [rdsStatus s | s <- statuses, rdsIsUploaded s] `shouldBe` [Loaded]
+        it "leaves the folder of a configured table as it is" $
+            withScratchDataDir $ do
+                dir <- getEnv "VOLCA_DATA_DIR"
+                writeFile (dir </> "mine.csv") "name1,name2\nalpha,beta\n"
+                let mine = RefDataConfig{rdName = "Mine", rdSource = FromFile (dir </> "mine.csv"), rdActive = False, rdIsUploaded = False, rdIsAuto = False, rdDescription = Nothing, rdAdded = Nothing}
+                manager <- initDatabaseManager defaultConfig{cfgFlowSynonyms = [mine]} NoCache
+                loadFlowSynonyms manager "Mine" `shouldReturn` Right ()
+                doesFileExist (dir </> "meta.toml") `shouldReturn` False
+        it "keeps a name of its own beside a configured table named as its folder" $
+            withScratchDataDir $ do
+                data' <- getEnv "VOLCA_DATA_DIR"
+                let dir = data' </> "uploads" </> "flow-synonyms" </> "extra"
+                    extra = RefDataConfig{rdName = "extra", rdSource = FromFile (dir </> "data.csv"), rdActive = True, rdIsUploaded = False, rdIsAuto = False, rdDescription = Nothing, rdAdded = Nothing}
+                createDirectoryIfMissing True dir
+                writeFile (dir </> "data.csv") "name1,name2\nalpha,beta\n"
+                tables <- listFlowSynonyms =<< initDatabaseManager defaultConfig{cfgFlowSynonyms = [extra]} NoCache
+                [(rdsName t, rdsIsUploaded t) | t <- tables] `shouldMatchList` [("extra", False), ("extra-uploaded", True)]
         it "is not overwritten by the synonyms drawn from a source that would share its folder" $
             withScratchDataDir $ do
                 dataDir <- getEnv "VOLCA_DATA_DIR"

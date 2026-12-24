@@ -1860,8 +1860,13 @@ discoverRefDataSources config =
     named taken rd = (S.insert name taken, rd{rdName = name})
       where
         name = case rdSource rd of
-            FromFile csvPath | rdName rd `S.member` taken -> T.pack (takeFileName (takeDirectory csvPath))
+            FromFile csvPath | rdName rd `S.member` taken -> free (T.pack (takeFileName (takeDirectory csvPath)))
             _ -> rdName rd
+
+        free :: Text -> Text
+        free candidate
+            | candidate `S.member` taken = free (candidate <> "-uploaded")
+            | otherwise = candidate
 
 {- | One warning per name held by more than one entry, naming the one that is
 read and the ones that are not.
@@ -6813,6 +6818,7 @@ loadRefDataG ops manager name = do
                                 atomically $ do
                                     modifyTVar' (rdoLoadedVar ops manager) (M.insert name val)
                                     invalidateMergedRefCaches manager
+                                keepForNextStart UploadedDB.LoadAtStart rd
                                 reportProgress Info $ "Loaded " <> rdoLabel ops <> ": " <> T.unpack name
                                 return $ Right ()
 
@@ -6824,9 +6830,17 @@ unloadRefDataG ops manager name = do
             atomically $ do
                 modifyTVar' (rdoLoadedVar ops manager) (M.delete name)
                 invalidateMergedRefCaches manager
+            available <- readTVarIO (rdoAvailableVar ops manager)
+            forM_ (M.lookup name available) (keepForNextStart UploadedDB.LeaveAtStart)
             reportProgress Info $ "Unloaded " <> rdoLabel ops <> ": " <> T.unpack name
             return $ Right ()
         else return $ Left $ T.pack (rdoLabel ops) <> " not loaded: " <> name
+
+-- | Only for an upload: what the configuration names, it also says whether to load.
+keepForNextStart :: UploadedDB.AtStart -> RefDataConfig -> IO ()
+keepForNextStart atStart rd = case rdSource rd of
+    FromFile csvPath | rdIsUploaded rd -> UploadedDB.recordAtStart (takeDirectory csvPath) atStart
+    _ -> pure ()
 
 {- | Drop the merged-ref-data caches. Conservatively clears both: the
 flow-metadata and unit-config snapshots are cheap to rebuild lazily, and
@@ -7047,7 +7061,7 @@ discoverUploadedRefData baseDir = do
                 csvExists <- doesFileExist csvPath
                 if csvExists
                     then do
-                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added} <- UploadedDB.readTableMeta dirPath
+                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added, UploadedDB.tmAtStart = atStart} <- UploadedDB.readTableMeta dirPath
                         let folder = T.pack entry
                             name = fromMaybe folder given
                             isAuto = "auto-" `T.isPrefixOf` folder
@@ -7057,7 +7071,7 @@ discoverUploadedRefData baseDir = do
                                 RefDataConfig
                                     { rdName = name
                                     , rdSource = FromFile csvPath
-                                    , rdActive = not isAuto -- Auto-extracted synonyms inactive by default (noisy); curated data/flows.csv preferred
+                                    , rdActive = maybe (not isAuto) (== UploadedDB.LoadAtStart) atStart -- Extracted synonyms are noisy: only on request
                                     , rdIsUploaded = True
                                     , rdIsAuto = isAuto
                                     , rdDescription = description
@@ -7092,7 +7106,7 @@ newtype SynonymOrigin = SynonymOrigin Text
 Writes CSV to <data dir>/uploads/flow-synonyms/auto-{source}/data.csv and registers it
 inactive. The pairs never enter the matching: flow matching trusts only the
 curated registry (data/flows.csv) plus sources the user explicitly activates
-(activation lasts for the session and reaches the databases already loaded);
+(activation is kept across starts and reaches the databases already loaded);
 DB-embedded synonyms are a bootstrap input for offline curation, not a runtime
 one. To regenerate a stale candidate, remove the source and reload.
 -}
@@ -7139,7 +7153,7 @@ registerSynonymCandidate manager sourceName (SynonymOrigin description) candidat
             let dir = takeDirectory path
             createDirectoryIfMissing True dir
             BS.writeFile path csv
-            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing}
+            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing, UploadedDB.tmAtStart = Just UploadedDB.LeaveAtStart}
             let rd =
                     RefDataConfig
                         { rdName = slug
