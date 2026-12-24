@@ -213,8 +213,8 @@ data TableMeta = TableMeta
     deriving (Show, Eq)
 
 {- | Read the @meta.toml@ of a reference table. What it does not say is nothing,
-and so is everything when there is no file or it cannot be read: all of it is
-only shown, so the table is served without it, and the log says when the file
+and so is everything when there is no file or it cannot be read: the table is
+still served, under the name of its folder, and the log says when the file
 cannot be read.
 -}
 readTableMeta :: FilePath -> IO TableMeta
