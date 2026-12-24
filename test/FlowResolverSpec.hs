@@ -7,6 +7,7 @@ import qualified Data.ByteString as BS
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import EcoSpold.Common (decodeXmlEntities, decodeXmlEntitiesFull)
 import Method.FlowResolver (ILCDFlowInfo (..), parseFlowDirectory, parseFlowXML, splitIlcdSynonyms)
@@ -114,12 +115,12 @@ spec = do
         it "says why a damaged cache is not used, and reads the directory instead" $
             withTwinFlows $ \dir -> do
                 _ <- parseFlowDirectory dir
-                BS.writeFile (dir </> ".volca.flows.v5.cache.zst") "not a cache"
+                BS.writeFile (dir </> ".volca.flows.v6.cache.zst") "not a cache"
                 (since, _) <- getLogLines 0
                 result <- parseFlowDirectory dir
                 (_, after) <- getLogLines since
                 fmap (map ilcdBaseName . M.elems) result `shouldBe` Right ["Carbon dioxide, second edition"]
-                any (\l -> ".volca.flows.v5.cache.zst not used, reparsing: it holds no frame" `isInfixOf` llText l) after `shouldBe` True
+                any (\l -> ".volca.flows.v6.cache.zst not used, reparsing: it holds no frame" `isInfixOf` llText l) after `shouldBe` True
 
         it "names the superseded file again when the flows come from the cache" $
             withTwinFlows $ \dir -> do
@@ -189,6 +190,20 @@ spec = do
             case parseFlowXML xmlNoBaseName of
                 Nothing -> return ()
                 Just _ -> expectationFailure "Expected Nothing for missing baseName"
+
+        -- Read as another number, it would give the flow another property's unit.
+        it "returns Nothing when a number naming the reference property does not read" $ do
+            let withProperty reference number =
+                    parseFlowXML . TE.encodeUtf8 $
+                        T.concat
+                            [ "<flowDataSet><UUID>12345678-1234-1234-1234-123456789abc</UUID><baseName>Water</baseName>"
+                            , "<referenceToReferenceFlowProperty>" <> reference <> "</referenceToReferenceFlowProperty>"
+                            , "<flowProperty dataSetInternalID=\"" <> number <> "\"><referenceToFlowPropertyDataSet refObjectId=\"12345678-1234-1234-1234-123456789abc\"/></flowProperty></flowDataSet>"
+                            ]
+            (ilcdFlowPropertyRef . snd <$> withProperty "1" "1") `shouldBe` Just (Just testUUID)
+            (ilcdFlowPropertyRef . snd <$> withProperty "" "0") `shouldBe` Just (Just testUUID)
+            (ilcdFlowPropertyRef . snd <$> withProperty "1a" "1") `shouldBe` Nothing
+            (ilcdFlowPropertyRef . snd <$> withProperty "1" "1a") `shouldBe` Nothing
 
         it "records flowType when present" $ do
             case parseFlowXML flowWithType of

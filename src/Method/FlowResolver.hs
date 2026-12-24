@@ -33,15 +33,14 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData, force)
 import Control.Exception (IOException, evaluate, try)
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, guard, when)
 import qualified Data.ByteString as BS
 import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import qualified Data.Map.Strict as M
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Store (Store)
 import Data.Text (Text)
 import qualified Data.Text as T
-import qualified Data.Text.Read as TR
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import GHC.Generics (Generic)
@@ -57,7 +56,7 @@ import SubstanceRegistry (Cas, readCas)
 
 -- The on-disk flow cache below serializes a 'UUID', whose 'Store' instance is
 -- an orphan living in "Types", imported along with the media.
-import Types (Medium (NaturalResource), mediumText, parseMedium)
+import Types (Medium (NaturalResource), mediumText, parseMedium, statedAs, wholeNumber)
 
 -- | Enrichment data extracted from an ILCD flow XML
 data ILCDFlowInfo = ILCDFlowInfo
@@ -162,10 +161,12 @@ picked by the machine's core count, and it must not be read back as though the
 arbitration had happened; one written before the categories openLCA writes for
 SimaPro's flows were read holds those flows without a compartment; one written
 before a flow's CAS was told apart from a text that is not one holds it as text;
-one written before a file that does not read was named may lack flows unsaid.
+one written before a file that does not read was named may lack flows unsaid;
+one written before the number of a flow's reference property was read whole may
+hold another property's unit.
 -}
 flowCacheFile :: FilePath -> FilePath
-flowCacheFile dir = dir </> ".volca.flows.v5.cache.zst"
+flowCacheFile dir = dir </> ".volca.flows.v6.cache.zst"
 
 {- | The flows the cache keeps, when it is there and no older than the
 directory; otherwise the log says why it is not used, and the directory is read.
@@ -187,7 +188,7 @@ loadFlowCache cacheFile dir = do
 -- | Remove the caches left by versions that wrote a different shape.
 dropSupersededCache :: FilePath -> IO ()
 dropSupersededCache dir =
-    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst", ".volca.flows.v4.cache.zst"] $ \name -> do
+    forM_ [".volca.flows.cache.zst", ".volca.flows.v2.cache.zst", ".volca.flows.v3.cache.zst", ".volca.flows.v4.cache.zst", ".volca.flows.v5.cache.zst"] $ \name -> do
         let old = dir </> name
         stale <- doesFileExist old
         when stale $
@@ -218,10 +219,11 @@ data FlowParseState = FlowParseState
     , fpsCurrentFPIdx :: !Int -- current flowProperty dataSetInternalID
     , fpsFlowPropRef :: !(Maybe UUID) -- resolved flow property UUID
     , fpsInFlowProperty :: !Bool -- inside <flowProperty>
+    , fpsNumberUnread :: !Bool -- a number saying which property is the reference does not read
     }
 
 initialFlowState :: FlowParseState
-initialFlowState = FlowParseState "" "" "" [] [] [] False [] False False "" 0 (-1) Nothing False
+initialFlowState = FlowParseState "" "" "" [] [] [] False [] False False "" 0 (-1) Nothing False False
 
 {- | Split an ILCD @<synonyms>@ blob into individual names. The EF flow data packs
 several names into one element separated by @;@, double-encodes entities
@@ -263,11 +265,7 @@ parseFlowXML bytes =
         | fpsInSynonyms s && isElement name "lang" && bsToText value == "en" =
             s{fpsLangIsEn = True}
         | isElement name "dataSetInternalID" && fpsInFlowProperty s =
-            s
-                { fpsCurrentFPIdx = case TR.decimal (bsToText value) of
-                    Right (n, _) -> n
-                    Left _ -> -1
-                }
+            either (const s{fpsNumberUnread = True}) (\n -> s{fpsCurrentFPIdx = fromMaybe (-1) n}) (statedAs wholeNumber (bsToText value))
         | isElement name "refObjectId"
             && fpsInFlowProperty s
             && fpsCurrentFPIdx s == fpsRefFlowPropIdx s =
@@ -298,13 +296,8 @@ parseFlowXML bytes =
         | isElement tag "typeOfDataSet" && T.null (fpsFlowType s) =
             s{fpsPath = dropPath s, fpsFlowType = accum s, fpsTextAccum = []}
         | isElement tag "referenceToReferenceFlowProperty" =
-            s
-                { fpsPath = dropPath s
-                , fpsRefFlowPropIdx = case TR.decimal (accum s) of
-                    Right (n, _) -> n
-                    Left _ -> 0
-                , fpsTextAccum = []
-                }
+            let closed = s{fpsPath = dropPath s, fpsTextAccum = []}
+             in either (const closed{fpsNumberUnread = True}) (\n -> closed{fpsRefFlowPropIdx = fromMaybe 0 n}) (statedAs wholeNumber (accum s))
         | isElement tag "flowProperty" =
             s{fpsPath = dropPath s, fpsTextAccum = [], fpsInFlowProperty = False}
         | isElement tag "synonyms" =
@@ -337,6 +330,7 @@ parseFlowXML bytes =
     accum s = T.strip $ T.concat $ reverse $ map bsToText (fpsTextAccum s)
 
     buildFlowInfo s = do
+        guard (not (fpsNumberUnread s))
         uuid <- UUID.fromText (fpsUUID s)
         let baseName = fpsBaseName s
         if T.null baseName

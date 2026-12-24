@@ -1509,11 +1509,15 @@ parametersBlock params
     parameterXML (name, (p, w)) =
         [attrOnlyOpen "variableParameter" [("name", name)]]
             ++ ( case w of
-                    WrittenFormula text -> elem' "formula" text : maybe [] (\v -> [elem' "meanValue" (formatDouble v)]) (storedValue p)
-                    WrittenValue v u -> elem' "meanValue" (formatDouble v) : maybe [] (spreadXMLOf "Value") (spreadOf v =<< u)
+                    WrittenFormula text -> elem' "formula" text : maybe [] meanXML (storedValue p)
+                    WrittenValue v u -> meanXML v ++ maybe [] (spreadXMLOf "Value") (spreadOf v =<< u)
                )
             ++ [attrElem "comment" [("xml:lang", "en")] (parameterDescription p) | not (T.null (parameterDescription p))]
             ++ ["        </variableParameter>"]
+
+    -- A formula that divides by zero has no value a reader takes.
+    meanXML :: Double -> [Text]
+    meanXML v = [elem' "meanValue" (formatDouble v) | not (isNaN v || isInfinite v)]
 
 -- | An exchange's spread in the elements of its own: @minimumAmount@, @maximumAmount@…
 spreadXML :: Spread -> [Text]

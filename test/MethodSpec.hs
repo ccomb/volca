@@ -638,9 +638,15 @@ spec = do
                                 ]
                     values = fmap (map mcfValue . methodFactors) . parseMethodBytes . xml
                 values "<meanValue>29.8</meanValue>" `shouldBe` Right [29.8]
-                values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '29,8' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
-                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) not read as numbers: '-' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee) in CH"
-                values "" `shouldBe` Left "1 value(s) not read as numbers: '' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+                values "<meanValue>29,8</meanValue>" `shouldBe` Left "1 value(s) do not read: '29,8' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+                values "<location>CH</location><meanValue>-</meanValue>" `shouldBe` Left "1 value(s) do not read: '-' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee) in CH"
+                values "" `shouldBe` Left "1 value(s) do not read: '' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+
+                let directions stated = fmap (map mcfDirection . methodFactors) (parseMethodBytes (xml ("<meanValue>1</meanValue>" <> stated)))
+                directions "<exchangeDirection>Input</exchangeDirection>" `shouldBe` Right [Input]
+                directions "<exchangeDirection>input</exchangeDirection>" `shouldBe` Right [Input]
+                directions "" `shouldBe` Right [Output]
+                directions "<exchangeDirection>Inputs</exchangeDirection>" `shouldBe` Left "1 value(s) do not read: exchangeDirection 'Inputs' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
 
     describe "parseMethodBytesWithFlows" $ do
         let minimalXML =
@@ -781,7 +787,7 @@ spec = do
                         , "N2O;air;265.0"
                         ]
             void (parseMethodCSVBytes csv)
-                `shouldBe` Left "2 value(s) not read as numbers: line 4: 'NaN' is not a number; line 5: '1,23' is not a number"
+                `shouldBe` Left "2 value(s) do not read: line 4: 'NaN' is not a number; line 5: '1,23' is not a number"
 
         it "returns Left when fewer than 3 header rows" $ do
             let csv =
@@ -1148,7 +1154,7 @@ spec = do
                                 ]
                         reading = first T.pack . void . parseSimaProMethodCSVBytes . TE.encodeUtf8
                     reading file `shouldBe` Right ()
-                    reading (T.replace written broken file) `shouldBe` Left ("1 value(s) not read as numbers: " <> reason)
+                    reading (T.replace written broken file) `shouldBe` Left ("1 value(s) do not read: " <> reason)
 
         it "refuses a file that yields no impact category" $ do
             let csv = "{SimaPro 9.6}\r\n{methods}\r\n{CSV separator: Semicolon}\r\n\r\nMethod\r\n\r\nName\r\nEmpty\r\n"

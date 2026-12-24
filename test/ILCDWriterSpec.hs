@@ -882,6 +882,15 @@ spec = describe "ILCD.Writer round-trip" $ do
             [() | (_, bytes) <- files, "<referenceToVariable>c</referenceToVariable>" `BS.isInfixOf` bytes] `shouldNotBe` []
             schemaErrors files >>= (`shouldBe` "")
 
+        -- 1 / 0 is no number a reader takes: written as a value, it would stop the database from loading again.
+        it "reads back a process holding a parameter that divides by zero, its formula kept" $ do
+            db <- withParameters <$> loadFixture
+            let divided = Parameter (CalculatedParameter "1 / (u - u)" (Just (1 / 0))) Nothing ""
+                dividing act = act{activityParameters = M.insert "d" divided (activityParameters act)}
+            back <- roundTrip db{sdbActivities = M.map dividing (sdbActivities db)}
+            let formulas = [formula | a <- M.elems (sdbActivities back), Just (CalculatedParameter formula _) <- [parameterDefinition <$> M.lookup "d" (activityParameters a)]]
+            formulas `shouldBe` ("1 / (u - u)" <$ M.elems (sdbActivities db))
+
         it "accept an aggregated dataset with its impact scores, which no input reads back linked to" $ do
             db <- loadFixture
             let opts = withAggregate db

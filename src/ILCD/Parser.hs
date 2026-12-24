@@ -34,7 +34,7 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData (..), force)
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM_, unless, void)
+import Control.Monad (foldM, forM_, guard, unless, void)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT)
 import Data.Bifunctor (first)
@@ -53,7 +53,6 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import qualified Data.Text.Read as TR
 import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import Database.Allocation (Allocating (..), allocate, productsMade)
@@ -94,7 +93,7 @@ data ILCDProcessRaw = ILCDProcessRaw
     , iprEdition :: !EditionReading -- its reference year, the year it is valid until and its version
     , iprParameters :: ![ILCDParameterRaw] -- its <mathematicalRelations>, in the file's order
     , iprSpreadsUnread :: ![(Int, Text)] -- the exchanges whose distribution does not read, by internal ID, and why
-    , iprAmountsUnread :: ![Text] -- the amounts of its exchanges that are not numbers, each with its exchange and its field
+    , iprFieldsUnread :: ![Text] -- the fields that state a value their reader does not know, each with its exchange or parameter
     , iprQuality :: !QualityRating -- the rating of the Environmental Footprint's extension, each criterion that reads
     , iprRatingsUnread :: ![Text] -- each criterion of that rating that does not read, and why
     }
@@ -134,17 +133,17 @@ wholeComment shown (Just (KeptWhole whole)) = case commentParts whole of
 Two constructors rather than the element's own text, because the file states the
 direction once per exchange and a large process states it tens of thousands of
 times: holding the word costs more than holding the fact, and every one of those
-words is one of two. 'Nothing' is a spelling this parser does not know, which is
-read as an output exactly as an unrecognised word always was.
+words is one of two.
 -}
 data ILCDDirection = DirectionInput | DirectionOutput
     deriving (Eq, Show)
 
--- | The direction an @exchangeDirection@ element states, or 'Nothing' for anything else.
+-- | The direction an @exchangeDirection@ element states, in either case, or 'Nothing' for anything else.
 readDirection :: Text -> Maybe ILCDDirection
-readDirection "Input" = Just DirectionInput
-readDirection "Output" = Just DirectionOutput
-readDirection _ = Nothing
+readDirection written = case T.toCaseFold written of
+    "input" -> Just DirectionInput
+    "output" -> Just DirectionOutput
+    _ -> Nothing
 
 data ILCDExchangeRaw = ILCDExchangeRaw
     { ierInternalId :: !Int
@@ -188,7 +187,7 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
     claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB)) processFiles
     claimed <- ExceptT (oneDataSetPerUUID claimedProcesses)
-    processes <- except (first T.pack (refusingUnread (concatMap prAmountsUnread (M.elems claimed)) claimed))
+    processes <- except (first T.pack (refusingUnread (concatMap prFieldsUnread (M.elems claimed)) claimed))
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
     -- One line for the directory: a package can hold thousands of such exchanges.
     liftIO $ case concatMap prSpreadsUnread (M.elems processes) of
@@ -271,18 +270,19 @@ data UGState = UGState
     , ugCurId :: !Int
     , ugCurName :: !Text
     , ugInUnit :: !Bool
+    , ugNumberUnread :: !Bool -- a number saying which unit is the reference does not read
     , ugTextAccum :: ![BS.ByteString]
     }
 
 parseUnitGroupXML :: BS.ByteString -> Maybe (UUID, (Text, Int))
 parseUnitGroupXML bytes =
-    case X.fold openTag attr endOpen txt closeTag cdata (UGState "" 0 [] (-1) "" False []) bytes of
+    case X.fold openTag attr endOpen txt closeTag cdata (UGState "" 0 [] (-1) "" False False []) bytes of
         Left _ -> Nothing
         Right s -> do
+            guard (not (ugNumberUnread s))
             uuid <- UUID.fromText (ugUUID s)
-            case lookup (ugRefIdx s) (ugUnits s) of
-                Just name -> Just (uuid, (name, ugRefIdx s))
-                Nothing -> Nothing
+            name <- lookup (ugRefIdx s) (ugUnits s)
+            Just (uuid, (name, ugRefIdx s))
   where
     openTag s tag
         | isElement tag "unit" = s{ugInUnit = True, ugTextAccum = [], ugCurId = -1, ugCurName = ""}
@@ -290,7 +290,7 @@ parseUnitGroupXML bytes =
 
     attr s name value
         | isElement name "dataSetInternalID" && ugInUnit s =
-            case TR.decimal (bsToText value) of Right (n, _) -> s{ugCurId = n}; Left _ -> s
+            either (const s{ugNumberUnread = True}) (maybe s (\n -> s{ugCurId = n})) (statedAs wholeNumber (bsToText value))
         | otherwise = s
 
     endOpen s _ = s
@@ -303,9 +303,8 @@ parseUnitGroupXML bytes =
         | isElement tag "UUID" && T.null (ugUUID s) =
             s{ugUUID = accum s, ugTextAccum = []}
         | isElement tag "referenceToReferenceUnit" =
-            case TR.decimal (accum s) of
-                Right (n, _) -> s{ugRefIdx = n, ugTextAccum = []}
-                Left _ -> s{ugTextAccum = []}
+            let closed = s{ugTextAccum = []}
+             in either (const closed{ugNumberUnread = True}) (maybe closed (\n -> closed{ugRefIdx = n})) (statedAs wholeNumber (accum s))
         | isElement tag "name" && ugInUnit s =
             s{ugCurName = accum s, ugTextAccum = []}
         | isElement tag "unit" =
@@ -687,7 +686,7 @@ data ProcState = ProcState
     , psExchanges :: ![ILCDExchangeRaw]
     , psInExchange :: !Bool
     , psSpreadsUnread :: ![(Int, Text)] -- the exchanges so far whose distribution does not read, reversed
-    , psAmountsUnread :: ![Text] -- the amounts so far that are not numbers, reversed
+    , psFieldsUnread :: ![Text] -- the fields so far that state a value their reader does not know, reversed
     , psExSpread :: !Spread -- the distribution the open exchange's fields state, as written
     , psExInternalId :: !Int
     , psExFlowRef :: !Text
@@ -778,7 +777,7 @@ parseProcessXML bytes =
             , psExchanges = []
             , psInExchange = False
             , psSpreadsUnread = []
-            , psAmountsUnread = []
+            , psFieldsUnread = []
             , psExSpread = unstated
             , psExInternalId = -1
             , psExFlowRef = ""
@@ -871,17 +870,16 @@ parseProcessXML bytes =
         , Just param <- psParameter s =
             s{psParameter = Just param{iparName = bsToText value}}
         | isElement name "dataSetInternalID" && psInExchange s =
-            case TR.decimal (bsToText value) of
-                Right (n, _) -> s{psExInternalId = n}
-                Left _ -> s
+            let (stated, unread) = fieldIn "dataSetInternalID" wholeNumber (bsToText value) s
+             in s{psExInternalId = Data.Maybe.fromMaybe (psExInternalId s) stated, psFieldsUnread = unread}
         | isElement name "refObjectId" && psInExchange s && T.null (psExFlowRef s) =
             s{psExFlowRef = bsToText value}
         | isElement name "internalReferenceToCoProduct" && psInExchange s =
-            case TR.decimal (bsToText value) of
-                Right (n, _) -> s{psAllocRef = Just n}
-                Left _ -> s
+            let (stated, unread) = fieldIn "internalReferenceToCoProduct" wholeNumber (bsToText value) s
+             in s{psAllocRef = stated, psFieldsUnread = unread}
         | isElement name "allocatedFraction" && psInExchange s =
-            s{psAllocFraction = readAmount (bsToText value)}
+            let (stated, unread) = fieldIn "allocatedFraction" readAmount (bsToText value) s
+             in s{psAllocFraction = stated, psFieldsUnread = unread}
         | isElement name "location" && not (psInExchange s) && T.null (psLocation s) =
             s{psLocation = bsToText value}
         | isElement name "name" && not (psInExchange s) && not (psInName s) =
@@ -920,7 +918,8 @@ parseProcessXML bytes =
         | tag == "volca:fullText" && psInExchange s =
             s{psExFullText = Just (KeptWhole (accum s)), psTextAccum = []}
         | tag == "volca:allocatedFraction" && psInExchange s =
-            s{psExExactShare = readAmount (accum s), psTextAccum = []}
+            let (stated, unread) = fieldIn "volca:allocatedFraction" readAmount (accum s) s
+             in s{psExExactShare = stated, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "uncertaintyDistributionType" && psInExchange s =
             s{psExSpread = (psExSpread s){spDistribution = accum s}, psTextAccum = []}
         | isElement tag "minimumAmount" && psInExchange s =
@@ -956,17 +955,17 @@ parseProcessXML bytes =
         | isElement tag "name" && not (psInExchange s) =
             s{psInName = False, psTextAccum = []}
         | isElement tag "referenceToReferenceFlow" =
-            case TR.decimal (accum s) of
-                Right (n, _) -> s{psRefFlowIdx = n, psTextAccum = []}
-                Left _ -> s{psTextAccum = []}
+            let (stated, unread) = fieldIn "referenceToReferenceFlow" wholeNumber (accum s) s
+             in s{psRefFlowIdx = Data.Maybe.fromMaybe (psRefFlowIdx s) stated, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "exchangeDirection" && psInExchange s =
-            s{psExDirection = readDirection (accum s), psTextAccum = []}
+            let (stated, unread) = fieldIn "exchangeDirection" readDirection (accum s) s
+             in s{psExDirection = stated, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "resultingAmount" && psInExchange s =
-            let (resulting, unread) = amountIn "resultingAmount" s
-             in s{psExResulting = resulting, psAmountsUnread = unread, psTextAccum = []}
+            let (resulting, unread) = fieldIn "resultingAmount" readAmount (accum s) s
+             in s{psExResulting = resulting, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "meanAmount" && psInExchange s =
-            let (mean, unread) = amountIn "meanAmount" s
-             in s{psExMean = mean, psAmountsUnread = unread, psTextAccum = []}
+            let (mean, unread) = fieldIn "meanAmount" readAmount (accum s) s
+             in s{psExMean = mean, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "referenceToVariable" && psInExchange s =
             s{psExVariable = if T.null (accum s) then Nothing else Just (accum s), psTextAccum = []}
         | isElement tag "location" && psInExchange s =
@@ -1060,7 +1059,9 @@ parseProcessXML bytes =
     parameterField s param tag
         | isElement tag "variableParameter" = s{psParameter = Nothing, psParameters = param : psParameters s, psTextAccum = []}
         | isElement tag "formula" = field param{iparFormula = if T.null (accum s) then Nothing else Just (accum s)}
-        | isElement tag "meanValue" = field param{iparMean = readAmount (accum s)}
+        | isElement tag "meanValue" =
+            let (stated, unread) = fieldIn "meanValue" readAmount (accum s) s
+             in s{psParameter = Just param{iparMean = stated}, psFieldsUnread = unread, psTextAccum = []}
         | isElement tag "minimumValue" = field param{iparMinimum = readAmount (accum s)}
         | isElement tag "maximumValue" = field param{iparMaximum = readAmount (accum s)}
         | isElement tag "uncertaintyDistributionType" = field param{iparDistribution = accum s}
@@ -1073,12 +1074,19 @@ parseProcessXML bytes =
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (psTextAccum s)
 
-    -- The amount a field of the open exchange closes on, and the amounts so far that are not numbers. An empty field states none.
-    amountIn :: Text -> ProcState -> (Maybe Double, [Text])
-    amountIn field s = case readAmount (accum s) of
-        Nothing | T.null (accum s) -> (Nothing, psAmountsUnread s)
-        Nothing -> (Nothing, "exchange " <> T.pack (show (psExInternalId s)) <> ": " <> field <> " \"" <> accum s <> "\"" : psAmountsUnread s)
-        read' -> (read', psAmountsUnread s)
+    -- What a field states, and the fields so far that do not read, this one with them when its reader does not know its value.
+    fieldIn :: Text -> (Text -> Maybe a) -> Text -> ProcState -> (Maybe a, [Text])
+    fieldIn field readIt written s = case statedAs readIt written of
+        Left unknown -> (Nothing, holder s <> field <> " \"" <> unknown <> "\"" : psFieldsUnread s)
+        Right stated -> (stated, psFieldsUnread s)
+
+    -- What the open field belongs to: a parameter, an exchange, or the process itself.
+    holder :: ProcState -> Text
+    holder s
+        | Just param <- psParameter s = "parameter " <> iparName param <> ": "
+        | psInExchange s, psExInternalId s >= 0 = "exchange " <> T.pack (show (psExInternalId s)) <> ": "
+        | psInExchange s = "an exchange without a number: "
+        | otherwise = ""
 
     buildProcess s = do
         uuid <- UUID.fromText (psUUID s)
@@ -1103,7 +1111,7 @@ parseProcessXML bytes =
                         , iprUnreadDates = lefts [void revisedAt, void enteredAt]
                         , iprStaleComments = reverse (psStaleComments s)
                         , iprSpreadsUnread = reverse (psSpreadsUnread s)
-                        , iprAmountsUnread = reverse (psAmountsUnread s)
+                        , iprFieldsUnread = reverse (psFieldsUnread s)
                         , iprDocumentation =
                             [DocSection technologyLabel t | Just (_, t) <- [psTechnology s]]
                                 ++ [DocSection timePeriodLabel t | Just (_, t) <- [psTimeDescription s]]
@@ -1207,7 +1215,7 @@ data ProcessRead = ProcessRead
     { prLeftOut :: ![Text] -- what the file left out of its edition
     , prRenamed :: !(M.Map Text Text) -- its parameters renamed to Volca's
     , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
-    , prAmountsUnread :: ![Text] -- its amounts that are not numbers, each named with its process
+    , prFieldsUnread :: ![Text] -- its fields that do not read, each named with its process
     , prAmountless :: ![Text] -- its exchanges no amount is stated for, each named with its process
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
@@ -1222,7 +1230,7 @@ processRead activitiesOf raw =
         { prLeftOut = erLeftOut (iprEdition raw)
         , prRenamed = rpRenamed reading
         , prSpreadsUnread = [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
-        , prAmountsUnread = [iprName raw <> ", " <> unread | unread <- iprAmountsUnread raw]
+        , prFieldsUnread = [iprName raw <> ", " <> unread | unread <- iprFieldsUnread raw]
         , prAmountless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
         , prKeyed = activitiesOf raw
         }
