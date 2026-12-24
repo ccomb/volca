@@ -194,7 +194,7 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO $ warnOfFirst "exchanges state a distribution that does not read, and keep a fixed amount" (foldMap prSpreadsUnread (M.elems processes))
     liftIO $ warnOfFirst "exchanges state no amount, and count for nothing" (foldMap prAmountless (M.elems processes))
     liftIO $ warnOfFirst "exchanges point at a flow the package does not describe, and are read as products without a name" (foldMap prFlowless (M.elems processes))
-    liftIO $ warnOfFirst "processes are given per unknown, since the package does not say the unit of their product" (told [activityName act | p <- M.elems processes, (_, act) <- prKeyed p, activityUnit act == "unknown"])
+    liftIO $ warnOfFirst "processes are given per unknown, since the package does not say the unit of their product" (told [activityName act | p <- M.elems processes, (_, act) <- prKeyed p, activityUnit act == "unknown", any exchangeIsReference (nonPlainExchanges act)])
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
