@@ -130,7 +130,7 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Csv as Csv
-import Data.Either (fromRight, lefts, rights)
+import Data.Either (lefts, rights)
 import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Ord (Down (..))
@@ -232,7 +232,7 @@ import API.Types (
     toParameterEdits,
  )
 import App.Env (AppEnv (..), AppM, httpOrigin, withScoringSlot)
-import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), dependsNames, hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
+import Config (DatabaseConfig (..), Dependencies (..), FlowListConfig (..), HostingConfig (..), MethodConfig (..), MethodOrigin (..), ReadOnly (..), RefDataConfig (..), RefDataSource (..), SoftwareConfig (..), hostingReadOnly, licenceOf, messageOr, readOnlyRefusalFor)
 import qualified Config
 import Control.Concurrent.STM (readTVarIO)
 import Control.Monad.Reader (asks)
@@ -325,7 +325,6 @@ import Database.Manager (
     addFlowSynonyms,
     addMethodCollection,
     addUnitDefs,
-    arrivalAt,
     buildMethodTablesFor,
     compartmentMappingsUploadsDir,
     databaseCoverageReport,
@@ -333,6 +332,7 @@ import Database.Manager (
     databaseLicence,
     databaseModification,
     databaseQualityReport,
+    databaseStatus,
     finalizeDatabase,
     flowListNamed,
     flowSynonymsUploadsDir,
@@ -357,14 +357,12 @@ import Database.Manager (
     loadFlowSynonyms,
     loadMethodCollection,
     loadOlcaPackageMethod,
-    loadStatusOf,
     loadUnitDefs,
     madeFrom,
     mapMethodSetToTablesCached,
     mapMethodToTablesCached,
     mkDepSolverLookup,
     originalFiles,
-    packageOffer,
     readDocumentFile,
     readPackageMethods,
     readRefDataSource,
@@ -472,13 +470,10 @@ import Types (
     getUnitNameForBioFlow,
     granted,
     isModified,
-    modelOf,
-    modelTitle,
     nonBlankText,
     processRefText,
     ratioValue,
     readClassificationMode,
-    readingKey,
     reasonText,
     spdxId,
     splitByMode,
@@ -2226,42 +2221,11 @@ statusText = \case
     PartiallyLinked -> "partially_linked"
     Loaded -> "loaded"
 
-{- | The status of a database just loaded, under the terms in force now: its
-linking, and its terms, which a copy takes from its source.
--}
+-- | The status of a database just loaded, under the terms in force now.
 loadedStatus :: DatabaseManager -> LoadedDatabase -> IO DatabaseStatusAPI
 loadedStatus manager loaded = do
     configs <- readTVarIO (dmAvailableDbs manager)
-    modification <- databaseModification configs config
-    status <- loadStatusOf manager (dcName config) (ldDatabase loaded)
-    offer <- packageOffer configs config
-    arrival <- arrivalAt config
-    pure
-        DatabaseStatusAPI
-            { dsaName = dcName config
-            , dsaDisplayName = dcDisplayName config
-            , dsaDescription = dcDescription config
-            , dsaLoadAtStartup = dcLoad config
-            , dsaStatus = statusText status
-            , dsaIsUploaded = dcIsUploaded config
-            , dsaPath = T.pack (dcPath config)
-            , dsaFormat = formatDisplayText <$> dcFormat config
-            , dsaActivityCount = V.length (dbActivities (ldDatabase loaded))
-            , dsaDependsOn = dependsNames (dcDepends config)
-            , dsaAllocation = allocationKeyText (readingKey (dcReading config))
-            , dsaSystemModel = modelTitle <$> modelOf (dcReading config)
-            , dsaSource = dcSource config
-            , dsaLicence = licenceOf configs config
-            , dsaRelease = dcRelease config
-            , dsaModification = modification
-            , dsaPackageRefusal = either Just (const Nothing) offer
-            , dsaPackageOriginal = fromRight Nothing offer
-            , dsaAdded = addedText <$> dcAdded config
-            , dsaArrival = arrival
-            }
-  where
-    config :: DatabaseConfig
-    config = ldConfig loaded
+    convertDbStatus <$> databaseStatus manager configs (ldConfig loaded) (Just (ldDatabase loaded))
 
 -- uploadFormatToMeta removed - types are now unified (UploadedDB re-exports from Upload)
 
