@@ -228,7 +228,7 @@ cannot be read.
 readTableMeta :: FilePath -> IO TableMeta
 readTableMeta dir =
     readIfThere (dir </> metaFileName) >>= \case
-        Left err -> tableMetaOf Nothing <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description, date and whether it was loaded are left out")
+        Left err -> (tableMetaOf Nothing){tmAtStart = Just LeaveAtStart} <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description and date are left out, and the table is not loaded")
         Right content -> do
             forM_ (lookup "loaded" (tableKeys content)) $ \value ->
                 when (isNothing (parseBool value)) $

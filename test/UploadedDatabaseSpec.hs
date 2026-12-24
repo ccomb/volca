@@ -136,9 +136,9 @@ spec = do
                 said <- logOf dir $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing (Just LeaveAtStart)
                 said `shouldSatisfy` any ("neither true nor false" `isInfixOf`)
 
-        it "is none where the file cannot be read, which the log says" $
+        it "is none where the file cannot be read, which the log says, and the table is left unloaded" $
             withSystemTempDirectory "added" $ \dir -> do
-                said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing Nothing
+                said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing (Just LeaveAtStart)
                 said `shouldSatisfy` any ("cannot be read" `isInfixOf`)
 
     -- -----------------------------------------------------------------------
