@@ -234,7 +234,7 @@ spec = describe "relinkDatabase strict dependency pin" $ do
             loaded <- readTVarIO (dmLoadedDbs manager)
             map cdlSourceDatabase (dbCrossDBLinks (ldDatabase (loaded M.! "consumer"))) `shouldBe` ["alpha"]
 
-    it "finalizing answers with the links and the dependencies found on the way" $
+    it "finalizing answers with the dependencies its linking found" $
         withSystemTempDirectory "volca-finalize-answer" $ \tmp -> withDataDir tmp $ do
             alphaDb <- buildOrFail (supplierDB 100 ["p1"])
             consumerDb <- buildOrFail (consumerDB 300 ["p1"])
@@ -256,9 +256,9 @@ spec = describe "relinkDatabase strict dependency pin" $ do
             atomically $ do
                 modifyTVar' (dmAvailableDbs manager) (M.insert "consumer" config)
                 modifyTVar' (dmStagedDbs manager) (M.insert "consumer" staged)
+            relinkDatabase manager "consumer" >>= (`shouldSatisfy` isRight)
             answered <- finalizeDatabase manager "consumer" >>= either (fail . T.unpack) pure
             dependsNames (dcDepends (ldConfig answered)) `shouldBe` ["alpha"]
-            map cdlSourceDatabase (dbCrossDBLinks (ldDatabase answered)) `shouldBe` ["alpha"]
 
     describe "a dependency that would close a loop" $ do
         it "is refused, naming the databases that already lead back" $
