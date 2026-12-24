@@ -62,18 +62,21 @@ localCommand = \case
 
 {- | What the configuration asks to load at startup, a dependency included, and
 the manager does not hold. A startup says each failure as it meets it and goes
-on, since a server is worth having without one database.
+on, since a server is worth having without one database. The databases are the
+manager's own list, where the dependencies kept from a setup page or a linking
+have settled the configuration's.
 -}
 failedToLoad :: Config -> DatabaseManager -> IO [Text]
 failedToLoad config manager = do
+    known <- M.elems <$> readTVarIO (dmAvailableDbs manager)
     databases <- readTVarIO (dmLoadedDbs manager)
     methods <- readTVarIO (dmLoadedMethods manager)
     pure $
-        filter (`M.notMember` databases) asked
+        filter (`M.notMember` databases) (asked known)
             <> filter (`M.notMember` methods) [mcName m | m <- cfgMethods config, mcActive m]
   where
-    asked :: [Text]
-    asked = fromRight [dcName d | d <- cfgDatabases config, dcLoad d] (resolveLoadOrder (cfgDatabases config))
+    asked :: [DatabaseConfig] -> [Text]
+    asked known = fromRight [dcName d | d <- known, dcLoad d] (resolveLoadOrder known)
 
 -- | Look up a database from the manager by name, or use the single loaded one
 requireDatabase :: DatabaseManager -> Maybe Text -> IO Database
