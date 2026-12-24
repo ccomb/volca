@@ -44,7 +44,7 @@ import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import EcoSpold.Common (escapeXml, escapeXmlAttr)
+import EcoSpold.Common (decodeXmlEntities, escapeXml, escapeXmlAttr)
 import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.Declarations (Declarations)
 import ILCD.Parser (parseILCDDirectory)
@@ -525,6 +525,10 @@ spec = describe "ILCD.Writer round-trip" $ do
         -- A raw \n/\r in an attribute value is normalised to a space by XML
         -- parsers; encode it as a numeric character reference instead.
         escapeXmlAttr "line1\nline2\rx" `shouldBe` "line1&#10;line2&#13;x"
+
+    it "(pure) decodeXmlEntities reads back what escapeXmlAttr writes" $ do
+        let written = "it's \"A & B\" <c>, &lt; as is\r\n"
+        decodeXmlEntities (escapeXmlAttr written) `shouldBe` written
 
     -- The format keeps the day a dataset was last saved; the other two have no
     -- place in it and are not passed off as that one.

@@ -54,7 +54,6 @@ import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVa
 import Control.Exception (SomeException, bracket_, catch, try)
 import Control.Monad (when)
 import Data.Aeson (ToJSON (toJSON), object, (.=))
-import Data.Foldable (toList)
 import qualified Data.Map.Strict as M
 import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
@@ -180,20 +179,24 @@ appendLogLine line = atomically $ modifyTVar' logBufferRef $ \buf ->
 Returns (nextIndex, newLines).
 -}
 getLogLines :: Int -> IO (Int, [LogLine])
-getLogLines since =
-    linesSince since <$> readTVarIO logBufferRef
-
--- | The index after the last line kept, and the lines from the given index on.
-linesSince :: Int -> LogBuffer -> (Int, [LogLine])
-linesSince since buf = (lbOffset buf + Seq.length (lbLines buf), toList (Seq.drop (since - lbOffset buf) (lbLines buf)))
+getLogLines since = do
+    buf <- readTVarIO logBufferRef
+    let nextIndex = lbOffset buf + Seq.length (lbLines buf)
+        startInSeq = max 0 (since - lbOffset buf)
+    return (nextIndex, foldr (:) [] (Seq.drop startInSeq (lbLines buf)))
 
 {- | Block until new lines appear after the given index.
 Returns (nextIndex, newLines). Uses STM retry for efficient blocking.
 -}
 waitForNewLines :: Int -> IO (Int, [LogLine])
 waitForNewLines since = atomically $ do
-    (nextIndex, new) <- linesSince since <$> readTVar logBufferRef
-    if nextIndex <= since then retry else return (nextIndex, new)
+    buf <- readTVar logBufferRef
+    let nextIndex = lbOffset buf + Seq.length (lbLines buf)
+    if nextIndex <= since
+        then retry
+        else do
+            let startInSeq = max 0 (since - lbOffset buf)
+            return (nextIndex, foldr (:) [] (Seq.drop startInSeq (lbLines buf)))
 
 -- | Report progress with consistent formatting and thread-safe output
 reportProgress :: ProgressLevel -> String -> IO ()

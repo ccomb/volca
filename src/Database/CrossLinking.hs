@@ -608,7 +608,16 @@ productEntry act actUUID prodUUID loc prodName =
 the waste flow it removes and whose sign says which direction that is.
 -}
 treatmentEntry :: Activity -> UUID -> UUID -> Text -> SupplierEntry
-treatmentEntry act actUUID prodUUID = productEntry act actUUID prodUUID (activityLocation act)
+treatmentEntry act actUUID prodUUID wasteName =
+    SupplierEntry
+        { seActivityUUID = actUUID
+        , seProductUUID = prodUUID
+        , seLocation = activityLocation act
+        , seUnit = activityUnit act
+        , seProductName = wasteName
+        , seActivityName = activityName act
+        , seRefSign = referenceSignOf (activityNormFactor act (actUUID, prodUUID))
+        }
 
 {- | Treatment-activity entries from a SimpleDatabase: an activity is a waste
 treatment supplier iff its reference exchange's flow is in 'sdbWasteFlows'

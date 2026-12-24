@@ -175,10 +175,10 @@ spec = describe "BrightwayExcel.Writer" $ do
                             other -> expectationFailure ("CO2 inventory missing: " <> show other)
 
         it "(d) reconstructs XML-special and non-ASCII names verbatim" $
-            -- Drives the real emit path: the writer escapes & < > " through
+            -- Drives the real emit path: the writer escapes & < > through
             -- 'escapeXml' and emits non-ASCII as UTF-8; the parser unescapes via
             -- 'decodeEntities' and decodes UTF-8. Round-tripping a fixture whose
-            -- names carry all four predefined entities plus accented and CJK
+            -- names carry those characters, quotes, and accented and CJK
             -- characters proves the two halves are inverses, not that the cells
             -- merely store raw strings.
             withWritten specialDb $
@@ -511,8 +511,8 @@ gasFlow =
 -- Special-character fixture (XML-special + non-ASCII names)
 -- ---------------------------------------------------------------------------
 
-{- | An activity whose name and every flow name carry the four entity-escaped
-characters (@& < > "@) and non-ASCII (accents + CJK), to exercise the writer's
+{- | An activity whose name and every flow name carry the escaped characters
+(@& < >@), quotes and non-ASCII (accents + CJK), to exercise the writer's
 'escapeXml' / UTF-8 emit and the parser's entity decode end to end. Units stay
 canonical ("kilogram") so unit normalization does not perturb the names.
 -}
