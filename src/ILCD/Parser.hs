@@ -55,6 +55,7 @@ import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
+import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (Allocating (..), allocate, productsMade)
 import Network.HTTP.Types.URI (urlDecode)
 import System.Directory (doesDirectoryExist)
@@ -145,9 +146,22 @@ readDirection written = case T.toCaseFold written of
     "output" -> Just DirectionOutput
     _ -> Nothing
 
+{- | The identity of the flow a reference points at. One that is no UUID, as
+some packages write "Cement", is a flow by that text, so that two lines share it
+only when they write the same. One that points at nothing is a flow of its own,
+told apart by the place given.
+-}
+flowIdentity :: Text -> Text -> UUID
+flowIdentity place written = case T.strip written of
+    "" -> minted ("place:" <> place)
+    named -> Data.Maybe.fromMaybe (minted ("text:" <> named)) (UUID.fromText named)
+  where
+    minted :: Text -> UUID
+    minted = UUID5.generateNamed UUID5.namespaceURL . BS.unpack . TE.encodeUtf8 . ("volca:ilcd-flow:" <>)
+
 data ILCDExchangeRaw = ILCDExchangeRaw
     { ierInternalId :: !Int
-    , ierFlowRef :: !UUID
+    , ierFlowRef :: !UUID -- its flow, by the identity 'flowIdentity' gives the reference
     , ierDirection :: !(Maybe ILCDDirection)
     , ierAmount :: !Double
     , ierLocation :: !Text
@@ -185,17 +199,14 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO reportColdLoad
     let alloc = Allocating{alKey = fileReadingKey key, alUnitConfig = unitConfig, alUnitDB = unitDB}
     -- What each file left out of its edition stays beside its activities, for one warning once the superseded files are gone.
-    claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB)) processFiles
+    claimedProcesses <- liftIO $ parseProcessFilesParallel (processRead flowInfoMap (keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB)) processFiles
     claimed <- ExceptT (oneDataSetPerUUID claimedProcesses)
     processes <- except (first T.pack (refusingUnread (concatMap prFieldsUnread (M.elems claimed)) claimed))
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
-    -- One line for the directory: a package can hold thousands of such exchanges.
-    liftIO $ case concatMap prSpreadsUnread (M.elems processes) of
-        [] -> pure ()
-        unread@(firstOne : _) -> reportProgress Warning $ printf "%d exchanges state a distribution that does not read, and keep a fixed amount; the first, %s" (length unread) (T.unpack firstOne)
-    liftIO $ case concatMap prAmountless (M.elems processes) of
-        [] -> pure ()
-        amountless@(firstOne : _) -> reportProgress Warning $ printf "%d exchanges state no amount, and count for nothing; the first, %s" (length amountless) (T.unpack firstOne)
+    -- One line each for the directory: a package can hold thousands of such exchanges.
+    liftIO $ warnOfFirst "exchanges state a distribution that does not read, and keep a fixed amount" (concatMap prSpreadsUnread (M.elems processes))
+    liftIO $ warnOfFirst "exchanges state no amount, and count for nothing" (concatMap prAmountless (M.elems processes))
+    liftIO $ warnOfFirst "exchanges point at a flow the package does not describe, and are read as products without a name" (concatMap prFlowless (M.elems processes))
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
@@ -221,6 +232,11 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
                 (M.size $ sdbBioFlows fixedDb)
                 (M.size $ sdbUnits fixedDb)
     return fixedDb
+
+-- | One warning for all the lines told, saying how many they are and which comes first.
+warnOfFirst :: String -> [Text] -> IO ()
+warnOfFirst _ [] = pure ()
+warnOfFirst what told@(firstOne : _) = reportProgress Warning (show (length told) <> " " <> what <> "; the first, " <> T.unpack firstOne)
 
 {- | Read a directory of one kind of ILCD dataset into one value per UUID,
 saying which files a newer version superseded and refusing when two files
@@ -1005,7 +1021,7 @@ parseProcessXML bytes =
             let ex =
                     ILCDExchangeRaw
                         { ierInternalId = psExInternalId s
-                        , ierFlowRef = Data.Maybe.fromMaybe UUID.nil (UUID.fromText (psExFlowRef s))
+                        , ierFlowRef = flowIdentity (psUUID s <> "/" <> T.pack (show (length (psExchanges s)))) (psExFlowRef s)
                         , ierDirection = psExDirection s
                         , ierAmount = amount
                         , ierLocation = psExLocation s
@@ -1217,21 +1233,23 @@ data ProcessRead = ProcessRead
     , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
     , prFieldsUnread :: ![Text] -- its fields that do not read, each named with its process
     , prAmountless :: ![Text] -- its exchanges no amount is stated for, each named with its process
+    , prFlowless :: ![Text] -- its exchanges whose flow no file of the package describes, each named with its process
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
 
 instance NFData ProcessRead where
-    rnf (ProcessRead leftOut renamed unread amounts amountless keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf amounts `seq` rnf amountless `seq` rnf keyed
+    rnf (ProcessRead leftOut renamed unread amounts amountless flowless keyed) = rnf leftOut `seq` rnf renamed `seq` rnf unread `seq` rnf amounts `seq` rnf amountless `seq` rnf flowless `seq` rnf keyed
 
--- | What the load keeps of one process file, its activities given by the function.
-processRead :: (ILCDProcessRaw -> [((UUID, UUID), Activity)]) -> ILCDProcessRaw -> ProcessRead
-processRead activitiesOf raw =
+-- | What the load keeps of one process file, given the flows the package describes, its activities given by the function.
+processRead :: M.Map UUID ILCDFlowInfo -> (ILCDProcessRaw -> [((UUID, UUID), Activity)]) -> ILCDProcessRaw -> ProcessRead
+processRead described activitiesOf raw =
     ProcessRead
         { prLeftOut = erLeftOut (iprEdition raw)
         , prRenamed = rpRenamed reading
         , prSpreadsUnread = [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
         , prFieldsUnread = [iprName raw <> ", " <> unread | unread <- iprFieldsUnread raw]
         , prAmountless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
+        , prFlowless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, M.notMember (ierFlowRef ex) described]
         , prKeyed = activitiesOf raw
         }
   where
