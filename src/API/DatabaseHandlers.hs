@@ -2831,7 +2831,7 @@ uploadRefData kind mName mDesc src =
         liftIO $ do
             System.Directory.createDirectoryIfMissing True uploadDir
             BSL.writeFile csvPath csvBytes
-            UploadedDB.writeTableMeta uploadDir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just name, UploadedDB.tmDescription = mDescription, UploadedDB.tmAdded = Just added}
+            UploadedDB.writeTableMeta uploadDir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just name, UploadedDB.tmDescription = mDescription, UploadedDB.tmAdded = Just added, UploadedDB.tmLoaded = Just False}
         let rd =
                 RefDataConfig
                     { rdName = name

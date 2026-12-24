@@ -17,6 +17,7 @@ module Database.UploadedDatabase (
     TableMeta (..),
     readTableMeta,
     writeTableMeta,
+    recordTableLoaded,
     writeUploadMeta,
     parseMetaToml,
     parseMetaTomlWith,
@@ -209,6 +210,8 @@ data TableMeta = TableMeta
     { tmDisplayName :: !(Maybe Text)
     , tmDescription :: !(Maybe Text)
     , tmAdded :: !(Maybe AddedAt)
+    , tmLoaded :: !(Maybe Bool)
+    -- ^ Whether it was loaded when last loaded or unloaded; nothing in a file older than this key.
     }
     deriving (Show, Eq)
 
@@ -220,16 +223,32 @@ cannot be read.
 readTableMeta :: FilePath -> IO TableMeta
 readTableMeta dir =
     readIfThere (dir </> metaFileName) >>= \case
-        Left err -> said [] <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description and date are left out")
-        Right content -> pure (said (maybe [] (fst . requiresBlocks) content))
+        Left err -> tableMetaOf Nothing <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description, date and whether it was loaded are left out")
+        Right content -> pure (tableMetaOf content)
+
+tableMetaOf :: Maybe Text -> TableMeta
+tableMetaOf content =
+    TableMeta
+        { tmDisplayName = unquote <$> lookup "displayName" keys
+        , tmDescription = unquote <$> lookup "description" keys
+        , tmAdded = parseAdded . unquote =<< lookup "added" keys
+        , tmLoaded = parseBool =<< lookup "loaded" keys
+        }
   where
-    said :: [(Text, Text)] -> TableMeta
-    said keys =
-        TableMeta
-            { tmDisplayName = unquote <$> lookup "displayName" keys
-            , tmDescription = unquote <$> lookup "description" keys
-            , tmAdded = parseAdded . unquote =<< lookup "added" keys
-            }
+    keys :: [(Text, Text)]
+    keys = maybe [] (fst . requiresBlocks) content
+
+{- | Keep whether a table is loaded for the next start. The table is loaded or
+unloaded whether or not this can be written, so a failure is a warning.
+-}
+recordTableLoaded :: FilePath -> Bool -> IO ()
+recordTableLoaded dir loaded =
+    readIfThere (dir </> metaFileName) >>= \case
+        Left err -> lost err
+        Right content -> try (writeTableMeta dir (tableMetaOf content){tmLoaded = Just loaded}) >>= either lost pure
+  where
+    lost :: IOException -> IO ()
+    lost err = reportProgress Warning ("The next start will not know whether the table in " <> dir <> " was loaded: " <> displayException err)
 
 writeTableMeta :: FilePath -> TableMeta -> IO ()
 writeTableMeta dir TableMeta{..} =
@@ -239,6 +258,7 @@ writeTableMeta dir TableMeta{..} =
                 [ ("displayName = " <>) . quoteToml <$> tmDisplayName
                 , ("description = " <>) . quoteToml <$> tmDescription
                 , ("added = " <>) . quoteToml . addedText <$> tmAdded
+                , (\loaded -> "loaded = " <> if loaded then "true" else "false") <$> tmLoaded
                 ]
 
 -- | Why the @meta.toml@ of a folder gives no upload.

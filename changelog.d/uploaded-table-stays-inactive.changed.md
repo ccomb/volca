@@ -1,5 +1,8 @@
-- An uploaded table of synonyms, compartments or units stays unloaded when the
-  engine starts again, as an uploaded database or method does. It loaded by
-  itself, though its upload had left it unloaded, and could change the scores.
-  To count with one at every start, name its file in the configuration. Loaded
-  by hand, it reaches in full only the databases loaded after it.
+- An uploaded table of synonyms, compartments or units is as it was left when
+  the engine starts again: loaded if it was loaded, unloaded if it was not. It
+  used to be loaded at every start, even one never loaded or just unloaded, and
+  could change the scores. A table uploaded before this version is still loaded
+  at the start, until it is unloaded.
+- An uploaded table whose name and folder are both taken by tables of the
+  configuration is listed as `<folder>-uploaded`. It used to replace the
+  configured one.
