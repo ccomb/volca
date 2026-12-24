@@ -1058,18 +1058,22 @@ judgeWrite manager dbName verb stated =
                 ctx <- authorContext manager (ldDatabase loaded)
                 required <- stillRequired manager dbName
                 pure $ do
-                    (resolved, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (ldDatabase loaded)) authored))
-                    maybe (Right ()) Left (presenceRefusal (ldDatabase loaded) verb resolved)
+                    (authored, (resolved, warnings)) <- named ctx
                     required
-                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved) <> concat (zipWith (staleRating (ldDatabase loaded)) authored resolved)) <$> operation resolved
+                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved) <> concat (zipWith (staleRating (ldDatabase loaded)) authored resolved)) <$> operation authored resolved
   where
-    -- A new process is named without the spaces around what was typed: they
-    -- would hide its place from the factors and make another identity. One
-    -- rewritten keeps the texts its identity was made from.
-    authored :: [AuthoredActivity]
-    authored = case verb of
-        CreateActivities -> [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProductName = T.strip (aaProductName a)} | a <- stated]
-        ReplaceActivity _ -> stated
+    -- A process is named without the spaces around what was typed: they would
+    -- hide its place from the factors and make another identity. One rewritten
+    -- under the very texts its identity was made from keeps them.
+    named :: AuthorContext -> Either WriteRefusal ([AuthoredActivity], ([ResolvedInsert], [Text]))
+    named ctx = case verb of
+        CreateActivities -> resolvedAs trimmed
+        ReplaceActivity _ -> either (const (resolvedAs trimmed)) Right (resolvedAs stated)
+      where
+        trimmed = [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProductName = T.strip (aaProductName a)} | a <- stated]
+        resolvedAs authored = do
+            read' <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (acDb ctx)) authored))
+            maybe (Right (authored, read')) Left (presenceRefusal (acDb ctx) verb (fst read'))
     nothingToErase :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
     nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` fromMaybe (riActivity insert) (held db insert)) (aaEntries activity))
     -- A replace keeps the quality rating, as it keeps the edition, but the rating judged the inventory it rewrites.
@@ -1093,7 +1097,7 @@ judgeWrite manager dbName verb stated =
     description, so the record and the result cannot disagree. Its identities
     are the canonical ones minted here, which is also what a replay compares
     against. -}
-    operation resolved = case (verb, zip authored (map (processRefText . riKey) resolved)) of
+    operation authored resolved = case (verb, zip authored (map (processRefText . riKey) resolved)) of
         -- Refused rather than journalled: a line recording that nothing
         -- happened would be replayed forever for nothing.
         (CreateActivities, []) -> Left (Malformed ["a create writes at least one process"])

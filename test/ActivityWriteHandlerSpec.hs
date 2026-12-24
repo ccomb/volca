@@ -188,6 +188,8 @@ writingSpec = describe "writing activities over HTTP" $ do
             either (Left . showErr) (Right . awpWritten) spaced `shouldBe` Right [keyOf cheese]
             again <- create env "authored" [cheese]
             either (Left . errHTTPCode) (Right . awpWritten) again `shouldBe` Left 409
+            rewritten <- replace env "authored" (keyOf cheese) cheese{aiName = " cheese, at dairy", aiLocation = " FR ", aiProductName = "cheese "}
+            either (Left . showErr) (Right . awpWritten) rewritten `shouldBe` Right [keyOf cheese]
 
     it "accepts the bare activity UUID as the PUT address, like every read does" $
         -- A process is addressed by the canonical pair or by the bare
