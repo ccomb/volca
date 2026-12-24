@@ -8,15 +8,17 @@ buys 1 kWh of it, wherever the two suppliers live.
 -}
 module SwapUnitsSpec (spec) where
 
+import Data.Bifunctor (first)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import qualified Data.Text as T
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Test.Hspec
 
 import API.Types (Substitution (..), SubstitutionScope (..))
 import Matrix (Demand (..), accumulateDepDemandsWith, depDemandsToVector)
-import Service (RootSolution (..), computeScalingVectorWithSubstitutionsCrossDB)
+import Service (RootSolution (..), ServiceError, computeScalingVectorWithSubstitutionsCrossDB, serviceMessage)
 import TestHelpers (mkDepLookupFromMap, mkSolverFromDb, unitDef)
 import Types
 import UnitConversion (UnitConfig, defaultDimensionOrder, mkUnitConfig)
@@ -41,7 +43,13 @@ spec = describe "a swap between suppliers selling in two units" $ do
     it "adds it to what the new supplier already sold, in its own unit" $
         boughtUnder alsoPower (Substitution (own 1) (dependencys 1) atRoot) `shouldReturn` Right ([1, 0, 0], [0, 3])
     it "is refused where the two units measure different things" $
-        boughtUnder (root []) (Substitution (own 1) (own 0) atRoot) >>= (`shouldSatisfy` either (const True) (const False))
+        boughtUnder (root []) (Substitution (own 1) (own 0) atRoot) `shouldReturn` Left "incompatible units"
+    it "is refused where another database's supplier measures different things" $
+        boughtUnder (secondIs (referenceOf 501){techUnitId = unitId kgUnit}) (Substitution (own 1) (dependencys 0) everywhere) `shouldReturn` Left "incompatible units"
+    it "reads the unit of a treatment on the waste it takes" $ do
+        boughtUnder heatTaken (Substitution (own 1) (own 2) atRoot) `shouldReturn` Right ([1, 0, 1], [0, 0])
+        boughtUnder heatTaken (Substitution (own 1) (own 2) everywhere) `shouldReturn` Right ([1, 0, 1], [0, 0])
+        boughtUnder heatTaken (Substitution (own 1) (own 0) atRoot) `shouldReturn` Left "incompatible units"
   where
     own, dependencys :: Int -> Text
     own = pidIn (root [])
@@ -58,11 +66,13 @@ boughtUnder db swap = do
     let lookup_ = mkDepLookupFromMap (M.singleton "dep" (dep, depSolver))
     solved <- computeScalingVectorWithSubstitutionsCrossDB units lookup_ db "root" rootSolver 0 [swap]
     pure $ do
-        RootSolution scaling _ links <- either (Left . const "refused") Right solved
+        RootSolution scaling _ links <- first refusal solved
         let demands = M.findWithDefault M.empty "dep" (accumulateDepDemandsWith db links scaling)
         Demand asked <- depDemandsToVector units "dep" dep demands
         pure (rounded scaling, rounded asked)
   where
+    refusal :: ServiceError -> Text
+    refusal why = if "units are incompatible" `T.isInfixOf` serviceMessage why then "incompatible units" else serviceMessage why
     rounded :: U.Vector Double -> [Double]
     rounded = map (\x -> fromIntegral (round (x * 1e9) :: Int) / 1e9) . U.toList
 
@@ -88,6 +98,14 @@ alsoPower = root (map inKilowattHours (dbCrossDBLinks (linkAt (root []) dep "dep
   where
     inKilowattHours :: CrossDBLink -> CrossDBLink
     inKilowattHours link = link{cdlExchangeUnit = "kWh"}
+
+-- | The process whose second one takes heat in, as a treatment takes its waste, instead of selling it.
+heatTaken :: Database
+heatTaken = secondIs (referenceOf 501){techUnitId = unitId megajoule, techRole = ReferenceInput}
+
+-- | The process, its second one defined by another reference.
+secondIs :: Exchange -> Database
+secondIs reference = (root []){dbActivities = V.imap (\i act -> if i == 1 then act{activityLines = packExchanges [reference]} else act) (dbActivities (root []))}
 
 -- | Heat, then power.
 dep :: Database

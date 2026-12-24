@@ -30,7 +30,6 @@ module Matrix (
     processScaling,
     depDemandsToVector,
     inSupplierUnit,
-    inProductUnit,
     linkConsumer,
     Solve,
     perturbABatch,
@@ -463,50 +462,35 @@ inSupplierUnit ::
     ProcessRef ->
     StatedAmount ->
     Either Text (Maybe (ProcessId, Double))
-inSupplierUnit unitConfig depDbName depDb supplierKey amount =
-    traverse
-        (\pid -> (,) pid <$> inProductUnit unitConfig depDbName depDb pid amount)
-        (findProcessId depDb (prActivity supplierKey) (prProduct supplierKey))
-
--- | An amount bought from a process, in the unit of its reference product: 'inSupplierUnit' for a process already found.
-inProductUnit ::
-    UnitConversion.UnitConfig ->
-    -- | the process's database, for error messages
-    Text ->
-    Database ->
-    ProcessId ->
-    StatedAmount ->
-    Either Text Double
-inProductUnit unitConfig dbName db pid StatedAmount{saUnit = exchangeUnit, saAmount = amt}
-    | not needsConversion = Right amt
-    | otherwise = maybe (Left unconvertible) Right (UnitConversion.convertUnit unitConfig exchangeUnit supplierUnit amt)
-  where
-    act :: Activity
-    act = dbActivities db V.! fromIntegral pid
-
-    supplierUnit :: Text
-    supplierUnit = case [ex | ex <- nonPlainExchanges act, exchangeIsReference ex, not (exchangeIsInput ex)] of
-        (ex : _) -> getUnitNameForExchange (dbUnits db) ex
-        [] -> ""
-
-    needsConversion :: Bool
-    needsConversion =
-        UnitConversion.unitKey unitConfig exchangeUnit /= UnitConversion.unitKey unitConfig supplierUnit
-            && not (T.null exchangeUnit)
-            && not (T.null supplierUnit)
-
-    unconvertible :: Text
-    unconvertible =
-        "Unknown unit conversion: \""
-            <> exchangeUnit
-            <> "\" \8594 \""
-            <> supplierUnit
-            <> "\" for supplier "
-            <> activityName act
-            <> " in database "
-            <> dbName
-            <> " \8212 "
-            <> UnitConversion.missingConversion unitConfig exchangeUnit supplierUnit
+inSupplierUnit unitConfig depDbName depDb supplierKey StatedAmount{saUnit = exchangeUnit, saAmount = amt} =
+    case findProcessId depDb (prActivity supplierKey) (prProduct supplierKey) of
+        Nothing -> Right Nothing -- supplier absent in dep DB; drop
+        Just pid ->
+            let act = dbActivities depDb V.! fromIntegral pid
+                refExs = [ex | ex <- nonPlainExchanges act, exchangeIsReference ex, not (exchangeIsInput ex)]
+                supplierUnit = case refExs of
+                    (ex : _) -> getUnitNameForExchange (dbUnits depDb) ex
+                    [] -> ""
+                needsConversion =
+                    UnitConversion.unitKey unitConfig exchangeUnit /= UnitConversion.unitKey unitConfig supplierUnit
+                        && not (T.null exchangeUnit)
+                        && not (T.null supplierUnit)
+             in if not needsConversion
+                    then Right (Just (pid, amt))
+                    else case UnitConversion.convertUnit unitConfig exchangeUnit supplierUnit amt of
+                        Just v -> Right (Just (pid, v))
+                        Nothing ->
+                            Left $
+                                "Unknown unit conversion: \""
+                                    <> exchangeUnit
+                                    <> "\" \8594 \""
+                                    <> supplierUnit
+                                    <> "\" for supplier "
+                                    <> activityName act
+                                    <> " in database "
+                                    <> depDbName
+                                    <> " \8212 "
+                                    <> UnitConversion.missingConversion unitConfig exchangeUnit supplierUnit
 
 {- | The direction one unit of an activity runs in, read from its reference
 product.
