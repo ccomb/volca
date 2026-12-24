@@ -24,7 +24,7 @@ import qualified Data.Text.IO as TIO
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (noteLines)
-import Database.Loader (defaultLoadOptions, loadDatabase, loadSimaProCSV)
+import Database.Loader (defaultBuildInputs, loadDatabase, loadSimaProCSV)
 import EcoSpold.Writer2 (noVolatileMeta, writeEcoSpold2WithWarnings)
 import qualified Expr
 import ILCD.Parameters (ilcdNames)
@@ -549,7 +549,7 @@ loadBytes :: BS.ByteString -> IO SimpleDatabase
 loadBytes bytes = withSystemTempFile "formulas.csv" $ \path h -> do
     BS.hPut h bytes
     hClose h
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 -- | The rows of every section of that name, in file order.
 rowsUnder :: BS.ByteString -> Text -> [Text]

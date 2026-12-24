@@ -117,7 +117,6 @@ module Method.Mapping (
     statedPlacesUnnamed,
     placedFactors,
     placeChain,
-    ProxyTargets (..),
     expandProxyEdges,
 
     -- * Multi-method scoring
@@ -1556,15 +1555,6 @@ projectRegionalFlows hier synDB bioFlows mappings =
 -- @resources/land@ via the compartment map), so it's simpler to let
 -- the table keys do the filtering.
 
-{- | Database flow indexes a @ProxyFor@ edge's @to@ side resolves against, keyed
-the three ways a proxy can name it: normalized name, CAS, and flow UUID.
--}
-data ProxyTargets = ProxyTargets
-    { ptByName :: !FlowsByName
-    , ptByCAS :: !FlowsByCAS
-    , ptByUUID :: !(M.Map UUID BiosphereFlow)
-    }
-
 {- | Apply @ProxyFor@ edges at method-table build – the directional counterpart of
 'expandSynonymMappings'. For each edge @from -(f)-> to@, every method CF identified
 by @from@ contributes a CF scaled by @f@ to every database flow identified by @to@,
@@ -1574,7 +1564,7 @@ Only 'SR.ProxyFor' edges act here. An empty edge list is the identity, so the
 method tables are unchanged when no @substance_edges.csv@ is loaded.
 -}
 expandProxyEdges ::
-    ProxyTargets ->
+    FlowClosure ->
     [SR.SubstanceEdge] ->
     [(MethodCF, Maybe Resolution)] ->
     [(MethodCF, Maybe Resolution)]
@@ -1601,9 +1591,9 @@ expandProxyEdges targets edges mappings =
     cfsMatching (SR.ByCAS c) = M.findWithDefault [] c cfsByCAS
     cfsMatching (SR.ByUUID (SR.FlowUUID u)) = M.findWithDefault [] u cfsByUUID
 
-    flowsMatching (SR.ByName _ (SR.NormName n)) = M.findWithDefault [] n (unFlowsByName (ptByName targets))
-    flowsMatching (SR.ByCAS c) = M.findWithDefault [] c (unFlowsByCAS (ptByCAS targets))
-    flowsMatching (SR.ByUUID (SR.FlowUUID u)) = maybe [] pure (M.lookup u (ptByUUID targets))
+    flowsMatching (SR.ByName _ (SR.NormName n)) = M.findWithDefault [] n (unFlowsByName (clByName targets))
+    flowsMatching (SR.ByCAS c) = M.findWithDefault [] c (unFlowsByCAS (clByCAS targets))
+    flowsMatching (SR.ByUUID (SR.FlowUUID u)) = maybe [] pure (M.lookup u (clByUUID targets))
 
 {- | Cascade-order rank of a match strategy (UUID → name → pattern → synonym → CAS →
 heuristic/expanded): when two CFs collide on one flow or table key, the lower

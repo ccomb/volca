@@ -31,8 +31,7 @@ The cache keeps day-to-day execution fast while preserving reproducibility.
 module Database.Loader (
     -- * Main Loading Functions
     loadDatabase,
-    LoadOptions (..),
-    defaultLoadOptions,
+    defaultBuildInputs,
     loadDatabaseWithLocationAliases,
     loadSimaProCSV,
     loadDatabaseWithCrossDBLinking,
@@ -1408,7 +1407,7 @@ Performance characteristics:
 Used when no cache exists or caching is disabled.
 -}
 loadDatabase :: UC.UnitConfig -> FilePath -> IO (Either T.Text SimpleDatabase)
-loadDatabase unitConfig = loadDatabaseWithLocationAliases (defaultLoadOptions unitConfig)
+loadDatabase unitConfig = loadDatabaseWithLocationAliases (defaultBuildInputs unitConfig)
 
 {- | Load all EcoSpold files with location aliases
 Location aliases map wrongLocation → correctLocation (e.g., "ENTSO" → "ENTSO-E")
@@ -1421,7 +1420,7 @@ database rebuilt from the activities of a loaded one (re-staged to edit its
 dependencies) reads amounts that already carry them, and a @scale@ applied
 again there would compound.
 -}
-loadDatabaseWithLocationAliases :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+loadDatabaseWithLocationAliases :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadDatabaseWithLocationAliases opts path = do
     loaded <- readSourceUnder opts path
     traverse (patchedUnder opts) loaded
@@ -1432,12 +1431,12 @@ touched. A patch that matched no exchange is almost certainly a wrong selector
 silent would leave the database scoring as if the patch had never been
 declared.
 -}
-patchedUnder :: LoadOptions -> SimpleDatabase -> IO SimpleDatabase
+patchedUnder :: BuildInputs -> SimpleDatabase -> IO SimpleDatabase
 patchedUnder opts db = patched <$ mapM_ reportPatch stats
   where
     patched :: SimpleDatabase
     stats :: [(ExchangePatch, Int)]
-    (patched, stats) = applyExchangePatches (loPatches opts) db
+    (patched, stats) = applyExchangePatches (biPatches opts) db
 
     reportPatch :: (ExchangePatch, Int) -> IO ()
     reportPatch (patch, 0) =
@@ -1448,7 +1447,7 @@ patchedUnder opts db = patched <$ mapM_ reportPatch stats
             "  [patch] \"" <> T.unpack (describeExchangePatch patch) <> "\" applied to " <> show touched <> " exchanges"
 
 -- | The load itself, before anything is said about what the key refused.
-readSourceUnder :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+readSourceUnder :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 readSourceUnder opts path = do
     -- Check if path is a file (SimaPro CSV) or directory (EcoSpold)
     isFile <- doesFileExist path
@@ -1467,42 +1466,30 @@ readSourceUnder opts path = do
                     isOlca <- OlcaPackage.isOlcaPackage path
                     hasProcesses <- doesDirectoryExist (path </> "processes")
                     if isOlca
-                        then OlcaSchema.parseOlcaDirectory (loUnitConfig opts) (loAllocation opts) path
+                        then OlcaSchema.parseOlcaDirectory (biUnitConfig opts) (biAllocation opts) path
                         else
                             if hasProcesses
-                                then ILCD.parseILCDDirectory (loUnitConfig opts) (loAllocation opts) path
+                                then ILCD.parseILCDDirectory (biUnitConfig opts) (biAllocation opts) path
                                 else loadEcoSpoldDirectory opts path
                 else return $ Left $ T.pack $ "Path does not exist: " ++ path
 
-{- | What a load reads besides the files themselves.
-
-Gathered rather than passed one by one: the format loaders need most of them,
-and positional arguments of which two are maps invite a caller to swap them.
--}
-data LoadOptions = LoadOptions
-    { loUnitConfig :: !UC.UnitConfig -- The merged unit table amounts are converted through
-    , loLocationAliases :: !(M.Map T.Text T.Text) -- Wrong location -> correct location
-    , loAllocation :: !FileReading -- How a multi-output block is divided: as declared, or kept whole
-    , loPatches :: ![ExchangePatch] -- Declarative adjustments to the amounts the source states
-    }
-
--- | What 'allocate' reads, for a load of these options over these units.
-allocating :: LoadOptions -> UnitDB -> Allocating
+-- | What 'allocate' reads, for a load of these inputs over these units.
+allocating :: BuildInputs -> UnitDB -> Allocating
 allocating opts unitDB =
     Allocating
-        { alKey = fileReadingKey (loAllocation opts)
-        , alUnitConfig = loUnitConfig opts
+        { alKey = fileReadingKey (biAllocation opts)
+        , alUnitConfig = biUnitConfig opts
         , alUnitDB = unitDB
         }
 
--- | The options a load with nothing configured runs under.
-defaultLoadOptions :: UC.UnitConfig -> LoadOptions
-defaultLoadOptions unitConfig =
-    LoadOptions
-        { loUnitConfig = unitConfig
-        , loLocationAliases = M.empty
-        , loAllocation = ReadDeclared
-        , loPatches = []
+-- | The inputs of a load with nothing configured.
+defaultBuildInputs :: UC.UnitConfig -> BuildInputs
+defaultBuildInputs unitConfig =
+    BuildInputs
+        { biUnitConfig = unitConfig
+        , biLocationAliases = M.empty
+        , biAllocation = ReadDeclared
+        , biPatches = []
         }
 
 {- | Everything a directory load was offered and could not turn into a dataset.
@@ -1532,7 +1519,7 @@ lines, each carrying the file's flows and units, so the entry is then keyed on
 its own reference product. Those fractions name lines by their place in the
 block, so no entry keeps them.
 -}
-allocateParsed :: LoadOptions -> ParsedDataset -> [ParsedDataset]
+allocateParsed :: BuildInputs -> ParsedDataset -> [ParsedDataset]
 allocateParsed opts parsed =
     [ parsed{pdActivity = act, pdExchangeShares = noExchangeShares}
     | act <- NE.toList (allocateWith (allocating opts unitMap) (pdExchangeShares parsed) (pdActivity parsed))
@@ -1542,9 +1529,9 @@ allocateParsed opts parsed =
     unitMap = M.fromList [(unitId u, u) | u <- pdUnits parsed]
 
 -- | Load SimaPro CSV file
-loadSimaProCSV :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+loadSimaProCSV :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadSimaProCSV opts csvPath = do
-    let unitConfig = loUnitConfig opts
+    let unitConfig = biUnitConfig opts
     parsed <- SimaPro.parseSimaProCSV unitConfig csvPath
     case parsed of
         Left err -> return (Left err)
@@ -1572,9 +1559,9 @@ references are resolved by the shared name-based pass. Cross-database links to a
 background database (e.g. ecoinvent) are resolved later by
 'fixActivityLinksWithCrossDB', exactly as for SimaPro and EcoSpold.
 -}
-loadBrightwayExcel :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+loadBrightwayExcel :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadBrightwayExcel opts xlsxPath = do
-    let unitConfig = loUnitConfig opts
+    let unitConfig = biUnitConfig opts
     parsed <- BrightwayExcel.parseBrightwayExcel unitConfig xlsxPath
     case parsed of
         Left err -> return $ Left err
@@ -1828,7 +1815,7 @@ readUnitConversions files =
         =<< mapM BS.readFile files
 
 -- | Load EcoSpold files from directory
-loadEcoSpoldDirectory :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+loadEcoSpoldDirectory :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadEcoSpoldDirectory opts dir = do
     reportProgress Info "Scanning directory for EcoSpold files"
     files <- visibleEntries dir
@@ -1871,7 +1858,7 @@ data EcoSpoldFiles
 The files may be a directory's or one file the caller named: what a file is
 read as is decided here, by its own name and content, not by where it sits.
 -}
-loadEcoSpoldFiles :: LoadOptions -> EcoSpoldFiles -> IO (Either T.Text SimpleDatabase)
+loadEcoSpoldFiles :: BuildInputs -> EcoSpoldFiles -> IO (Either T.Text SimpleDatabase)
 loadEcoSpoldFiles opts files = do
     -- Get actual number of CPU capabilities (respects +RTS -N)
     numWorkers <- getNumCapabilities
@@ -1933,7 +1920,7 @@ loadEcoSpoldFiles opts files = do
                     | otherwise -> Right <$> linkSoleProducers simpleDb
   where
     locationAliases :: MS.Map T.Text T.Text
-    locationAliases = loLocationAliases opts
+    locationAliases = biLocationAliases opts
 
     allFiles :: [FilePath]
     allFiles = case files of
@@ -2067,9 +2054,9 @@ A file holding exactly one dataset is keyed like the per-file directory
 path: the identifier its file name carries wins over the minted UUID.
 Several datasets share one file name, so none of them can claim it.
 -}
-loadSingleEcoSpold1File :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
+loadSingleEcoSpold1File :: BuildInputs -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadSingleEcoSpold1File opts filepath = do
-    let locationAliases = loLocationAliases opts
+    let locationAliases = biLocationAliases opts
     reportProgress Info "Parsing multi-dataset EcoSpold1 file..."
     read1 <- streamParseAllDatasetsFromFile1 filepath
     -- A file that holds no dataset would otherwise load as an empty database,
@@ -2289,7 +2276,7 @@ The loading sequence:
 -}
 loadDatabaseWithCrossDBLinking ::
     -- | What this database is read under: units, aliases, allocation key, patches
-    LoadOptions ->
+    BuildInputs ->
     -- | Pre-built indexes from other databases
     [IndexedDatabase] ->
     -- | Synonym database for name matching
@@ -2302,7 +2289,7 @@ loadDatabaseWithCrossDBLinking ::
     FilePath ->
     IO (Either T.Text (SimpleDatabase, CrossDBLinkingStats))
 loadDatabaseWithCrossDBLinking opts otherIndexes synonymDB locationHier policy path = do
-    let unitConfig = loUnitConfig opts
+    let unitConfig = biUnitConfig opts
     result <- loadDatabaseWithLocationAliases opts path
     case result of
         Left err -> return $ Left err
@@ -2360,7 +2347,7 @@ loadDatabaseWithCrossDBLinking opts otherIndexes synonymDB locationHier policy p
             fixActivityLinksWithCrossDB
                 otherIndexes
                 synonymDB
-                (loUnitConfig opts)
+                (biUnitConfig opts)
                 locationHier
                 policy
                 simpleDb

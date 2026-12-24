@@ -13,7 +13,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (fromGregorian)
 import Data.Time.LocalTime (TimeOfDay (..))
 import Database.ExportNote (ExportNote (..))
-import Database.Loader (defaultLoadOptions, loadSimaProCSV)
+import Database.Loader (defaultBuildInputs, loadSimaProCSV)
 import Method.ParserSimaPro (isSimaProMethodCSV)
 import SimaPro.Parser (SimaProConfig (..), exportWarnings, extractConfig)
 import SimaPro.Writer (defaultWriterConfig, serializeSimaProCSV, serializeSimaProCSVWithWarnings)
@@ -159,7 +159,7 @@ load :: BS.ByteString -> IO SimpleDatabase
 load bytes = withSystemTempFile "documentation-spec.csv" $ \path h -> do
     BS.hPut h bytes
     hClose h
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 write :: SimpleDatabase -> IO BS.ByteString
 write = either (fail . T.unpack) pure . serializeSimaProCSV defaultWriterConfig

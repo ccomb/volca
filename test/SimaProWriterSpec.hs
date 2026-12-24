@@ -42,7 +42,7 @@ import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
-import Database.Loader (defaultLoadOptions, loadSimaProCSV)
+import Database.Loader (defaultBuildInputs, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import Method.Types (buildCompartmentMapFromCSV)
 import PackedLines (pack)
@@ -246,7 +246,7 @@ loadBytes :: BS.ByteString -> IO SimpleDatabase
 loadBytes bytes = withSystemTempFile "writer-spec.csv" $ \path h -> do
     BS.hPut h bytes
     hClose h
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 -- | Wrap parser output in a 'SimpleDatabase' keyed by generated UUIDs.
 toSimple :: ([Activity], TechFlowDB, BioFlowDB, WasteFlowDB, UnitDB) -> SimpleDatabase

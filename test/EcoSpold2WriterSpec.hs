@@ -41,7 +41,7 @@ import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.Child (childOf)
 import Database.ExportNote (ExportNote (..))
-import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabase, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabase, loadDatabaseWithLocationAliases)
 import EcoSpold.Writer2 (VolatileMeta (..), checkEcoSpold2Exportable, noVolatileMeta, writeEcoSpold2, writeEcoSpold2WithWarnings)
 import Matrix (computeInventoryMatrix)
 import SubstanceRegistry (Cas (..), readCas, statedCas)
@@ -638,7 +638,7 @@ spec = describe "EcoSpold2 writer round-trip" $ do
                 _ -> ex
         child <- withSystemTempDirectory "es2-parent" $ \dir -> do
             forM_ (writeOrFail noVolatileMeta parent) $ \(fname, doc) -> BS.writeFile (dir </> fname) (TE.encodeUtf8 doc)
-            whole <- either (error . T.unpack) pure =<< loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig){loAllocation = ReadWhole} dir
+            whole <- either (error . T.unpack) pure =<< loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig){biAllocation = ReadWhole} dir
             built <- either (error . T.unpack) pure =<< buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadWhole []) whole
             either (error . T.unpack) (pure . toSimpleDatabase) =<< childOf defaultUnitConfig (modelDividingBy Price) built
         M.keys (sdbActivities child) `shouldBe` [(actA, prodA), (actA, cream), (actB, prodB)]

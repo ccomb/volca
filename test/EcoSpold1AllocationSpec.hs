@@ -30,7 +30,7 @@ import Database.Allocation (
     producerKeyOf,
     propertyKeyRefusals,
  )
-import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Database.Quality (QualityCheck (..), QualityReport (..), qualityReport)
 import EcoSpold.Allocation1 (Allocation1 (..), Division (..), divide)
 import EcoSpold.Common (ParsedDataset (..))
@@ -127,7 +127,7 @@ parsed xml = either fail pure (parseWithXeno xml)
 loadAs :: FileReading -> BC.ByteString -> IO SimpleDatabase
 loadAs reading xml = withSystemTempDirectory "es1-keys" $ \dir -> do
     BC.writeFile (dir </> "block.xml") xml
-    loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig){loAllocation = reading} (dir </> "block.xml")
+    loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig){biAllocation = reading} (dir </> "block.xml")
     either (fail . T.unpack) pure loaded
 
 -- | The lines of the process making this product, by flow name, summed.
@@ -359,8 +359,8 @@ spec = do
         it "names its processes the same whether it is loaded alone or from a directory" $
             withSystemTempDirectory "es1-one-block" $ \dir -> do
                 BC.writeFile (dir </> "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.xml") (cheeseBlock cheeseAndWhey [key 10 "80" everyLine, key 11 "20" everyLine])
-                alone <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) (dir </> "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.xml")
-                fromDir <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                alone <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) (dir </> "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa.xml")
+                fromDir <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 (M.keys . sdbActivities <$> alone) `shouldBe` (M.keys . sdbActivities <$> fromDir)
                 (M.size . sdbActivities <$> alone) `shouldBe` Right 2
 

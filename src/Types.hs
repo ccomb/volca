@@ -2322,7 +2322,9 @@ database at the next start.
 data BuildInputs = BuildInputs
     { biUnitConfig :: !UnitConfig
     , biLocationAliases :: !(M.Map Text Text)
+    -- ^ From the wrong location a source states to the right one.
     , biAllocation :: !FileReading
+    -- ^ Whether a multi-output block is divided as declared, or kept whole.
     , biPatches :: ![ExchangePatch]
     }
     deriving (Eq, Show, Generic, NFData, Store)

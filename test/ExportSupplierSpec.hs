@@ -21,7 +21,7 @@ import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (buildIndexedDatabase)
 import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), dependenciesOf, noDependencies)
-import Database.Loader (defaultLoadOptions, fixActivityLinksWithCrossDB, loadDatabase, loadSimaProCSV)
+import Database.Loader (defaultBuildInputs, fixActivityLinksWithCrossDB, loadDatabase, loadSimaProCSV)
 import ILCD.Parser (parseILCDDirectory)
 import qualified ILCD.Writer as ILCD
 import ILCDWriterSpec (supportingDeclarations)
@@ -169,7 +169,7 @@ loadSimaPro :: BS.ByteString -> IO SimpleDatabase
 loadSimaPro bytes = withSystemTempFile "export-supplier.csv" $ \path h -> do
     BS.hPut h bytes
     hClose h
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 loadBrightway :: SimpleDatabase -> IO SimpleDatabase
 loadBrightway db = withSystemTempFile "export-supplier.xlsx" $ \path h -> do

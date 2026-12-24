@@ -7,7 +7,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database (buildDatabaseWithMatrices)
-import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Database.Patch (ProcessNames (..), applyExchangePatches, describeExchangePatch, exchangeMatches)
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
@@ -318,7 +318,7 @@ spec = do
                 built sdb inputs = either (fail . T.unpack) pure =<< buildDatabaseWithMatrices inputs sdb
             loaded <-
                 either (fail . T.unpack) pure
-                    =<< loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig){loPatches = [halveB]} "test-data/SAMPLE.min"
+                    =<< loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig){biPatches = [halveB]} "test-data/SAMPLE.min"
             first <- built loaded (BuildInputs defaultUnitConfig M.empty ReadDeclared [halveB])
             -- A re-staged database is rebuilt from the activities it was built with.
             second <- built (toSimpleDatabase first) (dbBuiltWith first)

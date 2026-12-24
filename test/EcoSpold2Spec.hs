@@ -10,7 +10,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
@@ -358,7 +358,7 @@ perExchangeComments = describe "per-exchange comments" $ do
                     \    <unitType xml:lang=\"en\">energy</unitType>\n\
                     \  </unitConversion>\n\
                     \</validUnitConversions>\n"
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 db <- either (fail . T.unpack) pure loaded
                 [efText <$> exchangeFormula e | act <- M.elems (sdbActivities db), e@TechnosphereExchange{techRole = Input} <- exchanges act]
                     `shouldBe` [Just "fuel_input * 0.5 * 4"]

@@ -39,7 +39,7 @@ import Test.Hspec
 
 import qualified Database as DB
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import EcoSpold.Common (ParsedDataset (..), escapeXmlAttr)
 import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
@@ -699,7 +699,7 @@ spec = do
             withSystemTempDirectory "classified" $ \dir -> do
                 xml <- writeOk (canonicalWriterOptions exportDay) classified
                 BC.writeFile (dir </> "export.xml") (TE.encodeUtf8 xml)
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 fmap (writeSimpleDatabase (canonicalWriterOptions exportDay)) loaded `shouldBe` Right (Right xml)
 
     describe "a dataset buying its own product" $ do
@@ -711,7 +711,7 @@ spec = do
             withSystemTempDirectory "self-buying" $ \dir -> do
                 xml <- writeOk (canonicalWriterOptions exportDay) selfBuyingDb
                 BC.writeFile (dir </> "export.xml") (TE.encodeUtf8 xml)
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 fmap fromItself loaded `shouldBe` Right [True]
 
     -- The schema gives a location 7 characters.
