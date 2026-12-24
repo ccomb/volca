@@ -2852,7 +2852,6 @@ uploadRefData :: RefDataKind -> Maybe Text -> Maybe Text -> SourceIO UploadChunk
 uploadRefData kind mName mDesc src =
     withStreamedUpload mName mDesc src $ \name mDescription upload -> do
         dbManager <- asks aeDbManager
-        csvBytes <- liftIO (BSL.readFile upload)
         let (listFn, _, _, addFn, _, uploadsDirOf) = rdOps kind
             slug = slugify name
         when (T.null slug) $
@@ -2860,10 +2859,11 @@ uploadRefData kind mName mDesc src =
         uploadsDir <- liftIO uploadsDirOf
         let uploadDir = uploadsDir </> T.unpack slug
             csvPath = uploadDir </> "data.csv"
-        registered <- liftIO $ any ((== name) . rdsName) <$> listFn dbManager
-        stored <- liftIO $ System.Directory.doesPathExist uploadDir
-        when (registered || stored) $
-            failWith err409 ("The table " <> name <> " already exists. Delete it, or upload under another name.")
+        -- Compared by folder: the next start names the table after its folder.
+        holding <- liftIO $ find ((== slug) . slugify . rdsName) <$> listFn dbManager
+        forM_ holding $ \table ->
+            failWith err409 ("The table " <> rdsName table <> " already has this name or its folder. Delete it, or upload under another name.")
+        csvBytes <- liftIO (BSL.readFile upload)
         added <- liftIO addedNow
         liftIO $ do
             System.Directory.createDirectoryIfMissing True uploadDir

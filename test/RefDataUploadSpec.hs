@@ -20,7 +20,7 @@ import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHan
 import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..))
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), initDatabaseManager)
+import Database.Manager (CachePolicy (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager)
 import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
@@ -96,7 +96,14 @@ spec = do
                 env <- envFor
                 statusOf env "My Synonyms" `shouldReturn` Right ()
                 statusOf env "my synonyms" `shouldReturn` Left 409
-                statusOf env "Default flow synonyms" `shouldReturn` Left 409
+                statusOf env "default FLOW synonyms" `shouldReturn` Left 409
+        it "keeps the synonyms drawn from a method in their folder, whatever the method's name" $
+            withScratchDataDir $ do
+                uploads <- (</> "uploads") <$> getEnv "VOLCA_DATA_DIR"
+                env <- envFor
+                autoCreateFlowSynonyms (aeDbManager env) "x/../.." (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
+                doesFileExist (uploads </> "data.csv") `shouldReturn` False
+                doesDirectoryExist (uploads </> "flow-synonyms" </> "auto-x-..-..") `shouldReturn` True
   where
     synonyms :: [UploadChunk]
     synonyms = [UploadChunk (BS.pack "name1,name2\nalpha,beta\n")]
