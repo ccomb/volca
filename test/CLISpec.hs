@@ -12,9 +12,10 @@ import System.Exit (ExitCode (..))
 import Test.Hspec
 
 import API.Types.Database (FlowsLike (..))
-import CLI.Client (ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), contributionPath, exportAsk, exportWarnings, requireWire, resolveImpactTarget)
+import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
+import Config (Config (..), ServerConfig (..), defaultConfig)
 import Data.Aeson (object, (.=))
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy.Char8 as BL8
@@ -408,6 +409,35 @@ spec = do
         it "refuses a --collection that is not loaded, listing those that are" $
             resolveImpactTarget (Just "EF-9") "Climate change" rows
                 `shouldBe` Left "No loaded method collection is called \"EF-9\". Method collections: plain-indicators, EF-3.1"
+
+    describe "the server a command talks to" $ do
+        let server = (cfgServer defaultConfig){scPassword = Just "configured"}
+            chosen argv env = do
+                opts <- either (const Nothing) (Just . globalOptions) (runParse (argv <> ["methods"]))
+                remote <- remoteConfig env opts (Just server)
+                pure (rcBaseUrl remote, rcAuth remote)
+        it "opens the configuration's server with the configuration's password" $
+            (snd <$> chosen [] (ClientEnv Nothing (Just "environment"))) `shouldBe` Just (Just "configured")
+        it "opens a server named apart from the configuration with the environment's" $ do
+            chosen ["--url", "https://volca.example"] (ClientEnv Nothing (Just "environment")) `shouldBe` Just ("https://volca.example", Just "environment")
+            chosen [] (ClientEnv (Just "https://volca.example") (Just "environment")) `shouldBe` Just ("https://volca.example", Just "environment")
+        it "takes the password of the command line before any other" $
+            (snd <$> chosen ["--url", "https://volca.example", "--password", "typed"] (ClientEnv Nothing (Just "environment"))) `shouldBe` Just (Just "typed")
+        it "drops the slash an address ends in" $
+            (fst <$> chosen ["--url", "https://volca.example/"] (ClientEnv Nothing Nothing)) `shouldBe` Just "https://volca.example"
+        it "speaks to a server over https" $ do
+            manager <- newClientManager
+            answer <- apiGet manager (RemoteConfig "https://127.0.0.1:1" Nothing) "/api/v1/db"
+            fromLeft "" answer `shouldStartWith` "Cannot reach Volca server at https://127.0.0.1:1: HostCannotConnect"
+
+    describe "what a command sends and reads" $ do
+        it "writes an accent as the server reads it, in a filter and in a name" $ do
+            buildQuery [("name", Just "blé & co"), ("geo", Nothing)] `shouldBe` "?name=bl%C3%A9%20%26%20co"
+            buildQuery [("geo", Nothing)] `shouldBe` ""
+            dbPath "blé/2025?" `shouldBe` "/api/v1/db/bl%C3%A9%2F2025%3F"
+        it "refuses an answer that is not JSON, and takes an empty one" $ do
+            jsonReply "<html>Sign in</html>" `shouldBe` Left "The answer is not JSON, so it is not an engine's: <html>Sign in</html>"
+            jsonReply "" `shouldBe` Right (object [])
 
     describe "the warnings of a remote export" $ do
         let report = "%7B%22notes%22%3A%5B%7B%22level%22%3A%22refused%22%2C%22sentence%22%3A%22one%20name%20is%20too%20long%3A%22%2C%22items%22%3A%5B%22Ironing%22%5D%2C%22count%22%3A1%7D%5D%2C%22omitted%22%3A2%7D"
