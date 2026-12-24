@@ -546,6 +546,26 @@ spec = describe "MCP database load/unload tools" $ do
             jsonField "functional_unit" resp
                 `shouldBe` Just (object ["amount" .= (1 :: Int), "unit" .= ("kg" :: Text), "product" .= ("product D" :: Text)])
 
+    -- Read as absent, a setting written in the wrong type answers with the very
+    -- rows it was meant to leave out, and nothing says so.
+    describe "an argument of another type than its tool declares" $ do
+        let refusing tool wrong said = do
+                resp <- callOnSampleWith tool [wrong]
+                (isError resp, resultText resp) `shouldSatisfy` \(refused, text) -> refused && maybe False (said `T.isInfixOf`) text
+        it "is refused by every tool, by its name" $ do
+            refusing "get_impacts" ("exclude_long_term", String "true") "'exclude_long_term' must be true or false"
+            refusing "search_activities" ("limit", String "5") "'limit' must be a whole number"
+            refusing "search_activities" ("limit", Number 2.5) "'limit' must be a whole number"
+            refusing "get_supply_chain" ("min_quantity", String "1") "'min_quantity' must be a number"
+            refusing "search_activities" ("name", Number 5) "'name' must be a string, got number"
+        it "is absent when it is null" $ do
+            resp <- callOnSampleWith "search_activities" [("limit", Null), ("name", Null)]
+            isError resp `shouldBe` False
+
+    it "refuses the values of a classification system no process has" $ do
+        resp <- callOnSampleWith "list_classifications" [("system", String "No such system")]
+        isError resp `shouldBe` True
+
     -- A kind the engine cannot read must be refused, never dropped: a dropped
     -- filter answers with every kind, which reads as "they are all of that
     -- kind" and no caller can tell the two apart.
@@ -564,7 +584,7 @@ spec = describe "MCP database load/unload tools" $ do
         it "refuses a kind that is not written as text" $ do
             resp <- callOnSampleWith "search_flows" [("query", water), ("kind", Bool True)]
             isError resp `shouldBe` True
-            resultText resp `shouldSatisfy` maybe False ("kind must be one of" `T.isInfixOf`)
+            resultText resp `shouldSatisfy` maybe False ("'kind' must be a string, got boolean" `T.isInfixOf`)
 
         -- A client that writes an omitted argument as null is asking for no
         -- kind, not for a kind it cannot spell.

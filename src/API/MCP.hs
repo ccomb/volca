@@ -72,7 +72,7 @@ import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), Gr
 import API.Terms (referencedDatabases)
 import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
-import Control.Monad (forM, forM_, join, mfilter, when, (>=>))
+import Control.Monad (forM, forM_, join, mfilter, void, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Channel (..), Origin (..))
 import qualified Data.JournalFile as JournalFile (Source)
@@ -1067,6 +1067,8 @@ callTool _ _ _ mHosting _ rid name _
 -- handler, so no tool can answer as if the caller had asked for no filter.
 callTool _ _ presets _ _ rid _ args
     | Left err <- presetFilters presets args = return $ toolError rid err
+callTool _ _ _ _ _ rid name args
+    | Left err <- maybe (Right ()) (argumentsTyped args) (R.fromMcpName name) = return $ toolError rid err
 callTool caller dbManager presets mHosting mBaseUrl rid name args = do
     let asking = callerAsking caller
         asked = L.nub (databasesOfCall asking name args)
@@ -1083,6 +1085,22 @@ callTool caller dbManager presets mHosting mBaseUrl rid name args = do
         (Left refusal, AcceptedAll _) -> pure (toolError rid refusal)
         (Right resource, NothingMissing) -> run resource
         (Right resource, AcceptedAll ts) -> DM.acceptTerms dbManager (callerReader caller) (NE.toList ts) >> run resource
+
+{- | Whether each argument holds the type its tool declares. The handlers read
+one of another type as absent: a long-term exclusion written @"true"@ would
+answer the scores it was meant to leave out.
+-}
+argumentsTyped :: KeyMap Value -> R.Resource -> Either Text ()
+argumentsTyped args = mapM_ typed . R.params
+  where
+    typed :: Param -> Either Text ()
+    typed Param{paramName = name, paramType = declared} = case declared of
+        "string" -> void (optionalText name args)
+        "boolean" -> void (optionalBool name args)
+        "integer" -> void (optionalWhole name args)
+        "number" -> void (optionalNumber name args)
+        -- A list is read by the handler, which knows its entries.
+        _ -> Right ()
 
 -- | The tool a call names, or why it is refused whatever the terms: an unknown name, or a licence that withholds its answer.
 toolToRun :: Text -> [NamedLicence] -> Either Text R.Resource
@@ -2154,20 +2172,21 @@ callListClassifications rid args (db, _) =
     let systems = Service.getClassifications db
         mSystem = textArg "system" args
         mFilter = textArg "filter" args
-     in return $ toolSuccessJson rid $ case mSystem of
+     in return $ case mSystem of
             Nothing ->
-                toJSON
-                    [ object ["name" .= csName s, "activityCount" .= csActivityCount s]
-                    | s <- systems
-                    ]
+                toolSuccessJson rid $
+                    toJSON
+                        [ object ["name" .= csName s, "activityCount" .= csActivityCount s]
+                        | s <- systems
+                        ]
             Just sys ->
                 case L.find (\s -> T.toLower (csName s) == T.toLower sys) systems of
-                    Nothing -> object ["error" .= ("Classification system not found: " <> sys)]
+                    Nothing -> toolError rid ("Classification system not found: " <> sys)
                     Just s ->
                         let vals = case mFilter of
                                 Nothing -> csValues s
                                 Just f -> L.filter (T.isInfixOf (T.toLower f) . T.toLower) (csValues s)
-                         in object ["name" .= csName s, "activityCount" .= csActivityCount s, "values" .= vals]
+                         in toolSuccessJson rid (object ["name" .= csName s, "activityCount" .= csActivityCount s, "values" .= vals])
 
 {- | The three tab counts for one query, in one call.
 
@@ -2211,18 +2230,9 @@ callSearchFlows chemicals rid args (db, _) =
                     Left err -> return $ toolError rid (T.pack $ show err)
                     Right val -> return $ toolSuccessJson rid val
   where
-    -- A typo must not read as "every kind", the way a dropped filter would,
-    -- and neither must a value that is not text at all: 'textArg' cannot tell
-    -- @{"kind": true}@ from an absent key, so the lookup is read here.
+    -- A typo must not read as "every kind", the way a dropped filter would.
     readKind :: Either Text KindFilter
-    readKind = case KM.lookup (fromText "kind") args of
-        Nothing -> Right AnyKind
-        Just Null -> Right AnyKind
-        Just (String raw) -> OnlyKinds <$> parseKindNames raw
-        Just other -> Left (badKind (TE.decodeUtf8Lenient (BSL.toStrict (encode other))))
-
-    badKind :: Text -> Text
-    badKind got = "kind must be one of: " <> exchangeKindChoices <> " (got " <> got <> ")"
+    readKind = maybe (Right AnyKind) (fmap OnlyKinds . parseKindNames) (textArg "kind" args)
 
 {- | The processes on one side of a flow, counted, the first @limit@ listed: an
 emission emitted by hundreds of processes would otherwise answer a page an
