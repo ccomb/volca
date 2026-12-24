@@ -23,7 +23,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import GHC.Generics
-import Method.EditPlan (CategoryDraft (..), CategoryEdit (..), FactorEdit (..), FactorTarget (..))
+import Method.EditPlan (CategoryDraft (..), CategoryEdit (..), FactorEdit (..), FactorTarget (..), statedPlace)
 import Method.Journal (Exact (..))
 import Method.ParserCSV (CsvDefect (..), parseMethodCSVStrict)
 import Method.ScoringEdit (RowDraft (..), ScoringEdit (..))
@@ -614,5 +614,5 @@ toFactorEdit req =
             , mcfCompartment = (\c -> MT.Compartment (cpaMedium c) (cpaSubcompartment c) (cpaQualifier c)) <$> nfaCompartment n
             , mcfCAS = foldMap readCas (nfaCas n)
             , mcfUnit = nfaUnit n
-            , mcfConsumerLocation = nfaLocation n
+            , mcfConsumerLocation = statedPlace =<< nfaLocation n
             }

@@ -56,10 +56,13 @@ import Database.Manager (
     CachePolicy (..),
     CollectionName (..),
     DatabaseManager (..),
+    LoadedDatabase (ldDatabase),
     PackageMethods (..),
     addMethodCollection,
     clearMethodCachesFor,
     configToScoringSet,
+    getMergedCompartmentMap,
+    getMergedUnitConfig,
     getMethodCollection,
     loadMethodCollectionFromConfig,
     loadMethodCollectionLocked,
@@ -68,13 +71,13 @@ import Database.Manager (
 import Database.Upload (DatabaseFormat (OpenLcaImpactCategory, UnknownFormat), detectedFormatLabel, slugify)
 import qualified Database.UploadedDatabase as UploadedDB
 import Method.Cache (MethodRead (..))
-import Method.EditPlan (CategoryEdit, EditEffect, FactorEdit, Undo (..), blockedUndo, inEffect, inverseOf, planCategoryEdit, planEdit, restoreOf, seedLines, undoEffect, undoTarget)
+import Method.EditPlan (CategoryEdit, EditEffect, FactorEdit, ScoringWords (..), Undo (..), blockedUndo, inEffect, inverseOf, planCategoryEdit, planEdit, restoreOf, seedLines, undoEffect, undoTarget)
 import Method.Journal (LineKind (..), MethodLine (..), MethodOp (..), applyMethodOp, opCategory, replayMethodJournal)
 import Method.Parser.OlcaSchema (OlcaImpactMethod (..))
 import Method.ScoringEdit (ScoringEdit, planScoringEdit)
 import Method.Types (Method (..), MethodCollection (mcMethods))
 import Progress (ProgressLevel (..), reportProgress)
-import Types (AddedAt, FileReading (..), Licence (..), Reading (..), addedNow)
+import Types (AddedAt, Database (dbBioFlows, dbUnits), FileReading (..), Licence (..), Reading (..), addedNow, getUnitNameForBioFlow)
 
 -- | Why a change to a method collection was not made.
 data MethodEditRefusal
@@ -368,7 +371,12 @@ data EditOutcome = EditOutcome
 
 -- | Change the factors of a loaded collection of one's own.
 editMethodFactors :: DatabaseManager -> Text -> Origin -> FactorEdit -> IO (Either MethodEditRefusal EditOutcome)
-editMethodFactors manager name origin edit = editWith manager name origin (`planEdit` edit)
+editMethodFactors manager name origin edit = do
+    units <- getMergedUnitConfig manager
+    compartments <- getMergedCompartmentMap manager
+    databases <- map ldDatabase . M.elems <$> readTVarIO (dmLoadedDbs manager)
+    let flowUnits flow = [getUnitNameForBioFlow (dbUnits db) found | db <- databases, Just found <- [M.lookup flow (dbBioFlows db)]]
+    editWith manager name origin (\collection -> planEdit (ScoringWords units compartments flowUnits) collection edit)
 
 {- | Change a category of a loaded collection of one's own, as a factor is
 changed. A new category's identifier is drawn here, so that planning stays

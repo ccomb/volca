@@ -14,6 +14,7 @@ import Method.Types
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import Types (PatchOp (..))
+import UnitConversion (defaultUnitConfig)
 
 uuid :: Int -> UUID.UUID
 uuid n = fromMaybe UUID.nil (UUID.fromText ("00000000-0000-0000-0000-" <> T.justifyRight 12 '0' (T.pack (show n))))
@@ -64,13 +65,19 @@ ammoniaPatch = MethodPatch Nothing (MethodPatchMatch Nothing (Just "Ammonia") No
 target :: Int -> Maybe Double -> FactorTarget
 target flow = FactorTarget (uuid 100) (uuid flow) Nothing
 
+plan :: MethodCollection -> FactorEdit -> Either T.Text (MethodOp, EditEffect)
+plan = planEdit (ScoringWords defaultUnitConfig bridged (\flow -> ["qubit" | flow == uuid 5]))
+  where
+    bridged :: CompartmentMap
+    bridged = either error id (buildCompartmentMapFromCSV "source_medium,source_sub,source_qualifier,target_medium,target_sub,target_qualifier\nEmissions to fresh water,,,water,surface water,\nland occupation,,,natural resource,land occupation,\n")
+
 refusal :: Either T.Text a -> String
 refusal = either T.unpack (const "accepted")
 
 -- | Plan a change, apply it, then apply its inverse.
 roundTrip :: MethodCollection -> FactorEdit -> Either T.Text MethodCollection
 roundTrip start edit = do
-    (op, _) <- planEdit start edit
+    (op, _) <- plan start edit
     changed <- applyMethodOp start op
     inverseOf changed op >>= \case
         UndoWith inverse -> applyMethodOp changed inverse
@@ -79,31 +86,31 @@ roundTrip start edit = do
 spec :: Spec
 spec = describe "planning a change to a method collection" $ do
     it "takes the one factor at an address, without being told its value" $
-        fmap snd (planEdit collection (SetValue (target 2 Nothing) 4))
+        fmap snd (plan collection (SetValue (target 2 Nothing) 4))
             `shouldBe` Right (EditEffect 1 (Just 3) (Just 4))
 
     it "lets the value choose between two factors at one address" $
-        fmap fst (planEdit collection (SetValue (target 1 (Just 1.1619)) 2))
+        fmap fst (plan collection (SetValue (target 1 (Just 1.1619)) 2))
             `shouldBe` Right (SetFactor (uuid 100) turpentineB 2)
 
     it "asks for the value when two factors differ only by it, naming both" $ do
-        refusal (planEdit collection (SetValue (target 1 Nothing) 2)) `shouldContain` "8.399"
-        refusal (planEdit collection (SetValue (target 1 Nothing) 2)) `shouldContain` "1.1619"
+        refusal (plan collection (SetValue (target 1 Nothing) 2)) `shouldContain` "8.399"
+        refusal (plan collection (SetValue (target 1 Nothing) 2)) `shouldContain` "1.1619"
 
     it "refuses two identical factors one by one, and says a selector reaches them" $
         let twins = collection{mcMethods = [ecotox{methodFactors = [turpentineA, turpentineA]}]}
-         in refusal (planEdit twins (Remove (target 1 (Just 8.399)))) `shouldContain` "selector"
+         in refusal (plan twins (Remove (target 1 (Just 8.399)))) `shouldContain` "selector"
 
     it "says a selector reaches factors that share the value named, rather than asking for it again" $
         let industrial = turpentineA{mcfCompartment = Just (Compartment "soil" "industrial" "")}
             shared = collection{mcMethods = [ecotox{methodFactors = [turpentineA, industrial]}]}
-            refused = refusal (planEdit shared (SetValue (target 1 (Just 8.399)) 2))
+            refused = refusal (plan shared (SetValue (target 1 (Just 8.399)) 2))
          in do
                 refused `shouldContain` "selector"
                 refused `shouldNotContain` "Name the value"
 
     it "refuses a value that would make two factors at one place identical" $
-        refusal (planEdit collection (SetValue (target 1 (Just 1.1619)) 8.399)) `shouldContain` "identical"
+        refusal (plan collection (SetValue (target 1 (Just 1.1619)) 8.399)) `shouldContain` "identical"
 
     it "names the later line that changed the factor an undo would give back" $ do
         let lines' = [MethodLine (SetFactor (uuid 100) ammonia 4) Change, MethodLine (SetFactor (uuid 100) ammonia{mcfValue = 4} 5) Change]
@@ -116,21 +123,45 @@ spec = describe "planning a change to a method collection" $ do
         T.unpack (blockedUndo collection lines' 1 "replay failed") `shouldContain` "line 2"
 
     it "names the values an address holds when the stated one is not there" $
-        refusal (planEdit collection (SetValue (target 2 (Just 5)) 1)) `shouldContain` "3.0"
+        refusal (plan collection (SetValue (target 2 (Just 5)) 1)) `shouldContain` "3.0"
 
     it "says when an address holds no factor at all" $
-        refusal (planEdit collection (Remove (target 9 Nothing))) `shouldContain` "no factor"
+        refusal (plan collection (Remove (target 9 Nothing))) `shouldContain` "no factor"
 
     it "refuses to add at an address a factor already holds" $
-        refusal (planEdit collection (Add (uuid 100) ammonia{mcfValue = 7})) `shouldContain` "change its value"
+        refusal (plan collection (Add (uuid 100) ammonia{mcfValue = 7})) `shouldContain` "change its value"
 
     it "adds a factor at a new address, at the end" $
-        fmap fst (planEdit collection (Add (uuid 100) ammonia{mcfConsumerLocation = Just "FR"}))
+        fmap fst (plan collection (Add (uuid 100) ammonia{mcfConsumerLocation = Just "FR"}))
             `shouldBe` Right (AddFactor (uuid 100) Nothing ammonia{mcfConsumerLocation = Just "FR"})
+
+    it "refuses a new factor in a unit the engine does not know, or in none, since it would count as if per kg" $ do
+        refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfUnit = "gramme"})) `shouldContain` "not a unit"
+        refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfUnit = " "})) `shouldContain` "blank"
+
+    it "refuses a new factor in a medium no flow is in" $
+        refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfCompartment = Just (Compartment "aire" "" "")})) `shouldContain` "aire"
+
+    it "takes a medium the compartment table places, and the unit a loaded database states the flow in" $ do
+        let taken factor = fmap fst (plan collection (Add (uuid 100) factor)) `shouldBe` Right (AddFactor (uuid 100) Nothing factor)
+        taken (cf 3 "Lead" 5){mcfCompartment = Just (Compartment "Emissions to fresh water" "" "")}
+        taken (cf 3 "Lead" 5){mcfCompartment = Just (Compartment "land occupation" "" "")}
+        taken (cf 5 "Lead" 5){mcfUnit = "qubit"}
+        refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfUnit = "qubit"})) `shouldContain` "not a unit"
+
+    it "finds a factor at the place an addition would have read, spaces or blank included" $ do
+        let removed place = fmap (eeBefore . snd) (plan collection (Remove (FactorTarget (uuid 100) (uuid 2) (Just place) Nothing)))
+        map removed ["", " "] `shouldBe` [Right (Just 3), Right (Just 3)]
+
+    it "takes the unit and the medium the collection already states for the flow" $ do
+        let odd' = (cf 4 "Heat" 5){mcfUnit = "", mcfCompartment = Just (Compartment "aire" "" "")}
+            holding = collection{mcMethods = [ecotox{methodFactors = [odd']}]}
+            placed = odd'{mcfConsumerLocation = Just "FR"}
+        fmap fst (plan holding (Add (uuid 100) placed)) `shouldBe` Right (AddFactor (uuid 100) Nothing placed)
 
     it "refuses a selector that touches nothing" $
         let nothing = ammoniaPatch{mpMatch = (mpMatch ammoniaPatch){mpmFlowName = Just "Neon"}}
-         in refusal (planEdit collection (Patch nothing)) `shouldContain` "touches no factor"
+         in refusal (plan collection (Patch nothing)) `shouldContain` "touches no factor"
 
     it "undoes the latest change in effect, then the one before" $ do
         let edit :: Double -> MethodLine

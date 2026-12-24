@@ -162,6 +162,13 @@ spec = describe "changing a method collection over HTTP" $ do
             map (fmap fst . failure) answers `shouldBe` [Just 400, Just 400, Nothing]
             map (maybe "" snd . failure) (take 2 answers) `shouldSatisfy` and . zipWith isInfixOf ["check digit", "missing"]
 
+    it "reads a new factor's blank place as everywhere, and drops the spaces around a place" $
+        withScratchDataDir $ do
+            (e, category, _) <- copied
+            let adding place = request ("{\"op\":\"add\",\"methodId\":\"" <> UUID.toString category <> "\",\"factor\":{\"flowId\":\"00000000-0000-0000-0000-0000000000aa\",\"name\":\"Sulfur dioxide\",\"direction\":\"Output\",\"value\":1,\"unit\":\"kg\",\"location\":\"" <> place <> "\"}}")
+            answers <- mapM (adding >=> call e . editMethodFactorsHandler "copy") ["", " ", "FR", " FR"]
+            map (fmap fst . failure) answers `shouldBe` [Nothing, Just 400, Nothing, Just 400]
+
     it "refuses a blank part of a name, which every factor's name holds" $
         withScratchDataDir $ do
             (e, _, _) <- copied
