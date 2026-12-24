@@ -886,7 +886,7 @@ instance DecodeTOML MethodPatchMatch where
     tomlDecoder = do
         mpmCategory <- getFieldOpt "category"
         mpmFlowName <- getFieldOpt "flow-name"
-        mpmFlowNamePrefix <- getFieldOpt "flow-name-prefix"
+        mpmFlowNamePrefix <- substringSelector "flow-name-prefix"
         -- A blank would select every factor the other fields reach.
         mpmCAS <-
             getFieldOpt "cas" >>= \case
@@ -895,7 +895,7 @@ instance DecodeTOML MethodPatchMatch where
                     valid@(CasValid _) -> pure valid
                     CasInvalid raw defect -> fail ("match: cas: " <> T.unpack (casDefectText raw defect))
                     CasAbsent -> fail "match: cas: a CAS number is missing"
-        mpmSubcompartmentContains <- getFieldOpt "subcompartment-contains"
+        mpmSubcompartmentContains <- substringSelector "subcompartment-contains"
         when (mpmCAS == CasAbsent && all isNothing [mpmCategory, mpmFlowName, mpmFlowNamePrefix, mpmSubcompartmentContains]) $
             fail "match: at least one selector field must be set (a patch matching every CF is almost certainly a mistake)"
         pure MethodPatchMatch{..}
@@ -962,7 +962,9 @@ exchangePatchMatchDecoder = do
 
 {- | A selector read as a part of a name. A blank one is refused: every name
 contains it, so it would count as a selector while constraining nothing, which
-is the patch across a whole database the decoder exists to refuse.
+is the patch across a whole database or method collection the decoders exist to
+refuse. The journal of a method is read without this check: an edit recorded
+before it must replay as it was applied.
 -}
 substringSelector :: Text -> Decoder (Maybe Text)
 substringSelector key = getFieldOpt key >>= traverse nonBlank

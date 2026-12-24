@@ -551,7 +551,7 @@ data MethodFlowAPI = MethodFlowAPI
 -- | What a request asks, or why it asks nothing this engine can do.
 toFactorEdit :: FactorEditRequest -> Either Text FactorEdit
 toFactorEdit req =
-    mapM_ finite numbers >> mapM_ aCasNumber casFields >> case ferOp req of
+    mapM_ finite numbers >> mapM_ aCasNumber casFields >> mapM_ notBlank partsOfNames >> case ferOp req of
         SetOne -> maybe (Left "a set names methodId, flowId and newValue") Right $ do
             target <- named
             SetValue target <$> ferNewValue req
@@ -581,6 +581,17 @@ toFactorEdit req =
         CasInvalid raw defect -> Left (field <> ": " <> casDefectText raw defect)
         CasValid _ -> Right ()
         CasAbsent -> Left (field <> ": a CAS number is missing")
+    -- Every name starts with an empty text and contains it, so it would count
+    -- as a selector while constraining nothing.
+    partsOfNames :: [(Text, Text)]
+    partsOfNames =
+        [ (field, stated)
+        | (field, Just stated) <- [("match.flowNamePrefix", fmaFlowNamePrefix =<< ferMatch req), ("match.subcompartmentContains", fmaSubcompartmentContains =<< ferMatch req)]
+        ]
+    notBlank :: (Text, Text) -> Either Text ()
+    notBlank (field, stated)
+        | T.null (T.strip stated) = Left (field <> " is blank, and would match every name")
+        | otherwise = Right ()
     named :: Maybe FactorTarget
     named = (\m f -> FactorTarget m f (ferLocation req) (ferValue req)) <$> ferMethodId req <*> ferFlowId req
     selector :: Text -> Maybe PatchOp -> Either Text FactorEdit

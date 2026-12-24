@@ -41,6 +41,7 @@ import Config (
     withBuiltins,
     withSourcePatches,
  )
+import Control.Monad (forM_)
 import Data.Either (isLeft, isRight)
 import Data.List (sort)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -492,6 +493,12 @@ spec = do
                 \scale = 0.5\n" of
                 Left e -> show e `shouldContain` "missing"
                 Right _ -> expectationFailure "expected a decode error for a blank CAS number"
+
+        it "rejects a blank part of a name, which would reach every factor" $
+            forM_ ["flow-name-prefix", "subcompartment-contains"] $ \key ->
+                case decodeMethod (T.unlines ["name = \"EF\"", "path = \"x.zip\"", "[[patches]]", "match = { " <> key <> " = \" \" }", "scale = 0.0"]) of
+                    Left e -> show e `shouldContain` "blank"
+                    Right _ -> expectationFailure ("expected a decode error for a blank " <> T.unpack key)
 
     describe "DatabaseConfig patches" $ do
         let decodeDatabase t = TOML.decode t :: Either TOML.TOMLError DatabaseConfig

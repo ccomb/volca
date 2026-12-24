@@ -6,7 +6,7 @@ the journal read back in the words of the collection.
 -}
 module MethodEditHandlerSpec (spec) where
 
-import Control.Monad ((>=>))
+import Control.Monad (forM_, (>=>))
 import Data.Aeson (eitherDecode, encode)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.List (isInfixOf, nub, sort)
@@ -161,6 +161,15 @@ spec = describe "changing a method collection over HTTP" $ do
             answers <- mapM (call e . editMethodFactorsHandler "copy") [wrong, blank, added]
             map (fmap fst . failure) answers `shouldBe` [Just 400, Just 400, Nothing]
             map (maybe "" snd . failure) (take 2 answers) `shouldSatisfy` and . zipWith isInfixOf ["check digit", "missing"]
+
+    it "refuses a blank part of a name, which every factor's name holds" $
+        withScratchDataDir $ do
+            (e, _, _) <- copied
+            forM_ ["flowNamePrefix", "subcompartmentContains"] $ \field -> do
+                blank <- request ("{\"op\":\"scale\",\"match\":{\"" <> field <> "\":\"\"},\"scale\":0}")
+                answer <- call e (editMethodFactorsHandler "copy" blank)
+                fmap fst (failure answer) `shouldBe` Just 400
+                maybe "" snd (failure answer) `shouldSatisfy` ((field <> " is blank") `isInfixOf`)
 
     it "refuses a selector field it does not know rather than reach more factors" $
         refused (eitherDecode (BSL.pack "{\"op\":\"scale\",\"match\":{\"category\":\"Methane\",\"flow_name\":\"Methane, fossil\"},\"scale\":2}") :: Either String FactorEditRequest)
