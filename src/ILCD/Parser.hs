@@ -194,6 +194,7 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     liftIO $ warnOfFirst "exchanges state a distribution that does not read, and keep a fixed amount" (foldMap prSpreadsUnread (M.elems processes))
     liftIO $ warnOfFirst "exchanges state no amount, and count for nothing" (foldMap prAmountless (M.elems processes))
     liftIO $ warnOfFirst "exchanges point at a flow the package does not describe, and are read as products without a name" (foldMap prFlowless (M.elems processes))
+    liftIO $ warnOfFirst "processes are given per unknown, since the package does not say the unit of their product" (told [activityName act | p <- M.elems processes, (_, act) <- prKeyed p, activityUnit act == "unknown"])
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
@@ -1296,7 +1297,7 @@ keyedActivities ::
     ILCDProcessRaw ->
     [((UUID, UUID), Activity)]
 keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB p =
-    [ ((iprUUID p, productKey activity), activity)
+    [ ((iprUUID p, productKey activity), maybe activity (perReference activity) (referenceOf activity))
     | activity <- NE.toList (allocate alloc (buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB (alUnitDB alloc) p))
     ]
   where
@@ -1304,9 +1305,17 @@ keyedActivities alloc flowInfoMap techFlowDB bioFlowDB wasteFlowDB p =
     -- refuse for having none keeps the flow its file points at, or its own id.
     productKey :: Activity -> UUID
     productKey activity =
-        Data.Maybe.fromMaybe
+        maybe
             (maybe (iprUUID p) ierFlowRef (findRefExchange p))
-            (Data.Maybe.listToMaybe [exchangeFlowId ex | ex <- nonPlainExchanges activity, exchangeIsReference ex])
+            exchangeFlowId
+            (referenceOf activity)
+
+    referenceOf :: Activity -> Maybe Exchange
+    referenceOf = find exchangeIsReference . nonPlainExchanges
+
+    -- The reference may be another line than the file points at: the sole product of a file that points at none.
+    perReference :: Activity -> Exchange -> Activity
+    perReference activity reference = activity{activityUnit = getUnitNameForExchange (alUnitDB alloc) reference}
 
 {- | A process's parameters as the engine keeps them, under names a formula
 can hold, each computed one valued as its formula gives it; the names given
@@ -1548,7 +1557,6 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
 
     -- The unit of the reference flow, whichever table holds it: a product, a
     -- waste a treatment takes or gives out, or an elementary flow.
-    -- Where the package does not describe that flow, nothing says its unit.
     refUnit = maybe "unknown" unitName (findRefExchange p >>= \re -> M.lookup (unitOf (ierFlowRef re)) unitDB)
 
     unitOf :: UUID -> UUID

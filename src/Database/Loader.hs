@@ -796,8 +796,9 @@ History of manual bumps:
 - 125: an EcoSpold 2 or openLCA formula is judged against its stored amount
      with no floor under the difference, so the count of divergent ones grows.
      Nothing changes type.
-- 126: an ILCD process whose reference flow the package does not describe has
-     an unknown unit, where it had a kilogram nothing states. Nothing changes
+- 126: an ILCD process whose product has a unit the package does not say is
+     per an unknown one, where it had a kilogram nothing states; and one that
+     points at no reference takes the unit of its sole product. Nothing changes
      type.
 
 The signature is stored inside the cache file and checked on load.
