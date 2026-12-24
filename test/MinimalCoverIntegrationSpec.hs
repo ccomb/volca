@@ -19,11 +19,12 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.UUID as UUID
-import Database.CrossLinking (buildIndexedDatabase, locationHierarchy)
+import Database.CrossLinking (buildIndexedDatabase)
 import Database.Loader (fixActivityLinksWithCrossDB)
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import Test.Hspec
+import TestHelpers (shippedHierarchy)
 import Types (
     Activity (..),
     CrossDBLink (..),
@@ -64,7 +65,7 @@ spec = describe "minimal-cover staging integration" $ do
                 [idxAlpha, idxBeta]
                 emptySynonymDB
                 defaultUnitConfig
-                locationHierarchy
+                shippedHierarchy
                 GeoGlobal
                 consumer
 
@@ -85,7 +86,7 @@ spec = describe "minimal-cover staging integration" $ do
                 restricted
                 emptySynonymDB
                 defaultUnitConfig
-                locationHierarchy
+                shippedHierarchy
                 GeoGlobal
                 consumer
 

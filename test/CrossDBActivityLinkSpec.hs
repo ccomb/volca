@@ -26,13 +26,13 @@ import Database.CrossLinking (
     emptyAliasMap,
     findSupplierByActivityProduct,
     keyedAsOpenLca,
-    locationHierarchy,
  )
 import Database.Loader (collectStagedDanglingProductNames, findAllCrossDBLinks)
 import OlcaSchema.ProductKey (OpenLcaProduct (..))
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import Test.Hspec
+import TestHelpers (shippedHierarchy)
 import Types
 import UnitConversion (UnitConfig, UnitDef (..), defaultDimensionOrder, defaultUnitConfig, mergeUnitConfigs, mkUnitConfig)
 
@@ -153,7 +153,7 @@ ctxFor idbs =
         , lcSynonymDB = emptySynonymDB
         , lcUnitConfig = withGrams
         , lcThreshold = defaultLinkingThreshold
-        , lcLocationHierarchy = locationHierarchy
+        , lcLocationHierarchy = shippedHierarchy
         , lcGeographyPolicy = GeoGlobal
         , lcSupplierAliases = emptyAliasMap
         }

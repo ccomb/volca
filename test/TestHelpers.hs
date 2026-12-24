@@ -24,6 +24,7 @@ module TestHelpers (
     mkSolverFromDb,
     install,
     shippedGeographies,
+    shippedHierarchy,
     membersOnly,
     spreadEveryLine,
     spreadEveryLineWith,
@@ -76,6 +77,7 @@ import qualified Database.Manager as DM
 import Database.MatrixBuild (withActivities)
 import Draw (Iteration, Seed, drawFactor, drawKey, drawnLineAt, factorValue, iterationHash)
 import Geographies (shippedTable)
+import Method.Types (Location)
 import PackedLines (pack)
 import Progress (LogLine (llText), getLogLines)
 import qualified SharedSolver as SS
@@ -273,9 +275,11 @@ gets. 'StructuredFiltersSpec' checks the table is actually there, so an empty
 one cannot pass unnoticed.
 -}
 shippedGeographies :: Geographies
-shippedGeographies =
-    readGeographies $
-        either (const mempty) hierarchyFromGeographies shippedTable
+shippedGeographies = readGeographies shippedHierarchy
+
+-- | The same table as the hierarchy a link and a score walk.
+shippedHierarchy :: M.Map Location [Location]
+shippedHierarchy = either (const mempty) hierarchyFromGeographies shippedTable
 
 -- | An own licence that refuses downloads, the case the engine holds back.
 membersOnly :: Licence

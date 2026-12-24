@@ -3260,7 +3260,7 @@ linking an exchange to a supplier. Maps to TOML field @geography_policy@.
 
 * 'GeoExact'  – only accept candidates with the exact same location code.
 * 'GeoParent' – also accept any ancestor that names a real region in
-                @locationHierarchy@ (e.g. @Europe@, @RER@). Excludes @GLO@,
+                location hierarchy (e.g. @Europe@, @RER@). Excludes @GLO@,
                 @RoW@, @Unspecified@ and unrelated locations.
 * 'GeoGlobal' – accept any candidate the linker can match (current behaviour).
 -}

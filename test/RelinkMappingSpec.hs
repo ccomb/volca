@@ -42,7 +42,6 @@ import Database.CrossLinking (
     directionFactor,
     emptyAliasMap,
     findSupplierInIndexedDBs,
-    locationHierarchy,
     lookupAlias,
  )
 import Database.Loader (CrossDBLinkingStats (..), GapEntry (..), GapReason (..), GapReport (..), gapReportForStaged, relinkSimpleDatabase)
@@ -53,7 +52,7 @@ import Database.RelinkMapping (
     parseAliasMap,
  )
 import SynonymDB (emptySynonymDB)
-import TestHelpers (kgUnit, mkActivity, mkTechFlow, reference, techInput, units)
+import TestHelpers (kgUnit, mkActivity, mkTechFlow, reference, shippedHierarchy, techInput, units)
 import Types (
     Activity (..),
     BlockerReason (..),
@@ -191,7 +190,7 @@ mkCtxPolicy policy aliases =
         , lcSynonymDB = emptySynonymDB
         , lcUnitConfig = testUnits
         , lcThreshold = defaultLinkingThreshold
-        , lcLocationHierarchy = locationHierarchy
+        , lcLocationHierarchy = shippedHierarchy
         , lcGeographyPolicy = policy
         , lcSupplierAliases = aliases
         }

@@ -14,18 +14,18 @@ module EmptyHierarchySpec (spec) where
 import qualified Data.Map.Strict as M
 import Test.Hspec
 
-import Database.CrossLinking (IndexedDatabase, LinkingContext (..), buildIndexedDatabase, defaultLinkingThreshold, emptyAliasMap, locationHierarchy)
+import Database.CrossLinking (IndexedDatabase, LinkingContext (..), buildIndexedDatabase, defaultLinkingThreshold, emptyAliasMap)
 import Database.Loader (findAllCrossDBLinks, fixActivityLinksWithCrossDB, relinkSimpleDatabase)
 import Method.Types (Location)
 import SynonymDB (emptySynonymDB)
-import TestHelpers (mkActivity, mkTechFlow, reference, techInput, units)
+import TestHelpers (mkActivity, mkTechFlow, reference, shippedHierarchy, techInput, units)
 import Types
 import UnitConversion (defaultUnitConfig)
 
 spec :: Spec
 spec = describe "a demand at FR that only a supplier at RER answers, under the parent policy" $ do
     it "links through RER when the built-in hierarchy is given" $
-        length (cdlLinks (relinked locationHierarchy)) `shouldBe` 1
+        length (cdlLinks (relinked shippedHierarchy)) `shouldBe` 1
 
     it "links nothing at load when the hierarchy is empty" $ do
         (_, loaded) <- fixActivityLinksWithCrossDB [background] emptySynonymDB defaultUnitConfig M.empty GeoParent consumerDB
