@@ -33,10 +33,7 @@ held = U.toList . columnTriples . biosphereEntries
 
 -- | Whether two values are one object in memory, which is how a score knows that what it kept still serves.
 sameObject :: a -> a -> IO Bool
-sameObject a b = do
-    a' <- evaluate a
-    b' <- evaluate b
-    (==) <$> makeStableName a' <*> makeStableName b'
+sameObject a b = (==) <$> (makeStableName =<< evaluate a) <*> (makeStableName =<< evaluate b)
 
 spec :: Spec
 spec = describe "Biosphere matrix" $ do
