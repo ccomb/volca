@@ -1,7 +1,11 @@
+{-# LANGUAGE OverloadedStrings #-}
+
 module ReplSpec (spec) where
 
-import CLI.Repl (ServerOwner (..), idleOnExit, keepSession, replArgs, replIdleTimeoutSeconds)
-import System.Exit (exitFailure)
+import CLI.Client (RemoteConfig (..), newClientManager, serverAnswers)
+import CLI.Repl (ServerOwner (..), Startup (..), idleOnExit, keepSession, replArgs, replIdleTimeoutSeconds, startablePort, waitForServer)
+import Data.IORef (atomicModifyIORef', newIORef)
+import System.Exit (ExitCode (..), exitFailure)
 import Test.Hspec
 
 spec :: Spec
@@ -50,7 +54,31 @@ spec = do
         it "refuses a quote left open" $
             replArgs "activities --name \"tomato" `shouldBe` Left "Unterminated \" quote."
 
-    describe "running a line" $
+    describe "starting a server" $ do
+        it "is offered where the configuration has one listen, whatever name this machine is given" $ do
+            startablePort "127.0.0.1" "http://localhost:9000" `shouldBe` Just 9000
+            startablePort "0.0.0.0" "http://127.0.0.1:9000" `shouldBe` Just 9000
+            startablePort "192.168.1.5" "http://192.168.1.5" `shouldBe` Just 80
+        it "is not offered for another machine, nor over https" $ do
+            startablePort "127.0.0.1" "http://volca.example:8080" `shouldBe` Nothing
+            startablePort "192.168.1.5" "http://localhost:8080" `shouldBe` Nothing
+            startablePort "127.0.0.1" "https://localhost:8443" `shouldBe` Nothing
+        it "ends when the server answers" $ do
+            asked <- newIORef (0 :: Int)
+            waitForServer ((>= 2) <$> atomicModifyIORef' asked (\n -> (n + 1, n + 1))) (pure Nothing) 5 `shouldReturn` Answering
+        it "ends when its process does, before the wait is over" $
+            waitForServer (pure False) (pure (Just (ExitFailure 1))) 5 `shouldReturn` Exited (ExitFailure 1)
+        it "does not call a silent server ready" $
+            waitForServer (pure False) (pure Nothing) 1 `shouldReturn` StillStarting
+        it "counts no answer from an address nothing listens at" $ do
+            manager <- newClientManager
+            serverAnswers manager (RemoteConfig "http://127.0.0.1:1" Nothing) `shouldReturn` False
+            serverAnswers manager (RemoteConfig "https://127.0.0.1:1" Nothing) `shouldReturn` False
+
+    describe "running a line" $ do
+        it "keeps the session going when a file cannot be read" $
+            keepSession (readFile "test-data/no-such-file.json" >>= putStrLn) `shouldReturn` ()
+
         it "keeps the session going when a command exits on its error" $
             -- A command reports its error and exits; before, that exit ended
             -- the whole REPL over one mistyped identifier.

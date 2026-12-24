@@ -138,7 +138,7 @@ runReplMode cliConfig cfgFile = do
     config <- loadConfigOrDie (Just cfgFile)
     mgr <- newClientManager
     rc <- resolveRemoteConfig (globalOptions cliConfig) (Just config)
-    runRepl mgr rc (globalOptions cliConfig) cfgFile
+    runRepl mgr rc (globalOptions cliConfig) cfgFile (scHost (cfgServer config))
 
 -- | Run stop without config: resolveRemoteConfig falls back to env vars / defaults
 runStopWithoutConfig :: CLIConfig -> IO ()

@@ -14,6 +14,7 @@ module CLI.Client (
     executeRemoteCommand,
     apiGet,
     apiPost,
+    serverAnswers,
     deleteSelectionBody,
     requireWire,
     MethodRow (..),
@@ -58,6 +59,7 @@ import Network.HTTP.Client (
     RequestBody (..),
     Response,
     httpLbs,
+    httpNoBody,
     newManager,
     parseRequest,
     responseBody,
@@ -821,6 +823,13 @@ apiRequest mgr rc reqMethod path mBody = do
     contentHeaders = case mBody of
         Just _ -> [("Content-Type", "application/json")]
         Nothing -> []
+
+-- | Whether a server answers at that address, be it to ask for a password.
+serverAnswers :: Manager -> RemoteConfig -> IO Bool
+serverAnswers mgr rc = either unanswered (const True) <$> try (parseRequest (rcBaseUrl rc ++ "/api/v1/db") >>= (`httpNoBody` mgr))
+  where
+    unanswered :: HttpException -> Bool
+    unanswered _ = False
 
 -- | Format HTTP exceptions into user-friendly messages
 formatHttpError :: String -> HttpException -> String
