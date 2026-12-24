@@ -26,7 +26,10 @@ module DeriveSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (void)
+import Data.Aeson (Value (..), encode)
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Char8 as BS
+import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (fromLeft, isRight)
 import Data.JournalFile (noOrigin)
 import Data.List (sort, sortOn)
@@ -42,6 +45,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
+import API.MCP (callTool, noRequestId)
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), defaultConfig)
 import Data.Foldable (toList)
 import Database.Author (ExchangeEdit (..))
@@ -97,6 +101,7 @@ import Types (
     withFormula,
  )
 import UnitConversion (defaultUnitConfig)
+import Usage (anonymous)
 
 spec :: Spec
 spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
@@ -139,6 +144,14 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
             db <- either (fail . show) (pure . ldDatabase . fst) derived
             V.length (dbActivities db) `shouldBe` 1
             [length (filter exchangeIsProductOutput (exchanges a)) | a <- V.toList (dbActivities db)] `shouldBe` [2]
+
+    it "answers an assistant with the name the database is registered under" $
+        withSource coproductCSV $ \manager -> do
+            answer <- callTool anonymous manager [] Nothing Nothing noRequestId "derive_database" (KM.fromList [("database", String source), ("new_name", String "My Parent"), ("parent", Bool True)])
+            BSL.unpack (encode answer) `shouldContain` "my-parent"
+            BSL.unpack (encode answer) `shouldNotContain` "My Parent"
+            available <- readTVarIO (dmAvailableDbs manager)
+            M.member "my-parent" available `shouldBe` True
 
     it "refuses a parent of a source with no block of several products" $
         withSource singleProductCSV $ \manager -> do

@@ -2490,7 +2490,7 @@ uploadMethodFiles dbManager uploadDir name mDescription = do
         UploadResponse
             True
             "Method uploaded successfully"
-            (Just (slugify name))
+            (Just name) -- the name it is registered under, as a database answers its slug
             (Just $ formatToText methodFormat)
             []
             Nothing
