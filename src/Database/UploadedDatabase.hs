@@ -14,7 +14,9 @@ module Database.UploadedDatabase (
 
     -- * Meta file operations
     readUploadMeta,
-    readAdded,
+    TableMeta (..),
+    readTableMeta,
+    writeTableMeta,
     writeUploadMeta,
     parseMetaToml,
     parseMetaTomlWith,
@@ -202,17 +204,42 @@ isUploadedPath :: FilePath -> Bool
 isUploadedPath path =
     "uploads" `elem` splitDirectories path
 
-{- | When the @meta.toml@ of a directory says it was made, whatever else the
-file holds: a reference table writes a shorter file of its own, which
-'readUploadMeta' would refuse for want of a format. Nothing when there is no
-file, it cannot be read, or it names no moment: the date is only shown, so the
-table is served without it, and the log says when the file cannot be read.
+-- | What the @meta.toml@ of a reference table says of it: shorter than a database's, with no format.
+data TableMeta = TableMeta
+    { tmDisplayName :: !(Maybe Text)
+    , tmDescription :: !(Maybe Text)
+    , tmAdded :: !(Maybe AddedAt)
+    }
+    deriving (Show, Eq)
+
+{- | Read the @meta.toml@ of a reference table. What it does not say is nothing,
+and so is everything when there is no file or it cannot be read: all of it is
+only shown, so the table is served without it, and the log says when the file
+cannot be read.
 -}
-readAdded :: FilePath -> IO (Maybe AddedAt)
-readAdded dir =
+readTableMeta :: FilePath -> IO TableMeta
+readTableMeta dir =
     readIfThere (dir </> metaFileName) >>= \case
-        Left err -> Nothing <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its date is left out")
-        Right content -> pure (parseAdded . unquote =<< lookup "added" . fst . requiresBlocks =<< content)
+        Left err -> said [] <$ reportProgress Warning (T.unpack (metaFaultText dir (MetaUnreadable err)) <> "; its name, description and date are left out")
+        Right content -> pure (said (maybe [] (fst . requiresBlocks) content))
+  where
+    said :: [(Text, Text)] -> TableMeta
+    said keys =
+        TableMeta
+            { tmDisplayName = unquote <$> lookup "displayName" keys
+            , tmDescription = unquote <$> lookup "description" keys
+            , tmAdded = parseAdded . unquote =<< lookup "added" keys
+            }
+
+writeTableMeta :: FilePath -> TableMeta -> IO ()
+writeTableMeta dir TableMeta{..} =
+    TIO.writeFile (dir </> metaFileName) . T.unlines $
+        "version = 1"
+            : catMaybes
+                [ ("displayName = " <>) . quoteToml <$> tmDisplayName
+                , ("description = " <>) . quoteToml <$> tmDescription
+                , ("added = " <>) . quoteToml . addedText <$> tmAdded
+                ]
 
 -- | Why the @meta.toml@ of a folder gives no upload.
 data MetaFault
@@ -393,7 +420,19 @@ unquote = unescapeToml . unwrap '"'
 unwrap :: Char -> Text -> Text
 unwrap c t = fromMaybe t (T.stripPrefix (T.singleton c) t >>= T.stripSuffix (T.singleton c))
 
-{- | Undo the escaping 'formatMetaToml' writes, so a value survives the round
+-- | A text as a TOML string, which 'unquote' reads back.
+quoteToml :: Text -> Text
+quoteToml t = "\"" <> T.concatMap escape t <> "\""
+  where
+    escape :: Char -> Text
+    escape = \case
+        '"' -> "\\\""
+        '\\' -> "\\\\"
+        '\n' -> "\\n"
+        '\r' -> "\\r"
+        c -> T.singleton c
+
+{- | Undo the escaping 'quoteToml' writes, so a value survives the round
 trip it is written for.
 
 A Windows path is why this is not academic: its separators are backslashes,
@@ -462,57 +501,47 @@ formatMetaToml :: UploadMeta -> Text
 formatMetaToml UploadMeta{..} =
     T.unlines $
         [ "version = " <> T.pack (show umVersion)
-        , "displayName = " <> quote umDisplayName
+        , "displayName = " <> quoteToml umDisplayName
         ]
-            ++ maybe [] (\d -> ["description = " <> quote d]) umDescription
-            ++ [ "format = " <> quote (formatToText umFormat)
-               , "dataPath = " <> quote (T.pack umDataPath)
-               , "depends = [" <> T.intercalate ", " (map quote umDepends) <> "]"
+            ++ maybe [] (\d -> ["description = " <> quoteToml d]) umDescription
+            ++ [ "format = " <> quoteToml (formatToText umFormat)
+               , "dataPath = " <> quoteToml (T.pack umDataPath)
+               , "depends = [" <> T.intercalate ", " (map quoteToml umDepends) <> "]"
                , readingLine umReading
                ]
-            ++ maybe [] (\s -> ["source = " <> quote s]) umSource
-            ++ maybe [] (\b -> ["builtin = " <> quote b]) umBuiltIn
-            ++ maybe [] (\m -> ["package_method = " <> quote m]) umPackageMethod
-            ++ maybe [] (\added -> ["added = " <> quote (addedText added)]) umAdded
+            ++ maybe [] (\s -> ["source = " <> quoteToml s]) umSource
+            ++ maybe [] (\b -> ["builtin = " <> quoteToml b]) umBuiltIn
+            ++ maybe [] (\m -> ["package_method = " <> quoteToml m]) umPackageMethod
+            ++ maybe [] (\added -> ["added = " <> quoteToml (addedText added)]) umAdded
             ++ licenceLines (licenceKeys umLicence)
             ++ maybe [] releaseLines umRelease
             ++ concatMap requirementLines umRequires
   where
     readingLine :: Reading -> Text
     readingLine reading = case reading of
-        FromFiles fr -> "allocation = " <> quote (allocationKeyText (fileReadingKey fr))
-        ByModel _ -> "system_model_file = " <> quote (T.pack systemModelFileName)
-        FromJournal -> "reading = " <> quote "journal"
+        FromFiles fr -> "allocation = " <> quoteToml (allocationKeyText (fileReadingKey fr))
+        ByModel _ -> "system_model_file = " <> quoteToml (T.pack systemModelFileName)
+        FromJournal -> "reading = " <> quoteToml "journal"
 
     requirementLines :: Requirement -> [Text]
     requirementLines Requirement{reqRelease = Release{..}, ..} =
-        ["", requiresHeader, "name = " <> quote releaseName, "version = " <> quote releaseVersion]
-            ++ maybe [] (\m -> ["system_model = " <> quote m]) releaseSystemModel
-            ++ maybe [] (\d -> ["substitute = " <> quote d]) reqSubstitute
+        ["", requiresHeader, "name = " <> quoteToml releaseName, "version = " <> quoteToml releaseVersion]
+            ++ maybe [] (\m -> ["system_model = " <> quoteToml m]) releaseSystemModel
+            ++ maybe [] (\d -> ["substitute = " <> quoteToml d]) reqSubstitute
 
     releaseLines :: Release -> [Text]
     releaseLines Release{..} =
-        ["release_name = " <> quote releaseName, "release_version = " <> quote releaseVersion]
-            ++ maybe [] (\m -> ["release_system_model = " <> quote m]) releaseSystemModel
-
-    quote t = "\"" <> escapeToml t <> "\""
+        ["release_name = " <> quoteToml releaseName, "release_version = " <> quoteToml releaseVersion]
+            ++ maybe [] (\m -> ["release_system_model = " <> quoteToml m]) releaseSystemModel
 
     licenceLines :: LicenceKeys -> [Text]
     licenceLines LicenceKeys{..} =
-        maybe [] (\l -> ["licence = " <> quote l]) lkId
-            ++ maybe [] (\t -> ["licence_text = " <> quote t]) lkText
-            ++ maybe [] (\ps -> ["refuses = [" <> T.intercalate ", " (map quote ps) <> "]"]) lkRefuses
+        maybe [] (\l -> ["licence = " <> quoteToml l]) lkId
+            ++ maybe [] (\t -> ["licence_text = " <> quoteToml t]) lkText
+            ++ maybe [] (\ps -> ["refuses = [" <> T.intercalate ", " (map quoteToml ps) <> "]"]) lkRefuses
             ++ maybe [] (\a -> ["attribution = " <> if a then "true" else "false"]) lkAttribution
             ++ maybe [] (\a -> ["accept = " <> if a then "true" else "false"]) lkAccept
-            ++ maybe [] (\u -> ["usage = " <> quote u]) lkUsage
-
-    escapeToml = T.concatMap escape
-      where
-        escape '"' = "\\\""
-        escape '\\' = "\\\\"
-        escape '\n' = "\\n"
-        escape '\r' = "\\r"
-        escape c = T.singleton c
+            ++ maybe [] (\u -> ["usage = " <> quoteToml u]) lkUsage
 
     formatToText EcoSpold2 = "ecospold2"
     formatToText EcoSpold1 = "ecospold1"

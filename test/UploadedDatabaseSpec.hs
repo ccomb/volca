@@ -124,15 +124,15 @@ spec = do
         it "is read from the shorter file a reference table writes" $
             withSystemTempDirectory "added" $ \dir -> do
                 writeFile (dir ++ "/meta.toml") "[meta]\nversion = 1\ndisplayName = \"Mine\"\nadded = \"2026-10-28T13:30:59Z\"\n\n"
-                readAdded dir `shouldReturn` parseAdded "2026-10-28T13:30:59Z"
+                readTableMeta dir `shouldReturn` TableMeta (Just "Mine") Nothing (parseAdded "2026-10-28T13:30:59Z")
 
         it "is none where there is no such file" $
             withSystemTempDirectory "added" $
-                \dir -> readAdded dir `shouldReturn` Nothing
+                \dir -> readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing
 
         it "is none where the file cannot be read, which the log says" $
             withSystemTempDirectory "added" $ \dir -> do
-                said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readAdded dir `shouldReturn` Nothing
+                said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing
                 said `shouldSatisfy` any ("cannot be read" `isInfixOf`)
 
     -- -----------------------------------------------------------------------

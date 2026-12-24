@@ -20,7 +20,7 @@ import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHan
 import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..))
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager)
+import Database.Manager (CachePolicy (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms)
 import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
@@ -80,6 +80,14 @@ spec = do
                 doesDirectoryExist dir `shouldReturn` True
                 _ <- run (deleteRefData FlowSynonyms "My Synonyms")
                 doesDirectoryExist dir `shouldReturn` False
+        it "keeps its name and its description when the engine starts again" $
+            withScratchDataDir $ do
+                env <- envFor
+                let described = Just "Line one\nand \"two\", in C:\\tables"
+                    named = fmap (\s -> (rdsName s, rdsDescription s)) . filter rdsIsUploaded <$> (listFlowSynonyms . aeDbManager =<< envFor)
+                _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "My Synonyms") described (source synonyms))) >>= either (fail . show) pure
+                autoCreateFlowSynonyms (aeDbManager env) "ef" (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
+                named >>= (`shouldMatchList` [("My Synonyms", described), ("auto-ef", Just "A method")])
         -- A delete removes the folder the table was written in, so a name that
         -- leads out of the uploads would take every upload with it.
         it "stays among the uploaded tables, whatever its name" $

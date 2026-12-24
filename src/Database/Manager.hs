@@ -7046,10 +7046,11 @@ discoverUploadedRefData baseDir = do
                 csvExists <- doesFileExist csvPath
                 if csvExists
                     then do
-                        let name = T.pack entry
-                            isAuto = "auto-" `T.isPrefixOf` name
+                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added} <- UploadedDB.readTableMeta dirPath
+                        let folder = T.pack entry
+                            name = fromMaybe folder given
+                            isAuto = "auto-" `T.isPrefixOf` folder
                         reportProgress Info $ "Discovered uploaded ref data: " <> T.unpack name
-                        added <- UploadedDB.readAdded dirPath
                         return $
                             Just
                                 RefDataConfig
@@ -7058,7 +7059,7 @@ discoverUploadedRefData baseDir = do
                                     , rdActive = not isAuto -- Auto-extracted synonyms inactive by default (noisy); curated data/flows.csv preferred
                                     , rdIsUploaded = True
                                     , rdIsAuto = isAuto
-                                    , rdDescription = Nothing
+                                    , rdDescription = description
                                     , rdAdded = added
                                     }
                     else return Nothing
@@ -7137,6 +7138,7 @@ registerSynonymCandidate manager sourceName (SynonymOrigin description) candidat
                 path = dir </> "data.csv"
             createDirectoryIfMissing True dir
             BS.writeFile path csv
+            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing}
             let rd =
                     RefDataConfig
                         { rdName = slug
