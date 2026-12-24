@@ -70,7 +70,7 @@ spec = do
             db <- loadSampleDatabase "SAMPLE.min3"
             let n = fromIntegral (dbActivityCount db) :: Int
                 fakeSupplier = ProcessRef UUID.nil UUID.nil
-                demands = M.singleton fakeSupplier StatedAmount{saUnit = "kg", saAmount = 42.0}
+                demands = M.singleton fakeSupplier (M.singleton "kg" 42.0)
             case depDemandsToVector defaultUnitConfig "SAMPLE.min3" db demands of
                 Right (Demand vec) -> do
                     U.length vec `shouldBe` n
@@ -82,7 +82,7 @@ spec = do
             case firstActivityWithRefUnit db of
                 Nothing -> pendingWith "SAMPLE.min3 has no activity with a reference output unit"
                 Just (supplierKey, supplierIdx, refUnit) -> do
-                    let demands = M.singleton supplierKey StatedAmount{saUnit = refUnit, saAmount = 7.5}
+                    let demands = M.singleton supplierKey (M.singleton refUnit 7.5)
                     case depDemandsToVector defaultUnitConfig "SAMPLE.min3" db demands of
                         Right (Demand vec) -> vec U.! supplierIdx `shouldBe` 7.5
                         Left err -> expectationFailure (T.unpack err)
@@ -91,7 +91,7 @@ spec = do
             db <- loadSampleDatabase "SAMPLE.min3"
             case firstActivityWithRefUnit db of
                 Just (supplierKey, supplierIdx, "kg") -> do
-                    let demands = M.singleton supplierKey StatedAmount{saUnit = "g", saAmount = 1000.0}
+                    let demands = M.singleton supplierKey (M.singleton "g" 1000.0)
                         withGrams = mkUnitConfig defaultDimensionOrder (M.fromList [("kg", unitDef "mass" 1), ("g", unitDef "mass" 0.001)])
                     case depDemandsToVector withGrams "SAMPLE.min3" db demands of
                         Right (Demand vec) -> vec U.! supplierIdx `shouldBe` 1.0
@@ -104,7 +104,7 @@ spec = do
                 Nothing -> pendingWith "SAMPLE.min3 has no activity with a reference output unit"
                 Just (supplierKey, _, refUnit) -> do
                     let bogusUnit = refUnit <> "__no_conversion__"
-                        demands = M.singleton supplierKey StatedAmount{saUnit = bogusUnit, saAmount = 1.0}
+                        demands = M.singleton supplierKey (M.singleton bogusUnit 1.0)
                     case depDemandsToVector defaultUnitConfig "dep-test" db demands of
                         Right _ -> expectationFailure "expected Left for unknown unit pair"
                         Left err -> do
@@ -128,8 +128,8 @@ spec = do
                 Nothing -> pendingWith "SAMPLE.min3 has no activity with a reference output unit"
                 Just (supplierKey, supplierIdx, refUnit) -> do
                     -- Two roots: the first demands of another dep, the second of this one.
-                    let otherDep = M.singleton "some-other-db" (M.singleton supplierKey StatedAmount{saUnit = refUnit, saAmount = 7.5})
-                        thisDep = M.singleton "SAMPLE.min3" (M.singleton supplierKey StatedAmount{saUnit = refUnit, saAmount = 7.5})
+                    let otherDep = M.singleton "some-other-db" (M.singleton supplierKey (M.singleton refUnit 7.5))
+                        thisDep = M.singleton "SAMPLE.min3" (M.singleton supplierKey (M.singleton refUnit 7.5))
                     case SharedSolver.prepareDepDemandVecs defaultUnitConfig "SAMPLE.min3" db [otherDep, thisDep] of
                         Right [Demand absent, Demand present] -> do
                             U.all (== 0.0) absent `shouldBe` True

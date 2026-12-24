@@ -30,6 +30,7 @@ module Matrix (
     processScaling,
     depDemandsToVector,
     inSupplierUnit,
+    inProductUnit,
     linkConsumer,
     Solve,
     perturbABatch,
@@ -81,10 +82,11 @@ newtype Demand = Demand {unDemand :: Vector}
 -- | Final inventory vector mapping biosphere flow UUIDs to quantities.
 type Inventory = M.Map UUID Double
 
-{- | Demand a consumer DB places on one supplier, stated in the consumer's
-exchange unit (for cross-DB unit conversion).
+{- | Demand a consumer DB places on each supplier, by the unit the exchanges
+ask in: two exchanges can ask one supplier in two units, and only
+'depDemandsToVector' has the conversions to add them.
 -}
-type SupplierDemands = M.Map ProcessRef StatedAmount
+type SupplierDemands = M.Map ProcessRef (M.Map Text Double)
 
 -- | Per-dependency-DB supplier demands, keyed by source database name.
 type DepDemands = M.Map Text SupplierDemands
@@ -358,10 +360,9 @@ accumulateDepDemands db = accumulateDepDemandsWith db []
 synthesized 'CrossDBLink' records (e.g. virtual links emitted by a
 what-if substitution that re-routes a consumer to a dep-DB supplier).
 Negative 'cdlCoefficient' is allowed: it cancels a static link at the
-same supplier key because the inner 'M.unionWith mergeEntry' sums
-amounts. A 0-net entry remains in the map and becomes a zero in
-'depDemandsToVector' – silently dropped is never correct (it would
-hide a bug); a zero is.
+same supplier and unit because the inner 'M.unionWith' sums amounts. A 0-net
+entry remains in the map and becomes a zero in 'depDemandsToVector' –
+silently dropped is never correct (it would hide a bug); a zero is.
 -}
 accumulateDepDemandsWith ::
     Database ->
@@ -380,22 +381,15 @@ accumulateDepDemandsWith db extraLinks scalingVec =
                     consumerScale = scalingVec U.! consumerIdx
                     demand = cdlCoefficient link * consumerScale / normFactor
                     supplierKey = linkSupplier link
-                    entry = StatedAmount{saUnit = cdlExchangeUnit link, saAmount = demand}
+                    entry = M.singleton (cdlExchangeUnit link) demand
                  in if demand == 0
                         then acc
                         else
                             M.insertWith
-                                (M.unionWith mergeEntry)
+                                (M.unionWith (M.unionWith (+)))
                                 (cdlSourceDatabase link)
                                 (M.singleton supplierKey entry)
                                 acc
-    -- Two links hitting the same supplier should share the same exchange unit
-    -- (it's the supplier's product, and the loader converts each line into
-    -- that product's unit). Keep the first; conversion will catch any
-    -- inconsistency because depDemandsToVector converts exchangeUnit →
-    -- supplierRefUnit per entry.
-    mergeEntry :: StatedAmount -> StatedAmount -> StatedAmount
-    mergeEntry new old = new{saAmount = saAmount new + saAmount old}
 
 {- | A link's consumer in its own database, and the factor its matrix column
 is normalized by: what one unit of the consumer takes from the supplier is the
@@ -445,7 +439,7 @@ depDemandsToVector ::
     SupplierDemands ->
     Either Text Demand
 depDemandsToVector unitConfig depDbName depDb demands = do
-    converted <- traverse convertEntry (M.toList demands)
+    converted <- traverse convertEntry [(supplier, StatedAmount unit amount) | (supplier, byUnit) <- M.toList demands, (unit, amount) <- M.toList byUnit]
     let n = fromIntegral (dbActivityCount depDb) :: Int
         entries = catMaybes converted
     Right $ Demand $ U.accum (+) (U.replicate n 0.0) entries
@@ -469,35 +463,50 @@ inSupplierUnit ::
     ProcessRef ->
     StatedAmount ->
     Either Text (Maybe (ProcessId, Double))
-inSupplierUnit unitConfig depDbName depDb supplierKey StatedAmount{saUnit = exchangeUnit, saAmount = amt} =
-    case findProcessId depDb (prActivity supplierKey) (prProduct supplierKey) of
-        Nothing -> Right Nothing -- supplier absent in dep DB; drop
-        Just pid ->
-            let act = dbActivities depDb V.! fromIntegral pid
-                refExs = [ex | ex <- nonPlainExchanges act, exchangeIsReference ex, not (exchangeIsInput ex)]
-                supplierUnit = case refExs of
-                    (ex : _) -> getUnitNameForExchange (dbUnits depDb) ex
-                    [] -> ""
-                needsConversion =
-                    UnitConversion.unitKey unitConfig exchangeUnit /= UnitConversion.unitKey unitConfig supplierUnit
-                        && not (T.null exchangeUnit)
-                        && not (T.null supplierUnit)
-             in if not needsConversion
-                    then Right (Just (pid, amt))
-                    else case UnitConversion.convertUnit unitConfig exchangeUnit supplierUnit amt of
-                        Just v -> Right (Just (pid, v))
-                        Nothing ->
-                            Left $
-                                "Unknown unit conversion: \""
-                                    <> exchangeUnit
-                                    <> "\" \8594 \""
-                                    <> supplierUnit
-                                    <> "\" for supplier "
-                                    <> activityName act
-                                    <> " in database "
-                                    <> depDbName
-                                    <> " \8212 "
-                                    <> UnitConversion.missingConversion unitConfig exchangeUnit supplierUnit
+inSupplierUnit unitConfig depDbName depDb supplierKey amount =
+    traverse
+        (\pid -> (,) pid <$> inProductUnit unitConfig depDbName depDb pid amount)
+        (findProcessId depDb (prActivity supplierKey) (prProduct supplierKey))
+
+-- | An amount bought from a process, in the unit of its reference product: 'inSupplierUnit' for a process already found.
+inProductUnit ::
+    UnitConversion.UnitConfig ->
+    -- | the process's database, for error messages
+    Text ->
+    Database ->
+    ProcessId ->
+    StatedAmount ->
+    Either Text Double
+inProductUnit unitConfig dbName db pid StatedAmount{saUnit = exchangeUnit, saAmount = amt}
+    | not needsConversion = Right amt
+    | otherwise = maybe (Left unconvertible) Right (UnitConversion.convertUnit unitConfig exchangeUnit supplierUnit amt)
+  where
+    act :: Activity
+    act = dbActivities db V.! fromIntegral pid
+
+    supplierUnit :: Text
+    supplierUnit = case [ex | ex <- nonPlainExchanges act, exchangeIsReference ex, not (exchangeIsInput ex)] of
+        (ex : _) -> getUnitNameForExchange (dbUnits db) ex
+        [] -> ""
+
+    needsConversion :: Bool
+    needsConversion =
+        UnitConversion.unitKey unitConfig exchangeUnit /= UnitConversion.unitKey unitConfig supplierUnit
+            && not (T.null exchangeUnit)
+            && not (T.null supplierUnit)
+
+    unconvertible :: Text
+    unconvertible =
+        "Unknown unit conversion: \""
+            <> exchangeUnit
+            <> "\" \8594 \""
+            <> supplierUnit
+            <> "\" for supplier "
+            <> activityName act
+            <> " in database "
+            <> dbName
+            <> " \8212 "
+            <> UnitConversion.missingConversion unitConfig exchangeUnit supplierUnit
 
 {- | The direction one unit of an activity runs in, read from its reference
 product.

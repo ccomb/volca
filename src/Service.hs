@@ -37,7 +37,7 @@ import Database.Author (lineSelector)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf, cutoffsReached, gapIndexOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
-import Matrix (Demand (..), DepDemands, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
+import Matrix (Demand (..), DepDemands, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inProductUnit, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
 import qualified Matrix.Export as MatrixExport
 import Method.ChemSynonyms (ChemSynonyms, shippedChemSynonyms)
 import Method.Mapping (LongTermMode (..))
@@ -3075,7 +3075,7 @@ walkDepLevels unitCfg geographies depLookup consumer extras scf depth visited
                     , dcDemands = demands
                     , dcLinks = M.findWithDefault [] name links
                     , -- A substitution's cancelling link nets a supplier's demand to zero: not bought, not an entry.
-                      dcEntered = M.restrictKeys (M.findWithDefault M.empty name entered) (M.keysSet (M.filter ((/= 0) . saAmount) demands))
+                      dcEntered = M.restrictKeys (M.findWithDefault M.empty name entered) (M.keysSet (M.filter (any (/= 0)) demands))
                     }
                 | (name, demands) <- M.toList (accumulateDepDemandsWith (coDb consumer) extras (coScaling consumer))
                 ]
@@ -3799,7 +3799,7 @@ lives during the recursive traversal in 'goWithSubsAndDeps'.
 Classifies each sub by where its old/new suppliers live relative to
 @thisDbName@:
 
-* Case A – both in this DB: symmetric rank-1 update @[(old,+a),(new,-a)]@.
+* Case A – both in this DB: symmetric rank-1 update @[(old,+a),(new,-a')]@.
 * Case B – old in this DB, new elsewhere: asymmetric root update
   @[(old,+a)]@ plus a virtual @CrossDBLink@ routing demand @+a@ to the
   other-DB supplier.
@@ -3808,6 +3808,10 @@ Classifies each sub by where its old/new suppliers live relative to
   that cancels the existing static link.
 * Case D – both elsewhere: no matrix change; two virtual @CrossDBLink@
   entries (@-a@ on the old supplier, @+a@ on the new).
+
+The amount bought stays the same: @a'@ is @a@ in the new supplier's unit, and
+a virtual link states @a@ in the unit it was bought in, which the dependency
+converts like any other link's.
 
 Missing dep DBs, unresolved qualified PIDs, and Case-C without a matching
 static link surface as 'MatrixError' (no silent fallback – the caller
@@ -3903,9 +3907,10 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
     -- Case A: both suppliers in this DB. Symmetric rank-1 on the consumer column.
     planUpdate sub cPid (Here fromPid) (Here toPid) = do
         a <- requireTech sub cPid fromPid
+        bought <- inUnitOf toPid (soldBy fromPid a)
         Right $
             RankOneUpdate
-                [(fromIntegral fromPid, a), (fromIntegral toPid, -a)]
+                [(fromIntegral fromPid, a), (fromIntegral toPid, -bought)]
                 (atConsumer cPid)
                 []
     -- Case B: drop this-DB oldSup, route demand to other-DB newSup.
@@ -3913,7 +3918,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
     planUpdate sub cPid (Here fromPid) (Elsewhere toRef) = do
         a <- requireTech sub cPid fromPid
         let aRaw = a * activityNormalizationFactor thisDb cPid
-            newLk = virtualLinkTo cPid toRef aRaw
+            newLk = virtualLinkTo cPid toRef (soldBy fromPid aRaw)
         Right $ RankOneUpdate [(fromIntegral fromPid, a)] (atConsumer cPid) [newLk]
     -- Case C: cancel existing cross-DB link, pull new this-DB supplier.
     planUpdate sub cPid (Elsewhere fromRef) (Here toPid) = do
@@ -3921,7 +3926,8 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
         let aRaw = cdlCoefficient s
             aNorm = aRaw / activityNormalizationFactor thisDb cPid
             cancel = s{cdlCoefficient = -aRaw}
-        Right $ RankOneUpdate [(fromIntegral toPid, -aNorm)] (atConsumer cPid) [cancel]
+        bought <- inUnitOf toPid StatedAmount{saUnit = cdlExchangeUnit s, saAmount = aNorm}
+        Right $ RankOneUpdate [(fromIntegral toPid, -bought)] (atConsumer cPid) [cancel]
     -- Case D: re-route demand between two other DBs; this-DB x unchanged.
     -- Unlike Case B, the new-link coefficient is the *raw* static value,
     -- not aNorm*normFactor – we're forwarding what the cancelled link carried.
@@ -3929,7 +3935,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
         s <- requireStatic sub cPid fromRef
         let aRaw = cdlCoefficient s
             cancel = s{cdlCoefficient = -aRaw}
-            newLk = virtualLinkTo cPid toRef aRaw
+            newLk = virtualLinkTo cPid toRef StatedAmount{saUnit = cdlExchangeUnit s, saAmount = aRaw}
         Right $ RankOneUpdate [] (atConsumer cPid) [cancel, newLk]
 
     -- Global swap @from → to@ over every consumer of @from@. @from@ must
@@ -3949,13 +3955,20 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
             Elsewhere toRef -> do
                 v <- requireConsumers thisDb fromPid
                 let links =
-                        [ virtualLinkTo (fromIntegral j) toRef (a * activityNormalizationFactor thisDb (fromIntegral j))
+                        [ virtualLinkTo (fromIntegral j) toRef (soldBy fromPid (a * activityNormalizationFactor thisDb (fromIntegral j)))
                         | (j, a) <- v
                         ]
                 Right $ RankOneUpdate [(fromIntegral fromPid, 1.0)] v links
 
-    virtualLinkTo :: ProcessId -> DepRef -> Double -> CrossDBLink
+    virtualLinkTo :: ProcessId -> DepRef -> StatedAmount -> CrossDBLink
     virtualLinkTo = mkVirtualLink thisDb
+
+    -- A technosphere coefficient is in the unit of its supplier's product.
+    soldBy :: ProcessId -> Double -> StatedAmount
+    soldBy supplier = StatedAmount (fromMaybe "" (referenceProductUnit thisDb supplier))
+
+    inUnitOf :: ProcessId -> StatedAmount -> Either ServiceError Double
+    inUnitOf supplier = first MatrixError . inProductUnit unitCfg thisDbName thisDb supplier
 
     requireTech sub cPid fromPid =
         maybe (Left $ noTechLink sub cPid) Right $
@@ -4015,8 +4028,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
 {- | Build a synthesized 'CrossDBLink' for a what-if substitution targeting a
 dep-DB supplier. Mirrors the fields a real (load-time) link would have so
 'accumulateDepDemandsWith' handles it identically – including the raw→refUnit
-conversion in 'depDemandsToVector' (we set the exchange unit to the supplier's
-own reference-product unit so no conversion is needed).
+conversion in 'depDemandsToVector'.
 -}
 mkVirtualLink ::
     -- | root DB (consumer side)
@@ -4025,13 +4037,12 @@ mkVirtualLink ::
     ProcessId ->
     -- | the supplier, in its own dependency database
     DepRef ->
-    -- | raw exchange coefficient (pre-normalization)
-    Double ->
+    -- | raw exchange coefficient (pre-normalization), in the unit it was bought in
+    StatedAmount ->
     CrossDBLink
-mkVirtualLink rootDb consumerPid DepRef{drDbName = depDbName, drDb = depDb, drPid = supPid, drRef = supRef} coef =
+mkVirtualLink rootDb consumerPid DepRef{drDbName = depDbName, drDb = depDb, drPid = supPid, drRef = supRef} bought =
     let consumerRef = uncurry ProcessRef (dbProcessIdTable rootDb V.! fromIntegral consumerPid)
         supAct = dbActivities depDb V.! fromIntegral supPid
-        refUnit = maybe "" (getUnitNameForExchange (dbUnits depDb)) (L.find isReferenceOutput (nonPlainExchanges supAct))
      in CrossDBLink
             { cdlConsumerActUUID = prActivity consumerRef
             , cdlConsumerProdUUID = prProduct consumerRef
@@ -4041,8 +4052,8 @@ mkVirtualLink rootDb consumerPid DepRef{drDbName = depDbName, drDb = depDb, drPi
               cdlConsumerFlowId = UUID.nil
             , cdlSupplierActUUID = prActivity supRef
             , cdlSupplierProdUUID = prProduct supRef
-            , cdlCoefficient = coef
-            , cdlExchangeUnit = refUnit
+            , cdlCoefficient = saAmount bought
+            , cdlExchangeUnit = saUnit bought
             , cdlFlowName = activityName supAct
             , cdlLocation = activityLocation supAct
             , cdlSourceDatabase = depDbName

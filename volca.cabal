@@ -408,6 +408,7 @@ test-suite lca-tests
                      , PathToSpec
                      , ChainConsumersSpec
                      , SwapLinksSpec
+                     , SwapUnitsSpec
                      , MethodResolveSpec
                      , DefaultCollectionSpec
                      , BriefAnswersSpec
