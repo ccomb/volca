@@ -124,7 +124,6 @@ import Matrix (Demand (..), Vector, applyBiosphereMatrix, linkConsumer)
 import Method.ChemSynonyms (ChemSynonyms)
 import Method.Mapping (applyLongTermMode)
 import qualified Search.Normalize as Normalize
-import Service (matchClassifications)
 import SharedSolver (CrossDBSolution (..), DepSolverLookup, Reached (..), Weights, weightAt)
 import qualified SharedSolver
 import Types hiding (Attribution)
@@ -384,7 +383,7 @@ processAnswers geographies db (ProcessFilter c) activity =
     maybe True (`Normalize.caseInsensitiveInfixOf` activityName activity) (crName c)
         && maybe True (\pat -> any (Normalize.caseInsensitiveInfixOf pat) (referenceProductNames db activity)) (crProduct c)
         && maybe True (\pat -> locationAnswers geographies pat (activityLocation activity)) (crLocation c)
-        && matchClassifications activity (cfKept (crClassifications c))
+        && classificationsMatch (cfKept (crClassifications c)) (activityClassification activity)
         && not (any (`classificationMatches` activityClassification activity) (cfLeftOut (crClassifications c)))
 
 -- | The group of each column of a database's matrix, if it has one.

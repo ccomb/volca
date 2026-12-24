@@ -191,20 +191,6 @@ newtype NamePattern = NamePattern {unNamePattern :: Text}
 emptyFlowSearchResults :: Value
 emptyFlowSearchResults = toJSON (SearchResults ([] :: [FlowSearchResult]) 0 0 50 False 0.0)
 
-{- | Match an activity against classification filters.
-Semantics: OR within the same classification system, AND across different systems.
-This matches the documented behaviour in volca.toml classification-presets.
--}
-matchClassifications :: Activity -> [ClassificationFilter] -> Bool
-matchClassifications activity filters =
-    let groups = M.fromListWith (++) [(sys, [(val, match)]) | ClassificationFilter{clfSystem = sys, clfValue = val, clfMatch = match} <- filters]
-        matchOne v (q, match) = valueMatches match q v
-        applyGroup acc (sys, pairs) =
-            acc && case M.lookup sys (activityClassification activity) of
-                Just v -> any (matchOne v) pairs
-                Nothing -> False
-     in foldl applyGroup True (M.toList groups)
-
 -- | Domain service errors
 data ServiceError
     = InvalidUUID Text
@@ -2701,7 +2687,7 @@ collectSupplyChainEntries geographies db dbName level supplyVec scf =
             let nameOk = nameMatchesPid pid
                 locOk = maybe True (\pat -> locationAnswers geographies pat (activityLocation activity)) (afcLocation core)
                 productOk = maybe True (\pat -> any (textMatches pat) (getProductNames activity)) (afcProduct core)
-                classOk = matchClassifications activity (afcClassifications core)
+                classOk = classificationsMatch (afcClassifications core) (activityClassification activity)
              in nameOk && locOk && productOk && classOk && stays (pid, activity)
 
         qualify = nameAt level dbName db
@@ -4038,7 +4024,7 @@ getConsumers geographies db dbName processIdText cnf = do
             Nothing -> True
             Just pat -> Normalize.caseInsensitiveInfixOf pat prodName
 
-        classMatches activity = matchClassifications activity (afcClassifications core)
+        classMatches = classificationsMatch (afcClassifications core) . activityClassification
 
         stays = survivesExclusions geographies db PlaceAndWithin (afcExcluded core)
 
