@@ -5846,7 +5846,8 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
             Loader.saveCachedDatabaseWithMatrices dbName (dcPath (sdConfig staged)) fbDatabase
 
         reportProgress Info $ "  [OK] Finalized: " <> T.unpack dbName
-        pure loaded
+        -- What callers get is the database as the relink left it.
+        fromMaybe loaded . M.lookup dbName <$> readTVarIO (dmLoadedDbs manager)
 
     -- A failed relink wrote nothing, so the explicit save above must still fire.
     relinkFailed :: Text -> IO Bool

@@ -33,7 +33,7 @@ import SubstanceRegistry (Cas (..))
 import Test.Hspec
 import TestHelpers (withDataDirAt)
 
-import Config (DatabaseConfig (..), Dependencies (..), RefDataConfig (..), RefDataSource (..), declaredDepends, defaultConfig)
+import Config (DatabaseConfig (..), Dependencies (..), RefDataConfig (..), RefDataSource (..), declaredDepends, defaultConfig, dependsNames)
 import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.Edit (copyDatabase)
@@ -233,6 +233,32 @@ spec = describe "relinkDatabase strict dependency pin" $ do
             finalizeDatabase manager "consumer" >>= either (expectationFailure . show) (const (pure ()))
             loaded <- readTVarIO (dmLoadedDbs manager)
             map cdlSourceDatabase (dbCrossDBLinks (ldDatabase (loaded M.! "consumer"))) `shouldBe` ["alpha"]
+
+    it "finalizing answers with the links and the dependencies found on the way" $
+        withSystemTempDirectory "volca-finalize-answer" $ \tmp -> withDataDir tmp $ do
+            alphaDb <- buildOrFail (supplierDB 100 ["p1"])
+            consumerDb <- buildOrFail (consumerDB 300 ["p1"])
+            manager <- initDatabaseManager defaultConfig NoCache
+            addLoaded manager "alpha" alphaDb
+            let config = (consumerConfig (tmp </> "consumer-data")){dcDepends = Unsettled}
+                staged =
+                    StagedDatabase
+                        { sdSimpleDB = toSimpleDatabase consumerDb
+                        , sdConfig = config
+                        , sdMissingProducts = []
+                        , sdSelectedDeps = ["alpha"]
+                        , sdCrossDBLinks = []
+                        , sdLinkingStats = dbLinkingStats consumerDb
+                        , sdBuiltWith = dbBuiltWith consumerDb
+                        , sdCachedDB = Nothing
+                        , sdSupplierMapping = Nothing
+                        }
+            atomically $ do
+                modifyTVar' (dmAvailableDbs manager) (M.insert "consumer" config)
+                modifyTVar' (dmStagedDbs manager) (M.insert "consumer" staged)
+            answered <- finalizeDatabase manager "consumer" >>= either (fail . T.unpack) pure
+            dependsNames (dcDepends (ldConfig answered)) `shouldBe` ["alpha"]
+            map cdlSourceDatabase (dbCrossDBLinks (ldDatabase answered)) `shouldBe` ["alpha"]
 
     describe "a dependency that would close a loop" $ do
         it "is refused, naming the databases that already lead back" $
