@@ -505,7 +505,7 @@ computed env stored formula' = case formula' of
     Just formula -> case Expr.evaluate Expr.OpenLca env formula of
         Left refusal -> (stored, Refused (formula <> ": " <> Expr.describeRefusal refusal))
         Right value
-            | abs (value - stored) <= 1e-9 * max 1 (max (abs value) (abs stored)) -> (value, Agrees)
+            | Expr.agrees value stored -> (value, Agrees)
             | otherwise -> (value, Diverges stored)
 
 {- | What one of a unit is in the flow's reference unit: the unit's factor in

@@ -1739,6 +1739,7 @@ params r = case r of
         , Param "filter_unit" "string" Optional "Whole unit name, case-insensitive: \"MJ\" and \"mj\" are the same unit, \"kg\" does not match \"kgm\""
         , Param "preset" "string" Optional "Name of a classification preset (from list_presets): expanded and merged into filter_classification."
         , Param "filter_classification" "array" Optional "List of \"System=Value[:exact|:starts-with]\" strings; defaults to 'contains' mode"
+        , Param "filter_exchange_type" "string" Optional "Only for scope=direct: technosphere | biosphere | waste"
         , Param "filter_target_name" "string" Optional "Only for scope=direct on consumed products, or scope=consumption: filter by supplier name"
         , Param "filter_consumer" "string" Optional "Only for scope=consumption: case-insensitive substring on the consumer's name"
         , Param "filter_consumer_not" "string" Optional "Only for scope=consumption: comma-separated consumer-name exclude list (each item is a substring; a name containing a comma cannot be expressed)"

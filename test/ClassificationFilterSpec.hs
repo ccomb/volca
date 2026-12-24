@@ -46,7 +46,7 @@ import API.Types (
  )
 import App.Env (AppEnv (..), AppM, runApp)
 import CLI.Client (deleteSelectionBody)
-import CLI.Types (DbDeleteArgs (..))
+import CLI.Types (ClassFilter (..), DbDeleteArgs (..))
 import Config (ClassificationEntry (..), ClassificationPreset (..), DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Database (buildDatabaseWithMatrices)
 import Database.Edit (SpareChoice (..))
@@ -477,8 +477,7 @@ deleteArgs exact =
         , ddaName = Nothing
         , ddaLocation = Nothing
         , ddaProduct = Nothing
-        , ddaClassSystem = Just "category"
-        , ddaClassValue = Just "food"
+        , ddaClass = Just (ClassFilter "category" "food")
         , ddaExact = exact
         , ddaKeep = []
         , ddaExtra = []

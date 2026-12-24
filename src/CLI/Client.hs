@@ -5,6 +5,12 @@
 module CLI.Client (
     RemoteConfig (..),
     resolveRemoteConfig,
+    ClientEnv (..),
+    remoteConfig,
+    newClientManager,
+    dbPath,
+    buildQuery,
+    jsonReply,
     executeRemoteCommand,
     apiGet,
     apiPost,
@@ -24,6 +30,7 @@ import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
 import CLI.Render (renderResult)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
+import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
@@ -33,9 +40,8 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BSL
-import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (intercalate)
+import Data.List (dropWhileEnd)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -47,16 +53,20 @@ import Network.HTTP.Client (
     HttpException (..),
     HttpExceptionContent (..),
     Manager,
+    ManagerSettings (managerResponseTimeout),
     Request (method, requestBody, requestHeaders),
     RequestBody (..),
     Response,
     httpLbs,
+    newManager,
     parseRequest,
     responseBody,
     responseHeaders,
     responseStatus,
+    responseTimeoutNone,
     setQueryString,
  )
+import Network.HTTP.Client.TLS (tlsManagerSettings)
 import Network.HTTP.Types.Header (HeaderName, ResponseHeaders)
 import Network.HTTP.Types.Status (statusCode)
 import Network.HTTP.Types.URI (urlDecode)
@@ -76,26 +86,36 @@ data RemoteConfig = RemoteConfig
 -- | Resolve server URL and auth from CLI flags, env vars, and config (optional)
 resolveRemoteConfig :: GlobalOptions -> Maybe Config -> IO RemoteConfig
 resolveRemoteConfig globalOpts mbConfig = do
-    url <- case serverUrl globalOpts of
-        Just u -> return u
-        Nothing -> do
-            envUrl <- lookupEnv "VOLCA_URL"
-            case envUrl of
-                Just u -> return u
-                Nothing -> case cfgServer <$> mbConfig of
-                    -- clientHost, not scHost: that setting names the
-                    -- interfaces to accept on, and "every interface" is not
-                    -- somewhere a client can connect to.
-                    Just sc -> return $ "http://" ++ T.unpack (clientHost (scHost sc)) ++ ":" ++ show (scPort sc)
-                    Nothing -> do
-                        reportError "No server URL: use --config, --url, or VOLCA_URL"
-                        exitFailure
-    pwd <- case serverPassword globalOpts of
-        Just p -> return (Just p)
-        Nothing -> case mbConfig >>= scPassword . cfgServer of
-            Just p -> return (Just $ T.unpack p)
-            Nothing -> lookupEnv "VOLCA_PASSWORD"
-    return RemoteConfig{rcBaseUrl = url, rcAuth = pwd}
+    env <- ClientEnv <$> lookupEnv "VOLCA_URL" <*> lookupEnv "VOLCA_PASSWORD"
+    maybe (reportError "No server URL: use --config, --url, or VOLCA_URL" >> exitFailure) pure (remoteConfig env globalOpts (cfgServer <$> mbConfig))
+
+-- | What the environment says of the server to talk to.
+data ClientEnv = ClientEnv
+    { ceUrl :: Maybe String
+    , cePassword :: Maybe String
+    }
+
+-- | The server to talk to, or none when nothing names one.
+remoteConfig :: ClientEnv -> GlobalOptions -> Maybe ServerConfig -> Maybe RemoteConfig
+remoteConfig env globalOpts mServer = remote <$> (serverUrl globalOpts <|> ceUrl env <|> (configuredUrl <$> mServer))
+  where
+    remote :: String -> RemoteConfig
+    remote url =
+        RemoteConfig
+            { rcBaseUrl = dropWhileEnd (== '/') url
+            , rcAuth = serverPassword globalOpts <|> (T.unpack <$> (scPassword =<< mServer)) <|> cePassword env
+            }
+    -- clientHost, not scHost: that setting names the interfaces to accept on,
+    -- and "every interface" is not somewhere a client can connect to.
+    configuredUrl :: ServerConfig -> String
+    configuredUrl sc = "http://" ++ T.unpack (clientHost (scHost sc)) ++ ":" ++ show (scPort sc)
+
+{- | HTTP manager for client-mode commands, with the 30 s default response
+timeout lifted: the server legitimately computes for minutes before the first
+byte of a large database export or batch scoring arrives.
+-}
+newClientManager :: IO Manager
+newClientManager = newManager tlsManagerSettings{managerResponseTimeout = responseTimeoutNone}
 
 -- | Execute a CLI command via HTTP against a running server
 executeRemoteCommand :: Manager -> RemoteConfig -> GlobalOptions -> Command -> IO ()
@@ -107,19 +127,19 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             apiGet mgr rc "/api/v1/db" >>= output fmt jp
         Database (DbLoad name) ->
             -- Load endpoint takes no body; the empty object is ignored server-side.
-            apiPost mgr rc ("/api/v1/db/" ++ T.unpack name ++ "/load") (object [])
+            apiPost mgr rc (dbPath name ++ "/load") (object [])
                 >>= outputLoad fmt jp
         Database (DbUnload name) ->
-            apiPost mgr rc ("/api/v1/db/" ++ T.unpack name ++ "/unload") (object [])
+            apiPost mgr rc (dbPath name ++ "/unload") (object [])
                 >>= outputStatus fmt jp "unload"
         Database (DbUpload args) ->
             executeUpload mgr rc fmt jp "/api/v1/db/upload" args
         Database (DbDelete name) ->
-            apiDelete mgr rc ("/api/v1/db/" ++ T.unpack name) >>= output fmt jp
+            apiDelete mgr rc (dbPath name) >>= output fmt jp
         Database (DbDeleteActivities args) -> do
             -- 114 is the first engine that reads the spare choice; an older one would cut whatever was asked.
             requireEngineWire mgr rc 114 "delete-activities"
-            apiPost mgr rc ("/api/v1/db/" ++ T.unpack (ddaDb args) ++ "/delete") (deleteSelectionBody args)
+            apiPost mgr rc (dbPath (ddaDb args) ++ "/delete") (deleteSelectionBody args)
                 >>= outputStatus fmt jp "delete"
         Database (DbCopy srcName newName) ->
             -- The copy endpoint takes no body (newName is a path capture); the
@@ -127,7 +147,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             apiPost
                 mgr
                 rc
-                ("/api/v1/db/" ++ T.unpack srcName ++ "/copy/" ++ T.unpack newName)
+                (dbPath srcName ++ "/copy/" ++ segment newName)
                 (object [])
                 >>= outputStatus fmt jp "copy"
         Database (DbRelinkMapping args) -> do
@@ -141,7 +161,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                     apiPost
                         mgr
                         rc
-                        ("/api/v1/db/" ++ T.unpack (draDb args) ++ "/relink")
+                        (dbPath (draDb args) ++ "/relink")
                         (relinkMappingBody (draToDep args) csv)
                         >>= output fmt jp
         Database (DbExport args) ->
@@ -149,14 +169,14 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         Database (DbCreateActivities args) ->
             -- The file is the request body; the server owns validation, so the
             -- client forwards it rather than judging it twice.
-            postJsonFile mgr rc fmt jp ("/api/v1/db/" ++ T.unpack (dwaDb args) ++ "/activities") (dwaFile args)
+            postJsonFile mgr rc fmt jp (dbPath (dwaDb args) ++ "/activities") (dwaFile args)
         Database (DbReplaceActivity args) ->
             putJsonFile
                 mgr
                 rc
                 fmt
                 jp
-                ("/api/v1/db/" ++ T.unpack (daDb args) ++ "/activity/" ++ T.unpack (daProcessId args))
+                (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args))
                 (daFile args)
         Database (DbEditExchanges args) ->
             postJsonFile
@@ -164,14 +184,14 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                 rc
                 fmt
                 jp
-                ("/api/v1/db/" ++ T.unpack (daDb args) ++ "/activity/" ++ T.unpack (daProcessId args) ++ "/exchanges")
+                (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args) ++ "/exchanges")
                 (daFile args)
         Method McList ->
             apiGet mgr rc "/api/v1/method-collections" >>= output fmt jp
         Method (McUpload args) ->
             executeUpload mgr rc fmt jp "/api/v1/method-collections/upload" args
         Method (McDelete name) ->
-            apiDelete mgr rc ("/api/v1/method-collections/" ++ T.unpack name) >>= output fmt jp
+            apiDelete mgr rc ("/api/v1/method-collections/" ++ segment name) >>= output fmt jp
         Method (McExport args) ->
             executeRemoteMethodExport mgr rc fmt jp args
         Methods ->
@@ -184,29 +204,29 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             apiGet mgr rc "/api/v1/units" >>= output fmt jp
         Activity uuid -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid) >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid) >>= output fmt jp
         Flow flowId Nothing -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/flow/" ++ T.unpack flowId) >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/flow/" ++ segment flowId) >>= output fmt jp
         Flow flowId (Just FlowActivities) -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/flow/" ++ T.unpack flowId ++ "/activities") >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/flow/" ++ segment flowId ++ "/activities") >>= output fmt jp
         Inventory uuid -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/inventory") >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/inventory") >>= output fmt jp
         Tree uuid -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/tree") >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/tree") >>= output fmt jp
         SupplyChain uuid opts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             let qs = buildQuery (reachQuery (scReach opts) ++ [("min-quantity", show <$> scMinQuantity opts)])
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/supply-chain" ++ qs) >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/supply-chain" ++ qs) >>= output fmt jp
         Consumers uuid opts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/consumers" ++ buildQuery (reachQuery opts)) >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/consumers" ++ buildQuery (reachQuery opts)) >>= output fmt jp
         PathTo uuid (NamePart target) -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
-            apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/path-to" ++ buildQuery [("target", Just (T.unpack target))]) >>= output fmt jp
+            apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/path-to" ++ buildQuery [("target", Just (T.unpack target))]) >>= output fmt jp
         SearchActivities opts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             let qs =
@@ -231,7 +251,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         Impacts uuid lciaOpts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             target <- fetchImpactTarget mgr rc lciaOpts
-            andThen target (\t -> apiGet mgr rc (dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/impacts/" ++ impactPath t)) >>= output fmt jp
+            andThen target (\t -> apiGet mgr rc (dbPath db ++ "/activity/" ++ segment uuid ++ "/impacts/" ++ impactPath t)) >>= output fmt jp
         Contributing contributor uuid opts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             target <- fetchImpactTarget mgr rc (contribMethod opts)
@@ -239,7 +259,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         ExplainCF flowId lciaOpts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             target <- fetchImpactTarget mgr rc lciaOpts
-            andThen (target >>= oneMethod) (\m -> apiGet mgr rc (dbPath db ++ "/method/" ++ T.unpack (mrId m) ++ "/explain-cf/" ++ T.unpack flowId ++ buildQuery [("collection", Just (T.unpack (mrCollection m)))])) >>= output fmt jp
+            andThen (target >>= oneMethod) (\m -> apiGet mgr rc (dbPath db ++ "/method/" ++ segment (mrId m) ++ "/explain-cf/" ++ segment flowId ++ buildQuery [("collection", Just (T.unpack (mrCollection m)))])) >>= output fmt jp
         FlowMapping opts -> do
             db <- resolveDbName mgr rc (dbName globalOpts)
             fetchMapping mgr rc (dbPath db) opts >>= output fmt jp
@@ -334,9 +354,6 @@ impactPath :: ImpactTarget -> String
 impactPath = \case
     OneMethod r -> segment (mrCollection r) ++ "/" ++ segment (mrId r)
     WholeCollection c -> segment c
-  where
-    segment :: Text -> String
-    segment = C8.unpack . URI.urlEncode False . T.encodeUtf8
 
 -- | Fetch the loaded methods and settle what @--method@ names.
 fetchImpactTarget :: Manager -> RemoteConfig -> LCIAOptions -> IO (Either String ImpactTarget)
@@ -356,10 +373,10 @@ andThen e k = either (pure . Left) k e
 
 contributionPath :: Text -> Text -> Contributor -> ContributionOptions -> MethodRow -> String
 contributionPath db uuid contributor opts m =
-    dbPath db ++ "/activity/" ++ T.unpack uuid ++ "/" ++ segment ++ "/" ++ impactPath (OneMethod m) ++ buildQuery query
+    dbPath db ++ "/activity/" ++ segment uuid ++ "/" ++ report ++ "/" ++ impactPath (OneMethod m) ++ buildQuery query
   where
-    segment :: String
-    segment = case contributor of
+    report :: String
+    report = case contributor of
         ContributingFlows -> "contributing-flows"
         ContributingActivities -> "contributing-activities"
     query :: [(String, Maybe String)]
@@ -382,7 +399,7 @@ fetchMapping mgr rc dbRoute opts = case mappingView opts of
     route report =
         dbRoute
             ++ "/method/"
-            ++ T.unpack (mappingMethodId opts)
+            ++ segment (mappingMethodId opts)
             ++ report
             ++ buildQuery [("collection", T.unpack <$> mappingCollection opts)]
     hasFactor :: KM.KeyMap Value -> Bool
@@ -436,7 +453,11 @@ extractLoadedDbNames = parseEither go
 
 -- | Build a database-scoped API path
 dbPath :: Text -> String
-dbPath name = "/api/v1/db/" ++ T.unpack name
+dbPath name = "/api/v1/db/" ++ segment name
+
+-- | One step of a path. A name is the user's, and may hold an accent, a slash or a question mark.
+segment :: Text -> String
+segment = C8.unpack . URI.urlEncode False . T.encodeUtf8
 
 -- | JSON body for the delete-by-selection endpoint (field names match the API).
 deleteSelectionBody :: DbDeleteArgs -> Value
@@ -456,10 +477,11 @@ deleteSelectionBody args =
         , "dryRun" .= ddaDryRun args
         ]
   where
-    classifications = case (ddaClassSystem args, ddaClassValue args) of
-        (Just sys, Just val) ->
-            [object ["system" .= sys, "value" .= val, "mode" .= (if ddaExact args then "exact" else "contains" :: Text)]]
-        _ -> [] :: [Value]
+    classifications :: [Value]
+    classifications =
+        [ object ["system" .= cfSystem c, "value" .= cfValue c, "mode" .= (if ddaExact args then "exact" else "contains" :: Text)]
+        | Just c <- [ddaClass args]
+        ]
 
 -- | Stop before sending a command to a server whose engine speaks an older wire than the command needs.
 requireEngineWire :: Manager -> RemoteConfig -> Int -> String -> IO ()
@@ -509,7 +531,7 @@ executeRemoteExport mgr rc fmt jp args = do
     request <- case exportAsk wire args of
         Ask request -> pure request
         AskAlone request warning -> reportProgress Warning (T.unpack warning) >> pure request
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ T.unpack (deaDb args) ++ "/export") request
+    resp <- apiPostRaw mgr rc (dbPath (deaDb args) ++ "/export") request
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
@@ -524,7 +546,7 @@ export, against the method-collections endpoint.
 -}
 executeRemoteMethodExport :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> McExportArgs -> IO ()
 executeRemoteMethodExport mgr rc fmt jp args = do
-    resp <- apiPostRaw mgr rc ("/api/v1/method-collections/" ++ T.unpack (meaName args) ++ "/export") (object ["format" .= meaFormat args])
+    resp <- apiPostRaw mgr rc ("/api/v1/method-collections/" ++ segment (meaName args) ++ "/export") (object ["format" .= meaFormat args])
     case resp of
         Left err -> reportError err >> exitFailure
         Right r -> do
@@ -605,21 +627,7 @@ reachQuery o =
 -- | Build query string from optional parameters
 buildQuery :: [(String, Maybe String)] -> String
 buildQuery params =
-    case [(k, v) | (k, Just v) <- params] of
-        [] -> ""
-        pairs -> "?" ++ intercalate "&" [k ++ "=" ++ urlEncode v | (k, v) <- pairs]
-  where
-    urlEncode = concatMap encodeChar
-    encodeChar c
-        | isAsciiUpper c = [c]
-        | isAsciiLower c = [c]
-        | isDigit c = [c]
-        | c `elem` ("-_.~" :: String) = [c]
-        | otherwise = '%' : showHex2 (fromEnum c)
-    showHex2 n = [hexDigit (n `div` 16), hexDigit (n `mod` 16)]
-    hexDigit n
-        | n < 10 = toEnum (fromEnum '0' + n)
-        | otherwise = toEnum (fromEnum 'A' + n - 10)
+    C8.unpack (URI.renderQuery True [(T.encodeUtf8 (T.pack k), Just (T.encodeUtf8 (T.pack v))) | (k, Just v) <- params])
 
 -- | Execute an upload command (database or method collection)
 executeUpload :: Manager -> RemoteConfig -> OutputFormat -> Maybe Text -> String -> UploadArgs -> IO ()
@@ -647,14 +655,7 @@ apiUploadFile mgr rc path args = do
                         , requestBody = body
                         }
         httpLbs req1 mgr
-    case result of
-        Left e -> return $ Left (formatHttpError (rcBaseUrl rc) e)
-        Right resp ->
-            let status = statusCode (responseStatus resp)
-                respBody = responseBody resp
-             in if status >= 200 && status < 300
-                    then return $ Right $ fromMaybe (object []) (decode respBody)
-                    else return $ Left $ formatApiError status respBody
+    pure (rawOutcome rc result >>= jsonReply . responseBody)
 
 -- | Build a constant-memory streaming request body from a file on disk.
 fileRequestBody :: FilePath -> IO RequestBody
@@ -794,6 +795,12 @@ rawOutcome _ (Right resp)
   where
     status = statusCode (responseStatus resp)
 
+{- | The JSON of a successful answer. A page in front of the engine, a login for
+one, answers a success too, and so may a proxy with nothing in it.
+-}
+jsonReply :: BL.ByteString -> Either String Value
+jsonReply body = maybe (Left ("The answer is not JSON, so it is not an engine's" ++ bodyDetail body)) Right (decode body)
+
 -- | Core HTTP request helper with error handling
 apiRequest :: Manager -> RemoteConfig -> String -> String -> Maybe Value -> IO (Either String Value)
 apiRequest mgr rc reqMethod path mBody = do
@@ -809,14 +816,7 @@ apiRequest mgr rc reqMethod path mBody = do
                 Just body -> req1{requestBody = RequestBodyLBS (encode body)}
                 Nothing -> req1
         httpLbs req2 mgr
-    case result of
-        Left e -> return $ Left (formatHttpError (rcBaseUrl rc) e)
-        Right resp ->
-            let status = statusCode (responseStatus resp)
-                body = responseBody resp
-             in if status >= 200 && status < 300
-                    then return $ Right $ fromMaybe (object []) (decode body)
-                    else return $ Left $ formatApiError status body
+    pure (rawOutcome rc result >>= jsonReply . responseBody)
   where
     contentHeaders = case mBody of
         Just _ -> [("Content-Type", "application/json")]
@@ -828,6 +828,9 @@ formatHttpError baseUrl (HttpExceptionRequest _ (ConnectionFailure _)) =
     "Cannot connect to Volca server at "
         ++ baseUrl
         ++ "\nStart it with: volca --config volca.toml server"
+-- Over https the connection is the TLS library's, which throws its own refusals.
+formatHttpError baseUrl (HttpExceptionRequest _ (InternalException reason)) =
+    "Cannot reach Volca server at " ++ baseUrl ++ ": " ++ displayException reason
 formatHttpError _ (HttpExceptionRequest _ content) =
     "HTTP error: " ++ show content
 formatHttpError _ (InvalidUrlException url reason) =
@@ -842,4 +845,4 @@ formatApiError status body = "Server error (HTTP " ++ show status ++ ")" ++ body
 bodyDetail :: BL.ByteString -> String
 bodyDetail body
     | BL.null body = ""
-    | otherwise = ": " ++ BSL.unpack (BL.take 200 body)
+    | otherwise = ": " ++ T.unpack (T.decodeUtf8Lenient (BL.toStrict (BL.take 200 body)))

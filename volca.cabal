@@ -292,7 +292,6 @@ executable volca
                      , wai-app-static
                      , servant-server
                      , http-types
-                     , http-client
                      , optparse-applicative
                      , aeson
                      , directory
@@ -409,6 +408,7 @@ test-suite lca-tests
                      , PathToSpec
                      , ChainConsumersSpec
                      , SwapLinksSpec
+                     , SwapUnitsSpec
                      , MethodResolveSpec
                      , DefaultCollectionSpec
                      , BriefAnswersSpec

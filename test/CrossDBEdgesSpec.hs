@@ -124,4 +124,4 @@ spec = do
                     , dbCrossDBLinks = []
                     }
         accumulateDepDemandsWith twoKg [link] (U.singleton 1)
-            `shouldBe` M.singleton "dep" (M.singleton (linkSupplier link) StatedAmount{saUnit = "kg", saAmount = 0.5})
+            `shouldBe` M.singleton "dep" (M.singleton (linkSupplier link) (M.singleton "kg" 0.5))

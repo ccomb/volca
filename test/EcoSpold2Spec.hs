@@ -307,7 +307,8 @@ perExchangeComments = describe "per-exchange comments" $ do
 
         it "leaves out a formula thirty times a tiny stored amount" $
             withDataset (TE.encodeUtf8 (T.replace "amount=\"4.0\"" "amount=\"1e-11\"" (T.replace "fuel_input * 2 + production" "3e-10" (TE.decodeUtf8 formulaXml)))) $ \ParsedDataset{pdActivity = act} ->
-                [exchangeFormula e | e@TechnosphereExchange{techRole = Input} <- exchanges act] `shouldBe` [Nothing]
+                ([exchangeFormula e | e@TechnosphereExchange{techRole = Input} <- exchanges act], fcDivergent <$> activityFormulaCheck act)
+                    `shouldBe` ([Nothing], Just 1)
 
         it "leaves out a formula that does not give the stored amount, and keeps a line's name on its number" $
             withFormulaFixture $ \ParsedDataset{pdActivity = act} ->
