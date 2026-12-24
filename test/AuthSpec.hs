@@ -23,7 +23,10 @@ import Network.Wai (
 import Network.Wai.Internal (ResponseReceived (..))
 import Test.Hspec
 
-import API.Auth (authMiddleware, sessionCookie)
+import API.Auth (authMiddleware, headerPassword, sessionCookie)
+
+secretWord :: String
+secretWord = "s3cret"
 
 password :: ByteString
 password = "s3cret"
@@ -36,9 +39,9 @@ okApp called _req respond = do
 
 -- Run the middleware against a fabricated request and report (innerWasCalled, statusCode).
 runAuth :: Method -> ByteString -> RequestHeaders -> IO (Bool, Int)
-runAuth = runAuthUnder password
+runAuth = runAuthUnder secretWord
 
-runAuthUnder :: ByteString -> Method -> ByteString -> RequestHeaders -> IO (Bool, Int)
+runAuthUnder :: String -> Method -> ByteString -> RequestHeaders -> IO (Bool, Int)
 runAuthUnder expected m path hs = do
     let req =
             defaultRequest
@@ -129,6 +132,12 @@ spec = do
             called `shouldBe` False
             code `shouldBe` 401
 
+        it "accepts an accent in UTF-8 as in Latin-1, and no other password for one Latin-1 cannot write" $ do
+            runAuthUnder "\233t\233" "GET" "/api/v1/db" (bearerHeader "\195\169t\195\169") `shouldReturn` (True, 200)
+            runAuthUnder "\233t\233" "GET" "/api/v1/db" (bearerHeader "\233t\233") `shouldReturn` (True, 200)
+            runAuthUnder "\339uf" "GET" "/api/v1/db" (bearerHeader (headerPassword "\339uf")) `shouldReturn` (True, 200)
+            runAuthUnder "\339uf" "GET" "/api/v1/db" (bearerHeader "Suf") `shouldReturn` (False, 401)
+
         it "rejects lowercase 'bearer' scheme (prefix match is case-sensitive)" $ do
             (called, code) <- runAuth "GET" "/api/v1/db" [(hAuthorization, "bearer " <> password)]
             called `shouldBe` False
@@ -170,9 +179,9 @@ spec = do
             code `shouldBe` 200
 
         it "accepts the cookie a login gives, whatever the password holds" $
-            forM_ ["s3cret", "semi;colon", "two words", "100%25", "a+b=c", "\233t\233", " \"quoted\" "] $ \secret -> do
+            forM_ ["s3cret", "semi;colon", "two words", "100%25", "a+b=c", "\233t\233", "\339uf", " \"quoted\" "] $ \secret -> do
                 let given = takeWhile (/= ';') (sessionCookie secret)
-                runAuthUnder (C8.pack secret) "GET" "/api/v1/db" (cookieHeader (C8.pack given)) `shouldReturn` (True, 200)
+                runAuthUnder secret "GET" "/api/v1/db" (cookieHeader (C8.pack given)) `shouldReturn` (True, 200)
 
         it "rejects a wrong cookie value" $ do
             (called, code) <- runAuth "GET" "/api/v1/db" (cookieHeader "volca_session=wrong")
@@ -216,7 +225,7 @@ spec = do
                     }
         let captureRejection = do
                 respVar <- newIORef Nothing
-                _ <- authMiddleware password (\_ _ -> error "inner must not run") mkReq $ \resp -> do
+                _ <- authMiddleware secretWord (\_ _ -> error "inner must not run") mkReq $ \resp -> do
                     writeIORef respVar (Just resp)
                     pure ResponseReceived
                 readIORef respVar >>= maybe (error "no response") pure

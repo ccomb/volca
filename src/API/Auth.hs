@@ -2,6 +2,7 @@
 
 module API.Auth (
     authMiddleware,
+    headerPassword,
     parseCookieValue,
     sessionCookie,
 ) where
@@ -10,6 +11,9 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as C8
+import Data.Maybe (catMaybes)
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as T
 import Network.HTTP.Types.Header (hAuthorization, hContentType)
 import Network.HTTP.Types.Status (status401)
 import Network.HTTP.Types.URI (urlDecode, urlEncode)
@@ -20,7 +24,7 @@ Skips auth for POST /api/v1/auth (login endpoint)
 Checks: 1) volca_session cookie  2) Bearer token  3) Basic auth password
 Returns plain 401 with JSON body (no WWW-Authenticate header, so no browser dialog)
 -}
-authMiddleware :: ByteString -> Middleware
+authMiddleware :: String -> Middleware
 authMiddleware expectedPassword app req respond =
     let path = rawPathInfo req
         -- @/mcp@ reaches the same operations as the REST API, and on a
@@ -42,24 +46,31 @@ authMiddleware expectedPassword app req respond =
             "{\"error\":\"unauthorized\"}"
 
 -- | Check if request is authenticated via cookie, Bearer, or Basic auth
-isAuthenticated :: ByteString -> Request -> Bool
+isAuthenticated :: String -> Request -> Bool
 isAuthenticated expectedPassword req =
-    checkCookie expectedPassword req
-        || checkBearer expectedPassword req
-        || checkBasic expectedPassword req
+    any (`elem` [utf8Password expectedPassword, headerPassword expectedPassword]) (catMaybes [cookiePassword req, bearerToken req, basicPassword req])
+
+utf8Password :: String -> ByteString
+utf8Password = T.encodeUtf8 . T.pack
+
+{- | How a client writes a password in a header: Latin-1, as the HTTP libraries
+do and as every engine reads it, or UTF-8 when it holds a character Latin-1
+lacks.
+-}
+headerPassword :: String -> ByteString
+headerPassword password
+    | all (< '\256') password = C8.pack password
+    | otherwise = utf8Password password
 
 {- | The cookie a login answers with. The password is percent-encoded: a cookie
 ends at the first semicolon, and holds neither spaces nor accents.
 -}
 sessionCookie :: String -> String
-sessionCookie password = "volca_session=" ++ C8.unpack (urlEncode True (C8.pack password)) ++ "; Path=/; HttpOnly; SameSite=Strict"
+sessionCookie password = "volca_session=" ++ C8.unpack (urlEncode True (utf8Password password)) ++ "; Path=/; HttpOnly; SameSite=Strict"
 
--- | Check volca_session cookie
-checkCookie :: ByteString -> Request -> Bool
-checkCookie expectedPassword req =
-    case lookup "Cookie" (requestHeaders req) of
-        Just cookieHeader -> (urlDecode False <$> parseCookieValue "volca_session" cookieHeader) == Just expectedPassword
-        Nothing -> False
+-- | The password of the volca_session cookie
+cookiePassword :: Request -> Maybe ByteString
+cookiePassword req = urlDecode False <$> (parseCookieValue "volca_session" =<< lookup "Cookie" (requestHeaders req))
 
 {- | Parse a specific cookie value from a Cookie header
 Cookie header format: "name1=value1; name2=value2"
@@ -76,25 +87,13 @@ parseCookieValue name header =
                 _ -> findCookie ps
      in findCookie pairs
 
--- | Check Authorization: Bearer <token>
-checkBearer :: ByteString -> Request -> Bool
-checkBearer expectedPassword req =
-    case lookup hAuthorization (requestHeaders req) of
-        Just authHeader ->
-            case BS.stripPrefix "Bearer " authHeader of
-                Just token -> token == expectedPassword
-                Nothing -> False
-        Nothing -> False
+-- | Authorization: Bearer <token>
+bearerToken :: Request -> Maybe ByteString
+bearerToken req = BS.stripPrefix "Bearer " =<< lookup hAuthorization (requestHeaders req)
 
--- | Check Authorization: Basic <base64(user:pass)> (backward compat)
-checkBasic :: ByteString -> Request -> Bool
-checkBasic expectedPassword req =
-    case lookup hAuthorization (requestHeaders req) of
-        Just authHeader ->
-            case parseBasicAuth authHeader of
-                Just providedPassword -> providedPassword == expectedPassword
-                Nothing -> False
-        Nothing -> False
+-- | Authorization: Basic <base64(user:pass)> (backward compat)
+basicPassword :: Request -> Maybe ByteString
+basicPassword req = parseBasicAuth =<< lookup hAuthorization (requestHeaders req)
 
 {- | Parse HTTP Basic Auth header
 Format: "Basic base64(username:password)" (RFC 7617)
