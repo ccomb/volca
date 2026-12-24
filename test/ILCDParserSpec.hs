@@ -825,6 +825,9 @@ spec = do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     let suppliers db = [fmap UUID.toText link | wall <- M.elems (sdbActivities db), activityName wall == "Wall", TechnosphereExchange{techRole = Input, techActivityLinkId = link} <- exchanges wall]
                     fmap suppliers result `shouldBe` Right [Just "bbbbbbbb-0000-0000-0000-000000000002", Nothing, Nothing, Nothing, Nothing]
+                    -- Nothing says what a flow without a description is counted in, a kilogram no more than another unit.
+                    let unitsOf db = [(activityName act, activityUnit act) | act <- M.elems (sdbActivities db), activityName act `elem` ["Brick works", "Wall"]]
+                    fmap unitsOf result `shouldBe` Right [("Brick works", "unknown"), ("Wall", "kg")]
                 said `shouldBe` ["[WARN] 9 exchanges point at a flow the package does not describe, and are read as products without a name; the first, Brick works, exchange 0"]
 
         it "refuses a method cut after its first factor" $

@@ -1548,7 +1548,8 @@ buildActivity flowInfoMap techFlowDB bioFlowDB wasteFlowDB unitDB p =
 
     -- The unit of the reference flow, whichever table holds it: a product, a
     -- waste a treatment takes or gives out, or an elementary flow.
-    refUnit = maybe "kg" unitName (findRefExchange p >>= \re -> M.lookup (unitOf (ierFlowRef re)) unitDB)
+    -- Where the package does not describe that flow, nothing says its unit.
+    refUnit = maybe "unknown" unitName (findRefExchange p >>= \re -> M.lookup (unitOf (ierFlowRef re)) unitDB)
 
     unitOf :: UUID -> UUID
     unitOf flow =

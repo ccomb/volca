@@ -796,6 +796,9 @@ History of manual bumps:
 - 125: an EcoSpold 2 or openLCA formula is judged against its stored amount
      with no floor under the difference, so the count of divergent ones grows.
      Nothing changes type.
+- 126: an ILCD process whose reference flow the package does not describe has
+     an unknown unit, where it had a kilogram nothing states. Nothing changes
+     type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -803,7 +806,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 125
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 126
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
