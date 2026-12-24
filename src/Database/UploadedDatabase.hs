@@ -221,9 +221,9 @@ data AtStart = LoadAtStart | LeaveAtStart
     deriving (Show, Eq)
 
 {- | Read the @meta.toml@ of a reference table. What it does not say is nothing,
-and so is everything when there is no file or it cannot be read: the table is
-still served, under the name of its folder, and the log says when the file
-cannot be read.
+and so is everything when there is no file: the table is still served, under
+the name of its folder. A file that cannot be read says nothing either, but
+leaves the table unloaded, which the log says.
 -}
 readTableMeta :: FilePath -> IO TableMeta
 readTableMeta dir =
