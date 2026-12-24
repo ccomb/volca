@@ -1856,6 +1856,14 @@ mkActivitySummary db processId activity =
             , prsBlockProducts = sbProducts block
             }
 
+{- | The summary of the process a supply chain starts from, its product and unit
+named as its functional unit names them, so never left blank.
+-}
+rootSummary :: Database -> ProcessId -> Activity -> ActivitySummary
+rootSummary db processId activity = (mkActivitySummary db processId activity){prsProductName = fuProduct unit, prsProductUnit = fuUnit unit}
+  where
+    unit = functionalUnitIn db activity
+
 {- | Placeholder summary surfaced when the products index points at a
 ProcessId that no longer resolves to an Activity. Carries the raw pid so the
 consumer can debug, rather than silently dropping the entry.
@@ -2771,7 +2779,6 @@ buildSupplyChainFromScalingVector ::
     SupplyChainResponse
 buildSupplyChainFromScalingVector geographies db dbName processId supplyVec scf =
     let rootActivity = dbActivities db V.! fromIntegral processId
-        rootRefAmount = getReferenceProductAmount rootActivity
         Collected amounts entries edges _ =
             countConsumers
                 ( settled (processIdToText db processId) scf $
@@ -2783,28 +2790,8 @@ buildSupplyChainFromScalingVector geographies db dbName processId supplyVec scf 
                         supplyVec
                         scf
                 )
-        rootBlock = sourceBlockOf db processId
-        rootSummary =
-            ActivitySummary
-                { prsProcessId = processIdToText db processId
-                , prsActivityName = activityName rootActivity
-                , prsLocation = activityLocation rootActivity
-                , prsProductName =
-                    fromMaybe
-                        (activityName rootActivity)
-                        (getReferenceProductName (dbTechFlows db) rootActivity)
-                , prsProductAmount = rootRefAmount
-                , prsProductUnit = activityUnit rootActivity
-                , prsAllocationPercent = dsPercent <$> activityReferenceShare rootActivity
-                , prsAllocationBy = dsBy =<< activityReferenceShare rootActivity
-                , prsAllocationFormula = dsFormula =<< activityReferenceShare rootActivity
-                , prsMassAllocationPercent = Nothing
-                , prsNativeType = activityNativeType rootActivity
-                , prsBlock = sbName rootBlock
-                , prsBlockProducts = sbProducts rootBlock
-                }
      in SupplyChainResponse
-            { scrRoot = rootSummary
+            { scrRoot = rootSummary db processId rootActivity
             , scrFunctionalUnit = functionalUnitIn db rootActivity
             , scrTotalActivities = M.size amounts
             , scrFilteredActivities = length entries
@@ -2865,27 +2852,6 @@ supplyChainWithCutoffs ::
     IO (Either ServiceError (SupplyChainResponse, Cutoffs))
 supplyChainWithCutoffs unitCfg geographies depLookup indexFor rootDb rootDbName rootPid root scf = do
     let rootActivity = dbActivities rootDb V.! fromIntegral rootPid
-        rootRefAmount = getReferenceProductAmount rootActivity
-        rootBlock = sourceBlockOf rootDb rootPid
-        rootSummary =
-            ActivitySummary
-                { prsProcessId = processIdToText rootDb rootPid
-                , prsActivityName = activityName rootActivity
-                , prsLocation = activityLocation rootActivity
-                , prsProductName =
-                    fromMaybe
-                        (activityName rootActivity)
-                        (getReferenceProductName (dbTechFlows rootDb) rootActivity)
-                , prsProductAmount = rootRefAmount
-                , prsProductUnit = activityUnit rootActivity
-                , prsAllocationPercent = dsPercent <$> activityReferenceShare rootActivity
-                , prsAllocationBy = dsBy =<< activityReferenceShare rootActivity
-                , prsAllocationFormula = dsFormula =<< activityReferenceShare rootActivity
-                , prsMassAllocationPercent = Nothing
-                , prsNativeType = activityNativeType rootActivity
-                , prsBlock = sbName rootBlock
-                , prsBlockProducts = sbProducts rootBlock
-                }
     eChain <- collectChain unitCfg geographies depLookup rootDb rootDbName rootPid root scf
     case eChain of
         Left err -> pure (Left err)
@@ -2893,7 +2859,7 @@ supplyChainWithCutoffs unitCfg geographies depLookup indexFor rootDb rootDbName 
             cutoffs <- cutoffsOf indexFor (refusingFor rootDbName scf) reached
             let response =
                     SupplyChainResponse
-                        { scrRoot = rootSummary
+                        { scrRoot = rootSummary rootDb rootPid rootActivity
                         , scrFunctionalUnit = functionalUnitIn rootDb rootActivity
                         , scrTotalActivities = M.size amounts
                         , scrFilteredActivities = length entries
@@ -3206,11 +3172,6 @@ bfsToPattern from matches adj = go (Empty |> from) (M.singleton from from)
     reconstruct n ps
         | n == from = [n]
         | otherwise = reconstruct (ps M.! n) ps ++ [n]
-
--- | Get reference product amount for an activity (defaults to 1.0)
-getReferenceProductAmount :: Activity -> Double
-getReferenceProductAmount activity =
-    maybe 1.0 exchangeAmount (L.find exchangeIsReference (nonPlainExchanges activity))
 
 {- | Run sensitivity analysis on a process: compute the baseline scaling
 vector @x₀@ once, then resolve every 'Perturbation' to a (consumer column,

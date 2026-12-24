@@ -46,6 +46,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 
+import Matrix.Export (escapeCsvField)
 import Method.SimaProScoring (DamageCategory (..), NormWeightSet (..), SimaProBlocks (..), toSimaProBlocks)
 import Method.Types (
     Compartment (..),
@@ -54,7 +55,7 @@ import Method.Types (
     MethodCF (..),
     MethodCollection (..),
  )
-import SimaPro.Writer (WriterConfig, escapeField, formatAmount, headerLines)
+import SimaPro.Writer (WriterConfig, formatAmount, headerLines)
 import SubstanceRegistry (statedCas)
 
 {- | Serialize a 'MethodCollection' to SimaPro method CSV bytes (UTF-8, CRLF),
@@ -179,7 +180,7 @@ crlf = "\r\n"
 
 -- | Join fields with the semicolon delimiter (each escaped).
 spRow :: [Text] -> Text
-spRow = T.intercalate ";" . map escapeField
+spRow = T.intercalate ";" . map escapeCsvField
 
 -- | The pinned header block with the @{methods}@ file-type line.
 header :: WriterConfig -> [Text]

@@ -19,6 +19,7 @@ module EcoSpold.Common (
     docSection,
     joinParts,
     showFFloatTrim,
+    formatDouble,
     deducedPriceProperty,
     Period (..),
     statedPeriod,
@@ -295,6 +296,19 @@ showFFloatTrim d =
             let trimmed = reverse (dropWhile (== '0') (reverse fracPart))
              in intPart <> "." <> (if null trimmed then "0" else trimmed)
         (intPart, _) -> intPart <> ".0"
+
+{- | An amount as the EcoSpold and ILCD writers put it in a file: 'showFFloatTrim',
+with a negative zero written @0.0@.
+
+A non-finite value renders as its (non-parseable) @"NaN"@/@"Infinity"@ form, so a
+re-import fails loudly rather than reading @0@. The writers' export guards refuse
+it before it gets here.
+-}
+formatDouble :: Double -> Text
+formatDouble x
+    | isNaN x || isInfinite x = T.pack (show x)
+    | x == 0 = "0.0"
+    | otherwise = T.pack (showFFloatTrim x)
 
 {- | The name an EcoSpold 2 @\<property\>@ carries for a price deduced from a
 declared share, beside the @price@ ecoinvent writes for one stated in money.

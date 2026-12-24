@@ -109,6 +109,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Database.ActivityEntry (EntryText (..), entryKey, entryText, statedEntries, withoutEntries)
+import Database.Allocation (isAvoidedProduct, isCoproduct)
 import Database.ExportNote (ExportNote, NoteLevel (..), changed, itemized)
 
 import Amount (readAmount)
@@ -633,26 +634,12 @@ orderedExchanges exchangeOf db exs = concatMap (sortOn (sortKey . exchangeOf)) g
     wastes = filter (isWaste . exchangeOf) exs
     sortKey ex = (flowNameOf db ex, exchangeFlowId ex)
 
-isCoproduct :: Exchange -> Bool
-isCoproduct = \case
-    TechnosphereExchange{techRole = Coproduct} -> True
-    TechnosphereExchange{} -> False
-    BiosphereExchange{} -> False
-    WasteExchange{} -> False
-
 {- | Ordinary technosphere inputs only. 'ReferenceInput' is intentionally
 excluded: it already belongs to the reference group ('exchangeIsReference'),
 so matching it here too would emit the exchange twice – double-counting its
 coefficient when the workbook is re-imported and duplicate (i,j) entries are
 summed. Each role thus lands in exactly one group.
 -}
-isAvoidedProduct :: Exchange -> Bool
-isAvoidedProduct = \case
-    TechnosphereExchange{techRole = AvoidedProduct} -> True
-    TechnosphereExchange{} -> False
-    BiosphereExchange{} -> False
-    WasteExchange{} -> False
-
 isTechInput :: Exchange -> Bool
 isTechInput = \case
     TechnosphereExchange{techRole = Input} -> True

@@ -44,6 +44,7 @@ import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.Loader (defaultLoadOptions, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
+import Matrix.Export (escapeCsvField)
 import Method.Types (buildCompartmentMapFromCSV)
 import PackedLines (pack)
 import SimaPro.Parser (SimaProFile (..), parseSimaProCSV)
@@ -51,7 +52,6 @@ import SimaPro.Writer (
     WriterConfig (..),
     checkSimaProExportable,
     defaultWriterConfig,
-    escapeField,
     formatAmount,
     inSimaProWords,
     serializeSimaProCSV,
@@ -473,10 +473,10 @@ spec = describe "SimaPro.Writer round-trip" $ do
         formatAmount 20.53 `shouldBe` "20.53"
         formatAmount (-1.5) `shouldBe` "-1.5"
 
-    it "(pure) escapeField quotes only when needed" $ do
-        escapeField "Butter" `shouldBe` "Butter"
-        escapeField "a;b" `shouldBe` "\"a;b\""
-        escapeField "say \"hi\"" `shouldBe` "\"say \"\"hi\"\"\""
+    it "(pure) escapeCsvField quotes only when needed" $ do
+        escapeCsvField "Butter" `shouldBe` "Butter"
+        escapeCsvField "a;b" `shouldBe` "\"a;b\""
+        escapeCsvField "say \"hi\"" `shouldBe` "\"say \"\"hi\"\"\""
 
     it "produces a parseable CSV with the pinned header" $ do
         original <- parseBytes fixtureCSV

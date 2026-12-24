@@ -108,7 +108,6 @@ module ILCD.Writer (
     exportedFlows,
 
     -- * Pure helpers (exported for testing)
-    formatDouble,
     ilcdProcessUUID,
     sharedActivityUUIDs,
     splitWarnings,
@@ -148,7 +147,7 @@ import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), 
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
-import EcoSpold.Common (escapeXml, escapeXmlAttr, showFFloatTrim)
+import EcoSpold.Common (escapeXml, escapeXmlAttr, formatDouble)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.DataQualityRating (RatingWord (..), WrittenRating (..), ratingNamespace, ratingWord, writtenRatings)
@@ -2174,21 +2173,6 @@ attrOnlyOpen tag attrs = "        <" <> tag <> attrsText attrs <> ">"
 
 attrsText :: [(Text, Text)] -> Text
 attrsText = T.concat . map (\(k, v) -> " " <> k <> "=\"" <> escapeXmlAttr v <> "\"")
-
-{- | Canonical 'Double' formatting via the shared 'showFFloatTrim' (fixed-point,
-never scientific), the exact inverse of 'Amount.readAmount': every finite amount
-round-trips through that correctly-rounded reader. 'checkILCDExportable' rejects
-any amount that does not re-parse, which now leaves only the non-finite. A
-non-finite value renders as its (non-parseable)
-@"NaN"@/@"Infinity"@ form so a bad re-import fails loudly rather than silently
-reading @0@; the guard rejects non-finite amounts first. Negative zero is
-normalised to @0.0@.
--}
-formatDouble :: Double -> Text
-formatDouble x
-    | isNaN x || isInfinite x = T.pack (show x)
-    | x == 0 = "0.0"
-    | otherwise = T.pack (showFFloatTrim x)
 
 --------------------------------------------------------------------------------
 -- UUID rendering

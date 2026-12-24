@@ -57,7 +57,7 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 
-import ILCD.Writer (formatDouble)
+import EcoSpold.Common (formatDouble)
 import Method.Mapping (
     BuildProvenance (..),
     CF (..),

@@ -26,7 +26,7 @@ Determinism is the contract, matching the other method writers:
 * factors within a method are emitted in a fixed key order;
 * one flow file per UUID (the export refuses a collection where one UUID carries
   two different flow definitions – 'checkIlcdMethodExportable');
-* every 'Double' is formatted through 'ILCD.Writer.formatDouble', the exact
+* every 'Double' is formatted through 'EcoSpold.Common.formatDouble', the exact
   inverse of the correctly-rounded 'Amount.readAmount' the reader now uses, so
   every finite factor value round-trips and a re-export is byte-identical.
 
@@ -65,8 +65,7 @@ import qualified Data.Text.Encoding as TE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 
-import EcoSpold.Common (escapeXml)
-import ILCD.Writer (formatDouble)
+import EcoSpold.Common (escapeXml, formatDouble)
 import Method.FlowResolver (parseCompartment)
 import Method.Types
 import SubstanceRegistry (Cas, statedCas)

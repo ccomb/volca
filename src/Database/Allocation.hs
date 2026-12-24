@@ -37,6 +37,7 @@ module Database.Allocation (
     asAllocated,
     asReference,
     isCoproduct,
+    isAvoidedProduct,
     keptWhole,
     productsMade,
     producerCandidatesBy,
@@ -815,6 +816,13 @@ producerCandidatesBy activityOf processes key@(activity, flow)
 isCoproduct :: Exchange -> Bool
 isCoproduct ex = case ex of
     TechnosphereExchange{techRole = role} -> role == Coproduct
+    BiosphereExchange{} -> False
+    WasteExchange{} -> False
+
+-- | A substitution, which a source credits to the process rather than makes.
+isAvoidedProduct :: Exchange -> Bool
+isAvoidedProduct ex = case ex of
+    TechnosphereExchange{techRole = role} -> role == AvoidedProduct
     BiosphereExchange{} -> False
     WasteExchange{} -> False
 
