@@ -2528,7 +2528,7 @@ uploadMethodFiles dbManager uploadDir name mDescription uploadResult = do
             True
             "Method uploaded successfully"
             (Just $ urSlug uploadResult)
-            (Just $ formatToText $ urFormat uploadResult)
+            (Just $ formatToText methodFormat)
             []
             Nothing
 

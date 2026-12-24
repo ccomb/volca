@@ -19,15 +19,34 @@ import System.IO (IOMode (WriteMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import API.DatabaseHandlers (formatToText)
-import Config (MethodConfig (..), MethodOrigin (..))
+import API.DatabaseHandlers (formatToText, uploadMethodHandler)
+import API.Types (UploadChunk (..), UploadResponse (..))
+import App.Env (AppEnv (..), runApp)
+import Config (MethodConfig (..), MethodOrigin (..), defaultConfig)
 import Data.VisibleFiles (listDirectoryRecursive)
-import Database.Manager (CachePolicy (..), loadMethodCollectionFromConfig)
+import Database.Manager (CachePolicy (..), DatabaseManager, initDatabaseManager, loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
 import Method.Types (Method (..), MethodCF (..), mcMethods)
 import Progress (LogLine (llText), getLogLines)
+import Servant (ServerError (..), runHandler)
+import Servant.Types.SourceT (source)
+import TestHelpers (withScratchDataDir)
 import Zip (zipFiles)
+
+envOf :: DatabaseManager -> AppEnv
+envOf manager =
+    AppEnv
+        { aeDbManager = manager
+        , aeMaxTreeDepth = 5
+        , aePassword = Nothing
+        , aeHostingConfig = Nothing
+        , aeClassificationPresets = []
+        , aeDataVersion = Nothing
+        , aeUsageLog = Nothing
+        , aeReader = Nothing
+        , aeAuthor = Nothing
+        }
 
 {- | A minimal, hand-written openLCA ImpactCategory JSON-LD document.
 One impact factor is enough to assert the full pipeline parses correctly.
@@ -222,6 +241,12 @@ spec = do
                 found `shouldBe` methodDir
                 detectMethodFormat found `shouldReturn` ILCDProcess
                 formatDisplayText ILCDProcess `shouldBe` "ILCD"
+                -- The answer to the upload names the format the collection is kept under.
+                let sent = either (error . T.unpack) BL.toStrict (zipFiles [("ILCD/lciamethods/climate.xml", BL.toStrict miniLciaMethodXml), ("other/factors.xlsx", "PK stub")])
+                withScratchDataDir $ do
+                    env <- envOf <$> initDatabaseManager defaultConfig NoCache
+                    answer <- runHandler (runApp env (uploadMethodHandler (Just "climate") Nothing Nothing (source [UploadChunk sent])))
+                    either (Left . errBody) (Right . uprFormat) answer `shouldBe` Right (Just "ilcd")
 
     describe "detectMethodFormat when nothing matches" $ do
         it "does not read a non-SimaPro CSV sitting next to the method files as SimaPro" $
