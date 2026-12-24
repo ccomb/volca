@@ -175,8 +175,7 @@ data DbDeleteArgs = DbDeleteArgs
     , ddaName :: Maybe Text
     , ddaLocation :: Maybe Text
     , ddaProduct :: Maybe Text
-    , ddaClassSystem :: Maybe Text
-    , ddaClassValue :: Maybe Text
+    , ddaClass :: Maybe ClassFilter -- @--class-system@ and @--class-value@, given together or not at all
     , ddaExact :: Bool
     , ddaKeep :: [Text]
     , ddaExtra :: [Text]
@@ -185,6 +184,13 @@ data DbDeleteArgs = DbDeleteArgs
     , ddaExcludeLocation :: [Text] -- Places whose processes the delete leaves out (@--exclude-location@)
     , ddaSpare :: SpareChoice -- @--spare-suppliers@ or @--cut-suppliers@, one of the two
     , ddaDryRun :: Bool -- Report what would go and what would be spared, and change nothing (@--dry-run@)
+    }
+    deriving (Eq, Show, Generic)
+
+-- | A classification to filter on. One half filters nothing, which a delete would read as every process.
+data ClassFilter = ClassFilter
+    { cfSystem :: Text
+    , cfValue :: Text
     }
     deriving (Eq, Show, Generic)
 
