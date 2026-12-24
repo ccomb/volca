@@ -116,6 +116,7 @@ module Method.Mapping (
     statedPlaceFactors,
     statedPlacesUnnamed,
     placedFactors,
+    PlaceRead (..),
     factorsByPlace,
     placeChain,
     expandProxyEdges,
@@ -163,7 +164,7 @@ import Data.List (partition, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.STRef (modifySTRef', newSTRef, readSTRef)
 import qualified Data.Set as S
@@ -1838,9 +1839,22 @@ locatedFactors tables flow = factorsOf (bfId flow) (mtRegionalizedCF tables) <|>
         mfilter (not . M.null) $
             asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
 
--- | Every factor a flow may meet by where it occurs, at its process's place or at the one its line states.
-factorsByPlace :: MethodTables -> BiosphereFlow -> [CF]
-factorsByPlace tables flow = foldMap M.elems (catMaybes [locatedFactors tables flow, factorsOf (bfId flow) (mtStatedPlaceCF tables)])
+-- | Which place a score reads a factor written by place at.
+data PlaceRead
+    = -- | The one the flow occurs at: its line's when it states one, its process's otherwise.
+      WhereItOccurs
+    | -- | The one the flow's line states, never its process's ('mtStatedPlaceCF').
+      WhereItsLineSays
+    deriving (Eq, Ord, Show)
+
+-- | Every factor written by place that a score may read for a flow.
+factorsByPlace :: MethodTables -> BiosphereFlow -> [(PlaceRead, CF)]
+factorsByPlace tables flow =
+    readAt WhereItOccurs (locatedFactors tables flow)
+        ++ readAt WhereItsLineSays (factorsOf (bfId flow) (mtStatedPlaceCF tables))
+  where
+    readAt :: PlaceRead -> Maybe (M.Map Location CF) -> [(PlaceRead, CF)]
+    readAt place = map (place,) . foldMap M.elems
 
 {- | A method line as a table holds it: its factor, and which database flow the
 build resolved it to.

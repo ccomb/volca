@@ -2925,7 +2925,7 @@ explainCFToAPI db method flow explanation =
         , ecrExplanation = Explain.renderExplanation explanation
         , ecrMatch = matchAPI resolution
         , ecrStepsTried = map stepAPI (Explain.ceTrail explanation)
-        , ecrRegionalFactorCount = Explain.regionalCFCount (Explain.ceByPlace explanation)
+        , ecrRegionalFactorCount = length (Explain.cePlaced explanation)
         }
   where
     resolution = Explain.ceResolution explanation

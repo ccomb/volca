@@ -17,7 +17,7 @@ import Test.Hspec
 import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
-import Method.Explain (ByPlace (..), CFExplanation (..), CFResolution (..), explainFlowCF)
+import Method.Explain (CFExplanation (..), CFResolution (..), explainFlowCF)
 import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
 import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..))
 import SubstanceRegistry (CASNumber, readCas, validCas)
@@ -170,5 +170,5 @@ spec = describe "EF's generic water resource with the shipped registry" $ do
                 [cfValue <$> M.lookup (bfId f, Location "FR") (mtRegionalizedCF tables) | f <- flows]
                     `shouldBe` [Just 10.0, Nothing, Just (-10.0), Nothing]
                 map (factorOf tables) flows `shouldBe` [Just 42.95, Nothing, Just (-42.95), Nothing]
-                [(ceResolution e, ceByPlace e) | f <- [seaRelease, vapour], let e = explainFlowCF defaultUnitConfig M.empty tables (bfId f) f]
-                    `shouldBe` [(Uncharacterized, NotByPlace), (Uncharacterized, NotByPlace)]
+                [(ceResolution e, cePlaced e) | f <- [seaRelease, vapour], let e = explainFlowCF defaultUnitConfig M.empty tables (bfId f) f]
+                    `shouldBe` [(Uncharacterized, []), (Uncharacterized, [])]

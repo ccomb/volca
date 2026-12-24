@@ -22,16 +22,15 @@ Two design rules hold the module together.
 
 Scope: this explains the broadcast cascade, the path 'Method.Mapping.mtBroadcast'
 bakes in. Factors written by place need a place to be read at, which a per-flow
-question does not carry; 'ByPlace' says the flow has some, read from the tables
-a score reads, rather than passing over them in silence.
+question does not carry; 'cePlaced' lists them, read from the tables a score
+reads, rather than passing over them in silence.
 -}
 module Method.Explain (
     -- * The answer
     CFExplanation (..),
     CFResolution (..),
     CFMatch (..),
-    ByPlace (..),
-    regionalCFCount,
+    PlacedFactor (..),
     explainFlowCF,
 
     -- * The rungs that were tried
@@ -55,6 +54,7 @@ module Method.Explain (
 
 import Data.Containers.ListUtils (nubOrd)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust, mapMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -69,6 +69,7 @@ import Method.Mapping (
     LoanDeclined (..),
     MatchStrategy (..),
     MethodTables (..),
+    PlaceRead (..),
     RefusalReason (..),
     RungId (..),
     RungOutcome (..),
@@ -128,28 +129,20 @@ data StepTried = StepTried
     }
     deriving (Eq, Show)
 
--- | What the factors a category writes by place make of a flow, wherever it occurs.
-data ByPlace
-    = -- | The category writes none for this flow.
-      NotByPlace
-    | -- | How many there are, one at least able to charge the flow's amount.
-      AppliedByPlace !Int
-    | -- | Why the flow's amount reaches the basis of none of them, one reason each.
-      RefusedByPlace ![RefusalReason]
+-- | A factor the category writes by place, as the flow meets it.
+data PlacedFactor = PlacedFactor
+    { pfRead :: !PlaceRead
+    , pfRefusal :: !(Maybe RefusalReason)
+    -- ^ Why the flow's amount cannot reach its basis; 'Nothing' when it does.
+    }
     deriving (Eq, Show)
-
--- | How many factors the category writes for the flow by place.
-regionalCFCount :: ByPlace -> Int
-regionalCFCount NotByPlace = 0
-regionalCFCount (AppliedByPlace n) = n
-regionalCFCount (RefusedByPlace reasons) = length reasons
 
 -- | A flow's factor, the sentences that explain it, and the rungs it took.
 data CFExplanation = CFExplanation
     { ceResolution :: !CFResolution
     , ceTrail :: ![StepTried]
     -- ^ Every rung tried, up to and including the one that answered.
-    , ceByPlace :: !ByPlace
+    , cePlaced :: ![PlacedFactor]
     {- ^ The factors this flow also carries that vary by where it occurs, and
     which therefore no per-flow question can resolve.
     -}
@@ -165,15 +158,11 @@ explainFlowCF unitCfg unitDB tables fid flow =
     CFExplanation
         { ceResolution = resolution
         , ceTrail = [StepTried rung (stepResult outcome) | (rung, outcome) <- walked]
-        , ceByPlace = byPlace (factorsByPlace tables flow)
+        , cePlaced = [PlacedFactor placeRead (refusalOf (convert cf)) | (placeRead, cf) <- factorsByPlace tables flow]
         }
   where
     convert :: CF -> ConversionOutcome
     convert cf = flowToCFOutcome unitCfg unitDB (mtEnergyDensities tables) (Just flow) (cfUnit cf) 1.0
-
-    byPlace :: [CF] -> ByPlace
-    byPlace [] = NotByPlace
-    byPlace cfs = maybe (AppliedByPlace (length cfs)) RefusedByPlace (traverse (refusalOf . convert) cfs)
 
     refusalOf :: ConversionOutcome -> Maybe RefusalReason
     refusalOf (Converted _ _) = Nothing
@@ -271,7 +260,7 @@ the last would claim, as 'flowMatchKind' puts it, that no factor reached a flow
 a score counted.
 -}
 reachesFlow :: CFExplanation -> Bool
-reachesFlow explanation = ceByPlace explanation /= NotByPlace || cascadeReaches (ceResolution explanation)
+reachesFlow explanation = not (null (cePlaced explanation)) || cascadeReaches (ceResolution explanation)
   where
     cascadeReaches :: CFResolution -> Bool
     cascadeReaches (Characterized _ _) = True
@@ -311,7 +300,7 @@ place, then any loan a rung declined.
 -}
 renderExplanation :: CFExplanation -> [Text]
 renderExplanation explanation =
-    renderWithPlaces (ceByPlace explanation) (ceResolution explanation)
+    renderWithPlaces (cePlaced explanation) (ceResolution explanation)
         ++ map declinedSentence (nubOrd [why | StepDeclined why <- map stResult (ceTrail explanation)])
   where
     declinedSentence :: LoanDeclined -> Text
@@ -321,27 +310,45 @@ renderExplanation explanation =
         "The package this impact category was read from defines this flow, so it reads only the factors written for it, and no other flow lends it one."
 
 {- | The resolution, unless factors written by place make it wrong: a flow no
-rung reaches still counts where one of them applies, and the factor found is
-not the one a score reads there.
+rung reaches still counts where one of them applies, and the factor found, or
+its refusal, is not what a score reads there.
 -}
-renderWithPlaces :: ByPlace -> CFResolution -> [Text]
-renderWithPlaces NotByPlace resolution = renderResolution resolution
-renderWithPlaces (AppliedByPlace _) Uncharacterized =
-    ["The impact category writes this flow's factors by place, so what it adds to the score depends on where it occurs."]
-renderWithPlaces (RefusedByPlace reasons) Uncharacterized =
-    "The impact category writes this flow's factors by place." : refusalSentences reasons
-renderWithPlaces (RefusedByPlace reasons) resolution@(Characterized _ _) =
-    renderResolution resolution ++ insteadThere : refusalSentences reasons
--- Refused everywhere: the resolution already says the flow adds nothing.
-renderWithPlaces (RefusedByPlace _) resolution@(ConversionRefused _ _) = renderResolution resolution
-renderWithPlaces (AppliedByPlace _) resolution = renderResolution resolution ++ [insteadThere]
+renderWithPlaces :: [PlacedFactor] -> CFResolution -> [Text]
+renderWithPlaces placed resolution = nubOrd $ case resolution of
+    Uncharacterized
+        | null placed -> renderResolution resolution
+        | noneApplies -> "The impact category writes this flow's factors by place." : refusals Everywhere
+        | otherwise -> map dependsSentence placeReads ++ refusals WhereItApplies
+    Characterized _ _ -> renderResolution resolution ++ insteads
+    ConversionRefused match reason
+        | noneApplies -> renderResolution resolution
+        | otherwise -> renderRefused WhereItApplies match reason ++ insteads
+  where
+    noneApplies :: Bool
+    noneApplies = all (isJust . pfRefusal) placed
 
--- | Factors written in one unit are refused for one reason, said once.
-refusalSentences :: [RefusalReason] -> [Text]
-refusalSentences = nubOrd . map refusalSentence
+    placeReads :: [PlaceRead]
+    placeReads = nubOrd (map pfRead placed)
 
-insteadThere :: Text
-insteadThere = "Where the impact category writes a factor for the place the flow occurs at, that factor applies instead."
+    insteads :: [Text]
+    insteads = map insteadSentence placeReads ++ refusals WhereItApplies
+
+    refusals :: Refused -> [Text]
+    refusals refused = map (refusalSentence refused) (mapMaybe pfRefusal placed)
+
+-- | What the score takes from a flow that only factors written by place reach.
+dependsSentence :: PlaceRead -> Text
+dependsSentence WhereItOccurs =
+    "The impact category writes this flow's factors by place, so what it adds to the score depends on where it occurs."
+dependsSentence WhereItsLineSays =
+    "The impact category writes factors for this flow that apply only when a process states the place on its line for it, so what it adds to the score depends on the place stated."
+
+-- | When a factor written by place takes over from the one found for the flow.
+insteadSentence :: PlaceRead -> Text
+insteadSentence WhereItOccurs =
+    "Where the impact category writes a factor for the place the flow occurs at, that factor applies instead."
+insteadSentence WhereItsLineSays =
+    "When a process states a place on its line for this flow, and the impact category writes a factor for that place, that factor applies instead."
 
 {- | The explanation in plain sentences, written here so no consumer has to
 invent a meaning for a code. Every branch below is exhaustive on purpose: a
@@ -354,10 +361,14 @@ renderResolution (Characterized match bridge) =
     filter (not . T.null) $
         [rungSentence match, provenanceSentence (cmProvenance match), bridgeSentence bridge]
             ++ [factorSentence bridge match]
-renderResolution (ConversionRefused match reason) =
+renderResolution (ConversionRefused match reason) = renderRefused Everywhere match reason
+
+-- | A factor found, and why it charges nothing.
+renderRefused :: Refused -> CFMatch -> RefusalReason -> [Text]
+renderRefused refused match reason =
     filter
         (not . T.null)
-        [rungSentence match, provenanceSentence (cmProvenance match), refusalSentence reason]
+        [rungSentence match, provenanceSentence (cmProvenance match), refusalSentence refused reason]
 
 -- | Which rung answered, and what that means for this flow.
 rungSentence :: CFMatch -> Text
@@ -444,21 +455,35 @@ bridgeSentence (EnergyBridged density direction) =
     way DensityForward = "from " <> edNativeUnit density <> " to " <> edTargetUnit density
     way DensityInverse = "from " <> edTargetUnit density <> " back to " <> edNativeUnit density
 
+-- | How much of the flow a refused factor leaves out of the score.
+data Refused
+    = -- | All of it: no other factor charges the flow.
+      Everywhere
+    | -- | What that factor would have charged; another one may charge the rest.
+      WhereItApplies
+
 -- | Why the amount could not be carried onto the factor's basis.
-refusalSentence :: RefusalReason -> Text
-refusalSentence (DimensionalMismatch flowUnit cfUnitText) =
+refusalSentence :: Refused -> RefusalReason -> Text
+refusalSentence refused (DimensionalMismatch flowUnit cfUnitText) =
     "The factor is written per "
         <> cfUnitText
         <> ", which does not measure the same thing as this flow's "
         <> flowUnit
-        <> ". The engine refuses to convert between them, so the flow adds nothing to the score."
-refusalSentence (NoCanonicalBase flowUnit) =
+        <> ". The engine refuses to convert between them, so "
+        <> addsNothing refused
+refusalSentence refused (NoCanonicalBase flowUnit) =
     "The unit "
         <> quoted flowUnit
-        <> " declares no base unit to normalise to, so the amount cannot be put on the factor's basis and the flow adds nothing to the score."
-refusalSentence (EnergyBridgeRefused density) =
+        <> " declares no base unit to normalise to, so the amount cannot be put on the factor's basis and "
+        <> addsNothing refused
+refusalSentence refused (EnergyBridgeRefused density) =
     densityClause density
-        <> ", but that conversion did not resolve, so the flow adds nothing to the score."
+        <> ", but that conversion did not resolve, so "
+        <> addsNothing refused
+
+addsNothing :: Refused -> Text
+addsNothing Everywhere = "the flow adds nothing to the score."
+addsNothing WhereItApplies = "the flow adds nothing to the score where that factor applies."
 
 -- | The density a flow name (or the curated table) supplies, spelled out.
 densityClause :: EnergyDensity -> Text
