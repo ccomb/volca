@@ -10,7 +10,7 @@ import Data.Bifunctor (bimap)
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Text (Text)
-import System.Directory (doesDirectoryExist, doesFileExist)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
 import System.Environment (getEnv)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -20,7 +20,7 @@ import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHan
 import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..))
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager)
+import Database.Manager (CachePolicy (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs)
 import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
@@ -80,6 +80,34 @@ spec = do
                 doesDirectoryExist dir `shouldReturn` True
                 _ <- run (deleteRefData FlowSynonyms "My Synonyms")
                 doesDirectoryExist dir `shouldReturn` False
+        it "keeps its name and its description when the engine starts again" $
+            withScratchDataDir $ do
+                env <- envFor
+                let described = Just "Line one\nand \"two\", in C:\\tables"
+                    named = fmap (\s -> (rdsName s, rdsDescription s)) . filter rdsIsUploaded <$> (listFlowSynonyms . aeDbManager =<< envFor)
+                _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "My Synonyms") described (source synonyms))) >>= either (fail . show) pure
+                autoCreateFlowSynonyms (aeDbManager env) "ef" (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
+                named >>= (`shouldMatchList` [("My Synonyms", described), ("auto-ef", Just "A method")])
+        it "is not overwritten by the synonyms drawn from a source that would share its folder" $
+            withScratchDataDir $ do
+                dataDir <- getEnv "VOLCA_DATA_DIR"
+                env <- envFor
+                _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "Auto EF") Nothing (source synonyms))) >>= either (fail . show) pure
+                let kept = BS.readFile (dataDir </> "uploads" </> "flow-synonyms" </> "auto-ef" </> "data.csv")
+                    draw manager = autoCreateFlowSynonyms manager "ef" (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
+                uploaded <- kept
+                draw (aeDbManager env)
+                kept `shouldReturn` uploaded
+                draw . aeDbManager =<< envFor
+                kept `shouldReturn` uploaded
+        it "goes by its folder when a built-in table has its name" $
+            withScratchDataDir $ do
+                dir <- (</> "uploads" </> "units" </> "default-units") <$> getEnv "VOLCA_DATA_DIR"
+                createDirectoryIfMissing True dir
+                writeFile (dir </> "data.csv") "name,dimension,factor\nkg,mass,1.0\n"
+                writeFile (dir </> "meta.toml") "displayName = \"Default units\"\n"
+                tables <- listUnitDefs . aeDbManager =<< envFor
+                [(rdsName table, rdsIsUploaded table) | table <- tables] `shouldMatchList` [("Default units", False), ("default-units", True)]
         -- A delete removes the folder the table was written in, so a name that
         -- leads out of the uploads would take every upload with it.
         it "stays among the uploaded tables, whatever its name" $

@@ -137,7 +137,6 @@ import Data.Ord (Down (..))
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
-import qualified Data.Text.IO as T
 import Data.Word (Word64)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, summary)
 import Network.HTTP.Types.URI (urlEncode)
@@ -2859,7 +2858,7 @@ uploadRefData kind mName mDesc src =
         uploadsDir <- liftIO uploadsDirOf
         let uploadDir = uploadsDir </> T.unpack slug
             csvPath = uploadDir </> "data.csv"
-        -- Compared by folder: the next start names the table after its folder.
+        -- Compared by folder: two names can share one.
         holding <- liftIO $ find ((== slug) . slugify . rdsName) <$> listFn dbManager
         forM_ holding $ \table ->
             failWith err409 ("The table " <> rdsName table <> " already has this name or its folder. Delete it, or upload under another name.")
@@ -2868,17 +2867,7 @@ uploadRefData kind mName mDesc src =
         liftIO $ do
             System.Directory.createDirectoryIfMissing True uploadDir
             BSL.writeFile csvPath csvBytes
-            let metaContent =
-                    T.intercalate
-                        "\n"
-                        [ "[meta]"
-                        , "version = 1"
-                        , "displayName = " <> quote name
-                        , maybe "" (\d -> "description = " <> quote d) mDescription
-                        , "added = " <> quote (addedText added)
-                        , ""
-                        ]
-            T.writeFile (uploadDir </> "meta.toml") metaContent
+            UploadedDB.writeTableMeta uploadDir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just name, UploadedDB.tmDescription = mDescription, UploadedDB.tmAdded = Just added}
         let rd =
                 RefDataConfig
                     { rdName = name
@@ -2891,8 +2880,6 @@ uploadRefData kind mName mDesc src =
                     }
         liftIO $ addFn dbManager rd
         return $ UploadResponse True "Uploaded successfully" (Just slug) Nothing [] Nothing
-  where
-    quote t = "\"" <> T.replace "\"" "\\\"" t <> "\""
 
 getFlowSynonymGroupsHandler :: Text -> AppM SynonymGroupsResponse
 getFlowSynonymGroupsHandler name = do

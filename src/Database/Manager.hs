@@ -227,7 +227,7 @@ import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
-import Data.List (find, intercalate, isPrefixOf, nub, partition, sort, sortOn)
+import Data.List (find, intercalate, isPrefixOf, mapAccumL, nub, partition, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
@@ -1853,9 +1853,18 @@ discoverRefDataSources config =
     withUploads :: String -> [RefDataConfig] -> IO FilePath -> IO [RefDataConfig]
     withUploads kind configured uploadsDir = do
         dir <- uploadsDir
-        combined <- (configured ++) <$> discoverUploadedRefData dir
+        combined <- (configured ++) . snd . mapAccumL named (S.fromList (map rdName configured)) <$> discoverUploadedRefData dir
         mapM_ (reportProgress Warning) (shadowedNames (kind <> " source") rdName (describeSource . rdSource) combined)
         pure combined
+
+    -- An upload whose name is taken goes by its folder, so that it does not
+    -- replace the table that has the name.
+    named :: S.Set Text -> RefDataConfig -> (S.Set Text, RefDataConfig)
+    named taken rd = (S.insert name taken, rd{rdName = name})
+      where
+        name = case rdSource rd of
+            FromFile csvPath | rdName rd `S.member` taken -> T.pack (takeFileName (takeDirectory csvPath))
+            _ -> rdName rd
 
 {- | One warning per name held by more than one entry, naming the one that is
 read and the ones that are not.
@@ -7046,10 +7055,11 @@ discoverUploadedRefData baseDir = do
                 csvExists <- doesFileExist csvPath
                 if csvExists
                     then do
-                        let name = T.pack entry
-                            isAuto = "auto-" `T.isPrefixOf` name
+                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added} <- UploadedDB.readTableMeta dirPath
+                        let folder = T.pack entry
+                            name = fromMaybe folder given
+                            isAuto = "auto-" `T.isPrefixOf` folder
                         reportProgress Info $ "Discovered uploaded ref data: " <> T.unpack name
-                        added <- UploadedDB.readAdded dirPath
                         return $
                             Just
                                 RefDataConfig
@@ -7058,7 +7068,7 @@ discoverUploadedRefData baseDir = do
                                     , rdActive = not isAuto -- Auto-extracted synonyms inactive by default (noisy); curated data/flows.csv preferred
                                     , rdIsUploaded = True
                                     , rdIsAuto = isAuto
-                                    , rdDescription = Nothing
+                                    , rdDescription = description
                                     , rdAdded = added
                                     }
                     else return Nothing
@@ -7108,8 +7118,10 @@ registerSynonymCandidate manager sourceName (SynonymOrigin description) candidat
     -- Skip if already registered (persisted candidate from a previous run,
     -- discovered at startup, or extracted earlier this session). Asked before
     -- anything looks at the candidate: it takes seconds to work out from a
-    -- large method, which a start that already holds it must not pay.
-    alreadyExtracted <- atomically $ M.member slug <$> readTVar (dmAvailableFlowSyns manager)
+    -- large method, which a start that already holds it must not pay. Asked of
+    -- the folder too: a table uploaded as "Auto EF" is written in auto-ef.
+    path <- (\dir -> dir </> T.unpack slug </> "data.csv") <$> flowSynonymsUploadsDir
+    alreadyExtracted <- atomically $ (\tables -> M.member slug tables || any ((== FromFile path) . rdSource) tables) <$> readTVar (dmAvailableFlowSyns manager)
     if alreadyExtracted
         then reportProgress Info $ "  [AUTO] " <> T.unpack slug <> ": candidate already extracted"
         else forM_ candidate $ \SynonymCandidate{scCsv = csv, scPairCount = pairCount, scJunkTokens = junkTokens, scOverFrequent = excludedSyns, scFusedClasses = fusedClasses} -> do
@@ -7132,11 +7144,10 @@ registerSynonymCandidate manager sourceName (SynonymOrigin description) candidat
                             ( T.intercalate ", " $
                                 map (\(tok, n) -> tok <> "(" <> T.pack (show n) <> ")") (take 8 excludedSyns)
                             )
-            uploadsDir <- flowSynonymsUploadsDir
-            let dir = uploadsDir </> T.unpack slug
-                path = dir </> "data.csv"
+            let dir = takeDirectory path
             createDirectoryIfMissing True dir
             BS.writeFile path csv
+            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing}
             let rd =
                     RefDataConfig
                         { rdName = slug
