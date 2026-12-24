@@ -116,6 +116,7 @@ module Method.Mapping (
     statedPlaceFactors,
     statedPlacesUnnamed,
     placedFactors,
+    factorsByPlace,
     placeChain,
     expandProxyEdges,
 
@@ -162,7 +163,7 @@ import Data.List (partition, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Ord (Down (..))
 import Data.STRef (modifySTRef', newSTRef, readSTRef)
 import qualified Data.Set as S
@@ -1808,6 +1809,39 @@ statedPlacesUnnamed hier db tables =
 placedFactors :: MethodTables -> Bool
 placedFactors tables = not (M.null (mtRegionalizedCF tables) && M.null (mtStatedPlaceCF tables))
 
+-- | What a table of factors by place holds for one flow.
+factorsOf :: UUID -> M.Map (UUID, Location) CF -> Maybe (M.Map Location CF)
+factorsOf fid =
+    mfilter (not . M.null)
+        . Just
+        . M.mapKeysMonotonic snd
+        . M.takeWhileAntitone ((== fid) . fst)
+        . M.dropWhileAntitone ((< fid) . fst)
+
+{- | The factors a score reads for a flow wherever it occurs, by place: those
+located for the flow itself or, when it has none, those its CAS number leads
+to, so that every flow sharing the number is charged by place and not only the
+one a line resolved to.
+-}
+locatedFactors :: MethodTables -> BiosphereFlow -> Maybe (M.Map Location CF)
+locatedFactors tables flow = factorsOf (bfId flow) (mtRegionalizedCF tables) <|> byCas
+  where
+    byCas :: Maybe (M.Map Location CF)
+    byCas = do
+        -- A category scored without its places keeps this table, unread.
+        guard (placedFactors tables)
+        -- Another flow's located lines, read by CAS: never for a flow its package defines.
+        guard (not (definedByPackage (mtVocabulary tables) (bfId flow)))
+        casNo <- SR.validCas (bfCAS flow)
+        let (flowMed, sub) = flowMediumSub (mtCompartmentMap tables) flow
+        medium <- flowMed
+        mfilter (not . M.null) $
+            asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
+
+-- | Every factor a flow may meet by where it occurs, at its process's place or at the one its line states.
+factorsByPlace :: MethodTables -> BiosphereFlow -> [CF]
+factorsByPlace tables flow = foldMap M.elems (catMaybes [locatedFactors tables flow, factorsOf (bfId flow) (mtStatedPlaceCF tables)])
+
 {- | A method line as a table holds it: its factor, and which database flow the
 build resolved it to.
 -}
@@ -2428,9 +2462,8 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
   where
     nCols = fromIntegral (dbActivityCount db) :: Int
     bioFlows = V.map brFlow (dbBiosphereOrder db)
-    regional = mtRegionalizedCF tables
 
-    -- Flow-row-indexed view of 'regional'. For each biosphere flow row index
+    -- Flow-row-indexed view of the located factors. For each biosphere flow row index
     -- @r@, @regionalByRow V.! r@ is @Just locMap@ when that flow has any
     -- regionalized CF, @Nothing@ otherwise. Most biosphere flows in a
     -- typical inventory are not regionalized, so the hot loop's outer test
@@ -2440,30 +2473,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     -- @regionalizedFlows :: Set UUID@ check – @Just _@ here is the
     -- "this flow is regionalized" signal needed at the taint branch.
     regionalByRow :: V.Vector (Maybe (M.Map Location CF))
-    regionalByRow =
-        let perFlow :: M.Map UUID (M.Map Location CF)
-            perFlow =
-                M.fromListWith
-                    M.union
-                    [(f, M.singleton loc cf) | ((f, loc), cf) <- M.toList regional]
-            regionalCas = mtRegionalCasCF tables
-            cmap = mtCompartmentMap tables
-            -- Direct flow→locMap, then fall back to the flow's own CAS+medium so
-            -- every flow sharing a CAS is regionalized per location – not just
-            -- the one a CF resolved to at build time.
-            lookupRow fid =
-                M.lookup fid perFlow
-                    <|> (M.lookup fid flowDB >>= regionalCasFor)
-            regionalCasFor :: BiosphereFlow -> Maybe (M.Map Location CF)
-            regionalCasFor flow = do
-                -- Another flow's located lines, read by CAS: never for a flow its package defines.
-                guard (not (definedByPackage (mtVocabulary tables) (bfId flow)))
-                casNo <- SR.validCas (bfCAS flow)
-                let (flowMed, sub) = flowMediumSub cmap flow
-                medium <- flowMed
-                located <- asum [M.lookup (casNo, medium, at) regionalCas | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
-                if M.null located then Nothing else Just located
-         in V.map lookupRow bioFlows
+    regionalByRow = V.map (\fid -> maybe (factorsOf fid (mtRegionalizedCF tables)) (locatedFactors tables) (M.lookup fid flowDB)) bioFlows
 
     colLoc :: V.Vector Location
     colLoc = columnLocations db
@@ -2501,10 +2511,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     -- For each row whose line states its place, the factors its flow's name
     -- carries at places ('mtStatedPlaceCF'); for any other row, none.
     statedByRow :: V.Vector (Maybe (M.Map Location CF))
-    statedByRow =
-        let perFlow =
-                M.fromListWith M.union [(f, M.singleton loc cf) | ((f, loc), cf) <- M.toList (mtStatedPlaceCF tables)]
-         in V.zipWith (\row place -> place >> M.lookup (brFlow row) perFlow) (dbBiosphereOrder db) (statedRowPlaces db)
+    statedByRow = V.zipWith (\row place -> place >> factorsOf (brFlow row) (mtStatedPlaceCF tables)) (dbBiosphereOrder db) (statedRowPlaces db)
 
     regionalRows :: [Int]
     regionalRows = [r | r <- [0 .. nRows - 1], isJust (regionalByRow V.! r) || isJust (statedByRow V.! r)]
