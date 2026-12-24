@@ -130,6 +130,13 @@ A flow reads a factor at these places, in this order, and nowhere else:
 4. for a natural resource only, the line its own name, or a synonym of it,
    has at `unspecified`.
 
+All of them are in the flow's own medium, whether the line states a place in
+the world or not. `Water` withdrawn and `Water` released share a name: a line
+written for the natural resources as a whole, at 13 in France, charges the
+withdrawal and never the release, to a river or to the sea. Only a line that
+names the flow by its identifier is read whatever the medium its database files
+it in.
+
 The fourth place exists because a resource's subcompartment says where a flow
 list files it, not a different damage. Ecological Scarcity 2021 as published
 for openLCA writes `Water, unspecified natural origin` and

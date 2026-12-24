@@ -848,22 +848,43 @@ reads it this answers Nothing, so 'resolveCF' moves on to the next matcher.
 pickByCompartment :: MatchStrategy -> Placing -> Text -> [BiosphereFlow] -> Maybe Compartment -> Maybe BiosphereFlow
 pickByCompartment _ _ _ [] _ = Nothing
 pickByCompartment _ _ _ (f : _) Nothing = Just f
-pickByCompartment strategy (Placing cmap vocabulary) name flows (Just stated) =
+pickByCompartment strategy placing name flows (Just stated) =
     snd <$> listToMaybe (sortOn fst (mapMaybe reading flows))
+  where
+    readAt :: BiosphereFlow -> Maybe SubReading
+    readAt = readsPlace placing strategy stated
+    -- False sorts first: at one reading rank, the flow bearing the row's name.
+    reading :: BiosphereFlow -> Maybe ((SubReading, Bool), BiosphereFlow)
+    reading fl = (\r -> ((r, T.toCaseFold (bfName fl) /= T.toCaseFold name), fl)) <$> readAt fl
+
+{- | The rank at which a flow reads a line written at this compartment, among
+the places 'placesFor' lets it read; Nothing when it may not read there. The
+one place that decides it: the cascade picks a line's flow by it, and the
+located tables keep the pairs it accepts, so neither holds a flow the other
+refuses.
+
+The medium is a condition like the subcompartment. A line written for a whole
+medium states no subcompartment, and read by its subcompartment alone it would
+reach every medium: water withdrawn and water released are both "Water", and a
+withdrawal's regional factor charged the release. An identifier names one flow,
+wherever its database files it, so a line matched by it is not held to a medium
+('mtUuidCF').
+
+Both sides go through 'normalizeCompartment', so a compartments.csv rule that
+rewrites a place can't desynchronise this from the broadcast tables and the
+'lookupCascadeCF' read path, and both are case-folded.
+-}
+readsPlace :: Placing -> MatchStrategy -> Compartment -> BiosphereFlow -> Maybe SubReading
+readsPlace (Placing cmap vocabulary) strategy stated = \flow -> do
+    let (flowMed, flowSub) = flowMediumSub cmap flow
+    guard (strategy == ByUUID || mediumFits statedMed flowMed)
+    listToMaybe [r | (r, s) <- placesFor (Just strategy) inForce flowMed flowSub, foldSub s == statedAt]
   where
     inForce :: M.Map (Medium, Subcompartment) Subcompartment
     inForce = ifAbsentInForce cmap vocabulary
     Compartment statedMed statedSub _ = normalizeCompartment cmap stated
-    -- False sorts first: at one reading rank, the flow bearing the row's name.
-    reading :: BiosphereFlow -> Maybe ((SubReading, Bool), BiosphereFlow)
-    reading fl = do
-        let (flowMed, flowSub) = flowMediumSub cmap fl
-        guard (mediumFits statedMed flowMed)
-        listToMaybe
-            [ ((r, T.toCaseFold (bfName fl) /= T.toCaseFold name), fl)
-            | (r, s) <- placesFor (Just strategy) inForce flowMed flowSub
-            , foldSub s == foldSub (Subcompartment statedSub)
-            ]
+    statedAt :: Subcompartment
+    statedAt = foldSub (Subcompartment statedSub)
 
 {- | Per-strategy counts of mapping results in one pass.
 Each 'MatchStrategy' must be named below – adding a new variant is a
@@ -1302,8 +1323,9 @@ the flow it resolved to. The cascade attaches a row to one flow, and the name ta
 all the flows of that name through it; the regional table is keyed by flow
 ('mtRegionalizedCF'), so a located row would otherwise reach that one flow and
 leave its namesakes at the global value. Which namesakes actually read the
-row's place is still the regional table's call ('subReadings'), which judges
-the subcompartment alone: the medium is held here, as the cascade held it.
+row's place is still the regional table's call ('readsPlace'). The medium is
+held here because the row keeps the way it was attached, and one attached by
+identifier is held to no medium there.
 
 An ILCD water line written at "unspecified" is located in some two hundred
 countries; a database drawing on another, and both holding a water release at
@@ -1819,30 +1841,23 @@ energyPriceOf cmap mappings = case priced of
         , Just (NaturalResource, _) <- [cfMediumSub cmap cf]
         ]
 
-{- | The rank at which a flow reads a line's subcompartment, among the places
-'placesFor' lets it read; Nothing when it may not read there. Both sides go
-through 'normalizeCompartment', so a compartments.csv rule that rewrites a
-subcompartment can't desynchronise this from the broadcast tables and the
-'lookupCascadeCF' read path, and both are case-folded.
+{- | The rank at which a flow reads a line ('readsPlace'); Nothing when it may
+not read it. A line that states no compartment constrains nothing.
 -}
 readsLine :: Placing -> MatchStrategy -> MethodCF -> BiosphereFlow -> Maybe SubReading
-readsLine (Placing cmap vocabulary) strategy cf flow
+readsLine placing@(Placing _ vocabulary) strategy cf flow
     | lendsToPackageFlow vocabulary strategy cf flow = Nothing
-    | otherwise = listToMaybe [r | (r, s) <- placesFor (Just strategy) (ifAbsentInForce cmap vocabulary) flowMed flowSub, foldSub s == foldSub cfSub]
-  where
-    cfSub :: Subcompartment
-    cfSub = maybe mediumWide snd (cfMediumSub cmap cf)
-    (flowMed, flowSub) = flowMediumSub cmap flow
+    | otherwise = readsPlace placing strategy (fromMaybe (Compartment "" "" "") (mcfCompartment cf)) flow
 
 {- | The mappings with every line a flow would not read taken out of them.
 
 The expansions by name ('expandSynonymMappings', 'spreadLocatedRows',
-'projectRegionalFlows') attach a line to every flow bearing its name, at any
-subcompartment, and the tables keep only the pairs where the flow reads the
-line. What lists the factors a flow reads must keep the same pairs, or it shows
-a factor the score never applies: a "river water" line written "in water"
-attached to a `Water, river` that states no subcompartment. An unmatched line
-stays as it is.
+'projectRegionalFlows') attach a line to every flow bearing its name, in any
+medium and at any subcompartment, and the tables keep only the pairs where the
+flow reads the line. What lists the factors a flow reads must keep the same
+pairs, or it shows a factor the score never applies: a "river water" line
+written "in water" attached to a `Water, river` that states no subcompartment.
+An unmatched line stays as it is.
 -}
 readMappings :: Placing -> [(MethodCF, Maybe Resolution)] -> [(MethodCF, Maybe Resolution)]
 readMappings placing = filter read'
@@ -1969,8 +1984,8 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
                     , Just (medium, sub) <- [cfMediumSub cmap cf]
                     ]
         , mtRegionalizedCF =
-            -- A CF reaches a flow only at a subcompartment 'subReadings'
-            -- lets the flow read – otherwise a CF=0 set explicitly for a
+            -- A CF reaches a flow only in a medium and at a subcompartment
+            -- 'readsPlace' lets the flow read – otherwise a CF=0 set explicitly for a
             -- niche subcomp leaks onto flows in other subcomps via
             -- ByName/synonym fan-out and clobbers the factor the flow should
             -- read.

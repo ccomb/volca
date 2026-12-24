@@ -276,6 +276,11 @@ spec = do
         it "drops a line written in ground for a flow filed as biotic" $ do
             let biotic = mkFlow (uuidFromInt 3) "Energy, from peat" NaturalResource (Just "biotic")
             kept [(peatLine, Just (Resolution biotic BySynonym))] `shouldBe` []
+        it "drops a line written for a whole medium for a flow of another medium" $ do
+            let wholeResource = mkCFComp "water" "natural resource" "" 13.0
+                released = mkFlow (uuidFromInt 4) "Water" Water (Just "ocean")
+                withdrawn = mkFlow (uuidFromInt 5) "Water" NaturalResource (Just "in water")
+            kept [(wholeResource, Just (Resolution flow BySynonym)) | flow <- [released, withdrawn]] `shouldBe` [("water", uuidFromInt 5)]
         it "keeps an unmatched line" $
             length (readMappings mempty [(riverLine, Nothing)]) `shouldBe` 1
 
