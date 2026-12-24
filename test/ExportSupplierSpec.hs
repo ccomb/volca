@@ -18,7 +18,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import Data.Word (Word32)
 import Database (buildDatabaseWithMatrices)
-import Database.CrossLinking (buildIndexedDatabase, locationHierarchy)
+import Database.CrossLinking (buildIndexedDatabase)
 import Database.ExportNote (ExportNote (..))
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), dependenciesOf, noDependencies)
 import Database.Loader (defaultLoadOptions, fixActivityLinksWithCrossDB, loadDatabase, loadSimaProCSV)
@@ -31,6 +31,7 @@ import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
 import Test.Hspec
+import TestHelpers (shippedHierarchy)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -105,7 +106,7 @@ spec = do
         -- The mill is in TR, where the background also makes power: only the written place sends it to CH.
         it "brings an input back to its supplier in a dependency, by the product and the place it is written with" $ do
             db <- ilcdRoundTripWith (Dependencies (M.singleton (millU, yarnU, 2) (Elsewhere "background" "power, CH" "CH" PositiveReference [] "" [] Nothing))) (fixture "BR")
-            (_, stats) <- fixActivityLinksWithCrossDB [buildIndexedDatabase "background" emptySynonymDB twoPlaces] emptySynonymDB defaultUnitConfig locationHierarchy GeoGlobal db
+            (_, stats) <- fixActivityLinksWithCrossDB [buildIndexedDatabase "background" emptySynonymDB twoPlaces] emptySynonymDB defaultUnitConfig shippedHierarchy GeoGlobal db
             [(cdlSupplierActUUID l, cdlCoefficient l) | l <- cdlLinks stats] `shouldBe` [(marketCHU, 2.0)]
 
         it "refuses a supplier of a dependency that makes its product at its place twice, naming both" $
@@ -135,14 +136,14 @@ spec = do
     describe "dependenciesOf" $ do
         it "names the other activities of the dependency making the product at the supplier's place" $ do
             let background = buildIndexedDatabase "background" emptySynonymDB (withPlant backgroundDb)
-            (linked, stats) <- fixActivityLinksWithCrossDB [background] emptySynonymDB defaultUnitConfig locationHierarchy GeoGlobal (fixture "BR")
+            (linked, stats) <- fixActivityLinksWithCrossDB [background] emptySynonymDB defaultUnitConfig shippedHierarchy GeoGlobal (fixture "BR")
             built <- either (fail . T.unpack) pure =<< buildDatabaseWithMatrices (BuildInputs defaultUnitConfig M.empty ReadDeclared []) linked
             Dependencies found <- either (fail . T.unpack) pure (dependenciesOf (M.singleton "background" background) built{dbCrossDBLinks = cdlLinks stats})
             map elTwins (M.elems found) `shouldSatisfy` (`elem` [[["power plant"]], [["power market"]]])
 
         it "finds the input the engine linked, at its place among the exported exchanges" $ do
             let background = buildIndexedDatabase "background" emptySynonymDB backgroundDb
-            (linked, stats) <- fixActivityLinksWithCrossDB [background] emptySynonymDB defaultUnitConfig locationHierarchy GeoGlobal (fixture "BR")
+            (linked, stats) <- fixActivityLinksWithCrossDB [background] emptySynonymDB defaultUnitConfig shippedHierarchy GeoGlobal (fixture "BR")
             built <- either (fail . T.unpack) pure =<< buildDatabaseWithMatrices (BuildInputs defaultUnitConfig M.empty ReadDeclared []) linked
             let db = built{dbCrossDBLinks = cdlLinks stats}
                 exported = toSimpleDatabase db

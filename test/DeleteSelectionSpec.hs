@@ -48,7 +48,6 @@ import Database.CrossLinking (
     buildIndexedDatabase,
     defaultLinkingThreshold,
     emptyAliasMap,
-    locationHierarchy,
  )
 import Database.Edit (
     DeleteOutcome (..),
@@ -73,6 +72,7 @@ import Matrix (Inventory, computeInventoryMatrix)
 import Service (Exclusions (..), noExclusions)
 import SharedSolver (SharedSolver, createSharedSolver)
 import SynonymDB (emptySynonymDB)
+import TestHelpers (shippedHierarchy)
 import Types (
     Activity (..),
     AllocationKey (..),
@@ -1075,7 +1075,7 @@ linkingTo bg =
         , lcSynonymDB = emptySynonymDB
         , lcUnitConfig = defaultUnitConfig
         , lcThreshold = defaultLinkingThreshold
-        , lcLocationHierarchy = locationHierarchy
+        , lcLocationHierarchy = shippedHierarchy
         , lcGeographyPolicy = GeoGlobal
         , lcSupplierAliases = emptyAliasMap
         }

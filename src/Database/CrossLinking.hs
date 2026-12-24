@@ -75,7 +75,6 @@ module Database.CrossLinking (
 
     -- * Location Hierarchy
     isSubregionOf,
-    locationHierarchy,
     placelessLocations,
 
     -- * Compound Name Parsing
@@ -1201,8 +1200,8 @@ description, ignoring any policy. Used by 'acceptableLocation' and to label
 fallback warnings.
 
 'GlobalLoc' takes precedence over 'ParentLoc' even when GLO/RoW appears in
-the requested location's parent chain (every country has GLO/RoW listed in
-'locationHierarchy'), because semantically a global fallback is a stronger
+the requested location's parent chain (the shipped table lists them for every
+country), because semantically a global fallback is a stronger
 caveat than an honest geographic widening.
 -}
 describeLocation :: M.Map Location [Location] -> Location -> Location -> LocationKind
@@ -1255,124 +1254,6 @@ never a narrowing target.
 -}
 placelessLocations :: [Location]
 placelessLocations = map Location ["GLO", "RoW", "Unspecified"]
-
-{- | Location hierarchy for common LCA regions
-Maps a location code to its parent regions
-
-No linking path reaches for this table: a run links with the hierarchy it was
-given, the one the binary carries from @data/geographies.csv@ or the file its
-configuration names, and with none when that file cannot be read. This one
-covers a handful of regions, enough for a test to link against without
-reading that file.
--}
-locationHierarchy :: M.Map Location [Location]
-locationHierarchy = M.mapKeysMonotonic Location (M.map (map Location) rawLocationHierarchy)
-
--- | The hierarchy table, kept as literal 'Text' for readability.
-rawLocationHierarchy :: M.Map Text [Text]
-rawLocationHierarchy =
-    M.fromList
-        [ -- European countries → regional/continental groupings
-          ("FR", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("DE", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("IT", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("ES", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("GB", ["Europe without Switzerland", "Europe without Austria", "Europe", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("UK", ["Europe without Switzerland", "Europe without Austria", "Europe", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("PL", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("NL", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("BE", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("AT", ["Europe without Switzerland", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("CH", ["Europe without Austria", "Europe", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("SE", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "NORDEL", "GLO", "RoW"])
-        , ("NO", ["Europe without Switzerland", "Europe without Austria", "Europe", "RER", "ENTSO-E", "NORDEL", "GLO", "RoW"])
-        , ("DK", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "NORDEL", "GLO", "RoW"])
-        , ("FI", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "NORDEL", "GLO", "RoW"])
-        , ("PT", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("GR", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("IE", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("CZ", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("RO", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("HU", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("SK", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("BG", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("HR", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("SI", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("LT", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("LV", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("EE", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("LU", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "ENTSO-E", "GLO", "RoW"])
-        , ("MT", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "GLO", "RoW"])
-        , ("CY", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "GLO", "RoW"])
-        , -- Regional groupings → larger regions
-          ("EU", ["Europe without Switzerland", "Europe without Austria", "Europe", "RER", "GLO", "RoW"])
-        , ("EU-27", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "GLO", "RoW"])
-        , ("EU-28", ["Europe without Switzerland", "Europe without Austria", "Europe", "EU", "RER", "GLO", "RoW"])
-        , ("RER", ["Europe", "GLO", "RoW"])
-        , ("ENTSO-E", ["Europe", "RER", "GLO", "RoW"])
-        , ("NORDEL", ["Europe", "ENTSO-E", "RER", "GLO", "RoW"])
-        , ("UCTE", ["Europe", "ENTSO-E", "RER", "GLO", "RoW"])
-        , ("Europe without Switzerland", ["Europe", "RER", "GLO", "RoW"])
-        , ("Europe without Austria", ["Europe", "RER", "GLO", "RoW"])
-        , ("Europe", ["GLO", "RoW"])
-        , -- North American countries
-          ("US", ["North America", "NAFTA", "GLO", "RoW"])
-        , ("CA", ["Canada without Quebec", "North America", "NAFTA", "GLO", "RoW"])
-        , ("MX", ["North America", "Latin America", "NAFTA", "GLO", "RoW"])
-        , ("NAFTA", ["North America", "GLO", "RoW"])
-        , ("Canada without Quebec", ["North America", "CA", "NAFTA", "GLO", "RoW"])
-        , ("North America", ["GLO", "RoW"])
-        , ("RNA", ["North America", "GLO", "RoW"])
-        , -- Asian countries
-          ("CN", ["Asia", "GLO", "RoW"])
-        , ("JP", ["Asia", "GLO", "RoW"])
-        , ("KR", ["Asia", "GLO", "RoW"])
-        , ("IN", ["Asia", "GLO", "RoW"])
-        , ("IN-Southern grid", ["IN", "Asia", "GLO", "RoW"])
-        , ("IN-North-eastern grid", ["IN", "Asia", "GLO", "RoW"])
-        , ("IN-Eastern grid", ["IN", "Asia", "GLO", "RoW"])
-        , ("IN-Northern grid", ["IN", "Asia", "GLO", "RoW"])
-        , ("IN-Western grid", ["IN", "Asia", "GLO", "RoW"])
-        , ("TW", ["Asia", "GLO", "RoW"])
-        , ("ID", ["Asia", "GLO", "RoW"])
-        , ("TH", ["Asia", "GLO", "RoW"])
-        , ("MY", ["Asia", "GLO", "RoW"])
-        , ("VN", ["Asia", "GLO", "RoW"])
-        , ("PH", ["Asia", "GLO", "RoW"])
-        , ("SG", ["Asia", "GLO", "RoW"])
-        , ("Asia", ["GLO", "RoW"])
-        , ("RAS", ["Asia", "GLO", "RoW"])
-        , -- Latin American countries
-          ("BR", ["Latin America", "South America", "GLO", "RoW"])
-        , ("AR", ["Latin America", "South America", "GLO", "RoW"])
-        , ("CL", ["Latin America", "South America", "GLO", "RoW"])
-        , ("CO", ["Latin America", "South America", "GLO", "RoW"])
-        , ("PE", ["Latin America", "South America", "GLO", "RoW"])
-        , ("Latin America", ["GLO", "RoW"])
-        , ("South America", ["Latin America", "GLO", "RoW"])
-        , ("RLA", ["Latin America", "GLO", "RoW"])
-        , -- African countries/regions
-          ("ZA", ["Africa", "GLO", "RoW"])
-        , ("EG", ["Africa", "Middle East", "GLO", "RoW"])
-        , ("NG", ["Africa", "GLO", "RoW"])
-        , ("MA", ["Africa", "GLO", "RoW"])
-        , ("Africa", ["GLO", "RoW"])
-        , ("RAF", ["Africa", "GLO", "RoW"])
-        , -- Oceania
-          ("AU", ["Oceania", "GLO", "RoW"])
-        , ("NZ", ["Oceania", "GLO", "RoW"])
-        , ("Oceania", ["GLO", "RoW"])
-        , -- Middle East
-          ("SA", ["Middle East", "Asia", "GLO", "RoW"])
-        , ("AE", ["Middle East", "Asia", "GLO", "RoW"])
-        , ("IL", ["Middle East", "GLO", "RoW"])
-        , ("TR", ["Middle East", "Europe", "GLO", "RoW"])
-        , ("Middle East", ["GLO", "RoW"])
-        , ("RME", ["Middle East", "GLO", "RoW"])
-        , -- Global and fallback
-          ("GLO", ["RoW"])
-        , ("RoW", [])
-        ]
 
 {- | Check if two units are compatible for linking.
 

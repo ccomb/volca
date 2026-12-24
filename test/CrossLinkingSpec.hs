@@ -14,6 +14,7 @@ import Method.Types (Location (..))
 import SubstanceRegistry (Cas (..))
 import SynonymDB (buildFromPairs, emptySynonymDB)
 import Test.Hspec
+import TestHelpers (shippedHierarchy)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -98,73 +99,73 @@ spec = do
     -- -----------------------------------------------------------------------
     describe "isSubregionOf" $ do
         it "FR is a subregion of RER" $
-            isSubregionOf locationHierarchy (Location "FR") (Location "RER") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "FR") (Location "RER") `shouldBe` True
 
         it "FR is a subregion of GLO" $
-            isSubregionOf locationHierarchy (Location "FR") (Location "GLO") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "FR") (Location "GLO") `shouldBe` True
 
         it "GLO is not a subregion of FR" $
-            isSubregionOf locationHierarchy (Location "GLO") (Location "FR") `shouldBe` False
+            isSubregionOf shippedHierarchy (Location "GLO") (Location "FR") `shouldBe` False
 
         it "unknown location has no parents" $
-            isSubregionOf locationHierarchy (Location "XX") (Location "GLO") `shouldBe` False
+            isSubregionOf shippedHierarchy (Location "XX") (Location "GLO") `shouldBe` False
 
     -- -----------------------------------------------------------------------
     -- matchLocation
     -- -----------------------------------------------------------------------
     describe "matchLocation" $ do
         it "exact match scores 30" $
-            matchLocation locationHierarchy (Location "FR") (Location "FR") `shouldBe` 30
+            matchLocation shippedHierarchy (Location "FR") (Location "FR") `shouldBe` 30
 
         it "FR consumer, RER supplier scores 20 (widening)" $
-            matchLocation locationHierarchy (Location "FR") (Location "RER") `shouldBe` 20
+            matchLocation shippedHierarchy (Location "FR") (Location "RER") `shouldBe` 20
 
         it "FR consumer, GLO supplier scores 20 (widening via subregion)" $
-            matchLocation locationHierarchy (Location "FR") (Location "GLO") `shouldBe` 20
+            matchLocation shippedHierarchy (Location "FR") (Location "GLO") `shouldBe` 20
 
         it "unknown location, GLO supplier scores 10 (global fallback)" $
-            matchLocation locationHierarchy (Location "XX") (Location "GLO") `shouldBe` 10
+            matchLocation shippedHierarchy (Location "XX") (Location "GLO") `shouldBe` 10
 
         it "unknown location, RoW supplier scores 10 (global fallback)" $
-            matchLocation locationHierarchy (Location "XX") (Location "RoW") `shouldBe` 10
+            matchLocation shippedHierarchy (Location "XX") (Location "RoW") `shouldBe` 10
 
         it "narrowing (GLO consumer, FR supplier) scores 0" $
-            matchLocation locationHierarchy (Location "GLO") (Location "FR") `shouldBe` 0
+            matchLocation shippedHierarchy (Location "GLO") (Location "FR") `shouldBe` 0
 
         it "unrelated locations score 5" $
-            matchLocation locationHierarchy (Location "FR") (Location "CN") `shouldBe` 5
+            matchLocation shippedHierarchy (Location "FR") (Location "CN") `shouldBe` 5
 
     -- -----------------------------------------------------------------------
     -- isSubregionOf – additional location pairs
     -- -----------------------------------------------------------------------
     describe "isSubregionOf (additional)" $ do
         it "US is a subregion of North America" $
-            isSubregionOf locationHierarchy (Location "US") (Location "North America") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "US") (Location "North America") `shouldBe` True
 
         it "CA is a subregion of NAFTA" $
-            isSubregionOf locationHierarchy (Location "CA") (Location "NAFTA") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "CA") (Location "NAFTA") `shouldBe` True
 
         it "JP is a subregion of Asia" $
-            isSubregionOf locationHierarchy (Location "JP") (Location "Asia") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "JP") (Location "Asia") `shouldBe` True
 
         it "BR is a subregion of Latin America" $
-            isSubregionOf locationHierarchy (Location "BR") (Location "Latin America") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "BR") (Location "Latin America") `shouldBe` True
 
         it "AU is a subregion of GLO" $
-            isSubregionOf locationHierarchy (Location "AU") (Location "GLO") `shouldBe` True
+            isSubregionOf shippedHierarchy (Location "AU") (Location "GLO") `shouldBe` True
 
     -- -----------------------------------------------------------------------
     -- matchLocation – additional scoring cases
     -- -----------------------------------------------------------------------
     describe "matchLocation (additional)" $ do
         it "US consumer, NAFTA supplier scores 20 (widening)" $
-            matchLocation locationHierarchy (Location "US") (Location "NAFTA") `shouldBe` 20
+            matchLocation shippedHierarchy (Location "US") (Location "NAFTA") `shouldBe` 20
 
         it "GLO consumer, GLO supplier scores 30 (exact)" $
-            matchLocation locationHierarchy (Location "GLO") (Location "GLO") `shouldBe` 30
+            matchLocation shippedHierarchy (Location "GLO") (Location "GLO") `shouldBe` 30
 
         it "RoW consumer, RoW supplier scores 30 (exact)" $
-            matchLocation locationHierarchy (Location "RoW") (Location "RoW") `shouldBe` 30
+            matchLocation shippedHierarchy (Location "RoW") (Location "RoW") `shouldBe` 30
 
     -- -----------------------------------------------------------------------
     -- findSupplierInIndexedDBs – integration using SAMPLE.min3
@@ -178,7 +179,7 @@ spec = do
                         , lcSynonymDB = emptySynonymDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -199,7 +200,7 @@ spec = do
                         , lcSynonymDB = emptySynonymDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -215,7 +216,7 @@ spec = do
                         , lcSynonymDB = emptySynonymDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -231,7 +232,7 @@ spec = do
                         , lcSynonymDB = emptySynonymDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -251,7 +252,7 @@ spec = do
                         , lcSynonymDB = synDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -268,7 +269,7 @@ spec = do
                         , lcSynonymDB = emptySynonymDB
                         , lcUnitConfig = defaultUnitConfig
                         , lcThreshold = defaultLinkingThreshold
-                        , lcLocationHierarchy = locationHierarchy
+                        , lcLocationHierarchy = shippedHierarchy
                         , lcGeographyPolicy = GeoGlobal
                         , lcSupplierAliases = emptyAliasMap
                         }
@@ -283,7 +284,7 @@ spec = do
     -- acceptableLocation – table-driven, one case per (policy, kind) cell
     -- -----------------------------------------------------------------------
     describe "acceptableLocation" $ do
-        let hier = locationHierarchy
+        let hier = shippedHierarchy
             -- Each row: (description, requested, candidate, expected for each policy)
             cases :: [(String, T.Text, T.Text, Maybe LocationKind, Maybe LocationKind, Maybe LocationKind)]
             cases =
@@ -320,7 +321,7 @@ spec = do
                     , lcSynonymDB = emptySynonymDB
                     , lcUnitConfig = defaultUnitConfig
                     , lcThreshold = defaultLinkingThreshold
-                    , lcLocationHierarchy = locationHierarchy
+                    , lcLocationHierarchy = shippedHierarchy
                     , lcGeographyPolicy = policy
                     , lcSupplierAliases = emptyAliasMap
                     }
@@ -365,7 +366,7 @@ spec = do
                     , lcSynonymDB = emptySynonymDB
                     , lcUnitConfig = defaultUnitConfig
                     , lcThreshold = defaultLinkingThreshold
-                    , lcLocationHierarchy = locationHierarchy
+                    , lcLocationHierarchy = shippedHierarchy
                     , lcGeographyPolicy = GeoGlobal
                     , lcSupplierAliases = emptyAliasMap
                     }

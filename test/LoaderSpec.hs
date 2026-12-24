@@ -16,11 +16,11 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import Database.Allocation (noExchangeShares)
-import Database.CrossLinking (LinkingContext (..), defaultLinkingThreshold, emptyAliasMap, locationHierarchy)
+import Database.CrossLinking (LinkingContext (..), defaultLinkingThreshold, emptyAliasMap)
 import Database.Loader
 import EcoSpold.Common (ParsedDataset (..))
 import SynonymDB (emptySynonymDB)
-import TestHelpers (loadSampleDatabase)
+import TestHelpers (loadSampleDatabase, shippedHierarchy)
 import Types
 import UnitConversion (defaultUnitConfig)
 
@@ -1411,7 +1411,7 @@ emptyLinkingContext =
         , lcSynonymDB = emptySynonymDB
         , lcUnitConfig = defaultUnitConfig
         , lcThreshold = defaultLinkingThreshold
-        , lcLocationHierarchy = locationHierarchy
+        , lcLocationHierarchy = shippedHierarchy
         , lcGeographyPolicy = GeoGlobal
         , lcSupplierAliases = emptyAliasMap
         }
