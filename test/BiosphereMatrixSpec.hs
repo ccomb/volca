@@ -31,7 +31,10 @@ corners = [SparseTriple 0 0 1, SparseTriple 1 0 2, SparseTriple 0 2 3, SparseTri
 held :: Biosphere row -> [SparseTriple]
 held = U.toList . columnTriples . biosphereEntries
 
--- | Whether two values are one object in memory, which is how a score knows that what it kept still serves.
+{- | Whether two values are one object in memory, which is how a score knows
+that what it kept still serves. The evaluated value goes straight on: bound to
+a name first, coverage would wrap that name in a computation new at each use.
+-}
 sameObject :: a -> a -> IO Bool
 sameObject a b = (==) <$> (makeStableName =<< evaluate a) <*> (makeStableName =<< evaluate b)
 
