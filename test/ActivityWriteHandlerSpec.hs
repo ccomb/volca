@@ -182,6 +182,15 @@ writingSpec = describe "writing activities over HTTP" $ do
                 Left err -> expectationFailure ("expected the rewrite to land: " <> showErr err)
                 Right written -> awpWritten written `shouldBe` [keyOf cheese]
 
+    it "drops the spaces around a new process's name, place and product" $
+        withWritableDb $ \env -> do
+            spaced <- create env "authored" [cheese{aiName = " cheese, at dairy", aiLocation = " FR ", aiProductName = "cheese "}]
+            either (Left . showErr) (Right . awpWritten) spaced `shouldBe` Right [keyOf cheese]
+            again <- create env "authored" [cheese]
+            either (Left . errHTTPCode) (Right . awpWritten) again `shouldBe` Left 409
+            rewritten <- replace env "authored" (keyOf cheese) cheese{aiName = " cheese, at dairy", aiLocation = " FR ", aiProductName = "cheese "}
+            either (Left . showErr) (Right . awpWritten) rewritten `shouldBe` Right [keyOf cheese]
+
     it "accepts the bare activity UUID as the PUT address, like every read does" $
         -- A process is addressed by the canonical pair or by the bare
         -- activity UUID when it is unambiguous; the handle a caller got from
