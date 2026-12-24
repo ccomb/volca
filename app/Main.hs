@@ -26,7 +26,7 @@ import Text.Read (readMaybe)
 import API.Auth (authMiddleware)
 import API.Terms (termsMiddleware)
 import App.Idle (IdleState (..), idleTrackingMiddleware, idleWatchdog, newIdleState, stampIdle, whileWorking)
-import CLI.Client (executeRemoteCommand, resolveRemoteConfig)
+import CLI.Client (executeRemoteCommand, newClientManager, resolveRemoteConfig)
 import CLI.Command (localCommand, requireDatabase)
 import CLI.Parser (cliParserInfo)
 import CLI.Repl (runRepl)
@@ -35,7 +35,6 @@ import Config (Config (..), DatabaseConfig (..), HostingConfig (..), Listen (..)
 import Control.Concurrent.STM (readTVarIO)
 import Database.Manager (DatabaseManager (..), initDatabaseManager)
 import qualified Database.Manager as DM
-import Network.HTTP.Client (Manager, defaultManagerSettings, managerResponseTimeout, newManager, responseTimeoutNone)
 import Progress
 import Skill (Skill)
 import qualified Types
@@ -124,13 +123,6 @@ runCLIWithConfig cliConfig run cfgFile = do
     config <- loadConfigOrDie (Just cfgFile)
     dbManager <- initDatabaseManager config (cachePolicyOf cliConfig)
     requireDatabase dbManager (dbName (globalOptions cliConfig)) >>= run
-
-{- | HTTP manager for client-mode commands, with the 30 s default response
-timeout lifted: the server legitimately computes for minutes before the first
-byte of a large database export or batch scoring arrives.
--}
-newClientManager :: IO Manager
-newClientManager = newManager defaultManagerSettings{managerResponseTimeout = responseTimeoutNone}
 
 -- | Run CLI commands via HTTP against a running server (lightweight, no DB loading)
 runCLIViaAPI :: CLIConfig -> Command -> FilePath -> IO ()
