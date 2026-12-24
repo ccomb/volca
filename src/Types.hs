@@ -1842,14 +1842,26 @@ matchWord = \case
     MatchContains -> "contains"
     MatchPrefix -> "starts-with"
 
-{- | Whether a classification holds the filter's value under its system,
-case-blind. One filter; how several combine is the caller's.
+{- | Whether a classification holds the filter's value under its system, both
+read case-blind. One filter; how several combine is the caller's.
 -}
 classificationMatches :: ClassificationFilter -> M.Map Text Text -> Bool
 classificationMatches ClassificationFilter{clfSystem = sys, clfValue = want, clfMatch = match} classification =
-    case M.lookup sys classification of
-        Nothing -> False
-        Just have -> valueMatches match want have
+    any (valueMatches match want) (valuesUnder sys classification)
+
+{- | Whether a classification answers a set of filters: those on one system are
+alternatives, and every system named has to answer. Given the filters alone it
+groups them once, for a caller that asks of many processes.
+-}
+classificationsMatch :: [ClassificationFilter] -> M.Map Text Text -> Bool
+classificationsMatch filters = \classification -> all (any (`classificationMatches` classification)) bySystem
+  where
+    bySystem :: [[ClassificationFilter]]
+    bySystem = M.elems (M.fromListWith (<>) [(T.toCaseFold (clfSystem f), [f]) | f <- filters])
+
+-- | What a classification states under a system, whose name is read case-blind.
+valuesUnder :: Text -> M.Map Text Text -> [Text]
+valuesUnder sys classification = [value | (name, value) <- M.toList classification, T.toCaseFold name == T.toCaseFold sys]
 
 {- | A filter written @System=Value@, with an optional mode after a last colon,
 @contains@ when there is none. Another word after a colon belongs to the value,

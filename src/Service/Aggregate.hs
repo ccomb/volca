@@ -91,6 +91,7 @@ import Types (
     processIdToText,
     qualifyRef,
     supplierRefText,
+    valuesUnder,
     withheldSentence,
  )
 import UnitConversion (UnitConfig)
@@ -513,7 +514,7 @@ groupKey key r = case key of
     "consumer_name" -> fromMaybe "" (rowConsumerName r)
     other
         | Just sys <- T.stripPrefix "classification." other ->
-            fromMaybe "" (M.lookup sys (rowClassifications r))
+            T.intercalate "; " (valuesUnder sys (rowClassifications r))
         | otherwise -> ""
   where
     prefixOf n = case T.findIndex (\c -> c == ',' || c == '{' || c == '(') n of

@@ -293,6 +293,14 @@ spec = do
                     API.aggQuantityPerUnit gy `shouldBeCloseTo` 0.24
                 other -> expectationFailure ("expected 2 groups, got " <> show (length other))
 
+        it "reads a classification system whatever its case, under each spelling a process states it" $ do
+            sample <- loadSampleDatabase "SAMPLE.min3"
+            let db = sample{dbActivities = V.map (\a -> a{Types.activityClassification = MS.fromList [("CPC", "02"), ("cpc", "01")]}) (dbActivities sample)}
+            agg <- runAgg db consumption{Agg.apGroupBy = Just "classification.Cpc"}
+            map API.aggKey (API.aggGroups agg) `shouldBe` ["02; 01"]
+            kept <- runAgg db consumption{Agg.apFilterClassifications = [Types.ClassificationFilter "Cpc" "01" Types.MatchExact]}
+            API.aggFilteredCount kept `shouldBe` 2
+
         it "filter_consumer on ScopeDirect matches nothing (rows carry no consumer)" $ do
             -- Pins the "attribute absent → filter excludes" semantics, the
             -- same rule filter_target_name already follows.

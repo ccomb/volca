@@ -202,6 +202,25 @@ spec = describe "classification filter match mode" $ do
                 rest <- runRest manager (searchREST ["category"] ["food"] modes)
                 fmap srTotal rest `shouldBe` Right n
 
+        it "reads the system's name whatever its case, as the list of its values does" $ do
+            (manager, _) <- loadedFixture
+            shouted <- runRest manager (searchREST ["CATEGORY"] ["food"] ["exact"])
+            fmap srTotal shouted `shouldBe` Right 1
+            leftOut <- runRest manager (searchREST ["Category"] ["food"] ["not-exact"])
+            fmap srTotal leftOut `shouldBe` Right 4
+            -- Two filters on one system are alternatives, however it is spelt.
+            either' <- runRest manager (searchREST ["category", "CATEGORY"] ["food", "energy"] ["exact", "exact"])
+            fmap srTotal either' `shouldBe` Right 2
+
+        it "reads the system's name whatever its case in a supply chain and among consumers too" $ do
+            (manager, db) <- loadedFixture
+            root <- processOf db rootU
+            supplier <- processOf db supplierU
+            chain <- runRest manager (supplyChainREST root ["category", "CATEGORY"] ["food", "energy"] ["exact", "exact"])
+            fmap scrFilteredActivities chain `shouldBe` Right 2
+            consumers <- runRest manager (consumersREST supplier ["CATEGORY"] ["food"] ["exact"])
+            fmap (srTotal . crrResults) consumers `shouldBe` Right 1
+
         it "still reads a missing mode as contains" $ do
             (manager, _) <- loadedFixture
             rest <- runRest manager (searchREST ["category"] ["food"] [])
