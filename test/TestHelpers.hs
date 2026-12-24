@@ -22,6 +22,7 @@ module TestHelpers (
     rebuilt,
     buildFromSimple,
     mkSolverFromDb,
+    supplyChainOf,
     install,
     shippedGeographies,
     shippedHierarchy,
@@ -49,7 +50,7 @@ module TestHelpers (
     casNumber,
 ) where
 
-import API.Types (StreamedContent (..))
+import API.Types (StreamedContent (..), SupplyChainResponse)
 import Conduit (runConduit, sinkLazy, (.|))
 import Servant (Headers, getResponse)
 
@@ -71,6 +72,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
+import Database.Cutoffs (gapIndexOf)
 import Database.Loader (loadDatabase)
 import Database.Manager (hierarchyFromGeographies)
 import qualified Database.Manager as DM
@@ -80,6 +82,7 @@ import Geographies (shippedTable)
 import Method.Types (Location)
 import PackedLines (pack)
 import Progress (LogLine (llText), getLogLines)
+import Service (SupplyChainFilter, getSupplyChain)
 import qualified SharedSolver as SS
 import SubstanceRegistry (CASNumber, Cas (..), readCas, validCas)
 import System.Environment (lookupEnv, setEnv, unsetEnv)
@@ -211,6 +214,13 @@ mkSolverFromDb db name =
     let tech = dbTechnosphereTriples db
         n = fromIntegral (dbActivityCount db)
      in SS.createSharedSolver name tech n
+
+-- | The supply chain of a process as the engine answers it, in a database that links to no other.
+supplyChainOf :: Database -> ProcessId -> SupplyChainFilter -> IO SupplyChainResponse
+supplyChainOf db pid asked = do
+    solver <- mkSolverFromDb db "test-db"
+    either (fail . show) pure
+        =<< getSupplyChain defaultUnitConfig shippedGeographies (mkDepLookupFromMap MS.empty) (const (pure . gapIndexOf)) db "test-db" solver (processIdToText db pid) asked
 
 {- | Inject a single synthetic cross-DB link from the first activity of
 @consumerDb@ to the first activity of @supplierDb@. Required for tests

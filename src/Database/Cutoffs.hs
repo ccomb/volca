@@ -86,7 +86,7 @@ data Unallocated = Unallocated
     deriving (Show, Eq)
 
 {- | One scan of a database read alone: no dependency declared, its links taken
-as answered, as by a walk of the database that follows none.
+as answered.
 -}
 gapIndexOf :: Database -> GapIndex
 gapIndexOf = gapIndexIn (const Nothing) []

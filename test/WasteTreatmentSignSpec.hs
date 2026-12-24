@@ -40,9 +40,9 @@ import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, d
 import Database.Cutoffs (gapIndexOf)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
 import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultLoadOptions, findAllCrossDBLinks, gapReportForStaged, loadDatabase, loadSimaProCSV)
-import Matrix (computeInventoryMatrix, computeScalingVector)
+import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
-import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, buildSupplyChainFromScalingVector, noExclusions, toExchangeWithUnit)
+import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, noExclusions, toExchangeWithUnit)
 import qualified Service.Aggregate as Agg
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
 import qualified SimaPro.Writer as SP
@@ -51,7 +51,7 @@ import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.Hspec
-import TestHelpers (mkDepLookupFromMap, mkSolverFromDb, shippedGeographies, withinTolerance)
+import TestHelpers (mkDepLookupFromMap, mkSolverFromDb, shippedGeographies, supplyChainOf, withinTolerance)
 import Types
 import UnitConversion (UnitDef (..), defaultDimensionOrder, defaultUnitConfig, mergeUnitConfigs, mkUnitConfig)
 
@@ -278,8 +278,7 @@ supplierQuantityOf name key acts = do
     case processIdOf db key of
         Nothing -> fail (T.unpack name <> ": activity not interned")
         Just pid -> do
-            supplyVec <- either (fail . show) pure =<< computeScalingVector db (fromIntegral pid)
-            let entries = scrSupplyChain (buildSupplyChainFromScalingVector shippedGeographies db "root" (fromIntegral pid) supplyVec noFilter)
+            entries <- scrSupplyChain <$> supplyChainOf db (fromIntegral pid) noFilter
             case entries of
                 [entry] -> pure (sceQuantityPerUnit entry)
                 _ -> fail (T.unpack name <> ": expected one supplier, got " <> show (length entries))

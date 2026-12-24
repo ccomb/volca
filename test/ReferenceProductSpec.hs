@@ -14,7 +14,6 @@ import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
-import qualified Data.Vector.Unboxed as U
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
@@ -31,7 +30,6 @@ import API.Types (
     InventoryExport (..),
     InventoryMetadata (..),
     SearchResults (..),
-    SupplyChainResponse (..),
  )
 import Database (buildDatabaseWithMatrices)
 import Database.Cutoffs (noCutoffs)
@@ -40,8 +38,6 @@ import Service (
     ConsumerFilter (..),
     Edges (..),
     SortOrder (..),
-    SupplyChainFilter (..),
-    buildSupplyChainFromScalingVector,
     convertActivityForAPI,
     convertToInventoryExport,
     functionalUnitOf,
@@ -49,6 +45,7 @@ import Service (
     mkActivitySummary,
     noExclusions,
     resolveActivityAndProcessId,
+    rootSummary,
  )
 import Service.Compare (Sides (..), compareDatabases)
 import TestHelpers (mkActivity, mkTechFlow, shippedGeographies)
@@ -171,8 +168,7 @@ spec = describe "an activity's reference product" $ do
         built <- database 0
         let db = built{dbActivities = V.map (\act -> act{activityUnit = "kWh"}) (dbActivities built)}
             rootOf fx = do
-                (p, _) <- resolved db fx
-                let root = scrRoot (buildSupplyChainFromScalingVector shippedGeographies db "test-db" p (U.replicate (V.length (dbActivities db)) 0) wholeChain)
+                root <- uncurry (rootSummary db) <$> resolved db fx
                 pure (prsProductName root, prsProductAmount root, prsProductUnit root)
         mapM rootOf [cheese, noReference]
             `shouldReturn` [("Cheese", 2.0, "kg"), ("cheese tasting", 1.0, "kWh")]
@@ -226,9 +222,6 @@ inventoryOf db fx = do
 
 consumers :: ConsumerFilter
 consumers = ConsumerFilter everyActivity Nothing EntriesOnly
-
-wholeChain :: SupplyChainFilter
-wholeChain = SupplyChainFilter everyActivity Nothing Nothing EntriesOnly mempty
 
 everyActivity :: ActivityFilterCore
 everyActivity =
