@@ -51,6 +51,7 @@ module Method.ParserCSV (
     CsvDefect (..),
     isLabelRow,
     knownTops,
+    unitDefect,
     stripBOM,
 ) where
 

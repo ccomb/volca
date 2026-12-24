@@ -33,6 +33,7 @@ module Method.EditPlan (
     seedLines,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (when)
 import Data.List (elemIndex, elemIndices, find, findIndex)
 import qualified Data.List.NonEmpty as NE
@@ -55,10 +56,12 @@ import Method.Journal (
     recordedAs,
     sameAddress,
  )
+import Method.ParserCSV (knownTops, unitDefect)
 import Method.Patch (applyMethodPatches, cfMatches, describePatch)
 import Method.Scoring (ScoringChange (..), ScoringKey (..), invertGesture, keyOf, numberEntryWord, revertChange, textEntryWord)
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
-import Types (applyPatchOp)
+import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Types (applyPatchOp, parseMedium)
+import UnitConversion (UnitConfig)
 
 {- | One factor, as a caller names it: its category, its flow and its place,
 and its value when several factors answer at that place.
@@ -88,8 +91,8 @@ data EditEffect = EditEffect
     deriving (Eq, Show)
 
 -- | The line a change records, and what it does; or why it cannot be recorded.
-planEdit :: MethodCollection -> FactorEdit -> Either Text (MethodOp, EditEffect)
-planEdit collection = \case
+planEdit :: UnitConfig -> MethodCollection -> FactorEdit -> Either Text (MethodOp, EditEffect)
+planEdit units collection = \case
     -- Two identical factors can only be changed together, by a selector:
     -- a value that makes them so leaves no change of value to undo it with.
     SetValue target value -> do
@@ -111,6 +114,7 @@ planEdit collection = \case
     -- one address has to be able to put it back beside the other.
     Add category factor -> do
         method <- oneCategory collection category
+        mapM_ Left (unusable units collection factor)
         case filter (sameAddress factor) (methodFactors method) of
             [] -> pure (AddFactor category Nothing factor, EditEffect 1 Nothing (Just (mcfValue factor)))
             held ->
@@ -125,6 +129,30 @@ planEdit collection = \case
     Patch patch -> case snd (applyMethodPatches [patch] collection) of
         [(_, touched)] | touched > 0 -> pure (PatchFactors patch touched, EditEffect touched Nothing Nothing)
         _ -> Left ("\"" <> describePatch patch <> "\" touches no factor of this method collection")
+
+{- | Why scoring would misread a new factor: in a unit its table does not know
+it counts as if stated in the base unit, and in a medium it does not know it
+meets no flow. What the collection already states for the same flow passes, so
+a listed factor can be written again at another place as it is.
+-}
+unusable :: UnitConfig -> MethodCollection -> MethodCF -> Maybe Text
+unusable units collection factor = unit <|> medium
+  where
+    held :: [MethodCF]
+    held = concatMap (filter ((== mcfFlowRef factor) . mcfFlowRef) . methodFactors) (mcMethods collection)
+    unit :: Maybe Text
+    unit
+        | mcfUnit factor `elem` map mcfUnit held = Nothing
+        | T.null (T.strip (mcfUnit factor)) = Just "factor.unit is blank: write the unit the factor is stated per, kg for instance"
+        | otherwise = unitDefect units (mcfUnit factor)
+    medium :: Maybe Text
+    medium = case mcfCompartment factor of
+        Just (Compartment stated _ _)
+            | mcfCompartment factor `notElem` map mcfCompartment held
+            , T.toCaseFold (T.strip stated) `notElem` knownTops
+            , Left _ <- parseMedium stated ->
+                Just ("factor.compartment: '" <> stated <> "' is not a medium: write one of " <> T.intercalate ", " knownTops)
+        _ -> Nothing
 
 -- | A category to create: it starts with no factor.
 data CategoryDraft = CategoryDraft

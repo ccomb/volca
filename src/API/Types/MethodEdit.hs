@@ -10,6 +10,7 @@ import API.JsonOptions (Stripped (..), parseClosed)
 import API.Types.MethodComparison
 import Config (MethodPatch (..), MethodPatchMatch (..))
 import Control.Lens ((&), (?~))
+import Control.Monad (mfilter)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
 import Data.Indexing (groupInOrder)
@@ -614,5 +615,6 @@ toFactorEdit req =
             , mcfCompartment = (\c -> MT.Compartment (cpaMedium c) (cpaSubcompartment c) (cpaQualifier c)) <$> nfaCompartment n
             , mcfCAS = foldMap readCas (nfaCas n)
             , mcfUnit = nfaUnit n
-            , mcfConsumerLocation = nfaLocation n
+            , -- A blank place is none, as the table of factors reads it: the factor counts everywhere.
+              mcfConsumerLocation = mfilter (not . T.null) (T.strip <$> nfaLocation n)
             }

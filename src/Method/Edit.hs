@@ -60,6 +60,7 @@ import Database.Manager (
     addMethodCollection,
     clearMethodCachesFor,
     configToScoringSet,
+    getMergedUnitConfig,
     getMethodCollection,
     loadMethodCollectionFromConfig,
     loadMethodCollectionLocked,
@@ -368,7 +369,9 @@ data EditOutcome = EditOutcome
 
 -- | Change the factors of a loaded collection of one's own.
 editMethodFactors :: DatabaseManager -> Text -> Origin -> FactorEdit -> IO (Either MethodEditRefusal EditOutcome)
-editMethodFactors manager name origin edit = editWith manager name origin (`planEdit` edit)
+editMethodFactors manager name origin edit = do
+    units <- getMergedUnitConfig manager
+    editWith manager name origin (\collection -> planEdit units collection edit)
 
 {- | Change a category of a loaded collection of one's own, as a factor is
 changed. A new category's identifier is drawn here, so that planning stays
