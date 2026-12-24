@@ -43,10 +43,10 @@ module Database.Manager (
     getDatabase,
     mkDepSolverLookup,
     listDatabases,
+    databaseStatus,
     clearMethodMappingCacheForDb,
     getGapIndex,
     dependencyNames,
-    loadStatusOf,
     clearMethodCachesFor,
 
     -- * Load/Unload
@@ -140,7 +140,6 @@ module Database.Manager (
     workPackage,
     packageOffer,
     originalFiles,
-    arrivalAt,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -2778,36 +2777,42 @@ listDatabases manager = do
     availableDbs <- readTVarIO (dmAvailableDbs manager)
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
 
-    forM (M.toList availableDbs) $ \(name, config) -> do
-        let mLoaded = M.lookup name loadedDbs
-        !status <- maybe (pure Unloaded) (loadStatusOf manager name . ldDatabase) mLoaded
-        let !actCount = maybe 0 (V.length . dbActivities . ldDatabase) mLoaded
-        modification <- databaseModification availableDbs config
-        offer <- packageOffer availableDbs config
-        arrival <- arrivalAt config
-        return
-            DatabaseStatus
-                { dsName = name
-                , dsDisplayName = dcDisplayName config
-                , dsDescription = dcDescription config
-                , dsLoadAtStartup = dcLoad config
-                , dsStatus = status
-                , dsIsUploaded = dcIsUploaded config
-                , dsPath = T.pack (dcPath config)
-                , dsFormat = dcFormat config
-                , dsActivityCount = actCount
-                , dsDependsOn = dependsNames (dcDepends config)
-                , dsAllocation = readingKey (dcReading config)
-                , dsSystemModel = modelTitle <$> modelOf (dcReading config)
-                , dsSource = dcSource config
-                , dsLicence = licenceOf availableDbs config
-                , dsRelease = dcRelease config
-                , dsModification = modification
-                , dsPackageRefusal = either Just (const Nothing) offer
-                , dsPackageOriginal = fromRight Nothing offer
-                , dsAdded = dcAdded config
-                , dsArrival = arrival
-                }
+    forM (M.toList availableDbs) $ \(name, config) ->
+        databaseStatus manager availableDbs config (ldDatabase <$> M.lookup name loadedDbs)
+
+{- | The status of a database, loaded or not, among those configured: its
+linking, and its terms, which a copy takes from its source.
+-}
+databaseStatus :: DatabaseManager -> M.Map Text DatabaseConfig -> DatabaseConfig -> Maybe Database -> IO DatabaseStatus
+databaseStatus manager configs config loaded = do
+    status <- maybe (pure Unloaded) (loadStatusOf manager (dcName config)) loaded
+    modification <- databaseModification configs config
+    offer <- packageOffer configs config
+    arrival <- arrivalAt config
+    -- Built now: left for later, it would hold an unloaded database in memory.
+    pure $!
+        DatabaseStatus
+            { dsName = dcName config
+            , dsDisplayName = dcDisplayName config
+            , dsDescription = dcDescription config
+            , dsLoadAtStartup = dcLoad config
+            , dsStatus = status
+            , dsIsUploaded = dcIsUploaded config
+            , dsPath = T.pack (dcPath config)
+            , dsFormat = dcFormat config
+            , dsActivityCount = maybe 0 (V.length . dbActivities) loaded
+            , dsDependsOn = dependsNames (dcDepends config)
+            , dsAllocation = readingKey (dcReading config)
+            , dsSystemModel = modelTitle <$> modelOf (dcReading config)
+            , dsSource = dcSource config
+            , dsLicence = licenceOf configs config
+            , dsRelease = dcRelease config
+            , dsModification = modification
+            , dsPackageRefusal = either Just (const Nothing) offer
+            , dsPackageOriginal = fromRight Nothing offer
+            , dsAdded = dcAdded config
+            , dsArrival = arrival
+            }
 
 {- | Resolve a database path: if it's an archive, extract it first.
 Extracts to "{archivePath}.d/" and finds the actual data directory inside.
