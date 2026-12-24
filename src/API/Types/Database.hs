@@ -744,7 +744,7 @@ data UploadResponse = UploadResponse
     { uprSuccess :: Bool
     , uprMessage :: Text
     , uprSlug :: Maybe Text
-    -- ^ The name later calls take: a database's slug, or a method collection's own name.
+    -- ^ The name later calls take: a database's slug, the own name of a method collection or a reference table.
     , uprFormat :: Maybe Text -- Detected format (if successful)
     , uprFamilies :: [UploadedFamily]
     -- ^ The collections an upload was split into: one per method family of a table of factors, one per method of an openLCA package of several; empty for any other upload.

@@ -16,8 +16,8 @@ import System.FilePath ((</>))
 import Test.Hspec
 import TestHelpers (withScratchDataDir)
 
-import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHandler, refDataRows, refDataRowsHandler, uploadRefData)
-import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..))
+import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHandler, loadRefData, refDataRows, refDataRowsHandler, uploadRefData)
+import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..), UploadResponse (..))
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
 import Database.Manager (CachePolicy (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs)
@@ -80,6 +80,13 @@ spec = do
                 doesDirectoryExist dir `shouldReturn` True
                 _ <- run (deleteRefData FlowSynonyms "My Synonyms")
                 doesDirectoryExist dir `shouldReturn` False
+        it "is answered by the name later calls take" $
+            withScratchDataDir $ do
+                env <- envFor
+                let run h = runHandler (runApp env h) >>= either (fail . show) pure
+                uploaded <- run (uploadRefData FlowSynonyms (Just "My Synonyms") Nothing (source synonyms))
+                answers <- traverse (runHandler . runApp env . loadRefData FlowSynonyms) (uprSlug uploaded)
+                either (Left . errHTTPCode) (Right . const ()) <$> answers `shouldBe` Just (Right ())
         it "keeps its name and its description when the engine starts again" $
             withScratchDataDir $ do
                 env <- envFor

@@ -2843,7 +2843,7 @@ uploadRefData kind mName mDesc src =
                     , rdAdded = Just added
                     }
         liftIO $ addFn dbManager rd
-        return $ UploadResponse True "Uploaded successfully" (Just slug) Nothing [] Nothing
+        return $ UploadResponse True "Uploaded successfully" (Just name) Nothing [] Nothing
 
 getFlowSynonymGroupsHandler :: Text -> AppM SynonymGroupsResponse
 getFlowSynonymGroupsHandler name = do
