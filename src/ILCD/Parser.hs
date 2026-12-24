@@ -146,19 +146,6 @@ readDirection written = case T.toCaseFold written of
     "output" -> Just DirectionOutput
     _ -> Nothing
 
-{- | The identity of the flow a reference points at. One that is no UUID, as
-some packages write "Cement", is a flow by that text, so that two lines share it
-only when they write the same. One that points at nothing is a flow of its own,
-told apart by the place given.
--}
-flowIdentity :: Text -> Text -> UUID
-flowIdentity place written = case T.strip written of
-    "" -> minted ("place:" <> place)
-    named -> Data.Maybe.fromMaybe (minted ("text:" <> named)) (UUID.fromText named)
-  where
-    minted :: Text -> UUID
-    minted = UUID5.generateNamed UUID5.namespaceURL . BS.unpack . TE.encodeUtf8 . ("volca:ilcd-flow:" <>)
-
 data ILCDExchangeRaw = ILCDExchangeRaw
     { ierInternalId :: !Int
     , ierFlowRef :: !UUID -- its flow, by the identity 'flowIdentity' gives the reference
@@ -204,9 +191,9 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
     processes <- except (first T.pack (refusingUnread (concatMap prFieldsUnread (M.elems claimed)) claimed))
     liftIO $ mapM_ (reportProgress Warning . T.unpack) (editionWarning (map prLeftOut (M.elems processes)))
     -- One line each for the directory: a package can hold thousands of such exchanges.
-    liftIO $ warnOfFirst "exchanges state a distribution that does not read, and keep a fixed amount" (concatMap prSpreadsUnread (M.elems processes))
-    liftIO $ warnOfFirst "exchanges state no amount, and count for nothing" (concatMap prAmountless (M.elems processes))
-    liftIO $ warnOfFirst "exchanges point at a flow the package does not describe, and are read as products without a name" (concatMap prFlowless (M.elems processes))
+    liftIO $ warnOfFirst "exchanges state a distribution that does not read, and keep a fixed amount" (foldMap prSpreadsUnread (M.elems processes))
+    liftIO $ warnOfFirst "exchanges state no amount, and count for nothing" (foldMap prAmountless (M.elems processes))
+    liftIO $ warnOfFirst "exchanges point at a flow the package does not describe, and are read as products without a name" (foldMap prFlowless (M.elems processes))
 
     liftIO $ reportProgress Info $ printf "Parsed %d processes" (M.size processes)
 
@@ -233,10 +220,22 @@ parseILCDDirectory unitConfig key dir = runExceptT $ do
                 (M.size $ sdbUnits fixedDb)
     return fixedDb
 
--- | One warning for all the lines told, saying how many they are and which comes first.
-warnOfFirst :: String -> [Text] -> IO ()
-warnOfFirst _ [] = pure ()
-warnOfFirst what told@(firstOne : _) = reportProgress Warning (show (length told) <> " " <> what <> "; the first, " <> T.unpack firstOne)
+-- | Lines to warn about: how many, and the first by name. A package can hold millions, so the others are not kept.
+data Told = Told {toldLines :: !Int, toldFirst :: !Text}
+
+instance Semigroup Told where
+    a <> b = Told (toldLines a + toldLines b) (toldFirst a)
+
+instance NFData Told where
+    rnf (Told _ _) = ()
+
+-- | The lines named, or nothing when there are none.
+told :: [Text] -> Maybe Told
+told named = Told (length named) <$> Data.Maybe.listToMaybe named
+
+-- | One warning for all the lines told.
+warnOfFirst :: String -> Maybe Told -> IO ()
+warnOfFirst what = mapM_ (\t -> reportProgress Warning (show (toldLines t) <> " " <> what <> "; the first, " <> T.unpack (toldFirst t)))
 
 {- | Read a directory of one kind of ILCD dataset into one value per UUID,
 saying which files a newer version superseded and refusing when two files
@@ -705,6 +704,7 @@ data ProcState = ProcState
     , psFieldsUnread :: ![Text] -- the fields so far that state a value their reader does not know, reversed
     , psExSpread :: !Spread -- the distribution the open exchange's fields state, as written
     , psExInternalId :: !Int
+    , psInFlowRef :: !Bool -- inside the reference to the exchange's flow, as an exchange refers to its data source by the same attribute
     , psExFlowRef :: !Text
     , psExDirection :: !(Maybe ILCDDirection)
     , psExResulting :: !(Maybe Double)
@@ -796,6 +796,7 @@ parseProcessXML bytes =
             , psFieldsUnread = []
             , psExSpread = unstated
             , psExInternalId = -1
+            , psInFlowRef = False
             , psExFlowRef = ""
             , psExDirection = Nothing
             , psExResulting = Nothing
@@ -864,6 +865,7 @@ parseProcessXML bytes =
                 , psExMean = Nothing
                 , psExSpread = unstated
                 }
+        | isElement tag "referenceToFlowDataSet" = s{psInFlowRef = True, psTextAccum = []}
         | isElement tag "variableParameter" && not (psInExchange s) =
             s{psParameter = Just noParameter, psTextAccum = []}
         | any (isElement tag) ["generalComment", "shortDescription", "technologyDescriptionAndIncludedProcesses", "timeRepresentativenessDescription"] =
@@ -888,7 +890,7 @@ parseProcessXML bytes =
         | isElement name "dataSetInternalID" && psInExchange s =
             let (stated, unread) = fieldIn "dataSetInternalID" wholeNumber (bsToText value) s
              in s{psExInternalId = Data.Maybe.fromMaybe (psExInternalId s) stated, psFieldsUnread = unread}
-        | isElement name "refObjectId" && psInExchange s && T.null (psExFlowRef s) =
+        | isElement name "refObjectId" && psInExchange s && psInFlowRef s =
             s{psExFlowRef = bsToText value}
         | isElement name "internalReferenceToCoProduct" && psInExchange s =
             let (stated, unread) = fieldIn "internalReferenceToCoProduct" wholeNumber (bsToText value) s
@@ -1009,6 +1011,7 @@ parseProcessXML bytes =
             s{psProcessType = accum s, psTextAccum = []}
         | isElement tag "timeStamp" && not (psInExchange s) =
             s{psTimeStamp = accum s, psTextAccum = []}
+        | isElement tag "referenceToFlowDataSet" = s{psInFlowRef = False, psTextAccum = []}
         | isElement tag "allocation" && psInExchange s =
             let paired = (,) <$> psAllocRef s <*> psAllocFraction s
              in s
@@ -1021,7 +1024,7 @@ parseProcessXML bytes =
             let ex =
                     ILCDExchangeRaw
                         { ierInternalId = psExInternalId s
-                        , ierFlowRef = flowIdentity (psUUID s <> "/" <> T.pack (show (length (psExchanges s)))) (psExFlowRef s)
+                        , ierFlowRef = flowIdentity s
                         , ierDirection = psExDirection s
                         , ierAmount = amount
                         , ierLocation = psExLocation s
@@ -1089,6 +1092,22 @@ parseProcessXML bytes =
 
     cdata = txt
     accum s = T.strip $ T.concat $ reverse $ map bsToText (psTextAccum s)
+
+    -- The identity of the open exchange's flow. A reference that is no UUID, as
+    -- some packages write "Cement", is a flow by that text, so that two lines
+    -- share it only when they write the same. One that points at nothing, blank
+    -- or all zeros, is a flow of its own.
+    flowIdentity :: ProcState -> UUID
+    flowIdentity s = case (written, UUID.fromText written) of
+        ("", _) -> ofItsOwn
+        (_, Nothing) -> minted ("text:" <> written)
+        (_, Just flow) -> if UUID.null flow then ofItsOwn else flow
+      where
+        written = T.strip (psExFlowRef s)
+        ofItsOwn = minted ("place:" <> psUUID s <> "/" <> T.pack (show (length (psExchanges s))))
+
+    minted :: Text -> UUID
+    minted = UUID5.generateNamed UUID5.namespaceURL . BS.unpack . TE.encodeUtf8 . ("volca:ilcd-flow:" <>)
 
     -- What a field states, and the fields so far that do not read, this one with them when its reader does not know its value.
     fieldIn :: Text -> (Text -> Maybe a) -> Text -> ProcState -> (Maybe a, [Text])
@@ -1230,10 +1249,10 @@ parseProcessFilesParallel built files = do
 data ProcessRead = ProcessRead
     { prLeftOut :: ![Text] -- what the file left out of its edition
     , prRenamed :: !(M.Map Text Text) -- its parameters renamed to Volca's
-    , prSpreadsUnread :: ![Text] -- its exchanges whose distribution does not read, each named with its process and why
+    , prSpreadsUnread :: !(Maybe Told) -- its exchanges whose distribution does not read, each named with its process and why
     , prFieldsUnread :: ![Text] -- its fields that do not read, each named with its process
-    , prAmountless :: ![Text] -- its exchanges no amount is stated for, each named with its process
-    , prFlowless :: ![Text] -- its exchanges whose flow no file of the package describes, each named with its process
+    , prAmountless :: !(Maybe Told) -- its exchanges no amount is stated for, each named with its process
+    , prFlowless :: !(Maybe Told) -- its exchanges whose flow no file of the package describes, each named with its process
     , prKeyed :: ![((UUID, UUID), Activity)]
     }
 
@@ -1246,10 +1265,10 @@ processRead described activitiesOf raw =
     ProcessRead
         { prLeftOut = erLeftOut (iprEdition raw)
         , prRenamed = rpRenamed reading
-        , prSpreadsUnread = [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
+        , prSpreadsUnread = told [exchangeNamed i <> ": " <> why | (i, why) <- iprSpreadsUnread raw]
         , prFieldsUnread = [iprName raw <> ", " <> unread | unread <- iprFieldsUnread raw]
-        , prAmountless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
-        , prFlowless = [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, M.notMember (ierFlowRef ex) described]
+        , prAmountless = told [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, amountless ex]
+        , prFlowless = told [exchangeNamed (ierInternalId ex) | ex <- iprExchanges raw, M.notMember (ierFlowRef ex) described]
         , prKeyed = activitiesOf raw
         }
   where

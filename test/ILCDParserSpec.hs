@@ -801,19 +801,31 @@ spec = do
 
         -- Under one identity, whatever points at no flow would be bought from the first process that does.
         it "links a line whose reference is no UUID to the process writing the same, and says how many such lines there are" $ do
-            let making named flow lines' = TE.encodeUtf8 . T.replace "aaaaaaaa-0000-0000-0000-000000000004" flow . T.replace "</exchanges>" (lines' <> "</exchanges>") . T.replace "aaaaaaaa-0000-0000-0000-000000000009" named . TE.decodeUtf8 . twinProcess "01.00.000"
+            let source = "<referenceToDataSource refObjectId=\"cccccccc-0000-0000-0000-000000000009\"/>"
+                noFlow = "00000000-0000-0000-0000-000000000000"
+                citing = T.replace "</resultingAmount>" ("</resultingAmount>" <> source)
+                making named flow = T.replace "aaaaaaaa-0000-0000-0000-000000000004" flow . T.replace "aaaaaaaa-0000-0000-0000-000000000009" named . TE.decodeUtf8 . twinProcess "01.00.000"
                 buying i flow = "<exchange dataSetInternalID=\"" <> i <> "\"><referenceToFlowDataSet" <> flow <> "/><exchangeDirection>Input</exchangeDirection><resultingAmount>1</resultingAmount></exchange>"
-                works =
-                    [ ("brick.xml", making "bbbbbbbb-0000-0000-0000-000000000001" "Brick" "" "Brick works")
-                    , ("cement.xml", making "bbbbbbbb-0000-0000-0000-000000000002" "Cement" "" "Cement works")
-                    , ("wall.xml", making "bbbbbbbb-0000-0000-0000-000000000003" "aaaaaaaa-0000-0000-0000-000000000003" (buying "1" " refObjectId=\"Cement\"" <> buying "2" " refObjectId=\"Sand\"" <> buying "3" "") "Wall")
+                bought =
+                    [ buying "1" " refObjectId=\"Cement\""
+                    , buying "2" " refObjectId=\"Sand\""
+                    , buying "3" ""
+                    , citing (buying "4" "")
+                    , buying "5" (" refObjectId=\"" <> noFlow <> "\"")
                     ]
-            withSampleAnd works $ \dir -> do
+                works =
+                    [ ("brick.xml", making "bbbbbbbb-0000-0000-0000-000000000001" "Brick" "Brick works")
+                    , ("cement.xml", making "bbbbbbbb-0000-0000-0000-000000000002" "Cement" "Cement works")
+                    , ("quarry.xml", citing (making "bbbbbbbb-0000-0000-0000-000000000003" "" "Quarry, which cites a source and names no flow"))
+                    , ("tile.xml", making "bbbbbbbb-0000-0000-0000-000000000004" noFlow "Tile works, whose flow is all zeros")
+                    , ("wall.xml", T.replace "</exchanges>" (T.concat bought <> "</exchanges>") (making "bbbbbbbb-0000-0000-0000-000000000005" "aaaaaaaa-0000-0000-0000-000000000003" "Wall"))
+                    ]
+            withSampleAnd (map (fmap TE.encodeUtf8) works) $ \dir -> do
                 said <- logOf "does not describe" $ do
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     let suppliers db = [fmap UUID.toText link | wall <- M.elems (sdbActivities db), activityName wall == "Wall", TechnosphereExchange{techRole = Input, techActivityLinkId = link} <- exchanges wall]
-                    fmap suppliers result `shouldBe` Right [Just "bbbbbbbb-0000-0000-0000-000000000002", Nothing, Nothing]
-                said `shouldBe` ["[WARN] 5 exchanges point at a flow the package does not describe, and are read as products without a name; the first, Brick works, exchange 0"]
+                    fmap suppliers result `shouldBe` Right [Just "bbbbbbbb-0000-0000-0000-000000000002", Nothing, Nothing, Nothing, Nothing]
+                said `shouldBe` ["[WARN] 9 exchanges point at a flow the package does not describe, and are read as products without a name; the first, Brick works, exchange 0"]
 
         it "refuses a method cut after its first factor" $
             withSystemTempDirectory "ilcd-method" $ \dir -> do
