@@ -787,6 +787,8 @@ data ReducedModel = ReducedModel
     , rdmProcesses :: [ModelProcess]
     , rdmSuppliers :: [ModelSupplier]
     , rdmScoringSets :: [ModelScoringSet]
+    , rdmScoringErrors :: M.Map Text Text
+    -- ^ Scoring set name → why it is not among the sets, for each set of the collection that does not compute
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped ReducedModel)

@@ -2367,7 +2367,8 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 158: the @scoringErrors@ of a score, which say why a scoring set of
+(revision 159: the @scoringErrors@ of a reduced model, as a score has them;
+revision 158: the @scoringErrors@ of a score, which say why a scoring set of
 the collection gives none;
 revision 157: a workbook of factors uploaded without @flows_from@ finds the
 database it was made for among several, and is refused when none is;
@@ -2759,7 +2760,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 158
+currentWireVersion = 159
 
 getVersion :: AppM Value
 getVersion = do
@@ -3300,7 +3301,7 @@ postReducedModel dbName processIdText collectionName mExcludeLT ReducedModelRequ
     let modelFrame = ModelFrame{mfDatabase = db, mfScaling = reachedScaling (NE.head (SharedSolver.csScalings atDefaults)), mfSuppliers = M.fromList [(s, (i, saConversion a)) | (i, (s, a)) <- zip [0 ..] answered], mfFactors = factorsAt}
     either unprocessable pure $ do
         processes <- traverse (modelProcess modelFrame) moving
-        sets <- catMaybes <$> traverse (modelScoringSet methods) scoringSets
+        (failed, sets) <- partitionEithers <$> traverse (modelScoringSet methods) scoringSets
         parameters <- zipWithM (freeParameter db) names free
         pure
             ReducedModel
@@ -3312,6 +3313,7 @@ postReducedModel dbName processIdText collectionName mExcludeLT ReducedModelRequ
                 , rdmProcesses = processes
                 , rdmSuppliers = [ModelSupplier (supplierText db s) (supplierDatabase dbName s) (saScores a) (saScalings a) | (s, a) <- answered]
                 , rdmScoringSets = sets
+                , rdmScoringErrors = M.fromList failed
                 }
 
 postFormulaCheck :: Text -> FormulaCheckRequest -> AppM FormulaCheckResponse
@@ -3512,17 +3514,17 @@ modelProcess ModelFrame{mfDatabase = db, mfScaling = x0, mfSuppliers = suppliers
     entryLine :: RM.Entry -> Either Text ModelLine
     entryLine e = modelLine (RM.entryStored e) (RM.entryFormula e)
 
-{- | A scoring set as formulas over the category totals, or nothing for a set the
-engine cannot compute, which a score leaves out: whether it can does not depend
-on the totals, so it is asked with each at one.
+{- | A scoring set as formulas over the category totals, or its name and why the
+engine cannot compute it, as a score says it: whether it can does not depend on
+the totals, so it is asked with each at one.
 -}
-modelScoringSet :: [Method] -> ScoringSet -> Either Text (Maybe ModelScoringSet)
+modelScoringSet :: [Method] -> ScoringSet -> Either Text (Either (Text, Text) ModelScoringSet)
 modelScoringSet methods ss
-    | Left _ <- computeFormulaScores ss (M.fromList [(methodName m, 1) | m <- methods]) = Right Nothing
+    | Left why <- computeFormulaScores ss (M.fromList [(methodName m, 1) | m <- methods]) = Right (Left (ssName ss, T.pack why))
     | otherwise = do
         computed <- traverse modelBinding (Expr.settledInOrder Expr.Volca (0 <$ ssVariables ss) (M.toList (ssComputed ss)))
         scores <- traverse formulaTree (ssScores ss)
-        pure . Just $
+        pure . Right $
             ModelScoringSet
                 { mssName = ssName ss
                 , mssUnit = ssUnit ss

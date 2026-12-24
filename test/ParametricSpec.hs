@@ -328,6 +328,8 @@ spec = describe "a database at other values of its parameters" $ do
                 (scores, scoring) <- either (fail . T.unpack) pure (modelAt model values)
                 (values, zipWith (withinTolerance 1e-9) (scoresOf engine) scores) `shouldBe` (values, map (const True) scores)
                 M.keys scoring `shouldBe` M.keys (lbrScoringResults engine)
+                rdmScoringErrors model `shouldBe` lbrScoringErrors engine
+                M.size (rdmScoringErrors model) `shouldBe` 1
                 and (M.intersectionWith (\a b -> and (M.intersectionWith (withinTolerance 1e-9) a b) && M.keys a == M.keys b) (lbrScoringResults engine) scoring) `shouldBe` True
         -- Its differences in the bakery's own rows are those the engine's columns take at the same values.
         model <- answer manager (postReducedModel "bakery" loaf (CollectionName "model") Nothing (ReducedModelRequest names))
