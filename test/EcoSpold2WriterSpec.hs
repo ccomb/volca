@@ -636,10 +636,11 @@ spec = describe "EcoSpold2 writer round-trip" $ do
             withPrice props ex = case ex of
                 TechnosphereExchange{techRole = ReferenceProduct} -> ex{techProperties = props}
                 _ -> ex
+            keptWhole = (defaultBuildInputs defaultUnitConfig){biAllocation = ReadWhole}
         child <- withSystemTempDirectory "es2-parent" $ \dir -> do
             forM_ (writeOrFail noVolatileMeta parent) $ \(fname, doc) -> BS.writeFile (dir </> fname) (TE.encodeUtf8 doc)
-            whole <- either (error . T.unpack) pure =<< loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig){biAllocation = ReadWhole} dir
-            built <- either (error . T.unpack) pure =<< buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadWhole []) whole
+            whole <- either (error . T.unpack) pure =<< loadDatabaseWithLocationAliases keptWhole dir
+            built <- either (error . T.unpack) pure =<< buildDatabaseWithMatrices keptWhole whole
             either (error . T.unpack) (pure . toSimpleDatabase) =<< childOf defaultUnitConfig (modelDividingBy Price) built
         M.keys (sdbActivities child) `shouldBe` [(actA, prodA), (actA, cream), (actB, prodB)]
         [[bioAmount ex | ex@BiosphereExchange{} <- exchanges a] | a <- M.elems (sdbActivities child)]

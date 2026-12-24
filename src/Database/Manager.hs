@@ -3627,7 +3627,7 @@ reference is negative is a demand, as in a database read from EcoSpold 1.
 emptyJournalDatabase :: UnitConversion.UnitConfig -> IO (Either Text Database)
 emptyJournalDatabase unitConfig =
     buildDatabaseWithMatrices
-        (BuildInputs unitConfig M.empty ReadDeclared [])
+        (Loader.defaultBuildInputs unitConfig)
         SimpleDatabase
             { sdbActivities = M.empty
             , sdbTechFlows = M.empty
@@ -6584,8 +6584,8 @@ getMergedUnitConfig manager = do
             pure cfg
 
 {- | What a database of this configuration is parsed under, given the merged
-unit table. Every load goes through here, and a cache is trusted only if it
-records the same inputs.
+unit table. Every load from files goes through here, and a cache is trusted
+only if it records the same inputs.
 -}
 buildInputsOf :: UnitConversion.UnitConfig -> DatabaseConfig -> BuildInputs
 buildInputsOf unitConfig dbConfig =
