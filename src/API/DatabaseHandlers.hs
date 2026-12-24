@@ -2490,7 +2490,7 @@ uploadMethodFiles dbManager uploadDir name mDescription = do
         UploadResponse
             True
             "Method uploaded successfully"
-            (Just (slugify name))
+            (Just name) -- the name it is registered under, as a database answers its slug
             (Just $ formatToText methodFormat)
             []
             Nothing
@@ -2843,7 +2843,7 @@ uploadRefData kind mName mDesc src =
                     , rdAdded = Just added
                     }
         liftIO $ addFn dbManager rd
-        return $ UploadResponse True "Uploaded successfully" (Just slug) Nothing [] Nothing
+        return $ UploadResponse True "Uploaded successfully" (Just name) Nothing [] Nothing
 
 getFlowSynonymGroupsHandler :: Text -> AppM SynonymGroupsResponse
 getFlowSynonymGroupsHandler name = do

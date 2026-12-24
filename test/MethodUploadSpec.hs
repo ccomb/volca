@@ -24,7 +24,7 @@ import API.Types (UploadChunk (..), UploadResponse (..))
 import App.Env (AppEnv (..), runApp)
 import Config (MethodConfig (..), MethodOrigin (..), defaultConfig)
 import Data.VisibleFiles (listDirectoryRecursive)
-import Database.Manager (CachePolicy (..), DatabaseManager, initDatabaseManager, loadMethodCollectionFromConfig)
+import Database.Manager (CachePolicy (..), DatabaseManager, initDatabaseManager, loadMethodCollection, loadMethodCollectionFromConfig)
 import Database.Upload
 import Method.Cache (MethodRead (..))
 import Method.Types (Method (..), MethodCF (..), mcMethods)
@@ -246,6 +246,15 @@ spec = do
                     env <- envOf <$> initDatabaseManager defaultConfig NoCache
                     answer <- runHandler (runApp env (uploadMethodHandler (Just "climate") Nothing Nothing (source [UploadChunk sent])))
                     either (Left . errBody) (Right . uprFormat) answer `shouldBe` Right (Just "ilcd")
+
+    it "answers an uploaded method collection with the name later calls take" $ do
+        let sent = BL.toStrict miniImpactCategoryJson
+        withScratchDataDir $ do
+            manager <- initDatabaseManager defaultConfig NoCache
+            answer <- runHandler (runApp (envOf manager) (uploadMethodHandler (Just "My Climate") Nothing Nothing (source [UploadChunk sent])))
+            named <- either (fail . show . errBody) (pure . uprSlug) answer
+            loaded <- traverse (loadMethodCollection manager) named
+            fmap (either T.unpack (const "loaded")) loaded `shouldBe` Just "loaded"
 
     describe "detectMethodFormat when nothing matches" $ do
         it "does not read a non-SimaPro CSV sitting next to the method files as SimaPro" $

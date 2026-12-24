@@ -2038,7 +2038,8 @@ a parent divided by a system model (@system_model@, the text of its TOML
 file). Wraps 'Edit.deriveDatabase', which refuses a derivation that divides
 nothing rather than registering the source a second time under a name
 promising otherwise. The hosting quota applies as it does to a copy: what
-comes out is another loaded database of the user's own.
+comes out is another loaded database of the user's own. The answer names it as
+'callCreateDatabase' does, by the slug later tools take.
 -}
 callDeriveDatabase :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
 callDeriveDatabase dbManager mHosting rid args = runTool rid $ do
@@ -2051,7 +2052,7 @@ callDeriveDatabase dbManager mHosting rid args = runTool rid $ do
         toolSuccessJson rid $
             object
                 [ "status" .= ("loaded" :: Text)
-                , "database" .= newName
+                , "database" .= dcName (ldConfig loaded)
                 , "source" .= dbName
                 , "allocation" .= allocationKeyText (readingKey (dcReading (ldConfig loaded)))
                 , "system_model" .= (modelTitle <$> modelOf (dcReading (ldConfig loaded)))

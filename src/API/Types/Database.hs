@@ -743,7 +743,8 @@ it, until 0.16.0.
 data UploadResponse = UploadResponse
     { uprSuccess :: Bool
     , uprMessage :: Text
-    , uprSlug :: Maybe Text -- Generated slug (if successful)
+    , uprSlug :: Maybe Text
+    -- ^ The name later calls take: a database's slug, the own name of a method collection or a reference table.
     , uprFormat :: Maybe Text -- Detected format (if successful)
     , uprFamilies :: [UploadedFamily]
     -- ^ The collections an upload was split into: one per method family of a table of factors, one per method of an openLCA package of several; empty for any other upload.
