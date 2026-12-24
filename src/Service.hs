@@ -770,22 +770,12 @@ selectSignificantActivities threshold rootPid supplyList =
             then aboveThreshold
             else (rootPid, rootValue) : aboveThreshold
 
-{- | True iff the exchange is a technosphere @Input@ whose link points at the
-given target activity. Waste exchanges aren't traversed by the graph builder
-(they don't form upstream tech edges).
--}
-isInputLinkTo :: UUID -> Exchange -> Bool
-isInputLinkTo targetUUID ex@TechnosphereExchange{techRole = Input} =
-    exchangeActivityLinkId ex == Just targetUUID
-isInputLinkTo _ TechnosphereExchange{} = False
-isInputLinkTo _ BiosphereExchange{} = False
-isInputLinkTo _ WasteExchange{} = False
-
-{- | Build one 'GraphEdge' from a sparse technosphere triple. Returns 'Nothing'
-when either endpoint is outside the projected subgraph (i.e. below cutoff) or
-the triple itself is zero. When the supplier flow can't be resolved we still
-emit the edge – with sentinel name/unit – so the gap is debuggable instead of
-silently dropped.
+{- | Build one 'GraphEdge' from a sparse technosphere triple: its row is the
+supplier, its column the consumer. Returns 'Nothing' when either endpoint is
+outside the projected subgraph (i.e. below cutoff) or the triple itself is zero.
+What flows is the supplier's product, in the unit the matrix counts it in. When
+it can't be resolved we still emit the edge – with sentinel name/unit – so the
+gap is debuggable instead of silently dropped.
 -}
 mkGraphEdgeFromTriple ::
     Database ->
@@ -795,21 +785,14 @@ mkGraphEdgeFromTriple ::
 mkGraphEdgeFromTriple db nodeIdMap (SparseTriple row col value)
     | value == 0.0 = Nothing
     | otherwise = do
-        let sourcePid = fromIntegral row :: ProcessId
-            targetPid = fromIntegral col :: ProcessId
-        src <- M.lookup sourcePid nodeIdMap
-        tgt <- M.lookup targetPid nodeIdMap
-        let matchingExchange = do
-                srcAct <- dbActivities db V.!? fromIntegral row
-                targetUUID <- prActivity <$> processIdToRef db targetPid
-                L.find (isInputLinkTo targetUUID) (nonPlainExchanges srcAct)
-            flowInfo = matchingExchange >>= \ex -> M.lookup (exchangeFlowId ex) (dbTechFlows db)
-            uName = maybe "<unresolved unit>" (getUnitNameForTechFlow (dbUnits db)) flowInfo
-            flowName = case (flowInfo, matchingExchange) of
-                (Just f, _) -> tfName f
-                (Nothing, Just ex) -> unresolvedFlowName (exchangeFlowId ex)
-                (Nothing, Nothing) -> "<unresolved flow>"
-        pure $ GraphEdge src tgt (realToFrac value) uName flowName
+        let supplierPid = fromIntegral row :: ProcessId
+            flowName = case prProduct <$> processIdToRef db supplierPid of
+                Just product' -> maybe (unresolvedFlowName product') flowKindName (lookupFlow db product')
+                Nothing -> "<unresolved flow>"
+            uName = maybe "<unresolved unit>" activityUnit (getActivity db supplierPid)
+        src <- M.lookup supplierPid nodeIdMap
+        tgt <- M.lookup (fromIntegral col) nodeIdMap
+        pure $ GraphEdge src tgt value uName flowName
 
 {- | 'GraphNode' for one significant activity. Out-of-bounds 'ProcessId's get a
 sentinel node rather than crashing – preserves the project's "no silent
