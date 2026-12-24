@@ -456,10 +456,11 @@ deleteSelectionBody args =
         , "dryRun" .= ddaDryRun args
         ]
   where
-    classifications = case (ddaClassSystem args, ddaClassValue args) of
-        (Just sys, Just val) ->
-            [object ["system" .= sys, "value" .= val, "mode" .= (if ddaExact args then "exact" else "contains" :: Text)]]
-        _ -> [] :: [Value]
+    classifications :: [Value]
+    classifications =
+        [ object ["system" .= cfSystem c, "value" .= cfValue c, "mode" .= (if ddaExact args then "exact" else "contains" :: Text)]
+        | Just c <- [ddaClass args]
+        ]
 
 -- | Stop before sending a command to a server whose engine speaks an older wire than the command needs.
 requireEngineWire :: Manager -> RemoteConfig -> Int -> String -> IO ()

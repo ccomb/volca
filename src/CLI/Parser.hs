@@ -241,8 +241,11 @@ deleteActivitiesArgsParser =
         <*> optTextOpt "name" Nothing "NAME" "Filter by activity name"
         <*> optTextOpt "location" Nothing "GEO" "Filter by location"
         <*> optTextOpt "product" Nothing "PRODUCT" "Filter by reference product name"
-        <*> optTextOpt "class-system" Nothing "SYSTEM" "Classification system to filter on"
-        <*> optTextOpt "class-value" Nothing "VALUE" "Classification value to filter on"
+        <*> optional
+            ( ClassFilter
+                <$> textOpt "class-system" Nothing "SYSTEM" "Classification system to filter on, with --class-value"
+                <*> textOpt "class-value" Nothing "VALUE" "Classification value to filter on, with --class-system"
+            )
         <*> switch (long "exact" <> help "Exact (case-insensitive) name match instead of token-contains")
         <*> many (textOpt "keep" Nothing "PID" "Process id (activityUUID_productUUID) to spare from deletion (repeatable)")
         <*> many (textOpt "add" Nothing "PID" "Process id to add to deletion (repeatable)")

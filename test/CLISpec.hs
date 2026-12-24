@@ -18,7 +18,7 @@ import CLI.Types
 import Data.Aeson (object, (.=))
 import qualified Data.Aeson as A
 import qualified Data.ByteString.Lazy.Char8 as BL8
-import Data.Either (fromLeft, isLeft)
+import Data.Either (fromLeft, isLeft, isRight)
 import qualified Data.Text as T
 import Database.Edit (SpareChoice (..))
 import Database.ExportNote (reportPointer)
@@ -346,6 +346,12 @@ spec = do
 
         it "takes only one of them" $
             runParse (deleting ["--spare-suppliers", "--cut-suppliers"]) `shouldSatisfy` isLeft
+
+        -- Dropping the half that was given would delete every process the rest of the filter matches.
+        it "refuses a classification system without its value, and a value without its system" $ do
+            runParse (deleting ["--cut-suppliers", "--class-system", "ISIC"]) `shouldSatisfy` isLeft
+            runParse (deleting ["--cut-suppliers", "--class-value", "0810"]) `shouldSatisfy` isLeft
+            runParse (deleting ["--cut-suppliers", "--class-value", "0810", "--class-system", "ISIC"]) `shouldSatisfy` isRight
 
         it "reads the choice, the exclusions and the dry run" $ do
             cmd <- parseCmd (deleting ["--cut-suppliers", "--exclude-name", "CIQUAL", "--exclude-name", "Bio", "--exclude-location", "FR", "--dry-run"])
