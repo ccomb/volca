@@ -3,8 +3,10 @@
 module ReplSpec (spec) where
 
 import CLI.Client (RemoteConfig (..), newClientManager, serverAnswers)
-import CLI.Repl (ServerOwner (..), Startup (..), idleOnExit, keepSession, replArgs, replIdleTimeoutSeconds, startablePort, waitForServer)
+import CLI.Repl (SessionServer (..), Startup (..), idleOnExit, keepSession, replArgs, replIdleTimeoutSeconds, startablePort, waitForServer)
+import Control.Monad (forM_)
 import Data.IORef (atomicModifyIORef', newIORef)
+import Data.List (isPrefixOf)
 import System.Exit (ExitCode (..), exitFailure)
 import Test.Hspec
 
@@ -12,22 +14,22 @@ spec :: Spec
 spec = do
     describe "what a leaving REPL session leaves counting down" $ do
         it "ends a server it started itself, after the grace period" $
-            idleOnExit StartedByThisRepl Nothing `shouldBe` Just replIdleTimeoutSeconds
+            idleOnExit (Started ()) `shouldBe` Just replIdleTimeoutSeconds
 
-        it "still ends one it started, whatever countdown it held off" $
-            idleOnExit StartedByThisRepl (Just 600) `shouldBe` Just replIdleTimeoutSeconds
+        it "asks nothing of a server it stopped" $
+            idleOnExit (Stopped :: SessionServer ()) `shouldBe` Nothing
 
         it "leaves a server started by hand standing" $
             -- The one this is all for: nothing was counting down before the
             -- session, so nothing counts down after it, and the server the user
             -- started in another terminal survives the REPL being closed.
-            idleOnExit FoundRunning Nothing `shouldBe` Nothing
+            idleOnExit (Found Nothing :: SessionServer ()) `shouldBe` Nothing
 
         it "puts back the countdown it found, rather than its own" $
             -- A server left counting down by an earlier REPL keeps going, so it
             -- does not outlive everyone; and a server started by hand with
             -- --idle-timeout keeps the timeout its user asked for, not ten seconds.
-            idleOnExit FoundRunning (Just 600) `shouldBe` Just 600
+            idleOnExit (Found (Just 600) :: SessionServer ()) `shouldBe` Just 600
 
     describe "reading a line into arguments" $ do
         it "keeps a quoted name as one argument" $
@@ -59,6 +61,8 @@ spec = do
             startablePort "127.0.0.1" "http://localhost:9000" `shouldBe` Just 9000
             startablePort "0.0.0.0" "http://127.0.0.1:9000" `shouldBe` Just 9000
             startablePort "192.168.1.5" "http://192.168.1.5" `shouldBe` Just 80
+            startablePort "::1" "http://[::1]:9000" `shouldBe` Just 9000
+            startablePort "127.0.0.1" "HTTP://LOCALHOST:9000" `shouldBe` Just 9000
         it "is not offered for another machine, nor over https" $ do
             startablePort "127.0.0.1" "http://volca.example:8080" `shouldBe` Nothing
             startablePort "192.168.1.5" "http://localhost:8080" `shouldBe` Nothing
@@ -70,10 +74,10 @@ spec = do
             waitForServer (pure False) (pure (Just (ExitFailure 1))) 5 `shouldReturn` Exited (ExitFailure 1)
         it "does not call a silent server ready" $
             waitForServer (pure False) (pure Nothing) 1 `shouldReturn` StillStarting
-        it "counts no answer from an address nothing listens at" $ do
+        it "says why an address gives no answer" $ do
             manager <- newClientManager
-            serverAnswers manager (RemoteConfig "http://127.0.0.1:1" Nothing) `shouldReturn` False
-            serverAnswers manager (RemoteConfig "https://127.0.0.1:1" Nothing) `shouldReturn` False
+            forM_ [("http://127.0.0.1:1", "Cannot connect"), ("https://127.0.0.1:1", "Cannot"), ("localhost:8080", "Invalid URL")] $ \(url, reason) ->
+                serverAnswers manager (RemoteConfig url Nothing) >>= (`shouldSatisfy` either (reason `isPrefixOf`) (const False))
 
     describe "running a line" $ do
         it "keeps the session going when a file cannot be read" $

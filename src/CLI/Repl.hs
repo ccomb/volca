@@ -3,9 +3,10 @@
 
 module CLI.Repl (
     runRepl,
+    LocalServer (..),
 
     -- * What a leaving session leaves behind
-    ServerOwner (..),
+    SessionServer (..),
     idleOnExit,
     replIdleTimeoutSeconds,
 
@@ -27,19 +28,22 @@ import CLI.Types
 import Config (clientHost)
 import Control.Applicative ((<|>))
 import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, SomeException, bracket, displayException, handle, try)
-import Control.Monad (guard, when)
+import Control.Exception (IOException, bracket, displayException, handle)
+import Control.Monad (forM_, guard, void, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.Aeson (Value, withObject, (.:))
 import qualified Data.Aeson
 import Data.Aeson.Types (parseMaybe)
+import Data.Bool (bool)
 import Data.Char (isSpace)
+import Data.Either (isRight)
 import Data.IORef
 import Data.List (isPrefixOf)
+import Data.Maybe (isNothing)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Network.HTTP.Client (Manager)
-import Network.URI (URI (..), URIAuth (..), parseAbsoluteURI)
+import qualified Data.Text.Encoding as T
+import Network.HTTP.Client (Manager, host, parseRequest, port, secure)
 import qualified Options.Applicative as OA
 import System.Console.Haskeline
 import System.Directory (getTemporaryDirectory)
@@ -47,29 +51,35 @@ import System.Environment (getExecutablePath)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>))
 import System.IO (IOMode (..), hFlush, openFile, stdout)
-import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, getProcessExitCode, proc)
-import Text.Read (readMaybe)
+import System.Process (CreateProcess (..), ProcessHandle, StdStream (..), createProcess, getProcessExitCode, proc, terminateProcess, waitForProcess)
 
 -- | REPL session state
 data ReplState = ReplState
     { rsDb :: Maybe Text -- current --db selection (switchable via "use <db>")
     , rsFormat :: Maybe OutputFormat -- current format override (switchable via ":format")
-    , rsServerPH :: Maybe ProcessHandle -- server process we started (Nothing if pre-existing)
+    , rsServer :: SessionServer ProcessHandle
+    }
+
+-- | What a server started here runs on.
+data LocalServer = LocalServer
+    { lsConfigFile :: FilePath
+    , lsHost :: Text
+    -- ^ The address the configuration has it listen on.
     }
 
 -- | Idle timeout in seconds after REPL exits (keeps server warm for quick reconnect)
 replIdleTimeoutSeconds :: Int
 replIdleTimeoutSeconds = 10
 
--- | Whether the server a session talked to is the one that session started.
-data ServerOwner = StartedByThisRepl | FoundRunning
+-- | The server a session talks to, which @:server start@ and @:server stop@ change.
+data SessionServer process
+    = -- | Started by this session, whose process it holds.
+      Started process
+    | -- | Found running, with the countdown it was found with, held off while the session lasts.
+      Found (Maybe Int)
+    | -- | Stopped by this session.
+      Stopped
     deriving (Eq, Show)
-
-{- | Who owns the server, read off the session as it ends rather than as it began:
-@:server start@ and @:server stop@ both change the answer mid-session.
--}
-ownerOf :: ReplState -> ServerOwner
-ownerOf = maybe FoundRunning (const StartedByThisRepl) . rsServerPH
 
 {- | The countdown a leaving session leaves running.
 
@@ -78,45 +88,92 @@ enough to reconnect to, short enough not to outlive the session. Any other
 server keeps exactly the countdown it was found running, which is none at all
 for one started by hand, and that is what leaves it standing.
 -}
-idleOnExit :: ServerOwner -> Maybe Int -> Maybe Int
-idleOnExit StartedByThisRepl _ = Just replIdleTimeoutSeconds
-idleOnExit FoundRunning found = found
+idleOnExit :: SessionServer process -> Maybe Int
+idleOnExit (Started _) = Just replIdleTimeoutSeconds
+idleOnExit (Found countdown) = countdown
+idleOnExit Stopped = Nothing
 
-{- | Run the interactive REPL, auto-starting the server if needed. @host@ is the
-address the configuration has a server listen on.
--}
-runRepl :: Manager -> RemoteConfig -> GlobalOptions -> FilePath -> Text -> IO ()
-runRepl mgr rc globalOpts cfgFile host = do
-    mServerPH <- ensureServer
+-- | Run the interactive REPL, auto-starting the server if needed.
+runRepl :: Manager -> RemoteConfig -> GlobalOptions -> LocalServer -> IO ()
+runRepl mgr rc globalOpts local = do
+    server <- ensureServer
     stateRef <-
         newIORef
             ReplState
                 { rsDb = dbName globalOpts
                 , rsFormat = format globalOpts <|> Just Table
-                , rsServerPH = mServerPH
+                , rsServer = server
                 }
-    -- Any countdown is held off while the REPL is connected, since a prompt
-    -- nobody is typing at reads as inactivity, and 'idleOnExit' says what to
-    -- leave running in its place.
-    found <- cancelIdleTimeout mgr rc
-    bracket (pure ()) (\_ -> restoreIdleTimeout stateRef found) $ \_ -> do
+    bracket (pure ()) (\_ -> leave . rsServer =<< readIORef stateRef) $ \_ -> do
         putStrLn "Type :help for available commands, :quit to exit."
         runInputT (setComplete (completionFunc stateRef) defaultSettings) (loop stateRef)
   where
-    -- \| Leave the server counting down whatever 'idleOnExit' names, or nothing.
-    restoreIdleTimeout :: IORef ReplState -> Maybe Int -> IO ()
-    restoreIdleTimeout stateRef found = do
-        owner <- ownerOf <$> readIORef stateRef
-        mapM_ (activateIdleTimeout mgr rc) (idleOnExit owner found)
+    -- Leave the server counting down whatever 'idleOnExit' names, or nothing.
+    -- One of this session's that does not take the request is ended, since
+    -- nobody else would.
+    leave :: SessionServer ProcessHandle -> IO ()
+    leave server = forM_ (idleOnExit server) $ \seconds ->
+        activateIdleTimeout mgr rc seconds >>= \case
+            Right () -> pure ()
+            Left err -> case server of
+                Started process -> stillRuns process >>= flip when (endProcess process >> putStrLn "The server this session started was ended.")
+                _ -> putStrLn ("The server was left without its idle countdown. " ++ err)
 
-    -- The process of the server when this session starts it. Without a server
-    -- there is no session to open.
-    ensureServer :: IO (Maybe ProcessHandle)
-    ensureServer = do
-        alive <- serverAnswers mgr rc
-        if alive
-            then Nothing <$ putStrLn ("Connected to " ++ rcBaseUrl rc)
-            else startServer mgr rc globalOpts cfgFile host >>= maybe exitFailure (pure . Just)
+    -- Without a server there is no session to open. Any countdown is held off
+    -- while the REPL is connected, since a prompt nobody is typing at reads as
+    -- inactivity.
+    ensureServer :: IO (SessionServer ProcessHandle)
+    ensureServer =
+        serverAnswers mgr rc >>= \case
+            Right () -> do
+                putStrLn ("Connected to " ++ rcBaseUrl rc)
+                Found <$> cancelIdleTimeout mgr rc
+            Left why -> startServer why >>= maybe exitFailure (pure . Started)
+
+    -- Start a server, which did not answer for the reason given, and wait for
+    -- it to answer. Its process is handed back while there is one, and what
+    -- went wrong is said on screen.
+    startServer :: String -> IO (Maybe ProcessHandle)
+    startServer why = case startablePort (lsHost local) (rcBaseUrl rc) of
+        Nothing -> Nothing <$ putStrLn (why ++ "\nA session starts a server only on this machine, over http, at the address its configuration names.")
+        Just port -> do
+            logFile <- (</> "volca-server.log") <$> getTemporaryDirectory
+            putStr ("Starting server at " ++ rcBaseUrl rc ++ ", log: " ++ logFile ++ " ")
+            hFlush stdout
+            process <- startServerProcess logFile port
+            waitForServer (isRight <$> serverAnswers mgr rc) (getProcessExitCode process) 120 >>= \case
+                Answering -> Just process <$ putStrLn " ready."
+                Exited _ -> Nothing <$ putStrLn "\nThe server stopped before it answered. Its log says why."
+                StillStarting -> Just process <$ putStrLn "\nThe server does not answer yet, and is still running."
+
+    -- Spawn the server as a background process, logging to a file.
+    -- No --idle-timeout here; the REPL activates it via API on exit.
+    startServerProcess :: FilePath -> Int -> IO ProcessHandle
+    startServerProcess logFile port = do
+        exe <- getExecutablePath
+        logHandle <- openFile logFile AppendMode
+        let args =
+                ["--config", lsConfigFile local, "server", "--port", show port]
+                    ++ maybe [] (\p -> ["--password", p]) (serverPassword globalOpts)
+        (_, _, _, process) <-
+            createProcess
+                (proc exe args)
+                    { std_out = UseHandle logHandle
+                    , std_err = UseHandle logHandle
+                    , create_group = True -- detach from REPL's process group
+                    , delegate_ctlc = False
+                    }
+        pure process
+
+    -- The process of the server this session started, while it runs.
+    ownProcess :: IORef ReplState -> IO (Maybe ProcessHandle)
+    ownProcess stateRef =
+        (rsServer <$> readIORef stateRef) >>= \case
+            Started process -> bool Nothing (Just process) <$> stillRuns process
+            _ -> pure Nothing
+
+    setServer :: IORef ReplState -> SessionServer ProcessHandle -> IO ()
+    setServer stateRef server = modifyIORef stateRef $ \s -> s{rsServer = server}
 
     loop stateRef = do
         st <- liftIO $ readIORef stateRef
@@ -145,30 +202,28 @@ runRepl mgr rc globalOpts cfgFile host = do
             return True
         Nothing -> putStrLn "Valid formats: json, pretty, table, csv" >> return True
     dispatch stateRef [":server", "stop"] = liftIO $ do
-        alive <- serverAnswers mgr rc
-        if alive
-            then
-                apiPost mgr rc "/api/v1/shutdown" (Data.Aeson.object []) >>= \case
-                    Left err -> putStrLn ("The server was not stopped. " ++ err)
-                    Right _ -> do
-                        modifyIORef stateRef $ \s -> s{rsServerPH = Nothing}
-                        putStrLn "Server stopped."
-            else putStrLn "Server is not running."
+        answer <- apiPost mgr rc "/api/v1/shutdown" (Data.Aeson.object [])
+        own <- ownProcess stateRef
+        case (answer, own) of
+            (Right _, _) -> setServer stateRef Stopped >> putStrLn "Server stopped."
+            -- One that is still loading, or refuses the password, takes no request.
+            (Left _, Just process) -> do
+                endProcess process
+                setServer stateRef Stopped
+                putStrLn "Server stopped: its process was ended."
+            (Left err, Nothing) -> putStrLn ("The server was not stopped. " ++ err)
         return True
     dispatch stateRef [":server", "start"] = liftIO $ do
-        alive <- serverAnswers mgr rc
-        if alive
-            then putStrLn $ "Server already running at " ++ rcBaseUrl rc
-            else do
-                started <- startServer mgr rc globalOpts cfgFile host
-                modifyIORef stateRef $ \s -> s{rsServerPH = started}
+        answer <- serverAnswers mgr rc
+        own <- ownProcess stateRef
+        case (answer, own) of
+            (Right (), _) -> putStrLn $ "Server already running at " ++ rcBaseUrl rc
+            (Left _, Just _) -> putStrLn "The server this session started is still running, and does not answer yet. :server stop ends it."
+            (Left why, Nothing) -> startServer why >>= mapM_ (setServer stateRef . Started)
         return True
     dispatch _ [":server", "status"] = liftIO $ do
-        alive <- serverAnswers mgr rc
-        putStrLn $
-            if alive
-                then "Server running at " ++ rcBaseUrl rc
-                else "Server not reachable at " ++ rcBaseUrl rc
+        answer <- serverAnswers mgr rc
+        putStrLn $ either id (const ("Server running at " ++ rcBaseUrl rc)) answer
         return True
     -- A session command with the wrong arguments is not the engine's to
     -- judge: its usage lists none of them, and :help does.
@@ -247,63 +302,27 @@ data Startup
       StillStarting
     deriving (Eq, Show)
 
-{- | Start a server and wait for it to answer. Its process is handed back while
-there is one, and what went wrong is said on screen.
--}
-startServer :: Manager -> RemoteConfig -> GlobalOptions -> FilePath -> Text -> IO (Maybe ProcessHandle)
-startServer mgr rc globalOpts cfgFile host = case startablePort host (rcBaseUrl rc) of
-    Nothing -> Nothing <$ putStrLn ("No server answers at " ++ rcBaseUrl rc ++ ". A session starts one only on this machine, over http.")
-    Just port -> do
-        putStr $ "Starting server at " ++ rcBaseUrl rc ++ "..."
-        hFlush stdout
-        (process, logFile) <- startServerProcess globalOpts cfgFile port
-        waitForServer (serverAnswers mgr rc) (getProcessExitCode process) 120 >>= \case
-            Answering -> Just process <$ putStrLn " ready."
-            Exited _ -> Nothing <$ putStrLn ("\nThe server stopped before it answered. Its log says why: " ++ logFile)
-            StillStarting -> Just process <$ putStrLn ("\nThe server does not answer yet, and is still running. Its log: " ++ logFile)
+stillRuns :: ProcessHandle -> IO Bool
+stillRuns = fmap isNothing . getProcessExitCode
 
-{- | Spawn the server as a background process, logging to a temp file.
-No --idle-timeout here; the REPL activates it via API on exit.
--}
-startServerProcess :: GlobalOptions -> FilePath -> Int -> IO (ProcessHandle, FilePath)
-startServerProcess globalOpts cfgFile port = do
-    exe <- getExecutablePath
-    let args =
-            ["--config", cfgFile, "server", "--port", show port]
-                ++ maybe [] (\p -> ["--password", p]) (serverPassword globalOpts)
-    tmpDir <- getTemporaryDirectory
-    let logFile = tmpDir </> "volca-server.log"
-    logHandle <- openFile logFile AppendMode
-    (_, _, _, ph) <-
-        createProcess
-            (proc exe args)
-                { std_out = UseHandle logHandle
-                , std_err = UseHandle logHandle
-                , create_group = True -- detach from REPL's process group
-                , delegate_ctlc = False
-                }
-    putStr (" log: " ++ logFile ++ " ")
-    hFlush stdout
-    return (ph, logFile)
+-- | End a process and wait until it is gone, so that its port is free again.
+endProcess :: ProcessHandle -> IO ()
+endProcess process = terminateProcess process >> void (waitForProcess process)
 
 {- | The port to start a server on for it to answer at a URL, or 'Nothing' when
-one started here would not: @host@ is the address the configuration has it
+one started here would not: @listensOn@ is the address the configuration has it
 listen on, and it speaks plain http.
 -}
 startablePort :: Text -> String -> Maybe Int
-startablePort host url = do
-    uri <- parseAbsoluteURI url
-    authority <- uriAuthority uri
-    guard (uriScheme uri == "http:" && uriRegName authority `elem` listening)
-    case uriPort authority of
-        "" -> Just 80
-        port -> readMaybe (drop 1 port)
+startablePort listensOn url = do
+    request <- parseRequest url
+    let named = T.dropAround (`elem` ("[]" :: String)) (T.toLower (T.decodeUtf8Lenient (host request)))
+    guard (not (secure request) && named `elem` names)
+    pure (port request)
   where
-    listening :: [String]
-    listening = if named `elem` loopback then loopback else [named]
-    named :: String
-    named = T.unpack (clientHost host)
-    loopback :: [String]
+    names :: [Text]
+    names = if clientHost listensOn `elem` loopback then loopback else [clientHost listensOn]
+    loopback :: [Text]
     loopback = ["localhost", "127.0.0.1"]
 
 {- | Ask twice a second, at most @tries@ times, whether the server answers and
@@ -323,10 +342,9 @@ waitForServer answers ended = go
                 else ended >>= maybe (putChar '.' >> hFlush stdout >> go (tries - 1)) (pure . Exited)
 
 -- | Ask the server to shut down after @seconds@ of inactivity.
-activateIdleTimeout :: Manager -> RemoteConfig -> Int -> IO ()
-activateIdleTimeout mgr rc seconds = do
-    let url = "/api/v1/idle-timeout/" ++ show seconds
-    apiPost mgr rc url (Data.Aeson.object []) >>= either (\err -> putStrLn ("The server was not told to stop. " ++ err)) (const (pure ()))
+activateIdleTimeout :: Manager -> RemoteConfig -> Int -> IO (Either String ())
+activateIdleTimeout mgr rc seconds =
+    void <$> apiPost mgr rc ("/api/v1/idle-timeout/" ++ show seconds) (Data.Aeson.object [])
 
 {- | Hold off any idle shutdown while the REPL is connected, and report the one
 it cancelled so that the exit can put it back. A prompt nobody is typing at
@@ -334,11 +352,10 @@ counts as inactivity, so a session left open would otherwise be cut off under
 its user.
 -}
 cancelIdleTimeout :: Manager -> RemoteConfig -> IO (Maybe Int)
-cancelIdleTimeout mgr rc = do
-    answer <- try (apiPost mgr rc "/api/v1/idle-timeout/0" (Data.Aeson.object [])) :: IO (Either SomeException (Either String Value))
-    pure $ case answer of
-        Right (Right value) -> cancelledSeconds value
-        _ -> Nothing
+cancelIdleTimeout mgr rc =
+    apiPost mgr rc "/api/v1/idle-timeout/0" (Data.Aeson.object []) >>= \case
+        Right value -> pure (cancelledSeconds value)
+        Left err -> Nothing <$ putStrLn ("The server may stop while this session is idle. " ++ err)
 
 -- | The timeout a cancellation says it took away, when it took one away.
 cancelledSeconds :: Value -> Maybe Int

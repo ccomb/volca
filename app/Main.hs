@@ -29,7 +29,7 @@ import App.Idle (IdleState (..), idleTrackingMiddleware, idleWatchdog, newIdleSt
 import CLI.Client (executeRemoteCommand, newClientManager, resolveRemoteConfig)
 import CLI.Command (localCommand, requireDatabase)
 import CLI.Parser (cliParserInfo)
-import CLI.Repl (runRepl)
+import CLI.Repl (LocalServer (..), runRepl)
 import CLI.Types
 import Config (Config (..), DatabaseConfig (..), HostingConfig (..), Listen (..), ReadOnly (..), ServerConfig (..), ServerName, clientHost, configKeys, freePortHost, hostingReadOnly, keyPaths, listenOn, loadConfigOrDefault, readDataVersion, readOnlyRefusalFor)
 import Control.Concurrent.STM (readTVarIO)
@@ -138,7 +138,7 @@ runReplMode cliConfig cfgFile = do
     config <- loadConfigOrDie (Just cfgFile)
     mgr <- newClientManager
     rc <- resolveRemoteConfig (globalOptions cliConfig) (Just config)
-    runRepl mgr rc (globalOptions cliConfig) cfgFile (scHost (cfgServer config))
+    runRepl mgr rc (globalOptions cliConfig) LocalServer{lsConfigFile = cfgFile, lsHost = scHost (cfgServer config)}
 
 -- | Run stop without config: resolveRemoteConfig falls back to env vars / defaults
 runStopWithoutConfig :: CLIConfig -> IO ()

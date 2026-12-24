@@ -33,10 +33,11 @@ import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
+import Control.Monad (void)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
-import Data.Bifunctor (first)
+import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Char8 as C8
 import qualified Data.ByteString.Lazy as BL
@@ -824,12 +825,9 @@ apiRequest mgr rc reqMethod path mBody = do
         Just _ -> [("Content-Type", "application/json")]
         Nothing -> []
 
--- | Whether a server answers at that address, be it to ask for a password.
-serverAnswers :: Manager -> RemoteConfig -> IO Bool
-serverAnswers mgr rc = either unanswered (const True) <$> try (parseRequest (rcBaseUrl rc ++ "/api/v1/db") >>= (`httpNoBody` mgr))
-  where
-    unanswered :: HttpException -> Bool
-    unanswered _ = False
+-- | Whether a server answers at that address, be it to ask for a password, or why none does.
+serverAnswers :: Manager -> RemoteConfig -> IO (Either String ())
+serverAnswers mgr rc = bimap (formatHttpError (rcBaseUrl rc)) void <$> try (parseRequest (rcBaseUrl rc ++ "/api/v1/db") >>= (`httpNoBody` mgr))
 
 -- | Format HTTP exceptions into user-friendly messages
 formatHttpError :: String -> HttpException -> String
