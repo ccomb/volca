@@ -2852,13 +2852,19 @@ uploadRefData :: RefDataKind -> Maybe Text -> Maybe Text -> SourceIO UploadChunk
 uploadRefData kind mName mDesc src =
     withStreamedUpload mName mDesc src $ \name mDescription upload -> do
         dbManager <- asks aeDbManager
-        csvBytes <- liftIO (BSL.readFile upload)
-        let (_, _, _, addFn, _, uploadsDirOf) = rdOps kind
+        let (listFn, _, _, addFn, _, uploadsDirOf) = rdOps kind
+            slug = slugify name
+        when (T.null slug) $
+            failWith err400 ("Invalid table name (no usable characters): " <> name)
         uploadsDir <- liftIO uploadsDirOf
-        added <- liftIO addedNow
-        let slug = T.toLower $ T.intercalate "-" $ T.words name
-            uploadDir = uploadsDir </> T.unpack slug
+        let uploadDir = uploadsDir </> T.unpack slug
             csvPath = uploadDir </> "data.csv"
+        -- Compared by folder: the next start names the table after its folder.
+        holding <- liftIO $ find ((== slug) . slugify . rdsName) <$> listFn dbManager
+        forM_ holding $ \table ->
+            failWith err409 ("The table " <> rdsName table <> " already has this name or its folder. Delete it, or upload under another name.")
+        csvBytes <- liftIO (BSL.readFile upload)
+        added <- liftIO addedNow
         liftIO $ do
             System.Directory.createDirectoryIfMissing True uploadDir
             BSL.writeFile csvPath csvBytes

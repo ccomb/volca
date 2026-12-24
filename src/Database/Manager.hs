@@ -246,7 +246,7 @@ import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, makeAbsolute, pathIsSymbolicLink, removeDirectoryRecursive, removeFile)
-import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isRelative, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isPathSeparator, isRelative, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
@@ -7103,7 +7103,8 @@ held unevaluated: a method read from its cache brings its own.
 -}
 registerSynonymCandidate :: DatabaseManager -> Text -> SynonymOrigin -> Maybe SynonymCandidate -> IO ()
 registerSynonymCandidate manager sourceName (SynonymOrigin description) candidate = do
-    let slug = "auto-" <> sourceName
+    -- A source named with a path separator would be written outside this folder.
+    let slug = "auto-" <> T.map (\c -> if isPathSeparator c then '-' else c) sourceName
     -- Skip if already registered (persisted candidate from a previous run,
     -- discovered at startup, or extracted earlier this session). Asked before
     -- anything looks at the candidate: it takes seconds to work out from a
