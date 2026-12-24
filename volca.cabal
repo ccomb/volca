@@ -292,7 +292,6 @@ executable volca
                      , wai-app-static
                      , servant-server
                      , http-types
-                     , http-client
                      , optparse-applicative
                      , aeson
                      , directory
