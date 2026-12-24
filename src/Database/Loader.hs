@@ -794,9 +794,9 @@ History of manual bumps:
 - 124: a line whose flow reference is no UUID is a flow by the text written,
      where they all were one flow, bought from whichever process made it.
      Nothing changes type.
-- 125: an EcoSpold 2 formula is judged against its stored amount with no floor
-     under the difference, so the count of divergent ones grows. Nothing
-     changes type.
+- 125: an EcoSpold 2 or openLCA formula is judged against its stored amount
+     with no floor under the difference, so the count of divergent ones grows.
+     Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
