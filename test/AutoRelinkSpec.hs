@@ -35,11 +35,10 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Database.Loader (LoadOptions (..))
 import Database.Manager (CachePolicy (..), LoadSource (..), RawLoad (..), loadDatabaseRawWithCrossDB)
 import SynonymDB (emptySynonymDB)
 import TestHelpers (unitDef)
-import Types (FileReading (..), GeographyPolicy (..))
+import Types (BuildInputs (..), FileReading (..), GeographyPolicy (..))
 import UnitConversion (UnitConfig, defaultUnitConfig, mkUnitConfig, ucDimensionOrder, ucUnits)
 
 {- | Copy regular files from one directory into another (non-recursive,
@@ -65,12 +64,12 @@ runRawWith unitConfig locationAliases dstDir = do
         loadDatabaseRawWithCrossDB
             RawLoad
                 { rlDbName = "test"
-                , rlLoadOptions =
-                    LoadOptions
-                        { loUnitConfig = unitConfig
-                        , loLocationAliases = locationAliases
-                        , loAllocation = ReadDeclared
-                        , loPatches = []
+                , rlInputs =
+                    BuildInputs
+                        { biUnitConfig = unitConfig
+                        , biLocationAliases = locationAliases
+                        , biAllocation = ReadDeclared
+                        , biPatches = []
                         }
                 , rlSourcePath = dstDir
                 , rlCachePolicy = UseCache -- cache must be written/read

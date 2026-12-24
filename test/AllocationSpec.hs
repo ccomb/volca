@@ -23,7 +23,7 @@ import Test.Hspec
 import API.Types (ActivitySummary (..), FunctionalUnit (..))
 import Database (buildDatabaseWithMatrices)
 import Database.Allocation
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Database.MatrixBuild (InterningTables (..), buildInterningTables, buildSupplierRefUnits, buildTechTriples)
 import Database.Quality (QualityCheck (..), QualityOffender (..), QualityReport (..), qualityReport)
 import qualified Service
@@ -703,7 +703,7 @@ endToEnd = do
 withTwoOutputDataset :: ((SimpleDatabase, Database) -> IO ()) -> IO ()
 withTwoOutputDataset k = withSystemTempDirectory "es2-two-outputs" $ \dir -> do
     BS.writeFile (dir </> "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb.spold") twoOutputsXml
-    loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+    loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
     simpleDb <- either (fail . T.unpack) pure loaded
     built <- buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadDeclared []) simpleDb
     db <- either (fail . T.unpack) pure built
@@ -752,7 +752,7 @@ withSuppliedGas :: (Database -> IO ()) -> IO ()
 withSuppliedGas k = withSystemTempDirectory "es2-listed-at-zero" $ \dir -> do
     BS.writeFile (dir </> "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa_eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee.spold") gasProducerXml
     BS.writeFile (dir </> "cccccccc-cccc-cccc-cccc-cccccccccccc_dddddddd-dddd-dddd-dddd-dddddddddddd.spold") gasConsumerXml
-    loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+    loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
     simpleDb <- either (fail . T.unpack) pure loaded
     built <- buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadDeclared []) simpleDb
     either (fail . T.unpack) k built

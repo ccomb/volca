@@ -27,7 +27,7 @@ import Test.Hspec
 import API.Types (ActivitySummary (..))
 import qualified Data.Text as T
 import Database (buildDatabaseWithMatrices)
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Search.BM25 (addBM25Index)
 import Service (ActivityFilterCore (..), SearchFilter (..), SortOrder (..), activitiesNamed, activityMatches, mkActivitySummary, noExclusions)
 import TestHelpers (shippedGeographies)
@@ -164,7 +164,7 @@ withDatabase :: BS.ByteString -> (Database -> IO ()) -> IO ()
 withDatabase csv k = withSystemTempDirectory "source-block" $ \dir -> do
     let path = dir </> "source.csv"
     BS.writeFile path csv
-    loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) path
+    loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) path
     simpleDb <- either (fail . T.unpack) pure loaded
     built <- buildDatabaseWithMatrices (BuildInputs defaultUnitConfig mempty ReadDeclared []) simpleDb
     either (fail . T.unpack) k built

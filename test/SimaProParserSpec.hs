@@ -13,7 +13,7 @@ import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Database.Loader (defaultLoadOptions, getReferenceProductUUID, loadSimaProCSV)
+import Database.Loader (defaultBuildInputs, getReferenceProductUUID, loadSimaProCSV)
 import Expr (Dialect (..), collectIdentifiers, isExpression, normalizeExpr)
 import qualified Expr
 import Progress (LogLine (..), getLogLines)
@@ -435,7 +435,7 @@ loadParamCSV :: IO SimpleDatabase
 loadParamCSV = withSystemTempFile "param-test.csv" $ \path handle -> do
     BS.hPut handle paramTestCSV
     hClose handle
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 parseParamCSV :: IO ([Activity], M.Map UUID TechnosphereFlow, M.Map UUID BiosphereFlow, M.Map UUID WasteFlow, M.Map UUID Unit)
 parseParamCSV = withSystemTempFile "param-test.csv" $ \path handle -> do
@@ -1275,7 +1275,7 @@ spec = do
             db <- withSystemTempFile "all-param.csv" $ \path handle -> do
                 BS.hPut handle allParamTestCSV
                 hClose handle
-                either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+                either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
             M.keys (sdbParameters db) `shouldBe` ["dbcalc", "dbin", "projcalc", "projin"]
             map activityParameters (M.elems (sdbActivities db)) `shouldBe` [M.empty]
 
@@ -2485,7 +2485,7 @@ loadMultiCoproductCSV :: IO SimpleDatabase
 loadMultiCoproductCSV = withSystemTempFile "multi-coproduct.csv" $ \path handle -> do
     BS.hPut handle multiCoproductCSV
     hClose handle
-    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+    either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 parseMultiCoproductCSV :: IO ([Activity], M.Map UUID TechnosphereFlow, M.Map UUID BiosphereFlow, M.Map UUID WasteFlow, M.Map UUID Unit)
 parseMultiCoproductCSV = withSystemTempFile "multi-coproduct.csv" $ \path handle -> do

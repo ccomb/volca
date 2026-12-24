@@ -657,7 +657,7 @@ spec = do
         -- the block divided and count more refusals than files offered.
         it "counts a name with no reading once for the file, not once per product" $
             withSystemTempDirectory "es2-divided" $ \dir -> do
-                let dividing = (defaultLoadOptions defaultUnitConfig){loAllocation = ReadDeclared}
+                let dividing = (defaultBuildInputs defaultUnitConfig){biAllocation = ReadDeclared}
                 writeFile (dir </> "cheese_and_whey_v2.spold") (withoutActivityId twoProductsCarryingDryMass)
                 refused <- loadDatabaseWithLocationAliases dividing dir
                 err <- either (return . T.unpack) (const (fail "expected the load to refuse")) refused
@@ -668,7 +668,7 @@ spec = do
         -- first of its reference products.
         it "files a block of several products under the activity it states" $
             withSystemTempDirectory "es2-divided-stated" $ \dir -> do
-                let dividing = (defaultLoadOptions defaultUnitConfig){loAllocation = ReadDeclared}
+                let dividing = (defaultBuildInputs defaultUnitConfig){biAllocation = ReadDeclared}
                 writeFile (dir </> "cheese_and_whey_v2.spold") twoProductsCarryingDryMass
                 loaded <- loadDatabaseWithLocationAliases dividing dir
                 keys <- either (fail . show) (return . M.keys . sdbActivities) loaded

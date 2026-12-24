@@ -43,7 +43,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import EcoSpold.Common (decodeXmlEntities, escapeXml, escapeXmlAttr, formatDouble)
 import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.Declarations (Declarations)
@@ -243,7 +243,7 @@ documentedEcoSpold1 =
 loadEcoSpold1 :: BS.ByteString -> IO SimpleDatabase
 loadEcoSpold1 bytes = withSystemTempDirectory "ilcd-from-ecospold1" $ \dir -> do
     BS.writeFile (dir </> "dataset.xml") bytes
-    loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir >>= either (fail . T.unpack) pure
+    loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir >>= either (fail . T.unpack) pure
 
 -- | The text of each process file of a package.
 processTexts :: [(FilePath, BS.ByteString)] -> [Text]

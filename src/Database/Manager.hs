@@ -278,7 +278,6 @@ import Method.Mapping (
     MethodTables,
     MethodVocabulary (..),
     Placing (..),
-    ProxyTargets (..),
     RefusalReason,
     RegionalActivityWeights (..),
     Resolution,
@@ -1265,10 +1264,9 @@ effectiveMethodMappings manager dbName collection db method = do
     mappings <- mapMethodToFlowsCached manager dbName collection db method
     closure <- getFlowClosure manager dbName db
     let synDB = fromMaybe emptySynonymDB (dbSynonymDB db)
-        proxyTargets = ProxyTargets (clByName closure) (clByCAS closure) (clByUUID closure)
     pure $
         dropExcludedMappings (filter isExclusionCF (methodFactors method)) $
-            expandProxyEdges proxyTargets (dmSubstanceEdges manager) $
+            expandProxyEdges closure (dmSubstanceEdges manager) $
                 projectRegionalFlows (dmLocationHierarchy manager) synDB (clByUUID closure) $
                     expandSynonymMappings synDB (clByName closure) $
                         spreadLocatedRows (clByName closure) mappings
@@ -2908,19 +2906,12 @@ loadDatabaseFromConfigWithCrossDB ::
     IO (Either Text (LoadedDatabase, LoadSource))
 loadDatabaseFromConfigWithCrossDB dbConfig synonymDB unitConfig cachePolicy otherIndexes locationHier = do
     let sourcePath = dcPath dbConfig
-        locationAliases = dcLocationAliases dbConfig
     reportProgress Info $ "Loading database from: " <> sourcePath
     dbResult <-
         loadDatabaseRawWithCrossDB
             RawLoad
                 { rlDbName = dcName dbConfig
-                , rlLoadOptions =
-                    Loader.LoadOptions
-                        { Loader.loUnitConfig = unitConfig
-                        , Loader.loLocationAliases = locationAliases
-                        , Loader.loAllocation = filesReading (dcReading dbConfig)
-                        , Loader.loPatches = dcPatches dbConfig
-                        }
+                , rlInputs = buildInputsOf unitConfig dbConfig
                 , rlSourcePath = sourcePath
                 , rlCachePolicy = cachePolicy
                 , rlSynonymDB = synonymDB
@@ -3034,8 +3025,7 @@ needed a comment per parameter to be readable at all.
 -}
 data RawLoad = RawLoad
     { rlDbName :: !Text
-    , rlLoadOptions :: !Loader.LoadOptions
-    -- ^ The unit table, the location aliases and the allocation key it reads under.
+    , rlInputs :: !BuildInputs
     , rlSourcePath :: !FilePath
     -- ^ Unresolved: the matrix cache is co-located with it.
     , rlCachePolicy :: !CachePolicy
@@ -3063,8 +3053,8 @@ loadDatabaseRawWithCrossDB ::
 loadDatabaseRawWithCrossDB RawLoad{..} = do
     mCachedDb <- case rlCachePolicy of
         NoCache -> return Nothing
-        ReadCache -> Loader.loadCachedDatabaseWithMatrices rlDbName rlSourcePath inputs
-        UseCache -> Loader.loadCachedDatabaseWithMatrices rlDbName rlSourcePath inputs
+        ReadCache -> Loader.loadCachedDatabaseWithMatrices rlDbName rlSourcePath rlInputs
+        UseCache -> Loader.loadCachedDatabaseWithMatrices rlDbName rlSourcePath rlInputs
     {- A cache that reads is the database as it was last linked: what it
     could link to since is the relink's to find, never a second reading of the
     sources. -}
@@ -3114,7 +3104,7 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
     loadStructured path = do
         loadResult <-
             Loader.loadDatabaseWithCrossDBLinking
-                rlLoadOptions
+                rlInputs
                 rlOtherIndexes
                 rlSynonymDB
                 rlLocationHierarchy
@@ -3124,7 +3114,7 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
             Left err -> return $ Left err
             Right (simpleDb, stats) -> do
                 dbResult <-
-                    buildDatabaseWithMatrices inputs simpleDb
+                    buildDatabaseWithMatrices rlInputs simpleDb
                 case dbResult of
                     Left err -> return $ Left err
                     Right db -> do
@@ -3139,14 +3129,6 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
                         when (rlCachePolicy == UseCache) $
                             Loader.saveCachedDatabaseWithMatrices rlDbName rlSourcePath dbWithLinks
                         return $ Right (dbWithLinks, FromSource)
-
-    inputs :: BuildInputs
-    inputs =
-        BuildInputs
-            (Loader.loUnitConfig rlLoadOptions)
-            (Loader.loLocationAliases rlLoadOptions)
-            (Loader.loAllocation rlLoadOptions)
-            (Loader.loPatches rlLoadOptions)
 
 -- | Load a single database without auto-loading dependencies
 loadDatabaseSingle :: DatabaseManager -> Text -> IO (Either Text LoadedDatabase)
@@ -3650,7 +3632,7 @@ reference is negative is a demand, as in a database read from EcoSpold 1.
 emptyJournalDatabase :: UnitConversion.UnitConfig -> IO (Either Text Database)
 emptyJournalDatabase unitConfig =
     buildDatabaseWithMatrices
-        (BuildInputs unitConfig M.empty ReadDeclared [])
+        (Loader.defaultBuildInputs unitConfig)
         SimpleDatabase
             { sdbActivities = M.empty
             , sdbTechFlows = M.empty
@@ -4463,7 +4445,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
     -- Try cache first: if valid, reconstruct StagedDatabase without re-parsing
     configs <- liftIO $ readTVarIO (dmAvailableDbs manager)
     _ <- liftIO $ autoLoadDeps manager (requiredDatabases configs dbConfig)
-    inputs <- liftIO $ currentBuildInputs manager dbConfig
+    inputs <- liftIO $ (`buildInputsOf` dbConfig) <$> getMergedUnitConfig manager
     mCachedDb <- liftIO $ Loader.loadCachedDatabaseWithMatrices dbName (dcPath dbConfig) inputs
     maybe (parseAndLink configs inputs) fromCache mCachedDb
   where
@@ -4527,12 +4509,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         (simpleDb, stats) <-
             ExceptT $
                 Loader.loadDatabaseWithCrossDBLinking
-                    Loader.LoadOptions
-                        { Loader.loUnitConfig = unitConfig
-                        , Loader.loLocationAliases = dcLocationAliases dbConfig
-                        , Loader.loAllocation = filesReading (dcReading dbConfig)
-                        , Loader.loPatches = dcPatches dbConfig
-                        }
+                    inputs
                     (M.elems indexedDbs)
                     synonymDB
                     (dmLocationHierarchy manager)
@@ -6611,14 +6588,18 @@ getMergedUnitConfig manager = do
             atomically $ writeTVar (dmMergedUnitConfigCache manager) (Just cfg)
             pure cfg
 
-{- | What a database of this configuration is parsed under right now: the
-merged unit table and the location aliases its configuration declares. A
-cache is trusted only if it records the same pair.
+{- | What a database of this configuration is parsed under, given the merged
+unit table. Every load from files goes through here, and a cache is trusted
+only if it records the same inputs.
 -}
-currentBuildInputs :: DatabaseManager -> DatabaseConfig -> IO BuildInputs
-currentBuildInputs manager dbConfig = do
-    unitConfig <- getMergedUnitConfig manager
-    pure (BuildInputs unitConfig (dcLocationAliases dbConfig) (filesReading (dcReading dbConfig)) (dcPatches dbConfig))
+buildInputsOf :: UnitConversion.UnitConfig -> DatabaseConfig -> BuildInputs
+buildInputsOf unitConfig dbConfig =
+    BuildInputs
+        { biUnitConfig = unitConfig
+        , biLocationAliases = dcLocationAliases dbConfig
+        , biAllocation = filesReading (dcReading dbConfig)
+        , biPatches = dcPatches dbConfig
+        }
 
 {- | The parsed geographies in the shape every consumer reads them: a
 @Map ChildLocation [ParentLocation]@, walked by the LCIA regionalized scoring

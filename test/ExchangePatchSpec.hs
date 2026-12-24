@@ -7,7 +7,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database (buildDatabaseWithMatrices)
-import Database.Loader (LoadOptions (..), defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Database.Patch (ProcessNames (..), applyExchangePatches, describeExchangePatch, exchangeMatches)
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
@@ -21,7 +21,6 @@ import Types (
     ExchangeFormula (..),
     ExchangePatch (..),
     ExchangePatchMatch (..),
-    FileReading (..),
     LocationSource (..),
     PatchChange (..),
     PatchOp (..),
@@ -314,12 +313,13 @@ spec = do
                         , xpMatch = emptyMatch{xpmActivityNameContains = Just "market for product A", xpmFlowName = Just "product B"}
                         , xpChange = ChangeAmount (ScaleBy 0.5) Nothing
                         }
+                patched = (defaultBuildInputs defaultUnitConfig){biPatches = [halveB]}
                 built :: SimpleDatabase -> BuildInputs -> IO Database
                 built sdb inputs = either (fail . T.unpack) pure =<< buildDatabaseWithMatrices inputs sdb
             loaded <-
                 either (fail . T.unpack) pure
-                    =<< loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig){loPatches = [halveB]} "test-data/SAMPLE.min"
-            first <- built loaded (BuildInputs defaultUnitConfig M.empty ReadDeclared [halveB])
+                    =<< loadDatabaseWithLocationAliases patched "test-data/SAMPLE.min"
+            first <- built loaded patched
             -- A re-staged database is rebuilt from the activities it was built with.
             second <- built (toSimpleDatabase first) (dbBuiltWith first)
             productBInputs loaded `shouldBe` [0.4]

@@ -15,7 +15,7 @@ import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import EcoSpold.Common (MadeUpDates (..), ParsedDataset (..), madeUpText)
 import EcoSpold.Parser1
 import Progress (LogLine (llText), getLogLines)
@@ -628,7 +628,7 @@ spec = do
                 BC.writeFile (dir </> "first.xml") unreadable
                 BC.writeFile (dir </> "second.xml") (TE.encodeUtf8 (T.replace "dated" "other" (TE.decodeUtf8 unreadable)))
                 (since, _) <- getLogLines 0
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 (_, newLines) <- getLogLines since
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 2
                 filter ("year or a version" `isInfixOf`) (map llText newLines)
@@ -909,7 +909,7 @@ spec = do
                 let others = TE.encodeUtf8 . T.replace "process B" "process D" . T.replace "product B" "product D" . T.replace "process A" "process C" . T.replace "product A" "product C" . TE.decodeUtf8
                 BC.writeFile (dir </> "first.xml") multiDatasetXml
                 BC.writeFile (dir </> "second.xml") (others multiDatasetXml)
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 case loaded of
                     Left err -> expectationFailure (T.unpack err)
                     Right db -> M.size (sdbActivities db) `shouldBe` 4

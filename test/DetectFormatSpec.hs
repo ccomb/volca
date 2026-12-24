@@ -11,7 +11,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import qualified Data.Map.Strict as M
-import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
 import Database.Manager (narrowToDataFile)
 import Database.Upload (DatabaseFormat (..), countDataFilesIn, detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
@@ -194,7 +194,7 @@ spec = describe "detectDatabaseFormat" $ do
         it "loads through the loader, as the configuration names it" $
             withSystemTempDirectory "olca" $ \dir -> do
                 writePackage dir
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
 
     -- What an archive made on macOS holds beside the files: a hidden file for
@@ -204,9 +204,9 @@ spec = describe "detectDatabaseFormat" $ do
         it "are no dataset of an EcoSpold 2 folder" $
             withSystemTempDirectory "mirrored-spold" $ \dir -> do
                 copyFile "test-data/SAMPLE.min3/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa_productX-uuid.spold" (dir </> "a.spold")
-                before <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                before <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 leaveMirror dir "a.spold"
-                after <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                after <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) before `shouldBe` Right 1
                 fmap (M.size . sdbActivities) after `shouldBe` Right 1
 
@@ -221,7 +221,7 @@ spec = describe "detectDatabaseFormat" $ do
             withSystemTempDirectory "mirrored-olca" $ \dir -> do
                 writePackage dir
                 leaveMirror (dir </> "processes") "copied.json"
-                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                loaded <- loadDatabaseWithLocationAliases (defaultBuildInputs defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
   where
     leaveMirror :: FilePath -> FilePath -> IO ()

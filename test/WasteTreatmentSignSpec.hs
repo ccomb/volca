@@ -39,7 +39,7 @@ import Database (buildDatabaseWithMatrices)
 import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Cutoffs (gapIndexOf)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
-import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultLoadOptions, findAllCrossDBLinks, gapReportForStaged, loadDatabase, loadSimaProCSV)
+import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportForStaged, loadDatabase, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
 import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, noExclusions, toExchangeWithUnit)
@@ -424,7 +424,7 @@ throughSimaPro deps sdb = do
     withSystemTempFile "waste-sign.csv" $ \path h -> do
         BS.hPut h bytes
         hClose h
-        either (fail . T.unpack) pure =<< loadSimaProCSV (defaultLoadOptions defaultUnitConfig) path
+        either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
 throughBrightway :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
 throughBrightway deps sdb = do
