@@ -206,8 +206,7 @@ spec = do
                     Left err -> expectationFailure ("upload failed: " ++ show err)
                     Right res -> do
                         urFormat res `shouldBe` OpenLcaImpactCategory
-                        -- Lock the side fix: the API response advertises the
-                        -- detected format slug, not a hardcoded "ILCD".
+                        -- How an answer spells that format.
                         formatToText (urFormat res) `shouldBe` "openlca-jsonld"
                         let slugDir = tmp </> "test-json-ld-method"
                         files <- listDirectory slugDir

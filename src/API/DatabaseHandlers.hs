@@ -2410,7 +2410,7 @@ uploadMethodHandler mName mDesc flowsFrom src =
                         -- A method file that cannot be read counts: the split names it and refuses.
                         if length unreadable + length methods > 1
                             then uploadMethodPackage dbManager (MethodPackage name mDescription uploadDir methodDir)
-                            else uploadMethodFiles dbManager uploadDir name mDescription uploadResult
+                            else uploadMethodFiles dbManager uploadDir name mDescription
 
 -- | One status per refusal, so a client never has to read the message to branch.
 refusalStatus :: MethodEditRefusal -> ServerError
@@ -2488,7 +2488,7 @@ installMethodCollectionHandler name = do
             let description = Just (ceDescription entry)
             uploaded <- liftIO $ handleUpload uploadsDir (UploadData name description (UploadedBytes bytes)) (\_ -> pure ())
             uploadResult <- either (failWith err400) pure uploaded
-            void (uploadMethodFiles dbManager (uploadsDir </> T.unpack (urSlug uploadResult)) name description uploadResult)
+            void (uploadMethodFiles dbManager (uploadsDir </> T.unpack (urSlug uploadResult)) name description)
             ioEither400 (loadMethodCollection dbManager name)
         )
         `finally` liftIO (removeQuietly tmpPath)
@@ -2504,8 +2504,8 @@ knownMethodCollections = asks aeDbManager >>= liftIO . fmap (map mcsName) . list
 {- | Upload a method collection as its files: ILCD, openLCA, SimaPro or
 columnar CSV, read again at each activation.
 -}
-uploadMethodFiles :: DatabaseManager -> FilePath -> Text -> Maybe Text -> UploadResult -> AppM UploadResponse
-uploadMethodFiles dbManager uploadDir name mDescription uploadResult = do
+uploadMethodFiles :: DatabaseManager -> FilePath -> Text -> Maybe Text -> AppM UploadResponse
+uploadMethodFiles dbManager uploadDir name mDescription = do
     -- Find the actual method XML directory (e.g. ILCD/lciamethods/)
     methodDir <- liftIO $ findMethodDirectory uploadDir
     -- Format comes from the method directory, not from the database
@@ -2527,7 +2527,7 @@ uploadMethodFiles dbManager uploadDir name mDescription uploadResult = do
         UploadResponse
             True
             "Method uploaded successfully"
-            (Just $ urSlug uploadResult)
+            (Just (slugify name))
             (Just $ formatToText methodFormat)
             []
             Nothing
