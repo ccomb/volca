@@ -784,6 +784,9 @@ History of manual bumps:
 - 121: an ILCD directory with an amount that is not a number is refused, where
      the exchange counted for zero, and a resulting amount of zero is kept
      whatever its place in the file. Nothing changes type.
+- 122: an EcoSpold number that is no whole number is read as none, where its
+     leading digits were taken and could link an input to a dataset it does not
+     name. Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -791,7 +794,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 121
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 122
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
