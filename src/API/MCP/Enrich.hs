@@ -62,6 +62,8 @@ import qualified Data.Map as M
 import Data.Maybe (fromMaybe, isJust)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.UUID (UUID)
+import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Network.URI (escapeURIString, isUnreserved)
 import Numeric (showGFloat)
@@ -122,9 +124,9 @@ activityPath :: Text -> Text -> Text
 activityPath dbName pidText = "/db/" <> encodeSegment dbName <> "/activity/" <> encodeSegment pidText
 
 -- | The page saying why a flow, given by its name, scores with the factor it does.
-characterizationPath :: CollectionName -> Text -> Text -> Text -> Text
-characterizationPath coll methodIdText dbName flow =
-    "/methods/" <> encodeSegment (unCollectionName coll) <> "/method/" <> encodeSegment methodIdText <> "/characterization/" <> encodeSegment dbName <> "?flow=" <> encodeSegment flow
+characterizationPath :: CollectionName -> UUID -> Text -> Text -> Text
+characterizationPath coll method dbName flow =
+    "/methods/" <> encodeSegment (unCollectionName coll) <> "/method/" <> UUID.toText method <> "/characterization/" <> encodeSegment dbName <> "?flow=" <> encodeSegment flow
 
 -- | The Impacts page; a fragment appended to it names the tab and the indicator.
 impactsPath :: Text -> Text -> CollectionName -> Text

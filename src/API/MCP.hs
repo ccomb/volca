@@ -3486,7 +3486,7 @@ callExplainCF dbManager mBaseUrl rid args = runTool rid $ do
     fid <- except $ maybe (Left ("Malformed flow id: " <> flowIdText)) Right (UUID.fromText (T.strip flowIdText))
     let db = ldDatabase ld
     (flow, explanation) <- ExceptT (DM.explainFlowFactor dbManager dbName collection db method fid)
-    let deepLink = (<> characterizationPath collection (UUID.toText (methodId method)) dbName (bfName flow)) <$> mBaseUrl
+    let deepLink = (<> characterizationPath collection (methodId method) dbName (bfName flow)) <$> mBaseUrl
     pure $ toolSuccessJson rid (addWebUrlMaybe deepLink (toJSON (explainCFToAPI db method flow explanation)))
 
 {- | Every factor the loaded collections give one flow. Serves what the REST
