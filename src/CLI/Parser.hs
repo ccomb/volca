@@ -238,13 +238,13 @@ deleteActivitiesArgsParser :: Parser DbDeleteArgs
 deleteActivitiesArgsParser =
     DbDeleteArgs
         <$> textArg "DB" "Name of the loaded database to edit"
-        <*> optTextOpt "name" Nothing "NAME" "Filter by activity name"
-        <*> optTextOpt "location" Nothing "GEO" "Filter by location"
-        <*> optTextOpt "product" Nothing "PRODUCT" "Filter by reference product name"
+        <*> optional (filterOpt "name" "NAME" "Filter by activity name")
+        <*> optional (filterOpt "location" "GEO" "Filter by location")
+        <*> optional (filterOpt "product" "PRODUCT" "Filter by reference product name")
         <*> optional
             ( ClassFilter
-                <$> textOpt "class-system" Nothing "SYSTEM" "Classification system to filter on, with --class-value"
-                <*> textOpt "class-value" Nothing "VALUE" "Classification value to filter on, with --class-system"
+                <$> filterOpt "class-system" "SYSTEM" "Classification system to filter on, with --class-value"
+                <*> filterOpt "class-value" "VALUE" "Classification value to filter on, with --class-system"
             )
         <*> switch (long "exact" <> help "Exact (case-insensitive) name match instead of token-contains")
         <*> many (textOpt "keep" Nothing "PID" "Process id (activityUUID_productUUID) to spare from deletion (repeatable)")
@@ -256,6 +256,14 @@ deleteActivitiesArgsParser =
                 <|> flag' CutSuppliers (long "cut-suppliers" <> help "Delete every matched process, even one the remaining ones use")
             )
         <*> switch (long "dry-run" <> help "Say what would be deleted and what would be spared, and change nothing")
+  where
+    -- A blank one filters nothing: an unset shell variable would widen the delete.
+    filterOpt :: String -> String -> String -> Parser Text
+    filterOpt name meta what = option (eitherReader (stated . T.pack)) (long name <> metavar meta <> help what)
+    stated :: Text -> Either String Text
+    stated text
+        | T.null (T.strip text) = Left "a blank filter would match every process"
+        | otherwise = Right text
 
 -- | Method command parser with optional subcommand (defaults to list)
 methodParser :: Parser Command

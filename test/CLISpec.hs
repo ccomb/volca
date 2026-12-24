@@ -353,6 +353,14 @@ spec = do
             runParse (deleting ["--cut-suppliers", "--class-value", "0810"]) `shouldSatisfy` isLeft
             runParse (deleting ["--cut-suppliers", "--class-value", "0810", "--class-system", "ISIC"]) `shouldSatisfy` isRight
 
+        -- What a script passes when the variable it reads is not set.
+        it "refuses a blank filter" $ do
+            let filteredBy options = runParse (["database", "delete-activities", "db", "--cut-suppliers"] <> options)
+            [isLeft (filteredBy [option, " "]) | option <- ["--name", "--location", "--product"]] `shouldBe` [True, True, True]
+            filteredBy ["--class-system", "ISIC", "--class-value", ""] `shouldSatisfy` isLeft
+            filteredBy ["--class-system", "", "--class-value", "0810"] `shouldSatisfy` isLeft
+            filteredBy ["--name", "x", "--class-system", "ISIC", "--class-value", "0810"] `shouldSatisfy` isRight
+
         it "reads the choice, the exclusions and the dry run" $ do
             cmd <- parseCmd (deleting ["--cut-suppliers", "--exclude-name", "CIQUAL", "--exclude-name", "Bio", "--exclude-location", "FR", "--dry-run"])
             case cmd of
