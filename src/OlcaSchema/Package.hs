@@ -56,8 +56,9 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import Data.VisibleFiles (visibleEntries)
 import GHC.Generics (Generic)
-import System.Directory (doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist)
 
 import Data.Indexing (uniqueIndex)
 import EcoSpold.Common (acrossCapabilities)
@@ -587,6 +588,6 @@ decodeFolder folder = do
     present <- doesDirectoryExist folder
     if present
         then do
-            names <- sort . filter ((== ".json") . takeExtension) <$> listDirectory folder
+            names <- sort . filter ((== ".json") . takeExtension) <$> visibleEntries folder
             sequence <$> acrossCapabilities (decodeFile . (folder </>)) names
         else pure (Right [])

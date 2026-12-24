@@ -45,8 +45,8 @@ import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import Data.VisibleFiles (visibleEntries)
 import EcoSpold.Common (bsToText, isElement)
-import System.Directory (listDirectory)
 import System.FilePath (takeExtension, (</>))
 import qualified Xeno.SAX as X
 
@@ -149,17 +149,16 @@ closesItsRoot bytes = lastClosed bytes == rootOpened bytes
             | "/" `BS.isPrefixOf` tag -> BS8.takeWhile (/= '>') (BS.drop 1 tag)
             | otherwise -> lastClosed (BS.dropEnd 1 before)
 
-{- | The XML files of a directory, in one order. A hidden one is no dataset:
-some systems keep one beside each file they copy.
+{- | The XML files of a directory, in one order.
 
-Sorted, because 'listDirectory' answers in whatever order the file system holds
+Sorted, because a directory is listed in whatever order the file system holds
 them: an unsorted listing makes a database depend on the machine it was read on
 before anything else has a chance to.
 -}
 listXMLFiles :: FilePath -> IO [FilePath]
 listXMLFiles d = do
-    fs <- listDirectory d
-    return (sort [d </> f | f <- fs, map toLower (takeExtension f) == ".xml", take 1 f /= "."])
+    fs <- visibleEntries d
+    return (sort [d </> f | f <- fs, map toLower (takeExtension f) == ".xml"])
 
 {- | The version an ILCD dataset declares, as the numbers it is compared on.
 

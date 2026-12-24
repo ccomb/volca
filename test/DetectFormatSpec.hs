@@ -4,7 +4,7 @@ module DetectFormatSpec (spec) where
 
 import qualified Data.ByteString as BS
 import Data.List (isInfixOf)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (copyFile, createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO (IOMode (WriteMode), withFile)
 import System.IO.Temp (withSystemTempDirectory)
@@ -13,7 +13,7 @@ import Test.Hspec
 import qualified Data.Map.Strict as M
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
 import Database.Manager (narrowToDataFile)
-import Database.Upload (DatabaseFormat (..), detectDatabaseFormat)
+import Database.Upload (DatabaseFormat (..), countDataFilesIn, detectDatabaseFormat)
 import OlcaPackageFixture (writePackage)
 import TestHelpers (logOf)
 import Types (SimpleDatabase (..))
@@ -196,3 +196,35 @@ spec = describe "detectDatabaseFormat" $ do
                 writePackage dir
                 loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
                 fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
+
+    -- What an archive made on macOS holds beside the files: a hidden file for
+    -- each, under a folder of its own or beside it when copied to a disk that
+    -- keeps no such metadata. It has the file's extension, none of its content.
+    describe "the hidden files a copy from macOS leaves" $ do
+        it "are no dataset of an EcoSpold 2 folder" $
+            withSystemTempDirectory "mirrored-spold" $ \dir -> do
+                copyFile "test-data/SAMPLE.min3/aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa_productX-uuid.spold" (dir </> "a.spold")
+                before <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                leaveMirror dir "a.spold"
+                after <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                fmap (M.size . sdbActivities) before `shouldBe` Right 1
+                fmap (M.size . sdbActivities) after `shouldBe` Right 1
+
+        it "do not decide the format of a folder" $
+            withSystemTempDirectory "mirrored-export" $ \dir -> do
+                writeFile (dir </> "export.csv") "{SimaPro 9.5}\n"
+                leaveMirror dir "datasets.spold"
+                detectDatabaseFormat dir `shouldReturn` SimaProCSV
+                countDataFilesIn dir `shouldReturn` 1
+
+        it "are no document of an openLCA package" $
+            withSystemTempDirectory "mirrored-olca" $ \dir -> do
+                writePackage dir
+                leaveMirror (dir </> "processes") "copied.json"
+                loaded <- loadDatabaseWithLocationAliases (defaultLoadOptions defaultUnitConfig) dir
+                fmap (M.size . sdbActivities) loaded `shouldBe` Right 18
+  where
+    leaveMirror :: FilePath -> FilePath -> IO ()
+    leaveMirror dir name = do
+        createDirectoryIfMissing True (dir </> "__MACOSX")
+        mapM_ (\place -> BS.writeFile (dir </> place </> ("._" <> name)) "\0\5\22\7") [".", "__MACOSX"]

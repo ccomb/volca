@@ -113,6 +113,22 @@ spec = do
                 Left _ -> pure ()
                 Right _ -> expectationFailure "expected parse failure on @type=Process"
 
+        it "refuses a factor it cannot read, and says which one" $ do
+            let factors written = "{\"@type\":\"ImpactCategory\",\"name\":\"D\",\"impactFactors\":" <> written <> "}"
+                second written = factors ("[{\"value\":1,\"flow\":{\"name\":\"Ammonia\"}}," <> written <> "]")
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"}}") `shouldBe` Right [1, 2]
+            factorValues (second "{\"value\":\"22,15\",\"flow\":{\"name\":\"Methane\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: field 'value' is not a number"
+            factorValues (second "{\"flow\":{\"name\":\"Methane\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: missing required field 'value'"
+            factorValues (second "{\"value\":2}") `shouldBe` Left "factor 2 names no flow"
+            factorValues (second "{\"value\":2,\"flow\":{\"@id\":\"x\"}}") `shouldBe` Left "factor 2 names no flow"
+            factorValues (second "7") `shouldBe` Left "factor 2 names no flow"
+            factorValues (factors "[{\"value\":2},{\"value\":\"n/a\",\"flow\":{\"name\":\"Methane\"}}]")
+                `shouldBe` Left "factor 1 names no flow; factor 2 (Methane): openLCA: field 'value' is not a number"
+            factorValues (factors "{}") `shouldBe` Left "openLCA: field 'impactFactors' is not a list"
+            factorValues (factors "null") `shouldBe` Right []
+
     describe "parseImpactFactor flow.category → Compartment" $ do
         -- Regression gate for d8a054d & 3d2f7e5: openLCA flows with identical
         -- 'name' values but different category paths (e.g. Agribalyse has 3
@@ -282,11 +298,12 @@ spec = do
 
         it "names the methods it holds when it is not told which to read" $ do
             let held = [OlcaImpactMethod "EF 3.1" [] [], OlcaImpactMethod "IPCC 2021" [] []]
-            oimName <$> choosePackageMethod (Just "IPCC 2021") held `shouldBe` Right "IPCC 2021"
-            oimName <$> choosePackageMethod Nothing (take 1 held) `shouldBe` Right "EF 3.1"
-            choosePackageMethod Nothing held `shouldSatisfy` refusedWith "\"EF 3.1\", \"IPCC 2021\""
-            choosePackageMethod (Just "ReCiPe") held `shouldSatisfy` refusedWith "no method collection named \"ReCiPe\""
-            choosePackageMethod (Just "ReCiPe") [] `shouldBe` Left "the package holds no method collection"
+            oimName <$> choosePackageMethod (Just "IPCC 2021") [] held `shouldBe` Right "IPCC 2021"
+            oimName <$> choosePackageMethod Nothing [] (take 1 held) `shouldBe` Right "EF 3.1"
+            choosePackageMethod Nothing [] held `shouldSatisfy` refusedWith "\"EF 3.1\", \"IPCC 2021\""
+            choosePackageMethod (Just "ReCiPe") [] held `shouldSatisfy` refusedWith "no method collection named \"ReCiPe\""
+            choosePackageMethod (Just "ReCiPe") [] [] `shouldBe` Left "the package holds no method collection"
+            choosePackageMethod Nothing ["ef.json: cut"] [] `shouldBe` Left "no method collection of the package can be read; method file left out, ef.json: cut"
 
         it "refuses a single-score factor that names no category" $
             let unnamed =
@@ -297,6 +314,26 @@ spec = do
                         ]
              in parseOlcaImpactMethodBytes (BL.toStrict (encode unnamed))
                     `shouldSatisfy` either (T.isInfixOf "names no impact category" . T.pack) (const False)
+
+        it "refuses a normalisation or a weight that is not a number" $ do
+            let scoring field =
+                    "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\",\"nwSets\":[{\"name\":\"w\",\"factors\":[{\"impactCategory\":{\"name\":\"Acidification\"}," <> field <> "}]}]}"
+                weights = fmap (map nwWeighting . oimNWSets) . parseOlcaImpactMethodBytes . scoring
+            weights "\"weightingFactor\":0.5" `shouldBe` Right [M.singleton "Acidification" 0.5]
+            weights "\"weightingFactor\":\"0,5\"" `shouldBe` Left "Acidification in set \"w\": openLCA: field 'weightingFactor' is not a number"
+            weights "\"normalisationFactor\":\"n/a\"" `shouldBe` Left "Acidification in set \"w\": openLCA: field 'normalisationFactor' is not a number"
+
+        it "refuses a category it could not find the file of" $
+            fmap oimCategories (parseOlcaImpactMethodBytes "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\",\"impactCategories\":[{\"@id\":\"a\"},{\"name\":\"Acidification\"}]}")
+                `shouldBe` Left "impact category 2 of the method collection: openLCA: missing required field '@id'"
+
+        it "refuses a list holding something else than what it lists" $ do
+            let method field = "{\"@type\":\"ImpactMethod\",\"name\":\"EF 3.1\"," <> field <> "}"
+                read' = fmap (\m -> (oimCategories m, length (oimNWSets m))) . parseOlcaImpactMethodBytes . method
+            read' "\"impactCategories\":null" `shouldBe` Right ([], 0)
+            read' "\"impactCategories\":[{\"@id\":\"a\"},\"b\"]" `shouldBe` Left "openLCA: field 'impactCategories' is not a list of objects"
+            read' "\"nwSets\":{}" `shouldBe` Left "openLCA: field 'nwSets' is not a list"
+            read' "\"nwSets\":[{\"name\":\"w\",\"factors\":[7]}]" `shouldBe` Left "openLCA: field 'factors' is not a list of objects"
 
         it "loads the method a configuration names, with its single score" $
             withSystemTempDirectory "olca-package" $ \root -> do
@@ -317,8 +354,6 @@ spec = do
                 notPackage <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") (root </> "lcia_categories")
                 notPackage `shouldSatisfy` refusedWith "is not an openLCA method package"
 
-        -- The refusal alone says the package holds no such method; the file
-        -- that does not parse is why, and a failed load hands no warning back.
         it "names the method file it could not read when the load then fails" $
             withSystemTempDirectory "olca-package" $ \root -> do
                 createDirectoryIfMissing True (root </> "lcia_methods")
@@ -328,8 +363,20 @@ spec = do
                 (since, _) <- getLogLines 0
                 loaded <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
                 loaded `shouldSatisfy` refusedWith "no method"
+                loaded `shouldSatisfy` refusedWith "ef.json"
                 (_, said) <- getLogLines since
                 map llText said `shouldSatisfy` any (isInfixOf "method file left out, ef.json")
+
+        it "does not take the one method it could read for the one asked for" $
+            withSystemTempDirectory "olca-package" $ \root -> do
+                mapM_ (createDirectoryIfMissing True . (root </>)) ["lcia_methods", "lcia_categories"]
+                BS.writeFile (root </> "lcia_methods" </> "ef.json") "not json"
+                BS.writeFile (root </> "lcia_methods" </> "other.json") (methodDoc "Other" "acid" [])
+                BS.writeFile (root </> "lcia_categories" </> "acid.json") (categoryDoc "Acidification")
+                unnamed <- loadMethodCollectionFromPath Nothing Nothing root
+                mapM_ ((unnamed `shouldSatisfy`) . refusedWith) ["ef.json", "\"Other\"", "package-method"]
+                named <- loadMethodCollectionFromPath Nothing (Just "Other") root
+                fmap (map methodName . mcMethods . mrCollection) named `shouldBe` Right ["Acidification"]
 
         it "gives a factor the CAS number its flow file holds" $
             withSystemTempDirectory "olca-package" $ \root -> do
@@ -341,6 +388,11 @@ spec = do
                 BS.writeFile (root </> "flows" </> "9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json") "{\"@type\":\"Flow\",\"cas\":\"76-14-2\"}"
                 loaded <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
                 fmap (map mcfCAS . concatMap methodFactors . mcMethods . mrCollection) loaded `shouldBe` Right [readCas "76-14-2"]
+                fmap mrWarnings loaded `shouldBe` Right []
+                BS.writeFile (root </> "flows" </> "9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json") "[]"
+                unread <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
+                fmap mrWarnings unread
+                    `shouldBe` Right ["  flow file not read, so its factors carry no CAS number: 9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json: openLCA Flow: expected a top-level JSON object"]
 
     describe "buildMethodTables on parsed openLCA methods" $ do
         it "leaves mtRegionalizedCF empty when no flow matched (Nothing in mappings)" $ do

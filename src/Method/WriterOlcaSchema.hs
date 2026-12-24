@@ -153,8 +153,8 @@ lossWarnings mc =
 {- | Reject a collection the format cannot represent without silent
 corruption on re-import: no impact categories, two methods sharing a UUID
 (their archive entries would overwrite each other), a factor with no flow
-name (the parser silently drops it), a non-finite value (JSON encodes it
-as @null@ and the parser silently drops the factor), or a compartment
+name (the parser refuses its category), a non-finite value (JSON encodes it
+as @null@, which the parser refuses too), or a compartment
 whose medium is empty or contains @/@ (the path would read back shifted
 or compartment-less).
 -}
@@ -184,7 +184,7 @@ checkOlcaExportable mc
         mapM_ checkCompartment (mcfCompartment cf)
     checkFlowName cat cf
         | T.null (mcfFlowName cf) =
-            Left ("a characterization factor in '" <> cat <> "' has no flow name; re-import would silently drop it")
+            Left ("a characterization factor in '" <> cat <> "' has no flow name; re-import would refuse the category")
         | otherwise = Right ()
     checkCompartment (Compartment medium _ _)
         | T.null (T.strip medium) = Left "compartment has an empty medium"

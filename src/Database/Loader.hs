@@ -142,6 +142,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
+import Data.VisibleFiles (visibleEntries, visibleFiles)
 import Data.Word (Word64)
 import Database.Allocation (
     Allocating (..),
@@ -178,7 +179,7 @@ import Database.CrossLinking (
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
 import Database.Patch (applyExchangePatches, describeExchangePatch)
-import Database.Upload (DatabaseFormat (..), listDirectoryRecursive, referenceConventionOf)
+import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (ParsedDataset (..), distributeFiles)
 import EcoSpold.Parser1 (streamParseAllDatasetsFromFile1)
 import EcoSpold.Parser2 (parseUnitConversions, streamParseActivityAndFlowsFromFile)
@@ -194,7 +195,7 @@ import PackedLines (AtPosition (..))
 import Progress
 import qualified SimaPro.Parser as SimaPro
 import SynonymDB (SynonymDB)
-import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist, listDirectory)
+import System.Directory (createDirectoryIfMissing, doesDirectoryExist, doesFileExist)
 import System.FilePath (takeBaseName, takeDirectory, takeExtension, takeFileName, (</>))
 import Text.Printf (printf)
 import Types
@@ -778,7 +779,12 @@ History of manual bumps:
 - 117: an ILCD directory with a file that does not read, or is cut short, is
      refused, where the database was built without it. Nothing changes type,
      so a cache written just before would keep serving that database.
-- 119: an EcoSpold number that is no whole number is read as none, where its
+- 120: a hidden file is no dataset, nor is what a hidden folder holds, where an
+     EcoSpold or openLCA reader took one named so. Nothing changes type.
+- 121: an ILCD directory with an amount that is not a number is refused, where
+     the exchange counted for zero, and a resulting amount of zero is kept
+     whatever its place in the file. Nothing changes type.
+- 122: an EcoSpold number that is no whole number is read as none, where its
      leading digits were taken and could link an input to a dataset it does not
      name. Nothing changes type.
 
@@ -788,7 +794,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 119
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 122
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
@@ -1800,7 +1806,7 @@ sit in a subdirectory (e.g. ecoinvent's datasets/).
 -}
 findFilesByExtRecursive :: String -> FilePath -> IO [FilePath]
 findFilesByExtRecursive ext =
-    fmap (filter ((== ext) . map toLower . takeExtension)) . listDirectoryRecursive
+    fmap (filter ((== ext) . map toLower . takeExtension)) . visibleFiles
 
 {- | The unit conversions an EcoSpold 2 package ships in its master data, which
 its formulas read. Without that file, or with tables that do not read, a
@@ -1815,11 +1821,11 @@ readUnitConversions files =
 loadEcoSpoldDirectory :: LoadOptions -> FilePath -> IO (Either T.Text SimpleDatabase)
 loadEcoSpoldDirectory opts dir = do
     reportProgress Info "Scanning directory for EcoSpold files"
-    files <- listDirectory dir
+    files <- visibleEntries dir
     -- .spold datasets may live in a subdirectory (e.g. ecoinvent's datasets/),
     -- so find them recursively. .xml (EcoSpold1) stays top-level to avoid
     -- sweeping up MasterData/metadata XML that sits beside the datasets.
-    entries <- listDirectoryRecursive dir
+    entries <- visibleFiles dir
     let spold2Files = filter ((== ".spold") . map toLower . takeExtension) entries
         conversionFiles = filter ((== "unitconversions.xml") . map toLower . takeFileName) entries
         spold1Files = [dir </> f | f <- files, map toLower (takeExtension f) == ".xml"]
