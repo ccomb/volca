@@ -838,7 +838,9 @@ spec = do
 
         it "says how many processes have a product of unknown unit" $ do
             let unmeasured = TE.encodeUtf8 . T.replace "aaaaaaaa-0000-0000-0000-000000000004" "Brick" . TE.decodeUtf8 $ twinProcess "01.00.000" "Brick works"
-            withSampleAnd [("brick.xml", unmeasured)] $ \dir -> do
+                -- It makes no product, so it has no reference either: its unit is unknown for another reason.
+                unproductive = TE.encodeUtf8 . T.replace "<referenceToReferenceFlow>0</referenceToReferenceFlow>" "" . T.replace ">Output<" ">Input<" . T.replace "aaaaaaaa-0000-0000-0000-000000000009" "aaaaaaaa-0000-0000-0000-0000000000a9" . T.replace "dataSetInternalID=\"0\"" "dataSetInternalID=\"1\"" . TE.decodeUtf8 $ twinProcess "01.00.000" "A market"
+            withSampleAnd [("brick.xml", unmeasured), ("a-market.xml", unproductive)] $ \dir -> do
                 said <- logOf "does not say the unit" (void (parseILCDDirectory defaultUnitConfig ReadDeclared dir))
                 said `shouldBe` ["[WARN] 1 processes are given per unknown, since the package does not say the unit of their product; the first, Brick works"]
 
