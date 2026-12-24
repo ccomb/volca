@@ -823,7 +823,7 @@ checkFormulas names relations = case checked of
                     <> ["different amounts declared for " <> T.intercalate ", " twice | let twice = NE.filter declaredTwice missing, not (null twice)]
     checked = [(ex, rel, snd <$> reading) | (ex, Just (Relation rel reading)) <- relations]
     evaluated = [(ex, rel, v) | (ex, rel, Right v) <- checked]
-    divergent = [(ex, rel, v) | (ex, rel, v) <- evaluated, not (nearlyEqual v (exchangeAmount ex))]
+    divergent = [(ex, rel, v) | (ex, rel, v) <- evaluated, not (Expr.agrees v (exchangeAmount ex))]
     example (ex, rel, v) =
         "\""
             <> rel
@@ -831,10 +831,6 @@ checkFormulas names relations = case checked of
             <> T.pack (show v)
             <> " but the process stores "
             <> T.pack (show (exchangeAmount ex))
-
--- | The quality check's judgement: within 1e-9 of the larger amount, and of 1 below it.
-nearlyEqual :: Double -> Double -> Bool
-nearlyEqual a b = abs (a - b) <= 1e-9 * max 1 (max (abs a) (abs b))
 
 {- | The names a dataset's formulas read, with their values, and the unit
 conversions of its database. A @\<parameter\>@ and an exchange
