@@ -962,7 +962,9 @@ exchangePatchMatchDecoder = do
 
 {- | A selector read as a part of a name. A blank one is refused: every name
 contains it, so it would count as a selector while constraining nothing, which
-is the patch across a whole database the decoder exists to refuse.
+is the patch across a whole database or method collection the decoders exist to
+refuse. The journal of a method is read without this check: an edit recorded
+before it must replay as it was applied.
 -}
 substringSelector :: Text -> Decoder (Maybe Text)
 substringSelector key = getFieldOpt key >>= traverse nonBlank
