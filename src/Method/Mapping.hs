@@ -868,7 +868,9 @@ medium states no subcompartment, and read by its subcompartment alone it would
 reach every medium: water withdrawn and water released are both "Water", and a
 withdrawal's regional factor charged the release. An identifier names one flow,
 wherever its database files it, so a line matched by it is not held to a medium
-('mtUuidCF').
+('heldToMedium'). Where such a line states a medium this reader cannot place,
+its subcompartment is a word of the same unknown list, and constrains nothing
+either: an openLCA line at "emission/air" still reaches the flow it identifies.
 
 Both sides go through 'normalizeCompartment', so a compartments.csv rule that
 rewrites a place can't desynchronise this from the broadcast tables and the
@@ -877,14 +879,28 @@ rewrites a place can't desynchronise this from the broadcast tables and the
 readsPlace :: Placing -> MatchStrategy -> Compartment -> BiosphereFlow -> Maybe SubReading
 readsPlace (Placing cmap vocabulary) strategy stated = \flow -> do
     let (flowMed, flowSub) = flowMediumSub cmap flow
-    guard (strategy == ByUUID || mediumFits statedMed flowMed)
+    guard (not (heldToMedium strategy) || mediumFits statedMed flowMed)
     listToMaybe [r | (r, s) <- placesFor (Just strategy) inForce flowMed flowSub, foldSub s == statedAt]
   where
     inForce :: M.Map (Medium, Subcompartment) Subcompartment
     inForce = ifAbsentInForce cmap vocabulary
     Compartment statedMed statedSub _ = normalizeCompartment cmap stated
     statedAt :: Subcompartment
-    statedAt = foldSub (Subcompartment statedSub)
+    statedAt
+        | heldToMedium strategy || isJust (mediumKey statedMed) = foldSub (Subcompartment statedSub)
+        | otherwise = mediumWide
+
+{- | Whether a line attached this way reaches only the flows of the medium it
+states. One matched by identifier does not: the identifier says which flow is
+meant, and 'mtUuidCF' reads it without looking at the medium.
+-}
+heldToMedium :: MatchStrategy -> Bool
+heldToMedium ByUUID = False
+heldToMedium ByName = True
+heldToMedium ByPattern = True
+heldToMedium BySynonym = True
+heldToMedium ByCAS = True
+heldToMedium ByProxy = True
 
 {- | Per-strategy counts of mapping results in one pass.
 Each 'MatchStrategy' must be named below – adding a new variant is a

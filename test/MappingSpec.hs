@@ -281,6 +281,13 @@ spec = do
                 released = mkFlow (uuidFromInt 4) "Water" Water (Just "ocean")
                 withdrawn = mkFlow (uuidFromInt 5) "Water" NaturalResource (Just "in water")
             kept [(wholeResource, Just (Resolution flow BySynonym)) | flow <- [released, withdrawn]] `shouldBe` [("water", uuidFromInt 5)]
+        it "keeps a line its identifier ties to the flow when the line's medium is a word the engine cannot place" $ do
+            -- openLCA files the flow under "emission/air"; the line keeps those words.
+            let openLcaLine = (mkCFComp "ammonia" "emission" "air" 13.0){mcfConsumerLocation = Just "FR"}
+                inAir = mkFlow (uuidFromInt 6) "Ammonia" Air Nothing
+                located strategy = M.elems (M.map cfValue (mtRegionalizedCF (buildMethodTables mempty defaultUnitConfig M.empty [(openLcaLine, Just (Resolution inAir strategy))])))
+            kept [(openLcaLine, Just (Resolution inAir ByUUID))] `shouldBe` [("ammonia", uuidFromInt 6)]
+            (located ByUUID, located ByName) `shouldBe` ([13.0], [])
         it "keeps an unmatched line" $
             length (readMappings mempty [(riverLine, Nothing)]) `shouldBe` 1
 
