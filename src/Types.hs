@@ -1842,12 +1842,12 @@ matchWord = \case
     MatchContains -> "contains"
     MatchPrefix -> "starts-with"
 
-{- | Whether a classification holds the filter's value under its system,
-case-blind. One filter; how several combine is the caller's.
+{- | Whether a classification holds the filter's value under its system, both
+read case-blind. One filter; how several combine is the caller's.
 -}
 classificationMatches :: ClassificationFilter -> M.Map Text Text -> Bool
 classificationMatches ClassificationFilter{clfSystem = sys, clfValue = want, clfMatch = match} classification =
-    case M.lookup sys classification of
+    case M.lookup sys classification <|> listToMaybe [have | (name, have) <- M.toList classification, T.toCaseFold name == T.toCaseFold sys] of
         Nothing -> False
         Just have -> valueMatches match want have
 

@@ -441,7 +441,7 @@ applyStructuredFilters geographies db geoParam productParam classFilters exactMa
 
         -- Filters on one system are alternatives, systems all apply.
         classFiltered =
-            let groups = M.elems (M.fromListWith (++) [(clfSystem f, [f]) | f <- classFilters])
+            let groups = M.elems (M.fromListWith (++) [(T.toCaseFold (clfSystem f), [f]) | f <- classFilters])
                 applyGroup acc filters = [(pid, a) | (pid, a) <- acc, any (`classificationMatches` activityClassification a) filters]
              in foldl applyGroup productFiltered groups
      in classFiltered
