@@ -1570,9 +1570,9 @@ data ProxyTargets = ProxyTargets
 by @from@ contributes a CF scaled by @f@ to every database flow identified by @to@,
 tagged 'ByProxy' so it keys under that flow's name and loses to any direct match.
 
-Only 'SR.ProxyFor' edges act here; @SameAs@/@Subsumes@/@DistinctFrom@ live in the
-class/diagnostics layer. An empty edge list is the identity, so the method tables are
-unchanged when no @substance_edges.csv@ is loaded.
+Only 'SR.ProxyFor' edges act here ('SR.edgesWithoutEffect' tells the others). An
+empty edge list is the identity, so the method tables are unchanged when no
+@substance_edges.csv@ is loaded.
 -}
 expandProxyEdges ::
     ProxyTargets ->

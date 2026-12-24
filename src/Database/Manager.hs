@@ -343,7 +343,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, parseSubstanceEdges)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, edgesWithoutEffect, parseSubstanceEdges)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -1967,7 +1967,16 @@ loadSubstanceEdges (Just path) = do
         else do
             raw <- BL.readFile path
             case parseSubstanceEdges (NormName . normalizeName) raw of
-                Right es -> pure es
+                Right es -> do
+                    let idle = length (edgesWithoutEffect es)
+                    when (idle > 0) $
+                        putStrLn $
+                            "warning: "
+                                <> path
+                                <> ": "
+                                <> show idle
+                                <> " of its rows change no result: only proxyfor rows, and sameas rows between a name and a cas, are used"
+                    pure es
                 Left err -> do
                     putStrLn $ "warning: could not load substance edges from " <> path <> ": " <> T.unpack err
                     pure []
