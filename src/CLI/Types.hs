@@ -20,7 +20,6 @@ data OutputFormat
 data GlobalOptions = GlobalOptions
     { configFile :: Maybe FilePath -- Config file (--config), required
     , dbName :: Maybe Text -- Database name (--db), selects which loaded database to query
-    , methodsDir :: Maybe FilePath -- Methods directory (--methods) for LCIA methods
     , format :: Maybe OutputFormat -- Output format (--format)
     , jsonPath :: Maybe Text -- JSONPath for CSV extraction (--jsonpath)
     , noCache :: Bool -- Disable caching (--no-cache)

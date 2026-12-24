@@ -9,6 +9,7 @@ module CLI.Command (
     failedToLoad,
     localCommand,
     requireDatabase,
+    missingDatabase,
 ) where
 
 import CLI.Types (Command (..), DebugMatricesOptions (..))
@@ -82,13 +83,13 @@ failedToLoad config manager = do
 requireDatabase :: DatabaseManager -> Maybe Text -> IO Database
 requireDatabase manager mName = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    known <- readTVarIO (dmAvailableDbs manager)
     case mName of
         Just name ->
             case M.lookup name loadedDbs of
                 Just ld -> return (ldDatabase ld)
                 Nothing -> do
-                    let available = map T.unpack (M.keys loadedDbs)
-                    reportError $ "Database '" ++ T.unpack name ++ "' not found. Available: " ++ unwords available
+                    reportError (missingDatabase name (M.member name known) (M.keys loadedDbs))
                     exitFailure
         Nothing ->
             case M.elems loadedDbs of
@@ -100,6 +101,11 @@ requireDatabase manager mName = do
                     let available = map T.unpack (M.keys loadedDbs)
                     reportError $ "Multiple databases loaded, use --db to select one: " ++ unwords available
                     exitFailure
+
+-- | Why a database is not there to read, given whether the configuration names it and which ones are loaded.
+missingDatabase :: Text -> Bool -> [Text] -> String
+missingDatabase name configured loaded =
+    T.unpack ("Database '" <> name <> (if configured then "' is not loaded. " else "' not found. ") <> if null loaded then "None is loaded." else "Loaded: " <> T.intercalate ", " loaded)
 
 debugMatrices :: Database -> Text -> DebugMatricesOptions -> IO ()
 debugMatrices database uuid opts = do

@@ -72,7 +72,6 @@ globalOptionsParser :: Parser GlobalOptions
 globalOptionsParser = do
     configFile <- optStrOpt "config" (Just 'c') "FILE" "TOML config file (server and stop run on built-in defaults without it; other commands require it)"
     dbName <- optTextOpt "db" Nothing "NAME" "Database name to query (from config file)"
-    methodsDir <- optStrOpt "methods" Nothing "PATH" "Directory containing ILCD method XML files for LCIA"
     format <-
         optional $
             option

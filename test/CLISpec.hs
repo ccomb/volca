@@ -13,6 +13,7 @@ import Test.Hspec
 
 import API.Types.Database (FlowsLike (..))
 import CLI.Client (ClientEnv (..), ExportAsk (..), FullReport (..), ImpactTarget (..), MethodRow (..), RemoteConfig (..), apiGet, buildQuery, contributionPath, dbPath, exportAsk, exportWarnings, jsonReply, newClientManager, remoteConfig, requireWire, resolveImpactTarget)
+import CLI.Command (missingDatabase)
 import CLI.Parser (cliParserInfo)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), defaultConfig)
@@ -129,12 +130,17 @@ spec = do
                 Right cfg -> configFile (globalOptions cfg) `shouldBe` Just "volca.toml"
                 Left err -> expectationFailure err
 
-        it "parses --db NAME and --methods PATH" $ do
-            case runParse ["--db", "ecoinvent", "--methods", "/m", "methods"] of
-                Right cfg -> do
-                    dbName (globalOptions cfg) `shouldBe` Just "ecoinvent"
-                    methodsDir (globalOptions cfg) `shouldBe` Just "/m"
+        it "parses --db NAME" $ do
+            case runParse ["--db", "ecoinvent", "methods"] of
+                Right cfg -> dbName (globalOptions cfg) `shouldBe` Just "ecoinvent"
                 Left err -> expectationFailure err
+
+        it "refuses --methods, which nothing read" $
+            runParse ["--methods", "/m", "methods"] `shouldSatisfy` isLeft
+
+        it "tells a database that is not loaded from one the configuration does not name" $ do
+            missingDatabase "bakery" True [] `shouldBe` "Database 'bakery' is not loaded. None is loaded."
+            missingDatabase "bakry" False ["bakery", "grid"] `shouldBe` "Database 'bakry' not found. Loaded: bakery, grid"
 
         it "parses --format pretty" $ do
             case runParse ["--format", "pretty", "methods"] of
