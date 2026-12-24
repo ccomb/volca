@@ -16,6 +16,8 @@ module Method.EditPlan (
     FactorEdit (..),
     EditEffect (..),
     planEdit,
+    ScoringWords (..),
+    statedPlace,
     CategoryDraft (..),
     CategoryEdit (..),
     planCategoryEdit,
@@ -34,7 +36,7 @@ module Method.EditPlan (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (when)
+import Control.Monad (mfilter, when)
 import Data.List (elemIndex, elemIndices, find, findIndex)
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, listToMaybe)
@@ -59,9 +61,9 @@ import Method.Journal (
 import Method.ParserCSV (knownTops, unitDefect)
 import Method.Patch (applyMethodPatches, cfMatches, describePatch)
 import Method.Scoring (ScoringChange (..), ScoringKey (..), invertGesture, keyOf, numberEntryWord, revertChange, textEntryWord)
-import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..))
+import Method.Types (Compartment (..), CompartmentMap, Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), ScoringSetOrigin (..), normalizeCompartment)
 import Types (applyPatchOp, parseMedium)
-import UnitConversion (UnitConfig)
+import UnitConversion (UnitConfig, isKnownUnit)
 
 {- | One factor, as a caller names it: its category, its flow and its place,
 and its value when several factors answer at that place.
@@ -90,9 +92,23 @@ data EditEffect = EditEffect
     }
     deriving (Eq, Show)
 
+-- | What scoring reads the words of a factor with.
+data ScoringWords = ScoringWords
+    { swUnits :: UnitConfig
+    , swCompartments :: CompartmentMap
+    , swFlowUnits :: UUID -> [Text]
+    -- ^ The units the loaded databases state this flow in.
+    }
+
+{- | A place as a request states it: without the spaces around it, and none when
+blank, as a table of factors reads it.
+-}
+statedPlace :: Text -> Maybe Text
+statedPlace = mfilter (not . T.null) . Just . T.strip
+
 -- | The line a change records, and what it does; or why it cannot be recorded.
-planEdit :: UnitConfig -> MethodCollection -> FactorEdit -> Either Text (MethodOp, EditEffect)
-planEdit units collection = \case
+planEdit :: ScoringWords -> MethodCollection -> FactorEdit -> Either Text (MethodOp, EditEffect)
+planEdit readWith collection = \case
     -- Two identical factors can only be changed together, by a selector:
     -- a value that makes them so leaves no change of value to undo it with.
     SetValue target value -> do
@@ -114,7 +130,7 @@ planEdit units collection = \case
     -- one address has to be able to put it back beside the other.
     Add category factor -> do
         method <- oneCategory collection category
-        mapM_ Left (unusable units collection factor)
+        mapM_ Left (unusable readWith collection factor)
         case filter (sameAddress factor) (methodFactors method) of
             [] -> pure (AddFactor category Nothing factor, EditEffect 1 Nothing (Just (mcfValue factor)))
             held ->
@@ -131,26 +147,30 @@ planEdit units collection = \case
         _ -> Left ("\"" <> describePatch patch <> "\" touches no factor of this method collection")
 
 {- | Why scoring would misread a new factor: in a unit its table does not know
-it counts as if stated in the base unit, and in a medium it does not know it
-meets no flow. What the collection already states for the same flow passes, so
-a listed factor can be written again at another place as it is.
+it counts as if stated in the base unit, and in a medium it does not know no
+compartment meets it. The words are read as scoring reads them. What the
+collection already states for the same flow passes, so a listed factor can be
+written again at another place as it is; so does the unit a loaded database
+states the flow in, since the two then agree without the table.
 -}
-unusable :: UnitConfig -> MethodCollection -> MethodCF -> Maybe Text
-unusable units collection factor = unit <|> medium
+unusable :: ScoringWords -> MethodCollection -> MethodCF -> Maybe Text
+unusable readWith collection factor = unit <|> medium
   where
     held :: [MethodCF]
     held = concatMap (filter ((== mcfFlowRef factor) . mcfFlowRef) . methodFactors) (mcMethods collection)
     unit :: Maybe Text
     unit
-        | mcfUnit factor `elem` map mcfUnit held = Nothing
+        | mcfUnit factor `elem` (map mcfUnit held <> swFlowUnits readWith (mcfFlowRef factor)) = Nothing
+        | isKnownUnit (swUnits readWith) (mcfUnit factor) = Nothing
         | T.null (T.strip (mcfUnit factor)) = Just "factor.unit is blank: write the unit the factor is stated per, kg for instance"
-        | otherwise = unitDefect units (mcfUnit factor)
+        | otherwise = unitDefect (swUnits readWith) (mcfUnit factor)
     medium :: Maybe Text
     medium = case mcfCompartment factor of
-        Just (Compartment stated _ _)
+        Just compartment@(Compartment stated _ _)
             | mcfCompartment factor `notElem` map mcfCompartment held
-            , T.toCaseFold (T.strip stated) `notElem` knownTops
-            , Left _ <- parseMedium stated ->
+            , T.toCaseFold stated `notElem` knownTops
+            , Compartment read' _ _ <- normalizeCompartment (swCompartments readWith) compartment
+            , Left _ <- parseMedium read' ->
                 Just ("factor.compartment: '" <> stated <> "' is not a medium: write one of " <> T.intercalate ", " knownTops)
         _ -> Nothing
 
@@ -228,12 +248,16 @@ rankIn collection name = maybe Regionalized UnregionalizedAt (elemIndex name (mc
 locate :: MethodCollection -> FactorTarget -> Either Text (UUID, Int, MethodCF)
 locate collection target = do
     method <- oneCategory collection (ftCategory target)
-    let addressed =
+    let at place =
             [ (i, factor)
             | (i, factor) <- zip [0 ..] (methodFactors method)
             , mcfFlowRef factor == ftFlow target
-            , mcfConsumerLocation factor == ftLocation target
+            , mcfConsumerLocation factor == place
             ]
+        -- As written first, since a collection may hold a place its file wrote with spaces.
+        addressed = case at (ftLocation target) of
+            [] -> at (statedPlace =<< ftLocation target)
+            found -> found
     case maybe addressed (\v -> filter ((== v) . mcfValue . snd) addressed) (ftValue target) of
         [(i, factor)] -> Right (methodId method, i, factor)
         [] -> Left (absent method addressed)

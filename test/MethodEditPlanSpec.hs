@@ -66,7 +66,10 @@ target :: Int -> Maybe Double -> FactorTarget
 target flow = FactorTarget (uuid 100) (uuid flow) Nothing
 
 plan :: MethodCollection -> FactorEdit -> Either T.Text (MethodOp, EditEffect)
-plan = planEdit defaultUnitConfig
+plan = planEdit (ScoringWords defaultUnitConfig bridged (\flow -> ["qubit" | flow == uuid 5]))
+  where
+    bridged :: CompartmentMap
+    bridged = either error id (buildCompartmentMapFromCSV "source_medium,source_sub,source_qualifier,target_medium,target_sub,target_qualifier\nEmissions to fresh water,,,water,surface water,\n")
 
 refusal :: Either T.Text a -> String
 refusal = either T.unpack (const "accepted")
@@ -138,6 +141,16 @@ spec = describe "planning a change to a method collection" $ do
 
     it "refuses a new factor in a medium no flow is in" $
         refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfCompartment = Just (Compartment "aire" "" "")})) `shouldContain` "aire"
+
+    it "takes a medium the compartment table places, and the unit a loaded database states the flow in" $ do
+        let taken factor = fmap fst (plan collection (Add (uuid 100) factor)) `shouldBe` Right (AddFactor (uuid 100) Nothing factor)
+        taken (cf 3 "Lead" 5){mcfCompartment = Just (Compartment "Emissions to fresh water" "" "")}
+        taken (cf 5 "Lead" 5){mcfUnit = "qubit"}
+        refusal (plan collection (Add (uuid 100) (cf 3 "Lead" 5){mcfUnit = "qubit"})) `shouldContain` "not a unit"
+
+    it "finds a factor at the place an addition would have read, spaces or blank included" $ do
+        let removed place = fmap (eeBefore . snd) (plan collection (Remove (FactorTarget (uuid 100) (uuid 2) (Just place) Nothing)))
+        map removed ["", " "] `shouldBe` [Right (Just 3), Right (Just 3)]
 
     it "takes the unit and the medium the collection already states for the flow" $ do
         let odd' = (cf 4 "Heat" 5){mcfUnit = "", mcfCompartment = Just (Compartment "aire" "" "")}
