@@ -9,7 +9,7 @@ module MCPDispatchSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (forM_)
-import Data.Aeson (Value (..), decodeStrict, object, (.=))
+import Data.Aeson (Value (..), decodeStrict, object, toJSON, (.=))
 import Data.Aeson.Key (Key, fromText, toText)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Foldable (toList)
@@ -558,6 +558,15 @@ spec = describe "MCP database load/unload tools" $ do
             refusing "search_activities" ("limit", Number 2.5) "'limit' must be a whole number"
             refusing "get_supply_chain" ("min_quantity", String "1") "'min_quantity' must be a number"
             refusing "search_activities" ("name", Number 5) "'name' must be a string, got number"
+            refusing "aggregate" ("filter_exchange_type", toJSON ["technosphere" :: Text]) "'filter_exchange_type' must be a string, got array"
+        it "is refused in a list too, rather than left out of it" $ do
+            aggregated <- callOnSampleWith "aggregate" [("process_id", String "aa000001-0000-0000-0000-000000000000"), ("scope", String "direct"), ("filter_classification", Number 7)]
+            resultText aggregated `shouldBe` Just "Parameter 'filter_classification' must be a list of texts"
+            created <- callOnSampleWith "create_database" [("new_name", String "mine"), ("depends", toJSON [String "sample", Number 5])]
+            resultText created `shouldBe` Just "Parameter 'depends' must be a list of texts"
+        it "is refused with every other wrong one, at once" $ do
+            resp <- callOnSampleWith "search_activities" [("limit", String "5"), ("exact", String "true")]
+            resultText resp `shouldBe` Just "Parameter 'exact' must be true or false; Parameter 'limit' must be a whole number"
         it "is absent when it is null" $ do
             resp <- callOnSampleWith "search_activities" [("limit", Null), ("name", Null)]
             isError resp `shouldBe` False

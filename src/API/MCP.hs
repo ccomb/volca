@@ -44,7 +44,7 @@ import Control.Applicative ((<|>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (bimap, first)
-import Data.Either (partitionEithers)
+import Data.Either (lefts, partitionEithers)
 import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
@@ -1091,7 +1091,9 @@ one of another type as absent: a long-term exclusion written @"true"@ would
 answer the scores it was meant to leave out.
 -}
 argumentsTyped :: KeyMap Value -> R.Resource -> Either Text ()
-argumentsTyped args = mapM_ typed . R.params
+argumentsTyped args tool = case lefts (map typed (R.params tool)) of
+    [] -> Right ()
+    refusals -> Left (T.intercalate "; " refusals)
   where
     typed :: Param -> Either Text ()
     typed Param{paramName = name, paramType = declared} = case declared of
@@ -1949,14 +1951,17 @@ contributionsCut defaultRows args = do
     limit <- optionalWhole "limit" args
     rowCut defaultRows limit =<< optionalNumber "cover_percent" args
 
--- | Read an argument that may be either a JSON array of strings or a single string.
-textArrayArg :: Text -> KeyMap Value -> [Text]
-textArrayArg key args = case KM.lookup (fromText key) args of
-    Just (Array arr) -> [t | String t <- toList arr]
-    Just (String t) -> [t]
-    _ -> []
-  where
-    toList = foldr (:) []
+{- | Read an optional list of texts, a single one standing for a list of it, and
+refuse any other value rather than dropping what does not read.
+-}
+optionalTexts :: Text -> KeyMap Value -> Either Text [Text]
+optionalTexts key args = case KM.lookup (fromText key) args of
+    Nothing -> Right []
+    Just Null -> Right []
+    Just (String t) -> Right [t]
+    Just listed -> case fromJSON listed of
+        Success texts -> Right texts
+        Error _ -> Left ("Parameter '" <> key <> "' must be a list of texts")
 
 {- | Parse an array-valued argument into '[a]' via the 'FromJSON' instance.
 A 'Just' @whenMissing@ rejects missing\/null with that message; 'Nothing'
@@ -2062,7 +2067,7 @@ registered, the slug of the name asked, which is the one later tools take.
 callCreateDatabase :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
 callCreateDatabase dbManager mHosting rid args = runTool rid $ do
     newName <- except (requireText "new_name" args)
-    depends <- except (dependsOf (textArrayArg "depends" args))
+    depends <- except (dependsOf =<< optionalTexts "depends" args)
     liftIO (copyQuotaRefusal dbManager mHosting) >>= mapM_ throwE
     (loaded, deps) <- ExceptT (createDatabase dbManager newName depends)
     pure $
@@ -2381,9 +2386,9 @@ callAggregate dbManager presets rid args (db, solver) =
                     Right fn -> case filterExchangeTypeFromArg of
                         Left err -> return $ toolError rid err
                         Right filterExchangeType | Just msg <- Agg.exchangeTypeScopeError scope filterExchangeType -> return $ toolError rid msg
-                        Right filterExchangeType -> case presetFilters presets args of
+                        Right filterExchangeType -> case (,) <$> presetFilters presets args <*> optionalTexts "filter_classification" args of
                             Left err -> return $ toolError rid err
-                            Right fromPreset -> do
+                            Right (fromPreset, explicit) -> do
                                 refusing <- DM.refusingDatabases dbManager ReadInventory
                                 let params =
                                         Agg.AggregateParams
@@ -2395,7 +2400,7 @@ callAggregate dbManager presets rid args (db, solver) =
                                                 maybe [] (map T.strip . T.splitOn ",") (textArg "filter_name_not" args)
                                             , Agg.apFilterUnit = textArg "filter_unit" args
                                             , Agg.apFilterClassifications =
-                                                fromPreset ++ mapMaybe parseSystemValue (textArrayArg "filter_classification" args)
+                                                fromPreset ++ mapMaybe parseSystemValue explicit
                                             , Agg.apFilterTargetName = textArg "filter_target_name" args
                                             , Agg.apFilterConsumer = textArg "filter_consumer" args
                                             , Agg.apFilterConsumerNot =
@@ -2919,6 +2924,7 @@ callCompareMethodCollections :: DatabaseManager -> RequestId -> KeyMap Value -> 
 callCompareMethodCollections dbManager rid args = runTool rid $ do
     base <- except (requireText "collection" args)
     other <- except (requireText "other_collection" args)
+    paired <- except (optionalTexts "pairs" args)
     comparison <-
         ExceptT . fmap (first failureText) $
             runMethodComparison
@@ -2926,7 +2932,7 @@ callCompareMethodCollections dbManager rid args = runTool rid $ do
                 MethodComparisonAsk
                     { mcaCollection = DM.CollectionName base
                     , mcaOther = DM.CollectionName other
-                    , mcaPairs = textArrayArg "pairs" args
+                    , mcaPairs = paired
                     , mcaCategory = textArg "category" args
                     , mcaLimit = intArg "limit" args
                     }
