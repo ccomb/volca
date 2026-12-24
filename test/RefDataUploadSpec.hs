@@ -20,7 +20,7 @@ import API.DatabaseHandlers (RefDataKind (..), deleteRefData, downloadRefDataHan
 import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..), UploadResponse (..))
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
-import Database.Manager (CachePolicy (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs)
+import Database.Manager (CachePolicy (..), DatabaseLoadStatus (..), RefDataStatus (..), SynonymOrigin (..), autoCreateFlowSynonyms, initDatabaseManager, listFlowSynonyms, listUnitDefs)
 import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
@@ -95,6 +95,13 @@ spec = do
                 _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "My Synonyms") described (source synonyms))) >>= either (fail . show) pure
                 autoCreateFlowSynonyms (aeDbManager env) "ef" (SynonymOrigin "A method") [("Carbon dioxide", "CO2")]
                 named >>= (`shouldMatchList` [("My Synonyms", described), ("auto-ef", Just "A method")])
+        it "is not loaded by the upload, nor when the engine starts again" $
+            withScratchDataDir $ do
+                env <- envFor
+                let statuses manager = map rdsStatus . filter rdsIsUploaded <$> listFlowSynonyms manager
+                _ <- runHandler (runApp env (uploadRefData FlowSynonyms (Just "My Synonyms") Nothing (source synonyms))) >>= either (fail . show) pure
+                statuses (aeDbManager env) `shouldReturn` [Unloaded]
+                (statuses . aeDbManager =<< envFor) `shouldReturn` [Unloaded]
         it "is not overwritten by the synonyms drawn from a source that would share its folder" $
             withScratchDataDir $ do
                 dataDir <- getEnv "VOLCA_DATA_DIR"

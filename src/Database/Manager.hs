@@ -7057,7 +7057,7 @@ discoverUploadedRefData baseDir = do
                                 RefDataConfig
                                     { rdName = name
                                     , rdSource = FromFile csvPath
-                                    , rdActive = not isAuto -- Auto-extracted synonyms inactive by default (noisy); curated data/flows.csv preferred
+                                    , rdActive = False -- Never auto-load uploads, extracted synonyms included
                                     , rdIsUploaded = True
                                     , rdIsAuto = isAuto
                                     , rdDescription = description
