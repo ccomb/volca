@@ -594,7 +594,7 @@ data ExplainCFResult = ExplainCFResult
     , ecrExplanation :: [Text] -- Engine-authored sentences, in reading order
     , ecrMatch :: Maybe ExplainedMatchAPI -- Absent when nothing reaches the flow
     , ecrStepsTried :: [ExplainedStepAPI]
-    , ecrRegionalFactorCount :: Int -- Factors this flow holds that vary by the consuming activity's location
+    , ecrRegionalFactorCount :: Int -- Factors this flow holds that vary by where it occurs
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped ExplainCFResult)

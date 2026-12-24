@@ -170,5 +170,5 @@ spec = describe "EF's generic water resource with the shipped registry" $ do
                 [cfValue <$> M.lookup (bfId f, Location "FR") (mtRegionalizedCF tables) | f <- flows]
                     `shouldBe` [Just 10.0, Nothing, Just (-10.0), Nothing]
                 map (factorOf tables) flows `shouldBe` [Just 42.95, Nothing, Just (-42.95), Nothing]
-                [(ceResolution e, ceRegionalCFCount e) | f <- [seaRelease, vapour], let e = explainFlowCF defaultUnitConfig M.empty tables (bfId f) f]
-                    `shouldBe` [(Uncharacterized, 0), (Uncharacterized, 0)]
+                [(ceResolution e, cePlaced e) | f <- [seaRelease, vapour], let e = explainFlowCF defaultUnitConfig M.empty tables (bfId f) f]
+                    `shouldBe` [(Uncharacterized, []), (Uncharacterized, [])]

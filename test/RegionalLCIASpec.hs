@@ -477,8 +477,8 @@ spec = do
             let db = mkDB [("FR", 10), ("DE", 20), ("GLO", 5)]
                 mappings = regionalMappings [("FR", 2), ("DE", 3), ("GLO", 4)]
                 tables = buildTables db M.empty mappings
-            flowMatchKind tables flowUUID `shouldBe` Just "regional"
-            flowMatchKind tables methaneUUID `shouldBe` Nothing
+            flowMatchKind tables testFlow `shouldBe` Just "regional"
+            flowMatchKind tables methaneFlow `shouldBe` Nothing
 
     describe "exclude_long_term on the regionalized path" $ do
         -- The same fixture as above: a regional flow worth 220 and a second

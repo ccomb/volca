@@ -880,7 +880,8 @@ description r = case r of
         \category applied. Relay the 'explanation' sentences \
         \as written; do not decode the codes yourself. 'outcome': characterized, \
         \conversion_refused (factor found, unit does not convert: scores nothing) \
-        \or no_factor. 'match.rung', how the factor was \
+        \or no_factor. 'regionalFactorCount' > 0: factors by place too, so the \
+        \flow may count whatever the outcome. 'match.rung', how the factor was \
         \found: flow_id (flow named by the impact category), \
         \same_unit_name (line in the flow's unit), exact_name \
         \(name and compartment), compartment_default (the compartment's line), \
@@ -907,8 +908,8 @@ description r = case r of
         \explain_cf answers (relay 'explanation'). 'outcome': characterized, \
         \conversion_refused (factor unusable: scores nothing), or no_factor with \
         \'regionalFactorCount' > 0: charged \
-        \by the emitting process's location, \
-        \so it counts though no single factor answers. \
+        \by where it occurs, \
+        \so it may count though no single factor answers. \
         \'noFactor': impact categories giving no factor anywhere. \
         \All 'factors' empty: the flow adds nothing to any \
         \score, whatever its amount."

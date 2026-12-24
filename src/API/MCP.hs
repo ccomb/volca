@@ -2773,7 +2773,7 @@ callGetImpacts dbManager mBaseUrl licence rid args =
             -- Under a licence that keeps what weighs in its scores, the score
             -- stays and its flows go, as 'Service.withholdContributors' does.
             topFlows = if granted licence SeeDetailedScores then rankRows fcContribution (map Impact.psScore (irWithheld ir)) (FirstRows topN) contribs else []
-            methodFields f = ["match_kind" .= Explain.flowMatchKind (irTables ir) (bfId f), "flow_unit" .= getUnitNameForBioFlow mUnits f]
+            methodFields f = ["match_kind" .= Explain.flowMatchKind (irTables ir) f, "flow_unit" .= getUnitNameForBioFlow mUnits f]
             diagnosed = fromMaybe False (boolArg "include_diagnostics" args)
             Diagnostics{dgFields = diagnosticsFields, dgWithheld = diagnosticsWithheld} = diagnosticsOf dbName licence ir
             sentences =
@@ -3761,7 +3761,7 @@ callGetContributingFlows dbManager mBaseUrl licence rid args =
             withheld = map Impact.psScore (irWithheld ir)
             topRows
                 | fromMaybe False grouped = map (substanceRow score) (rankRows scContribution withheld cut substances)
-                | otherwise = map (flowRow score (\f -> ["match_kind" .= Explain.flowMatchKind tables (bfId f)])) (rankRows fcContribution withheld cut contribs)
+                | otherwise = map (flowRow score (\f -> ["match_kind" .= Explain.flowMatchKind tables f])) (rankRows fcContribution withheld cut contribs)
         liftIO $ Impact.warnUnknownFlowIds ("MCP get_contributing_flows " <> methodName method) (irUnknownUuids ir)
         pure $
             toolSuccessJson rid $

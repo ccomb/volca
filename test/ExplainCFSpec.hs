@@ -28,7 +28,7 @@ import Method.Mapping (
     DensityDirection (..),
     LoanDeclined (..),
     MatchStrategy (..),
-    MethodTables,
+    MethodTables (..),
     Placing (..),
     RefusalReason (..),
     Resolution (..),
@@ -38,7 +38,7 @@ import Method.Mapping (
     fillBroadcastVector,
     methodVocabulary,
  )
-import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), MethodCF (..), Redirect (..), Subcompartment (..))
+import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Location (..), MethodCF (..), Redirect (..), Subcompartment (..))
 import SynonymDB (normalizeName)
 import TestHelpers (unitDef)
 import Types (
@@ -128,12 +128,12 @@ spec :: Spec
 spec = do
     describe "renderExplanation" $ do
         it "says a flow its category's package defines reads no other flow's factor" $
-            renderExplanation (CFExplanation Uncharacterized [StepTried RungExactName (StepDeclined DefinedByPackage), StepTried RungCasBridge (StepDeclined DefinedByPackage)] 0)
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungExactName (StepDeclined DefinedByPackage), StepTried RungCasBridge (StepDeclined DefinedByPackage)] [])
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
-                           , "The package this impact category was read from defines this flow, and the category writes no factor for it, so no other flow lends it one: it counts nothing here."
+                           , "The package this impact category was read from defines this flow, so it reads only the factors written for it, and no other flow lends it one."
                            ]
         it "says why a declined loan left the flow without a factor" $
-            renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase (StepDeclined WrittenByCollection)] 0)
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase (StepDeclined WrittenByCollection)] [])
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
                            , "The method collection writes this flow's own name, region included, in another impact category, so no other name lends it a factor here."
                            ]
@@ -441,6 +441,86 @@ spec = do
                 ConversionRefused _ (DimensionalMismatch "kg" "m3") -> pure ()
                 other -> expectationFailure ("expected a refused conversion, got " <> show other)
 
+    describe "factors a category writes by place" $ do
+        -- A score reads them where the flow occurs, so no sentence about the
+        -- flow alone may say it adds nothing, or that one factor is the answer.
+        let water = (flowIn 40 "Water" Air Nothing){bfCAS = readCas "7732-18-5"}
+            at place unit v = (cfLine "Water" "" unit v){mcfConsumerLocation = Just place, mcfCAS = readCas "7732-18-5"}
+            byPlace = "The impact category writes this flow's factors by place, so what it adds to the score depends on where it occurs."
+            insteadThere = "Where the impact category writes a factor for the place the flow occurs at, that factor applies instead."
+            namedFR = M.singleton (bfId water, Location "FR") (CF 10 (CFUnit "kg"))
+            refusedThere = "The factor is written per m3, which does not measure the same thing as this flow's kg. The engine refuses to convert between them, so the flow adds nothing to the score where that factor applies."
+            answerFor cfg tables flow = let e = explainOf cfg tables flow in (reachesFlow e, renderExplanation e)
+
+        it "says the score depends on the place, never that the flow adds nothing" $ do
+            let tables = tablesFor M.empty [(at "FR" "kg" 10, Just (Resolution water ByName)), (at "DE" "kg" 5, Just (Resolution water ByName))] [water]
+            answerFor defaultUnitConfig tables water `shouldBe` (True, [byPlace])
+
+        it "says so of a flow its CAS number leads to such a line" $ do
+            let vapour = (flowIn 41 "Water vapour" Air Nothing){bfCAS = readCas "7732-18-5"}
+                tables = tablesFor M.empty [(at "FR" "kg" 10, Just (Resolution water ByCAS))] [water, vapour]
+            answerFor defaultUnitConfig tables vapour `shouldBe` (True, [byPlace])
+            flowMatchKind tables vapour `shouldBe` Just regionalName
+
+        it "says so of a flow only a line stating its place gives a factor to" $ do
+            -- A process in FR whose line states nothing reads no such factor, so
+            -- "where it occurs" would promise it one.
+            let tables = (tablesFor M.empty [] [water]){mtStatedPlaceCF = namedFR}
+            answerFor defaultUnitConfig tables water
+                `shouldBe` (True, ["The impact category writes factors for this flow that apply only when a process states the place on its line for it, so what it adds to the score depends on the place stated."])
+
+        it "gives such a factor to a line stating its place only, the general one to any other" $ do
+            let tables = (tablesFor M.empty [(cfLine "Water" "" "kg" 42.95, Just (Resolution water ByUUID))] [water]){mtStatedPlaceCF = namedFR}
+            answerFor defaultUnitConfig tables water
+                `shouldBe` ( True
+                           ,
+                               [ "The impact category declares a factor for this exact flow."
+                               , "The factor applied is 42.95 per kg."
+                               , "When a process states a place on its line for this flow, and the impact category writes a factor for that place, that factor applies instead."
+                               ]
+                           )
+
+        it "adds it to the factor that applies everywhere else" $ do
+            let tables = tablesFor M.empty [(cfLine "Water" "" "kg" 42.95, Just (Resolution water ByUUID)), (at "FR" "kg" 10, Just (Resolution water ByName))] [water]
+            answerFor defaultUnitConfig tables water
+                `shouldBe` (True, ["The impact category declares a factor for this exact flow.", "The factor applied is 42.95 per kg.", insteadThere])
+
+        it "says why none of them counts when the flow's unit converts to none" $ do
+            let tables = tablesFor M.empty [(at "FR" "m3" 10, Just (Resolution water ByName)), (at "DE" "m3" 5, Just (Resolution water ByName))] [water]
+            answerFor volumeMassConfig tables water
+                `shouldBe` ( True
+                           ,
+                               [ "The impact category writes this flow's factors by place."
+                               , "The factor is written per m3, which does not measure the same thing as this flow's kg. The engine refuses to convert between them, so the flow adds nothing to the score."
+                               ]
+                           )
+
+        it "says once that no factor counts when the one for everywhere else is refused too" $ do
+            let tables = tablesFor M.empty [(cfLine "Water" "" "m3" 42.95, Just (Resolution water ByUUID)), (at "FR" "m3" 10, Just (Resolution water ByName))] [water]
+            answerFor volumeMassConfig tables water
+                `shouldBe` ( True
+                           ,
+                               [ "The impact category declares a factor for this exact flow."
+                               , "The factor is written per m3, which does not measure the same thing as this flow's kg. The engine refuses to convert between them, so the flow adds nothing to the score."
+                               ]
+                           )
+
+        it "keeps the general factor when only a place's own is refused" $ do
+            let tables = tablesFor M.empty [(cfLine "Water" "" "kg" 42.95, Just (Resolution water ByUUID)), (at "FR" "m3" 10, Just (Resolution water ByName))] [water]
+            answerFor volumeMassConfig tables water
+                `shouldBe` (True, ["The impact category declares a factor for this exact flow.", "The factor applied is 42.95 per kg.", insteadThere, refusedThere])
+
+        it "never says the flow adds nothing when only the general factor is refused" $ do
+            let tables = tablesFor M.empty [(cfLine "Water" "" "m3" 42.95, Just (Resolution water ByUUID)), (at "FR" "kg" 10, Just (Resolution water ByName))] [water]
+            answerFor volumeMassConfig tables water
+                `shouldBe` (True, ["The impact category declares a factor for this exact flow.", refusedThere, insteadThere])
+
+        it "ignores them in a category scored without its places" $ do
+            -- What the build does for a category listed in global-methods.
+            let tables = (tablesFor M.empty [(at "FR" "kg" 10, Just (Resolution water ByCAS))] [water]){mtRegionalizedCF = M.empty}
+            answerFor defaultUnitConfig tables water
+                `shouldBe` (False, ["No factor in this impact category reaches this flow, so it adds nothing to the score."])
+
     describe "flowMatchKind (the recorded answer agrees with the replay)" $ do
         -- 'mtResolution' is recorded when the broadcast vector is filled;
         -- 'explainFlowCF' replays the cascade on demand. Two paths to one
@@ -456,7 +536,7 @@ spec = do
                         fillBroadcastVector cfg unitDB (flowDBOf flows) $
                             buildMethodTables mempty defaultUnitConfig densities mappings
                  in for_ flows $ \f ->
-                        (bfName f, flowMatchKind tables (bfId f))
+                        (bfName f, flowMatchKind tables f)
                             `shouldBe` (bfName f, replayedKind cfg tables f)
 
         it "agrees for a direct hit" $ do
