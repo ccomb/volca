@@ -22,7 +22,7 @@ import qualified Data.ByteString.Lazy as BSL
 import Data.IORef
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe)
 import Data.Scientific (toBoundedInteger, toRealFloat)
 import Data.String (fromString)
 import Data.Text (Text)
@@ -96,7 +96,7 @@ import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
 import qualified SharedSolver
 import Skill (Skill, skillContents, skillEntry, skillName, skillResource, skillUri)
 import SubstanceRegistry (Cas (..))
-import Types (Activity (..), BiosphereFlow (..), ClassificationFilter (..), ClassificationFilters (..), ClassificationMatch (..), ClassificationMode (..), Compartment (..), Database (..), Indexes (..), KindFilter (..), Licence (..), ModedFilter (..), Permission (..), ProcessId, Terms (..), UnitDB, activityLocation, activityName, allocationKeyText, bfCompartmentName, bfCompartmentSub, disclosureSentence, exchangeIsInput, exchangeKindChoices, exchangeKindOf, exchanges, flowKindId, flowKindName, getUnitNameForBioFlow, granted, kindOfFlow, lookupExchangeFlow, lookupFlow, matchWord, mediumText, missingTerms, modelOf, modelTitle, parseExchangeKind, parseKindNames, parseSystemValue, processIdToText, qualifyRef, readClassificationMode, readingKey, splitByMode, withheldSentence)
+import Types (Activity (..), BiosphereFlow (..), ClassificationFilter (..), ClassificationFilters (..), ClassificationMatch (..), ClassificationMode (..), Compartment (..), Database (..), Indexes (..), KindFilter (..), Licence (..), ModedFilter (..), Permission (..), ProcessId, Terms (..), UnitDB, activityLocation, activityName, allocationKeyText, bfCompartmentName, bfCompartmentSub, disclosureSentence, exchangeIsInput, exchangeKindChoices, exchangeKindOf, exchanges, flowKindId, flowKindName, getUnitNameForBioFlow, granted, kindOfFlow, lookupExchangeFlow, lookupFlow, matchWord, mediumText, missingTerms, modelOf, modelTitle, parseExchangeKind, parseKindNames, processIdToText, qualifyRef, readClassificationMode, readSystemValue, readingKey, splitByMode, withheldSentence)
 import Usage (Asking (..), Caller (..), ProcessKey (..), UsageKind (..), UsageLog, Use (..), callerOf, readerOf, recordUse)
 
 -- ---------------------------------------------------------------------------
@@ -2117,9 +2117,10 @@ search, consumers, and supply-chain handlers.
 explicitClassFilters :: KeyMap Value -> Either Text ClassificationFilters
 explicitClassFilters args = do
     listed <- parseArrayArg "classifications" Nothing args
-    let single = case (textArg "classification" args, textArg "classification_value" args) of
-            (Just sys, Just val) -> [ClassificationArg sys val (textArg "classification_match" args)]
-            _ -> []
+    single <- case (textArg "classification" args, textArg "classification_value" args) of
+        (Just sys, Just val) -> Right [ClassificationArg sys val (textArg "classification_match" args)]
+        (Nothing, Nothing) -> Right []
+        _ -> Left "Give classification and classification_value together."
     when (not (null listed) && not (null single)) $
         Left "Give either classification with classification_value, or classifications, not both."
     splitByMode <$> traverse modeled (single ++ listed)
@@ -2386,7 +2387,7 @@ callAggregate dbManager presets rid args (db, solver) =
                     Right fn -> case filterExchangeTypeFromArg of
                         Left err -> return $ toolError rid err
                         Right filterExchangeType | Just msg <- Agg.exchangeTypeScopeError scope filterExchangeType -> return $ toolError rid msg
-                        Right filterExchangeType -> case (,) <$> presetFilters presets args <*> optionalTexts "filter_classification" args of
+                        Right filterExchangeType -> case (,) <$> presetFilters presets args <*> (traverse readSystemValue =<< optionalTexts "filter_classification" args) of
                             Left err -> return $ toolError rid err
                             Right (fromPreset, explicit) -> do
                                 refusing <- DM.refusingDatabases dbManager ReadInventory
@@ -2400,7 +2401,7 @@ callAggregate dbManager presets rid args (db, solver) =
                                                 maybe [] (map T.strip . T.splitOn ",") (textArg "filter_name_not" args)
                                             , Agg.apFilterUnit = textArg "filter_unit" args
                                             , Agg.apFilterClassifications =
-                                                fromPreset ++ mapMaybe parseSystemValue explicit
+                                                fromPreset ++ explicit
                                             , Agg.apFilterTargetName = textArg "filter_target_name" args
                                             , Agg.apFilterConsumer = textArg "filter_consumer" args
                                             , Agg.apFilterConsumerNot =
