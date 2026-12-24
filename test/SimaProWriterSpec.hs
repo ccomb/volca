@@ -51,7 +51,6 @@ import SimaPro.Writer (
     WriterConfig (..),
     checkSimaProExportable,
     defaultWriterConfig,
-    escapeField,
     formatAmount,
     inSimaProWords,
     serializeSimaProCSV,
@@ -472,11 +471,6 @@ spec = describe "SimaPro.Writer round-trip" $ do
         formatAmount 0.5 `shouldBe` "0.5"
         formatAmount 20.53 `shouldBe` "20.53"
         formatAmount (-1.5) `shouldBe` "-1.5"
-
-    it "(pure) escapeField quotes only when needed" $ do
-        escapeField "Butter" `shouldBe` "Butter"
-        escapeField "a;b" `shouldBe` "\"a;b\""
-        escapeField "say \"hi\"" `shouldBe` "\"say \"\"hi\"\"\""
 
     it "produces a parseable CSV with the pinned header" $ do
         original <- parseBytes fixtureCSV

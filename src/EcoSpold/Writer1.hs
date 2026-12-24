@@ -121,9 +121,6 @@ module EcoSpold.Writer1 (
     -- * A dataset as the file writes it (exported for testing)
     Written1 (..),
     writtenDatasets,
-
-    -- * Pure helpers (exported for testing)
-    formatAmount,
 ) where
 
 import Amount (readAmount)
@@ -148,7 +145,7 @@ import Database.ExportDocumentation (commented, commentedNote, inComment)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
-import EcoSpold.Common (MadeUpDates (..), Period (..), escapeXmlAttr, joinParts, madeUpText, placeOfCode, showFFloatTrim, statedPeriod, unstated, writtenLocation)
+import EcoSpold.Common (MadeUpDates (..), Period (..), escapeXmlAttr, formatDouble, joinParts, madeUpText, placeOfCode, statedPeriod, unstated, writtenLocation)
 import SubstanceRegistry (Cas (..), casText, validCas)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
@@ -864,7 +861,7 @@ checkEcoSpold1Exportable opts db =
     -- The written decimal must re-parse to the same Double through the importer's
     -- correctly-rounded reader ('Amount.readAmount'), or the value would change
     -- on re-import.
-    amountRoundTrips amt = readAmount (formatAmount amt) == Just amt
+    amountRoundTrips amt = readAmount (formatDouble amt) == Just amt
     refInputOffenders =
         [ activityName act
         | act <- M.elems (sdbActivities db)
@@ -1157,7 +1154,7 @@ datasetLines opts res num (key, act) =
 
     allocationLines :: Allocation1 -> [Text]
     allocationLines k =
-        (indent 3 <> "<allocation referenceToCoProduct=" <> attr (T.pack (show (alCoProduct k))) <> method <> " fraction=" <> attr (formatAmount (alFraction k)) <> ">")
+        (indent 3 <> "<allocation referenceToCoProduct=" <> attr (T.pack (show (alCoProduct k))) <> method <> " fraction=" <> attr (formatDouble (alFraction k)) <> ">")
             : [indent 4 <> "<referenceToInputOutput>" <> T.pack (show n) <> "</referenceToInputOutput>" | n <- alLines k]
                 <> [indent 3 <> "</allocation>"]
 
@@ -1340,7 +1337,7 @@ refFunctionAttrs name act amount =
         <> " infrastructureProcess="
         <> attr (if M.lookup infrastructureClassification (activityClassification act) == Just "true" then "true" else "false")
         <> " amount="
-        <> attr (formatAmount amount)
+        <> attr (formatDouble amount)
         <> " category="
         <> attr category
         <> " subCategory="
@@ -1460,7 +1457,7 @@ exchangeAttrs res number key ex =
         <> " unit="
         <> attr (unitNameFor (rUnits res) (exchangeUnitId ex))
         <> " meanValue="
-        <> attr (formatAmount (writtenAmount ex))
+        <> attr (formatDouble (writtenAmount ex))
         <> foldMap spreadAttrs (spreadAt (writtenAmount ex) (exchangeSpread ex))
         <> maybe "" (\c -> " CASNumber=" <> attr c) cas
         <> maybe "" (\c -> " generalComment=" <> attr c) (exchangeComment ex)
@@ -1488,7 +1485,7 @@ spreadAttrs = \case
     Uniform lo hi -> typed "4" [("minValue", lo), ("maxValue", hi)]
   where
     typed :: Text -> [(Text, Double)] -> Text
-    typed kind numbers = " uncertaintyType=" <> attr kind <> T.concat [" " <> k <> "=" <> attr (formatAmount v) | (k, v) <- numbers]
+    typed kind numbers = " uncertaintyType=" <> attr kind <> T.concat [" " <> k <> "=" <> attr (formatDouble v) | (k, v) <- numbers]
 
 {- | The name a line is written under: its dataset's for a reference exchange,
 its supplier's for a bought input ('datasetNames'), its flow's otherwise. An
@@ -1625,19 +1622,3 @@ optAttr :: Text -> Text -> Text
 optAttr name v
     | T.null v = ""
     | otherwise = " " <> name <> "=" <> attr v
-
-{- | Deterministic textual form for a @meanValue@. Uses the shared
-'showFFloatTrim' (fixed-point, never scientific), the exact inverse of
-'Amount.readAmount': every finite amount round-trips through that
-correctly-rounded reader. 'checkEcoSpold1Exportable' rejects any amount that does
-not re-parse, which now leaves only the non-finite.
-
-A non-finite value renders as its (non-parseable) @"NaN"@/@"Infinity"@ form so
-a bad re-import fails loudly rather than silently reading @0@; the export guard
-rejects non-finite amounts before they reach here.
--}
-formatAmount :: Double -> Text
-formatAmount x
-    | isNaN x || isInfinite x = T.pack (show x)
-    | x == 0 = "0.0" -- normalise negative zero (showFFloat would emit "-0.0")
-    | otherwise = T.pack (showFFloatTrim x)

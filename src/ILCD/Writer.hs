@@ -108,7 +108,6 @@ module ILCD.Writer (
     exportedFlows,
 
     -- * Pure helpers (exported for testing)
-    formatDouble,
     ilcdProcessUUID,
     sharedActivityUUIDs,
     splitWarnings,
@@ -142,13 +141,13 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Database.Allocation (BlockShares (..), KeyBasis (..), blockShares, producerKeyOf, productsMade, sharesOverridden, weighedShares)
+import Database.Allocation (BlockShares (..), KeyBasis (..), blockShares, isAvoidedProduct, producerKeyOf, productsMade, sharesOverridden, weighedShares)
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
-import EcoSpold.Common (escapeXml, escapeXmlAttr, showFFloatTrim)
+import EcoSpold.Common (escapeXml, escapeXmlAttr, formatDouble)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.DataQualityRating (RatingWord (..), WrittenRating (..), ratingNamespace, ratingWord, writtenRatings)
@@ -996,15 +995,8 @@ avoidedAsInputs db =
 
     substituted :: Activity -> Maybe (Text, Activity)
     substituted act
-        | any isAvoided (exchanges act) = Just (activityName act, act{activityLines = packExchanges (map negativeInput (exchanges act))})
+        | any isAvoidedProduct (exchanges act) = Just (activityName act, act{activityLines = packExchanges (map negativeInput (exchanges act))})
         | otherwise = Nothing
-
-    isAvoided :: Exchange -> Bool
-    isAvoided = \case
-        TechnosphereExchange{techRole = AvoidedProduct} -> True
-        TechnosphereExchange{} -> False
-        BiosphereExchange{} -> False
-        WasteExchange{} -> False
 
     negativeInput :: Exchange -> Exchange
     negativeInput ex = case ex of
@@ -2174,21 +2166,6 @@ attrOnlyOpen tag attrs = "        <" <> tag <> attrsText attrs <> ">"
 
 attrsText :: [(Text, Text)] -> Text
 attrsText = T.concat . map (\(k, v) -> " " <> k <> "=\"" <> escapeXmlAttr v <> "\"")
-
-{- | Canonical 'Double' formatting via the shared 'showFFloatTrim' (fixed-point,
-never scientific), the exact inverse of 'Amount.readAmount': every finite amount
-round-trips through that correctly-rounded reader. 'checkILCDExportable' rejects
-any amount that does not re-parse, which now leaves only the non-finite. A
-non-finite value renders as its (non-parseable)
-@"NaN"@/@"Infinity"@ form so a bad re-import fails loudly rather than silently
-reading @0@; the guard rejects non-finite amounts first. Negative zero is
-normalised to @0.0@.
--}
-formatDouble :: Double -> Text
-formatDouble x
-    | isNaN x || isInfinite x = T.pack (show x)
-    | x == 0 = "0.0"
-    | otherwise = T.pack (showFFloatTrim x)
 
 --------------------------------------------------------------------------------
 -- UUID rendering

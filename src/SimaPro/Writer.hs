@@ -30,7 +30,7 @@ Encoding/layout mirrors the parser's expectations:
 
 Field shapes are kept aligned with the parser's row parsers
 ('parseProductRow', 'parseTechRow', 'parseBioRow') so a faithful round-trip is
-possible. CSV escaping reuses the same rule as 'Matrix.Export.escapeCsvField'.
+possible. CSV escaping reuses the same rule as 'Method.CSV.quoteCell'.
 
 == Known lossy round-trips
 
@@ -90,7 +90,6 @@ module SimaPro.Writer (
     serializeSimaProCSVWithWarnings,
 
     -- * Pure helpers (exposed for testing and for "Method.WriterSimaPro")
-    escapeField,
     formatAmount,
     inSimaProWords,
     headerLines,
@@ -116,11 +115,12 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (Day, defaultTimeLocale, formatTime)
-import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal)
+import Database.Allocation (AllocationRefusal (..), asAllocated, describeRefusal, isAvoidedProduct, isCoproduct)
 import Database.CrossLinking (normalizeText)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, inDependency, keyGroups, madeAt, makerOf, noDependencies, productName, unnamedWarnings)
 import qualified Expr
+import Method.CSV (joinRow, quoteCell)
 import Method.Types (CompartmentMap)
 import SimaPro.Parser (Located (..), extractLocation, isMetadataKey, parsePedigreePrefix, productNamed)
 import SimaPro.Substances (shippedSimaProSpelling, simaProPlace)
@@ -176,7 +176,7 @@ Amounts must also be finite: a NaN or ±Infinity has no parseable literal, so
 inventory. Report it here instead. This is the export-boundary check;
 'serializeSimaProCSV' itself stays pure and total.
 
-Identity fields must also be free of newline characters. 'escapeField'
+Identity fields must also be free of newline characters. 'quoteCell'
 RFC-4180-quotes them, but the parser splits the file on physical lines
 ('BS8.lines') /before/ CSV parsing, so an embedded @\\n@ or @\\r@ tears the row
 apart and corrupts or drops it. Reject such fields rather than emit a row the
@@ -475,29 +475,9 @@ formatAmount x
         T.pack (show (round x :: Integer))
     | otherwise = T.pack (show x)
 
--- ============================================================================
--- CSV escaping
--- ============================================================================
-
-{- | Escape a field for semicolon-delimited CSV. Same rule as
-'Matrix.Export.escapeCsvField': quote only when the field contains the
-delimiter, a quote, or a newline, doubling embedded quotes.
-
-The newline case is kept only for parity with 'Matrix.Export.escapeCsvField':
-it never fires in practice because 'checkSimaProExportable' rejects newlines
-upstream, and quoting would not help anyway – the parser splits the file on
-physical lines /before/ CSV parsing, so an embedded newline tears the row apart
-regardless of quoting.
--}
-escapeField :: Text -> Text
-escapeField text
-    | T.any (\c -> c == ';' || c == '"' || c == '\n' || c == '\r') text =
-        "\"" <> T.replace "\"" "\"\"" text <> "\""
-    | otherwise = text
-
 -- | Join fields with the delimiter (each escaped).
 row :: [Text] -> Text
-row = T.intercalate delim . map escapeField
+row = joinRow ';'
 
 -- ============================================================================
 -- Flow / unit name resolution
@@ -690,7 +670,7 @@ activityMetaLines systems act@Activity{..} =
         ++ documented freeTextFields
         ++ [("Comment", freeText (T.intercalate "\n" (commentParagraphs (hasField systems) act)))]
         ++ documented lastFreeTextFields
-        ++ [("System description", escapeField system <> delim) | system <- systemNamed]
+        ++ [("System description", quoteCell ';' system <> delim) | system <- systemNamed]
   where
     -- The System description a process names is written when the file writes
     -- that description too, so the name finds it again on import.
@@ -719,7 +699,7 @@ hasField systems s = docLabel s `elem` (freeTextFields <> lastFreeTextFields) ||
 
 -- | Free text on one value line: its line breaks encoded, quoted when it holds a quote or the separator.
 freeText :: Text -> Text
-freeText = escapeField . encodeNewlines
+freeText = quoteCell ';' . encodeNewlines
 
 -- | A day in the short date format 'headerLines' declares.
 simaProDate :: Day -> Text
@@ -974,22 +954,6 @@ productRowNames db =
         , ex <- nonPlainExchanges act
         , exchangeIsReference ex || isCoproduct ex
         ]
-
--- | A product output the gate left unsplit: written as a further @Products@ row of its block.
-isCoproduct :: Exchange -> Bool
-isCoproduct ex = case ex of
-    TechnosphereExchange{techRole = Coproduct} -> True
-    TechnosphereExchange{} -> False
-    BiosphereExchange{} -> False
-    WasteExchange{} -> False
-
--- | A substitution (SimaPro @Avoided products@ section), which the parser reads back as 'AvoidedProduct'.
-isAvoidedProduct :: Exchange -> Bool
-isAvoidedProduct ex = case ex of
-    TechnosphereExchange{techRole = AvoidedProduct} -> True
-    TechnosphereExchange{} -> False
-    BiosphereExchange{} -> False
-    WasteExchange{} -> False
 
 {- | Prepend the @Avoided products@ header to coproduct rows, or emit nothing
 when there are none (an empty section would be noise the parser ignores).

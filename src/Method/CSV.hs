@@ -13,6 +13,7 @@ module Method.CSV (
     splitRow,
     quotedCells,
     joinRow,
+    quoteCell,
     parseDouble,
 ) where
 
@@ -66,17 +67,18 @@ stripTrailingCR = BC.dropWhileEnd (== '\r')
 decodeCells :: [BS.ByteString] -> [Text]
 decodeCells = map (TE.decodeUtf8With TEE.lenientDecode)
 
-{- | Join cells into one row, quoting any cell that contains the delimiter, a
-quote, or a line break (RFC 4180: inner quotes double). The exact inverse of
-'splitRow'.
--}
+-- | Join cells into one row, each quoted as it needs. The exact inverse of 'splitRow'.
 joinRow :: Char -> [Text] -> Text
-joinRow delim = T.intercalate (T.singleton delim) . map quote
-  where
-    quote cell
-        | T.any (\c -> c == delim || c == '"' || c == '\n' || c == '\r') cell =
-            "\"" <> T.replace "\"" "\"\"" cell <> "\""
-        | otherwise = cell
+joinRow delim = T.intercalate (T.singleton delim) . map (quoteCell delim)
+
+{- | Quote a cell that contains the delimiter, a quote, or a line break
+(RFC 4180: inner quotes double).
+-}
+quoteCell :: Char -> Text -> Text
+quoteCell delim cell
+    | T.any (\c -> c == delim || c == '"' || c == '\n' || c == '\r') cell =
+        "\"" <> T.replace "\"" "\"\"" cell <> "\""
+    | otherwise = cell
 
 {- | Parse a 'Double', 'Nothing' on failure – 'Amount.readAmount', the
 correctly-rounded reader every importer shares ('TR.double' drifts in the

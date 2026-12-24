@@ -13,6 +13,8 @@ import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import qualified Data.Vector as V
+import qualified Data.Vector.Unboxed as U
 import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
@@ -29,6 +31,7 @@ import API.Types (
     InventoryExport (..),
     InventoryMetadata (..),
     SearchResults (..),
+    SupplyChainResponse (..),
  )
 import Database (buildDatabaseWithMatrices)
 import Database.Cutoffs (noCutoffs)
@@ -37,6 +40,8 @@ import Service (
     ConsumerFilter (..),
     Edges (..),
     SortOrder (..),
+    SupplyChainFilter (..),
+    buildSupplyChainFromScalingVector,
     convertActivityForAPI,
     convertToInventoryExport,
     functionalUnitOf,
@@ -162,6 +167,16 @@ spec = describe "an activity's reference product" $ do
         map ((\s -> (prsProductName s, prsProductAmount s, prsProductUnit s)) . imRootActivity . ieMetadata) exports
             `shouldBe` [("Cheese", 2.0, "kg"), ("", 1.0, ""), ("", 3.0, "kg")]
 
+    it "names the product and the unit at the head of a supply chain as the functional unit does" $ do
+        built <- database 0
+        let db = built{dbActivities = V.map (\act -> act{activityUnit = "kWh"}) (dbActivities built)}
+            rootOf fx = do
+                (p, _) <- resolved db fx
+                let root = scrRoot (buildSupplyChainFromScalingVector shippedGeographies db "test-db" p (U.replicate (V.length (dbActivities db)) 0) wholeChain)
+                pure (prsProductName root, prsProductAmount root, prsProductUnit root)
+        mapM rootOf [cheese, noReference]
+            `shouldReturn` [("Cheese", 2.0, "kg"), ("cheese tasting", 1.0, "kWh")]
+
     -- The activity with no reference is refused a column, so it never consumes:
     -- the flow missing from the table is the case a consumer can carry.
     it "describes a consumer whose reference flow is missing, and keeps it" $ do
@@ -210,21 +225,24 @@ inventoryOf db fx = do
     pure (convertToInventoryExport db (dbBioFlows db) (dbUnits db) p act noCutoffs M.empty)
 
 consumers :: ConsumerFilter
-consumers =
-    ConsumerFilter
-        ActivityFilterCore
-            { afcName = Nothing
-            , afcLocation = Nothing
-            , afcProduct = Nothing
-            , afcClassifications = []
-            , afcExcluded = noExclusions
-            , afcLimit = Nothing
-            , afcOffset = Nothing
-            , afcSort = Nothing
-            , afcOrder = Forward
-            }
-        Nothing
-        EntriesOnly
+consumers = ConsumerFilter everyActivity Nothing EntriesOnly
+
+wholeChain :: SupplyChainFilter
+wholeChain = SupplyChainFilter everyActivity Nothing Nothing EntriesOnly mempty
+
+everyActivity :: ActivityFilterCore
+everyActivity =
+    ActivityFilterCore
+        { afcName = Nothing
+        , afcLocation = Nothing
+        , afcProduct = Nothing
+        , afcClassifications = []
+        , afcExcluded = noExclusions
+        , afcLimit = Nothing
+        , afcOffset = Nothing
+        , afcSort = Nothing
+        , afcOrder = Forward
+        }
 
 {- | The three activities, their identifiers shifted by the argument, so a
 second version renumbers every activity and the comparison has to pair them

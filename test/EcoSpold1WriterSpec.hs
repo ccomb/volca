@@ -782,13 +782,6 @@ spec = do
             -- The lone & must become &amp; exactly once.
             escapeXmlAttr "Tom & Jerry" `shouldBe` "Tom &amp; Jerry"
 
-    describe "formatAmount" $ do
-        it "normalises negative zero" $
-            formatAmount (-0.0) `shouldBe` "0.0"
-
-        it "keeps a whole number parser-readable" $
-            formatAmount 1.0 `shouldBe` "1.0"
-
     describe "writeSimpleDatabaseChunks" $ do
         it "concatenates to the file writeSimpleDatabase answers" $ do
             sdb <- fixtureDb

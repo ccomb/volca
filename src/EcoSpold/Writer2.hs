@@ -71,7 +71,7 @@ import qualified Data.UUID.V5 as UUID5
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), carryingDatabaseParameters, exportFormulas, frozenWarnings, processExport)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import EcoSpold.Common (Period (..), deducedPriceProperty, escapeXml, escapeXmlAttr, joinParts, showFFloatTrim, statedPeriod)
+import EcoSpold.Common (Period (..), deducedPriceProperty, escapeXml, escapeXmlAttr, formatDouble, joinParts, statedPeriod)
 import qualified Expr
 import SubstanceRegistry (casText, validCas)
 import Types
@@ -153,7 +153,7 @@ writeEcoSpold2WithWarnings meta sdb = do
 {- | Guard an EcoSpold2 export against data the writer cannot faithfully
 re-encode.
 
-  * __Non-finite amounts.__ 'doubleAttr' renders @NaN@/@Infinity@ as their
+  * __Non-finite amounts.__ 'formatDouble' renders @NaN@/@Infinity@ as their
     non-parseable literal forms; the guard rejects such an amount rather than
     emit one. 'Amount.readAmount' also refuses non-finite and overflowing
     literals (e.g. @1e400@) on import, so an in-memory non-finite can only arise
@@ -231,7 +231,7 @@ checkEcoSpold2Exportable db =
     -- The written decimal must re-parse to the same Double through the importer's
     -- correctly-rounded reader ('Amount.readAmount'), or the value would change
     -- on re-import.
-    amountRoundTrips amt = readAmount (doubleAttr amt) == Just amt
+    amountRoundTrips amt = readAmount (formatDouble amt) == Just amt
     refInputOffenders =
         [ activityName act
         | act <- M.elems (sdbActivities db)
@@ -532,7 +532,7 @@ renderParameter activity (name, (parameter, written)) = case amount of
             <> "\" variableName=\""
             <> escapeXmlAttr name
             <> "\" amount=\""
-            <> doubleAttr value
+            <> formatDouble value
             <> "\""
             <> relation
             <> ">"
@@ -580,7 +580,7 @@ uncertaintyLines spread = case spreadNumbers =<< spread of
     Nothing -> []
     Just (element, numbers) ->
         [ "        <uncertainty>"
-        , "          <" <> element <> T.concat [" " <> k <> "=\"" <> doubleAttr v <> "\"" | (k, v) <- numbers] <> "/>"
+        , "          <" <> element <> T.concat [" " <> k <> "=\"" <> formatDouble v <> "\"" | (k, v) <- numbers] <> "/>"
         , "        </uncertainty>"
         ]
 
@@ -681,7 +681,7 @@ renderBiosphere env lf ex =
             <> "\" unitId=\""
             <> escapeXmlAttr (UUID.toText (bioUnitId ex))
             <> "\" amount=\""
-            <> doubleAttr (bioAmount ex)
+            <> formatDouble (bioAmount ex)
             <> "\""
             <> casAttr
             <> formulaAttrs lf
@@ -745,7 +745,7 @@ intermediateExchange line =
             <> "\" unitId=\""
             <> escapeXmlAttr (UUID.toText (ilUnit line))
             <> "\" amount=\""
-            <> doubleAttr (ilAmount line)
+            <> formatDouble (ilAmount line)
             <> "\""
             <> linkAttr
             <> formulaAttrs (ilFormula line)
@@ -805,7 +805,7 @@ propertyLines props =
         [ "        <property propertyId=\""
             <> propertyId
             <> "\" amount=\""
-            <> doubleAttr (saAmount stated)
+            <> formatDouble (saAmount stated)
             <> "\" unitId=\""
             <> unitIdOf (saUnit stated)
             <> "\">"
@@ -870,17 +870,3 @@ indent n = T.replicate n " "
 
 intText :: Int -> Text
 intText = T.pack . show
-
-{- | Canonical 'Double' rendering for amounts via the shared 'showFFloatTrim'
-(fixed-point, never scientific), the exact inverse of 'Amount.readAmount': every
-finite amount round-trips through that correctly-rounded reader.
-'checkEcoSpold2Exportable' rejects any amount that does not re-parse, which now
-leaves only the non-finite. A non-finite value renders as its (non-parseable)
-@"NaN"@/@"Infinity"@ form so a
-bad re-import fails loudly rather than silently reading @0@; the guard rejects
-non-finite amounts before they reach here.
--}
-doubleAttr :: Double -> Text
-doubleAttr d
-    | isNaN d || isInfinite d = T.pack (show d)
-    | otherwise = T.pack (showFFloatTrim d)
