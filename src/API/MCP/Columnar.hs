@@ -166,7 +166,7 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
         , "basis" .= birBasis bir
         ]
             ++ ( case projection of
-                    OnScoringSet _ ss -> ["scoring_set" .= ssName ss, "scoring_unit" .= scoringUnit ss] ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]]
+                    OnScoringSet _ ss -> ["scoring_set" .= ssName ss, "scoring_unit" .= scoringUnit ss] ++ ["reading_notice" .= notice | Just notice <- [readingNotice [ss]]] ++ ["scoring_errors" .= failures | let failures = scoringErrors ss, not (null failures)]
                     OnCategories -> []
                )
             ++ ["refused_notice" .= refusedNotice | not (null refused)]
@@ -249,6 +249,12 @@ toColumnarBatch mBaseUrl dbName coll projection bir =
             OnScoringSet SummaryOnly _ -> ["total", "cutoffs", "dominant_indicator"]
             OnScoringSet EveryIndicator ss -> ["total", "cutoffs"] ++ indicatorKeys ss
             OnCategories -> ["cutoffs", "scores"]
+    -- One line per reason and set, as above: a formula with a condition can fail for some processes only.
+    scoringErrors :: ScoringSet -> [Value]
+    scoringErrors ss =
+        [ object ["reason" .= reason, "parameter_set" .= set, "process_ids" .= pids]
+        | ((reason, set), pids) <- M.toList (groupInOrder [((why, bieParameterSet e), bieProcessId e) | e <- birResults bir, Just why <- [M.lookup (ssName ss) (lbrScoringErrors (bieImpacts e))]])
+        ]
     scoringUnit :: ScoringSet -> Text
     scoringUnit ss = case birResults bir of
         e : _ -> M.findWithDefault (ssUnit ss) (ssName ss) (lbrScoringUnits (bieImpacts e))

@@ -39,8 +39,9 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 157
-"""The newest wire revision this pyvolca understands (revision 157 let
+KNOWN_WIRE = 158
+"""The newest wire revision this pyvolca understands (revision 158 added
+the ``scoring_errors`` of an activity's score; revision 157 let
 ``upload_method_collection()`` leave out ``flows_from`` with several databases;
 revision 156 let
 ``upload_method_collection()`` take an openLCA package of several method
