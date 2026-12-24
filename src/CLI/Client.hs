@@ -24,7 +24,7 @@ import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
 import CLI.Render (renderResult)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
-import Control.Exception (IOException, try)
+import Control.Exception (IOException, displayException, try)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
@@ -133,8 +133,9 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         Database (DbRelinkMapping args) -> do
             readResult <- try (TIO.readFile (draMappingCsv args)) :: IO (Either IOException Text)
             case readResult of
-                Left _ -> do
-                    reportError $ "cannot read mapping file " ++ draMappingCsv args
+                -- The error names the file.
+                Left err -> do
+                    reportError $ "cannot read the mapping file: " ++ displayException err
                     exitFailure
                 Right csv ->
                     apiPost

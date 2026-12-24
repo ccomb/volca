@@ -138,7 +138,7 @@ spec = do
             withUpload $ \manager home -> do
                 writeFile (home </> "meta.toml") "not a meta file"
                 setUploadLicence manager "upload" refused
-                    `shouldReturn` Left (SettingUnrecordable (T.pack (home </> "meta.toml") <> " is not taken: a setting it needs is missing, or does not read; the licence of upload would be lost at the next restart"))
+                    `shouldReturn` Left (SettingUnrecordable (T.pack (home </> "meta.toml") <> " is not taken: it states no version; the licence of upload would be lost at the next restart"))
                 databaseLicence manager "upload" `shouldReturn` Just LicenceUnstated
 
         it "refuses a name the engine does not know" $

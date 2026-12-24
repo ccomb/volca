@@ -141,6 +141,7 @@ import qualified Data.Text.IO as T
 import Data.Word (Word64)
 import Database.ExportNote (ExportNote (..), ExportReport (..), NoteLevel (..), changed, itemized, summary)
 import Network.HTTP.Types.URI (urlEncode)
+import Progress (ProgressLevel (Warning), reportProgress)
 import Servant (Header, Headers, ServerError, SourceIO, addHeader, err400, err403, err404, err409, err413, err422, err500, err502, errBody, throwError)
 import qualified Servant.Types.SourceT as S
 import System.Directory (doesDirectoryExist)
@@ -2392,12 +2393,18 @@ uploadMethodHandler mName mDesc flowsFrom src =
                 factorTable <- liftIO (findFactorTable uploadDir)
                 case factorTable of
                     -- The table is read once, into collections of their own, and then let go.
-                    Just workbook -> uploadFactorTable dbManager uploadsDir name mDescription flowsFrom workbook `finally` liftIO (removeTreeQuietly uploadDir)
-                    Nothing -> do
-                        when (isJust flowsFrom) $ do
-                            liftIO (removeTreeQuietly uploadDir)
-                            failWith err400 "flows_from applies to a table of characterization factors only, and this upload holds none."
+                    Right workbook -> uploadFactorTable dbManager uploadsDir name mDescription flowsFrom workbook `finally` liftIO (removeTreeQuietly uploadDir)
+                    Left unopened -> do
+                        let refuse :: Text -> AppM ()
+                            refuse why = do
+                                liftIO (removeTreeQuietly uploadDir)
+                                failWith err400 (T.unwords (why : unopened))
+                        when (isJust flowsFrom) $
+                            refuse "flows_from applies to a table of characterization factors only, and this upload holds none."
                         methodDir <- liftIO (findMethodDirectory uploadDir)
+                        methodFormat <- liftIO (detectMethodFormat methodDir)
+                        when (methodFormat == UnknownFormat && not (null unopened)) $
+                            refuse "This upload holds no method file that can be read."
                         package <- liftIO (isOlcaMethodPackage methodDir)
                         PackageMethods unreadable methods <- if package then liftIO (readPackageMethods methodDir) else pure (PackageMethods [] [])
                         -- A method file that cannot be read counts: the split names it and refuses.
@@ -2567,18 +2574,28 @@ registerUploadedMethod dbManager name mDescription methodFormat uploadDir method
             , mcPackageMethod = Nothing
             }
 
--- | The first workbook of the upload that is a table of characterization factors.
-findFactorTable :: FilePath -> IO (Maybe Workbook)
+{- | The first workbook of the upload that is a table of characterization
+factors, or a sentence on each workbook that does not open, which may be one.
+-}
+findFactorTable :: FilePath -> IO (Either [Text] Workbook)
 findFactorTable uploadDir = do
     files <- visibleFiles uploadDir
     firstFactorTable [f | f <- files, map toLower (takeExtension f) == ".xlsx"]
   where
-    firstFactorTable [] = pure Nothing
+    firstFactorTable :: [FilePath] -> IO (Either [Text] Workbook)
+    firstFactorTable [] = pure (Left [])
     firstFactorTable (f : rest) = do
-        workbook <- openWorkbook <$> BSL.readFile f
+        -- Read whole: a workbook that does not open would stay held, and Windows removes no file in use.
+        workbook <- openWorkbook . BSL.fromStrict <$> BS.readFile f
         case workbook of
-            Right wb | isFactorTable wb -> pure (Just wb)
-            _ -> firstFactorTable rest
+            Right wb | isFactorTable wb -> pure (Right wb)
+            Right _ -> firstFactorTable rest
+            Left err -> do
+                reportProgress Warning (T.unpack (notOpened f err))
+                either (Left . (notOpened f err :)) Right <$> firstFactorTable rest
+
+    notOpened :: FilePath -> Text -> Text
+    notOpened f err = T.pack (makeRelative uploadDir f) <> " does not open as a workbook: " <> err <> "."
 
 {- | Upload a table of characterization factors: each method family it holds
 becomes a columnar CSV collection of its own, named "<name> · <family>". The

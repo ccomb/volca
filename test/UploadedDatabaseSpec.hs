@@ -174,8 +174,14 @@ spec = do
 
         it "reads a child's model from the file kept beside it, and refuses a child without it" $ do
             let child = baseMeta{umSource = Just "parent", umReading = ByModel (modelDividingBy Price)}
-            parseMetaTomlWith (Just (smText (modelDividingBy Price))) (formatMetaToml child) `shouldBe` Just child
-            parseMetaTomlWith Nothing (formatMetaToml child) `shouldBe` Nothing
+            parseMetaTomlWith (Just (smText (modelDividingBy Price))) (formatMetaToml child) `shouldBe` Right child
+            parseMetaTomlWith Nothing (formatMetaToml child) `shouldBe` Left "its system model, system-model.toml, is missing"
+
+        it "names the setting that stops the file" $ do
+            let refusedWith line = parseMetaTomlWith Nothing ("version = 8\ndisplayName = \"DB\"\nformat = \"simapro\"\ndataPath = \"d\"\n" <> line)
+            refusedWith "accept = maybe\n" `shouldBe` Left "accept = maybe does not read"
+            refusedWith "release_name = \"Cheeses\"\n" `shouldBe` Left "release_name and release_version are stated together or not at all"
+            refusedWith "[[requires]]\nname = \"Cheeses\"\n" `shouldBe` Left "a [[requires]] block needs a name and a version"
 
         it "ignores comment lines" $ do
             let toml = "# This is a comment\nversion = 1\ndisplayName = \"DB\"\nformat = \"ilcd\"\ndataPath = \"d\"\n"
@@ -331,7 +337,7 @@ spec = do
                     Left (MetaUnreadable _) -> True
                     _ -> False
                 writeFile (dir </> "meta.toml") "source = \"plain\"\n"
-                readUploadMeta dir `shouldReturn` Left (MetaRefused (Just "plain") "a setting it needs is missing, or does not read")
+                readUploadMeta dir `shouldReturn` Left (MetaRefused (Just "plain") "it states no version")
 
         it "round-trips write then read" $
             withSystemTempDirectory "volca-test" $ \dir -> do
