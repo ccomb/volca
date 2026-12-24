@@ -59,6 +59,7 @@ module Method.Parser.OlcaSchema (
     OlcaImpactMethod (..),
     parseOlcaImpactMethodBytes,
     choosePackageMethod,
+    parseDirection,
     flowsWithoutCas,
     parseOlcaFlowCas,
     withFlowCas,

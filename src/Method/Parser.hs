@@ -28,8 +28,10 @@ import Amount (readAmount, refusingUnread)
 import EcoSpold.Common (bsToText, isElement)
 import ILCD.Common (readILCDFile)
 import Method.FlowResolver (ILCDFlowInfo (..))
+import Method.Parser.OlcaSchema (parseDirection)
 import Method.Types
 import SubstanceRegistry (Cas (..))
+import Types (statedAs)
 
 -- | Parse an ILCD LCIA Method XML file
 parseMethodFile :: FilePath -> IO (Either String Method)
@@ -150,7 +152,8 @@ closeTag state tagName
             place = if T.null (psCurrentLocation state) then "" else " in " <> psCurrentLocation state
             named written = "'" <> written <> "' for '" <> flowName <> "' (" <> UUID.toText flowUUID <> ")" <> place
             read' = readAmount (psCurrentValue state)
-            direction' = parseDirection (psCurrentDirection state)
+            -- An output when the factor states none.
+            direction' = either (const Nothing) (Just . fromMaybe Output) (statedAs parseDirection (psCurrentDirection state))
             unread =
                 [named (psCurrentValue state) | isNothing read']
                     <> ["exchangeDirection " <> named (psCurrentDirection state) | isNothing direction']
@@ -335,14 +338,6 @@ extractUUIDFromURI uri =
     let filename = T.takeWhileEnd (/= '/') uri
         stem = fromMaybe filename $ T.stripSuffix ".xml" filename
      in fromMaybe UUID.nil (UUID.fromText stem)
-
--- | The direction a factor states, an output when it states none; nothing for a word that is neither.
-parseDirection :: Text -> Maybe FlowDirection
-parseDirection txt
-    | T.null txt = Just Output
-    | "input" `T.isPrefixOf` T.toLower txt = Just Input
-    | "output" `T.isPrefixOf` T.toLower txt = Just Output
-    | otherwise = Nothing
 
 {- | Extract flow name from shortDescription
 Format: "methane (fossil) (Mass, kg, Emissions to ...)"

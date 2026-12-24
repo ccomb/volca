@@ -138,11 +138,12 @@ words is one of two.
 data ILCDDirection = DirectionInput | DirectionOutput
     deriving (Eq, Show)
 
--- | The direction an @exchangeDirection@ element states, or 'Nothing' for anything else.
+-- | The direction an @exchangeDirection@ element states, in either case, or 'Nothing' for anything else.
 readDirection :: Text -> Maybe ILCDDirection
-readDirection "Input" = Just DirectionInput
-readDirection "Output" = Just DirectionOutput
-readDirection _ = Nothing
+readDirection written = case T.toCaseFold written of
+    "input" -> Just DirectionInput
+    "output" -> Just DirectionOutput
+    _ -> Nothing
 
 data ILCDExchangeRaw = ILCDExchangeRaw
     { ierInternalId :: !Int
@@ -289,7 +290,7 @@ parseUnitGroupXML bytes =
 
     attr s name value
         | isElement name "dataSetInternalID" && ugInUnit s =
-            maybe s{ugNumberUnread = True} (\n -> s{ugCurId = n}) (wholeNumber (T.strip (bsToText value)))
+            either (const s{ugNumberUnread = True}) (maybe s (\n -> s{ugCurId = n})) (statedAs wholeNumber (bsToText value))
         | otherwise = s
 
     endOpen s _ = s
@@ -302,7 +303,8 @@ parseUnitGroupXML bytes =
         | isElement tag "UUID" && T.null (ugUUID s) =
             s{ugUUID = accum s, ugTextAccum = []}
         | isElement tag "referenceToReferenceUnit" =
-            maybe s{ugNumberUnread = True, ugTextAccum = []} (\n -> s{ugRefIdx = n, ugTextAccum = []}) (wholeNumber (accum s))
+            let closed = s{ugTextAccum = []}
+             in either (const closed{ugNumberUnread = True}) (maybe closed (\n -> closed{ugRefIdx = n})) (statedAs wholeNumber (accum s))
         | isElement tag "name" && ugInUnit s =
             s{ugCurName = accum s, ugTextAccum = []}
         | isElement tag "unit" =

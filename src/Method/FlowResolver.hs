@@ -37,7 +37,7 @@ import Control.Monad (forM_, guard, when)
 import qualified Data.ByteString as BS
 import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
 import qualified Data.Map.Strict as M
-import Data.Maybe (listToMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Store (Store)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -56,7 +56,7 @@ import SubstanceRegistry (Cas, readCas)
 
 -- The on-disk flow cache below serializes a 'UUID', whose 'Store' instance is
 -- an orphan living in "Types", imported along with the media.
-import Types (Medium (NaturalResource), mediumText, parseMedium, wholeNumber)
+import Types (Medium (NaturalResource), mediumText, parseMedium, statedAs, wholeNumber)
 
 -- | Enrichment data extracted from an ILCD flow XML
 data ILCDFlowInfo = ILCDFlowInfo
@@ -265,7 +265,7 @@ parseFlowXML bytes =
         | fpsInSynonyms s && isElement name "lang" && bsToText value == "en" =
             s{fpsLangIsEn = True}
         | isElement name "dataSetInternalID" && fpsInFlowProperty s =
-            maybe s{fpsNumberUnread = True} (\n -> s{fpsCurrentFPIdx = n}) (wholeNumber (T.strip (bsToText value)))
+            either (const s{fpsNumberUnread = True}) (\n -> s{fpsCurrentFPIdx = fromMaybe (-1) n}) (statedAs wholeNumber (bsToText value))
         | isElement name "refObjectId"
             && fpsInFlowProperty s
             && fpsCurrentFPIdx s == fpsRefFlowPropIdx s =
@@ -297,7 +297,7 @@ parseFlowXML bytes =
             s{fpsPath = dropPath s, fpsFlowType = accum s, fpsTextAccum = []}
         | isElement tag "referenceToReferenceFlowProperty" =
             let closed = s{fpsPath = dropPath s, fpsTextAccum = []}
-             in maybe closed{fpsNumberUnread = True} (\n -> closed{fpsRefFlowPropIdx = n}) (wholeNumber (accum s))
+             in either (const closed{fpsNumberUnread = True}) (\n -> closed{fpsRefFlowPropIdx = fromMaybe 0 n}) (statedAs wholeNumber (accum s))
         | isElement tag "flowProperty" =
             s{fpsPath = dropPath s, fpsTextAccum = [], fpsInFlowProperty = False}
         | isElement tag "synonyms" =

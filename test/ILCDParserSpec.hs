@@ -765,7 +765,7 @@ spec = do
         forM_
             [ ("referenceToReferenceFlow", ("ReferenceFlow>0<", "ReferenceFlow>0a<"), "referenceToReferenceFlow \"0a\"")
             , ("dataSetInternalID", ("InternalID=\"0\"", "InternalID=\"0a\""), "an exchange without a number: dataSetInternalID \"0a\"")
-            , ("exchangeDirection", (">Output<", ">Sideways<"), "exchange 0: exchangeDirection \"Sideways\"")
+            , ("exchangeDirection", (">Output<", ">Outputs<"), "exchange 0: exchangeDirection \"Outputs\"")
             , ("internalReferenceToCoProduct", ("<meanAmount>", "<allocations><allocation internalReferenceToCoProduct=\"0a\" allocatedFraction=\"100\"/></allocations><meanAmount>"), "exchange 0: internalReferenceToCoProduct \"0a\"")
             , ("allocatedFraction", ("<meanAmount>", "<allocations><allocation internalReferenceToCoProduct=\"0\" allocatedFraction=\"1,5\"/></allocations><meanAmount>"), "exchange 0: allocatedFraction \"1,5\"")
             , ("volca:allocatedFraction", ("<meanAmount>", "<volca:allocatedFraction>1,5</volca:allocatedFraction><meanAmount>"), "exchange 0: volca:allocatedFraction \"1,5\"")
@@ -784,6 +784,13 @@ spec = do
                     BS.writeFile file . TE.encodeUtf8 . T.replace written instead . TE.decodeUtf8 =<< BS.readFile file
                     result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
                     either (T.isInfixOf (T.pack file)) (const False) result `shouldBe` True
+
+        it "loads a unit group that leaves its reference number empty, on its first unit" $
+            withSampleAnd [] $ \dir -> do
+                let file = dir </> "unitgroups" </> "aaaaaaaa-0000-0000-0000-000000000001.xml"
+                BS.writeFile file . TE.encodeUtf8 . T.replace "ReferenceUnit>0<" "ReferenceUnit><" . TE.decodeUtf8 =<< BS.readFile file
+                result <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                fmap (not . null . namesOf) result `shouldBe` Right True
 
         forM_ [("no amount", ""), ("an empty amount", "<meanAmount/>")] $ \(what, stated) -> it ("loads a line that states " <> what <> ", and says how many do") $
             withStatedAmount stated $ \dir -> do

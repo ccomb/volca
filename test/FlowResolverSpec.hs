@@ -201,6 +201,7 @@ spec = do
                             , "<flowProperty dataSetInternalID=\"" <> number <> "\"><referenceToFlowPropertyDataSet refObjectId=\"12345678-1234-1234-1234-123456789abc\"/></flowProperty></flowDataSet>"
                             ]
             (ilcdFlowPropertyRef . snd <$> withProperty "1" "1") `shouldBe` Just (Just testUUID)
+            (ilcdFlowPropertyRef . snd <$> withProperty "" "0") `shouldBe` Just (Just testUUID)
             (ilcdFlowPropertyRef . snd <$> withProperty "1a" "1") `shouldBe` Nothing
             (ilcdFlowPropertyRef . snd <$> withProperty "1" "1a") `shouldBe` Nothing
 

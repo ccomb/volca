@@ -644,8 +644,9 @@ spec = do
 
                 let directions stated = fmap (map mcfDirection . methodFactors) (parseMethodBytes (xml ("<meanValue>1</meanValue>" <> stated)))
                 directions "<exchangeDirection>Input</exchangeDirection>" `shouldBe` Right [Input]
+                directions "<exchangeDirection>input</exchangeDirection>" `shouldBe` Right [Input]
                 directions "" `shouldBe` Right [Output]
-                directions "<exchangeDirection>Sideways</exchangeDirection>" `shouldBe` Left "1 value(s) do not read: exchangeDirection 'Sideways' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
+                directions "<exchangeDirection>Inputs</exchangeDirection>" `shouldBe` Left "1 value(s) do not read: exchangeDirection 'Inputs' for 'Methane' (aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee)"
 
     describe "parseMethodBytesWithFlows" $ do
         let minimalXML =
