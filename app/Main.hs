@@ -238,7 +238,7 @@ wrapWithMiddleware password mHosting idle baseApp =
             idleTrackingMiddleware idle $
                 shutdownEndpoint mHosting idle baseApp
      in case password of
-            Just pwd -> authMiddleware (C8.pack pwd) withIdleAndShutdown
+            Just pwd -> authMiddleware pwd withIdleAndShutdown
             Nothing -> withIdleAndShutdown
 
 {- | Reject oversized upload requests at the HTTP layer, before the body is

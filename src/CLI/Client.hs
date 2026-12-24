@@ -27,6 +27,7 @@ module CLI.Client (
     exportAsk,
 ) where
 
+import API.Auth (headerPassword)
 import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
 import CLI.Render (renderResult)
 import CLI.Types
@@ -705,7 +706,7 @@ output fmt jp (Right val) = case renderResult fmt jp val of
 
 authHeaders :: RemoteConfig -> [(HeaderName, BS.ByteString)]
 authHeaders rc = case rcAuth rc of
-    Just pwd -> [("Authorization", "Bearer " <> C8.pack pwd)]
+    Just pwd -> [("Authorization", "Bearer " <> headerPassword pwd)]
     Nothing -> []
 
 -- | HTTP GET, POST, DELETE helpers
