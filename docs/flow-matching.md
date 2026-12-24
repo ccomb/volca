@@ -263,7 +263,9 @@ flows its prefix names: the other names the registry gives them are not
 added, so `Energy, *` takes `Energy, from uranium` but not `Uranium`. A line
 naming the flow outranks the wildcard line that takes it.
 `explain-cf` names the step that answered (`exact_name`, `compartment_default`,
-`if_absent`, `resource_unspecified`, …).
+`if_absent`, `resource_unspecified`, …). It is asked about a flow, not a place:
+for a flow the method writes factors for by place, it says that the score
+depends on where the flow occurs.
 
 A method can write two values for one flow at one place. An ILCD package
 tells two such flows apart by their identifiers; written out as SimaPro CSV,

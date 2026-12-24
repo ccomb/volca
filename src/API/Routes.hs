@@ -932,7 +932,7 @@ regionalized method applies one per location, so the row carries the effective
 factor its contribution divided by its quantity – see
 'Method.Mapping.regionalizedContributionsCrossDB'.
 -}
-topContributorRows :: (UUID -> Maybe Text) -> Double -> [Ranked FlowContribution] -> [FlowContributionEntry]
+topContributorRows :: (BiosphereFlow -> Maybe Text) -> Double -> [Ranked FlowContribution] -> [FlowContributionEntry]
 topContributorRows matchKind score ranked =
     [ FlowContributionEntry
         { fcoFlowName = bfName f
@@ -944,7 +944,7 @@ topContributorRows matchKind score ranked =
         , fcoCategory = bfCompartmentName f
         , fcoCompartment = bfCompartmentSub f
         , fcoCfValue = cfVal
-        , fcoMatchKind = matchKind (bfId f)
+        , fcoMatchKind = matchKind f
         }
     | Ranked{rkRow = FlowContribution{fcFlow = f, fcFactor = cfVal, fcContribution = c}, rkAbsolutePercent = absolute, rkCumulativePercent = cumulative} <- ranked
     ]

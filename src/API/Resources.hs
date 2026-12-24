@@ -880,7 +880,8 @@ description r = case r of
         \category applied. Relay the 'explanation' sentences \
         \as written; do not decode the codes yourself. 'outcome': characterized, \
         \conversion_refused (factor found, unit does not convert: scores nothing) \
-        \or no_factor. 'match.rung', how the factor was \
+        \or no_factor (with 'regionalFactorCount' > 0: charged by where it \
+        \occurs, so it may count). 'match.rung', how the factor was \
         \found: flow_id (flow named by the impact category), \
         \same_unit_name (line in the flow's unit), exact_name \
         \(name and compartment), compartment_default (the compartment's line), \
