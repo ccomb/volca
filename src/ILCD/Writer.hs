@@ -141,7 +141,7 @@ import System.FilePath (joinPath, splitDirectories, takeDirectory, (</>))
 
 import Amount (readAmount)
 import Control.Applicative ((<|>))
-import Database.Allocation (BlockShares (..), KeyBasis (..), blockShares, producerKeyOf, productsMade, sharesOverridden, weighedShares)
+import Database.Allocation (BlockShares (..), KeyBasis (..), blockShares, isAvoidedProduct, producerKeyOf, productsMade, sharesOverridden, weighedShares)
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, formulaWarnings, processExport)
 import qualified Database.ExportFormulas as EF
@@ -995,15 +995,8 @@ avoidedAsInputs db =
 
     substituted :: Activity -> Maybe (Text, Activity)
     substituted act
-        | any isAvoided (exchanges act) = Just (activityName act, act{activityLines = packExchanges (map negativeInput (exchanges act))})
+        | any isAvoidedProduct (exchanges act) = Just (activityName act, act{activityLines = packExchanges (map negativeInput (exchanges act))})
         | otherwise = Nothing
-
-    isAvoided :: Exchange -> Bool
-    isAvoided = \case
-        TechnosphereExchange{techRole = AvoidedProduct} -> True
-        TechnosphereExchange{} -> False
-        BiosphereExchange{} -> False
-        WasteExchange{} -> False
 
     negativeInput :: Exchange -> Exchange
     negativeInput ex = case ex of

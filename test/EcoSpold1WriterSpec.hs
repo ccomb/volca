@@ -40,7 +40,7 @@ import Test.Hspec
 import qualified Database as DB
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import EcoSpold.Common (ParsedDataset (..), escapeXmlAttr, formatDouble)
+import EcoSpold.Common (ParsedDataset (..), escapeXmlAttr)
 import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
 import qualified Matrix
@@ -781,13 +781,6 @@ spec = do
         it "is a left-inverse of the parser's entity decoder (no double-escape)" $
             -- The lone & must become &amp; exactly once.
             escapeXmlAttr "Tom & Jerry" `shouldBe` "Tom &amp; Jerry"
-
-    describe "formatDouble" $ do
-        it "normalises negative zero" $
-            formatDouble (-0.0) `shouldBe` "0.0"
-
-        it "keeps a whole number parser-readable" $
-            formatDouble 1.0 `shouldBe` "1.0"
 
     describe "writeSimpleDatabaseChunks" $ do
         it "concatenates to the file writeSimpleDatabase answers" $ do

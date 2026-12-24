@@ -46,7 +46,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 
-import Matrix.Export (escapeCsvField)
+import Method.CSV (joinRow)
 import Method.SimaProScoring (DamageCategory (..), NormWeightSet (..), SimaProBlocks (..), toSimaProBlocks)
 import Method.Types (
     Compartment (..),
@@ -180,7 +180,7 @@ crlf = "\r\n"
 
 -- | Join fields with the semicolon delimiter (each escaped).
 spRow :: [Text] -> Text
-spRow = T.intercalate ";" . map escapeCsvField
+spRow = joinRow ';'
 
 -- | The pinned header block with the @{methods}@ file-type line.
 header :: WriterConfig -> [Text]

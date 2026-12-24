@@ -1857,12 +1857,14 @@ mkActivitySummary db processId activity =
             }
 
 {- | The summary of the process a supply chain starts from, its product and unit
-named as its functional unit names them, so never left blank.
+named as its functional unit names them: the process and the unit it declares
+stand in when its reference line names none.
 -}
 rootSummary :: Database -> ProcessId -> Activity -> ActivitySummary
-rootSummary db processId activity = (mkActivitySummary db processId activity){prsProductName = fuProduct unit, prsProductUnit = fuUnit unit}
+rootSummary db processId activity = (mkActivitySummary db processId activity){prsProductName = fuProduct reference, prsProductUnit = fuUnit reference}
   where
-    unit = functionalUnitIn db activity
+    reference :: FunctionalUnit
+    reference = functionalUnitIn db activity
 
 {- | Placeholder summary surfaced when the products index points at a
 ProcessId that no longer resolves to an Activity. Carries the raw pid so the

@@ -121,8 +121,6 @@ module EcoSpold.Writer1 (
     -- * A dataset as the file writes it (exported for testing)
     Written1 (..),
     writtenDatasets,
-
-    -- * Pure helpers (exported for testing)
 ) where
 
 import Amount (readAmount)

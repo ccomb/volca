@@ -27,6 +27,7 @@ import qualified Data.Text.Encoding as T
 import Data.UUID (UUID)
 import GHC.Generics (Generic)
 
+import Method.CSV (joinRow)
 import Method.FlowResolver (ILCDFlowInfo (..))
 import SubstanceRegistry (statedCas)
 import SynonymDB (excludeJunkSynonyms, excludeOverFrequentSynonyms, normalizeName, oversizedClasses)
@@ -98,11 +99,8 @@ synonymPairsToCSV :: [(Text, Text)] -> BL.ByteString
 synonymPairsToCSV pairs =
     BLC.unlines ("name1,name2" : map renderPair pairs)
   where
-    renderPair (a, b) = BLC.fromStrict (T.encodeUtf8 (csvField a <> "," <> csvField b))
-    csvField t
-        | T.any (\c -> c == ',' || c == '"' || c == '\n') t =
-            "\"" <> T.replace "\"" "\"\"" t <> "\""
-        | otherwise = t
+    renderPair :: (Text, Text) -> BL.ByteString
+    renderPair (a, b) = BLC.fromStrict (T.encodeUtf8 (joinRow ',' [a, b]))
 
 {- | The synonym pairs drawn from one source, as the opt-in set they are offered
 as: the file to write, and what the filters set aside or found suspect, for

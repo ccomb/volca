@@ -15,6 +15,7 @@ module Matrix.Export (
 
 import Database (FlowQuery, filterByName, flowFieldsOf)
 import Matrix (Demand (..), Vector, applySparseMatrix, buildDemandVector, referenceSign, solveOnce, toList, unsolvableText)
+import Method.CSV (quoteCell)
 import Progress (ProgressLevel (..), reportProgress)
 import Types
 
@@ -238,24 +239,13 @@ exportUniversalMatrixFormat outputDir db = do
     exportBMatrix (outputDir ++ "/B_public.csv") db
     reportProgress Info "Universal matrix export completed"
 
-{- | Quote a CSV field when it carries the delimiter, a quote or a line break.
-
-An activity name holding a comma is the common case, and left unquoted it shifts
-every column after it, which makes the file unreadable rather than merely ugly.
--}
-escapeCsvFieldWith :: Char -> Text -> Text
-escapeCsvFieldWith delimiter text
-    | T.any (\c -> c == delimiter || c == '"' || c == '\n' || c == '\r') text =
-        "\"" <> T.replace "\"" "\"\"" text <> "\""
-    | otherwise = text
-
 -- | Escape text for CSV output (semicolon delimiter)
 escapeCsvField :: Text -> Text
-escapeCsvField = escapeCsvFieldWith ';'
+escapeCsvField = quoteCell ';'
 
 -- | Escape text for the comma-delimited debug exports.
 debugCsvField :: Text -> String
-debugCsvField = T.unpack . escapeCsvFieldWith ','
+debugCsvField = T.unpack . quoteCell ','
 
 -- | Export ie_index.csv (Intermediate Exchanges)
 exportIEIndex :: FilePath -> Database -> IO ()

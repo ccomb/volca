@@ -108,6 +108,7 @@ import Database.FlowRenaming (renamingFile)
 import Database.History (Original (..))
 import Database.SystemModel (Traced (..), tracedRule)
 import Database.Upload (DatabaseFormat (..), WritableFormat, formatDisplayText, slugify, supplierMappingFile, writableKeyword, writtenAs)
+import Method.CSV (joinRow)
 import System.Directory (createDirectoryIfMissing, getFileSize)
 import System.FilePath (isAbsolute, joinPath, splitDirectories, takeDirectory, (</>))
 import qualified System.FilePath.Windows as Windows
@@ -366,12 +367,7 @@ traceCsv rows = T.concat (map line (header : map cells rows))
         [processRefText (uncurry ProcessRef trProcess), processRefText (uncurry ProcessRef trParent), trActivity, trProduct, maybe "" (\s -> T.pack (showFFloat Nothing s "")) trShare, tracedRule t]
 
     line :: [Text] -> Text
-    line fields = T.intercalate "," (map quoted fields) <> "\r\n"
-
-    quoted :: Text -> Text
-    quoted field
-        | T.any (`elem` [',', '"', '\r', '\n']) field = "\"" <> T.replace "\"" "\"\"" field <> "\""
-        | otherwise = field
+    line fields = joinRow ',' fields <> "\r\n"
 
 -- | The licence in plain words, for a reader who opens no JSON.
 licenceText :: Licence -> Maybe Text
