@@ -6,9 +6,11 @@ delete removes it from there.
 -}
 module RefDataUploadSpec (spec) where
 
+import Data.Bifunctor (bimap)
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
-import System.Directory (doesDirectoryExist)
+import Data.Text (Text)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.Environment (getEnv)
 import System.FilePath ((</>))
 import Test.Hspec
@@ -19,7 +21,7 @@ import API.Types (BinaryContent (..), RefDataRowsResponse (..), UploadChunk (..)
 import App.Env (AppEnv (..), runApp)
 import Config (defaultConfig)
 import Database.Manager (CachePolicy (..), initDatabaseManager)
-import Servant (getResponse, runHandler)
+import Servant (ServerError (..), getResponse, runHandler)
 import Servant.Types.SourceT (source)
 
 envFor :: IO AppEnv
@@ -64,7 +66,7 @@ spec = do
             fmap rdrRows (refDataRows "a,b,c\n1,2\n") `shouldBe` Right [["1", "2", ""]]
             fmap (\r -> (rdrHeader r, rdrRows r)) (refDataRows "name1,name2\nfoo,bar,input\n")
                 `shouldBe` Right (["name1", "name2", ""], [["foo", "bar", "input"]])
-    describe "An uploaded reference table" $
+    describe "An uploaded reference table" $ do
         -- The table is registered under the name the user typed and written
         -- under a slug of it: the delete must find the slug.
         it "is removed from disk when deleted under the name it was uploaded with" $
@@ -78,3 +80,26 @@ spec = do
                 doesDirectoryExist dir `shouldReturn` True
                 _ <- run (deleteRefData FlowSynonyms "My Synonyms")
                 doesDirectoryExist dir `shouldReturn` False
+        -- A delete removes the folder the table was written in, so a name that
+        -- leads out of the uploads would take every upload with it.
+        it "stays among the uploaded tables, whatever its name" $
+            withScratchDataDir $ do
+                uploads <- (</> "uploads") <$> getEnv "VOLCA_DATA_DIR"
+                env <- envFor
+                statusOf env ".." `shouldReturn` Left 400
+                statusOf env "." `shouldReturn` Left 400
+                doesFileExist (uploads </> "data.csv") `shouldReturn` False
+                statusOf env "../escaped" `shouldReturn` Right ()
+                doesDirectoryExist (uploads </> "flow-synonyms" </> "escaped") `shouldReturn` True
+        it "is refused where a table already has its name or its folder" $
+            withScratchDataDir $ do
+                env <- envFor
+                statusOf env "My Synonyms" `shouldReturn` Right ()
+                statusOf env "my synonyms" `shouldReturn` Left 409
+                statusOf env "Default flow synonyms" `shouldReturn` Left 409
+  where
+    synonyms :: [UploadChunk]
+    synonyms = [UploadChunk (BS.pack "name1,name2\nalpha,beta\n")]
+
+    statusOf :: AppEnv -> Text -> IO (Either Int ())
+    statusOf env name = bimap errHTTPCode (const ()) <$> runHandler (runApp env (uploadRefData FlowSynonyms (Just name) Nothing (source synonyms)))
