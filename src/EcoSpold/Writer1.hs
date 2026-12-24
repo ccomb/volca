@@ -123,7 +123,6 @@ module EcoSpold.Writer1 (
     writtenDatasets,
 
     -- * Pure helpers (exported for testing)
-    escapeXmlAttr,
     formatAmount,
 ) where
 
@@ -149,7 +148,7 @@ import Database.ExportDocumentation (commented, commentedNote, inComment)
 import Database.ExportNote (ExportNote (..), NoteLevel (..), changed, itemized)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), madeAt, makerOf, noDependencies)
 import EcoSpold.Allocation1 (Allocation1 (..))
-import EcoSpold.Common (MadeUpDates (..), Period (..), joinParts, madeUpText, placeOfCode, showFFloatTrim, statedPeriod, unstated, writtenLocation)
+import EcoSpold.Common (MadeUpDates (..), Period (..), escapeXmlAttr, joinParts, madeUpText, placeOfCode, showFFloatTrim, statedPeriod, unstated, writtenLocation)
 import SubstanceRegistry (Cas (..), casText, validCas)
 import Types
 import UnitConversion (UnitConfig, defaultUnitConfig)
@@ -1626,21 +1625,6 @@ optAttr :: Text -> Text -> Text
 optAttr name v
     | T.null v = ""
     | otherwise = " " <> name <> "=" <> attr v
-
-{- | Escape the five XML metacharacters plus the newline / carriage-return
-control characters, matching the entity set 'EcoSpold.Common.decodeXmlEntities'
-decodes on the way in. Order matters: @&@ is escaped first so we don't
-double-escape the entities we introduce.
--}
-escapeXmlAttr :: Text -> Text
-escapeXmlAttr =
-    T.replace "\r" "&#13;"
-        . T.replace "\n" "&#10;"
-        . T.replace "'" "&apos;"
-        . T.replace "\"" "&quot;"
-        . T.replace ">" "&gt;"
-        . T.replace "<" "&lt;"
-        . T.replace "&" "&amp;"
 
 {- | Deterministic textual form for a @meanValue@. Uses the shared
 'showFFloatTrim' (fixed-point, never scientific), the exact inverse of

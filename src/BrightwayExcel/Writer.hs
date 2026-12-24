@@ -116,7 +116,7 @@ import Data.Indexing (collisions)
 import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), Written (..), exportFormulas, frozenWarnings, processExport)
 import Database.ExportSupplier (Dependencies, Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, buys, clashing, inDependency, makerOf, noDependencies, producerOf, unnamedWarnings)
 import Database.Loader (normalizeText)
-import EcoSpold.Common (showFFloatTrim)
+import EcoSpold.Common (escapeXml, showFFloatTrim)
 import qualified Expr
 import SubstanceRegistry (casText, validCas)
 import Types
@@ -983,13 +983,6 @@ columnLetters = T.pack . reverse . go
         let (q, r) = (c `div` 26, c `mod` 26)
             letter = chr (ord 'A' + r)
          in letter : if q == 0 then [] else go (q - 1)
-
-escapeXml :: Text -> Text
-escapeXml =
-    T.replace "\"" "&quot;"
-        . T.replace ">" "&gt;"
-        . T.replace "<" "&lt;"
-        . T.replace "&" "&amp;"
 
 tshow :: (Show a) => a -> Text
 tshow = T.pack . show

@@ -44,6 +44,7 @@ import qualified Data.Vector as V
 import Database (buildDatabaseWithMatrices)
 import Database.ExportNote (ExportNote (..), NoteLevel (..))
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
+import EcoSpold.Common (escapeXml, escapeXmlAttr)
 import ILCD.DataQualityRating (StatedRating (..), readRatings)
 import ILCD.Declarations (Declarations)
 import ILCD.Parser (parseILCDDirectory)
@@ -54,8 +55,6 @@ import ILCD.Writer (
     WriteOptions (..),
     checkILCDExportable,
     defaultWriteOptions,
-    escapeXml,
-    escapeXmlAttr,
     exportable,
     formatDouble,
     ilcdFiles,

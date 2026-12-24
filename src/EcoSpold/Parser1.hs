@@ -776,11 +776,9 @@ withAllocatedReference rls
 -- | The outputs read as coproducts against their group, said once per group.
 oddOutputsSeen :: ParseState -> [Text]
 oddOutputsSeen st =
-    [ datasetPrefix st <> "outputs " <> T.intercalate ", " (map named (S.toList names)) <> " carry " <> what <> ", and are read as coproducts"
+    [ datasetPrefix st <> "outputs " <> quotedNames "no name" names <> " carry " <> what <> ", and are read as coproducts"
     | (what, names) <- M.toList (psOddOutputs st)
     ]
-  where
-    named t = "\"" <> t <> "\""
 
 {- | Close a dataset: snapshot the completed activity and reset per-dataset
 accumulators for the next one (multi-dataset files).
@@ -1050,17 +1048,19 @@ unplacedMediaSeen st
     | otherwise =
         [ datasetPrefix st
             <> "elementary exchanges filed under "
-            <> T.intercalate ", " (map quoted (S.toList media))
+            <> quotedNames "no category" media
             <> " carry no compartment, so no method characterizes them"
         ]
   where
     media :: S.Set Text
     media = psUnplacedMedia st
 
-    -- A group-4 row can carry no category at all, and "filed under \"\"" would
-    -- name nothing; the absence is what there is to report about it.
+-- | Names listed in quotes, and what to say of an empty one, since @""@ would name nothing.
+quotedNames :: Text -> S.Set Text -> Text
+quotedNames absent = T.intercalate ", " . map quoted . S.toList
+  where
     quoted :: Text -> Text
-    quoted "" = "no category"
+    quoted "" = absent
     quoted t = "\"" <> t <> "\""
 
 -- A row can carry no name at all, and @exchange ""@ would name nothing.
@@ -1080,17 +1080,12 @@ unreadableAmountsSeen st
     | otherwise =
         [ datasetPrefix st
             <> "exchanges named "
-            <> T.intercalate ", " (map named (S.toList names))
+            <> quotedNames "no name" names
             <> " state no amount that reads as a number, and are left out"
         ]
   where
     names :: S.Set Text
     names = psUnreadableAmounts st
-
-    -- A row can carry no name at all, and "named \"\"" would name nothing.
-    named :: Text -> Text
-    named "" = "no name"
-    named t = "\"" <> t <> "\""
 
 -- | The exchanges whose distribution did not read, said once for the dataset.
 unreadableSpreadsSeen :: ParseState -> [Text]
