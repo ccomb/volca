@@ -21,8 +21,10 @@ common warnings
   -- per-package setting (ghc-options beat the project optimization flag), so
   -- it lives in the project file, not here.
   --
-  -- The modules under Matrix.Sparse are the exception: each sets -O2 for
-  -- itself, because at -O0 their loops box every number and a suite that
+  -- The modules that read arrays unchecked are the exception: each sets -O2 for
+  -- itself, because the suite can only check those reads in an optimised module
+  -- (see gen-cabal-config.sh). For the ones under Matrix.Sparse it is also a
+  -- matter of time: at -O0 their loops box every number and a suite that
   -- factorises real technospheres would spend its time there.
   --
   -- -Wunused-packages keeps the dependency list honest: every package here is

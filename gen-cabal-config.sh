@@ -51,12 +51,20 @@ else
     VOLCA_SPLIT_SECTIONS="  split-sections: True"
 fi
 
-# The sparse solver reads and writes its arrays unchecked, which is what makes
-# it fast and what would let a wrong index reach a neighbour's memory without a
-# word. Where the build only has to run the suite, every such access is
-# checked instead, so the suite stops on the first one out of bounds.
+# The sparse solver and the scoring loops read and write their arrays unchecked,
+# which is what makes them fast and what would let a wrong index reach a
+# neighbour's memory without a word. Where the build only has to run the suite,
+# every such access is checked instead, so the suite stops on the first one that
+# leaves its array. A slice that runs over its end into the array it was cut from
+# is not seen.
+#
+# The access itself is written in the array libraries, and the flag only applies
+# once it is inlined into a module of ours. So a module that reads unchecked sets
+# -O2 for itself, and the second flag keeps what there is to inline: a level 0
+# module that reads a library's interface first would otherwise drop it for every
+# module compiled after it.
 if [ "$VOLCA_OPT_LEVEL" -eq 0 ]; then
-    VOLCA_BOUNDS_CHECK="-fcheck-prim-bounds "
+    VOLCA_BOUNDS_CHECK="-fcheck-prim-bounds -fno-ignore-interface-pragmas "
 else
     VOLCA_BOUNDS_CHECK=""
 fi

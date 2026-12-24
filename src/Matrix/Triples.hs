@@ -2,6 +2,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE TypeFamilies #-}
+{-# OPTIONS_GHC -O2 #-}
 
 -- | The entries of a sparse matrix, and those entries held column after column.
 module Matrix.Triples (

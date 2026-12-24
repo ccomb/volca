@@ -56,7 +56,8 @@ VOLCA_EXE=$(cabal list-bin exe:volca) cabal test lca-tests --test-options="--mat
 **Build and test through `./build.sh --test`, not through `cabal` directly.** It
 settles four things a bare `cabal test` leaves to you: it runs `./gen-version.sh`;
 it compiles volca's own modules at `-O0`, since a test binary only has to pass and
-cabal's own default is `-O1`; it builds `exe:volca`; and it exports `VOLCA_EXE` so
+cabal's own default is `-O1` (a module that reads arrays unchecked carries
+`{-# OPTIONS_GHC -O2 #-}`, without which the suite cannot see a read out of bounds); it builds `exe:volca`; and it exports `VOLCA_EXE` so
 `ServerSpec` and `RoutesSpec` do not spawn a `cabal list-bin` from inside `cabal
 test`. Skip it on a tree the script has not built and those two report `volca
 executable not found`; on Windows they do worse, the spawned cabal blocking on the
