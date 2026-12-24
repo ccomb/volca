@@ -95,19 +95,16 @@ data ClientEnv = ClientEnv
     , cePassword :: Maybe String
     }
 
-{- | The server to talk to, or none when nothing names one. The configuration's
-password opens the server the configuration describes: for one named apart from
-it, the environment's comes first.
--}
+-- | The server to talk to, or none when nothing names one.
 remoteConfig :: ClientEnv -> GlobalOptions -> Maybe ServerConfig -> Maybe RemoteConfig
-remoteConfig env globalOpts mServer = case serverUrl globalOpts <|> ceUrl env of
-    Just url -> Just (remote url (cePassword env <|> configured))
-    Nothing -> (\sc -> remote (configuredUrl sc) (configured <|> cePassword env)) <$> mServer
+remoteConfig env globalOpts mServer = remote <$> (serverUrl globalOpts <|> ceUrl env <|> (configuredUrl <$> mServer))
   where
-    remote :: String -> Maybe String -> RemoteConfig
-    remote url password = RemoteConfig{rcBaseUrl = dropWhileEnd (== '/') url, rcAuth = serverPassword globalOpts <|> password}
-    configured :: Maybe String
-    configured = T.unpack <$> (scPassword =<< mServer)
+    remote :: String -> RemoteConfig
+    remote url =
+        RemoteConfig
+            { rcBaseUrl = dropWhileEnd (== '/') url
+            , rcAuth = serverPassword globalOpts <|> (T.unpack <$> (scPassword =<< mServer)) <|> cePassword env
+            }
     -- clientHost, not scHost: that setting names the interfaces to accept on,
     -- and "every interface" is not somewhere a client can connect to.
     configuredUrl :: ServerConfig -> String
@@ -130,19 +127,19 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             apiGet mgr rc "/api/v1/db" >>= output fmt jp
         Database (DbLoad name) ->
             -- Load endpoint takes no body; the empty object is ignored server-side.
-            apiPost mgr rc ("/api/v1/db/" ++ segment name ++ "/load") (object [])
+            apiPost mgr rc (dbPath name ++ "/load") (object [])
                 >>= outputLoad fmt jp
         Database (DbUnload name) ->
-            apiPost mgr rc ("/api/v1/db/" ++ segment name ++ "/unload") (object [])
+            apiPost mgr rc (dbPath name ++ "/unload") (object [])
                 >>= outputStatus fmt jp "unload"
         Database (DbUpload args) ->
             executeUpload mgr rc fmt jp "/api/v1/db/upload" args
         Database (DbDelete name) ->
-            apiDelete mgr rc ("/api/v1/db/" ++ segment name) >>= output fmt jp
+            apiDelete mgr rc (dbPath name) >>= output fmt jp
         Database (DbDeleteActivities args) -> do
             -- 114 is the first engine that reads the spare choice; an older one would cut whatever was asked.
             requireEngineWire mgr rc 114 "delete-activities"
-            apiPost mgr rc ("/api/v1/db/" ++ segment (ddaDb args) ++ "/delete") (deleteSelectionBody args)
+            apiPost mgr rc (dbPath (ddaDb args) ++ "/delete") (deleteSelectionBody args)
                 >>= outputStatus fmt jp "delete"
         Database (DbCopy srcName newName) ->
             -- The copy endpoint takes no body (newName is a path capture); the
@@ -150,7 +147,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
             apiPost
                 mgr
                 rc
-                ("/api/v1/db/" ++ segment srcName ++ "/copy/" ++ segment newName)
+                (dbPath srcName ++ "/copy/" ++ segment newName)
                 (object [])
                 >>= outputStatus fmt jp "copy"
         Database (DbRelinkMapping args) -> do
@@ -164,7 +161,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                     apiPost
                         mgr
                         rc
-                        ("/api/v1/db/" ++ segment (draDb args) ++ "/relink")
+                        (dbPath (draDb args) ++ "/relink")
                         (relinkMappingBody (draToDep args) csv)
                         >>= output fmt jp
         Database (DbExport args) ->
@@ -172,14 +169,14 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         Database (DbCreateActivities args) ->
             -- The file is the request body; the server owns validation, so the
             -- client forwards it rather than judging it twice.
-            postJsonFile mgr rc fmt jp ("/api/v1/db/" ++ segment (dwaDb args) ++ "/activities") (dwaFile args)
+            postJsonFile mgr rc fmt jp (dbPath (dwaDb args) ++ "/activities") (dwaFile args)
         Database (DbReplaceActivity args) ->
             putJsonFile
                 mgr
                 rc
                 fmt
                 jp
-                ("/api/v1/db/" ++ segment (daDb args) ++ "/activity/" ++ segment (daProcessId args))
+                (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args))
                 (daFile args)
         Database (DbEditExchanges args) ->
             postJsonFile
@@ -187,7 +184,7 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                 rc
                 fmt
                 jp
-                ("/api/v1/db/" ++ segment (daDb args) ++ "/activity/" ++ segment (daProcessId args) ++ "/exchanges")
+                (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args) ++ "/exchanges")
                 (daFile args)
         Method McList ->
             apiGet mgr rc "/api/v1/method-collections" >>= output fmt jp
@@ -533,7 +530,7 @@ executeRemoteExport mgr rc fmt jp args = do
     request <- case exportAsk wire args of
         Ask request -> pure request
         AskAlone request warning -> reportProgress Warning (T.unpack warning) >> pure request
-    resp <- apiPostRaw mgr rc ("/api/v1/db/" ++ segment (deaDb args) ++ "/export") request
+    resp <- apiPostRaw mgr rc (dbPath (deaDb args) ++ "/export") request
     case resp of
         -- A failed export (bad format, db not loaded, unexportable data) arrives
         -- as a non-2xx HTTP status, surfaced here as 'Left'.
@@ -797,13 +794,11 @@ rawOutcome _ (Right resp)
   where
     status = statusCode (responseStatus resp)
 
-{- | The JSON of a successful answer, an empty body being an answer with nothing
-to say. A page in front of the engine, a login for one, answers a success too.
+{- | The JSON of a successful answer. A page in front of the engine, a login for
+one, answers a success too, and so may a proxy with nothing in it.
 -}
 jsonReply :: BL.ByteString -> Either String Value
-jsonReply body
-    | BL.null body = Right (object [])
-    | otherwise = maybe (Left ("The answer is not JSON, so it is not an engine's" ++ bodyDetail body)) Right (decode body)
+jsonReply body = maybe (Left ("The answer is not JSON, so it is not an engine's" ++ bodyDetail body)) Right (decode body)
 
 -- | Core HTTP request helper with error handling
 apiRequest :: Manager -> RemoteConfig -> String -> String -> Maybe Value -> IO (Either String Value)
