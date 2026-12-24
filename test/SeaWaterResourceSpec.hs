@@ -17,8 +17,9 @@ import Test.Hspec
 import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF)
-import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..))
+import Method.Explain (CFExplanation (..), CFResolution (..), explainFlowCF)
+import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
+import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..))
 import SubstanceRegistry (CASNumber, readCas, validCas)
 import SynonymDB (SynonymDB, buildFromCSV, normalizeName)
 import Types (BiosphereFlow (..), FlowsByCAS (..), FlowsByName (..), Medium (..))
@@ -62,11 +63,28 @@ waterRow loc val =
         , mcfConsumerLocation = loc
         }
 
+{- | Flows named like EF's withdrawal row, released: the registry makes
+"water" a name of the fresh water a process takes, and both are "Water".
+-}
+seaRelease, lakeRelease, vapour :: BiosphereFlow
+seaRelease = releasedTo 5 Water "ocean"
+lakeRelease = releasedTo 6 Water "lake"
+vapour = releasedTo 7 Air "unspecified"
+
+releasedTo :: Integer -> Medium -> Text -> BiosphereFlow
+releasedTo i medium sub = (mkFlow i "Water"){bfCompartment = Just (VT.Compartment medium (Just sub))}
+
+-- | The credit for fresh water given back, once worldwide and once for a region.
+lakeCredit :: Maybe Text -> Double -> MethodCF
+lakeCredit loc val =
+    (waterRow loc val){mcfFlowRef = mkUUID 103, mcfDirection = Output, mcfCompartment = Just (Compartment "water" "lake" "")}
+
 tablesFor :: SynonymDB -> [BiosphereFlow] -> IO MethodTables
 tablesFor synDB = tablesWith synDB [waterRow Nothing 42.95, waterRow (Just "FR") 10.0]
 
 tablesWith :: SynonymDB -> [MethodCF] -> [BiosphereFlow] -> IO MethodTables
-tablesWith synDB factors flows = buildMethodTables mempty defaultUnitConfig M.empty <$> mapMethodFlows context method
+tablesWith synDB factors flows =
+    buildMethodTables mempty defaultUnitConfig M.empty . expandSynonymMappings synDB (mcBioFlowsByName context) <$> mapMethodFlows context method
   where
     context =
         MapContext
@@ -134,3 +152,23 @@ spec = describe "EF's generic water resource with the shipped registry" $ do
                 tables <- tablesWith registry paddedRows [ocean, sole]
                 map (factorOf tables) [ocean, sole] `shouldBe` [Nothing, Nothing]
                 bridgedWater tables `shouldBe` []
+
+            it "reads the credit of its own medium when a larger withdrawal factor is written as widely" $ do
+                let forAllWater = (lakeCredit (Just "FR") (-5.0)){mcfCompartment = Just (Compartment "water" "" "")}
+                tables <- tablesWith registry [waterRow (Just "FR") 10.0, forAllWater] [fresh, lakeRelease]
+                [cfValue <$> M.lookup (bfId f, Location "FR") (mtRegionalizedCF tables) | f <- [fresh, lakeRelease]]
+                    `shouldBe` [Just 10.0, Just (-5.0)]
+
+            -- The row is written for a whole medium, the resources. Read as if
+            -- it were written for every medium, its regional factor charged a
+            -- release to the sea like a withdrawal, while the worldwide one
+            -- and the explanation rightly said nothing.
+            it "charges no release with the regional factor of a withdrawal" $ do
+                let flows = [fresh, seaRelease, lakeRelease, vapour]
+                    rows = [waterRow Nothing 42.95, waterRow (Just "FR") 10.0, lakeCredit Nothing (-42.95), lakeCredit (Just "FR") (-10.0)]
+                tables <- tablesWith registry rows flows
+                [cfValue <$> M.lookup (bfId f, Location "FR") (mtRegionalizedCF tables) | f <- flows]
+                    `shouldBe` [Just 10.0, Nothing, Just (-10.0), Nothing]
+                map (factorOf tables) flows `shouldBe` [Just 42.95, Nothing, Just (-42.95), Nothing]
+                [(ceResolution e, ceRegionalCFCount e) | f <- [seaRelease, vapour], let e = explainFlowCF defaultUnitConfig M.empty tables (bfId f) f]
+                    `shouldBe` [(Uncharacterized, 0), (Uncharacterized, 0)]
