@@ -233,12 +233,14 @@ spec = do
 
         it "says that such an output has no name, where it has none" $ do
             p <- parsed (cheeseBlock [line 10 "cheese" "kg" "1" (output "0"), line 11 "" "kg" "9" (output "1")] [])
-            p `warns` "outputs no name carry group 1"
+            p `warns` "outputs without a name carry group 1"
 
         it "takes the first allocated product as the reference of a dataset naming none, and says so" $ do
             p <- parsed (cheeseBlock [line 10 "cheese" "kg" "1" (output "2"), line 11 "whey" "kg" "9" (output "2")] [])
             roles p `shouldBe` [ReferenceProduct, Coproduct]
             p `warns` "takes its first allocated product with an amount, \"cheese\", as its reference"
+            unnamed <- parsed (cheeseBlock [line 10 "" "kg" "1" (output "2")] [])
+            unnamed `warns` "with an amount, one without a name, as its reference"
 
         it "takes the reference among the products made, not one listed at zero" $ do
             p <- parsed (cheeseBlock [line 10 "cheese" "kg" "0" (output "2"), line 11 "whey" "kg" "9" (output "2"), line 12 "cream" "kg" "1" (output "2")] [])

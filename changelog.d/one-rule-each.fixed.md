@@ -1,2 +1,2 @@
-- An EcoSpold 1 output read as a coproduct and carrying no name is reported as
-  having no name, where the message quoted an empty one.
+- The messages of the EcoSpold 1 reading say that an output or an exchange has
+  no name, where three of them quoted an empty one.

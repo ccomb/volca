@@ -776,7 +776,7 @@ withAllocatedReference rls
 -- | The outputs read as coproducts against their group, said once per group.
 oddOutputsSeen :: ParseState -> [Text]
 oddOutputsSeen st =
-    [ datasetPrefix st <> "outputs " <> quotedNames "no name" names <> " carry " <> what <> ", and are read as coproducts"
+    [ datasetPrefix st <> "outputs " <> quotedNames "without a name" names <> " carry " <> what <> ", and are read as coproducts"
     | (what, names) <- M.toList (psOddOutputs st)
     ]
 
@@ -1055,13 +1055,13 @@ unplacedMediaSeen st
     media :: S.Set Text
     media = psUnplacedMedia st
 
--- | Names listed in quotes, and what to say of an empty one, since @""@ would name nothing.
+-- | A name in quotes, or what to say of an empty one, since @""@ would name nothing.
+quotedOr :: Text -> Text -> Text
+quotedOr absent "" = absent
+quotedOr _ t = "\"" <> t <> "\""
+
 quotedNames :: Text -> S.Set Text -> Text
-quotedNames absent = T.intercalate ", " . map quoted . S.toList
-  where
-    quoted :: Text -> Text
-    quoted "" = absent
-    quoted t = "\"" <> t <> "\""
+quotedNames absent = T.intercalate ", " . map (quotedOr absent) . S.toList
 
 -- A row can carry no name at all, and @exchange ""@ would name nothing.
 exchangeNamed :: Text -> Text
@@ -1094,7 +1094,7 @@ unreadableSpreadsSeen st
     | otherwise =
         [ datasetPrefix st
             <> "exchanges whose distribution does not read keep a fixed amount: "
-            <> T.intercalate "; " ["\"" <> name <> "\", " <> reason | (name, reason) <- reverse spreads]
+            <> T.intercalate "; " [quotedOr "one without a name" name <> ", " <> reason | (name, reason) <- reverse spreads]
         ]
   where
     spreads :: [(Text, Text)]
@@ -1206,7 +1206,7 @@ buildResult st =
                         ++ [datasetPrefix st <> "these are no whole numbers, and are read as none: " <> T.intercalate "; " (reverse (psUnreadableNumbers st)) | not (null (psUnreadableNumbers st))]
                         ++ [datasetPrefix st <> "timestamp: " <> reason | Left reason <- [created]]
                         ++ oddOutputsSeen st
-                        ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, \"" <> nameOf ex <> "\", as its reference"
+                        ++ [ datasetPrefix st <> "names no reference product, and takes its first allocated product with an amount, " <> quotedOr "one without a name" (nameOf ex) <> ", as its reference"
                            | Just ex <- [chosenReference]
                            ]
                         ++ [datasetPrefix st <> "an allocation key states a number or a fraction that does not read, so its keys are not applied and the block is kept whole" | Nothing <- [readKeys]]
