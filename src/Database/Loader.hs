@@ -784,6 +784,9 @@ History of manual bumps:
 - 121: an ILCD directory with an amount that is not a number is refused, where
      the exchange counted for zero, and a resulting amount of zero is kept
      whatever its place in the file. Nothing changes type.
+- 122: an EcoSpold number that is no whole number is read as none, where its
+     leading digits were taken and could link an input to a dataset it does not
+     name. Nothing changes type.
 - 123: an ILCD directory with an internal number, a direction or an allocated
      share that does not read is refused, where the number was cut to its
      digits or taken for zero and the direction for an output. Nothing changes

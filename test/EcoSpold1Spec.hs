@@ -881,6 +881,20 @@ spec = do
                     activityUnit act `shouldBe` "UNKNOWN_UNIT"
                     length warns `shouldBe` 2
 
+        -- "12x" read as 12 would link the input to dataset 12, which its author did not name.
+        it "names a number that is no whole number, and reads it as none" $ do
+            let misnumbered = BC.unlines (map misnumber (BC.lines minimalXml))
+                misnumber line
+                    | "  <dataset number=" `BC.isPrefixOf` line = "  <dataset number=\"42x\">"
+                    | Just rest <- BC.stripPrefix "      <exchange number=\"4\"" line = "      <exchange number=\"12x\"" <> rest
+                    | otherwise = line
+            case parseWithXeno misnumbered of
+                Left err -> expectationFailure $ "Parse failed: " ++ err
+                Right ParsedDataset{pdActivity = act, pdDatasetNumber = number, pdWarnings = warns} -> do
+                    number `shouldBe` 0
+                    [techSupplierClaim ex | ex@TechnosphereExchange{techRole = Input} <- exchanges act] `shouldBe` [ClaimByProduct]
+                    warns `shouldBe` ["these are no whole numbers, and are read as none: dataset number \"42x\"; number \"12x\" of exchange \"fuel oil\""]
+
         it "has nothing to say about a dataset that named both" $
             case parseWithXeno minimalXml of
                 Left err -> expectationFailure $ "Parse failed: " ++ err

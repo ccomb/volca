@@ -242,6 +242,11 @@ perExchangeComments = describe "per-exchange comments" $ do
                                 , eatSpecialLabel = Nothing
                                 }
 
+        it "names an activityType that is no whole number, and leaves it out" $ do
+            result <- runOnBytes (activityTypeFixtureXml "2x" Nothing)
+            fmap (activityNativeType . pdActivity) result `shouldBe` Right Nothing
+            fmap (filter (T.isInfixOf "activityType") . pdWarnings) result `shouldBe` Right ["[WARNING] Ignoring activityType \"2x\" - not a whole number"]
+
         it "returns Nothing when no activityType attribute is present" $ do
             result <- runOnBytes wastePatternsXml -- existing fixture has no activityType
             case result of

@@ -24,7 +24,7 @@ import Data.Time.Calendar (Day)
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.Allocation (noExchangeShares)
-import EcoSpold.Common (ParsedDataset (..), bsToIntMaybe, bsToText, deducedPriceProperty, docSection, isElement, joinParts, nonEmptyText, pickComment)
+import EcoSpold.Common (ParsedDataset (..), bsToText, deducedPriceProperty, docSection, isElement, joinParts, nonEmptyText, pickComment, statedNumber)
 import qualified Expr
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (Cas (..), readCas)
@@ -1039,11 +1039,15 @@ parseWithXeno conversions xmlContent = do
                     let onActivity = pathAt 0 "activity" state
                         onParameter = pathAt 0 "parameter" state
                         pending = psPendingParam state
+                        numbered :: String -> (Maybe Int -> ParseState) -> ParseState
+                        numbered what with = case statedNumber value of
+                            Right n -> with n
+                            Left stated -> state{psWarnings = ("[WARNING] Ignoring " ++ what ++ " \"" ++ T.unpack stated ++ "\" - not a whole number") : psWarnings state}
                         captured
                             | onActivity && isElement name "activityType" =
-                                state{psActivityType = bsToIntMaybe value}
+                                numbered "activityType" (\n -> state{psActivityType = n})
                             | onActivity && isElement name "specialActivityType" =
-                                state{psSpecialActivityType = bsToIntMaybe value}
+                                numbered "specialActivityType" (\n -> state{psSpecialActivityType = n})
                             | onActivity && isElement name "id" =
                                 state{psActivityId = UUID.fromText (bsToText value)}
                             | onParameter && isElement name "variableName" =
@@ -1380,7 +1384,7 @@ parseWithXeno conversions xmlContent = do
             -- 'pdWarnings' never reaches.
             case (exchanges activity, reverse (psWarnings st)) of
                 ([], []) -> Left "not an EcoSpold2 dataset: no exchange found"
-                ([], reading) -> Left (intercalate "; " reading)
+                ([], reading) -> Left (intercalate "; " ("no exchange was kept" : reading))
                 (_ : _, _) ->
                     Right
                         ParsedDataset
