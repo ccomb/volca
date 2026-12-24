@@ -1845,7 +1845,8 @@ discoverRefDataSources config =
         <$> withUploads "flow synonym" (cfgFlowSynonyms config) (refDataUploadsDir flowSynOps)
         <*> withUploads "compartment mapping" (cfgCompartmentMappings config) (refDataUploadsDir compMapOps)
         <*> withUploads "unit" (cfgUnits config) (refDataUploadsDir unitDefOps)
-        <*> withUploads "energy density" (cfgEnergyDensities config) (refDataUploadsDir energyDensityOps)
+        -- No route loads one of these, so the start is the only moment it can be.
+        <*> (map (\rd -> rd{rdActive = rdActive rd || rdIsUploaded rd}) <$> withUploads "energy density" (cfgEnergyDensities config) (refDataUploadsDir energyDensityOps))
   where
     withUploads :: String -> [RefDataConfig] -> IO FilePath -> IO [RefDataConfig]
     withUploads kind configured uploadsDir = do
