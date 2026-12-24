@@ -9,6 +9,7 @@
 
 module API.Routes where
 
+import API.Auth (sessionCookie)
 import API.Csv (CSV)
 import API.DatabaseHandlers (explainCFToAPI, explainedFlowAPI, simpleAction)
 import qualified API.DatabaseHandlers as DBHandlers
@@ -2886,9 +2887,7 @@ postAuth loginReq = do
             return $ noHeader $ object ["ok" .= True]
         Just pwd ->
             if T.unpack (lrCode loginReq) == pwd
-                then
-                    let cookieValue = "volca_session=" ++ pwd ++ "; Path=/; HttpOnly; SameSite=Strict"
-                     in return $ addHeader cookieValue $ object ["ok" .= True]
+                then return $ addHeader (sessionCookie pwd) $ object ["ok" .= True]
                 else
                     throwError err401{errBody = "{\"error\":\"invalid code\"}"}
 

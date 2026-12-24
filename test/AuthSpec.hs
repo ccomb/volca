@@ -2,8 +2,10 @@
 
 module AuthSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Base64 as B64
+import qualified Data.ByteString.Char8 as C8
 import Data.IORef
 import Network.HTTP.Types (Method, RequestHeaders, status200)
 import Network.HTTP.Types.Header (hAuthorization)
@@ -21,7 +23,7 @@ import Network.Wai (
 import Network.Wai.Internal (ResponseReceived (..))
 import Test.Hspec
 
-import API.Auth (authMiddleware)
+import API.Auth (authMiddleware, sessionCookie)
 
 password :: ByteString
 password = "s3cret"
@@ -34,7 +36,10 @@ okApp called _req respond = do
 
 -- Run the middleware against a fabricated request and report (innerWasCalled, statusCode).
 runAuth :: Method -> ByteString -> RequestHeaders -> IO (Bool, Int)
-runAuth m path hs = do
+runAuth = runAuthUnder password
+
+runAuthUnder :: ByteString -> Method -> ByteString -> RequestHeaders -> IO (Bool, Int)
+runAuthUnder expected m path hs = do
     let req =
             defaultRequest
                 { requestMethod = m
@@ -43,7 +48,7 @@ runAuth m path hs = do
                 }
     called <- newIORef False
     respVar <- newIORef Nothing
-    _ <- authMiddleware password (okApp called) req $ \resp -> do
+    _ <- authMiddleware expected (okApp called) req $ \resp -> do
         writeIORef respVar (Just resp)
         pure ResponseReceived
     Just resp <- readIORef respVar
@@ -163,6 +168,11 @@ spec = do
             (called, code) <- runAuth "GET" "/api/v1/db" (cookieHeader ("volca_session=" <> password))
             called `shouldBe` True
             code `shouldBe` 200
+
+        it "accepts the cookie a login gives, whatever the password holds" $
+            forM_ ["s3cret", "semi;colon", "two words", "100%25", "a+b=c", "\233t\233", " \"quoted\" "] $ \secret -> do
+                let given = takeWhile (/= ';') (sessionCookie secret)
+                runAuthUnder (C8.pack secret) "GET" "/api/v1/db" (cookieHeader (C8.pack given)) `shouldReturn` (True, 200)
 
         it "rejects a wrong cookie value" $ do
             (called, code) <- runAuth "GET" "/api/v1/db" (cookieHeader "volca_session=wrong")

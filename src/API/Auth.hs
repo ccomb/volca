@@ -3,6 +3,7 @@
 module API.Auth (
     authMiddleware,
     parseCookieValue,
+    sessionCookie,
 ) where
 
 import Data.ByteString (ByteString)
@@ -11,6 +12,7 @@ import qualified Data.ByteString.Base64 as B64
 import qualified Data.ByteString.Char8 as C8
 import Network.HTTP.Types.Header (hAuthorization, hContentType)
 import Network.HTTP.Types.Status (status401)
+import Network.HTTP.Types.URI (urlDecode, urlEncode)
 import Network.Wai
 
 {- | WAI middleware for cookie + Bearer + Basic authentication
@@ -46,11 +48,17 @@ isAuthenticated expectedPassword req =
         || checkBearer expectedPassword req
         || checkBasic expectedPassword req
 
+{- | The cookie a login answers with. The password is percent-encoded: a cookie
+ends at the first semicolon, and holds neither spaces nor accents.
+-}
+sessionCookie :: String -> String
+sessionCookie password = "volca_session=" ++ C8.unpack (urlEncode True (C8.pack password)) ++ "; Path=/; HttpOnly; SameSite=Strict"
+
 -- | Check volca_session cookie
 checkCookie :: ByteString -> Request -> Bool
 checkCookie expectedPassword req =
     case lookup "Cookie" (requestHeaders req) of
-        Just cookieHeader -> parseCookieValue "volca_session" cookieHeader == Just expectedPassword
+        Just cookieHeader -> (urlDecode False <$> parseCookieValue "volca_session" cookieHeader) == Just expectedPassword
         Nothing -> False
 
 {- | Parse a specific cookie value from a Cookie header
