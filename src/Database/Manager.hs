@@ -1842,14 +1842,17 @@ discoverMethods config = do
 discoverRefDataSources :: Config -> IO RefDataSources
 discoverRefDataSources config =
     RefDataSources
-        <$> withUploads (cfgFlowSynonyms config) (refDataUploadsDir flowSynOps)
-        <*> withUploads (cfgCompartmentMappings config) (refDataUploadsDir compMapOps)
-        <*> withUploads (cfgUnits config) (refDataUploadsDir unitDefOps)
-        <*> withUploads (cfgEnergyDensities config) (refDataUploadsDir energyDensityOps)
+        <$> withUploads "flow synonym" (cfgFlowSynonyms config) (refDataUploadsDir flowSynOps)
+        <*> withUploads "compartment mapping" (cfgCompartmentMappings config) (refDataUploadsDir compMapOps)
+        <*> withUploads "unit" (cfgUnits config) (refDataUploadsDir unitDefOps)
+        <*> withUploads "energy density" (cfgEnergyDensities config) (refDataUploadsDir energyDensityOps)
   where
-    withUploads :: [RefDataConfig] -> IO FilePath -> IO [RefDataConfig]
-    withUploads configured uploadsDir =
-        (configured ++) . snd . mapAccumL named (S.fromList (map rdName configured)) <$> (discoverUploadedRefData =<< uploadsDir)
+    withUploads :: String -> [RefDataConfig] -> IO FilePath -> IO [RefDataConfig]
+    withUploads kind configured uploadsDir = do
+        dir <- uploadsDir
+        combined <- (configured ++) . snd . mapAccumL named (S.fromList (map rdName configured)) <$> discoverUploadedRefData dir
+        mapM_ (reportProgress Warning) (shadowedNames (kind <> " source") rdName (describeSource . rdSource) combined)
+        pure combined
 
     -- An upload whose name is taken goes by its folder, so that it does not
     -- replace the table that has the name.
@@ -1868,7 +1871,7 @@ discoverRefDataSources config =
 {- | One warning per name held by more than one entry, naming the one that is
 read and the ones that are not.
 
-'newManager' indexes databases by name, so a repeated one
+'newManager' indexes databases and reference sources by name, so a repeated one
 keeps the last and drops the rest. The configuration refuses a repeated name,
 but it only ever sees the configured half: what reaches these indexes is that
 half concatenated with whatever the uploads directory holds, so an uploaded
@@ -6815,7 +6818,7 @@ loadRefDataG ops manager name = do
                                 atomically $ do
                                     modifyTVar' (rdoLoadedVar ops manager) (M.insert name val)
                                     invalidateMergedRefCaches manager
-                                keepForNextStart rd True
+                                keepForNextStart UploadedDB.LoadAtStart rd
                                 reportProgress Info $ "Loaded " <> rdoLabel ops <> ": " <> T.unpack name
                                 return $ Right ()
 
@@ -6828,15 +6831,15 @@ unloadRefDataG ops manager name = do
                 modifyTVar' (rdoLoadedVar ops manager) (M.delete name)
                 invalidateMergedRefCaches manager
             available <- readTVarIO (rdoAvailableVar ops manager)
-            forM_ (M.lookup name available) (`keepForNextStart` False)
+            forM_ (M.lookup name available) (keepForNextStart UploadedDB.LeaveAtStart)
             reportProgress Info $ "Unloaded " <> rdoLabel ops <> ": " <> T.unpack name
             return $ Right ()
         else return $ Left $ T.pack (rdoLabel ops) <> " not loaded: " <> name
 
 -- | Only for an upload: what the configuration names, it also says whether to load.
-keepForNextStart :: RefDataConfig -> Bool -> IO ()
-keepForNextStart rd loaded = case rdSource rd of
-    FromFile csvPath | rdIsUploaded rd -> UploadedDB.recordTableLoaded (takeDirectory csvPath) loaded
+keepForNextStart :: UploadedDB.AtStart -> RefDataConfig -> IO ()
+keepForNextStart atStart rd = case rdSource rd of
+    FromFile csvPath | rdIsUploaded rd -> UploadedDB.recordAtStart (takeDirectory csvPath) atStart
     _ -> pure ()
 
 {- | Drop the merged-ref-data caches. Conservatively clears both: the
@@ -7058,7 +7061,7 @@ discoverUploadedRefData baseDir = do
                 csvExists <- doesFileExist csvPath
                 if csvExists
                     then do
-                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added, UploadedDB.tmLoaded = loaded} <- UploadedDB.readTableMeta dirPath
+                        UploadedDB.TableMeta{UploadedDB.tmDisplayName = given, UploadedDB.tmDescription = description, UploadedDB.tmAdded = added, UploadedDB.tmAtStart = atStart} <- UploadedDB.readTableMeta dirPath
                         let folder = T.pack entry
                             name = fromMaybe folder given
                             isAuto = "auto-" `T.isPrefixOf` folder
@@ -7068,7 +7071,7 @@ discoverUploadedRefData baseDir = do
                                 RefDataConfig
                                     { rdName = name
                                     , rdSource = FromFile csvPath
-                                    , rdActive = fromMaybe (not isAuto) loaded -- Extracted synonyms are noisy: only on request
+                                    , rdActive = maybe (not isAuto) (== UploadedDB.LoadAtStart) atStart -- Extracted synonyms are noisy: only on request
                                     , rdIsUploaded = True
                                     , rdIsAuto = isAuto
                                     , rdDescription = description
@@ -7150,7 +7153,7 @@ registerSynonymCandidate manager sourceName (SynonymOrigin description) candidat
             let dir = takeDirectory path
             createDirectoryIfMissing True dir
             BS.writeFile path csv
-            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing, UploadedDB.tmLoaded = Just False}
+            UploadedDB.writeTableMeta dir UploadedDB.TableMeta{UploadedDB.tmDisplayName = Just slug, UploadedDB.tmDescription = Just description, UploadedDB.tmAdded = Nothing, UploadedDB.tmAtStart = Just UploadedDB.LeaveAtStart}
             let rd =
                     RefDataConfig
                         { rdName = slug

@@ -130,6 +130,12 @@ spec = do
             withSystemTempDirectory "added" $
                 \dir -> readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing Nothing
 
+        it "leaves unloaded a table whose loaded key is neither true nor false, which the log says" $
+            withSystemTempDirectory "added" $ \dir -> do
+                writeFile (dir ++ "/meta.toml") "loaded = False\n"
+                said <- logOf dir $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing (Just LeaveAtStart)
+                said `shouldSatisfy` any ("neither true nor false" `isInfixOf`)
+
         it "is none where the file cannot be read, which the log says" $
             withSystemTempDirectory "added" $ \dir -> do
                 said <- logOf dir $ heldOpen (dir </> "meta.toml") $ readTableMeta dir `shouldReturn` TableMeta Nothing Nothing Nothing Nothing
