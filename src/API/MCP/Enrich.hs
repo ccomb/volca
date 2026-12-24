@@ -21,6 +21,7 @@ module API.MCP.Enrich (
     sensitivityPath,
     groupsPagePath,
     groupsQuery,
+    characterizationPath,
     scoreActivityWebUrl,
 
     -- * web_url enrichment
@@ -119,6 +120,11 @@ activityPagePath page dbName pidText coll =
 -- | The page of a process.
 activityPath :: Text -> Text -> Text
 activityPath dbName pidText = "/db/" <> encodeSegment dbName <> "/activity/" <> encodeSegment pidText
+
+-- | The page saying why a flow, given by its name, scores with the factor it does.
+characterizationPath :: CollectionName -> Text -> Text -> Text -> Text
+characterizationPath coll methodIdText dbName flow =
+    "/methods/" <> encodeSegment (unCollectionName coll) <> "/method/" <> encodeSegment methodIdText <> "/characterization/" <> encodeSegment dbName <> "?flow=" <> encodeSegment flow
 
 -- | The Impacts page; a fragment appended to it names the tab and the indicator.
 impactsPath :: Text -> Text -> CollectionName -> Text

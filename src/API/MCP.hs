@@ -66,7 +66,7 @@ import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses)
 import API.MCP.CategoryName (categoryNamed)
 import API.MCP.Columnar (Detail (..), Projection (..), resolveSingleScoringSet, toColumnarBatch)
-import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHintByName, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
+import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHintByName, characterizationPath, cutoffFields, encodeSegment, filterScoringSets, groupsPagePath, groupsQuery, impactsPath, overObject, scoreActivityWebUrl, sensitivityPath, slimLCIAPanel, webUrlField, withCutoffNotice)
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
@@ -3486,16 +3486,7 @@ callExplainCF dbManager mBaseUrl rid args = runTool rid $ do
     fid <- except $ maybe (Left ("Malformed flow id: " <> flowIdText)) Right (UUID.fromText (T.strip flowIdText))
     let db = ldDatabase ld
     (flow, explanation) <- ExceptT (DM.explainFlowFactor dbManager dbName collection db method fid)
-    let deepLink = (<> characterizationPath) <$> mBaseUrl
-        characterizationPath =
-            "/methods/"
-                <> encodeSegment (DM.unCollectionName collection)
-                <> "/method/"
-                <> UUID.toText (methodId method)
-                <> "/characterization/"
-                <> dbName
-                <> "?flow="
-                <> encodeSegment (bfName flow)
+    let deepLink = (<> characterizationPath collection (UUID.toText (methodId method)) dbName (bfName flow)) <$> mBaseUrl
     pure $ toolSuccessJson rid (addWebUrlMaybe deepLink (toJSON (explainCFToAPI db method flow explanation)))
 
 {- | Every factor the loaded collections give one flow. Serves what the REST

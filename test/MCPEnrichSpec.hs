@@ -15,6 +15,7 @@ import API.MCP.Enrich (
     addWebUrl,
     addWebUrlMaybe,
     attachMarketHintByName,
+    characterizationPath,
     encodeSegment,
     filterScoringSets,
     groupsPagePath,
@@ -137,6 +138,11 @@ spec = do
         it "percent-encodes unsafe URL characters" $ do
             encodeSegment "a/b" `shouldBe` "a%2Fb"
             encodeSegment "a b" `shouldBe` "a%20b"
+
+    describe "characterizationPath" $
+        it "keeps a slash or a question mark in a name inside its segment" $
+            characterizationPath (CollectionName "EF 3/1") "m1" "wheat? 50/50" "Water, m3/kg"
+                `shouldBe` "/methods/EF%203%2F1/method/m1/characterization/wheat%3F%2050%2F50?flow=Water%2C%20m3%2Fkg"
 
     describe "addWebUrl" $ do
         it "inserts web_url into an Object" $
