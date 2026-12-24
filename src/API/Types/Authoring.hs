@@ -535,12 +535,12 @@ toAuthoredActivitiesTyped amountFrom inputs = case partitionEithers (zipWith (to
     (errs, _) -> Left (concat errs)
 
 toAuthoredActivity :: (AddedList -> Int -> AmountFrom) -> ActivityInput -> Either [Text] AuthoredActivity
-toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries) of
-    (([], exchanges), Right stated) ->
+toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> AuthoredLine exchange (amountFrom list i)) <$> line | ((list, i), line) <- statedLines ai], entries, unplaced) of
+    (([], exchanges), Right stated, []) ->
         Right
             AuthoredActivity
-                { aaName = aiName ai
-                , aaLocation = aiLocation ai
+                { aaName = T.strip (aiName ai)
+                , aaLocation = T.strip (aiLocation ai)
                 , aaDescription = aiDescription ai
                 , aaProductName = aiProductName ai
                 , aaProductAmount = aiProductAmount ai
@@ -548,8 +548,12 @@ toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> Authore
                 , aaExchanges = exchanges
                 , aaEntries = stated
                 }
-    ((errs, _), stated) -> Left (map here (concat errs <> fromLeft [] stated))
+    ((errs, _), stated, blank) -> Left (map here (blank <> concat errs <> fromLeft [] stated))
   where
+    -- Judged and stripped here, as an edit of the two is, and not beside the
+    -- other checks: a journal written before this one is replayed as it is.
+    unplaced :: [Text]
+    unplaced = ["an activity's location cannot be blank" | T.null (T.strip (aiLocation ai))]
     entries :: Either [Text] [ActivityEntry]
     entries =
         toEntries
