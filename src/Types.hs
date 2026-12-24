@@ -1851,19 +1851,30 @@ classificationMatches ClassificationFilter{clfSystem = sys, clfValue = want, clf
         Nothing -> False
         Just have -> valueMatches match want have
 
-{- | A filter written @System=Value@, with an optional @:exact@ or
-@:starts-with@ after the value; anything else after it reads as @contains@.
-Nothing without an @=@.
+{- | A filter written @System=Value@, with an optional mode after a last colon,
+@contains@ when there is none. Another word after a colon belongs to the value,
+since many classification codes are written @01.1:Growing of crops@. A negation
+is refused: these filters only keep.
 -}
-parseSystemValue :: Text -> Maybe ClassificationFilter
-parseSystemValue raw =
-    let (sys, rest) = T.breakOn "=" raw
-        (val, mode) = T.breakOn ":" (T.drop 1 rest)
-        match = case T.drop 1 mode of
-            "exact" -> MatchExact
-            "starts-with" -> MatchPrefix
-            _ -> MatchContains
-     in if T.null rest then Nothing else Just ClassificationFilter{clfSystem = T.strip sys, clfValue = T.strip val, clfMatch = match}
+readSystemValue :: Text -> Either Text ClassificationFilter
+readSystemValue raw = case T.breakOn "=" raw of
+    (sys, rest) | T.null rest || T.null (T.strip sys) -> Left (written <> "got '" <> raw <> "'.")
+    (sys, rest) -> do
+        (value, match) <- moded (T.drop 1 rest)
+        pure ClassificationFilter{clfSystem = T.strip sys, clfValue = T.strip value, clfMatch = match}
+  where
+    moded :: Text -> Either Text (Text, ClassificationMatch)
+    moded stated = case T.breakOnEnd ":" stated of
+        (before, word)
+            | not (T.null before)
+            , Right mode <- readClassificationMode (T.strip word) ->
+                case mode of
+                    Including match -> Right (T.dropEnd 1 before, match)
+                    Excluding _ -> Left (written <> "'" <> word <> "' leaves out, which it cannot do.")
+        _ -> Right (stated, MatchContains)
+
+    written :: Text
+    written = "Each filter_classification is System=Value, with :exact or :starts-with after it if need be: "
 
 -- | Whether one classification value answers a filter's, case-blind.
 valueMatches :: ClassificationMatch -> Text -> Text -> Bool

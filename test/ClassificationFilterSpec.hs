@@ -55,6 +55,7 @@ import SharedSolver (createSharedSolver)
 import Types (
     Activity (..),
     BuildInputs (..),
+    ClassificationFilter (..),
     ClassificationMatch (..),
     Database (..),
     Exchange (..),
@@ -79,6 +80,7 @@ import Types (
     noQualityRating,
     packExchanges,
     processIdToText,
+    readSystemValue,
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
@@ -127,10 +129,21 @@ spec = describe "classification filter match mode" $ do
             elsewhere <- tool manager [] "search_activities" [("exclude_location", toJSON ["FR" :: Text])]
             answerAt ["total"] elsewhere `shouldBe` Just (count activityTotal)
 
+        it "refuses half a classification, through search, supply chain and consumers" $ do
+            (manager, db) <- loadedFixture
+            root <- processOf db rootU
+            supplier <- processOf db supplierU
+            forM_ [("search_activities", []), ("get_supply_chain", [("process_id", String root)]), ("get_consumers", [("process_id", String supplier)])] $ \(name, extra) ->
+                forM_ [("classification", String "category"), ("classification_value", String "food")] $ \half -> do
+                    reply <- tool manager [] name (half : extra)
+                    refusalOf reply `shouldBe` Just "Give classification and classification_value together."
+
         it "refuses the single classification and the list together" $ do
             (manager, _) <- loadedFixture
             reply <- tool manager [] "search_activities" (singleClassification (Just "contains") ++ [("classifications", listedClassifications [("food", "not-exact")])])
             refusalOf reply `shouldSatisfy` maybe False (T.isInfixOf "classifications")
+            matched <- tool manager [] "search_activities" [("classification_match", String "not-contains"), ("classifications", listedClassifications [("food", "contains")])]
+            refusalOf matched `shouldSatisfy` maybe False (T.isInfixOf "classifications")
 
         it "refuses an unknown classification_match and names the four" $ do
             (manager, db) <- loadedFixture
@@ -151,8 +164,22 @@ spec = describe "classification filter match mode" $ do
                 search <- tool manager [preset] "search_activities" [("preset", String "p")]
                 answerAt ["total"] search `shouldBe` Just (count n)
 
-    describe "aggregate filter_classification, on MCP and REST" $
-        forM_ [("category=food:exact", 1), ("category=food", 2), ("category=food:equals", 2)] $ \(raw, n) ->
+    describe "aggregate filter_classification, on MCP and REST" $ do
+        forM_ ["food", "=food", "category=food:not-exact"] $ \raw ->
+            it ("refuses " <> show raw) $ do
+                (manager, db) <- loadedFixture
+                root <- processOf db rootU
+                mcp <- tool manager [] "aggregate" [("process_id", String root), ("scope", String "supply_chain"), ("filter_classification", toJSON [raw])]
+                refusalOf mcp `shouldSatisfy` maybe False (T.isInfixOf "System=Value")
+                rest <-
+                    runRest manager $
+                        getActivityAggregate fixtureName root (Just "supply_chain") Nothing Nothing Nothing Nothing Nothing Nothing [raw] Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+                either (Just . errHTTPCode) (const Nothing) rest `shouldBe` Just 400
+
+        it "keeps a colon that no mode follows in the value" $
+            readSystemValue "CPC=01.1:Growing of crops" `shouldBe` Right (ClassificationFilter "CPC" "01.1:Growing of crops" MatchContains)
+
+        forM_ [("category=food:exact", 1), ("category=food", 2), ("category=food:equals", 1), ("category=food:EXACT", 1), ("category=food: exact", 1)] $ \(raw, n) ->
             it (show raw <> " counts " <> show n) $ do
                 (manager, db) <- loadedFixture
                 root <- processOf db rootU
@@ -180,10 +207,11 @@ spec = describe "classification filter match mode" $ do
             rest <- runRest manager (searchREST ["category"] ["food"] [])
             fmap srTotal rest `shouldBe` Right 2
 
-        it "pairs systems with values up to the shorter list" $ do
+        it "refuses a classification without its value, a value without its classification, and a mode too many" $ do
             (manager, _) <- loadedFixture
-            rest <- runRest manager (searchREST ["category", "category"] ["food"] ["exact"])
-            fmap srTotal rest `shouldBe` Right 1
+            forM_ [(["category", "category"], ["food"], ["exact"]), (["category"], [], ["exact"]), ([], ["food"], ["exact"]), (["category"], ["food"], ["exact", "not-exact"])] $ \(systems, values, modes) -> do
+                rest <- runRest manager (searchREST systems values modes)
+                either (Just . errHTTPCode) (const Nothing) rest `shouldBe` Just 400
 
         -- Five processes: the three classified ones, a supplier and a root that are not.
         forM_ [(["not-contains"], 3), (["not-exact"], 4), (["NOT-EXACT"], 4)] $ \(modes, n) ->

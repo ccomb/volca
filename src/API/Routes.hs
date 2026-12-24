@@ -2120,6 +2120,8 @@ mergeClassFilters ::
     Either Text ClassificationFilters
 mergeClassFilters presets presetParam systems values modes = do
     fromPreset <- Config.expandClassificationPreset presets presetParam
+    when (length systems /= length values || (not (null systems) && length modes > length systems)) $
+        Left "Give one classification-value for each classification, and at most one classification-mode."
     explicit <- splitByMode <$> sequence (zipWith3 modeled systems values (modes ++ repeat "contains"))
     pure explicit{cfKept = fromPreset ++ cfKept explicit}
   where
@@ -3163,9 +3165,9 @@ getActivityAggregate dbName processId scopeParam isInputParam maxDepthParam fnam
         Just msg -> throwError err400{errBody = BSL.fromStrict (T.encodeUtf8 msg)}
         Nothing -> return ()
     presetFilters <- either badRequest pure (Config.expandClassificationPreset presets presetParam)
+    explicitFilters <- either badRequest pure (traverse readSystemValue fclassParams)
     refusing <- liftIO (DM.refusingDatabases dbManager ReadInventory)
-    let explicitFilters = mapMaybe parseSystemValue fclassParams
-        params =
+    let params =
             Agg.AggregateParams
                 { Agg.apScope = scope
                 , Agg.apIsInput = isInputParam
