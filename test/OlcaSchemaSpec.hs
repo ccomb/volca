@@ -123,13 +123,22 @@ spec = do
                 `shouldBe` Left "factor 2 (Methane): openLCA: missing required field 'value'"
             -- Read as no location, it would count everywhere.
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"@id\":\"x\"}}")
-                `shouldBe` Left "factor 2 (Methane): openLCA: its location has neither code nor name"
+                `shouldBe` Left "factor 2 (Methane): openLCA: its location has no code or name"
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":\"FR\"}")
                 `shouldBe` Left "factor 2 (Methane): openLCA: field 'location' is not an object"
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"name\":5}}")
                 `shouldBe` Left "factor 2 (Methane): in its location, openLCA: field 'name' is not a string"
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"code\":\"FR\",\"name\":5}}") `shouldBe` Right [1, 2]
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":null}") `shouldBe` Right [1, 2]
+            -- Read as no unit, it would count grams as kilograms.
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"unit\":{\"@id\":\"x\"}}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: its unit has no name"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"unit\":\"g\"}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: field 'unit' is not an object"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"unit\":null}") `shouldBe` Right [1, 2]
+            -- Read as none, it would leave the sign of the factor to the flow's category.
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"direction\":\"Sideways\"}")
+                `shouldBe` Left "factor 2 (Methane): openLCA: direction 'Sideways' is neither INPUT nor OUTPUT"
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\",\"cas\":74828}}")
                 `shouldBe` Left "factor 2 (Methane): openLCA: field 'cas' is not a string"
             factorValues (second "{\"value\":2}") `shouldBe` Left "factor 2 names no flow"
@@ -248,6 +257,10 @@ spec = do
         it "falls back to the document-level direction when the path says nothing" $
             factorDirections (directionDoc "\"direction\":\"INPUT\"," "" "water")
                 `shouldBe` Right [Input]
+
+        it "refuses a document-level direction that is neither, which would leave the factors their sign" $
+            factorDirections (directionDoc "\"direction\":\"Sideways\"," "" "water")
+                `shouldBe` Left "openLCA: direction 'Sideways' is neither INPUT nor OUTPUT"
 
         it "a resource category path beats the document-level direction" $
             factorDirections (directionDoc "\"direction\":\"OUTPUT\"," "" "resource/land")

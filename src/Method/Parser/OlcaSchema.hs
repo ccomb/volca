@@ -76,6 +76,8 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Either (partitionEithers)
 import Data.Foldable (fold)
 import Data.List (find, intercalate, sort)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import Data.Scientific (toRealFloat)
@@ -135,7 +137,7 @@ parseOlcaImpactCategoryBytes bytes = do
             let mid = parseUuidField o "@id"
                 description = lookupText o "description"
                 unit = fromMaybe "" (lookupText o "referenceUnitName" <|> lookupText o "refUnit")
-                docDirection = parseDirection =<< lookupText o "direction"
+            docDirection <- directionIn o
             factors <- allRead . zipWith (parseImpactFactor docDirection) [1 ..] =<< listIn o "impactFactors"
             Right
                 Method
@@ -270,12 +272,11 @@ parseImpactFactor docDirection position (Object o)
         first (("factor " <> show position <> " (" <> T.unpack flowName <> "): ") <>) $ do
             value <- numberField o "value" >>= maybe (Left "openLCA: missing required field 'value'") Right
             flowCas <- foldMap readCas <$> textField flow "cas"
-            loc <- factorLocation o
+            loc <- namedReference o "location" ("code" :| ["name"])
+            unitName <- fromMaybe "" <$> namedReference o "unit" ("name" :| [])
+            stated <- directionIn o
             let flowUuid = fromMaybe (synthFlowId flowName) (parseUuidField flow "@id")
-                unitName = case objectField o "unit" of
-                    Just u -> fromMaybe "" (lookupText u "name")
-                    Nothing -> ""
-                direction = factorDirection docDirection o flow
+                direction = factorDirection stated flow docDirection
                 {- A category with a direction counts the flows on the other side against
                 it, whatever the sign written: that is how openLCA's water use credits the
                 water a process gives back while every factor in the file is positive. -}
@@ -296,18 +297,20 @@ parseImpactFactor docDirection position (Object o)
                     }
 parseImpactFactor _ position _ = Left ("factor " <> show position <> " names no flow")
 
-{- | Where a factor applies, everywhere when it states no location. One that
-states a location without naming it is refused: it would count everywhere.
+{- | What names the thing a factor points at, its location or its unit: the
+first of the given fields it fills, or nothing when the factor points at none.
+One that points without naming is refused: a location left out would make the
+factor count everywhere, and a unit left out would count grams as kilograms.
 -}
-factorLocation :: KM.KeyMap Value -> Either String (Maybe Text)
-factorLocation factor = case KM.lookup "location" factor of
-    Just (Object l) -> stated l "code" >>= maybe (stated l "name") (Right . Just) >>= maybe (Left "openLCA: its location has neither code nor name") (Right . Just)
+namedReference :: KM.KeyMap Value -> Text -> NonEmpty Text -> Either String (Maybe Text)
+namedReference factor k names = case KM.lookup (K.fromText k) factor of
+    Just (Object pointed) -> foldr (named pointed) (Left ("openLCA: its " <> T.unpack k <> " has no " <> T.unpack (T.intercalate " or " (NE.toList names)))) names
     Just Null -> Right Nothing
-    Just _ -> Left "openLCA: field 'location' is not an object"
+    Just _ -> Left ("openLCA: field '" <> T.unpack k <> "' is not an object")
     Nothing -> Right Nothing
   where
-    stated :: KM.KeyMap Value -> Text -> Either String (Maybe Text)
-    stated location = first ("in its location, " <>) . textField location
+    named :: KM.KeyMap Value -> Text -> Either String (Maybe Text) -> Either String (Maybe Text)
+    named pointed name otherwise' = first (("in its " <> T.unpack k <> ", ") <>) (textField pointed name) >>= maybe otherwise' (Right . Just)
 
 {- | Turn the flow's category path into a 'Compartment'. The path is
 slash-separated: after dropping the @Elementary flows@ root that openLCA's
@@ -364,12 +367,13 @@ categoryPath flow =
    nothing either way;
 4. 'Output', since the vast majority of environmental CFs are emissions.
 -}
-factorDirection :: Maybe FlowDirection -> KM.KeyMap Value -> KM.KeyMap Value -> FlowDirection
-factorDirection docDirection factor flow =
-    fromMaybe Output (explicit <|> fromCategory <|> docDirection)
-  where
-    explicit = parseDirection =<< lookupText factor "direction"
-    fromCategory = pathDirection =<< categoryPath flow
+factorDirection :: Maybe FlowDirection -> KM.KeyMap Value -> Maybe FlowDirection -> FlowDirection
+factorDirection stated flow docDirection =
+    fromMaybe Output (stated <|> (pathDirection =<< categoryPath flow) <|> docDirection)
+
+-- | The direction an object states, if it states one; another word than the olca enum's is refused.
+directionIn :: KM.KeyMap Value -> Either String (Maybe FlowDirection)
+directionIn o = textField o "direction" >>= traverse (\t -> maybe (Left ("openLCA: direction '" <> T.unpack t <> "' is neither INPUT nor OUTPUT")) Right (parseDirection t))
 
 -- | The direction a category path implies; 'Nothing' when it says nothing.
 pathDirection :: Text -> Maybe FlowDirection
