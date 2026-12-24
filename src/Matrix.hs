@@ -81,10 +81,11 @@ newtype Demand = Demand {unDemand :: Vector}
 -- | Final inventory vector mapping biosphere flow UUIDs to quantities.
 type Inventory = M.Map UUID Double
 
-{- | Demand a consumer DB places on one supplier, stated in the consumer's
-exchange unit (for cross-DB unit conversion).
+{- | Demand a consumer DB places on each supplier, by the unit the exchanges
+ask in: two exchanges can ask one supplier in two units, and only
+'depDemandsToVector' has the conversions to add them.
 -}
-type SupplierDemands = M.Map ProcessRef StatedAmount
+type SupplierDemands = M.Map ProcessRef (M.Map Text Double)
 
 -- | Per-dependency-DB supplier demands, keyed by source database name.
 type DepDemands = M.Map Text SupplierDemands
@@ -358,10 +359,9 @@ accumulateDepDemands db = accumulateDepDemandsWith db []
 synthesized 'CrossDBLink' records (e.g. virtual links emitted by a
 what-if substitution that re-routes a consumer to a dep-DB supplier).
 Negative 'cdlCoefficient' is allowed: it cancels a static link at the
-same supplier key because the inner 'M.unionWith mergeEntry' sums
-amounts. A 0-net entry remains in the map and becomes a zero in
-'depDemandsToVector' – silently dropped is never correct (it would
-hide a bug); a zero is.
+same supplier and unit because the inner 'M.unionWith' sums amounts. A 0-net
+entry remains in the map and becomes a zero in 'depDemandsToVector' –
+silently dropped is never correct (it would hide a bug); a zero is.
 -}
 accumulateDepDemandsWith ::
     Database ->
@@ -380,22 +380,15 @@ accumulateDepDemandsWith db extraLinks scalingVec =
                     consumerScale = scalingVec U.! consumerIdx
                     demand = cdlCoefficient link * consumerScale / normFactor
                     supplierKey = linkSupplier link
-                    entry = StatedAmount{saUnit = cdlExchangeUnit link, saAmount = demand}
+                    entry = M.singleton (cdlExchangeUnit link) demand
                  in if demand == 0
                         then acc
                         else
                             M.insertWith
-                                (M.unionWith mergeEntry)
+                                (M.unionWith (M.unionWith (+)))
                                 (cdlSourceDatabase link)
                                 (M.singleton supplierKey entry)
                                 acc
-    -- Two links hitting the same supplier should share the same exchange unit
-    -- (it's the supplier's product, and the loader converts each line into
-    -- that product's unit). Keep the first; conversion will catch any
-    -- inconsistency because depDemandsToVector converts exchangeUnit →
-    -- supplierRefUnit per entry.
-    mergeEntry :: StatedAmount -> StatedAmount -> StatedAmount
-    mergeEntry new old = new{saAmount = saAmount new + saAmount old}
 
 {- | A link's consumer in its own database, and the factor its matrix column
 is normalized by: what one unit of the consumer takes from the supplier is the
@@ -445,7 +438,7 @@ depDemandsToVector ::
     SupplierDemands ->
     Either Text Demand
 depDemandsToVector unitConfig depDbName depDb demands = do
-    converted <- traverse convertEntry (M.toList demands)
+    converted <- traverse convertEntry [(supplier, StatedAmount unit amount) | (supplier, byUnit) <- M.toList demands, (unit, amount) <- M.toList byUnit]
     let n = fromIntegral (dbActivityCount depDb) :: Int
         entries = catMaybes converted
     Right $ Demand $ U.accum (+) (U.replicate n 0.0) entries

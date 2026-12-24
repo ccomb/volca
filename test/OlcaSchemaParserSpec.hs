@@ -338,6 +338,12 @@ spec = beforeAll loaded $ describe "an openLCA package read into a database" $ d
         heat <- inventoryOf db cogenF heatF
         heat `carriesOnly` [(co2F, 0.303), (oreF, 0.03)]
 
+    it "says a formula thirty times a tiny stored value disagrees with the file" $ \_ -> do
+        pkg <- readFixture
+        let tiny = editing cogenF (\p -> p{prFactors = map (\f -> if P.afMethod f == Physical && P.afProduct f == Just heatF then f{afValue = 1e-11, afFormula = Just "3e-10"} else f) (prFactors p)}) pkg
+        b <- built tiny
+        length [what | Divergent what <- builtNotices b, "cogeneration, physical" `T.isPrefixOf` what] `shouldBe` 1
+
     it "keeps a default provider the package does not hold" $ \_ -> do
         pkg <- readFixture
         let elsewhere = uid' 999
