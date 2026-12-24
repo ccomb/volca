@@ -33,7 +33,6 @@ import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
-import Control.Monad (void)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
@@ -827,7 +826,7 @@ apiRequest mgr rc reqMethod path mBody = do
 
 -- | Whether a server answers at that address, be it to ask for a password, or why none does.
 serverAnswers :: Manager -> RemoteConfig -> IO (Either String ())
-serverAnswers mgr rc = bimap (formatHttpError (rcBaseUrl rc)) void <$> try (parseRequest (rcBaseUrl rc ++ "/api/v1/db") >>= (`httpNoBody` mgr))
+serverAnswers mgr rc = bimap (formatHttpError (rcBaseUrl rc)) (const ()) <$> try (parseRequest (rcBaseUrl rc ++ "/api/v1/db") >>= (`httpNoBody` mgr))
 
 -- | Format HTTP exceptions into user-friendly messages
 formatHttpError :: String -> HttpException -> String
