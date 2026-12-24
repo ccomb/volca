@@ -1049,7 +1049,7 @@ judgeWrite _ _ _ [] =
     -- Committing re-serializes the whole database and rebuilds its solver;
     -- an empty batch would pay all of that to write nothing.
     pure (Left (Malformed ["The batch is empty: there is nothing to write."]))
-judgeWrite manager dbName verb authored =
+judgeWrite manager dbName verb stated =
     getDatabase manager dbName >>= \case
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded
@@ -1063,6 +1063,13 @@ judgeWrite manager dbName verb authored =
                     required
                     JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved) <> concat (zipWith (staleRating (ldDatabase loaded)) authored resolved)) <$> operation resolved
   where
+    -- A new process is named without the spaces around what was typed: they
+    -- would hide its place from the factors and make another identity. One
+    -- rewritten keeps the texts its identity was made from.
+    authored :: [AuthoredActivity]
+    authored = case verb of
+        CreateActivities -> [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProductName = T.strip (aaProductName a)} | a <- stated]
+        ReplaceActivity _ -> stated
     nothingToErase :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
     nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` fromMaybe (riActivity insert) (held db insert)) (aaEntries activity))
     -- A replace keeps the quality rating, as it keeps the edition, but the rating judged the inventory it rewrites.
