@@ -12,10 +12,9 @@ equivalence classes (connected components / transitive closure) – the "set of
 sets" that unifies a substance's many names across nomenclatures (ILCD,
 ecoinvent, SimaPro, BAFU).
 
-Identity is currently resolved by name pairs (see "SynonymDB"). The typed,
-provenanced edge layer (Subsumes / ProxyFor split-ratios, and CAS/UUID anchor
-nodes that fuse a substance's names across sources) builds on top of this
-closure primitive – none of which changes the primitive itself.
+Identity is resolved by name pairs (see "SynonymDB"), which is what the closure
+serves. The typed edges below do not go through it: a score reads the few that
+'edgesWithoutEffect' leaves out, each on its own.
 -}
 module SubstanceRegistry (
     -- * Closure primitive
@@ -123,10 +122,8 @@ newtype SourceId = SourceId Text
     deriving (Eq, Ord, Show)
 
 {- | How a source identifies a substance occurrence. CAS and UUID are /global/
-anchors – the same value from any source is the same node, which is exactly what
-makes the CAS bridge fall out of closure for free (two flows sharing a CAS share
-the node, no edge needed). A bare name collides across sources, so 'ByName' is
-scoped by its 'SourceId'.
+anchors: the same value from any source is the same substance. A bare name
+collides across sources, so 'ByName' is scoped by its 'SourceId'.
 -}
 data SubstanceKey
     = ByCAS !CASNumber

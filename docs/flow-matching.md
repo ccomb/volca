@@ -164,8 +164,8 @@ The table of substances the configuration may name (`substance-edges`) gives a
 flow that states no CAS number the one its name is bound to. It leaves a wrong
 text in place: that one is corrected by hand. Its `proxyfor` rows lend a factor
 to another flow. Its `subsumes` and `distinctfrom` rows, and a `sameas` row
-between two names, are read but change no result: startup counts them in a
-warning.
+that does not tie a name to a CAS number, are read but change no result:
+startup counts them in a warning.
 
 The line's side follows the same rule. A factor meets a flow, and a proxy edge
 of the substance table, by its CAS number read as a number: a padded

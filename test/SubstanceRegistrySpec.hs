@@ -1,5 +1,6 @@
 module SubstanceRegistrySpec (spec) where
 
+import Control.Monad (void)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.Either (isLeft)
@@ -7,9 +8,13 @@ import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.UUID (nil)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (casNumber)
+import TestHelpers (casNumber, logOf)
 
+import Config (Config (..), defaultConfig)
+import Database.Manager (CachePolicy (..), initDatabaseManager)
 import SubstanceRegistry (
     CASNumber,
     Cas (..),
@@ -206,6 +211,13 @@ spec = do
                 proxy = SubstanceEdge (cas "1336-36-3") (nm "jrc" "pcb") (ProxyFor (ConversionFactor 0.5))
             edgesWithoutEffect [subsumes, distinct, twoNames, proxy, sameAs (nm "a" "x") (cas "124-38-9"), sameAs (cas "124-38-9") (nm "a" "x")]
                 `shouldBe` [subsumes, distinct, twoNames]
+
+        it "are counted in the log at startup, where the interface shows it" $
+            withSystemTempDirectory "volca-edges" $ \tmp -> do
+                let table = tmp </> "edges.csv"
+                BLC.writeFile table (edgesCsv "name,a,lead,cas,,7439-92-1,sameas,\nname,a,lead,name,b,plomb,distinctfrom,\n")
+                said <- logOf table (void (initDatabaseManager defaultConfig{cfgSubstanceEdges = Just table} NoCache))
+                said `shouldBe` ["[WARN] " ++ table ++ ": 1 of its rows change no result: only proxyfor rows, and sameas rows between a name and a cas, are used"]
 
     describe "casBindingsFromEdges" $ do
         let bindings = fst . casBindingsFromEdges
