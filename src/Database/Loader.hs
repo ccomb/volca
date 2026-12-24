@@ -791,6 +791,9 @@ History of manual bumps:
      share that does not read is refused, where the number was cut to its
      digits or taken for zero and the direction for an output. Nothing changes
      type.
+- 124: a line whose flow reference is no UUID is a flow by the text written,
+     where they all were one flow, bought from whichever process made it.
+     Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -798,7 +801,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 123
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 124
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.
