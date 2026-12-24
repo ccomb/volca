@@ -71,10 +71,10 @@ spec = describe "BrightwayExcel.Parser" $ do
             let xml =
                     "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">"
                         <> "<sheetData><row r=\"1\">"
-                        <> "<c r=\"A1\" t=\"inlineStr\"><is><t>furnace &gt;100kW &amp; up</t></is></c>"
+                        <> "<c r=\"A1\" t=\"inlineStr\"><is><t>furnace &gt;100kW &amp; &quot;up&quot;</t></is></c>"
                         <> "</row></sheetData></worksheet>"
             case parseSheetXml Nothing (TE.encodeUtf8 xml) of
-                Right [row] -> M.lookup 0 row `shouldBe` Just (CellText "furnace >100kW & up")
+                Right [row] -> M.lookup 0 row `shouldBe` Just (CellText "furnace >100kW & \"up\"")
                 other -> expectationFailure ("unexpected parse: " <> show other)
         it "addresses cells by column reference, skipping gaps" $ do
             let xml =

@@ -71,7 +71,7 @@ import qualified Data.UUID.V5 as UUID5
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportFormulas (Exported, ProcessExport (..), Scaled (..), Written (..), carryingDatabaseParameters, exportFormulas, frozenWarnings, processExport)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
-import EcoSpold.Common (Period (..), deducedPriceProperty, joinParts, showFFloatTrim, statedPeriod)
+import EcoSpold.Common (Period (..), deducedPriceProperty, escapeXml, escapeXmlAttr, joinParts, showFFloatTrim, statedPeriod)
 import qualified Expr
 import SubstanceRegistry (casText, validCas)
 import Types
@@ -330,7 +330,7 @@ renderActivity meta env model act =
 generatorComment :: VolatileMeta -> [Text]
 generatorComment meta = case vmGenerator meta of
     Nothing -> []
-    Just g -> ["  <!-- generator: " <> escapeText g <> " -->"]
+    Just g -> ["  <!-- generator: " <> escapeXml g <> " -->"]
 
 {- | The @\<activity\>@ opening element. We do not have the source's raw
 @id@/@activityNameId@ strings on 'Activity' (the parser keeps UUIDs in the
@@ -341,7 +341,7 @@ re-emitted from 'activityNativeType' when present.
 renderActivityElem :: Activity -> [Text]
 renderActivityElem act =
     [ "      <activity" <> activityTypeAttrs (activityNativeType act) <> ">"
-    , "        <activityName xml:lang=\"en\">" <> escapeText (activityName act) <> "</activityName>"
+    , "        <activityName xml:lang=\"en\">" <> escapeXml (activityName act) <> "</activityName>"
     ]
         ++ textElement "includedActivitiesStart" (joinParts "\n" [sectionText includedActivitiesLabel act, sectionText includedProcessesLabel act])
         ++ renderGeneralComment (commentParagraphs hasField act)
@@ -353,13 +353,13 @@ hasField section = docLabel section `elem` [includedActivitiesLabel, includedPro
 
 -- | An element holding a text in English, none for no text.
 textElement :: Text -> Text -> [Text]
-textElement name text = [indent 8 <> "<" <> name <> " xml:lang=\"en\">" <> escapeText text <> "</" <> name <> ">" | not (T.null text)]
+textElement name text = [indent 8 <> "<" <> name <> " xml:lang=\"en\">" <> escapeXml text <> "</" <> name <> ">" | not (T.null text)]
 
 -- | The comment of a metadata element, none for no text.
 commentElement :: Text -> [Text]
 commentElement text
     | T.null text = []
-    | otherwise = ["        <comment>", "          <text xml:lang=\"en\" index=\"1\">" <> escapeText text <> "</text>", "        </comment>"]
+    | otherwise = ["        <comment>", "          <text xml:lang=\"en\" index=\"1\">" <> escapeXml text <> "</text>", "        </comment>"]
 
 {- | Re-emit the ecospold2 @activityType@/@specialActivityType@ attributes from
 the captured native type. Only 'EcoSpoldActivityType' carries them; the SimaPro
@@ -384,7 +384,7 @@ renderGeneralComment :: [Text] -> [Text]
 renderGeneralComment [] = []
 renderGeneralComment paras =
     ["        <generalComment>"]
-        ++ [ "          <text xml:lang=\"en\" index=\"" <> intText i <> "\">" <> escapeText p <> "</text>"
+        ++ [ "          <text xml:lang=\"en\" index=\"" <> intText i <> "\">" <> escapeXml p <> "</text>"
            | (i, p) <- zip [0 :: Int ..] paras
            ]
         ++ ["        </generalComment>"]
@@ -403,7 +403,7 @@ renderClassifications =
 renderGeography :: Text -> Text -> [Text]
 renderGeography loc text =
     [ "      <geography>"
-    , "        <shortname xml:lang=\"en\">" <> escapeText loc <> "</shortname>"
+    , "        <shortname xml:lang=\"en\">" <> escapeXml loc <> "</shortname>"
     ]
         ++ commentElement text
         ++ ["      </geography>"]
@@ -493,8 +493,8 @@ lineFormula pe i ex = LineFormula{lfName = name, lfRelation = if isJust name && 
 -- | The @variableName@, @mathematicalRelation@ and @isCalculatedAmount@ attributes of a line.
 formulaAttrs :: LineFormula -> Text
 formulaAttrs lf =
-    maybe "" (\n -> " variableName=\"" <> escapeAttr n <> "\"") (lfName lf)
-        <> maybe "" (\r -> " mathematicalRelation=\"" <> escapeAttr r <> "\" isCalculatedAmount=\"true\"") (lfRelation lf)
+    maybe "" (\n -> " variableName=\"" <> escapeXmlAttr n <> "\"") (lfName lf)
+        <> maybe "" (\r -> " mathematicalRelation=\"" <> escapeXmlAttr r <> "\" isCalculatedAmount=\"true\"") (lfRelation lf)
 
 -- | Render a single exchange to its XML lines.
 renderExchange :: ResolveEnv -> LineFormula -> Exchange -> [Text]
@@ -530,7 +530,7 @@ renderParameter activity (name, (parameter, written)) = case amount of
         [ "      <parameter parameterId=\""
             <> UUID.toText (UUID5.generateNamed activity (BS.unpack (TE.encodeUtf8 name)))
             <> "\" variableName=\""
-            <> escapeAttr name
+            <> escapeXmlAttr name
             <> "\" amount=\""
             <> doubleAttr value
             <> "\""
@@ -550,7 +550,7 @@ renderParameter activity (name, (parameter, written)) = case amount of
 
     relation :: Text
     relation = case written of
-        WrittenFormula f -> " mathematicalRelation=\"" <> escapeAttr f <> "\" isCalculatedAmount=\"true\""
+        WrittenFormula f -> " mathematicalRelation=\"" <> escapeXmlAttr f <> "\" isCalculatedAmount=\"true\""
         WrittenValue{} -> ""
 
     spread :: Maybe Uncertainty
@@ -673,13 +673,13 @@ renderBiosphere env lf ex =
     flowId = bioFlowId ex
     justName f = let n = bfName f in if T.null n then Nothing else Just n
     casAttr = case reBioFlow env flowId >>= validCas . bfCAS of
-        Just cas -> " casNumber=\"" <> escapeAttr (casText cas) <> "\""
+        Just cas -> " casNumber=\"" <> escapeXmlAttr (casText cas) <> "\""
         Nothing -> ""
     openTag =
         "      <elementaryExchange elementaryExchangeId=\""
-            <> escapeAttr (UUID.toText flowId)
+            <> escapeXmlAttr (UUID.toText flowId)
             <> "\" unitId=\""
-            <> escapeAttr (UUID.toText (bioUnitId ex))
+            <> escapeXmlAttr (UUID.toText (bioUnitId ex))
             <> "\" amount=\""
             <> doubleAttr (bioAmount ex)
             <> "\""
@@ -741,9 +741,9 @@ intermediateExchange line =
   where
     openTag =
         "      <intermediateExchange intermediateExchangeId=\""
-            <> escapeAttr (UUID.toText (ilFlow line))
+            <> escapeXmlAttr (UUID.toText (ilFlow line))
             <> "\" unitId=\""
-            <> escapeAttr (UUID.toText (ilUnit line))
+            <> escapeXmlAttr (UUID.toText (ilUnit line))
             <> "\" amount=\""
             <> doubleAttr (ilAmount line)
             <> "\""
@@ -751,7 +751,7 @@ intermediateExchange line =
             <> formulaAttrs (ilFormula line)
             <> ">"
     linkAttr
-        | Just linked <- ilLink line = " activityLinkId=\"" <> escapeAttr (UUID.toText linked) <> "\""
+        | Just linked <- ilLink line = " activityLinkId=\"" <> escapeXmlAttr (UUID.toText linked) <> "\""
         | otherwise = ""
 
 -- ============================================================================
@@ -766,17 +766,17 @@ outputGroupLine g = "        <outputGroup>" <> g <> "</outputGroup>"
 
 -- | @\<name\>@ line at the given indent, omitted when no name resolved.
 nameLine :: Int -> Maybe Text -> [Text]
-nameLine ind = maybe [] (\n -> [indent ind <> "<name xml:lang=\"en\">" <> escapeText n <> "</name>"])
+nameLine ind = maybe [] (\n -> [indent ind <> "<name xml:lang=\"en\">" <> escapeXml n <> "</name>"])
 
 -- | @\<unitName\>@ line, omitted when no unit resolved.
 unitNameLine :: Int -> Maybe Text -> [Text]
-unitNameLine ind = maybe [] (\u -> [indent ind <> "<unitName xml:lang=\"en\">" <> escapeText u <> "</unitName>"])
+unitNameLine ind = maybe [] (\u -> [indent ind <> "<unitName xml:lang=\"en\">" <> escapeXml u <> "</unitName>"])
 
 {- | @\<comment\>@ line for an exchange. The parser keeps only the English
 comment text, so we emit it verbatim under @xml:lang="en"@.
 -}
 commentLines :: Int -> Maybe Text -> [Text]
-commentLines ind = maybe [] (\c -> [indent ind <> "<comment xml:lang=\"en\">" <> escapeText c <> "</comment>"])
+commentLines ind = maybe [] (\c -> [indent ind <> "<comment xml:lang=\"en\">" <> escapeXml c <> "</comment>"])
 
 {- | The @\<property\>@ elements of an exchange, each per unit of its amount, as
 the parser reads them.
@@ -809,8 +809,8 @@ propertyLines props =
             <> "\" unitId=\""
             <> unitIdOf (saUnit stated)
             <> "\">"
-        , "          <name xml:lang=\"en\">" <> escapeText name <> "</name>"
-        , "          <unitName xml:lang=\"en\">" <> escapeText (saUnit stated) <> "</unitName>"
+        , "          <name xml:lang=\"en\">" <> escapeXml name <> "</name>"
+        , "          <unitName xml:lang=\"en\">" <> escapeXml (saUnit stated) <> "</unitName>"
         , "        </property>"
         ]
 
@@ -831,7 +831,7 @@ sort the unique synonym strings for a deterministic, round-trip-stable layout.
 -}
 synonymLines :: Int -> M.Map Text (S.Set Text) -> [Text]
 synonymLines ind syns =
-    [ indent ind <> "<synonym xml:lang=\"en\">" <> escapeText s <> "</synonym>"
+    [ indent ind <> "<synonym xml:lang=\"en\">" <> escapeXml s <> "</synonym>"
     | s <- S.toAscList (S.unions (M.elems syns))
     , not (T.null s)
     ]
@@ -842,11 +842,11 @@ parser expects. Omitted when the flow carries no compartment.
 compartmentBlock :: Maybe Compartment -> [Text]
 compartmentBlock Nothing = []
 compartmentBlock (Just (Compartment name mSub)) =
-    ["        <compartment>", "          <compartment xml:lang=\"en\">" <> escapeText (mediumText name) <> "</compartment>"]
+    ["        <compartment>", "          <compartment xml:lang=\"en\">" <> escapeXml (mediumText name) <> "</compartment>"]
         ++ subLine mSub
         ++ ["        </compartment>"]
   where
-    subLine = maybe [] (\s -> ["          <subcompartment xml:lang=\"en\">" <> escapeText s <> "</subcompartment>"])
+    subLine = maybe [] (\s -> ["          <subcompartment xml:lang=\"en\">" <> escapeXml s <> "</subcompartment>"])
 
 {- | @\<classification\>@ block tagging an exchange (used for waste). Emits the
 classificationSystem / classificationValue pair the parser reads.
@@ -855,8 +855,8 @@ classificationBlock :: Maybe (Text, Text) -> [Text]
 classificationBlock Nothing = []
 classificationBlock (Just (system, value)) =
     [ "        <classification>"
-    , "          <classificationSystem xml:lang=\"en\">" <> escapeText system <> "</classificationSystem>"
-    , "          <classificationValue xml:lang=\"en\">" <> escapeText value <> "</classificationValue>"
+    , "          <classificationSystem xml:lang=\"en\">" <> escapeXml system <> "</classificationSystem>"
+    , "          <classificationValue xml:lang=\"en\">" <> escapeXml value <> "</classificationValue>"
     , "        </classification>"
     ]
 
@@ -884,24 +884,3 @@ doubleAttr :: Double -> Text
 doubleAttr d
     | isNaN d || isInfinite d = T.pack (show d)
     | otherwise = T.pack (showFFloatTrim d)
-
--- | Escape the three XML predefined entities for element text content.
-escapeText :: Text -> Text
-escapeText =
-    T.replace "&" "&amp;"
-        >>> T.replace "<" "&lt;"
-        >>> T.replace ">" "&gt;"
-  where
-    (>>>) f g = g . f
-
-{- | Escape for a double-quoted attribute value: the text escapes plus the
-double quote. The parser's 'decodeXmlEntities' reverses all of these.
--}
-escapeAttr :: Text -> Text
-escapeAttr =
-    escapeText
-        >>> T.replace "\"" "&quot;"
-        >>> T.replace "\n" "&#10;"
-        >>> T.replace "\r" "&#13;"
-  where
-    (>>>) f g = g . f

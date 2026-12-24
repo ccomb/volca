@@ -40,7 +40,7 @@ import Test.Hspec
 import qualified Database as DB
 import Database.ExportNote (ExportNote (..), NoteLevel (..), noteLines)
 import Database.Loader (defaultLoadOptions, loadDatabaseWithLocationAliases)
-import EcoSpold.Common (ParsedDataset (..))
+import EcoSpold.Common (ParsedDataset (..), escapeXmlAttr)
 import EcoSpold.Parser1 (parseAllWithXeno)
 import EcoSpold.Writer1
 import qualified Matrix

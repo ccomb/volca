@@ -108,8 +108,6 @@ module ILCD.Writer (
     exportedFlows,
 
     -- * Pure helpers (exported for testing)
-    escapeXml,
-    escapeXmlAttr,
     formatDouble,
     ilcdProcessUUID,
     sharedActivityUUIDs,
@@ -150,7 +148,7 @@ import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), 
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
-import EcoSpold.Common (showFFloatTrim)
+import EcoSpold.Common (escapeXml, escapeXmlAttr, showFFloatTrim)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
 import ILCD.DataQualityRating (RatingWord (..), WrittenRating (..), ratingNamespace, ratingWord, writtenRatings)
@@ -2176,30 +2174,6 @@ attrOnlyOpen tag attrs = "        <" <> tag <> attrsText attrs <> ">"
 
 attrsText :: [(Text, Text)] -> Text
 attrsText = T.concat . map (\(k, v) -> " " <> k <> "=\"" <> escapeXmlAttr v <> "\"")
-
-{- | XML text-node escaping. Covers the three entities that matter in element
-content (@&@, @<@, @>@). The parser (Xeno SAX) un-escapes these, so escaping
-here keeps the round-trip faithful for names/comments containing @&@, @<@, etc.
--}
-escapeXml :: Text -> Text
-escapeXml =
-    T.replace ">" "&gt;"
-        . T.replace "<" "&lt;"
-        . T.replace "&" "&amp;"
-
-{- | Attribute-value escaping: the text entities, the quote characters, and the
-newline/carriage-return control characters. A raw @\\n@/@\\r@ inside an attribute
-value is normalised to a space by XML parsers, so encode it as a numeric
-character reference (matching the EcoSpold2 writer) to keep it verbatim across a
-round trip.
--}
-escapeXmlAttr :: Text -> Text
-escapeXmlAttr =
-    T.replace "\r" "&#13;"
-        . T.replace "\n" "&#10;"
-        . T.replace "'" "&apos;"
-        . T.replace "\"" "&quot;"
-        . escapeXml
 
 {- | Canonical 'Double' formatting via the shared 'showFFloatTrim' (fixed-point,
 never scientific), the exact inverse of 'Amount.readAmount': every finite amount

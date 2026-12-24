@@ -4,6 +4,8 @@
 -- | Common utilities shared between EcoSpold1 and EcoSpold2 parsers
 module EcoSpold.Common (
     bsToText,
+    escapeXml,
+    escapeXmlAttr,
     decodeXmlEntities,
     decodeXmlEntitiesFull,
     decodeNumericRefs,
@@ -96,6 +98,25 @@ data ParsedDataset = ParsedDataset
 -- | ByteString to Text conversion with UTF-8 decoding and XML entity decoding
 bsToText :: BS.ByteString -> Text
 bsToText = decodeXmlEntities . TE.decodeUtf8
+
+-- | Escape a text for the content of an XML element. @&@ goes first, so that the entities written here are not escaped again.
+escapeXml :: Text -> Text
+escapeXml =
+    T.replace ">" "&gt;"
+        . T.replace "<" "&lt;"
+        . T.replace "&" "&amp;"
+
+{- | Escape a text for the value of an XML attribute, which 'decodeXmlEntities'
+reads back. An XML reader turns a raw line break inside an attribute into a
+space, so line breaks are written as numeric references.
+-}
+escapeXmlAttr :: Text -> Text
+escapeXmlAttr =
+    T.replace "\r" "&#13;"
+        . T.replace "\n" "&#10;"
+        . T.replace "'" "&apos;"
+        . T.replace "\"" "&quot;"
+        . escapeXml
 
 {- | Decode the common XML entities Xeno (a fast SAX parser) leaves intact: the
 five named entities plus the line-feed/carriage-return numeric refs that appear

@@ -65,7 +65,8 @@ import qualified Data.Text.Encoding as TE
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 
-import ILCD.Writer (escapeXml, formatDouble)
+import EcoSpold.Common (escapeXml)
+import ILCD.Writer (formatDouble)
 import Method.FlowResolver (parseCompartment)
 import Method.Types
 import SubstanceRegistry (Cas, statedCas)
