@@ -168,7 +168,6 @@ unusable readWith collection factor = unit <|> medium
     medium = case mcfCompartment factor of
         Just compartment@(Compartment stated _ _)
             | mcfCompartment factor `notElem` map mcfCompartment held
-            , T.toCaseFold stated `notElem` knownTops
             , Compartment read' _ _ <- normalizeCompartment (swCompartments readWith) compartment
             , Left _ <- parseMedium read' ->
                 Just ("factor.compartment: '" <> stated <> "' is not a medium: write one of " <> T.intercalate ", " knownTops)
