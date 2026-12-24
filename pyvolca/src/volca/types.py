@@ -2941,6 +2941,9 @@ class ReducedModel:
     processes: list[dict]
     suppliers: list[dict]
     scoring_sets: list[dict]
+    scoring_errors: dict[str, str] = field(default_factory=dict)
+    """Why each scoring set of the collection absent from ``scoring_sets``
+    cannot be computed at the baseline scores (wire revision 159)."""
 
     @classmethod
     def from_json(cls, d: dict, process_id: str) -> "ReducedModel":
@@ -2954,6 +2957,7 @@ class ReducedModel:
             processes=d["processes"],
             suppliers=d["suppliers"],
             scoring_sets=d["scoringSets"],
+            scoring_errors=d.get("scoringErrors", {}),
         )
 
     def evaluate(self, values: Any) -> ModelScores:

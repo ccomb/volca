@@ -2367,7 +2367,8 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 158: the @scoringErrors@ of a score, which say why a scoring set of
+(revision 159: the @scoringErrors@ of a reduced model, as a score has them;
+revision 158: the @scoringErrors@ of a score, which say why a scoring set of
 the collection gives none;
 revision 157: a workbook of factors uploaded without @flows_from@ finds the
 database it was made for among several, and is refused when none is;
@@ -2759,7 +2760,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 158
+currentWireVersion = 159
 
 getVersion :: AppM Value
 getVersion = do
@@ -3295,12 +3296,13 @@ postReducedModel dbName processIdText collectionName mExcludeLT ReducedModelRequ
     atDefaults <- liftIO . Impact.withLongTermPolicy dbManager ltMode =<< solutionWithDeps dbName db solver root
     let frame = SupplierFrame{sfName = dbName, sfRootName = dbName, sfDatabase = db, sfSolver = solver, sfCollection = collectionName, sfMethods = methods, sfLongTerm = ltMode, sfRoot = atDefaults}
     baseline <- methodScores frame =<< checkedFor (activityName rootActivity) SeeDetailedScores atDefaults
+    ScoredSets{scComputed = computable, scFailed = failed} <- liftIO $ computeAllScoringSets scoringSets (M.fromList (zip (map methodName methods) baseline))
     factorsAt <- emissionFactors frame
     answered <- supplierAnswers frame (map (movingProcess . fst) moving) suppliers
     let modelFrame = ModelFrame{mfDatabase = db, mfScaling = reachedScaling (NE.head (SharedSolver.csScalings atDefaults)), mfSuppliers = M.fromList [(s, (i, saConversion a)) | (i, (s, a)) <- zip [0 ..] answered], mfFactors = factorsAt}
     either unprocessable pure $ do
         processes <- traverse (modelProcess modelFrame) moving
-        sets <- catMaybes <$> traverse (modelScoringSet methods) scoringSets
+        sets <- traverse (modelScoringSet methods . fst) computable
         parameters <- zipWithM (freeParameter db) names free
         pure
             ReducedModel
@@ -3312,6 +3314,7 @@ postReducedModel dbName processIdText collectionName mExcludeLT ReducedModelRequ
                 , rdmProcesses = processes
                 , rdmSuppliers = [ModelSupplier (supplierText db s) (supplierDatabase dbName s) (saScores a) (saScalings a) | (s, a) <- answered]
                 , rdmScoringSets = sets
+                , rdmScoringErrors = failed
                 }
 
 postFormulaCheck :: Text -> FormulaCheckRequest -> AppM FormulaCheckResponse
@@ -3512,28 +3515,24 @@ modelProcess ModelFrame{mfDatabase = db, mfScaling = x0, mfSuppliers = suppliers
     entryLine :: RM.Entry -> Either Text ModelLine
     entryLine e = modelLine (RM.entryStored e) (RM.entryFormula e)
 
-{- | A scoring set as formulas over the category totals, or nothing for a set the
-engine cannot compute, which a score leaves out: whether it can does not depend
-on the totals, so it is asked with each at one.
--}
-modelScoringSet :: [Method] -> ScoringSet -> Either Text (Maybe ModelScoringSet)
-modelScoringSet methods ss
-    | Left _ <- computeFormulaScores ss (M.fromList [(methodName m, 1) | m <- methods]) = Right Nothing
-    | otherwise = do
-        computed <- traverse modelBinding (Expr.settledInOrder Expr.Volca (0 <$ ssVariables ss) (M.toList (ssComputed ss)))
-        scores <- traverse formulaTree (ssScores ss)
-        pure . Just $
-            ModelScoringSet
-                { mssName = ssName ss
-                , mssUnit = ssUnit ss
-                , mssVariables = M.fromList [(T.toLower variable, i) | (variable, category) <- M.toList (ssVariables ss), Just i <- [M.lookup category byName]]
-                , mssComputed = computed
-                , mssNormalization = M.mapKeys T.toLower (ssNormalization ss)
-                , mssWeighting = M.mapKeys T.toLower (ssWeighting ss)
-                , mssScores = scores
-                , mssDisplayMultiplier = fromMaybe 1 (ssDisplayMultiplier ss)
-                }
+-- | A scoring set as formulas over the category totals.
+modelScoringSet :: [Method] -> ScoringSet -> Either Text ModelScoringSet
+modelScoringSet methods ss = do
+    computed <- traverse modelBinding (Expr.settledInOrder Expr.Volca (0 <$ ssVariables ss) (M.toList (ssComputed ss)))
+    scores <- traverse formulaTree (ssScores ss)
+    pure
+        ModelScoringSet
+            { mssName = ssName ss
+            , mssUnit = ssUnit ss
+            , mssVariables = M.fromList [(T.toLower variable, i) | (variable, category) <- M.toList (ssVariables ss), Just i <- [M.lookup category byName]]
+            , mssComputed = computed
+            , mssNormalization = M.mapKeys T.toLower (ssNormalization ss)
+            , mssWeighting = M.mapKeys T.toLower (ssWeighting ss)
+            , mssScores = scores
+            , mssDisplayMultiplier = fromMaybe 1 (ssDisplayMultiplier ss)
+            }
   where
+    byName :: M.Map Text Int
     byName = M.fromList (zip (map methodName methods) [0 ..])
 
 -- | A parameter the model is a function of, as the request named it and as its process or database defines it.

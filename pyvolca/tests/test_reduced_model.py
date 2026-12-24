@@ -239,7 +239,7 @@ def test_reduced_model_dispatch(mocked_client, make_response):
     client._checked = True
     client._server_wire = 69
     session.post.return_value = make_response(
-        {"functionalUnit": {"amount": 1, "unit": "kg", "product": "cheese"}, "methods": [], "excludeLongTerm": True, "baseline": [], "parameters": [], "processes": [], "suppliers": [], "scoringSets": []}
+        {"functionalUnit": {"amount": 1, "unit": "kg", "product": "cheese"}, "methods": [], "excludeLongTerm": True, "baseline": [], "parameters": [], "processes": [], "suppliers": [], "scoringSets": [], "scoringErrors": {"Broken": "Cycle in: a, b"}}
     )
     model = client.reduced_model(
         "root-act", [ParameterName("yield"), ParameterName("mix_de", process="p")], collection="methods", exclude_long_term=True
@@ -248,6 +248,7 @@ def test_reduced_model_dispatch(mocked_client, make_response):
     assert dict(session.post.call_args[1]["params"])["exclude-long-term"] == "true"
     assert session.post.call_args[1]["json"] == {"parameters": [{"name": "yield"}, {"name": "mix_de", "process": "p"}]}
     assert model.process_id == "root-act" and model.exclude_long_term
+    assert model.scoring_errors == {"Broken": "Cycle in: a, b"}
 
 
 def test_reduced_model_needs_revision_69(mocked_client):
