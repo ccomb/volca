@@ -300,13 +300,13 @@ states a location without naming it is refused: it would count everywhere.
 -}
 factorLocation :: KM.KeyMap Value -> Either String (Maybe Text)
 factorLocation factor = case KM.lookup "location" factor of
-    Just (Object l) -> do
-        code <- textField l "code"
-        name <- textField l "name"
-        maybe (Left "openLCA: its location has neither code nor name") (Right . Just) (code <|> name)
+    Just (Object l) -> stated l "code" >>= maybe (stated l "name") (Right . Just) >>= maybe (Left "openLCA: its location has neither code nor name") (Right . Just)
     Just Null -> Right Nothing
     Just _ -> Left "openLCA: field 'location' is not an object"
     Nothing -> Right Nothing
+  where
+    stated :: KM.KeyMap Value -> Text -> Either String (Maybe Text)
+    stated location = first ("in its location, " <>) . textField location
 
 {- | Turn the flow's category path into a 'Compartment'. The path is
 slash-separated: after dropping the @Elementary flows@ root that openLCA's

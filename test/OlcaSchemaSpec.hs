@@ -126,6 +126,9 @@ spec = do
                 `shouldBe` Left "factor 2 (Methane): openLCA: its location has neither code nor name"
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":\"FR\"}")
                 `shouldBe` Left "factor 2 (Methane): openLCA: field 'location' is not an object"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"name\":5}}")
+                `shouldBe` Left "factor 2 (Methane): in its location, openLCA: field 'name' is not a string"
+            factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":{\"code\":\"FR\",\"name\":5}}") `shouldBe` Right [1, 2]
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\"},\"location\":null}") `shouldBe` Right [1, 2]
             factorValues (second "{\"value\":2,\"flow\":{\"name\":\"Methane\",\"cas\":74828}}")
                 `shouldBe` Left "factor 2 (Methane): openLCA: field 'cas' is not a string"
@@ -401,6 +404,10 @@ spec = do
                 unread <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
                 fmap mrWarnings unread
                     `shouldBe` Right ["  flow file not read, so its factors carry no CAS number: 9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json: openLCA Flow: expected a top-level JSON object"]
+                BS.writeFile (root </> "flows" </> "9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json") "{\"@type\":\"Flow\",\"cas\":76142}"
+                numbered <- loadMethodCollectionFromPath Nothing (Just "EF 3.1") root
+                fmap mrWarnings numbered
+                    `shouldBe` Right ["  flow file not read, so its factors carry no CAS number: 9f2b39c2-1b5e-4a0b-9b2e-3f6c1d4e5a7b.json: openLCA: field 'cas' is not a string"]
 
     describe "buildMethodTables on parsed openLCA methods" $ do
         it "leaves mtRegionalizedCF empty when no flow matched (Nothing in mappings)" $ do
