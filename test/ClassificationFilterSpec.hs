@@ -142,6 +142,8 @@ spec = describe "classification filter match mode" $ do
             (manager, _) <- loadedFixture
             reply <- tool manager [] "search_activities" (singleClassification (Just "contains") ++ [("classifications", listedClassifications [("food", "not-exact")])])
             refusalOf reply `shouldSatisfy` maybe False (T.isInfixOf "classifications")
+            matched <- tool manager [] "search_activities" [("classification_match", String "not-contains"), ("classifications", listedClassifications [("food", "contains")])]
+            refusalOf matched `shouldSatisfy` maybe False (T.isInfixOf "classifications")
 
         it "refuses an unknown classification_match and names the four" $ do
             (manager, db) <- loadedFixture
@@ -163,7 +165,7 @@ spec = describe "classification filter match mode" $ do
                 answerAt ["total"] search `shouldBe` Just (count n)
 
     describe "aggregate filter_classification, on MCP and REST" $ do
-        forM_ ["food", "category=food:not-exact"] $ \raw ->
+        forM_ ["food", "=food", "category=food:not-exact"] $ \raw ->
             it ("refuses " <> show raw) $ do
                 (manager, db) <- loadedFixture
                 root <- processOf db rootU
@@ -177,7 +179,7 @@ spec = describe "classification filter match mode" $ do
         it "keeps a colon that no mode follows in the value" $
             readSystemValue "CPC=01.1:Growing of crops" `shouldBe` Right (ClassificationFilter "CPC" "01.1:Growing of crops" MatchContains)
 
-        forM_ [("category=food:exact", 1), ("category=food", 2), ("category=food:equals", 1), ("category=food:EXACT", 1)] $ \(raw, n) ->
+        forM_ [("category=food:exact", 1), ("category=food", 2), ("category=food:equals", 1), ("category=food:EXACT", 1), ("category=food: exact", 1)] $ \(raw, n) ->
             it (show raw <> " counts " <> show n) $ do
                 (manager, db) <- loadedFixture
                 root <- processOf db rootU
@@ -205,10 +207,10 @@ spec = describe "classification filter match mode" $ do
             rest <- runRest manager (searchREST ["category"] ["food"] [])
             fmap srTotal rest `shouldBe` Right 2
 
-        it "refuses a classification without its value, and a value without its classification" $ do
+        it "refuses a classification without its value, a value without its classification, and a mode too many" $ do
             (manager, _) <- loadedFixture
-            forM_ [(["category", "category"], ["food"]), (["category"], []), ([], ["food"])] $ \(systems, values) -> do
-                rest <- runRest manager (searchREST systems values ["exact"])
+            forM_ [(["category", "category"], ["food"], ["exact"]), (["category"], [], ["exact"]), ([], ["food"], ["exact"]), (["category"], ["food"], ["exact", "not-exact"])] $ \(systems, values, modes) -> do
+                rest <- runRest manager (searchREST systems values modes)
                 either (Just . errHTTPCode) (const Nothing) rest `shouldBe` Just 400
 
         -- Five processes: the three classified ones, a supplier and a root that are not.

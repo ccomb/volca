@@ -2119,8 +2119,8 @@ mergeClassFilters ::
     Either Text ClassificationFilters
 mergeClassFilters presets presetParam systems values modes = do
     fromPreset <- Config.expandClassificationPreset presets presetParam
-    when (length systems /= length values) $
-        Left "Give one classification-value for each classification."
+    when (length systems /= length values || (not (null systems) && length modes > length systems)) $
+        Left "Give one classification-value for each classification, and at most one classification-mode."
     explicit <- splitByMode <$> sequence (zipWith3 modeled systems values (modes ++ repeat "contains"))
     pure explicit{cfKept = fromPreset ++ cfKept explicit}
   where

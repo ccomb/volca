@@ -1858,7 +1858,7 @@ is refused: these filters only keep.
 -}
 readSystemValue :: Text -> Either Text ClassificationFilter
 readSystemValue raw = case T.breakOn "=" raw of
-    (_, "") -> Left (written <> "got '" <> raw <> "'.")
+    (sys, rest) | T.null rest || T.null (T.strip sys) -> Left (written <> "got '" <> raw <> "'.")
     (sys, rest) -> do
         (value, match) <- moded (T.drop 1 rest)
         pure ClassificationFilter{clfSystem = T.strip sys, clfValue = T.strip value, clfMatch = match}
@@ -1867,7 +1867,7 @@ readSystemValue raw = case T.breakOn "=" raw of
     moded stated = case T.breakOnEnd ":" stated of
         (before, word)
             | not (T.null before)
-            , Right mode <- readClassificationMode word ->
+            , Right mode <- readClassificationMode (T.strip word) ->
                 case mode of
                     Including match -> Right (T.dropEnd 1 before, match)
                     Excluding _ -> Left (written <> "'" <> word <> "' leaves out, which it cannot do.")

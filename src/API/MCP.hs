@@ -2121,8 +2121,8 @@ explicitClassFilters args = do
         (Just sys, Just val) -> Right [ClassificationArg sys val (textArg "classification_match" args)]
         (Nothing, Nothing) -> Right []
         _ -> Left "Give classification and classification_value together."
-    when (not (null listed) && not (null single)) $
-        Left "Give either classification with classification_value, or classifications, not both."
+    when (not (null listed) && (not (null single) || isJust (textArg "classification_match" args))) $
+        Left "Give either classification with classification_value and classification_match, or classifications, not both."
     splitByMode <$> traverse modeled (single ++ listed)
   where
     modeled :: ClassificationArg -> Either Text ModedFilter
