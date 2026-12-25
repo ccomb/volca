@@ -565,10 +565,13 @@ spec = do
                         }
                 tablesFrom rows =
                     mtRegionalizedCF (buildMethodTables mempty UnitConversion.defaultUnitConfig M.empty rows)
-                own = (lineAt "Occupation, forest, intensive" 0.0, Just (Resolution forest ByName))
+                -- The synonym fan-out tags every flow it reaches, even one that
+                -- bears the line's own name.
+                own strategy = (lineAt "Occupation, forest, intensive" 0.0, Just (Resolution forest strategy))
                 other = (lineAt "Occupation, forest, intensive, short-cycle" 100.0, Just (Resolution forest BySynonym))
-            fmap cfValue (M.lookup (fid, Location "SE") (tablesFrom [own, other])) `shouldBe` Just 0.0
-            fmap cfValue (M.lookup (fid, Location "SE") (tablesFrom [other, own])) `shouldBe` Just 0.0
+                kept rows = fmap cfValue (M.lookup (fid, Location "SE") (tablesFrom rows))
+            [kept rows | strategy <- [ByName, BySynonym], rows <- [[own strategy, other], [other, own strategy]]]
+                `shouldBe` replicate 4 (Just 0.0)
 
         it "lets the sea line win over the line for the whole medium" $ do
             let fid = mkUuid 130

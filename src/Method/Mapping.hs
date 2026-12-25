@@ -1721,9 +1721,10 @@ cfOf cf = CF (mcfValue cf) (CFUnit (mcfUnit cf))
 {- | Rank two CFs competing for one (flow, location) key. The located tables are
 the only ones where CFs at several subcompartments land on one key; the
 broadcast tables keep them apart and the read cascade orders them. The place
-the flow reads first wins, then the closer match ('strategyPriority'): a line
-that names the flow is not replaced by a synonym's. Between two of the same
-rank, the larger factor, as everywhere else in this module.
+the flow reads first wins, then the closer match ('strategyPriority'), then the
+line written under the flow's very name, as in the broadcast tables: a synonym's
+line does not replace it. Between two of the same rank, the larger factor, as
+everywhere else in this module.
 -}
 preferRegional :: (Ord rank) => (rank, CF) -> (rank, CF) -> (rank, CF)
 preferRegional a@(mA, CF va _) b@(mB, CF vb _)
@@ -2057,8 +2058,8 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
             M.map snd $
                 M.fromListWith
                     preferRegional
-                    [ ((bfId flow, Location loc), ((m, strategyPriority strategy), cfOf cf))
-                    | (cf, Just (Resolution flow strategy)) <- mappings
+                    [ ((bfId flow, Location loc), ((m, strategyPriority strategy, not (rawNameMatches cf mflow)), cfOf cf))
+                    | (cf, mflow@(Just (Resolution flow strategy))) <- mappings
                     , Just m <- [readsLine placing strategy cf flow]
                     , Just loc <- [mcfConsumerLocation cf]
                     ]
