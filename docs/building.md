@@ -66,7 +66,7 @@ eval "$(/opt/homebrew/bin/brew shellenv)"
 brew install ghcup python3 curl node rust elm
 
 # Haskell toolchain
-ghcup install ghc 9.12.4 --set
+ghcup install ghc 9.14.2 --set
 ghcup install cabal latest
 source ~/.ghcup/env
 
