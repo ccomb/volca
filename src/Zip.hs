@@ -106,8 +106,9 @@ upload of a hundred bytes declaring a terabyte would end the process for want
 of memory, which no exception handler catches. This finds the end records as
 that library does, every record ending the file with its comment, whether
 the library would settle on it or on another, and refuses the file when one
-declares a directory, or points to a ZIP64 record, past its end. A file with
-no end record passes: it is no zip, and opening it says so.
+declares a directory past its end, or points to a ZIP64 record that is not
+there: the library would look for it elsewhere. A file with no end record
+passes: it is no zip, and opening it says so.
 -}
 directoryFits :: FilePath -> IO (Either Text ())
 directoryFits path = withBinaryFile path ReadMode $ \h -> do
@@ -129,25 +130,21 @@ directoryFits path = withBinaryFile path ReadMode $ \h -> do
     recordFits :: Handle -> Integer -> Integer -> IO (Either Text ())
     recordFits h size end = do
         locator <- if end >= 20 then readAt h (end - 20) 20 else pure BS.empty
-        let record = if BS.length locator == 20 && littleEndian 4 locator 0 == 0x07064b50 then littleEndian 8 locator 8 else end
-        described <- if record < size then readAt h record 56 else pure BS.empty
-        pure (declaredWithin size record described)
+        if BS.length locator == 20 && littleEndian 4 locator 0 == 0x07064b50
+            then do
+                let place = littleEndian 8 locator 8
+                record <- if place < size then readAt h place 56 else pure BS.empty
+                pure $
+                    if BS.length record == 56 && littleEndian 4 record 0 == 0x06064b50
+                        then within size (littleEndian 8 record 40) (littleEndian 8 record 48)
+                        else Left "The zip holds no ZIP64 record where it says: the file is damaged or forged, and is not opened."
+            else (\record -> within size (littleEndian 4 record 12) (littleEndian 4 record 16)) <$> readAt h end 22
 
-declaredWithin :: Integer -> Integer -> BS.ByteString -> Either Text ()
-declaredWithin size record described
-    | record >= size = Left (past "ZIP64 end record")
-    | signed 0x06064b50 56 = within (littleEndian 8 described 40) (littleEndian 8 described 48)
-    | signed 0x06054b50 20 = within (littleEndian 4 described 12) (littleEndian 4 described 16)
-    | otherwise = Right ()
-  where
-    signed :: Integer -> Int -> Bool
-    signed signature width = BS.length described >= width && littleEndian 4 described 0 == signature
-
-    within :: Integer -> Integer -> Either Text ()
-    within directory offset = if offset + directory <= size then Right () else Left (past "central directory")
-
-    past :: Text -> Text
-    past what = "The zip's end record places its " <> what <> " past the end of its " <> T.pack (show size) <> " bytes: the file is damaged or forged, and is not opened."
+-- | Whether a directory of this size, at this offset, lies within a file of this many bytes.
+within :: Integer -> Integer -> Integer -> Either Text ()
+within size directory offset
+    | offset + directory <= size = Right ()
+    | otherwise = Left ("The zip's end record places its central directory past the end of its " <> T.pack (show size) <> " bytes: the file is damaged or forged, and is not opened.")
 
 -- | The unsigned number these bytes give from this index, least significant byte first.
 littleEndian :: Int -> BS.ByteString -> Int -> Integer
