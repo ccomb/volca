@@ -848,6 +848,13 @@ spec = describe "persisting an edit" $ do
                 changes "mill" >>= (changes "bakery-again" `shouldReturn`)
                 (fmap length <$> changes "bakery-again") `shouldReturn` Right 1
 
+        it "is kept in a cache once imported and loaded, never edited" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                (imported, _) <- importedFrom manager (needing []) =<< packagedFrom manager "mill"
+                (imName <$> imported) `shouldBe` Right "bakery-again"
+                mustLoad manager "bakery-again"
+                doesFileExist (cacheOf (homeOf dataRoot "bakery-again") "bakery-again") `shouldReturn` True
+
         it "gives the same files, reading, mapping and journal when packaged again after an import" $
             withBakeryAndMill $ \_ manager -> do
                 relinkDatabaseWithMapping manager "bakery" "mill" barleyIsMilled >>= (`shouldSatisfy` isRight)
