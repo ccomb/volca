@@ -18,6 +18,7 @@ import CrossDBRegionalLCIAFixture (mkDB)
 import Data.Bifunctor (first)
 import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
+import Database.Label (labelName, readyLabels)
 import Types (Activity (..), Database (..))
 
 spec :: Spec
@@ -46,6 +47,14 @@ spec = describe "Builtin" $ do
 
     it "carries the method catalogue byte for byte" $
         BL.readFile "data/method-catalog.toml" >>= (builtinMethodCatalog `shouldBe`)
+
+    it "carries every label of data/labels/ byte for byte" $
+        mapM_
+            (\l -> BL.readFile ("data/labels/" <> T.unpack (builtinLabelName l) <> ".csv") >>= (builtinLabelContent l `shouldBe`))
+            builtinLabels
+
+    it "carries labels that read" $
+        fmap (map labelName) readyLabels `shouldBe` Right (map builtinLabelName builtinLabels)
 
     it "carries the sets of groups byte for byte" $
         BL.readFile "data/group-sets.json" >>= (builtinGroupSets `shouldBe`)

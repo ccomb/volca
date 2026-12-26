@@ -69,6 +69,7 @@ everyCheck =
         , qraUnallocated = finding "unallocated"
         , qraUnmeasurableAmounts = finding "unmeasurable amounts"
         , qraWaterBalance = finding "water balance"
+        , qraLabelClaims = finding "label claims"
         }
 
 -- | The structural report with exactly one check reporting the given detail.
@@ -98,6 +99,7 @@ oneFinding detail =
         , qraUnallocated = quiet
         , qraUnmeasurableAmounts = quiet
         , qraWaterBalance = quiet
+        , qraLabelClaims = quiet
         }
 
 -- | A report whose every check passed.
@@ -168,6 +170,7 @@ spec = describe "Quality report CSV" $ do
                        , "unallocated"
                        , "unmeasurable_amounts"
                        , "water_balance"
+                       , "label_claims"
                        ]
 
     it "gives a check with nothing to report no row of its own" $

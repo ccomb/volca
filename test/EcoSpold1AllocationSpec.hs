@@ -284,7 +284,7 @@ spec = do
         it "gives the processes of a block divided line by line no allocation percentage, and the quality report no sum to judge" $ do
             db <- loadAs ReadDeclared (cheeseBlock cheeseAndWhey lineByLine)
             map activityReferenceShare (M.elems (sdbActivities db)) `shouldBe` [Nothing, Nothing]
-            qcOffenders (qrAllocationSums (qualityReport "es1" db)) `shouldBe` []
+            qcOffenders (qrAllocationSums (qualityReport [] "es1" db)) `shouldBe` []
 
         it "deduces no price for a block divided line by line and read whole, where a block of shares gets one" $ do
             byLine <- loadAs ReadWhole (cheeseBlock cheeseAndWhey lineByLine)

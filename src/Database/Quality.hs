@@ -21,7 +21,8 @@ organic-carbon measures reported in a physically impossible order, water release
 rivers and soil far beyond the water an activity takes in, CAS
 numbers whose check digit doesn't confirm them, resources that state no
 place while the same database files them at one, allocation percentages
-outside the 0-100% range, and amounts too small to have been measured.
+outside the 0-100% range, amounts too small to have been measured, and
+processes whose own lines contradict a label they claim.
 
 Every check is a pure scan over a 'SimpleDatabase', so the report is
 identical on a staged database (parsed, matrices not built) and on a loaded
@@ -39,6 +40,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Char (isAlphaNum)
 import Data.List (sortOn)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Semigroup (First (..), Min (..), Sum (..))
@@ -47,6 +49,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Allocation (asAllocated, describeRefusal)
+import Database.Label (Claim (..), Evidence (..), Label, LabelReading (..), Verdict (..), labelName, labelVerdict)
 import Numeric (showFFloat, showGFloat)
 import SubstanceRegistry (Cas (..), casDefectText, casText, validCas)
 
@@ -139,6 +142,7 @@ data QualityReport = QualityReport
     , qrUnallocated :: !QualityCheck
     , qrUnmeasurableAmounts :: !QualityCheck
     , qrWaterBalance :: !QualityCheck
+    , qrLabelClaims :: !QualityCheck
     }
     deriving (Show, Eq)
 
@@ -227,9 +231,35 @@ waterCubicMetres unit amount = (* amount) <$> lookup (T.toLower unit) perUnit
   where
     perUnit = [("m3", 1), ("l", 1e-3), ("kg", 1e-3), ("g", 1e-6), ("t", 1), ("ton", 1), ("tonne", 1)]
 
--- | Run every check over a database.
-qualityReport :: Text -> SimpleDatabase -> QualityReport
-qualityReport dbName db =
+{- | What a label's verdict calls for. A claim the process's own lines
+contradict is a likely mistake. A claim nothing contradicts still hides from an
+impact category when the land it farms is filed with everyone's. A process that
+cannot be read, or that claims nothing, is not judged.
+-}
+labelFinding :: Label -> Verdict -> Maybe (Severity, Text)
+labelFinding label Verdict{vdClaim = claim, vdReading = reading} = case claim of
+    NotClaimed -> Nothing
+    Claimed silentLand -> case reading of
+        Unreadable -> Nothing
+        NothingAgainst -> (,) InfoSev . landDetail <$> NE.nonEmpty silentLand
+        Against evidence -> Just (WarningSev, "claims the label " <> labelName label <> " but " <> T.intercalate ", " (map evidenceText (NE.toList evidence)))
+  where
+    landDetail :: NE.NonEmpty Text -> Text
+    landDetail land =
+        "claims the label "
+            <> labelName label
+            <> " and nothing here contradicts it, but its land is filed as "
+            <> T.intercalate ", " (map quoted (NE.toList land))
+            <> ", which does not say so; an impact category that counts such land apart cannot see it"
+    evidenceText :: Evidence -> Text
+    evidenceText (Buys bought) = "buys " <> quoted bought
+    evidenceText (EmitsToSoil substance) = "emits " <> quoted substance <> " to soil"
+    quoted :: Text -> Text
+    quoted t = "\"" <> t <> "\""
+
+-- | Run every check over a database, judging the claims of the labels given.
+qualityReport :: [Label] -> Text -> SimpleDatabase -> QualityReport
+qualityReport labels dbName db =
     QualityReport
         { qrDbName = dbName
         , qrProcessCount = M.size (sdbActivities db)
@@ -254,6 +284,7 @@ qualityReport dbName db =
         , qrUnallocated = QualityCheck True (worstFirst unallocatedOffenders)
         , qrUnmeasurableAmounts = QualityCheck True (worstFirst unmeasurableOffenders)
         , qrWaterBalance = QualityCheck waterBalanceApplicable (worstFirst waterBalanceOffenders)
+        , qrLabelClaims = QualityCheck (any (\(_, _, v) -> vdReading v /= Unreadable) labelVerdicts) (worstFirst labelOffenders)
         }
   where
     entries = M.toList (sdbActivities db)
@@ -774,6 +805,21 @@ qualityReport dbName db =
         not ("disposal" `T.isPrefixOf` n)
             && (any (`T.isInfixOf` n) ["water", "sewage", "leachate"] || "irrigat" `T.isPrefixOf` n)
     sendsWaterAway n = any (`T.isInfixOf` n) ["wastewater", "waste water", "sewage", "leachate"]
+
+    -- A process that says it is organic is believed on its name. What it buys
+    -- and what it leaves in the soil can contradict that name, and the resource
+    -- it farms on can fail to repeat it.
+    labelVerdicts =
+        [ (label, entry, verdict)
+        | label <- labels
+        , entry@(_, act) <- entries
+        , Just verdict <- [labelVerdict label (sdbTechFlows db) (sdbBioFlows db) act]
+        ]
+    labelOffenders =
+        [ offender sev key act (referenceProductName act) detail
+        | (label, (key, act), verdict) <- labelVerdicts
+        , Just (sev, detail) <- [labelFinding label verdict]
+        ]
 
     -- The biological oxygen demand is a fraction of the chemical one, and
     -- dissolved organic carbon a fraction of the total: BOD5 ≤ COD and

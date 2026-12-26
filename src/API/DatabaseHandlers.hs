@@ -677,6 +677,7 @@ qualityReportToAPI mLimit r =
         , qraUnallocated = checkToAPI mLimit (Quality.qrUnallocated r)
         , qraUnmeasurableAmounts = checkToAPI mLimit (Quality.qrUnmeasurableAmounts r)
         , qraWaterBalance = checkToAPI mLimit (Quality.qrWaterBalance r)
+        , qraLabelClaims = checkToAPI mLimit (Quality.qrLabelClaims r)
         }
 
 {- | Same projection for the computed report: one wire cap, one offender
