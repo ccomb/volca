@@ -2519,7 +2519,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: int | Literal['auto'] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
 
 #### Properties
 
@@ -2786,7 +2786,7 @@ licence keeps the amounts to itself).
 | `product_amount` | `float \| None` | _required_ |
 | `product_unit` | `str \| None` | _required_ |
 | `all_products` | `list[Activity]` | _required_ |
-| `exchanges` | `list[TechnosphereExchange \| BiosphereExchange \| WasteExchange]` | _required_ |
+| `exchanges` | `list[Union[TechnosphereExchange, BiosphereExchange, WasteExchange]]` | _required_ |
 | `native_id` | `str \| None` | None |
 | `dates` | `DatasetDates` | DatasetDates() |
 | `withheld` | `WithheldExchanges \| None` | None |
@@ -3681,7 +3681,7 @@ when ``include_edges=True``.
 
 #### Methods
 
-##### `ConsumersResponse.from_json(d: dict, *, fetch: Callable[[int, int | None], dict] | None = None) -> ConsumersResponse`
+##### `ConsumersResponse.from_json(d: dict, *, fetch: Optional[Callable[[int, int | None], dict]] = None) -> ConsumersResponse`
 
 Parse the /consumers wire envelope.
 
@@ -3842,7 +3842,7 @@ differ.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `line` | `FlowLine \| SupplierLine \| SideLine` | _required_ |
+| `line` | `Union[FlowLine, SupplierLine, SideLine]` | _required_ |
 | `kind` | `str` | _required_ |
 | `contributions` | `tuple[float, float]` | _required_ |
 | `amounts` | `tuple[Quantity \| None, Quantity \| None]` | _required_ |
@@ -4836,8 +4836,8 @@ materialise eagerly if you prefer.
 | `limit` | `int` | _required_ |
 | `has_more` | `bool` | _required_ |
 | `search_time_ms` | `float` | _required_ |
-| `_fetch` | `Callable[[int, int \| None], dict] \| None` | None |
-| `_parse` | `Callable[[dict], ~T] \| None` | None |
+| `_fetch` | `Optional[Callable[[int, int \| None], dict]]` | None |
+| `_parse` | `Optional[Callable[[dict], ~T]]` | None |
 | `_fetched` | `list[~T]` | list() |
 | `_exhausted` | `bool` | False |
 
@@ -4849,7 +4849,7 @@ Server-applied limit (page size for further fetches).
 
 #### Methods
 
-##### `SearchResults.from_raw(raw: dict, *, parse: Callable[[dict], ~T], fetch: Callable[[int, int | None], dict] | None = None) -> SearchResults[T]`
+##### `SearchResults.from_raw(raw: dict, *, parse: Callable[[dict], ~T], fetch: Optional[Callable[[int, int | None], dict]] = None) -> SearchResults[T]`
 
 Build from the wire envelope.
 
@@ -5226,7 +5226,7 @@ The review of a primary dataset.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `independence` | `ReviewIndependence \| Literal['accredited-third-party', 'independent-external', 'independent-panel']` | _required_ |
+| `independence` | `Union[ReviewIndependence, Literal['accredited-third-party', 'independent-external', 'independent-panel']]` | _required_ |
 | `reviewers` | `collections.abc.Sequence[DatasetContact]` | _required_ |
 | `report` | `ReviewReport` | _required_ |
 | `quality` | `ReviewQuality \| None` | None |
@@ -5267,8 +5267,8 @@ A primary dataset of the Environmental Footprint, reviewed under its rules.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `ef` | `EFVersion \| Literal['2.0', '3.0', '3.1', '4.0']` | _required_ |
-| `rules` | `EFRules \| Literal['pef-method', 'oef-method', 'pefcr-requirements', 'oefsr-requirements']` | _required_ |
+| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
+| `rules` | `Union[EFRules, Literal['pef-method', 'oef-method', 'pefcr-requirements', 'oefsr-requirements']]` | _required_ |
 | `review` | `DatasetReview` | _required_ |
 
 ### `ReviewQuality`
@@ -5289,7 +5289,7 @@ One aspect of a dataset's quality: a level, and a score from 1 (best) to 5.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `level` | `RatingLevel \| Literal['very-good', 'good', 'fair']` | _required_ |
+| `level` | `Union[RatingLevel, Literal['very-good', 'good', 'fair']]` | _required_ |
 | `score` | `float` | _required_ |
 
 ### `ReviewReport`
@@ -5308,7 +5308,7 @@ being its primary data: no review asked.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `ef` | `EFVersion \| Literal['2.0', '3.0', '3.1', '4.0']` | _required_ |
+| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
 
 ### `ReducedModel`
 
@@ -5812,7 +5812,7 @@ Returns:
 
 ### `Exchange`
 
-Type alias: `TechnosphereExchange | BiosphereExchange | WasteExchange`.
+Type alias: `Union[TechnosphereExchange, BiosphereExchange, WasteExchange]`.
 
 ### `RefDataKind`
 
@@ -5820,7 +5820,7 @@ Type alias: `Literal['flow-synonyms', 'compartment-mappings', 'units']`.
 
 ### `FlowsTarget`
 
-Type alias: `FlowListTarget | DatabaseTarget | MethodCollectionTarget`.
+Type alias: `Union[FlowListTarget, DatabaseTarget, MethodCollectionTarget]`.
 
 <!-- END: api-reference -->
 

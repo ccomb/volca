@@ -2372,8 +2372,8 @@ does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 160: the package of an uploaded database carries its own files and
 comes back as one database, whether or not it was changed, the
-@packageItsFiles@ of a database's status says so, and a database the
-configuration declares has no package;
+@packageItsFiles@ of a database's status says so, and the refusal of a
+database the configuration declares gives that reason;
 revision 159: the @scoringErrors@ of a reduced model, as a score has them;
 revision 158: the @scoringErrors@ of a score, which say why a scoring set of
 the collection gives none;
