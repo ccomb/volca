@@ -3831,6 +3831,7 @@ packageOffer configs config =
         >>= traverse
             ( \WorkHome{whReplays = replays} -> case replays of
                 OnNothing -> pure Nothing
+                OnItsFiles _ -> pure Nothing
                 OnOriginal _ -> Just . PackageOriginal (dcName owner) (dcDisplayName owner) <$> carryRefusal owner
             )
   where
@@ -3975,7 +3976,7 @@ workHome configs config = runExceptT $ do
             ByModel _ -> onFiles
 
     onFiles :: Replays
-    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing}
+    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frRelease = dcRelease original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing}
 
     original :: DatabaseConfig
     original = filesOwner configs config
