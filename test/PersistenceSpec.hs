@@ -942,8 +942,9 @@ spec = describe "persisting an edit" $ do
                     withSystemTempDirectory "planted" $ \dir -> do
                         createDirectoryIfMissing True (takeDirectory (dir </> planted))
                         writeDatasets (dir </> "data") bakery
-                        TIO.writeFile (dir </> planted) "planted"
+                        -- Listed before the file is planted: on Windows, one planted among them would be there under two names.
                         data' <- map ("data" </>) <$> listDirectory (dir </> "data")
+                        TIO.writeFile (dir </> planted) "planted"
                         let files = OriginalFiles{ogRoot = dir, ogFiles = Set.toList (Set.insert planted (Set.fromList data')), ogDataPath = "data", ogDisplayName = "Bakery", ogReading = "declared"}
                             ofOriginal = OnOriginal FilesRead{frOriginal = "granary", frRelease = Nothing, frReading = "declared", frPatches = Nothing, frCarried = Just files}
                         forM_ [OnItsFiles files, ofOriginal] $ \replays -> do
