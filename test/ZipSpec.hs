@@ -135,6 +135,10 @@ spec = do
         let checked bytes = withSystemTempDirectory "zip" $ \dir -> BL.writeFile (dir </> "upload") bytes >> directoryFits (dir </> "upload")
         it "refuses a ZIP64 record declaring a directory of a terabyte in a file of 98 bytes" $
             (isLeft <$> checked forgedZip64) `shouldReturn` True
+        it "refuses a ZIP64 record that is not where its locator says, which the library finds elsewhere" $ do
+            (isLeft <$> checked ("x" <> forgedZip64)) `shouldReturn` True
+            -- A classic record at the place stated does not stand for it.
+            (isLeft <$> checked (classicEnd 0 0 <> BL.replicate 34 0 <> forgedZip64)) `shouldReturn` True
         it "refuses a classic record declaring a directory past the end of the file" $
             (isLeft <$> checked (classicEnd 0xFFFF 0)) `shouldReturn` True
         it "takes the archives the engine writes, classic and ZIP64" $ do
