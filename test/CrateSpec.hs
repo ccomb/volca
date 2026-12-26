@@ -319,7 +319,8 @@ spec = do
             relink = "consumer,supplier\r\nBread,Flour\r\n"
             modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
             written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
-            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frRelease = Just original, frReading = "declared", frPatches = Just "a1b2", frCarried = Nothing}), rpRelink = Just relink, rpScenariosLeft = True}
+            onFiles = onFilesWith Nothing
+            onFilesWith carried = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frRelease = Just original, frReading = "declared", frPatches = Just "a1b2", frCarried = carried}), rpRelink = Just relink, rpScenariosLeft = True}
             onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing, rpScenariosLeft = False}
             -- A database nobody changed: its journal is empty, and no report lists a change.
             own root = Replay{rpJournal = Shipped "" "0.21.0 (abc)" (OnItsFiles (bakeryFiles root)), rpRelink = Just relink, rpScenariosLeft = False}
@@ -409,7 +410,7 @@ spec = do
 
         it "carries its original's files as they are, each by its digest, and is read back with them" $
             withBakeryFiles $ \root -> do
-                bytes <- either (fail . T.unpack) (work modified) (carrying (bakeryFiles root) onFiles)
+                bytes <- work modified (onFilesWith (Just (bakeryFiles root)))
                 let archive = toArchive bytes
                     graph = decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
                 fromEntry <$> findEntryByPath "original/datasets/loaf.spold" archive `shouldBe` Just "<loaf/>"

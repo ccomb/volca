@@ -23,7 +23,6 @@ module Database.Crate (
     Replays (..),
     FilesRead (..),
     OriginalFiles (..),
-    carrying,
     carriedNameRefusal,
     PackageOriginal (..),
     originalFolder,
@@ -313,13 +312,6 @@ data FilesRead = FilesRead
     , frCarried :: !(Maybe OriginalFiles)
     -- ^ Those files, when the package carries them
     }
-
--- | The package carrying the original's files, refused for a journal that replays on none, and as it is for one that carries its own.
-carrying :: OriginalFiles -> Replay -> Either Text Replay
-carrying files replay = case shReplays (rpJournal replay) of
-    OnOriginal read' -> Right replay{rpJournal = (rpJournal replay){shReplays = OnOriginal read'{frCarried = Just files}}}
-    OnItsFiles _ -> Right replay
-    OnNothing -> Left "Its history replays on no original: its package already holds all it replays on."
 
 -- | The files a package carries for its journal to replay on, if it carries them.
 carriedOf :: Replay -> Maybe OriginalFiles

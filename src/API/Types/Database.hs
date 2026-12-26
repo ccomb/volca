@@ -119,8 +119,13 @@ data DatabaseStatusAPI = DatabaseStatusAPI
     , dsaModification :: Modification -- How its data differs from the files it reads
     , dsaPackageRefusal :: Maybe Text
     {- ^ Why the database has no package for another Volca (@POST /db/{name}/package@):
-    its files are the whole of it, or it is divided by a system model. None
-    when it has one: its journal records a change.
+    the engine's configuration declares it, it is divided by a system model,
+    or its files are not on the engine's disk. None when it has one.
+    -}
+    , dsaPackageItsFiles :: Bool
+    {- ^ Whether the package always carries the files the database was uploaded
+    with, which are its own. False when it replays on the files of another
+    database (@packageOriginal@), on nothing, and when there is no package.
     -}
     , dsaPackageOriginal :: Maybe PackageOriginal
     {- ^ The original the database's package replays on: its name, the name it

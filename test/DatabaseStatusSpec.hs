@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 module DatabaseStatusSpec (spec) where
@@ -15,7 +16,7 @@ import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
 import Database.Arrival (Arrival (..), Asked (..), OriginRetained (..), Retained (..))
 import Database.Crate (PackageOriginal (..))
-import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), databaseModification, packageOffer)
+import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), PackageBase (..), databaseModification, packageBase, packageOffer)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
@@ -39,6 +40,7 @@ mkStatus _ =
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
         , dsPackageRefusal = Nothing
+        , dsPackageItsFiles = True
         , dsPackageOriginal = Just PackageOriginal{poName = "agribalyse-3-2-declared", poDisplayName = "Agribalyse 3.2 declared", poRefusal = Just "Its files are not on this engine's disk."}
         , dsAdded = Nothing
         , dsArrival = Just Arrival{arOrigin = Just (OriginRetained (Asked "agribalyse" Nothing) "agribalyse-3-2-declared" True), arDepends = [Retained (Asked "ei-391" (Just (Release "ecoinvent" "3.9.1" Nothing))) "ecoinvent-3-9-1-adapted"]}
@@ -58,10 +60,22 @@ spec = do
             mapM reallocated [original, derived] `shouldReturn` [False, True]
         it "judges a copy against the files, not against the database it copies" $
             mapM reallocated [copyOfDerived, backToDeclared] `shouldReturn` [True, False]
-        it "gives no package for another Volca to a database that records no change, nor to one divided by a model" $ do
+        it "gives no package for another Volca to a database the configuration declares, nor to one divided by a model" $ do
             refusals <- mapM (fmap (either Just (const Nothing)) . packageOffer configs) [original, derived]
-            map (fmap (T.isInfixOf "records no change")) refusals `shouldBe` [Just True, Just False]
+            map (fmap (T.isInfixOf "declared by this engine's configuration")) refusals `shouldBe` [Just True, Just False]
             map (fmap (T.isInfixOf "system model")) refusals `shouldBe` [Just False, Just True]
+        it "packages an uploaded database on its files, and a copy of it on those of its original" $ do
+            let uploaded = (dbConfigFor "uploaded"){dcIsUploaded = True}
+                copied = (dbConfigFor "copied"){dcIsUploaded = True, dcSource = Just "uploaded"}
+                written = (dbConfigFor "written"){dcIsUploaded = True, dcReading = FromJournal}
+                copyOfWritten = (dbConfigFor "again"){dcIsUploaded = True, dcSource = Just "written"}
+                known = M.fromList [(dcName c, c) | c <- [uploaded, copied, written, copyOfWritten]]
+                said = \case
+                    Right BaseItsFiles -> "its files"
+                    Right (BaseOriginal owner) -> dcName owner
+                    Right BaseNothing -> "nothing"
+                    Left refusal -> refusal
+            map (said . packageBase known) [uploaded, copied, written, copyOfWritten] `shouldBe` ["its files", "uploaded", "nothing", "nothing"]
 
     describe "DatabaseStatus with dsDependsOn" $ do
         it "round-trips through JSON" $ do
@@ -116,6 +130,12 @@ spec = do
             let api = convertDbStatus (mkStatus [])
             dsaAllocation api `shouldBe` "wet mass"
             dsaSource api `shouldBe` Just "agribalyse-3-2-declared"
+
+        it "says whether its package carries its own files, and reads a status written before as not" $ do
+            dsaPackageItsFiles (convertDbStatus (mkStatus [])) `shouldBe` True
+            case A.toJSON (mkStatus []) of
+                A.Object o -> (dsPackageItsFiles <$> A.decode (encode (KM.delete "dsPackageItsFiles" o))) `shouldBe` Just False
+                other -> expectationFailure ("expected object, got: " <> show other)
 
         it "says the licence it is served under" $
             dsaLicence (convertDbStatus (mkStatus [])) `shouldBe` membersOnly

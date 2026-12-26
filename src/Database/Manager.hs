@@ -139,8 +139,11 @@ module Database.Manager (
     madeFrom,
     workPackage,
     packageOffer,
-    originalFiles,
-    engineKeeps,
+    PackageBase (..),
+    packageBase,
+    filesOf,
+    carryingOriginal,
+    takesKeptName,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -222,12 +225,12 @@ import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import Data.Either (fromRight, isLeft, lefts, partitionEithers)
+import Data.Either (fromRight, isLeft, isRight, lefts, partitionEithers)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
 import qualified Data.Indexing as Indexing
-import Data.List (find, intercalate, isPrefixOf, mapAccumL, nub, partition, sort, sortOn)
+import Data.List (dropWhileEnd, find, intercalate, isPrefixOf, mapAccumL, nub, partition, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Lazy as ML
@@ -246,7 +249,7 @@ import Database.Digest (fileDigest, sourcesDigest, textDigest)
 import Database.SystemModel (ModelOnParent, Traced (..), takenProcesses, traceOf)
 import GHC.Generics (Generic)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, listDirectory, makeAbsolute, pathIsSymbolicLink, removeDirectoryRecursive, removeFile)
-import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isPathSeparator, isRelative, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (addTrailingPathSeparator, dropTrailingPathSeparator, isPathSeparator, isRelative, joinPath, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO.Temp (withSystemTempDirectory)
 import System.Mem (performGC)
 import System.Mem.StableName (StableName, makeStableName)
@@ -686,6 +689,7 @@ data DatabaseStatus = DatabaseStatus
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
     , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another Volca; none when it has one
+    , dsPackageItsFiles :: !Bool -- Whether its package always carries its own files
     , dsPackageOriginal :: !(Maybe PackageOriginal) -- The original its package replays on, when it has a package that replays on one
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
@@ -712,6 +716,7 @@ instance ToJSON DatabaseStatus where
             , "dsRelease" .= dsRelease
             , "dsModification" .= dsModification
             , "dsPackageRefusal" .= dsPackageRefusal
+            , "dsPackageItsFiles" .= dsPackageItsFiles
             , "dsPackageOriginal" .= dsPackageOriginal
             , "dsAdded" .= dsAdded
             , "dsArrival" .= dsArrival
@@ -747,6 +752,8 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsModification" A..!= unmodified
             -- Before the package for another Volca was on the wire no database had one.
             <*> (fromMaybe (Just "This engine makes no package for another Volca.") <$> v A..:! "dsPackageRefusal")
+            -- Before a package carried its database's own files none did.
+            <*> v .:? "dsPackageItsFiles" A..!= False
             -- Before the original was on the wire no package could carry its files.
             <*> v .:? "dsPackageOriginal"
             -- Before the moment was on the wire none was known.
@@ -2827,10 +2834,17 @@ databaseStatus manager configs config loaded = do
             , dsRelease = dcRelease config
             , dsModification = modification
             , dsPackageRefusal = either Just (const Nothing) offer
+            , dsPackageItsFiles = isRight offer && either (const False) onItsFiles (packageBase configs config)
             , dsPackageOriginal = fromRight Nothing offer
             , dsAdded = dcAdded config
             , dsArrival = arrival
             }
+  where
+    onItsFiles :: PackageBase -> Bool
+    onItsFiles = \case
+        BaseItsFiles -> True
+        BaseNothing -> False
+        BaseOriginal _ -> False
 
 {- | Resolve a database path: if it's an archive, extract it first.
 Extracts to "{archivePath}.d/" and finds the actual data directory inside.
@@ -3804,42 +3818,90 @@ it was built from.
 engineVersion :: Text
 engineVersion = T.pack (Version.version <> " (" <> Version.gitHash <> ")")
 
+-- | What a database's package for another Volca replays its journal on.
+data PackageBase
+    = -- | Nothing: its journal wrote it whole, or wrote the database it is a copy of.
+      BaseNothing
+    | -- | The files it was uploaded with, which its package carries.
+      BaseItsFiles
+    | -- | The files of the database it was copied or derived from.
+      BaseOriginal !DatabaseConfig
+
+{- | What a database's package replays on, or why it has none: its edits live
+in memory only when the configuration declares it, and a division by a system
+model is made again from its parent.
+-}
+packageBase :: M.Map Text DatabaseConfig -> DatabaseConfig -> Either Text PackageBase
+packageBase configs config = case dcReading config of
+    ByModel _ -> Left (dcDisplayName config <> " is divided from its parent by a system model: its package for any software names its parent and its model.")
+    FromJournal -> uploaded BaseNothing
+    FromFiles _ -> uploaded $ case dcReading owner of
+        FromJournal -> BaseNothing
+        FromFiles _ -> onFiles
+        ByModel _ -> onFiles
+  where
+    uploaded :: PackageBase -> Either Text PackageBase
+    uploaded base = if dcIsUploaded config then Right base else Left (declaredHere config)
+
+    owner :: DatabaseConfig
+    owner = filesOwner configs config
+
+    onFiles :: PackageBase
+    onFiles = if dcName owner == dcName config then BaseItsFiles else BaseOriginal owner
+
+-- | Why a database this engine's configuration declares has no package.
+declaredHere :: DatabaseConfig -> Text
+declaredHere config = dcDisplayName config <> " is declared by this engine's configuration, not uploaded: it has no package for another Volca. Export it for any software, Volca reads it."
+
 {- | A database's work package, for another Volca to make it again with its
-history: its journal as written, what the journal replays on, the relink
-mapping its home keeps, and whether saved scenarios stay behind. Refused with
-the reason 'workRefusal' gives.
+history: its journal as written, empty when nothing was changed, what the
+journal replays on, the relink mapping its home keeps, and whether saved
+scenarios stay behind. A database that owns its files carries them. Refused
+with the reason 'packageOffer' gives, or for files that cannot travel.
 -}
 workPackage :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text Replay)
 workPackage configs config = runExceptT $ do
-    WorkHome{whHome = home, whReplays = replays} <- ExceptT (workHome configs config)
-    journal <- liftIO (BS.readFile (Journal.journalPath home))
-    let mapping = supplierMappingPath home
-    relink <- liftIO (doesFileExist mapping >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile mapping else pure Nothing)
+    base <- except (packageBase configs config)
+    home <- maybe (throwE (declaredHere config)) pure =<< liftIO (editHome config)
+    replays <- case base of
+        BaseNothing -> pure OnNothing
+        BaseItsFiles -> OnItsFiles <$> ExceptT (filesOf config)
+        BaseOriginal original -> pure (OnOriginal FilesRead{frOriginal = dcName original, frRelease = dcRelease original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing})
+    journal <- liftIO (readIfPresent (Journal.journalPath home))
+    relink <- liftIO (readIfPresent (supplierMappingPath home))
     scenarios <- liftIO (Journal.journalHasEntries (scenariosHome home))
-    pure Replay{rpJournal = Shipped (BL.fromStrict journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
+    pure Replay{rpJournal = Shipped (fromMaybe "" journal) engineVersion replays, rpRelink = relink, rpScenariosLeft = scenarios}
+  where
+    readIfPresent :: FilePath -> IO (Maybe BL.ByteString)
+    readIfPresent path = doesFileExist path >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile path else pure Nothing
 
 {- | A database's package for another Volca, as its status says it: why it
 has none ('Left'), or the original its journal replays on, if it replays on
 one, with why its files cannot travel in the package when they cannot. A
-database has none when its journal records no change, so its files are the
-whole of it, or when it is divided by a system model, which its package names
-with its parent. Read without the journal's lines, for every database a
-listing shows.
+database that owns its files has no original: they travel, or it has no
+package. Read without listing a file, for every database a listing shows.
 -}
 packageOffer :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe PackageOriginal))
-packageOffer configs config =
-    workHome configs config
-        >>= traverse
-            ( \WorkHome{whReplays = replays} -> case replays of
-                OnNothing -> pure Nothing
-                OnItsFiles _ -> pure Nothing
-                OnOriginal _ -> Just . PackageOriginal (dcName owner) (dcDisplayName owner) <$> carryRefusal owner
-            )
-  where
-    owner :: DatabaseConfig
-    owner = filesOwner configs config
+packageOffer configs config = runExceptT $ do
+    base <- except (packageBase configs config)
+    case base of
+        BaseNothing -> pure Nothing
+        BaseItsFiles -> Nothing <$ (mapM_ throwE =<< liftIO (carryRefusal config))
+        BaseOriginal original -> Just . PackageOriginal (dcName original) (dcDisplayName original) <$> liftIO (carryRefusal original)
 
-{- | Why an original's files cannot travel in a work package, if they cannot:
+{- | A package that also carries the files of the original it replays on, for
+an engine that does not hold it. One that carries its own files is left as it
+is; one that replays on nothing is refused, since there is nothing to add.
+-}
+carryingOriginal :: M.Map Text DatabaseConfig -> DatabaseConfig -> Replay -> IO (Either Text Replay)
+carryingOriginal configs config replay = runExceptT $ case shReplays (rpJournal replay) of
+    OnOriginal read' -> do
+        files <- ExceptT (filesOf (filesOwner configs config))
+        pure replay{rpJournal = (rpJournal replay){shReplays = OnOriginal read'{frCarried = Just files}}}
+    OnItsFiles _ -> pure replay
+    OnNothing -> throwE (dcDisplayName config <> " is written from its journal alone, on no original: its package already holds all it replays on.")
+
+{- | Why a database's files cannot travel in a work package, if they cannot:
 they are not on this disk, or this engine's configuration corrects what they
 say, which another Volca would not do while the journal replays on the
 corrected data.
@@ -3849,27 +3911,33 @@ carryRefusal owner = do
     present <- doesPathExist (dcPath owner)
     pure $
         if
-            | not present -> Just ("The files of " <> dcDisplayName owner <> " are not on this engine's disk, only what was read from them: they cannot travel in its package.")
+            | not present -> Just (filesAbsent owner)
             | corrected -> Just (dcDisplayName owner <> " is corrected by this engine's configuration (its amounts, locations or geography), which another Volca would not do: its history replays on the corrected data, and its files would travel without the corrections.")
             | otherwise -> Nothing
   where
     corrected :: Bool
     corrected = not (null (dcPatches owner)) || not (M.null (dcLocationAliases owner)) || dcGeographyPolicy owner /= GeoGlobal
 
-{- | The files of the original a database's work package replays on, for the
-package to carry them: refused with the reason the status gives, or for a link
-that leads out of them. An uploaded original travels as its home holds it,
-without the files the engine keeps there; a configured one as its path names
-it, with the master data beside its datasets when there is any.
+-- | Said of a database whose files are gone, a cache alone still holding what was read from them.
+filesAbsent :: DatabaseConfig -> Text
+filesAbsent owner = "The files of " <> dcDisplayName owner <> " are not on this engine's disk, only what was read from them: they cannot travel in its package."
+
+{- | The files a database owns, for a package to carry them: refused with the
+reason the status gives, when there is none, or for a link that leads out of
+them. An uploaded database's travel as its home holds them, without the files
+the engine keeps there; a configured one's as its path names them, with the
+master data beside its datasets when there is any.
 -}
-originalFiles :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text OriginalFiles)
-originalFiles configs config = runExceptT $ do
-    offer <- ExceptT (packageOffer configs config)
-    PackageOriginal{poRefusal = refusal} <- maybe (throwE (dcDisplayName config <> " is written from its journal alone, on no original: its package already holds all it replays on.")) pure offer
-    mapM_ throwE refusal
+filesOf :: DatabaseConfig -> IO (Either Text OriginalFiles)
+filesOf owner = runExceptT $ do
+    mapM_ throwE =<< liftIO (carryRefusal owner)
     Layout{lyRoot = root, lyDataPath = dataPath, lyTops = tops} <- liftIO (layout =<< editHome owner)
     files <- ExceptT (carriedUnder root tops)
+    when (null files) (throwE (filesAbsent owner))
     mapM_ throwE (carriedNameRefusal files)
+    -- Refused where it can be renamed, rather than by the engine the package arrives in.
+    forM_ (find takesKeptName files) $ \kept ->
+        throwE (T.pack kept <> " takes a name the engine keeps for itself: rename it, then package again.")
     pure
         OriginalFiles
             { ogRoot = root
@@ -3879,9 +3947,6 @@ originalFiles configs config = runExceptT $ do
             , ogReading = allocationKeyText (readingKey (dcReading owner))
             }
   where
-    owner :: DatabaseConfig
-    owner = filesOwner configs config
-
     -- Both made absolute, so that one lies under the other whichever way the configuration spells them.
     layout :: Maybe FilePath -> IO Layout
     layout home = do
@@ -3899,7 +3964,7 @@ originalFiles configs config = runExceptT $ do
                 | beside && takeFileName path /= "MasterData" -> Layout (takeDirectory path) (takeFileName path) [takeFileName path, "MasterData"]
                 | otherwise -> Layout path "." ["."]
 
--- | Where an original's files are named from, what it reads under that folder, and the places under it that travel.
+-- | Where a database's files are named from, what it reads under that folder, and the places under it that travel.
 data Layout = Layout
     { lyRoot :: !FilePath
     , lyDataPath :: !FilePath
@@ -3934,9 +3999,9 @@ carriedUnder root tops = do
             | otherwise -> pure [place]
 
 {- | Whether a path under a database's home is a file the engine keeps there,
-which is none of the database's own: it leaves in no package, and a package
-bringing one is refused. A matrix cache lies beside the data, at any depth,
-one for each database reading them; the others lie at the home itself.
+which is none of the database's own: it leaves in no package. A matrix cache
+lies beside the data, at any depth, one for each database reading them; the
+others lie at the home itself.
 -}
 engineKeeps :: FilePath -> Bool
 engineKeeps path = any ("volca.cache." `isPrefixOf`) places || any (`elem` keptAtHome) (take 1 places)
@@ -3947,45 +4012,19 @@ engineKeeps path = any ("volca.cache." `isPrefixOf`) places || any (`elem` keptA
     keptAtHome :: [FilePath]
     keptAtHome = [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"]
 
+{- | Whether a path under a database's home would be written over a file the
+engine keeps there, on a disk that takes two names for one: whatever their
+case, and whatever the dots and spaces that end them.
+-}
+takesKeptName :: FilePath -> Bool
+takesKeptName = engineKeeps . joinPath . map (dropWhileEnd (`elem` (". " :: String)) . map toLower) . splitDirectories
+
 {- | What the work package a database was imported from asked for, and what
 stands for it here. A record that no longer reads is said in the log, not taken
 for a database made here.
 -}
 arrivalAt :: DatabaseConfig -> IO (Maybe Arrival)
 arrivalAt config = editHome config >>= maybe (pure Nothing) (readArrival >=> either (\err -> Nothing <$ reportProgress Warning (T.unpack err)) pure)
-
--- | The home holding a database's journal, which records a change, and what that journal replays on.
-data WorkHome = WorkHome
-    { whHome :: !FilePath
-    , whReplays :: !Replays
-    }
-
-workHome :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text WorkHome)
-workHome configs config = runExceptT $ do
-    replays <- except journalReplays
-    home <- maybe (throwE unchanged) pure =<< liftIO (editHome config)
-    edited <- liftIO (Journal.journalHasEntries home)
-    unless edited (throwE unchanged)
-    pure (WorkHome home replays)
-  where
-    unchanged :: Text
-    unchanged = dcDisplayName config <> " records no change of its own: its files are the whole of it. Export it for any software, Volca reads them."
-
-    -- The files of the original, or nothing for a database its journal wrote whole, or a copy of one.
-    journalReplays :: Either Text Replays
-    journalReplays = case dcReading config of
-        ByModel _ -> Left (dcDisplayName config <> " is divided from its parent by a system model: its package for any software names its parent and its model.")
-        FromJournal -> Right OnNothing
-        FromFiles _ -> Right $ case dcReading original of
-            FromJournal -> OnNothing
-            FromFiles _ -> onFiles
-            ByModel _ -> onFiles
-
-    onFiles :: Replays
-    onFiles = OnOriginal FilesRead{frOriginal = dcName original, frRelease = dcRelease original, frReading = allocationKeyText (readingKey (dcReading config)), frPatches = patchesDigest config, frCarried = Nothing}
-
-    original :: DatabaseConfig
-    original = filesOwner configs config
 
 -- | The digest of the patches a database's configuration applies to its files, when it applies any.
 patchesDigest :: DatabaseConfig -> Maybe Text

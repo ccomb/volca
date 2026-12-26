@@ -83,11 +83,10 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
-import Data.Char (toLower)
 import Data.Either (isLeft, isRight, lefts, partitionEithers)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntSet as IS
-import Data.List (dropWhileEnd, nub, partition)
+import Data.List (nub, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -99,7 +98,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, makeAbsolute, removePathForcibly)
-import System.FilePath (joinPath, splitDirectories, (</>))
+import System.FilePath ((</>))
 
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
@@ -158,7 +157,6 @@ import Database.Manager (
     deleteUpload,
     dependencyNames,
     editHome,
-    engineKeeps,
     filesOwner,
     getDatabase,
     getMergedSynonymDB,
@@ -174,6 +172,7 @@ import Database.Manager (
     scenariosHome,
     solverFor,
     supplierMappingPath,
+    takesKeptName,
     unloadDatabase,
     uploadMetaToConfig,
     withReservedName,
@@ -552,7 +551,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
     saveFiles :: CarriedOriginal -> FilePath -> ExceptT Text IO DatabaseFormat
     saveFiles carried home = do
         forM_ (caFiles carried) $ \CarriedFile{cfPath = path} ->
-            when (maybe False (engineKeeps . asDisksName) (underFolder path)) $
+            when (maybe False takesKeptName (underFolder path)) $
                 throwE ("The package names " <> T.pack path <> ", a name the engine keeps for itself: it is not one a Volca made.")
         ExceptT (inSaveOriginal intake carried home)
         let dataPath = home </> caDataPath carried
@@ -561,10 +560,6 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
         unless present (throwE ("The package's files are read at " <> T.pack (caDataPath carried) <> ", which the package does not carry."))
         -- Read from the files, as discovery reads it again at every restart.
         liftIO (detectDatabaseFormat dataPath)
-
-    -- A name as the least careful disk takes it: without its case, and without the dots and spaces that end it.
-    asDisksName :: FilePath -> FilePath
-    asDisksName = joinPath . map (dropWhileEnd (`elem` (". " :: String)) . map toLower) . splitDirectories
 
     -- The journal and relink mapping a package carries, written into this home and read as a load reads them: one that does not read is refused here, not met at the first load.
     saveHistory :: FilePath -> ExceptT Text IO ()
