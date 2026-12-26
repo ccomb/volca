@@ -78,15 +78,16 @@ module Database.Edit (
 import Control.Applicative ((<|>))
 import Control.Concurrent.STM (STM, atomically, modifyTVar', readTVar, readTVarIO)
 import Control.Exception (SomeException, try)
-import Control.Monad (forM_, void, when, (>=>))
+import Control.Monad (forM_, unless, void, when, (>=>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString as BS
+import Data.Char (toLower)
 import Data.Either (isLeft, isRight, lefts, partitionEithers)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntSet as IS
-import Data.List (nub, partition)
+import Data.List (dropWhileEnd, nub, partition)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -98,14 +99,14 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import System.Directory (copyFile, createDirectoryIfMissing, doesDirectoryExist, doesFileExist, doesPathExist, makeAbsolute, removePathForcibly)
-import System.FilePath ((</>))
+import System.FilePath (joinPath, splitDirectories, (</>))
 
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), dependsNames, licenceOf)
 import Data.JournalFile (Origin)
 import Database (Geographies)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), absentEntry, entryText, kindName)
 import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
-import Database.Arrival (Arrival (..), Asked (..), FilesFrom (..), Landed (..), Landing (..), OriginRetained (..), Retained (..), arrivalOf, writeArrival)
+import Database.Arrival (Arrival (..), Asked (..), FilesFrom (..), Landed (..), Landing (..), LandsOn (..), OriginRetained (..), Retained (..), arrivalOf, writeArrival)
 import Database.Author (
     ActivityText (..),
     AuthorContext (..),
@@ -125,7 +126,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
-import Database.Crate (CarriedOriginal (..), Work (..))
+import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
     Change (..),
@@ -142,6 +143,7 @@ import Database.Journal (
     filingTarget,
     filings,
     handedOver,
+    journalHasEntries,
     journalPath,
     journalStamp,
     readJournal,
@@ -156,6 +158,7 @@ import Database.Manager (
     deleteUpload,
     dependencyNames,
     editHome,
+    engineKeeps,
     filesOwner,
     getDatabase,
     getMergedSynonymDB,
@@ -374,7 +377,8 @@ data Imported = Imported
 
 {- | What an import needs from its caller: why there is no room for that many
 more databases, if there is none, and how the package's files are written into
-a home: the work's own, and the original's files it carries.
+a home: its journal and mapping, and the files it carries for them to replay
+on.
 -}
 data Intake = Intake
     { inRoom :: !(Int -> IO (Maybe Text))
@@ -409,12 +413,13 @@ data NameClaim = NameTaken | ClaimFailed !Text
 
 {- | Make again the database a work package carries: its journal and relink
 mapping written to a home of its own, replayed on the databases of this engine
-that stand for the ones it was written on, or on the files of its original:
-those of a database held here, or those the package carries, made a database
-of their own beside it. Nothing is written until each is found: a package
-lacking one is refused whole, naming them all. Both databases are written
-before either is registered, and registered together: an import that fails
-leaves neither. Registered and not loaded: its Load replays it, and refuses
+that stand for the ones it was written on, on the files the database was
+uploaded with, which lie in its home as its upload left them, or on the files
+of its original: those of a database held here, or those the package carries,
+made a database of their own beside it. Nothing is written until each is
+found: a package lacking one is refused whole, naming them all. Both databases
+are written before either is registered, and registered together: an import
+that fails leaves neither. Registered and not loaded: its Load replays it, and refuses
 while a database it needs is not loaded.
 -}
 importWork :: DatabaseManager -> Naming -> Intake -> Work -> IO (Either ImportRefusal Imported)
@@ -424,7 +429,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
         _ | T.null slug -> pure (Left (CannotImport ("Invalid name (no usable characters): " <> newName)))
         Left refusal -> pure (Left (CannotImport refusal))
         Right Landing{lnDepends = depends, lnOrigin = origin} -> case origin of
-            Just landed@Landed{lgFiles = InPackage carried} ->
+            OnLanded landed@Landed{lgFiles = InPackage carried} ->
                 withRoom 2 . reserving slug . claimOriginalName (askName (lgAsked landed)) $ \name ->
                     inNewHome
                         name
@@ -434,9 +439,11 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
                             pure (recorded, original)
                         )
                         >>= traverse (\(recorded, original) -> register recorded (Just original))
-            Just landed@Landed{lgFiles = HeldHere config} ->
+            OnLanded landed@Landed{lgFiles = HeldHere config} ->
                 withRoom 1 . reserving slug $ inNewHome slug (recordWork configs depends (Just (StandingOrigin landed config))) >>= traverse (`register` Nothing)
-            Nothing ->
+            OnItsOwn carried ->
+                withRoom 1 . reserving slug $ inNewHome slug (recordOwn depends carried) >>= traverse (`register` Nothing)
+            OnNoFiles ->
                 withRoom 1 . reserving slug $ inNewHome slug (recordWork configs depends Nothing) >>= traverse (`register` Nothing)
   where
     slug :: Text
@@ -486,13 +493,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
     recordOriginal name Landed{lgAsked = asked} carried home = do
         added <- addedNow
         runExceptT $ do
-            ExceptT (inSaveOriginal intake carried home)
-            let dataPath = home </> caDataPath carried
-            present <- liftIO (doesPathExist dataPath)
-            -- Refused here, not met at the first load.
-            if present then pure () else throwE ("The package's original reads " <> T.pack (caDataPath carried) <> ", which the package does not carry.")
-            -- Read from the files, as discovery reads it again at every restart.
-            format <- liftIO (detectDatabaseFormat dataPath)
+            format <- saveFiles carried home
             let meta =
                     UploadedDB.UploadMeta
                         { UploadedDB.umVersion = UploadedDB.metaVersion
@@ -513,9 +514,72 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
             liftIO (UploadedDB.writeUploadMeta home meta)
             pure (uploadMetaToConfig name home meta)
 
+    -- The database on the files it was uploaded with, in its own home as an upload leaves them.
+    recordOwn :: [Retained] -> CarriedOriginal -> FilePath -> IO (Either Text Recorded)
+    recordOwn depends carried home = do
+        added <- addedNow
+        let arrival :: Arrival
+            arrival = Arrival{arOrigin = Nothing, arDepends = depends}
+        runExceptT $ do
+            format <- saveFiles carried home
+            saveHistory home
+            let meta =
+                    UploadedDB.UploadMeta
+                        { UploadedDB.umVersion = UploadedDB.metaVersion
+                        , UploadedDB.umDisplayName = newName
+                        , UploadedDB.umDescription = description
+                        , UploadedDB.umFormat = format
+                        , UploadedDB.umDataPath = caDataPath carried
+                        , UploadedDB.umDepends = map rtHere depends
+                        , UploadedDB.umSource = Nothing
+                        , UploadedDB.umReading = FromFiles (caReading carried)
+                        , UploadedDB.umBuiltIn = Nothing
+                        , UploadedDB.umLicence = wkLicence work
+                        , UploadedDB.umRelease = Nothing
+                        , UploadedDB.umRequires = []
+                        , UploadedDB.umPackageMethod = Nothing
+                        , UploadedDB.umAdded = Just added
+                        }
+            liftIO $ do
+                UploadedDB.writeUploadMeta home meta
+                writeArrival home arrival
+            pure Recorded{rcConfig = (uploadMetaToConfig slug home meta){dcDepends = Settled Clicked (map rtHere depends)}, rcArrival = arrival}
+
+    {- The files a package carries, written into this home, and their format.
+    None may take a name the engine keeps there: a matrix cache or a journal
+    planted among them would be read as the engine's own.
+    -}
+    saveFiles :: CarriedOriginal -> FilePath -> ExceptT Text IO DatabaseFormat
+    saveFiles carried home = do
+        forM_ (caFiles carried) $ \CarriedFile{cfPath = path} ->
+            when (maybe False (engineKeeps . asDisksName) (underFolder path)) $
+                throwE ("The package names " <> T.pack path <> ", a name the engine keeps for itself: it is not one a Volca made.")
+        ExceptT (inSaveOriginal intake carried home)
+        let dataPath = home </> caDataPath carried
+        present <- liftIO (doesPathExist dataPath)
+        -- Refused here, not met at the first load.
+        unless present (throwE ("The package's files are read at " <> T.pack (caDataPath carried) <> ", which the package does not carry."))
+        -- Read from the files, as discovery reads it again at every restart.
+        liftIO (detectDatabaseFormat dataPath)
+
+    -- A name as the least careful disk takes it: without its case, and without the dots and spaces that end it.
+    asDisksName :: FilePath -> FilePath
+    asDisksName = joinPath . map (dropWhileEnd (`elem` (". " :: String)) . map toLower) . splitDirectories
+
+    -- The journal and relink mapping a package carries, written into this home and read as a load reads them: one that does not read is refused here, not met at the first load.
+    saveHistory :: FilePath -> ExceptT Text IO ()
+    saveHistory home = do
+        ExceptT (inSaveWork intake home)
+        _ <- withExceptT ("The package's journal does not read: " <>) (ExceptT (readJournal home))
+        relinked <- liftIO (doesFileExist (supplierMappingPath home))
+        when relinked $ do
+            units <- liftIO (getMergedUnitConfig manager)
+            bytes <- liftIO (BS.readFile (supplierMappingPath home))
+            void . withExceptT ("The package's relink mapping does not read: " <>) . except $
+                first (T.pack . show) (TE.decodeUtf8' bytes) >>= readSupplierMapping units
+
     recordWork :: M.Map Text DatabaseConfig -> [Retained] -> Maybe StandingOrigin -> FilePath -> IO (Either Text Recorded)
     recordWork configs depends origin home = do
-        units <- getMergedUnitConfig manager
         -- The files are those of the database at the end of the original's chain of sources, and so are their patches.
         let owner :: Maybe DatabaseConfig
             owner = filesOwner configs . soConfig <$> origin
@@ -524,14 +588,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
         dataPath <- maybe (pure ".") (makeAbsolute . dcPath) owner
         added <- addedNow
         runExceptT $ do
-            ExceptT (inSaveWork intake home)
-            -- Read now as a load reads them: one that does not read is refused here, not met at the first load.
-            _ <- withExceptT ("The package's journal does not read: " <>) (ExceptT (readJournal home))
-            relinked <- liftIO (doesFileExist (supplierMappingPath home))
-            when relinked $ do
-                bytes <- liftIO (BS.readFile (supplierMappingPath home))
-                void . withExceptT ("The package's relink mapping does not read: " <>) . except $
-                    first (T.pack . show) (TE.decodeUtf8' bytes) >>= readSupplierMapping units
+            saveHistory home
             let meta =
                     UploadedDB.UploadMeta
                         { UploadedDB.umVersion = UploadedDB.metaVersion
@@ -783,10 +840,10 @@ recordDerived slug srcConfig reading = do
         createDirectoryIfMissing True home
         sourcePath <- makeAbsolute (dcPath srcConfig)
         added <- addedNow
-        hasJournal <- doesFileExist (journalPath (uploadsDir </> T.unpack (dcName srcConfig)))
+        edited <- journalHasEntries (uploadsDir </> T.unpack (dcName srcConfig))
         -- A parent's edits are not left behind by its child: it is divided
         -- from the parent as it stands in memory.
-        when (hasJournal && isNothing (modelOf reading)) . reportProgress Warning . T.unpack $
+        when (edited && isNothing (modelOf reading)) . reportProgress Warning . T.unpack $
             "the edits recorded on "
                 <> dcName srcConfig
                 <> " stay behind: each names a process its shares produced, and "

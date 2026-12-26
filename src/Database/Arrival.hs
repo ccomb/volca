@@ -10,7 +10,8 @@ release, and the database says which it was written on and which it is
 replayed on. A package that carries its original's files lands on them when
 this engine holds no database of the original's release, and never looks for
 the original by name: a database of that name here need not be the one the
-journal was written on. A package whose database cannot be found is refused whole, with
+journal was written on. A package carrying the files its own database was
+uploaded with lands on those, and asks for no original. A package whose database cannot be found is refused whole, with
 everything missing named once: a database made again on less than it was
 written on would link elsewhere, or nowhere, without a word.
 
@@ -23,6 +24,7 @@ module Database.Arrival (
     OriginRetained (..),
     Arrival (..),
     Landing (..),
+    LandsOn (..),
     Landed (..),
     FilesFrom (..),
     arrivalOf,
@@ -48,7 +50,7 @@ import System.FilePath ((</>))
 
 import API.JsonOptions (Stripped (..))
 import Config (DatabaseConfig (..))
-import Database.Crate (CarriedOriginal, Dependency (..), ReplaysOn (..), Required (..), Work (..))
+import Database.Crate (CarriedOriginal, Dependency (..), ReplaysOn (..), Required (..), Work (..), WorkOrigin (..))
 import Database.Requirements (releaseLabel)
 import Types (FileReading, Reading (..), Release (..), sameRelease)
 
@@ -92,11 +94,17 @@ data Arrival = Arrival
     deriving (Show, Eq, Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped Arrival)
 
--- | Where a work package lands: the databases of this engine that stand for its dependencies, and the original its journal replays on, if any.
+-- | Where a work package lands: the databases of this engine that stand for its dependencies, and what its journal replays on here.
 data Landing = Landing
     { lnDepends :: ![Retained]
-    , lnOrigin :: !(Maybe Landed)
+    , lnOrigin :: !LandsOn
     }
+
+{- | What a work package's journal replays on here: no files, those of its own
+database, which the package carries and which need no other database, or an
+original's.
+-}
+data LandsOn = OnNoFiles | OnItsOwn !CarriedOriginal | OnLanded !Landed
 
 -- | The original a work package's journal replays on, as it asked for it, how the package reads its files, and where they are.
 data Landed = Landed
@@ -113,12 +121,18 @@ naming everything it lacks. The original must be read from files: the journal
 replays on them.
 -}
 arrivalOf :: M.Map Text DatabaseConfig -> Work -> Either Text Landing
-arrivalOf configs work = case (traverse landed (wkOrigin work), partitionEithers (map (\d -> retainedAs d <$> here d) (wkDepends work))) of
-    (Right origin, ([], depends)) -> Landing depends <$> sequence origin
+arrivalOf configs work = case (landsOn (wkOrigin work), partitionEithers (map (\d -> retainedAs d <$> here d) (wkDepends work))) of
+    (Right origin, ([], depends)) -> Landing depends <$> origin
     (origin, (missing, _)) -> Left (refusal (either pure (const []) origin <> missing))
   where
     retainedAs :: Dependency -> DatabaseConfig -> Retained
     retainedAs dependency config = Retained (askedFor dependency) (dcName config)
+
+    landsOn :: WorkOrigin -> Either Missing (Either Text LandsOn)
+    landsOn = \case
+        NoOrigin -> Right (Right OnNoFiles)
+        ItsOwnFiles carried -> Right (Right (OnItsOwn carried))
+        AnOriginal on -> fmap OnLanded <$> landed on
 
     -- The files the package carries serve unless one database here, read from files, is of the original's release.
     landed :: ReplaysOn -> Either Missing (Either Text Landed)

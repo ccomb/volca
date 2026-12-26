@@ -391,7 +391,7 @@ spec = do
                                 , wkRelink = Just (showDigest relink)
                                 , wkLicence = LicenceUnstated
                                 , wkDepends = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]
-                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared Nothing)
+                                , wkOrigin = AnOriginal (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared Nothing)
                                 }
                         createDirectoryIfMissing True (dir </> "home")
                         saveWork (dir </> "upload") w (dir </> "home") `shouldReturn` Right ()
@@ -419,10 +419,10 @@ spec = do
                     BL.writeFile (dir </> "upload") bytes
                     openPackage (dir </> "upload") >>= \case
                         Right (Just (WorkPackage w)) -> do
-                            (caDataPath <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "datasets"
-                            (caDisplayName <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "Bakery data"
-                            (map cfPath . caFiles <$> (roCarried =<< wkOrigin w)) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
-                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (roCarried =<< wkOrigin w)
+                            (caDataPath <$> workCarries w) `shouldBe` Just "datasets"
+                            (caDisplayName <$> workCarries w) `shouldBe` Just "Bakery data"
+                            (map cfPath . caFiles <$> workCarries w) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
+                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (workCarries w)
                             BS.readFile (dir </> "home" </> "datasets" </> "flour.spold") `shouldReturn` "<flour/>"
                         other -> expectationFailure ("not read as a work package: " <> show (void <$> other))
 
@@ -438,6 +438,20 @@ spec = do
                 (graph >>= entity "#files-own-reading" >>= field "value") `shouldBe` Just (String "declared")
                 (graph >>= entity "journal.jsonl" >>= field "isBasedOn") `shouldBe` Just (toJSON (KM.singleton "@id" (String "#files")))
                 (graph >>= entity "#original") `shouldBe` Nothing
+
+        it "is read back with the files its database owns" $
+            withBakeryFiles $ \root -> withSystemTempDirectory "work" $ \dir -> do
+                BL.writeFile (dir </> "upload") =<< work unchanged (own root)
+                Right (Just (WorkPackage w)) <- openPackage (dir </> "upload")
+                wkJournal w `shouldBe` showDigest ""
+                wkOrigin w
+                    `shouldBe` ItsOwnFiles
+                        CarriedOriginal
+                            { caFiles = [CarriedFile "original/datasets/flour.spold" (showDigest "<flour/>"), CarriedFile "original/datasets/loaf.spold" (showDigest "<loaf/>")]
+                            , caDataPath = "datasets"
+                            , caDisplayName = "Bakery data"
+                            , caReading = ReadDeclared
+                            }
 
         it "names the original of a copy that changes nothing" $ do
             let graph = workMetadata unchanged onFiles []

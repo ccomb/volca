@@ -140,6 +140,7 @@ module Database.Manager (
     workPackage,
     packageOffer,
     originalFiles,
+    engineKeeps,
     processTraced,
     termsToAccept,
     acceptedTerms,
@@ -3929,17 +3930,22 @@ carriedUnder root tops = do
                     else throwE (T.pack place <> " is a link to a place outside the original's files, or to a folder: the package carries no link. Put the file itself there, then package again.")
             | isDirectory -> do
                 entries <- liftIO (sort <$> listDirectory full)
-                concat <$> traverse (walk within . tidy . (place </>)) (filter (keeps place) entries)
+                concat <$> traverse (walk within) (filter (not . engineKeeps) (map (normalise . (place </>)) entries))
             | otherwise -> pure [place]
 
-    tidy :: FilePath -> FilePath
-    tidy = normalise
+{- | Whether a path under a database's home is a file the engine keeps there,
+which is none of the database's own: it leaves in no package, and a package
+bringing one is refused. A matrix cache lies beside the data, at any depth,
+one for each database reading them; the others lie at the home itself.
+-}
+engineKeeps :: FilePath -> Bool
+engineKeeps path = any ("volca.cache." `isPrefixOf`) places || any (`elem` keptAtHome) (take 1 places)
+  where
+    places :: [FilePath]
+    places = splitDirectories (normalise path)
 
-    -- The engine's own files, in a home: none of the original's. A matrix cache lies beside the data, at any depth, one for each database reading them.
-    keeps :: FilePath -> FilePath -> Bool
-    keeps place name =
-        not ("volca.cache." `T.isPrefixOf` T.pack name)
-            && (normalise place /= "." || name `notElem` [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"])
+    keptAtHome :: [FilePath]
+    keptAtHome = [UploadedDB.metaFileName, takeFileName (Journal.journalPath "."), takeFileName (Journal.appliedPath "."), arrivalFile, Upload.supplierMappingFile, "scenarios", ".upload"]
 
 {- | What the work package a database was imported from asked for, and what
 stands for it here. A record that no longer reads is said in the log, not taken

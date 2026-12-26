@@ -57,7 +57,10 @@ module Database.Crate (
     Package (..),
     Opened (..),
     Work (..),
+    WorkOrigin (..),
     ReplaysOn (..),
+    workCarries,
+    underFolder,
     CarriedOriginal (..),
     CarriedFile (..),
     saveCarried,
@@ -1161,7 +1164,7 @@ openPackage archive = directoryFits archive >>= either (pure . Left) (const (eit
         if isRight (parseEither (graphOf >=> (`entityOf` workMarker)) value)
             then do
                 work <- cannotRead (parseEither workDescribed value)
-                mapM_ (held . cfPath) (carriedFiles work <> foldMap caFiles (roCarried =<< wkOrigin work))
+                mapM_ (held . cfPath) (carriedFiles work <> foldMap caFiles (workCarries work))
                 Right (WorkPackage work)
             else do
                 Described{..} <- cannotRead (parseEither described value)
@@ -1323,8 +1326,8 @@ described value = do
 
 {- | What a work package says, read back where it is imported: the digests of
 its journal and of its relink mapping, its licence, the databases it links to
-in the order its suppliers are looked for in them, and the original whose
-files its journal replays on, if any.
+in the order its suppliers are looked for in them, and what its journal
+replays on.
 -}
 data Work = Work
     { wkJournal :: !Text
@@ -1333,24 +1336,40 @@ data Work = Work
     -- ^ The relink mapping's digest, when the package carries one
     , wkLicence :: !Licence
     , wkDepends :: ![Dependency]
-    , wkOrigin :: !(Maybe ReplaysOn)
+    , wkOrigin :: !WorkOrigin
     }
     deriving (Eq, Show)
 
-{- | The original's files a work package carries: each by its place in the
-package and its digest, the file or folder the original reads among them, and
-what makes a database of them again.
+{- | What a work package's journal replays on: an empty database, the files the
+package carries because they are the database's own, or an original's.
+-}
+data WorkOrigin
+    = NoOrigin
+    | ItsOwnFiles !CarriedOriginal
+    | AnOriginal !ReplaysOn
+    deriving (Eq, Show)
+
+-- | The files a work package carries for its journal to replay on, if it carries them.
+workCarries :: Work -> Maybe CarriedOriginal
+workCarries work = case wkOrigin work of
+    NoOrigin -> Nothing
+    ItsOwnFiles carried -> Just carried
+    AnOriginal on -> roCarried on
+
+{- | The files a work package carries, its own or its original's: each by its
+place in the package and its digest, the file or folder a database of them
+reads among them, and what makes that database again.
 -}
 data CarriedOriginal = CarriedOriginal
     { caFiles :: ![CarriedFile]
     , caDataPath :: !FilePath
-    -- ^ Under the original's folder
+    -- ^ Under the folder that holds them
     , caDisplayName :: !Text
     , caReading :: !FileReading
     }
     deriving (Eq, Show)
 
--- | A path of a package under its original's folder, when it lies there and climbs nowhere out of it.
+-- | A path of a package under the folder that holds the files it carries, when it lies there and climbs nowhere out of it.
 underFolder :: FilePath -> Maybe FilePath
 underFolder path = case splitDirectories path of
     folder : rest@(_ : _) | folder == originalFolder, not (isAbsolute path), ".." `notElem` rest -> Just (joinPath rest)
@@ -1379,31 +1398,35 @@ workDescribed value = do
     relink <- carried relinkFile
     depends <- traverse (dependencyOf graph) =<< basedOn graph
     origin <- case replays :: Text of
-        "nothing" -> pure Nothing
+        "nothing" -> pure NoOrigin
+        mark | mark == ownFilesMark -> do
+            entity <- entityOf graph ownFilesId
+            props <- propertiesOf graph entity
+            ItsOwnFiles <$> (carriedIn graph props =<< entity .: "hasPart")
         "original" -> do
             entity <- entityOf graph originalId
             database <- dependencyOf graph originalId
             props <- propertiesOf graph entity
             said <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" props
             reading <- readingOf said
-            Just . ReplaysOn database reading <$> (traverse (carriedIn graph props) =<< entity .:? "hasPart")
+            AnOriginal . ReplaysOn database reading <$> (traverse (carriedIn graph props) =<< entity .:? "hasPart")
         other -> fail ("its journal replays on " <> T.unpack other <> ", which this engine does not know")
     licence <- either (fail . T.unpack . ("its licence cannot be read: " <>)) pure . licenceFromKeys =<< licenceKeysOf graph
     pure Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin}
   where
     readingOf :: Text -> Parser FileReading
-    readingOf = either (fail . T.unpack . ("its original's files are read in a way this engine does not know: " <>)) pure . parseFileReading
+    readingOf = either (fail . T.unpack . ("the files it replays on are read in a way this engine does not know: " <>)) pure . parseFileReading
 
     carriedIn :: Graph -> [Object] -> Value -> Parser CarriedOriginal
     carriedIn graph props parts = do
         paths <- refsOf parts
         files <- forM paths $ \path -> do
-            unless (isJust (underFolder (T.unpack path))) (fail ("its original names " <> T.unpack path <> ", which is no file under " <> originalFolder <> "/"))
+            unless (isJust (underFolder (T.unpack path))) (fail ("it names " <> T.unpack path <> ", which is no file under " <> originalFolder <> "/"))
             CarriedFile (T.unpack path) . T.toLower <$> ((.: "sha256") =<< entityOf graph path)
         let said :: Text -> Parser Text
-            said name = maybe (fail ("its original's files give no " <> T.unpack name)) pure =<< propertyValue name props
+            said name = maybe (fail ("the files it carries give no " <> T.unpack name)) pure =<< propertyValue name props
         dataPath <- said "data path"
-        place <- maybe (fail ("its original reads " <> T.unpack dataPath <> ", which is not under " <> originalFolder <> "/")) pure (dataPlace (T.unpack dataPath))
+        place <- maybe (fail ("its files are read at " <> T.unpack dataPath <> ", which is not under " <> originalFolder <> "/")) pure (dataPlace (T.unpack dataPath))
         display <- said "display name"
         own <- readingOf =<< said "own reading"
         pure CarriedOriginal{caFiles = files, caDataPath = place, caDisplayName = display, caReading = own}
