@@ -280,17 +280,28 @@ class DatabaseInfo(FromJson):
     ``None`` against an engine older than wire revision 79.
 
     ``package_refusal`` says why it has no package for another Volca
-    (:meth:`Client.package_database`): it records no change, so its files are
-    the whole of it, or it is divided by a system model. ``None`` when it has
-    one. Against an engine older than wire revision 149, which makes none, it
-    says so.
+    (:meth:`Client.package_database`): the engine's configuration declares it
+    instead of it being uploaded, it is divided by a system model, or its
+    files are not on the engine's disk. ``None`` when it has one. Against an
+    engine older than wire revision 149, which makes none, it says so; one
+    older than wire revision 160 also refuses a database that records no
+    change.
 
-    ``package_original``, when that package replays on an original's files,
-    names it: ``{"name", "displayName", "refusal"}``, ``refusal`` saying why
-    its files cannot travel in the package
+    ``package_its_files`` says whether that package always carries the files
+    the database was uploaded with, which are its own, so that it comes back
+    as one database. ``False`` for a copy or a parent, whose package replays
+    on the files of ``package_original``, for a database written from an
+    empty one, when there is no package, and against an engine older than
+    wire revision 160.
+
+    ``package_original``, for a copy or a parent, whose package replays on
+    the files of another database, names that one:
+    ``{"name", "displayName", "refusal"}``, ``refusal`` saying why its files
+    cannot travel in the package
     (``package_database(include_original=True)``), ``None`` when they can.
-    ``None`` when the package replays on nothing, when there is no package,
-    and against an engine older than wire revision 154.
+    ``None`` for a database that owns its files or is written from an empty
+    one, when there is no package, and against an engine older than wire
+    revision 154.
 
     ``arrival``, for a database made again from such a package, says what the
     package asked for and what stands for it here:
@@ -323,6 +334,7 @@ class DatabaseInfo(FromJson):
     release: dict | None = None
     modification: dict | None = None
     package_refusal: str | None = None
+    package_its_files: bool = False
     package_original: dict | None = None
     added: str | None = None
     arrival: dict | None = None

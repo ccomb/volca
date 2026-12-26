@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 159** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 160** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1815,20 +1815,30 @@ The package of a loaded database for another Volca, which makes it
 again with its history, returned as the bytes of a zip.
 
 It holds ``journal.jsonl``, every change byte for byte as the engine
-wrote it, ``CHANGES.md``, the relink mapping ``relink.csv`` when the
-database is loaded with one, ``ro-crate-preview.html`` and an RO-Crate
-``ro-crate-metadata.json`` saying what the journal replays on: nothing,
-for a database written from an empty one, or the files of the original.
-No data written in a format: `export_database` writes those for a
-software. Needs wire revision 149.
+wrote it, empty when there is none, ``CHANGES.md`` when there is one,
+the relink mapping ``relink.csv`` when the database is loaded with one,
+``ro-crate-preview.html`` and an RO-Crate ``ro-crate-metadata.json``
+saying what the journal replays on: the files the database was uploaded
+with, those of another database, for a copy or a parent, or nothing,
+for a database written from an empty one. No data written in a format:
+`export_database` writes those for a software. Needs wire
+revision 149.
 
-With ``include_original``, it also carries the files of that original
-under ``original/``, as they were read, each by its digest: a Volca
-holding no database of the original's release makes one of them.
-Needs wire revision 154.
+An uploaded database's package always carries its files, under
+``original/``, as they were uploaded, each by its digest, and comes
+back as one database. To send its changes alone, package a copy of it.
+An engine older than wire revision 160 packages such a database only
+once it was changed, and as a copy: without its files unless asked,
+and as two databases once they came along.
 
-Raises VolcaError on an HTTP error: a 400 for a database that records
-no change or is divided by a system model, which
+With ``include_original``, the package of a copy or a parent also
+carries the files of the original: a Volca holding no database of the
+original's release makes one of them. That of a database owning its
+files is the same either way. Needs wire revision 154.
+
+Raises VolcaError on an HTTP error: a 400 for a database the engine's
+configuration declares, one divided by a system model, or one whose
+files are not on the engine's disk, which
 `DatabaseInfo.package_refusal` says before asking, or for an
 original whose files cannot travel, which
 `DatabaseInfo.package_original` says; a 403 when the database's
@@ -2509,7 +2519,7 @@ Or with no TOML of one's own, the databases and methods named by path::
         client = Client(base_url=srv.base_url, db="agb")
         client.load_database("agb")
 
-**Constructor**: `Server(config: str | None = 'volca.toml', port: Union[int, Literal['auto']] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
+**Constructor**: `Server(config: str | None = 'volca.toml', port: int | Literal['auto'] = 0, binary: str = 'volca', databases: collections.abc.Mapping[str, str | pathlib.Path] | None = None, methods: collections.abc.Mapping[str, str | pathlib.Path] | None = None)`
 
 #### Properties
 
@@ -2776,7 +2786,7 @@ licence keeps the amounts to itself).
 | `product_amount` | `float \| None` | _required_ |
 | `product_unit` | `str \| None` | _required_ |
 | `all_products` | `list[Activity]` | _required_ |
-| `exchanges` | `list[Union[TechnosphereExchange, BiosphereExchange, WasteExchange]]` | _required_ |
+| `exchanges` | `list[TechnosphereExchange \| BiosphereExchange \| WasteExchange]` | _required_ |
 | `native_id` | `str \| None` | None |
 | `dates` | `DatasetDates` | DatasetDates() |
 | `withheld` | `WithheldExchanges \| None` | None |
@@ -3671,7 +3681,7 @@ when ``include_edges=True``.
 
 #### Methods
 
-##### `ConsumersResponse.from_json(d: dict, *, fetch: Optional[Callable[[int, int | None], dict]] = None) -> ConsumersResponse`
+##### `ConsumersResponse.from_json(d: dict, *, fetch: Callable[[int, int | None], dict] | None = None) -> ConsumersResponse`
 
 Parse the /consumers wire envelope.
 
@@ -3832,7 +3842,7 @@ differ.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `line` | `Union[FlowLine, SupplierLine, SideLine]` | _required_ |
+| `line` | `FlowLine \| SupplierLine \| SideLine` | _required_ |
 | `kind` | `str` | _required_ |
 | `contributions` | `tuple[float, float]` | _required_ |
 | `amounts` | `tuple[Quantity \| None, Quantity \| None]` | _required_ |
@@ -3939,17 +3949,28 @@ database, and absent against an engine older than wire revision 148.
 ``None`` against an engine older than wire revision 79.
 
 ``package_refusal`` says why it has no package for another Volca
-(`Client.package_database`): it records no change, so its files are
-the whole of it, or it is divided by a system model. ``None`` when it has
-one. Against an engine older than wire revision 149, which makes none, it
-says so.
+(`Client.package_database`): the engine's configuration declares it
+instead of it being uploaded, it is divided by a system model, or its
+files are not on the engine's disk. ``None`` when it has one. Against an
+engine older than wire revision 149, which makes none, it says so; one
+older than wire revision 160 also refuses a database that records no
+change.
 
-``package_original``, when that package replays on an original's files,
-names it: ``{"name", "displayName", "refusal"}``, ``refusal`` saying why
-its files cannot travel in the package
+``package_its_files`` says whether that package always carries the files
+the database was uploaded with, which are its own, so that it comes back
+as one database. ``False`` for a copy or a parent, whose package replays
+on the files of ``package_original``, for a database written from an
+empty one, when there is no package, and against an engine older than
+wire revision 160.
+
+``package_original``, for a copy or a parent, whose package replays on
+the files of another database, names that one:
+``{"name", "displayName", "refusal"}``, ``refusal`` saying why its files
+cannot travel in the package
 (``package_database(include_original=True)``), ``None`` when they can.
-``None`` when the package replays on nothing, when there is no package,
-and against an engine older than wire revision 154.
+``None`` for a database that owns its files or is written from an empty
+one, when there is no package, and against an engine older than wire
+revision 154.
 
 ``arrival``, for a database made again from such a package, says what the
 package asked for and what stands for it here:
@@ -3983,6 +4004,7 @@ and against an engine older than wire revision 90.
 | `release` | `dict \| None` | None |
 | `modification` | `dict \| None` | None |
 | `package_refusal` | `str \| None` | None |
+| `package_its_files` | `bool` | False |
 | `package_original` | `dict \| None` | None |
 | `added` | `str \| None` | None |
 | `arrival` | `dict \| None` | None |
@@ -4814,8 +4836,8 @@ materialise eagerly if you prefer.
 | `limit` | `int` | _required_ |
 | `has_more` | `bool` | _required_ |
 | `search_time_ms` | `float` | _required_ |
-| `_fetch` | `Optional[Callable[[int, int \| None], dict]]` | None |
-| `_parse` | `Optional[Callable[[dict], ~T]]` | None |
+| `_fetch` | `Callable[[int, int \| None], dict] \| None` | None |
+| `_parse` | `Callable[[dict], ~T] \| None` | None |
 | `_fetched` | `list[~T]` | list() |
 | `_exhausted` | `bool` | False |
 
@@ -4827,7 +4849,7 @@ Server-applied limit (page size for further fetches).
 
 #### Methods
 
-##### `SearchResults.from_raw(raw: dict, *, parse: Callable[[dict], ~T], fetch: Optional[Callable[[int, int | None], dict]] = None) -> SearchResults[T]`
+##### `SearchResults.from_raw(raw: dict, *, parse: Callable[[dict], ~T], fetch: Callable[[int, int | None], dict] | None = None) -> SearchResults[T]`
 
 Build from the wire envelope.
 
@@ -5204,7 +5226,7 @@ The review of a primary dataset.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `independence` | `Union[ReviewIndependence, Literal['accredited-third-party', 'independent-external', 'independent-panel']]` | _required_ |
+| `independence` | `ReviewIndependence \| Literal['accredited-third-party', 'independent-external', 'independent-panel']` | _required_ |
 | `reviewers` | `collections.abc.Sequence[DatasetContact]` | _required_ |
 | `report` | `ReviewReport` | _required_ |
 | `quality` | `ReviewQuality \| None` | None |
@@ -5245,8 +5267,8 @@ A primary dataset of the Environmental Footprint, reviewed under its rules.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
-| `rules` | `Union[EFRules, Literal['pef-method', 'oef-method', 'pefcr-requirements', 'oefsr-requirements']]` | _required_ |
+| `ef` | `EFVersion \| Literal['2.0', '3.0', '3.1', '4.0']` | _required_ |
+| `rules` | `EFRules \| Literal['pef-method', 'oef-method', 'pefcr-requirements', 'oefsr-requirements']` | _required_ |
 | `review` | `DatasetReview` | _required_ |
 
 ### `ReviewQuality`
@@ -5267,7 +5289,7 @@ One aspect of a dataset's quality: a level, and a score from 1 (best) to 5.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `level` | `Union[RatingLevel, Literal['very-good', 'good', 'fair']]` | _required_ |
+| `level` | `RatingLevel \| Literal['very-good', 'good', 'fair']` | _required_ |
 | `score` | `float` | _required_ |
 
 ### `ReviewReport`
@@ -5286,7 +5308,7 @@ being its primary data: no review asked.
 
 | Field | Type | Default |
 |-------|------|---------|
-| `ef` | `Union[EFVersion, Literal['2.0', '3.0', '3.1', '4.0']]` | _required_ |
+| `ef` | `EFVersion \| Literal['2.0', '3.0', '3.1', '4.0']` | _required_ |
 
 ### `ReducedModel`
 
@@ -5790,7 +5812,7 @@ Returns:
 
 ### `Exchange`
 
-Type alias: `Union[TechnosphereExchange, BiosphereExchange, WasteExchange]`.
+Type alias: `TechnosphereExchange | BiosphereExchange | WasteExchange`.
 
 ### `RefDataKind`
 
@@ -5798,7 +5820,7 @@ Type alias: `Literal['flow-synonyms', 'compartment-mappings', 'units']`.
 
 ### `FlowsTarget`
 
-Type alias: `Union[FlowListTarget, DatabaseTarget, MethodCollectionTarget]`.
+Type alias: `FlowListTarget | DatabaseTarget | MethodCollectionTarget`.
 
 <!-- END: api-reference -->
 
