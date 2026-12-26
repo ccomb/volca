@@ -421,6 +421,17 @@ class TestExport:
         assert client.package_database(include_original=True) == b"PK"
         assert session.post.call_args[1]["params"] == {"original": "true"}
 
+    def test_package_without_names_asks_for_each(self, mocked_client):
+        client, session = mocked_client
+        _at_wire(client, 160)
+        with pytest.raises(VolcaError, match="wire revision >= 161"):
+            client.package_database(without_authors=["ana"])
+        session.post.assert_not_called()
+        _at_wire(client, 161)
+        _raw(session, b"PK")
+        client.package_database(include_original=True, without_authors=["ana", "ben"])
+        assert session.post.call_args[1]["params"] == {"original": "true", "without-author": ["ana", "ben"]}
+
     def test_package_for_volca_refused_by_an_older_engine(self, mocked_client):
         client, session = mocked_client
         with pytest.raises(VolcaError, match="package_database"):

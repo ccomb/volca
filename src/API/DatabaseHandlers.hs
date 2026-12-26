@@ -134,6 +134,7 @@ import Data.Either (lefts, rights)
 import Data.List (find, isPrefixOf, sortOn, unsnoc)
 import qualified Data.Map as M
 import Data.Ord (Down (..))
+import qualified Data.Set as Set
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
@@ -243,7 +244,7 @@ import Data.Char (toLower)
 import Data.Foldable (toList)
 import Data.Indexing (repeated)
 import Data.Int (Int32)
-import Data.JournalFile (Author (..), Origin, Source, channelCode)
+import Data.JournalFile (Author (..), Origin, Source, channelCode, withoutAuthors)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Maybe (fromMaybe, isJust)
@@ -258,7 +259,7 @@ import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Replay (..), Required (..), Shape (..), Shipped (..), Work, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -300,7 +301,7 @@ import Database.Export (AggregatedDatasets (..), Beyond (..), Exported (..), Exp
 import Database.ExportSupplier (dependenciesOf)
 import Database.FlowRenaming (RenamingTables (..), renameContext, renamingFile, renamingReportCSV)
 import Database.FlowTarget (FlowTarget (..), flowTargetFromDatabase, flowTargetFromMaster, flowTargetFromPackage, flowTargetFromSimaPro, flowTargetsFromCollection, inAskingOrder, readPackageFactors)
-import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport)
+import Database.History (Carried, HistoryLine (..), Journal (..), Provenance (..), changesReport, unsignedBy)
 import Database.Journal (Stated, noteText, statedFrom)
 import qualified Database.Loader as Loader
 import Database.Manager (
@@ -1182,7 +1183,8 @@ exportDatabaseHandler dbName req = do
             | Just original <- modificationOriginal modification -> failWith err400 ("This database modifies the data of " <> maybe original dcDisplayName (M.lookup original configs) <> ": export it with its metadata, which carry its changes report, rather than with \"metadata\": false.")
             | otherwise -> pure Nothing
         RoCrate -> do
-            input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
+            history <- either (failWith err400) pure =<< liftIO (changesMade dbManager ld modification)
+            input <- liftIO (crateInput dbManager ld today history)
             made <- either (failWith err400) pure =<< liftIO (madeFrom dbManager ld)
             pure (Just (input, made))
     units <- liftIO (getMergedUnitConfig dbManager)
@@ -1587,22 +1589,34 @@ original its journal replays on, as they were read, and that of a database
 owning its files is the same as without. 400, with the reason, for a database
 the configuration declares, one divided by a system model, or files that
 cannot travel; 404 for a database the engine does not hold loaded.
+
+The journal and its report say who made each change. Names given in
+@leftOut@ are in neither, nor are their accounts; a name nobody signed with
+is a 400.
 -}
-packageDatabaseHandler :: Text -> Bool -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
-packageDatabaseHandler dbName withOriginal = do
+packageDatabaseHandler :: Text -> Bool -> [Text] -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
+packageDatabaseHandler dbName withOriginal leftOut = do
     refuseUnlessGranted Download dbName
     dbManager <- asks aeDbManager
     today <- liftIO (utctDay <$> getCurrentTime)
     ld <- maybe (failWith err404 ("Database not loaded: " <> dbName)) pure =<< liftIO (getDatabase dbManager dbName)
     configs <- liftIO (readTVarIO (dmAvailableDbs dbManager))
     replay <- either (failWith err400) pure =<< liftIO (workPackage configs (ldConfig ld))
+    told <- either (failWith err400) pure (withoutAuthors names (shLines (rpJournal replay)))
+    let unsigned = replay{rpJournal = (rpJournal replay){shLines = told}}
     packaged <-
         if withOriginal
-            then either (failWith err400) pure =<< liftIO (carryingOriginal configs (ldConfig ld) replay)
-            else pure replay
-    modification <- liftIO (databaseModification configs (ldConfig ld))
-    input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
+            then either (failWith err400) pure =<< liftIO (carryingOriginal configs (ldConfig ld) unsigned)
+            else pure unsigned
+    history <- either (failWith err400) pure =<< liftIO (changesMade dbManager ld =<< databaseModification configs (ldConfig ld))
+    input <- liftIO (crateInput dbManager ld today (fmap (fmap withoutNames) history))
     pure (addHeader ("attachment; filename=\"" <> T.pack (workName dbName today) <> "\"") (StreamedContent (packageWork input packaged)))
+  where
+    names :: Set.Set Text
+    names = Set.fromList leftOut
+
+    withoutNames :: Journal a -> Journal a
+    withoutNames journal = journal{journalLines = map (unsignedBy names) (journalLines journal)}
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]
@@ -1615,34 +1629,34 @@ softwareHandler = asks (map info . dmSoftware . aeDbManager)
     info :: SoftwareConfig -> SoftwareInfo
     info sw = SoftwareInfo (swName sw) (swDescription sw) (map writableKeyword (NE.toList (swFormats sw))) (swFlowList sw)
 
+-- | The changes a package reports, none for a database nobody modified.
+changesMade :: DatabaseManager -> LoadedDatabase -> Modification -> IO (Either Text (Maybe (Carried (Journal DatabaseConfig))))
+changesMade manager ld modification
+    | isModified modification = fmap Just <$> databaseHistory manager (dcName (ldConfig ld))
+    | otherwise = pure (Right Nothing)
+
 {- | What the package of a loaded database says of it: the licence it is served
-under, and the releases of the databases it links to.
+under, the releases of the databases it links to, and the changes made to it.
 -}
-crateInput :: DatabaseManager -> LoadedDatabase -> Day -> Modification -> IO (Either Text CrateInput)
-crateInput manager ld today modification = do
+crateInput :: DatabaseManager -> LoadedDatabase -> Day -> Maybe (Carried (Journal DatabaseConfig)) -> IO CrateInput
+crateInput manager ld today history = do
     configs <- readTVarIO (dmAvailableDbs manager)
-    licence <- fromMaybe LicenceUnstated <$> databaseLicence manager name
-    history <- if isModified modification then fmap Just <$> databaseHistory manager name else pure (Right Nothing)
-    pure $ do
-        changes <- fmap (changesOf (databaseProvenance configs config)) <$> history
-        Right
-            CrateInput
-                { ciName = dcDisplayName config
-                , ciDescription = dcDescription config
-                , ciPublished = today
-                , ciLicence = licence
-                , ciRequires = requiredReleases configs (dbDependsOn (ldDatabase ld))
-                , ciChanges = changes
-                }
+    licence <- fromMaybe LicenceUnstated <$> databaseLicence manager (dcName config)
+    pure
+        CrateInput
+            { ciName = dcDisplayName config
+            , ciDescription = dcDescription config
+            , ciPublished = today
+            , ciLicence = licence
+            , ciRequires = requiredReleases configs (dbDependsOn (ldDatabase ld))
+            , ciChanges = changesOf (databaseProvenance configs config) <$> history
+            }
   where
     config :: DatabaseConfig
     config = ldConfig ld
 
     changesOf :: Provenance -> Carried (Journal DatabaseConfig) -> Changes
     changesOf provenance carried = Changes (changesReport provenance (fmap dcDisplayName <$> carried)) (pvOriginal provenance)
-
-    name :: Text
-    name = dcName config
 
 {- | A file a database ships with one of its literature entries, as an
 attachment named after it. 404 for a database not loaded, a path its

@@ -63,6 +63,7 @@ import App.Env (AppEnv (..), runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Data.JournalFile (Author (..), journalPath, sourceFrom)
 import Database (buildDatabaseWithMatrices)
+import Database.Crate (Opened (..), openPackage, saveWork)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, editHome, getDatabase, initDatabaseManager)
 import Database.Upload (DatabaseFormat (..))
 import Service (qualityRatingForAPI)
@@ -603,12 +604,12 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
         export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" metadata Nothing Nothing Nothing Nothing)))
-        packageAsking original env = traverse drained =<< runHandler (runApp env (packageDatabaseHandler "authored" original))
-        package env = do
+        packageAsking original names env = do
             -- The database is made in memory: this stands for the file it was uploaded with.
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             forM_ (M.lookup "authored" configs) $ \config -> writeFile (dcPath config </> "authored.spold") "<ecoSpold/>"
-            packageAsking False env
+            traverse drained =<< runHandler (runApp env (packageDatabaseHandler "authored" original names))
+        package = packageAsking False []
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do
@@ -766,8 +767,32 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                     fromEntry <$> findEntryByPath "journal.jsonl" archive `shouldBe` Just ""
                     fromEntry <$> findEntryByPath "original/data/authored.spold" archive `shouldBe` Just "<ecoSpold/>"
                     findEntryByPath "CHANGES.md" archive `shouldSatisfy` isNothing
-            asked <- packageAsking True env
+            asked <- packageAsking True [] env
             fmap (filesInArchive . toArchive . getResponse) asked `shouldSatisfy` either (const False) ((== (filesInArchive . toArchive . getResponse <$> either (const Nothing) Just packaged)) . Just)
+
+    it "packages a database without the names asked for, in none of its files, and is read back" $
+        withWritableDb $ \env -> do
+            let signing account name = env{aeAuthor = Just (Author account name)}
+            void (edit (signing "acc-1" "ana-martin") "authored" supplierPid (setCo2 3 (Just "Measured on site")))
+            void (edit (signing "acc-2" "ben") "authored" supplierPid (setCo2 4 Nothing))
+            packaged <- packageAsking False ["ana-martin"] env
+            case getResponse <$> packaged of
+                Left err -> expectationFailure ("expected a package: " <> showErr err)
+                Right bytes -> do
+                    let held path = maybe "" (BSL.unpack . fromEntry) (findEntryByPath path (toArchive bytes))
+                    forM_ (filesInArchive (toArchive bytes)) $ \path -> do
+                        held path `shouldNotContain` "ana-martin"
+                        held path `shouldNotContain` "acc-1"
+                    held "CHANGES.md" `shouldContain` "Reason: Measured on site"
+                    held "CHANGES.md" `shouldContain` "By: @ben"
+                    withSystemTempDirectory "arrival" $ \dir -> do
+                        BSL.writeFile (dir </> "upload") bytes
+                        openPackage (dir </> "upload") >>= \case
+                            Right (Just (WorkPackage work)) -> saveWork (dir </> "upload") work dir `shouldReturn` Right ()
+                            _ -> expectationFailure "not read as a work package"
+            unknown <- packageAsking False ["anna"] env
+            either (Just . errHTTPCode) (const Nothing) unknown `shouldBe` Just 400
+            either bodyOf (const "") unknown `shouldContain` "@anna"
 
     it "exports a database nobody changed as it always did" $
         withWritableDb $ \env -> do

@@ -1,0 +1,1 @@
+- A database's package for another Volca can leave out who signed its changes: `POST /db/{name}/package?without-author=NAME`, repeated for several names, and `package_database(without_authors=[...])` in pyvolca. The changes of these authors stay in the package, unsigned. A name nobody signed with is refused (wire revision 161).

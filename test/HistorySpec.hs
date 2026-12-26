@@ -2,6 +2,7 @@
 
 module HistorySpec (spec) where
 
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -63,6 +64,20 @@ spec = describe "Database.History" $ do
     it "reports a change made through the assistant tools, and the source it cites" $
         reportOf [Entry "t" Nothing (Just ThroughMcp) (Change (Stated Nothing (either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha")))) (Deleted ["a_b"]))]
             `shouldBe` ["Through: the assistant tools (MCP)", "Source: Camplone 2025, p. 7: \"63 kg N/ha\""]
+
+    it "reports a change without the name asked for, with its date, its reason and its source" $ do
+        let signed name at = Entry at (Just (Author ("acc-" <> name) name)) Nothing (Change (Stated (noteFrom "Measured on site") (either (const Nothing) Just (sourceFrom "Camplone 2025" Nothing Nothing))) (Deleted ["a_b"]))
+            told = map (unsignedBy (S.singleton "ana")) (describeJournal (namerFor Nothing) [signed "ana" "2026-10-01", signed "ben" "2026-10-02"])
+            report = T.lines (changesReport Provenance{pvDatabase = "d", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "d" told)))
+        filter (\line -> any (`T.isPrefixOf` line) ["##", "By:", "Reason:", "Source:"]) report
+            `shouldBe` [ "## 2026-10-01: Deleted 1 process"
+                       , "Reason: Measured on site"
+                       , "Source: Camplone 2025"
+                       , "## 2026-10-02: Deleted 1 process"
+                       , "By: @ben"
+                       , "Reason: Measured on site"
+                       , "Source: Camplone 2025"
+                       ]
 
     it "says nothing of a change made over HTTP, nor of one with no channel kept" $
         reportOf [Entry "t" Nothing via (Change nothingStated (Deleted ["a_b"])) | via <- [Just ThroughHttp, Nothing]]
