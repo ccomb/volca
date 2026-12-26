@@ -38,6 +38,7 @@ import SubstanceRegistry (CASNumber, Cas (..), CasDefect (..), readCas)
 import System.Directory (copyFile, createDirectoryIfMissing, createFileLink, doesDirectoryExist, doesFileExist, listDirectory, removeDirectoryRecursive, removeFile, renameFile)
 import System.FilePath (takeDirectory, (</>))
 import System.IO.Temp (withSystemTempDirectory)
+import System.Info (os)
 import Test.Hspec
 
 import Conduit (runConduit, sinkLazy, (.|))
@@ -915,9 +916,10 @@ spec = describe "persisting an edit" $ do
 
         it "has no package while a file of its takes a name the engine keeps, in another case" $
             withBakeryAt "" $ \dataRoot manager -> do
-                TIO.writeFile (homeOf dataRoot "bakery" </> "Meta.toml") "the bakery's own"
+                -- Not Meta.toml: a disk that ignores case would write it over the engine's own.
+                TIO.writeFile (homeOf dataRoot "bakery" </> "Relink.csv") "the bakery's own"
                 known <- readTVarIO (dmAvailableDbs manager)
-                workPackage known (known M.! "bakery") >>= (`shouldSatisfy` failsWith "Meta.toml") . void
+                workPackage known (known M.! "bakery") >>= (`shouldSatisfy` failsWith "Relink.csv") . void
 
         it "says in its status what its package carries" $
             withBakeryAndMill $ \dataRoot manager -> do
@@ -935,7 +937,8 @@ spec = describe "persisting an edit" $ do
 
         it "refuses a package hiding a file under a name the engine keeps, and writes nothing" $
             withBakeryAndMill $ \dataRoot manager ->
-                forM_ ["journal.jsonl", "relink.csv", "Meta.toml", "meta.toml.", "scenarios/journal.jsonl", "data/volca.cache.bakery-again.bin.zst"] $ \planted ->
+                -- No file of a Windows disk ends in a dot, so none can be packaged there.
+                forM_ (["journal.jsonl", "relink.csv", "Meta.toml", "scenarios/journal.jsonl", "data/volca.cache.bakery-again.bin.zst"] <> ["meta.toml." | os /= "mingw32"]) $ \planted ->
                     withSystemTempDirectory "planted" $ \dir -> do
                         createDirectoryIfMissing True (takeDirectory (dir </> planted))
                         writeDatasets (dir </> "data") bakery
