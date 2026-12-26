@@ -17,6 +17,11 @@ constraints: insert-ordered-containers < 0.3
 -- an upstream release assembles there.
 constraints: crypton < 2
 
+-- zip allocates the directory an archive declares before it reads it, so
+-- src/Zip.hs looks for that declaration first, in every place this library
+-- looks. 2.4 added one. Read locateECD and scanArchive again before raising this.
+constraints: zip < 2.5
+
 -- zip reads the packages a ZIP64 export makes. Its BZip2 and Zstandard methods
 -- would link the system's C libraries, and no archive the engine reads needs them.
 package zip

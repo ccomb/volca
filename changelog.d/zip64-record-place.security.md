@@ -1,0 +1,1 @@
+- A forged zip whose ZIP64 record is not where the file says is refused before it is opened. The check made before opening an archive missed that case, and a file of a hundred bytes could still ask for a terabyte of memory and stop the engine.
