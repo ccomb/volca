@@ -130,17 +130,23 @@ directoryFits path = withBinaryFile path ReadMode $ \h -> do
     recordFits :: Handle -> Integer -> Integer -> IO (Either Text ())
     recordFits h size end = do
         locator <- if end >= 20 then readAt h (end - 20) 20 else pure BS.empty
-        if BS.length locator == 20 && littleEndian 4 locator 0 == 0x07064b50
-            then do
-                let place = littleEndian 8 locator 8
-                record <- if place < size then readAt h place 56 else pure BS.empty
-                pure $
-                    if BS.length record == 56 && littleEndian 4 record 0 == 0x06064b50
-                        then within size (littleEndian 8 record 40) (littleEndian 8 record 48)
-                        else Left "The zip holds no ZIP64 record where it says: the file is damaged or forged, and is not opened."
-            else (\record -> within size (littleEndian 4 record 12) (littleEndian 4 record 16)) <$> readAt h end 22
+        case zip64Place locator of
+            Nothing -> (\record -> within size (littleEndian 4 record 12) (littleEndian 4 record 16)) <$> readAt h end 22
+            Just place -> zip64Fits size <$> if place < size then readAt h place 56 else pure BS.empty
 
--- | Whether a directory of this size, at this offset, lies within a file of this many bytes.
+-- | Where a ZIP64 locator says its record is, when these bytes are one.
+zip64Place :: BS.ByteString -> Maybe Integer
+zip64Place bytes
+    | BS.length bytes == 20 && littleEndian 4 bytes 0 == 0x07064b50 = Just (littleEndian 8 bytes 8)
+    | otherwise = Nothing
+
+-- | Whether the directory a ZIP64 record declares lies within a file of this many bytes, given what is found where the locator points.
+zip64Fits :: Integer -> BS.ByteString -> Either Text ()
+zip64Fits size record
+    | BS.length record == 56 && littleEndian 4 record 0 == 0x06064b50 = within size (littleEndian 8 record 40) (littleEndian 8 record 48)
+    | otherwise = Left "The zip holds no ZIP64 record where it says: the file is damaged or forged, and is not opened."
+
+-- | Whether, in a file of this many bytes, a directory of this size lies within it at this offset.
 within :: Integer -> Integer -> Integer -> Either Text ()
 within size directory offset
     | offset + directory <= size = Right ()
