@@ -284,7 +284,7 @@ they replay on.
 -}
 data Shipped = Shipped
     { shLines :: !BL.ByteString
-    -- ^ As written, a line cut short by a crash included: the arrival drops it as this engine does
+    -- ^ As written, a line cut short by a crash included, which the arrival drops as this engine does; less who signed them and that line, for names asked out
     , shEngine :: !Text
     , shReplays :: !Replays
     }

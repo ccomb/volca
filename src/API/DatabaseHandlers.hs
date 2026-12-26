@@ -1591,8 +1591,8 @@ the configuration declares, one divided by a system model, or files that
 cannot travel; 404 for a database the engine does not hold loaded.
 
 The journal and its report say who made each change. Names given in
-@leftOut@ are in neither, nor are their accounts; a name nobody signed with
-is a 400.
+@leftOut@ are in neither, nor are their accounts, nor the other names these
+signed with; a name nobody signed with is a 400.
 -}
 packageDatabaseHandler :: Text -> Bool -> [Text] -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
 packageDatabaseHandler dbName withOriginal leftOut = do
@@ -1616,7 +1616,7 @@ packageDatabaseHandler dbName withOriginal leftOut = do
     names = Set.fromList leftOut
 
     withoutNames :: Journal a -> Journal a
-    withoutNames journal = journal{journalLines = map (unsignedBy names) (journalLines journal)}
+    withoutNames journal = journal{journalLines = unsignedBy names (journalLines journal)}
 
 -- | The lists of flows the configuration names, for an export to name its flows after.
 flowListsHandler :: AppM [FlowListInfo]

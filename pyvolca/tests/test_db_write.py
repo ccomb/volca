@@ -431,6 +431,8 @@ class TestExport:
         _raw(session, b"PK")
         client.package_database(include_original=True, without_authors=["ana", "ben"])
         assert session.post.call_args[1]["params"] == {"original": "true", "without-author": ["ana", "ben"]}
+        client.package_database(without_authors="ana")
+        assert session.post.call_args[1]["params"] == {"without-author": ["ana"]}
 
     def test_package_for_volca_refused_by_an_older_engine(self, mocked_client):
         client, session = mocked_client

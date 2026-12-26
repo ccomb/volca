@@ -2,6 +2,7 @@
 
 module JournalFileSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Aeson (decodeStrict, eitherDecodeStrict, (.:), (.=))
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as BL
@@ -110,6 +111,13 @@ spec = describe "a journal file" $ do
                         , Entry "y" (Just (Author "acc-2" "ben")) Nothing (Note "b")
                         , Entry "z" Nothing Nothing (Note "c")
                         ]
+
+        it "leaves out what the same account signed under another name, renamed since or before" $ do
+            let renamed = "{\"v\":3,\"at\":\"y\",\"by\":{\"account\":\"acc-1\",\"handle\":\"ana-martin\"},\"op\":\"note\",\"text\":\"d\"}\n"
+            forM_ ["ana", "ana-martin"] $ \name -> do
+                kept <- either (fail . T.unpack) pure (withoutAuthors (S.singleton name) (ana <> renamed <> ben))
+                BL.unpack kept `shouldNotContain` "acc-1"
+                drop 2 (BL.lines kept) `shouldBe` BL.lines ben
 
         it "drops a torn last line, which may hold the name" $
             withoutAuthors (S.singleton "ben") (unsigned <> ben <> torn) `shouldBe` withoutAuthors (S.singleton "ben") (unsigned <> ben)
