@@ -453,7 +453,7 @@ import qualified Database.UploadedDatabase as UploadedDB
 import ILCD.Common (Indexed (..), unreadLine)
 import ILCD.Parser (FlowClass (..), classifyFlowType, propertyReferenceUnits)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
-import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..))
+import Method.FlowResolver (CachedFlows (..), ILCDFlowInfo (..), isFlowCache)
 import qualified Method.FlowResolver as FlowResolver
 import Method.Journal (MethodLine (..), changesScores, replayMethodJournal)
 import qualified Method.Parser
@@ -4017,11 +4017,12 @@ carriedUnder root tops = do
 
 {- | Whether a path under a database's home is a file the engine keeps there,
 which is none of the database's own: it leaves in no package. A matrix cache
-lies beside the data, at any depth, one for each database reading them; the
-others lie at the home itself.
+lies beside the data, at any depth, one for each database reading them, and
+the flows of an ILCD folder are kept read in it; the others lie at the home
+itself.
 -}
 engineKeeps :: FilePath -> Bool
-engineKeeps path = any ("volca.cache." `isPrefixOf`) places || any (`elem` keptAtHome) (take 1 places)
+engineKeeps path = any (\place -> "volca.cache." `isPrefixOf` place || isFlowCache place) places || any (`elem` keptAtHome) (take 1 places)
   where
     places :: [FilePath]
     places = splitDirectories (normalise path)

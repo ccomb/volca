@@ -182,6 +182,7 @@ import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
 import qualified Database.UploadedDatabase as UploadedDB
+import Method.FlowResolver (isFlowCache)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import qualified Search.BM25 as BM25
@@ -546,14 +547,16 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
 
     {- The files a package carries, written into this home, and their format.
     None may take a name the engine keeps there: a matrix cache or a journal
-    planted among them would be read as the engine's own.
+    planted among them would be read as the engine's own. The flows of an ILCD
+    folder kept read, which engines up to 0.21.0 let travel, are left behind.
     -}
     saveFiles :: CarriedOriginal -> FilePath -> ExceptT Text IO DatabaseFormat
     saveFiles carried home = do
-        forM_ (caFiles carried) $ \CarriedFile{cfPath = path} ->
+        let files = filter (not . isFlowCache . cfPath) (caFiles carried)
+        forM_ files $ \CarriedFile{cfPath = path} ->
             when (maybe False takesKeptName (underFolder path)) $
                 throwE ("The package names " <> T.pack path <> ", a name the engine keeps for itself: it is not one a Volca made.")
-        ExceptT (inSaveOriginal intake carried home)
+        ExceptT (inSaveOriginal intake carried{caFiles = files} home)
         let dataPath = home </> caDataPath carried
         present <- liftIO (doesPathExist dataPath)
         -- Refused here, not met at the first load.

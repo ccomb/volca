@@ -952,6 +952,18 @@ spec = describe "persisting an edit" $ do
                             first importRefusalText (void imported) `shouldSatisfy` failsWith "a name the engine keeps for itself"
                             forM_ ["bakery-again", "granary"] $ \name -> doesDirectoryExist (homeOf dataRoot name) `shouldReturn` False
 
+        it "leaves behind the flows the engine keeps read beside an ILCD folder's, when it leaves as when it arrives" $
+            withBakeryAndMill $ \dataRoot manager -> do
+                files <- filesOfBakery dataRoot
+                let kept = "data" </> "flows" </> ".volca.flows.v4.cache.zst"
+                createDirectoryIfMissing True (takeDirectory (homeOf dataRoot "bakery" </> kept))
+                TIO.writeFile (homeOf dataRoot "bakery" </> kept) "planted"
+                (fmap Set.fromList . ownFilesOf <$> packagedFrom manager "bakery") `shouldReturn` Just (Set.fromList (ogFiles files))
+                -- Engines up to 0.21.0 let it travel: their packages still arrive.
+                (imported, _) <- importedFrom manager (needing [Dependency "mill" (Undeclared "mill")]) (replayedOn (OnItsFiles files{ogFiles = kept : ogFiles files}))
+                first importRefusalText (void imported) `shouldBe` Right ()
+                doesFileExist (homeOf dataRoot "bakery-again" </> kept) `shouldReturn` False
+
         it "refuses a package carrying its own files whose dependency is missing, or held twice, and writes nothing" $
             withBakeryAndMill $ \dataRoot manager -> do
                 files <- filesOfBakery dataRoot
