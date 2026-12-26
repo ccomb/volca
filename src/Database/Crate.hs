@@ -23,7 +23,6 @@ module Database.Crate (
     Replays (..),
     FilesRead (..),
     OriginalFiles (..),
-    carrying,
     carriedNameRefusal,
     PackageOriginal (..),
     originalFolder,
@@ -57,7 +56,10 @@ module Database.Crate (
     Package (..),
     Opened (..),
     Work (..),
+    WorkOrigin (..),
     ReplaysOn (..),
+    workCarries,
+    underFolder,
     CarriedOriginal (..),
     CarriedFile (..),
     saveCarried,
@@ -288,36 +290,34 @@ data Shipped = Shipped
     }
 
 {- | What a journal replays on: nothing, for a database its journal wrote
-whole, or the files of the original it changes.
+whole; the files the database was uploaded with, which are its own and which
+the package always carries; or the files of the original it is a copy of.
 -}
 data Replays
     = OnNothing
+    | OnItsFiles !OriginalFiles
     | OnOriginal !FilesRead
 
 {- | The original's files as a journal replays on them: the original, by its
-name in the engine that exported it, how its multi-output processes are
+name in the engine that exported it, its release when it declares one, how its multi-output processes are
 divided, which the arrival must read them under, and the digest of the patches
 the departure applied to them, when it applied any: said for the arrival to
 know, which applies its own.
 -}
 data FilesRead = FilesRead
     { frOriginal :: !Text
+    , frRelease :: !(Maybe Release)
     , frReading :: !Text
     , frPatches :: !(Maybe Text)
     , frCarried :: !(Maybe OriginalFiles)
     -- ^ Those files, when the package carries them
     }
 
--- | The package carrying the original's files, refused for a journal that replays on none.
-carrying :: OriginalFiles -> Replay -> Either Text Replay
-carrying files replay = case shReplays (rpJournal replay) of
-    OnOriginal read' -> Right replay{rpJournal = (rpJournal replay){shReplays = OnOriginal read'{frCarried = Just files}}}
-    OnNothing -> Left "Its history replays on no original: its package already holds all it replays on."
-
--- | The original's files a package carries, if it carries them.
+-- | The files a package carries for its journal to replay on, if it carries them.
 carriedOf :: Replay -> Maybe OriginalFiles
 carriedOf replay = case shReplays (rpJournal replay) of
     OnOriginal read' -> frCarried read'
+    OnItsFiles files -> Just files
     OnNothing -> Nothing
 
 {- | Why these files of an original cannot travel in a package, if they cannot:
@@ -522,18 +522,28 @@ workPreview input replay =
   where
     beside :: [Text]
     beside =
-        ["<li><code>" <> T.pack journalFile <> "</code>: every change, as Volca replays them.</li>"]
+        ["<li><code>" <> T.pack journalFile <> "</code>: " <> (if edited then "every change, as Volca replays them" else "empty, since nothing was changed") <> ".</li>"]
             <> changesLine input
             <> ["<li><code>" <> T.pack relinkFile <> "</code>: the suppliers the database is relinked to, after its changes.</li>" | Just _ <- [rpRelink replay]]
-            <> ["<li><code>" <> T.pack originalFolder <> "/</code>: the files of " <> escaped (ogDisplayName files) <> ", which its history replays on, as they were read.</li>" | Just files <- [carriedOf replay]]
+            <> ["<li><code>" <> T.pack originalFolder <> "/</code>: " <> files <> ", as they were read.</li>" | Just files <- [carriedFilesSaid]]
             <> ["<li>Its saved scenarios are not in it.</li>" | rpScenariosLeft replay]
 
     intro :: Text
-    intro = "<p>A work package: import it in Volca, and Volca makes the database again with its history, " <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
+    intro = "<p>A work package: import it in Volca, and Volca makes the database again" <> (if edited then " with its history, " else ", ") <> replaysOn <> ". It holds no data written for another software: export the database for that software instead.</p>"
+
+    edited :: Bool
+    edited = not (BL.null (shLines (rpJournal replay)))
+
+    carriedFilesSaid :: Maybe Text
+    carriedFilesSaid = case shReplays (rpJournal replay) of
+        OnNothing -> Nothing
+        OnItsFiles _ -> Just "the files it was uploaded with"
+        OnOriginal read' -> (\files -> "the files of " <> escaped (ogDisplayName files) <> ", which its history replays on") <$> frCarried read'
 
     replaysOn :: Text
     replaysOn = case shReplays (rpJournal replay) of
         OnNothing -> "from an empty database"
+        OnItsFiles _ -> "on the files it was uploaded with, which it carries"
         OnOriginal files
             | Just _ <- frCarried files -> "on the files of " <> escaped (frOriginal files) <> ", which it carries, unless the importing Volca holds the same release"
             | otherwise -> "on the files of " <> escaped (frOriginal files) <> ", which the importing Volca must hold"
@@ -653,7 +663,7 @@ entity of its own, referenced by its @\@id@.
 -}
 crateMetadata :: Text -> CrateInput -> Flat -> Measured -> Value
 crateMetadata name input flat measured =
-    crate (root : file : map companion (companions input flat) <> describedEntities input Nothing Nothing <> madeFromEntities)
+    crate (root : file : map companion (companions input flat) <> describedEntities input <> citedOriginal input <> madeFromEntities)
   where
     Payload{payloadFile = path, payloadMediaType = mediaType} = payloadOf name (flFormat flat)
 
@@ -719,10 +729,25 @@ workMetadata input replay measured =
         ( root
             : map file (workFiles input replay)
                 <> map carriedEntity measured
-                <> describedEntities input filesRead (carriedFacts <$> carriedOf replay)
-                <> [engineEntity (shEngine journal), property workMarker "replays on" (A.String (maybe "nothing" (const "original") filesRead))]
+                <> describedEntities input
+                <> replayedEntities
+                <> [engineEntity (shEngine journal), property workMarker "replays on" (A.String marker)]
         )
   where
+    -- What its journal replays on, for the arrival to know; an original the changes report cites stays cited beside the database's own files.
+    replayedEntities :: [Value]
+    replayedEntities = case shReplays journal of
+        OnNothing -> citedOriginal input
+        OnItsFiles files -> citedOriginal input <> ownFilesEntities (carriedFacts files)
+        OnOriginal files ->
+            originalEntities (Just files) (carriedFacts <$> frCarried files) (fromMaybe (Original (frOriginal files) (frRelease files)) (originalOfInput input))
+
+    marker :: Text
+    marker = case shReplays journal of
+        OnNothing -> "nothing"
+        OnItsFiles _ -> ownFilesMark
+        OnOriginal _ -> "original"
+
     carriedEntity :: (FilePath, Measured) -> Value
     carriedEntity (path, Measured{..}) =
         object ["@id" .= path, "@type" .= ("File" :: Text), "contentSize" .= show msSize, "sha256" .= msDigest]
@@ -732,11 +757,6 @@ workMetadata input replay measured =
 
     journal :: Shipped
     journal = rpJournal replay
-
-    filesRead :: Maybe FilesRead
-    filesRead = case shReplays journal of
-        OnNothing -> Nothing
-        OnOriginal files -> Just files
 
     root :: Value
     root =
@@ -755,14 +775,21 @@ workMetadata input replay measured =
             [ "description" .= ("The journal of changes this database is made of, one line per change, as Volca writes it. Replayed on " <> replayedOn <> ", then relinked by " <> T.pack relinkFile <> " when the package holds one, it makes the database again, with its history." :: Text)
             , "creator" .= ref engineId
             ]
-                <> ["isBasedOn" .= ref originalId | Just _ <- [filesRead]]
+                <> ["isBasedOn" .= ref files | Just files <- [replayedId]]
         | path == relinkFile = ["description" .= ("The relink mapping the database is loaded with: the supplier each row links to, applied after the journal." :: Text)]
         | otherwise = []
 
+    replayedId :: Maybe Text
+    replayedId = case shReplays journal of
+        OnNothing -> Nothing
+        OnItsFiles _ -> Just ownFilesId
+        OnOriginal _ -> Just originalId
+
     replayedOn :: Text
-    replayedOn = case filesRead of
-        Nothing -> "an empty database, its dependencies loaded"
-        Just _ -> "the files of the original, read as the original says, its dependencies loaded"
+    replayedOn = case shReplays journal of
+        OnNothing -> "an empty database, its dependencies loaded"
+        OnItsFiles _ -> "the files it was uploaded with, under " <> T.pack originalFolder <> "/, read as they say, its dependencies loaded"
+        OnOriginal _ -> "the files of the original, read as the original says, its dependencies loaded"
 
 -- | A description's frame: its context, its own descriptor, then the graph.
 crate :: [Value] -> Value
@@ -814,14 +841,17 @@ rootFields input sentence =
             <> foldMap ((" " <>) . releaseVersion) (originalRelease from)
             <> ". Modified data; not endorsed by the publisher of the original. "
 
--- | The entities every package's root refers to: its licence, the releases it was built on, and the original it modifies.
-describedEntities :: CrateInput -> Maybe FilesRead -> Maybe CarriedFacts -> [Value]
-describedEntities input filesRead carried =
+-- | The entities every package's root refers to: its licence and the releases it was built on.
+describedEntities :: CrateInput -> [Value]
+describedEntities input =
     licenceEntities (ciName input) (ciLicence input)
         <> concat (zipWith releaseEntities [0 ..] (ciRequires input))
-        <> foldMap (originalEntities filesRead carried) (originalOfInput input)
 
--- | What a work package says of the original's files it carries: the files, by their place in the package, and what makes a database of them again.
+-- | The original a modified database's root cites, for a package whose journal does not replay on it.
+citedOriginal :: CrateInput -> [Value]
+citedOriginal input = foldMap (originalEntities Nothing Nothing) (originalOfInput input)
+
+-- | What a work package says of the files it carries for its journal to replay on: the files, by their place in the package, and what makes a database of them again.
 data CarriedFacts = CarriedFacts !OriginalFiles ![Text]
 
 -- | The original modified data came from, which the package cites: none for a database written from an empty one.
@@ -851,6 +881,17 @@ fileEntity (path, bytes) said =
 
 originalId :: Text
 originalId = "#original"
+
+-- | The files a work package's database was uploaded with, when its journal replays on them.
+ownFilesId :: Text
+ownFilesId = "#files"
+
+{- | What the marker says of a journal that replays on the files its database
+was uploaded with. Never @original@: an engine that does not know the value
+refuses the package, where it would otherwise make an original no one asked for.
+-}
+ownFilesMark :: Text
+ownFilesMark = "its own files"
 
 -- | The property that marks a work package: what its journal replays on.
 workMarker :: Text
@@ -883,14 +924,32 @@ originalEntities filesRead carried original =
             [(originalId <> "-system-model", ("system model", model)) | Just model <- [releaseSystemModel =<< originalRelease original]]
                 <> [(originalId <> "-reading", ("reading", frReading files))]
                 <> [(originalId <> "-patches-sha256", ("patches sha256", digest)) | Just digest <- [frPatches files]]
-                <> foldMap carriedProperties carried
+                <> foldMap (carriedProperties originalId) carried
 
-    carriedProperties :: CarriedFacts -> [(Text, (Text, Text))]
-    carriedProperties (CarriedFacts files _) =
-        [ (originalId <> "-data-path", ("data path", T.pack (inOriginalFolder (ogDataPath files))))
-        , (originalId <> "-display-name", ("display name", ogDisplayName files))
-        , (originalId <> "-own-reading", ("own reading", ogReading files))
+-- | The files a work package's database was uploaded with: named as an original's carried files are, with what makes the database of them again.
+ownFilesEntities :: CarriedFacts -> [Value]
+ownFilesEntities facts@(CarriedFacts files paths) =
+    object
+        [ "@id" .= ownFilesId
+        , "@type" .= ("Dataset" :: Text)
+        , "name" .= ogDisplayName files
+        , "hasPart" .= refs paths
+        , "additionalProperty" .= refs (map fst said)
         ]
+        : [property propertyId name (A.String value) | (propertyId, (name, value)) <- said]
+  where
+    said :: [(Text, (Text, Text))]
+    said = carriedProperties ownFilesId facts
+
+{- | What makes a database of carried files again, each property's id under the
+one of the entity that names them.
+-}
+carriedProperties :: Text -> CarriedFacts -> [(Text, (Text, Text))]
+carriedProperties holder (CarriedFacts files _) =
+    [ (holder <> "-data-path", ("data path", T.pack (inOriginalFolder (ogDataPath files))))
+    , (holder <> "-display-name", ("display name", ogDisplayName files))
+    , (holder <> "-own-reading", ("own reading", ogReading files))
+    ]
 
 {- | An identity as properties, each id under the prefix, and the ids the
 holder refers to them by.
@@ -1097,7 +1156,7 @@ openPackage archive = directoryFits archive >>= either (pure . Left) (const (eit
         if isRight (parseEither (graphOf >=> (`entityOf` workMarker)) value)
             then do
                 work <- cannotRead (parseEither workDescribed value)
-                mapM_ (held . cfPath) (carriedFiles work <> foldMap caFiles (roCarried =<< wkOrigin work))
+                mapM_ (held . cfPath) (carriedFiles work <> foldMap caFiles (workCarries work))
                 Right (WorkPackage work)
             else do
                 Described{..} <- cannotRead (parseEither described value)
@@ -1259,8 +1318,8 @@ described value = do
 
 {- | What a work package says, read back where it is imported: the digests of
 its journal and of its relink mapping, its licence, the databases it links to
-in the order its suppliers are looked for in them, and the original whose
-files its journal replays on, if any.
+in the order its suppliers are looked for in them, and what its journal
+replays on.
 -}
 data Work = Work
     { wkJournal :: !Text
@@ -1269,24 +1328,40 @@ data Work = Work
     -- ^ The relink mapping's digest, when the package carries one
     , wkLicence :: !Licence
     , wkDepends :: ![Dependency]
-    , wkOrigin :: !(Maybe ReplaysOn)
+    , wkOrigin :: !WorkOrigin
     }
     deriving (Eq, Show)
 
-{- | The original's files a work package carries: each by its place in the
-package and its digest, the file or folder the original reads among them, and
-what makes a database of them again.
+{- | What a work package's journal replays on: an empty database, the files the
+package carries because they are the database's own, or an original's.
+-}
+data WorkOrigin
+    = NoOrigin
+    | ItsOwnFiles !CarriedOriginal
+    | AnOriginal !ReplaysOn
+    deriving (Eq, Show)
+
+-- | The files a work package carries for its journal to replay on, if it carries them.
+workCarries :: Work -> Maybe CarriedOriginal
+workCarries work = case wkOrigin work of
+    NoOrigin -> Nothing
+    ItsOwnFiles carried -> Just carried
+    AnOriginal on -> roCarried on
+
+{- | The files a work package carries, its own or its original's: each by its
+place in the package and its digest, the file or folder a database of them
+reads among them, and what makes that database again.
 -}
 data CarriedOriginal = CarriedOriginal
     { caFiles :: ![CarriedFile]
     , caDataPath :: !FilePath
-    -- ^ Under the original's folder
+    -- ^ Under the folder that holds them
     , caDisplayName :: !Text
     , caReading :: !FileReading
     }
     deriving (Eq, Show)
 
--- | A path of a package under its original's folder, when it lies there and climbs nowhere out of it.
+-- | A path of a package under the folder that holds the files it carries, when it lies there and climbs nowhere out of it.
 underFolder :: FilePath -> Maybe FilePath
 underFolder path = case splitDirectories path of
     folder : rest@(_ : _) | folder == originalFolder, not (isAbsolute path), ".." `notElem` rest -> Just (joinPath rest)
@@ -1315,31 +1390,35 @@ workDescribed value = do
     relink <- carried relinkFile
     depends <- traverse (dependencyOf graph) =<< basedOn graph
     origin <- case replays :: Text of
-        "nothing" -> pure Nothing
+        "nothing" -> pure NoOrigin
+        mark | mark == ownFilesMark -> do
+            entity <- entityOf graph ownFilesId
+            props <- propertiesOf graph entity
+            ItsOwnFiles <$> (carriedIn graph props =<< entity .: "hasPart")
         "original" -> do
             entity <- entityOf graph originalId
             database <- dependencyOf graph originalId
             props <- propertiesOf graph entity
             said <- maybe (fail "the original gives no reading") pure =<< propertyValue "reading" props
             reading <- readingOf said
-            Just . ReplaysOn database reading <$> (traverse (carriedIn graph props) =<< entity .:? "hasPart")
+            AnOriginal . ReplaysOn database reading <$> (traverse (carriedIn graph props) =<< entity .:? "hasPart")
         other -> fail ("its journal replays on " <> T.unpack other <> ", which this engine does not know")
     licence <- either (fail . T.unpack . ("its licence cannot be read: " <>)) pure . licenceFromKeys =<< licenceKeysOf graph
     pure Work{wkJournal = journal, wkRelink = relink, wkLicence = licence, wkDepends = depends, wkOrigin = origin}
   where
     readingOf :: Text -> Parser FileReading
-    readingOf = either (fail . T.unpack . ("its original's files are read in a way this engine does not know: " <>)) pure . parseFileReading
+    readingOf = either (fail . T.unpack . ("the files it replays on are read in a way this engine does not know: " <>)) pure . parseFileReading
 
     carriedIn :: Graph -> [Object] -> Value -> Parser CarriedOriginal
     carriedIn graph props parts = do
         paths <- refsOf parts
         files <- forM paths $ \path -> do
-            unless (isJust (underFolder (T.unpack path))) (fail ("its original names " <> T.unpack path <> ", which is no file under " <> originalFolder <> "/"))
+            unless (isJust (underFolder (T.unpack path))) (fail ("it names " <> T.unpack path <> ", which is no file under " <> originalFolder <> "/"))
             CarriedFile (T.unpack path) . T.toLower <$> ((.: "sha256") =<< entityOf graph path)
         let said :: Text -> Parser Text
-            said name = maybe (fail ("its original's files give no " <> T.unpack name)) pure =<< propertyValue name props
+            said name = maybe (fail ("the files it carries give no " <> T.unpack name)) pure =<< propertyValue name props
         dataPath <- said "data path"
-        place <- maybe (fail ("its original reads " <> T.unpack dataPath <> ", which is not under " <> originalFolder <> "/")) pure (dataPlace (T.unpack dataPath))
+        place <- maybe (fail ("its files are read at " <> T.unpack dataPath <> ", which is not under " <> originalFolder <> "/")) pure (dataPlace (T.unpack dataPath))
         display <- said "display name"
         own <- readingOf =<< said "own reading"
         pure CarriedOriginal{caFiles = files, caDataPath = place, caDisplayName = display, caReading = own}

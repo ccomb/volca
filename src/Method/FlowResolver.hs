@@ -22,6 +22,7 @@ module Method.FlowResolver (
     parseFlowDirectory,
     readFlowDirectory,
     CachedFlows (..),
+    isFlowCache,
     parseFlowXML,
 
     -- * Pure helpers (exported for testing)
@@ -36,6 +37,7 @@ import Control.Exception (IOException, evaluate, try)
 import Control.Monad (forM_, guard, when)
 import qualified Data.ByteString as BS
 import Data.CacheFile (ReadFrom (..), readCacheFile, writeCacheFile)
+import Data.List (isPrefixOf)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Store (Store)
@@ -45,7 +47,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import GHC.Generics (Generic)
 import System.Directory (doesDirectoryExist, doesFileExist, removeFile)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import qualified Xeno.SAX as X
 
 import EcoSpold.Common (bsToText, decodeXmlEntitiesFull, distributeFiles, isElement)
@@ -167,6 +169,10 @@ hold another property's unit.
 -}
 flowCacheFile :: FilePath -> FilePath
 flowCacheFile dir = dir </> ".volca.flows.v6.cache.zst"
+
+-- | Whether a file is the cache of a flows directory, whatever version wrote it.
+isFlowCache :: FilePath -> Bool
+isFlowCache = isPrefixOf ".volca.flows." . takeFileName
 
 {- | The flows the cache keeps, when it is there and no older than the
 directory; otherwise the log says why it is not used, and the directory is read.

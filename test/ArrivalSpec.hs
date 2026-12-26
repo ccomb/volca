@@ -9,7 +9,7 @@ import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..))
 import Database.Arrival
-import Database.Crate (CarriedOriginal (..), Dependency (..), ReplaysOn (..), Required (..), Work (..))
+import Database.Crate (CarriedOriginal (..), Dependency (..), ReplaysOn (..), Required (..), Work (..), WorkOrigin (..))
 import TestHelpers (modelDividingBy)
 import Types (AllocationProperty (..), FileReading (..), GeographyPolicy (..), Licence (..), Reading (..), Release (..))
 
@@ -51,12 +51,15 @@ written =
         , wkRelink = Nothing
         , wkLicence = LicenceUnstated
         , wkDepends = [Dependency "ei-391" (Declared (ei "3.9.1")), Dependency "mill" (Undeclared "Mill")]
-        , wkOrigin = Nothing
+        , wkOrigin = NoOrigin
         }
 
 -- | Where the original a package's journal replays on landed, and how its files are read.
 landedAt :: Landing -> Maybe (Text, Text, FileReading)
-landedAt = fmap (\l -> (askName (lgAsked l), place (lgFiles l), lgReading l)) . lnOrigin
+landedAt landing = case lnOrigin landing of
+    OnLanded l -> Just (askName (lgAsked l), place (lgFiles l), lgReading l)
+    OnItsOwn _ -> Nothing
+    OnNoFiles -> Nothing
   where
     place (HeldHere config) = dcName config
     place (InPackage _) = "in the package"
@@ -84,7 +87,7 @@ spec = describe "arrivalOf" $ do
             `shouldBe` Left "This package needs ecoinvent 3.9.1 (cut-off), under any name; Mill, under the name mill, which this engine does not hold: upload them, then import the package again."
 
     it "finds the original whose files the journal replays on, and refuses one holding no files of its own to read as the package says" $ do
-        let copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Undeclared "Bakery")) ReadDeclared Nothing)}
+        let copy = written{wkDepends = [], wkOrigin = AnOriginal (ReplaysOn (Dependency "bakery" (Undeclared "Bakery")) ReadDeclared Nothing)}
             landed = fmap landedAt . (`arrivalOf` copy) . engine
         landed [held "bakery" Nothing] `shouldBe` Right (Just ("bakery", "bakery", ReadDeclared))
         landed [(held "bakery" Nothing){dcReading = FromJournal}]
@@ -93,10 +96,21 @@ spec = describe "arrivalOf" $ do
 
     it "lands on the original's files the package carries, unless one database here, read from its files, is of the original's release" $ do
         let carried = CarriedOriginal{caFiles = [], caDataPath = ".", caDisplayName = "Bakery", caReading = ReadDeclared}
-            copy = written{wkDepends = [], wkOrigin = Just (ReplaysOn (Dependency "bakery" (Declared (ei "3.9.1"))) ReadDeclared (Just carried))}
+            copy = written{wkDepends = [], wkOrigin = AnOriginal (ReplaysOn (Dependency "bakery" (Declared (ei "3.9.1"))) ReadDeclared (Just carried))}
             landed = fmap landedAt . (`arrivalOf` copy) . engine
         landed [held "ei" (Just (ei "3.9.1"))] `shouldBe` Right (Just ("bakery", "ei", ReadDeclared))
         -- A database of that name here need not be the one the journal was written on.
         landed [held "bakery" Nothing] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))
         landed [held "a" (Just (ei "3.9.1")), held "b" (Just (ei "3.9.1"))] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))
         landed [(held "ei" (Just (ei "3.9.1"))){dcReading = FromJournal}] `shouldBe` Right (Just ("bakery", "in the package", ReadDeclared))
+
+    it "lands on the package's own files, whatever this engine holds under the same name" $ do
+        let carried = CarriedOriginal{caFiles = [], caDataPath = "data", caDisplayName = "Bakery", caReading = ReadDeclared}
+            corrected = written{wkDepends = [Dependency "mill" (Undeclared "Mill")], wkOrigin = ItsOwnFiles carried}
+            landed held' = case arrivalOf (engine held') corrected of
+                Right Landing{lnDepends = depends, lnOrigin = OnItsOwn files} -> Right (map rtHere depends, files)
+                Right _ -> Left "landed elsewhere"
+                Left refusal -> Left refusal
+        landed [held "mill" Nothing] `shouldBe` Right (["mill"], carried)
+        landed [held "mill" Nothing, held "Bakery" Nothing] `shouldBe` Right (["mill"], carried)
+        landed [] `shouldSatisfy` either (T.isInfixOf "Mill, under the name mill") (const False)

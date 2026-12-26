@@ -167,6 +167,18 @@ config name release =
         , dcAdded = Nothing
         }
 
+-- | The files a bakery was uploaded with, under this folder.
+bakeryFiles :: FilePath -> OriginalFiles
+bakeryFiles root = OriginalFiles{ogRoot = root, ogFiles = ["datasets/flour.spold", "datasets/loaf.spold"], ogDataPath = "datasets", ogDisplayName = "Bakery data", ogReading = "declared"}
+
+withBakeryFiles :: (FilePath -> IO a) -> IO a
+withBakeryFiles act =
+    withSystemTempDirectory "original" $ \root -> do
+        createDirectoryIfMissing True (root </> "datasets")
+        BS.writeFile (root </> "datasets" </> "loaf.spold") "<loaf/>"
+        BS.writeFile (root </> "datasets" </> "flour.spold") "<flour/>"
+        act root
+
 spec :: Spec
 spec = do
     describe "crateMetadata" $ do
@@ -307,8 +319,12 @@ spec = do
             relink = "consumer,supplier\r\nBread,Flour\r\n"
             modified = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Just (Original "bakery" (Just original))}}
             written = (input LicenceUnstated){ciChanges = Just Changes{chReport = "# Changes to Bread\n", chOriginal = Nothing}}
-            onFiles = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frReading = "declared", frPatches = Just "a1b2", frCarried = Nothing}), rpRelink = Just relink, rpScenariosLeft = True}
+            onFiles = onFilesWith Nothing
+            onFilesWith carried = Replay{rpJournal = Shipped journal "0.21.0 (abc)" (OnOriginal FilesRead{frOriginal = "bakery-2025", frRelease = Just original, frReading = "declared", frPatches = Just "a1b2", frCarried = carried}), rpRelink = Just relink, rpScenariosLeft = True}
             onNothing = Replay{rpJournal = Shipped journal "0.21.0 (abc)" OnNothing, rpRelink = Nothing, rpScenariosLeft = False}
+            -- A database nobody changed: its journal is empty, and no report lists a change.
+            own root = Replay{rpJournal = Shipped "" "0.21.0 (abc)" (OnItsFiles (bakeryFiles root)), rpRelink = Just relink, rpScenariosLeft = False}
+            unchanged = input LicenceUnstated
             metadata = workMetadata modified onFiles []
             blank = workMetadata written onNothing []
             work input' replay = runConduit (packageWork input' replay .| sinkLazy)
@@ -343,7 +359,7 @@ spec = do
             entity "#original" blank `shouldBe` Nothing
 
         it "refers only to entities its graph holds" $
-            mapM_ (\graph -> filter (\target -> isNothing (entity target graph) && not (T.isPrefixOf "https://" target)) (references graph) `shouldBe` []) [metadata, blank]
+            mapM_ (\graph -> filter (\target -> isNothing (entity target graph) && not (T.isPrefixOf "https://" target)) (references graph) `shouldBe` []) [metadata, blank, workMetadata unchanged onFiles [], workMetadata unchanged (own "") [], workMetadata modified (own "") []]
 
         it "lists each of its files by its digest" $ do
             archive <- toArchive <$> work modified onFiles
@@ -376,7 +392,7 @@ spec = do
                                 , wkRelink = Just (showDigest relink)
                                 , wkLicence = LicenceUnstated
                                 , wkDepends = [Dependency "ei-312" (Declared ecoinvent), Dependency "flour" (Undeclared "Flour")]
-                                , wkOrigin = Just (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared Nothing)
+                                , wkOrigin = AnOriginal (ReplaysOn (Dependency "bakery-2025" (Declared original)) ReadDeclared Nothing)
                                 }
                         createDirectoryIfMissing True (dir </> "home")
                         saveWork (dir </> "upload") w (dir </> "home") `shouldReturn` Right ()
@@ -393,12 +409,8 @@ spec = do
                 saveWork (dir </> "upload") w dir >>= (`shouldSatisfy` either (T.isInfixOf "does not match the digest") (const False))
 
         it "carries its original's files as they are, each by its digest, and is read back with them" $
-            withSystemTempDirectory "original" $ \root -> do
-                createDirectoryIfMissing True (root </> "datasets")
-                BS.writeFile (root </> "datasets" </> "loaf.spold") "<loaf/>"
-                BS.writeFile (root </> "datasets" </> "flour.spold") "<flour/>"
-                let carried = OriginalFiles{ogRoot = root, ogFiles = ["datasets/flour.spold", "datasets/loaf.spold"], ogDataPath = "datasets", ogDisplayName = "Bakery data", ogReading = "declared"}
-                bytes <- either (fail . T.unpack) (work modified) (carrying carried onFiles)
+            withBakeryFiles $ \root -> do
+                bytes <- work modified (onFilesWith (Just (bakeryFiles root)))
                 let archive = toArchive bytes
                     graph = decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
                 fromEntry <$> findEntryByPath "original/datasets/loaf.spold" archive `shouldBe` Just "<loaf/>"
@@ -408,12 +420,49 @@ spec = do
                     BL.writeFile (dir </> "upload") bytes
                     openPackage (dir </> "upload") >>= \case
                         Right (Just (WorkPackage w)) -> do
-                            (caDataPath <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "datasets"
-                            (caDisplayName <$> (roCarried =<< wkOrigin w)) `shouldBe` Just "Bakery data"
-                            (map cfPath . caFiles <$> (roCarried =<< wkOrigin w)) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
-                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (roCarried =<< wkOrigin w)
+                            (caDataPath <$> workCarries w) `shouldBe` Just "datasets"
+                            (caDisplayName <$> workCarries w) `shouldBe` Just "Bakery data"
+                            (map cfPath . caFiles <$> workCarries w) `shouldBe` Just ["original/datasets/flour.spold", "original/datasets/loaf.spold"]
+                            mapM_ (\c -> saveCarried (dir </> "upload") c (dir </> "home") `shouldReturn` Right ()) (workCarries w)
                             BS.readFile (dir </> "home" </> "datasets" </> "flour.spold") `shouldReturn` "<flour/>"
                         other -> expectationFailure ("not read as a work package: " <> show (void <$> other))
+
+        it "carries the files a database owns, and says its journal replays on them" $
+            withBakeryFiles $ \root -> do
+                archive <- toArchive <$> work unchanged (own root)
+                filesInArchive archive `shouldMatchList` ["ro-crate-metadata.json", "journal.jsonl", "relink.csv", "original/datasets/flour.spold", "original/datasets/loaf.spold", "ro-crate-preview.html"]
+                fromEntry <$> findEntryByPath "original/datasets/loaf.spold" archive `shouldBe` Just "<loaf/>"
+                let graph = decode . fromEntry =<< findEntryByPath "ro-crate-metadata.json" archive
+                (graph >>= replaysOn) `shouldBe` Just (String "its own files")
+                (graph >>= entity "#files" >>= field "name") `shouldBe` Just (String "Bakery data")
+                (graph >>= entity "#files-data-path" >>= field "value") `shouldBe` Just (String "original/datasets")
+                (graph >>= entity "#files-own-reading" >>= field "value") `shouldBe` Just (String "declared")
+                (graph >>= entity "journal.jsonl" >>= field "isBasedOn") `shouldBe` Just (toJSON (KM.singleton "@id" (String "#files")))
+                (graph >>= entity "#original") `shouldBe` Nothing
+
+        it "is read back with the files its database owns" $
+            withBakeryFiles $ \root -> withSystemTempDirectory "work" $ \dir -> do
+                BL.writeFile (dir </> "upload") =<< work unchanged (own root)
+                Right (Just (WorkPackage w)) <- openPackage (dir </> "upload")
+                wkJournal w `shouldBe` showDigest ""
+                wkOrigin w
+                    `shouldBe` ItsOwnFiles
+                        CarriedOriginal
+                            { caFiles = [CarriedFile "original/datasets/flour.spold" (showDigest "<flour/>"), CarriedFile "original/datasets/loaf.spold" (showDigest "<loaf/>")]
+                            , caDataPath = "datasets"
+                            , caDisplayName = "Bakery data"
+                            , caReading = ReadDeclared
+                            }
+
+        it "names the original of a copy that changes nothing" $ do
+            let graph = workMetadata unchanged onFiles []
+            (entity "#original" graph >>= field "version") `shouldBe` Just (String "2025")
+            (entity "#original" graph >>= field "identifier") `shouldBe` Just (String "bakery-2025")
+
+        it "says in its first page that it carries the files it was uploaded with, and whether they were changed" $ do
+            workPreview unchanged (own "") `shouldSatisfy` T.isInfixOf "on the files it was uploaded with, which it carries"
+            workPreview unchanged (own "") `shouldSatisfy` T.isInfixOf "empty, since nothing was changed"
+            workPreview modified onFiles `shouldSatisfy` T.isInfixOf "every change, as Volca replays them"
 
         it "refuses to write a carried file outside its original's folder" $
             withSystemTempDirectory "work" $ \dir -> do

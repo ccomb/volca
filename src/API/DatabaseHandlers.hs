@@ -258,7 +258,7 @@ import Database.Allocation (AllocatedActivity, AllocationRefusal, asAllocated)
 import Database.Arrival (replacements)
 import Database.Author (RestatedLine (..))
 import qualified Database.Child as Child
-import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, carrying, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
+import Database.Crate (Changes (..), CrateInput (..), DownloadName (..), Flat (..), Opened (..), Package (..), Packaging (..), Payload (..), RenamedFlows (..), Required (..), Shape (..), Work, exportName, openPackage, packageExport, packageWork, packagingAsked, payloadOf, requiredReleases, saveCarried, savePayload, saveWork, workName)
 import Database.CrossLinking (IndexedDatabase (..))
 import Database.Cutoffs (ChainRefusal, CheckedSolution, chainRefusalSentence)
 import Database.Edit (
@@ -326,6 +326,7 @@ import Database.Manager (
     addMethodCollection,
     addUnitDefs,
     buildMethodTablesFor,
+    carryingOriginal,
     compartmentMappingsUploadsDir,
     databaseCoverageReport,
     databaseGapReport,
@@ -362,7 +363,8 @@ import Database.Manager (
     mapMethodSetToTablesCached,
     mapMethodToTablesCached,
     mkDepSolverLookup,
-    originalFiles,
+    offeredOriginal,
+    offersItsFiles,
     readDocumentFile,
     readPackageMethods,
     readRefDataSource,
@@ -1579,9 +1581,11 @@ flowTargetOf manager configs units like = case like of
 makes the database again from, with its history, its changes report and its
 relink mapping. No data written in a format, and nothing to ask: a format, a
 software or a renaming would make data for another software, which the export
-gives. Asked with @original@, it carries the files of the original its journal
-replays on, as they were read. 400, with the reason, for a database whose files
-are the whole of it, one divided by a system model, or an original whose files
+gives. The package of an uploaded database carries the files it was uploaded
+with. Asked with @original@, the package of a copy carries the files of the
+original its journal replays on, as they were read, and that of a database
+owning its files is the same as without. 400, with the reason, for a database
+the configuration declares, one divided by a system model, or files that
 cannot travel; 404 for a database the engine does not hold loaded.
 -}
 packageDatabaseHandler :: Text -> Bool -> AppM (Headers '[Header "Content-Disposition" Text] StreamedContent)
@@ -1594,7 +1598,7 @@ packageDatabaseHandler dbName withOriginal = do
     replay <- either (failWith err400) pure =<< liftIO (workPackage configs (ldConfig ld))
     packaged <-
         if withOriginal
-            then either (failWith err400) pure . (`carrying` replay) =<< either (failWith err400) pure =<< liftIO (originalFiles configs (ldConfig ld))
+            then either (failWith err400) pure =<< liftIO (carryingOriginal configs (ldConfig ld) replay)
             else pure replay
     modification <- liftIO (databaseModification configs (ldConfig ld))
     input <- either (failWith err400) pure =<< liftIO (crateInput dbManager ld today modification)
@@ -2079,7 +2083,7 @@ uploadDatabaseHandler mName mDesc src = do
         pure $
             UploadResponse
                 True
-                (T.unwords ("Database imported with its history: load it to replay it." : replacements configs arrival <> ["Its original's files came with it, as the database " <> o <> "." | Just o <- [original]]))
+                (T.unwords ("Database imported as it was packaged: load it to use it." : replacements configs arrival <> ["Its original's files came with it, as the database " <> o <> "." | Just o <- [original]]))
                 (Just slug)
                 Nothing
                 []
@@ -2208,8 +2212,9 @@ convertDbStatus ds =
         , dsaLicence = dsLicence ds
         , dsaRelease = dsRelease ds
         , dsaModification = dsModification ds
-        , dsaPackageRefusal = dsPackageRefusal ds
-        , dsaPackageOriginal = dsPackageOriginal ds
+        , dsaPackageRefusal = either Just (const Nothing) (dsPackage ds)
+        , dsaPackageItsFiles = offersItsFiles (dsPackage ds)
+        , dsaPackageOriginal = offeredOriginal (dsPackage ds)
         , dsaAdded = addedText <$> dsAdded ds
         , dsaArrival = dsArrival ds
         }

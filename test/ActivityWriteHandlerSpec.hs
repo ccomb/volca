@@ -36,7 +36,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, packageDatabaseHandler, replaceActivityHandler)
-import Codec.Archive.Zip (findEntryByPath, fromEntry, toArchive)
+import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
 
 import API.MCP (callTool, noRequestId)
@@ -603,7 +603,12 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
             maybe (fail "no authored database") (databaseModification configs) (M.lookup "authored" configs)
         export env metadata = traverse drained =<< runHandler (runApp env (exportDatabaseHandler "authored" (DatabaseExportRequest "ecospold2" metadata Nothing Nothing Nothing Nothing)))
-        package env = traverse drained =<< runHandler (runApp env (packageDatabaseHandler "authored" False))
+        packageAsking original env = traverse drained =<< runHandler (runApp env (packageDatabaseHandler "authored" original))
+        package env = do
+            -- The database is made in memory: this stands for the file it was uploaded with.
+            configs <- readTVarIO (dmAvailableDbs (aeDbManager env))
+            forM_ (M.lookup "authored" configs) $ \config -> writeFile (dcPath config </> "authored.spold") "<ecoSpold/>"
+            packageAsking False env
 
     it "keeps each change's reason and the amounts it replaced" $
         withWritableDb $ \env -> do
@@ -752,10 +757,17 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                 Right bytes -> fromEntry <$> findEntryByPath "journal.jsonl" (toArchive bytes) `shouldBe` Just written
             fmap (findEntryByPath "journal.jsonl" . toArchive . getResponse) exported `shouldSatisfy` either (const False) isNothing
 
-    it "gives no package for Volca to a database nobody changed" $
+    it "packages a database nobody changed, with its files, an empty journal and no report of changes" $
         withWritableDb $ \env -> do
-            refused <- package env
-            either (Just . errHTTPCode) (const Nothing) refused `shouldBe` Just 400
+            packaged <- package env
+            case toArchive . getResponse <$> packaged of
+                Left err -> expectationFailure ("expected a package: " <> showErr err)
+                Right archive -> do
+                    fromEntry <$> findEntryByPath "journal.jsonl" archive `shouldBe` Just ""
+                    fromEntry <$> findEntryByPath "original/data/authored.spold" archive `shouldBe` Just "<ecoSpold/>"
+                    findEntryByPath "CHANGES.md" archive `shouldSatisfy` isNothing
+            asked <- packageAsking True env
+            fmap (filesInArchive . toArchive . getResponse) asked `shouldSatisfy` either (const False) ((== (filesInArchive . toArchive . getResponse <$> either (const Nothing) Just packaged)) . Just)
 
     it "exports a database nobody changed as it always did" $
         withWritableDb $ \env -> do

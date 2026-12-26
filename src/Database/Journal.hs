@@ -386,7 +386,8 @@ readJournal = readEntries
 -- ---------------------------------------------------------------------------
 
 {- | What the journal currently says, in one line: its length and a hash of
-its bytes. Empty when there is no journal.
+its bytes. Empty when it records no change, whether the file is there or not:
+a database imported never edited has an empty one.
 
 The matrix cache holds the database /after/ its edits, which is what keeps a
 load from replaying them every time. That is only safe if the cache can say
@@ -397,12 +398,11 @@ matching one is treated as stale and the sources are read again.
 -}
 journalStamp :: FilePath -> IO Text
 journalStamp home = do
-    let path = journalPath home
-    exists <- doesFileExist path
-    if not exists
+    edited <- journalHasEntries home
+    if not edited
         then pure ""
         else do
-            bytes <- BS.readFile path
+            bytes <- BS.readFile (journalPath home)
             pure $ T.pack (show (BS.length bytes)) <> ":" <> T.pack (show (fnv1a bytes))
 
 {- | Whether a database's journal records any change. An empty file is none:

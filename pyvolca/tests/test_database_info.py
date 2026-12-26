@@ -33,9 +33,16 @@ def test_only_data_modifying_an_original_keep_their_changes_report():
 
 def test_says_why_a_database_has_no_package_for_another_volca():
     assert DatabaseInfo.from_json(_entry(packageRefusal=None)).package_refusal is None
-    assert DatabaseInfo.from_json(_entry(packageRefusal="Db records no change")).package_refusal == "Db records no change"
+    declared = "Db is declared by this engine's configuration"
+    assert DatabaseInfo.from_json(_entry(packageRefusal=declared)).package_refusal == declared
     # An engine older than wire revision 149 makes none.
     assert "no package" in DatabaseInfo.from_json(_entry()).package_refusal
+
+
+def test_says_whether_the_package_carries_the_databases_own_files():
+    assert DatabaseInfo.from_json(_entry(packageItsFiles=True)).package_its_files is True
+    # An engine older than wire revision 160 packages the changes alone.
+    assert DatabaseInfo.from_json(_entry()).package_its_files is False
 
 
 def test_reads_what_a_work_package_asked_for_and_what_stands_for_it_here():
