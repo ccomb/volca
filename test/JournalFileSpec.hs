@@ -2,10 +2,13 @@
 
 module JournalFileSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Aeson (decodeStrict, eitherDecodeStrict, (.:), (.=))
 import qualified Data.ByteString.Char8 as BS
+import qualified Data.ByteString.Lazy.Char8 as BL
 import Data.Either (fromLeft)
-import Data.JournalFile (Author (..), Channel (..), Entry (..), JournalVocabulary (..), Origin (..), Source, appendEntry, journalPath, noOrigin, readEntries, sourceCitation, sourceFrom)
+import Data.JournalFile (Author (..), Channel (..), Entry (..), JournalVocabulary (..), Origin (..), Source, appendEntry, journalPath, noOrigin, readEntries, sourceCitation, sourceFrom, withoutAuthors)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import System.IO.Temp (withSystemTempDirectory)
@@ -84,6 +87,47 @@ spec = describe "a journal file" $ do
             refusal (eitherDecodeStrict "{\"document\":\"d\",\"page\":\"7\"}") `shouldContain` "page"
         it "reads what it is sent" $
             decodeStrict "{\"document\":\"d\",\"page\":7}" `shouldBe` either (const Nothing) Just (sourceFrom "d" (Just 7) Nothing)
+
+    describe "without the names asked for" $ do
+        let ana = "{\"v\":3,\"at\":\"x\",\"by\":{\"account\":\"acc-1\",\"handle\":\"ana\"},\"via\":\"mcp\",\"op\":\"note\",\"text\":\"a\"}\n"
+            ben = "{\"v\":3, \"at\":\"y\", \"by\":{\"account\":\"acc-2\",\"handle\":\"ben\"}, \"op\":\"note\",\"text\":\"b\"}\n"
+            unsigned = "{\"v\":3, \"at\":\"z\", \"op\":\"note\",\"text\":\"c\"}\n"
+            torn = "{\"by\":{\"account\":\"acc-1\",\"handle\":\"ana\"},\"te"
+            refused :: Text -> Either Text BL.ByteString -> Bool
+            refused needle = either (T.isInfixOf needle) (const False)
+
+        it "is as it was, a torn line included, when no name is left out" $
+            withoutAuthors mempty (ana <> ben <> torn) `shouldBe` Right (ana <> ben <> torn)
+
+        it "loses the account with the name, and keeps every other line byte for byte" $
+            withSystemTempDirectory "journal" $ \home -> do
+                kept <- either (fail . T.unpack) pure (withoutAuthors (S.singleton "ana") (ana <> ben <> unsigned))
+                drop 1 (BL.lines kept) `shouldBe` BL.lines (ben <> unsigned)
+                BL.unpack kept `shouldNotContain` "acc-1"
+                BL.writeFile (journalPath home) kept
+                readEntries home
+                    `shouldReturn` Right
+                        [ Entry "x" Nothing (Just ThroughMcp) (Note "a")
+                        , Entry "y" (Just (Author "acc-2" "ben")) Nothing (Note "b")
+                        , Entry "z" Nothing Nothing (Note "c")
+                        ]
+
+        it "leaves out what the same account signed under another name, renamed since or before" $ do
+            let renamed = "{\"v\":3,\"at\":\"y\",\"by\":{\"account\":\"acc-1\",\"handle\":\"ana-martin\"},\"op\":\"note\",\"text\":\"d\"}\n"
+            forM_ ["ana", "ana-martin"] $ \name -> do
+                kept <- either (fail . T.unpack) pure (withoutAuthors (S.singleton name) (ana <> renamed <> ben))
+                BL.unpack kept `shouldNotContain` "acc-1"
+                drop 2 (BL.lines kept) `shouldBe` BL.lines ben
+
+        it "drops a torn last line, which may hold the name" $
+            withoutAuthors (S.singleton "ben") (unsigned <> ben <> torn) `shouldBe` withoutAuthors (S.singleton "ben") (unsigned <> ben)
+
+        it "refuses any other line it cannot read, naming it" $ do
+            withoutAuthors (S.singleton "ben") (torn <> "\n" <> ben) `shouldSatisfy` refused "line 1"
+            withoutAuthors (S.singleton "ben") (ben <> "[]\n") `shouldSatisfy` refused "line 2"
+
+        it "refuses a name nobody signed with, rather than let it pass for left out" $
+            withoutAuthors (S.fromList ["ana", "anna"]) (ana <> ben) `shouldBe` Left "No change is signed by @anna, whose name was to be left out: the history lists the names."
 
     it "reads no journal as no entries" $
         withSystemTempDirectory "journal" $ \home ->

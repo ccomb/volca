@@ -244,8 +244,9 @@ type LCAAPI =
                 -- its notes travel percent-encoded in a response header too
                 :<|> "db" :> Capture "dbName" Text :> "export" :> ReqBody '[JSON] DatabaseExportRequest :> StreamPost NoFraming OctetStream (Headers DatabaseExportHeaders StreamedContent)
                 -- Package a database for another Volca, which makes it again with its history;
-                -- with ?original, the package carries the files of the original it replays on
-                :<|> "db" :> Capture "dbName" Text :> "package" :> QueryFlag "original" :> StreamPost NoFraming OctetStream (Headers '[Header "Content-Disposition" Text] StreamedContent)
+                -- with ?original, the package carries the files of the original it replays on;
+                -- each ?without-author names someone whose signature is left out
+                :<|> "db" :> Capture "dbName" Text :> "package" :> QueryFlag "original" :> QueryParams "without-author" Text :> StreamPost NoFraming OctetStream (Headers '[Header "Content-Disposition" Text] StreamedContent)
                 -- A file a database ships with a literature entry, by the path
                 -- the entry lists it under
                 :<|> "db" :> Capture "dbName" Text :> "files" :> CaptureAll "path" Text :> Get '[OctetStream] (Headers '[Header "Content-Disposition" Text] BinaryContent)
@@ -2370,7 +2371,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 160: the package of an uploaded database carries its own files and
+(revision 161: @without-author@ on the package route, which an older engine
+would ignore and send the names it was asked to leave out;
+revision 160: the package of an uploaded database carries its own files and
 comes back as one database, whether or not it was changed, the
 @packageItsFiles@ of a database's status says so, and the refusal of a
 database the configuration declares gives that reason;
@@ -2767,7 +2770,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 160
+currentWireVersion = 161
 
 getVersion :: AppM Value
 getVersion = do

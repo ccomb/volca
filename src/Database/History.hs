@@ -12,6 +12,7 @@ module Database.History (
     Namer (..),
     namerFor,
     describeJournal,
+    unsignedBy,
     Carried (..),
     Journal (..),
     Provenance (..),
@@ -19,14 +20,17 @@ module Database.History (
     changesReport,
 ) where
 
+import Control.Monad (mfilter)
 import Data.Foldable (asum)
 import qualified Data.Map.Strict as M
+import Data.Maybe (mapMaybe)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 
-import Data.JournalFile (Author (..), Channel (..), Entry (..), Source, sourceCitation)
+import Data.JournalFile (Author (..), Channel (..), Entry (..), Source, accountsNamed, sourceCitation)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), entryText, kindName)
 import Database.Author (
     ActivityText (..),
@@ -135,6 +139,13 @@ describeJournal namer = map line
         let Change (Stated note source) op = jeOp event
             (summary, details) = describeOp namer op
          in HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details
+
+-- | A history without who signed its changes, for these public names and any other their accounts signed with.
+unsignedBy :: S.Set Text -> [HistoryLine] -> [HistoryLine]
+unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . authorAccount) (hlBy line)} | line <- history]
+  where
+    accounts :: S.Set Text
+    accounts = accountsNamed names (mapMaybe hlBy history)
 
 describeOp :: Namer -> JournalOp -> (Text, [Text])
 describeOp namer = \case

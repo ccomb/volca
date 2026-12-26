@@ -37,10 +37,12 @@ module Data.JournalFile (
     appendEntry,
     appendEntries,
     readEntries,
+    withoutAuthors,
+    accountsNamed,
 ) where
 
 import Control.Exception (SomeException, try)
-import Control.Monad (mfilter, when)
+import Control.Monad (forM_, mfilter, when)
 import Data.Aeson (
     FromJSON (..),
     Object,
@@ -62,9 +64,12 @@ import Data.Bifunctor (first)
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isSpace)
+import Data.List (unsnoc)
 import Data.List.NonEmpty (NonEmpty)
+import Data.Maybe (mapMaybe)
 import Data.OpenApi (ToParamSchema (..), ToSchema)
 import Data.Proxy (Proxy (..))
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
@@ -329,10 +334,10 @@ data LineProblem
     | Unreadable String
 
 decodeLines :: (JournalVocabulary op) => FilePath -> BS.ByteString -> IO (Either Text [Entry op])
-decodeLines path bytes =
-    case problems of
-        [] -> pure (Right entries)
-        [(i, Torn err)] | i == lastLine -> do
+decodeLines path bytes = case readLines readLine bytes of
+    Left problem -> pure (Left (T.pack path <> " " <> problem))
+    Right LinesRead{lrLines = entries, lrTorn = torn} -> do
+        forM_ torn $ \err ->
             reportProgress Warning $
                 "The last line of "
                     <> path
@@ -340,24 +345,77 @@ decodeLines path bytes =
                     <> err
                     <> "). A line is written before its edit is acknowledged, so no\
                        \ edit anyone was told about is lost."
-            pure (Right entries)
-        ((i, problem) : _) -> pure (Left (situate i problem))
+        pure (Right entries)
+
+-- | The lines of a journal as read, and what was wrong with the last one when it was torn, and so left out.
+data LinesRead a = LinesRead
+    { lrLines :: [a]
+    , lrTorn :: Maybe String
+    }
+
+{- | Every line of a journal, read in turn, blank ones apart. A torn last line
+is left out; any other line that does not read refuses them all, and is named.
+-}
+readLines :: forall a. (BS.ByteString -> Either LineProblem a) -> BS.ByteString -> Either Text (LinesRead a)
+readLines reading bytes = case unsnoc numbered of
+    Just (before, (_, final)) | Left (Torn err) <- reading final -> (`LinesRead` Just err) <$> traverse numberedLine before
+    _ -> (`LinesRead` Nothing) <$> traverse numberedLine numbered
   where
-    numbered =
-        [ (i, line)
-        | (i, line) <- zip [1 :: Int ..] (BS.lines bytes)
-        , not (BS.all isSpace line)
-        ]
-    results = [(i, readLine line) | (i, line) <- numbered]
-    entries = [entry | (_, Right entry) <- results]
-    problems = [(i, problem) | (i, Left problem) <- results]
-    lastLine = length numbered
+    numbered :: [(Int, BS.ByteString)]
+    numbered = [(i, line) | (i, line) <- zip [1 ..] (BS.lines bytes), not (BS.all isSpace line)]
+
+    numberedLine :: (Int, BS.ByteString) -> Either Text a
+    numberedLine (i, line) = first (situate i) (reading line)
+
+    situate :: Int -> LineProblem -> Text
     situate i problem =
-        T.pack path <> " line " <> T.pack (show i) <> " " <> case problem of
+        "line " <> T.pack (show i) <> " " <> case problem of
             Torn err -> "is not complete JSON: " <> T.pack err
             Unreadable err -> "is not an entry this engine reads: " <> T.pack err
 
 readLine :: (JournalVocabulary op) => BS.ByteString -> Either LineProblem (Entry op)
-readLine line = case eitherDecodeStrict line of
-    Left err -> Left (Torn err)
-    Right value -> first Unreadable (parseEither parseJSON value)
+readLine line = first Unreadable . parseEither parseJSON =<< jsonLine line
+
+jsonLine :: BS.ByteString -> Either LineProblem Value
+jsonLine = first Torn . eitherDecodeStrict
+
+{- | A journal without who signed its lines, for the public names given: the
+account goes with the name, and so does any other name it signed with. Only
+their lines are written again, every other one is kept byte for byte. A torn
+last line is dropped, since it may hold a name asked out, and a name no line
+is signed with is refused: a misspelt one would otherwise leave with the
+journal. Without a name to leave out, the journal is given as it is.
+-}
+withoutAuthors :: S.Set Text -> BL.ByteString -> Either Text BL.ByteString
+withoutAuthors names journal
+    | S.null names = Right journal
+    | otherwise = do
+        signed <- first ("The journal's " <>) (lrLines <$> readLines signedLine (BL.toStrict journal))
+        let authors = mapMaybe slBy signed
+        case S.toList (names S.\\ S.fromList (map authorHandle authors)) of
+            [] -> Right (foldMap ((<> "\n") . unsigned (accountsNamed names authors)) signed)
+            strangers -> Left ("No change is signed by " <> T.intercalate " or " (map ("@" <>) strangers) <> ", whose name was to be left out: the history lists the names.")
+  where
+    signedLine :: BS.ByteString -> Either LineProblem SignedLine
+    signedLine line = do
+        entry <- first Unreadable . parseEither parseJSON =<< jsonLine line
+        by <- first Unreadable (parseEither (.:? "by") entry)
+        pure SignedLine{slWritten = line, slEntry = entry, slBy = by}
+
+    unsigned :: S.Set Text -> SignedLine -> BL.ByteString
+    unsigned accounts line
+        | maybe False ((`S.member` accounts) . authorAccount) (slBy line) = encode (KM.delete "by" (slEntry line))
+        | otherwise = BL.fromStrict (slWritten line)
+
+-- | A line of a journal, as written and as read, and who signed it.
+data SignedLine = SignedLine
+    { slWritten :: BS.ByteString
+    , slEntry :: Object
+    , slBy :: Maybe Author
+    }
+
+{- | The accounts that signed with one of these public names. Someone who
+changed theirs signed other lines with another, which the account finds.
+-}
+accountsNamed :: S.Set Text -> [Author] -> S.Set Text
+accountsNamed names authors = S.fromList [authorAccount author | author <- authors, authorHandle author `S.member` names]

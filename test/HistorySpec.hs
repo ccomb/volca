@@ -2,6 +2,7 @@
 
 module HistorySpec (spec) where
 
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -63,6 +64,23 @@ spec = describe "Database.History" $ do
     it "reports a change made through the assistant tools, and the source it cites" $
         reportOf [Entry "t" Nothing (Just ThroughMcp) (Change (Stated Nothing (either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha")))) (Deleted ["a_b"]))]
             `shouldBe` ["Through: the assistant tools (MCP)", "Source: Camplone 2025, p. 7: \"63 kg N/ha\""]
+
+    it "reports a change without the name asked for, nor another its account signed with, with its date, its reason and its source" $ do
+        let signed account name at = Entry at (Just (Author account name)) Nothing (Change (Stated (noteFrom "Measured on site") (either (const Nothing) Just (sourceFrom "Camplone 2025" Nothing Nothing))) (Deleted ["a_b"]))
+            told = unsignedBy (S.singleton "ana") (describeJournal (namerFor Nothing) [signed "acc-1" "ana" "2026-10-01", signed "acc-2" "ben" "2026-10-02", signed "acc-1" "ana-martin" "2026-10-03"])
+            report = T.lines (changesReport Provenance{pvDatabase = "d", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "d" told)))
+        filter (\line -> any (`T.isPrefixOf` line) ["##", "By:", "Reason:", "Source:"]) report
+            `shouldBe` [ "## 2026-10-01: Deleted 1 process"
+                       , "Reason: Measured on site"
+                       , "Source: Camplone 2025"
+                       , "## 2026-10-02: Deleted 1 process"
+                       , "By: @ben"
+                       , "Reason: Measured on site"
+                       , "Source: Camplone 2025"
+                       , "## 2026-10-03: Deleted 1 process"
+                       , "Reason: Measured on site"
+                       , "Source: Camplone 2025"
+                       ]
 
     it "says nothing of a change made over HTTP, nor of one with no channel kept" $
         reportOf [Entry "t" Nothing via (Change nothingStated (Deleted ["a_b"])) | via <- [Just ThroughHttp, Nothing]]

@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 160** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 161** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1809,13 +1809,13 @@ took from its source's configuration), the line it ``undoes``, whether
 it is ``inEffect``, and the ``change`` it made. A collection the
 configuration declares has an empty history.
 
-##### `Client.package_database(db_name: str | None = None, include_original: bool = False) -> bytes`
+##### `Client.package_database(db_name: str | None = None, include_original: bool = False, without_authors: Sequence[str] = ()) -> bytes`
 
 The package of a loaded database for another Volca, which makes it
 again with its history, returned as the bytes of a zip.
 
-It holds ``journal.jsonl``, every change byte for byte as the engine
-wrote it, empty when there is none, ``CHANGES.md`` when there is one,
+It holds ``journal.jsonl``, every change as the engine wrote it, empty
+when there is none, ``CHANGES.md`` when there is one,
 the relink mapping ``relink.csv`` when the database is loaded with one,
 ``ro-crate-preview.html`` and an RO-Crate ``ro-crate-metadata.json``
 saying what the journal replays on: the files the database was uploaded
@@ -1836,12 +1836,20 @@ carries the files of the original: a Volca holding no database of the
 original's release makes one of them. That of a database owning its
 files is the same either way. Needs wire revision 154.
 
+The journal and ``CHANGES.md`` say who made each change, by account
+and public name. ``without_authors`` lists the public names to leave
+out, as `database_history` gives them in ``by``: their changes stay,
+unsigned, those their account signed with another name included, and the
+rest of the journal is kept byte for byte. A name someone wrote in a
+reason or a source stays. Needs wire revision 161.
+
 Raises VolcaError on an HTTP error: a 400 for a database the engine's
 configuration declares, one divided by a system model, or one whose
 files are not on the engine's disk, which
 `DatabaseInfo.package_refusal` says before asking, or for an
 original whose files cannot travel, which
-`DatabaseInfo.package_original` says; a 403 when the database's
+`DatabaseInfo.package_original` says, or for a name no change is
+signed with; a 403 when the database's
 ``licence`` refuses downloads.
 
 ##### `Client.profile_method_collection(collection: str) -> dict`

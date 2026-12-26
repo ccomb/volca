@@ -2253,12 +2253,17 @@ class Client:
         _warn_export_notes(resp.headers, packaged=wire >= 135 and metadata)
         return resp.content
 
-    def package_database(self, db_name: str | None = None, include_original: bool = False) -> bytes:
+    def package_database(
+        self,
+        db_name: str | None = None,
+        include_original: bool = False,
+        without_authors: Sequence[str] = (),
+    ) -> bytes:
         """The package of a loaded database for another Volca, which makes it
         again with its history, returned as the bytes of a zip.
 
-        It holds ``journal.jsonl``, every change byte for byte as the engine
-        wrote it, empty when there is none, ``CHANGES.md`` when there is one,
+        It holds ``journal.jsonl``, every change as the engine wrote it, empty
+        when there is none, ``CHANGES.md`` when there is one,
         the relink mapping ``relink.csv`` when the database is loaded with one,
         ``ro-crate-preview.html`` and an RO-Crate ``ro-crate-metadata.json``
         saying what the journal replays on: the files the database was uploaded
@@ -2279,19 +2284,35 @@ class Client:
         original's release makes one of them. That of a database owning its
         files is the same either way. Needs wire revision 154.
 
+        The journal and ``CHANGES.md`` say who made each change, by account
+        and public name. ``without_authors`` lists the public names to leave
+        out, as :meth:`database_history` gives them in ``by``: their changes stay,
+        unsigned, those their account signed with another name included, and the
+        rest of the journal is kept byte for byte. A name someone wrote in a
+        reason or a source stays. Needs wire revision 161.
+
         Raises VolcaError on an HTTP error: a 400 for a database the engine's
         configuration declares, one divided by a system model, or one whose
         files are not on the engine's disk, which
         :attr:`DatabaseInfo.package_refusal` says before asking, or for an
         original whose files cannot travel, which
-        :attr:`DatabaseInfo.package_original` says; a 403 when the database's
+        :attr:`DatabaseInfo.package_original` says, or for a name no change is
+        signed with; a 403 when the database's
         ``licence`` refuses downloads.
         """
         self._require_wire(154 if include_original else 149, "package_database", engine_hint="0.21.0")
+        if without_authors:
+            self._require_wire(161, "package_database(without_authors=)", engine_hint="0.22.0")
         target = self._db(db_name)
+        params: dict[str, str | list[str]] = {}
+        if include_original:
+            params["original"] = "true"
+        if without_authors:
+            # A bare string is one name, not one per letter.
+            params["without-author"] = [without_authors] if isinstance(without_authors, str) else list(without_authors)
         resp = self._session.post(
             f"{self.base_url}/api/v1/db/{target}/package",
-            params={"original": "true"} if include_original else None,
+            params=params or None,
             headers={"Accept": "application/octet-stream"},
         )
         if resp.status_code >= 400:
