@@ -40,7 +40,6 @@ import Control.Applicative ((<|>))
 import Control.Monad (guard)
 import Data.Char (isAlphaNum)
 import Data.List (sortOn)
-import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing)
 import Data.Semigroup (First (..), Min (..), Sum (..))
@@ -49,7 +48,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import Database.Allocation (asAllocated, describeRefusal)
-import Database.Label (Claim (..), Evidence (..), Label, LabelReading (..), Verdict (..), labelName, labelVerdict)
+import Database.Label (Claim (..), Evidence (..), Label, Verdict (..), labelName, labelVerdict)
 import Numeric (showFFloat, showGFloat)
 import SubstanceRegistry (Cas (..), casDefectText, casText, validCas)
 
@@ -82,6 +81,7 @@ import Types (
     flowSubcompartment,
     nonPlainExchanges,
     processRefText,
+    simaproNameLimit,
  )
 
 -- | One finding: the activity it was found on, and what is wrong with it.
@@ -154,13 +154,6 @@ costs.
 allocationTolerance :: Double
 allocationTolerance = 0.5
 
-{- | SimaPro caps process names at this many characters on import and reuses
-the truncated text verbatim, so names that only differ beyond it merge into
-one process there.
--}
-simaproNameLimit :: Int
-simaproNameLimit = 80
-
 {- | Two-decimal rendering for detail texts. The judgement uses the exact
 double; only the message is rounded, so a drifting sum reads as @69.90@ rather
 than as floating-point dust like @69.89999999999999@.
@@ -231,31 +224,28 @@ waterCubicMetres unit amount = (* amount) <$> lookup (T.toLower unit) perUnit
   where
     perUnit = [("m3", 1), ("l", 1e-3), ("kg", 1e-3), ("g", 1e-6), ("t", 1), ("ton", 1), ("tonne", 1)]
 
-{- | What a label's verdict calls for. A claim the process's own lines
+{- | What there is to say of a process's verdict. A claim its own lines
 contradict is a likely mistake. A claim nothing contradicts still hides from an
-impact category when the land it farms is filed with everyone's. A process that
-cannot be read, or that claims nothing, is not judged.
+impact category when the land it farms is filed with everyone's.
 -}
-labelFinding :: Label -> Verdict -> Maybe (Severity, Text)
-labelFinding label Verdict{vdClaim = claim, vdReading = reading} = case claim of
-    NotClaimed -> Nothing
-    Claimed silentLand -> case reading of
-        Unreadable -> Nothing
-        NothingAgainst -> (,) InfoSev . landDetail <$> NE.nonEmpty silentLand
-        Against evidence -> Just (WarningSev, "claims the label " <> labelName label <> " but " <> T.intercalate ", " (map evidenceText (NE.toList evidence)))
+labelDetail :: Label -> Verdict -> Maybe Text
+labelDetail label Verdict{vdClaim = Claimed silentLand, vdAgainst = against}
+    | not (null against) = Just (claiming <> " but " <> T.intercalate ", " (map evidenceText against))
+    | not (null silentLand) =
+        Just $
+            claiming
+                <> " and nothing here contradicts it, but its land is filed as "
+                <> T.intercalate ", " (map quoted silentLand)
+                <> ", which does not say so; an impact category that counts such land apart cannot see it"
+    | otherwise = Nothing
   where
-    landDetail :: NE.NonEmpty Text -> Text
-    landDetail land =
-        "claims the label "
-            <> labelName label
-            <> " and nothing here contradicts it, but its land is filed as "
-            <> T.intercalate ", " (map quoted (NE.toList land))
-            <> ", which does not say so; an impact category that counts such land apart cannot see it"
+    claiming = "claims the label " <> labelName label
     evidenceText :: Evidence -> Text
     evidenceText (Buys bought) = "buys " <> quoted bought
     evidenceText (EmitsToSoil substance) = "emits " <> quoted substance <> " to soil"
     quoted :: Text -> Text
     quoted t = "\"" <> t <> "\""
+labelDetail _ Verdict{vdClaim = NotClaimed} = Nothing
 
 -- | Run every check over a database, judging the claims of the labels given.
 qualityReport :: [Label] -> Text -> SimpleDatabase -> QualityReport
@@ -284,7 +274,7 @@ qualityReport labels dbName db =
         , qrUnallocated = QualityCheck True (worstFirst unallocatedOffenders)
         , qrUnmeasurableAmounts = QualityCheck True (worstFirst unmeasurableOffenders)
         , qrWaterBalance = QualityCheck waterBalanceApplicable (worstFirst waterBalanceOffenders)
-        , qrLabelClaims = QualityCheck (any (\(_, _, v) -> vdReading v /= Unreadable) labelVerdicts) (worstFirst labelOffenders)
+        , qrLabelClaims = QualityCheck labelApplicable (worstFirst labelOffenders)
         }
   where
     entries = M.toList (sdbActivities db)
@@ -809,17 +799,15 @@ qualityReport labels dbName db =
     -- A process that says it is organic is believed on its name. What it buys
     -- and what it leaves in the soil can contradict that name, and the resource
     -- it farms on can fail to repeat it.
-    labelVerdicts =
-        [ (label, entry, verdict)
-        | label <- labels
-        , entry@(_, act) <- entries
-        , Just verdict <- [labelVerdict label (sdbTechFlows db) (sdbBioFlows db) act]
-        ]
+    labelApplicable = or [isJust (verdictOf label act) | label <- labels, act <- acts]
     labelOffenders =
-        [ offender sev key act (referenceProductName act) detail
-        | (label, (key, act), verdict) <- labelVerdicts
-        , Just (sev, detail) <- [labelFinding label verdict]
+        [ offender (if null (vdAgainst verdict) then InfoSev else WarningSev) key act (referenceProductName act) detail
+        | label <- labels
+        , (key, act) <- entries
+        , Just verdict <- [verdictOf label act]
+        , Just detail <- [labelDetail label verdict]
         ]
+    verdictOf label = labelVerdict label (sdbTechFlows db) (sdbBioFlows db)
 
     -- The biological oxygen demand is a fraction of the chemical one, and
     -- dissolved organic carbon a fraction of the total: BOD5 ≤ COD and

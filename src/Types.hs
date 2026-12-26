@@ -1661,6 +1661,13 @@ instance FromJSON Exchange where
         spread <- traverse (either (fail . T.unpack) pure . spreadAround (exchangeAmount ex)) stated
         pure (withSpread spread ex)
 
+{- | SimaPro caps process names at this many characters on import and reuses
+the truncated text verbatim, so names that only differ beyond it merge into
+one process there.
+-}
+simaproNameLimit :: Int
+simaproNameLimit = 80
+
 {- | Base LCA activity
 Note: ProcessId is the index in dbActivities vector, UUIDs stored in dbProcessIdTable
 -}

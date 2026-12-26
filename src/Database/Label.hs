@@ -20,20 +20,20 @@ module Database.Label (
     readyLabels,
     Verdict (..),
     Claim (..),
-    LabelReading (..),
     Evidence (..),
     labelVerdict,
 ) where
 
+import Control.Monad (zipWithM)
 import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isAlphaNum)
 import Data.Csv (HasHeader (..), decode)
-import Data.List (nub)
-import Data.List.NonEmpty (NonEmpty (..), nonEmpty)
+import Data.List (nub, sortOn)
+import Data.List.NonEmpty (NonEmpty, nonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -56,6 +56,7 @@ import Types (
     exchangeIsReference,
     exchanges,
     nonPlainExchanges,
+    simaproNameLimit,
  )
 
 {- | A text reduced to its words, each between two spaces of its own. "Copper,
@@ -80,6 +81,16 @@ isWithin (Words part) (Words text) = part `T.isInfixOf` text
 -- | The text without a phrase; what stood on each side of it stays apart.
 without :: Words -> Words -> Words
 without (Words phrase) (Words text) = Words (T.replace phrase "|" text)
+
+{- | The text without an end that begins one of the phrases, down to its first
+letter: "ryegrass, organic fertil" ends on the beginning of "organic
+fertiliser". The longest such end goes.
+-}
+withoutBeginning :: [Words] -> Words -> Words
+withoutBeginning phrases (Words text) = Words (fromMaybe text (listToMaybe (sortOn T.length kept)))
+  where
+    kept :: [Text]
+    kept = [before | Words phrase <- phrases, start <- drop 2 (T.inits phrase), Just before <- [T.stripSuffix start (T.stripEnd text)]]
 
 -- | A label, as its table describes it. Only 'parseLabel' makes one.
 data Label = Label
@@ -110,7 +121,7 @@ refused with its line number.
 parseLabel :: Text -> BL.ByteString -> Either Text Label
 parseLabel name csv = first ((name <> ": ") <>) $ do
     raw <- first T.pack (decode HasHeader csv)
-    rows <- traverse parseRow (zip [2 :: Int ..] (V.toList raw))
+    rows <- zipWithM parseRow [2 ..] (map V.toList (V.toList raw))
     concerned <- atLeastOne "concerned-flow" [w | ConcernedFlow w <- rows]
     claiming <- atLeastOne "claim" [w | ClaimWord w <- rows]
     pure
@@ -127,8 +138,11 @@ parseLabel name csv = first ((name <> ": ") <>) $ do
     atLeastOne :: Text -> [a] -> Either Text (NonEmpty a)
     atLeastOne kind = maybe (Left ("no " <> kind <> " row")) Right . nonEmpty
 
-    parseRow :: (Int, (Text, Text, Text, Text)) -> Either Text Row
-    parseRow (line, (kind, text, cas, _note)) = first (("line " <> T.pack (show line) <> ": ") <>) $ do
+    parseRow :: Int -> [Text] -> Either Text Row
+    parseRow line = first (("line " <> T.pack (show line) <> ": ") <>) . rowOf
+
+    rowOf :: [Text] -> Either Text Row
+    rowOf [kind, text, cas, _note] = do
         phrase <- if T.any isAlphaNum text then Right (readWords text) else Left "the text holds no word"
         number <- case readCas cas of
             CasAbsent -> Right Nothing
@@ -142,6 +156,7 @@ parseLabel name csv = first ((name <> ": ") <>) $ do
             ("not-a-claim", Nothing) -> Right (NotAClaim phrase)
             ("excluded-purchase", Nothing) -> Right (ExcludedPurchase phrase)
             (other, Nothing) -> Left ("unknown kind '" <> other <> "' (concerned-flow|claim|not-a-claim|allowed-emission|excluded-purchase)")
+    rowOf fields = Left ("expected 4 fields, got " <> T.pack (show (length fields)))
 
 -- | The labels the engine carries. 'BuiltinSpec' checks that they read.
 readyLabels :: Either Text [Label]
@@ -150,7 +165,8 @@ readyLabels = traverse (\l -> parseLabel (builtinLabelName l) (builtinLabelConte
 -- | Where a process the label is about stands.
 data Verdict = Verdict
     { vdClaim :: !Claim
-    , vdReading :: !LabelReading
+    , vdAgainst :: ![Evidence]
+    -- ^ What its own lines hold against the label, whether it claims it or not
     }
     deriving (Eq, Show)
 
@@ -162,23 +178,19 @@ data Claim
       Claimed ![Text]
     deriving (Eq, Show)
 
-data LabelReading
-    = {- | The process buys nothing: it is aggregated, and its emissions are
-      those of its whole chain.
-      -}
-      Unreadable
-    | NothingAgainst
-    | Against !(NonEmpty Evidence)
-    deriving (Eq, Show)
-
 data Evidence
     = EmitsToSoil !Text
     | Buys !Text
     deriving (Eq, Show)
 
--- | What the lines of a process say of a label, or 'Nothing' when it is not about that process.
+{- | What the lines of a process say of a label. 'Nothing' when the label is not
+about that process, or when the process buys nothing: it is aggregated then, and
+its emissions are those of its whole chain.
+-}
 labelVerdict :: Label -> TechFlowDB -> BioFlowDB -> Activity -> Maybe Verdict
-labelVerdict label techFlows bioFlows act = verdict <$> nonEmpty concerned
+labelVerdict label techFlows bioFlows act
+    | null purchases || null concerned = Nothing
+    | otherwise = Just Verdict{vdClaim = claim, vdAgainst = nub (bought <> emitted)}
   where
     concerned :: [Text]
     concerned = nub [bfName f | (Resource, f) <- natureLines, any (`opens` readWords (bfName f)) (lbConcerned label)]
@@ -186,21 +198,14 @@ labelVerdict label techFlows bioFlows act = verdict <$> nonEmpty concerned
     natureLines :: [(BioDirection, BiosphereFlow)]
     natureLines = [(dir, f) | BiosphereExchange{bioFlowId = fid, bioDirection = dir} <- exchanges act, Just f <- [M.lookup fid bioFlows]]
 
-    verdict :: NonEmpty Text -> Verdict
-    verdict resources = Verdict (claimOf (NE.toList resources)) reading
-
-    claimOf :: [Text] -> Claim
-    claimOf resources
-        | any (claims label) (resources <> names) = Claimed (filter (not . claims label) resources)
+    claim :: Claim
+    claim
+        | any (claims label) (processWords label (activityName act) : map readWords (concerned <> products)) =
+            Claimed (filter (not . claims label . readWords) concerned)
         | otherwise = NotClaimed
 
-    names :: [Text]
-    names = activityName act : productNames (filter exchangeIsReference (nonPlainExchanges act))
-
-    reading :: LabelReading
-    reading
-        | null purchases = Unreadable
-        | otherwise = maybe NothingAgainst Against (nonEmpty (nub (bought <> emitted)))
+    products :: [Text]
+    products = productNames (filter exchangeIsReference (nonPlainExchanges act))
 
     purchases :: [Exchange]
     purchases = [ex | ex@TechnosphereExchange{techRole = Input} <- nonPlainExchanges act]
@@ -217,17 +222,18 @@ allows label flow =
     readWords (bfName flow) `S.member` lbAllowedNames label
         || maybe False (`S.member` lbAllowedCas label) (validCas (bfCAS flow))
 
-claims :: Label -> Text -> Bool
-claims label name = any (`isWithin` said) (lbClaims label)
-  where
-    said :: Words
-    said = foldr without (readWords (wholeWords name)) (lbNotClaims label)
+claims :: Label -> Words -> Bool
+claims label said = any (`isWithin` foldr without said (lbNotClaims label)) (lbClaims label)
 
-{- | A name without its last word when that word may be cut. SimaPro keeps 80
-characters of a name, trailing spaces dropped afterwards, so "ryegrass,
-August-April, organic" may have been "organic fertiliser 60 kg N".
+{- | The words of a process name that are sure to be whole. SimaPro cuts the name
+of a process, and the space it may end on is dropped afterwards: "ryegrass,
+August-April, organic" may have been "organic fertiliser 60 kg N", so the end of
+such a name claims nothing when more letters could make it say something else.
 -}
-wholeWords :: Text -> Text
-wholeWords name
-    | T.length name >= 78 && T.length name <= 80 = T.dropWhileEnd isAlphaNum name
-    | otherwise = name
+processWords :: Label -> Text -> Words
+processWords label name
+    | maybeCut = withoutBeginning (lbNotClaims label <> NE.toList (lbClaims label)) (readWords name)
+    | otherwise = readWords name
+  where
+    maybeCut :: Bool
+    maybeCut = T.length name `elem` [simaproNameLimit - 1, simaproNameLimit] && T.any isAlphaNum (T.takeEnd 1 name)

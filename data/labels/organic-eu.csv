@@ -13,7 +13,14 @@ not-a-claim,organic fertilizers,,"how the field is fertilised, not how it is far
 not-a-claim,organic manure,,"how the field is fertilised, not how it is farmed"
 not-a-claim,organic compost,,"how the field is fertilised, not how it is farmed"
 not-a-claim,conventional and organic,,a mix of both
-not-a-claim,by organic,,"what the process uses, not how it is farmed"
+not-a-claim,non-organic,,the opposite
+not-a-claim,bio-based,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-diesel,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-energy,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-ethanol,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-fuel,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-gas,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-mass,,"what the crop becomes, not how it is farmed"
 not-a-claim,"chemical, organic",,organic chemistry
 not-a-claim,"solvent, organic",,organic chemistry
 allowed-emission,Equisetum arvense L.,,"Annex I, 1C"
