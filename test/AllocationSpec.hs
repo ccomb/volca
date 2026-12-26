@@ -697,7 +697,7 @@ endToEnd = do
                     Left (Service.NotScorable msg) -> T.unpack msg `shouldContain` "2 product outputs, 2 without a declared share"
                     Left other -> expectationFailure ("expected NotScorable, got " ++ show other)
                     Right _ -> expectationFailure "expected a refusal, the activity resolved for scoring"
-                map qoDetail (qcOffenders (qrUnallocated (qualityReport "two" simpleDb)))
+                map qoDetail (qcOffenders (qrUnallocated (qualityReport [] "two" simpleDb)))
                     `shouldBe` ["2 product outputs, 2 without a declared share: state a share on every product row, or load the data already allocated"]
 
 withTwoOutputDataset :: ((SimpleDatabase, Database) -> IO ()) -> IO ()

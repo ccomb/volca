@@ -70,6 +70,7 @@ qualityReportCsv r =
         , ("unallocated", qraUnallocated r)
         , ("unmeasurable_amounts", qraUnmeasurableAmounts r)
         , ("water_balance", qraWaterBalance r)
+        , ("label_claims", qraLabelClaims r)
         ]
 
 -- | The computed report as CSV: same columns, same guards, its own checks.

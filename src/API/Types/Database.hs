@@ -334,6 +334,7 @@ data QualityReportAPI = QualityReportAPI
     , qraUnallocated :: QualityCheckAPI
     , qraUnmeasurableAmounts :: QualityCheckAPI
     , qraWaterBalance :: QualityCheckAPI
+    , qraLabelClaims :: QualityCheckAPI
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped QualityReportAPI)

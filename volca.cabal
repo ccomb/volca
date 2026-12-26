@@ -97,6 +97,7 @@ library
                      , Database.RelinkMapping
                      , Database.MatrixBuild
                      , Database.Patch
+                     , Database.Label
                      , Database.Quality
                      , Database.ComputedQuality
                      , Database.Upload
@@ -339,6 +340,7 @@ test-suite lca-tests
                      , MethodPatchSpec
                      , MethodConfigScoringSpec
                      , ExchangePatchSpec
+                     , LabelSpec
                      , SimaProParserSpec
                      , SimaProRegistryCASSpec
                      , BrightwayExcelSpec

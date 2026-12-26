@@ -255,7 +255,7 @@ dbOf acts =
 
 -- | The report of a one-activity database, for the many single-defect cases.
 reportOf :: Activity -> QualityReport
-reportOf act = qualityReport "testdb" (dbOf [((actA, prodA), act)])
+reportOf act = qualityReport [] "testdb" (dbOf [((actA, prodA), act)])
 
 details :: QualityCheck -> [Text]
 details = map qoDetail . qcOffenders
@@ -295,7 +295,7 @@ placesDb flows used =
         }
 
 withoutSubCheck :: [(UUID, Text, Maybe Compartment)] -> [UUID] -> QualityCheck
-withoutSubCheck flows used = qrResourcesWithoutSubcompartment (qualityReport "testdb" (placesDb flows used))
+withoutSubCheck flows used = qrResourcesWithoutSubcompartment (qualityReport [] "testdb" (placesDb flows used))
 
 -- | A natural resource at that subcompartment, or none.
 resourceAt :: Maybe Text -> Maybe Compartment
@@ -344,11 +344,11 @@ spec = do
     describe "allocation sums check" $ do
         it "passes coproducts of one block summing to 100%" $ do
             let db = dbOf [((actA, prodA), allocated "block" (Just 60) (Just "b1")), ((actA, prodB), allocated "block" (Just 40) (Just "b1"))]
-            qcOffenders (qrAllocationSums (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrAllocationSums (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "flags coproducts summing to 90%, naming the sum" $ do
             let db = dbOf [((actA, prodA), allocated "block" (Just 60) (Just "b1")), ((actA, prodB), allocated "block" (Just 30) (Just "b1"))]
-                check = qrAllocationSums (qualityReport "testdb" db)
+                check = qrAllocationSums (qualityReport [] "testdb" db)
             details check `shouldBe` ["allocation sums to 90.00% across 2 coproduct(s)"]
             severities check `shouldBe` [DangerSev]
 
@@ -361,7 +361,7 @@ spec = do
                         , ((actA, prodB), allocated "block" (Just 33.3) (Just "b1"))
                         , ((actA, u "1c"), allocated "block" (Just 3.3) (Just "b1"))
                         ]
-            details (qrAllocationSums (qualityReport "testdb" db))
+            details (qrAllocationSums (qualityReport [] "testdb" db))
                 `shouldBe` ["allocation sums to 69.90% across 3 coproduct(s)"]
 
         it "tolerates source rounding (33.3 + 33.3 + 33.4)" $ do
@@ -371,11 +371,11 @@ spec = do
                         , ((actA, prodB), allocated "block" (Just 33.3) (Just "b1"))
                         , ((actA, u "1c"), allocated "block" (Just 33.4) (Just "b1"))
                         ]
-            qcOffenders (qrAllocationSums (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrAllocationSums (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "flags a NaN percentage, which every comparison would otherwise pass" $ do
             let db = dbOf [((actA, prodA), allocated "block" (Just (0 / 0)) (Just "b1"))]
-            length (qcOffenders (qrAllocationSums (qualityReport "testdb" db))) `shouldBe` 1
+            length (qcOffenders (qrAllocationSums (qualityReport [] "testdb" db))) `shouldBe` 1
 
         it "keeps same-named blocks under different activities apart" $ do
             -- Both blocks are internally complete at 100%. Merging them by name
@@ -384,20 +384,20 @@ spec = do
             -- the identifier, so only a block publishing none falls back to a
             -- name that another block may share.
             let db = dbOf [((actA, prodA), allocated "truncated name" (Just 100) (Just "b1")), ((actB, prodB), allocated "truncated name" (Just 100) (Just "b2"))]
-            qcOffenders (qrAllocationSums (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrAllocationSums (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "flags a block where only some coproducts carry a percentage, without judging its sum" $ do
             -- The 60% alone is neither a good sum nor a bad one – the missing
             -- percentage is the defect, so it gets its own warning instead of
             -- a misdiagnosed danger.
             let db = dbOf [((actA, prodA), allocated "block" (Just 60) (Just "b1")), ((actA, prodB), allocated "block" Nothing (Just "b1"))]
-                check = qrAllocationSums (qualityReport "testdb" db)
+                check = qrAllocationSums (qualityReport [] "testdb" db)
             details check `shouldBe` ["1 of 2 coproduct(s) carry no allocation percentage"]
             severities check `shouldBe` [WarningSev]
 
         it "leaves a block with no percentages at all alone" $ do
             let db = dbOf [((actA, prodA), allocated "block" Nothing (Just "b1")), ((actA, prodB), allocated "block" Nothing (Just "b1"))]
-            qcOffenders (qrAllocationSums (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrAllocationSums (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "reports not-applicable on a database without allocation data" $ do
             let check = qrAllocationSums (reportOf (mkActivity "bread" [reference breadFlow]))
@@ -410,7 +410,7 @@ spec = do
     describe "duplicate activities check" $ do
         it "flags the same name, location and reference product under distinct keys" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" [reference breadFlow]), ((actB, prodB), mkActivity "bread" [reference breadFlow])]
-                check = qrDuplicateActivities (qualityReport "testdb" db)
+                check = qrDuplicateActivities (qualityReport [] "testdb" db)
             details check `shouldBe` ["2 identical entries (same name, location and reference product)"]
             map qoProductName (qcOffenders check) `shouldBe` [Just "bread"]
             severities check `shouldBe` [WarningSev]
@@ -420,11 +420,11 @@ spec = do
 
         it "passes the same name with a different reference product" $ do
             let db = dbOf [((actA, prodA), mkActivity "bakery" [reference breadFlow]), ((actB, prodB), mkActivity "bakery" [reference flourFlow])]
-            qcOffenders (qrDuplicateActivities (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrDuplicateActivities (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "skips entries whose reference is broken, leaving them to the reference check" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" []), ((actB, prodB), mkActivity "bread" [])]
-            qcOffenders (qrDuplicateActivities (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrDuplicateActivities (qualityReport [] "testdb" db)) `shouldBe` []
 
     describe "duplicate products check" $ do
         it "flags two activities declaring one reference product" $ do
@@ -436,7 +436,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "pork, meat whitout bone" [reference breadFlow])
                         , ((actB, prodB), mkActivity "pork, meat without bone" [reference breadFlow])
                         ]
-                check = qrDuplicateProducts (qualityReport "testdb" db)
+                check = qrDuplicateProducts (qualityReport [] "testdb" db)
             severities check `shouldBe` [WarningSev, WarningSev]
             details check
                 `shouldBe` [ "this product is also the reference product of \"pork, meat without bone\" at the same location; an input naming it is answered by one of them"
@@ -451,11 +451,11 @@ spec = do
                         [ ((actA, prodA), mkActivity "bakery" [reference breadFlow])
                         , ((actB, prodB), mkActivity "mill" [reference flourFlow])
                         ]
-            qcOffenders (qrDuplicateProducts (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrDuplicateProducts (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "skips entries whose reference is broken, leaving them to the reference check" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" []), ((actB, prodB), mkActivity "bread" [])]
-            qcOffenders (qrDuplicateProducts (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrDuplicateProducts (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "passes one product made in two places" $ do
             -- How a database is meant to be written: ecoinvent produces one
@@ -467,7 +467,7 @@ spec = do
                         [ ((actA, prodA), mkActivityAt "bakery" "FR" [reference breadFlow])
                         , ((actB, prodB), mkActivityAt "bakery" "DE" [reference breadFlow])
                         ]
-            qcOffenders (qrDuplicateProducts (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrDuplicateProducts (qualityReport [] "testdb" db)) `shouldBe` []
 
     describe "suspicious amounts check" $ do
         it "flags a non-finite amount" $ do
@@ -571,7 +571,7 @@ spec = do
                         [ ((actA, prodA), (mkActivity "apple" [reference breadFlow]){activityFormulaCheck = Just unreadable})
                         , ((actB, prodB), (mkActivity "bread" [reference flourFlow]){activityFormulaCheck = Just diverging})
                         ]
-            details (qrFormulaConsistency (qualityReport "testdb" db))
+            details (qrFormulaConsistency (qualityReport [] "testdb" db))
                 `shouldBe` ["1 of 1 evaluable formula(s) disagree with the stored amount", "7 formula(s) could not be evaluated"]
 
         it "is not applicable to a database without any formula" $
@@ -588,7 +588,7 @@ spec = do
                         [ ((actA, prodA), mkActivity (stem <> "a") [reference breadFlow])
                         , ((actB, prodB), mkActivity (stem <> "b") [reference flourFlow])
                         ]
-                check = qrTruncatedNameCollisions (qualityReport "testdb" db)
+                check = qrTruncatedNameCollisions (qualityReport [] "testdb" db)
             details check
                 `shouldBe` replicate 2 "shares its first 80 characters with 1 other name(s), which a SimaPro export would merge"
             severities check `shouldBe` [WarningSev, WarningSev]
@@ -600,7 +600,7 @@ spec = do
                         [ ((actA, prodA), mkActivity stem [reference breadFlow])
                         , ((actB, prodB), mkActivity (stem <> " tail") [reference flourFlow])
                         ]
-            length (qcOffenders (qrTruncatedNameCollisions (qualityReport "testdb" db))) `shouldBe` 2
+            length (qcOffenders (qrTruncatedNameCollisions (qualityReport [] "testdb" db))) `shouldBe` 2
 
         it "passes identical long names, which are the duplicate check's business" $ do
             let db =
@@ -608,7 +608,7 @@ spec = do
                         [ ((actA, prodA), mkActivity (stem <> "a") [reference breadFlow])
                         , ((actB, prodB), mkActivity (stem <> "a") [reference breadFlow])
                         ]
-            qcOffenders (qrTruncatedNameCollisions (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrTruncatedNameCollisions (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "passes distinct names short enough to survive truncation" $ do
             let db =
@@ -616,7 +616,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow])
                         , ((actB, prodB), mkActivity "cake" [reference flourFlow])
                         ]
-            qcOffenders (qrTruncatedNameCollisions (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrTruncatedNameCollisions (qualityReport [] "testdb" db)) `shouldBe` []
 
     describe "missing pedigree check" $ do
         it "is not applicable to a database without a single pedigree score" $ do
@@ -636,7 +636,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow, pedigreed (input flourFlow 1.0)])
                         , ((actB, prodB), mkActivity "cake" [reference flourFlow, input breadFlow 1.0])
                         ]
-                check = qrMissingPedigree (qualityReport "testdb" db)
+                check = qrMissingPedigree (qualityReport [] "testdb" db)
             details check `shouldBe` ["1 of 1 exchange(s) carry no pedigree scores"]
             processIds check `shouldBe` [pidOf actB prodB]
 
@@ -651,7 +651,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow, input flourFlow 1.0])
                         , ((actB, prodB), mkActivity "flour mill" [reference flourFlow])
                         ]
-                check = qrUnconsumedProducts (qualityReport "testdb" db)
+                check = qrUnconsumedProducts (qualityReport [] "testdb" db)
             details check `shouldBe` ["the reference product is never consumed within this database (expected for a final product)"]
             severities check `shouldBe` [InfoSev]
             processIds check `shouldBe` [pidOf actA prodA]
@@ -663,7 +663,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bakery" [reference breadFlow, wasteOut wasteFlow])
                         , ((actB, prodB), mkActivity "incineration" [referenceInput wasteFlow])
                         ]
-                check = qrUnconsumedProducts (qualityReport "testdb" db)
+                check = qrUnconsumedProducts (qualityReport [] "testdb" db)
             -- The treatment is in use; only the bakery's bread is unconsumed.
             processIds check `shouldBe` [pidOf actA prodA]
 
@@ -674,7 +674,7 @@ spec = do
                         , ((actB, prodB), mkActivity "mill" [reference flourFlow, techExchange breadFlow 0.2 Coproduct])
                         ]
             -- The mill also produces bread; nobody consumes bread or flour.
-            length (qcOffenders (qrUnconsumedProducts (qualityReport "testdb" db))) `shouldBe` 2
+            length (qcOffenders (qrUnconsumedProducts (qualityReport [] "testdb" db))) `shouldBe` 2
 
         it "skips entries whose reference is broken, leaving them to the reference check" $
             qcOffenders (qrUnconsumedProducts (reportOf (mkActivity "no reference" [input flourFlow 1.0])))
@@ -683,7 +683,7 @@ spec = do
     describe "unsupplied inputs check" $ do
         it "flags an input no reference product of the database supplies" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" [reference breadFlow, input flourFlow 1.0])]
-                check = qrUnsuppliedInputs (qualityReport "testdb" db)
+                check = qrUnsuppliedInputs (qualityReport [] "testdb" db)
             severities check `shouldBe` [InfoSev]
             processIds check `shouldBe` [pidOf actA prodA]
 
@@ -693,11 +693,11 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow, input flourFlow 1.0])
                         , ((actB, prodB), mkActivity "flour mill" [reference flourFlow])
                         ]
-            qcOffenders (qrUnsuppliedInputs (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrUnsuppliedInputs (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "says nothing about a biosphere exchange, which has no supplier" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" [reference breadFlow, bioExchange flourFlow 1.0])]
-            qcOffenders (qrUnsuppliedInputs (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrUnsuppliedInputs (qualityReport [] "testdb" db)) `shouldBe` []
 
     describe "obsolete inputs check" $ do
         it "flags an input only a retired dataset supplies" $ do
@@ -706,7 +706,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow, input flourFlow 1.0])
                         , ((actB, prodB), obsolete (mkActivity "old flour mill" [reference flourFlow]))
                         ]
-                check = qrObsoleteInputs (qualityReport "testdb" db)
+                check = qrObsoleteInputs (qualityReport [] "testdb" db)
             severities check `shouldBe` [WarningSev]
             processIds check `shouldBe` [pidOf actA prodA]
             map qoProductName (qcOffenders check) `shouldBe` [Just "flour"]
@@ -720,7 +720,7 @@ spec = do
                         , ((actB, prodB), obsolete (mkActivity "old flour mill" [reference flourFlow]))
                         , ((actC, prodC), mkActivity "flour mill" [reference flourFlow])
                         ]
-            qcOffenders (qrObsoleteInputs (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrObsoleteInputs (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "says nothing about a database whose datasets are all in service" $ do
             let db =
@@ -728,7 +728,7 @@ spec = do
                         [ ((actA, prodA), mkActivity "bread" [reference breadFlow, input flourFlow 1.0])
                         , ((actB, prodB), mkActivity "flour mill" [reference flourFlow])
                         ]
-            qcOffenders (qrObsoleteInputs (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrObsoleteInputs (qualityReport [] "testdb" db)) `shouldBe` []
 
     describe "land transformation balance check" $ do
         it "flags an activity whose transformed-from and transformed-to areas diverge" $ do
@@ -777,31 +777,31 @@ spec = do
 
     describe "invalid CAS number check" $ do
         it "flags a flow whose CAS check digit does not confirm the number" $ do
-            let check = qrInvalidCas (qualityReport "testdb" (casDbWith (Just "7439-92-2")))
+            let check = qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "7439-92-2")))
             details check `shouldBe` ["CAS number \"7439-92-2\" is not a CAS registry number: its check digit should be 1"]
             map qoProductName (qcOffenders check) `shouldBe` [Just "mercury"]
             severities check `shouldBe` [WarningSev]
             processIds check `shouldBe` [pidOf actA prodA]
 
         it "passes a flow whose CAS check digit is correct" $
-            qcOffenders (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "7439-92-1")))) `shouldBe` []
+            qcOffenders (qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "7439-92-1")))) `shouldBe` []
 
         it "accepts the zero-padded spelling of a valid CAS" $
-            qcOffenders (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "007439-92-1")))) `shouldBe` []
+            qcOffenders (qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "007439-92-1")))) `shouldBe` []
 
         it "flags a CAS that is not three dash-separated numbers" $
-            length (qcOffenders (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "not-a-cas"))))) `shouldBe` 1
+            length (qcOffenders (qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "not-a-cas"))))) `shouldBe` 1
 
         it "flags a CAS written as 0, which is an error and not a missing number" $
-            details (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "0"))))
+            details (qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "0"))))
                 `shouldBe` ["CAS number \"0\" is not a CAS registry number: one is written digits-two digits-check digit, as 7446-09-5"]
 
         it "says how it read a zero-padded CAS whose check digit disagrees" $
-            details (qrInvalidCas (qualityReport "testdb" (casDbWith (Just "007439-92-2"))))
+            details (qrInvalidCas (qualityReport [] "testdb" (casDbWith (Just "007439-92-2"))))
                 `shouldBe` ["CAS number \"007439-92-2\" is not a CAS registry number: read as 7439-92-2, its check digit should be 1"]
 
         it "is not applicable to a database whose flows carry no CAS" $ do
-            let check = qrInvalidCas (qualityReport "testdb" (casDbWith Nothing))
+            let check = qrInvalidCas (qualityReport [] "testdb" (casDbWith Nothing))
             qcApplicable check `shouldBe` False
             qcOffenders check `shouldBe` []
 
@@ -861,7 +861,7 @@ spec = do
 
         it "passes percentages within the range, including the bounds" $ do
             let db = dbOf [((actA, prodA), allocated "b" (Just 0) (Just "x")), ((actB, prodB), allocated "c" (Just 100) (Just "y"))]
-            qcOffenders (qrAllocationOutOfRange (qualityReport "testdb" db)) `shouldBe` []
+            qcOffenders (qrAllocationOutOfRange (qualityReport [] "testdb" db)) `shouldBe` []
 
         it "is not applicable to a database without allocation data" $
             qcApplicable (qrAllocationOutOfRange (reportOf (mkActivity "bread" [reference breadFlow]))) `shouldBe` False
@@ -962,7 +962,7 @@ spec = do
     describe "report header" $
         it "counts one process per (activity, product) entry" $ do
             let db = dbOf [((actA, prodA), mkActivity "bread" [reference breadFlow]), ((actB, prodB), mkActivity "cake" [reference flourFlow])]
-            qrProcessCount (qualityReport "testdb" db) `shouldBe` 2
+            qrProcessCount (qualityReport [] "testdb" db) `shouldBe` 2
 
     describe "wire projection" $ do
         it "caps the offender list but keeps the full count" $ do

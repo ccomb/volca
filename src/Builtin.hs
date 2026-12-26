@@ -22,6 +22,10 @@ module Builtin (
     builtinMethodContent,
     builtinMethodCatalog,
     builtinGroupSets,
+    BuiltinLabel (..),
+    builtinLabels,
+    builtinLabelName,
+    builtinLabelContent,
     DataVersion (..),
     builtinDataVersion,
 ) where
@@ -98,6 +102,26 @@ builtinMethodCatalog = decode L.methodCatalogToml
 -- | The sets of groups made ready for a classification system, as @data/group-sets.json@ writes them.
 builtinGroupSets :: BL.ByteString
 builtinGroupSets = decode L.groupSetsJson
+
+-- | The labels the engine recognises, each a table of @data/labels/@ that "Database.Label" reads.
+data BuiltinLabel
+    = {- | Organic farming in the European Union, after Annexes I and II of
+      Regulation (EU) 2021/1165 as published in July 2021. The substances it
+      allows only in traps, and ethylene, which ripens stored fruit, are left out:
+      in the soil they contradict the claim.
+      -}
+      BuiltinOrganicEu
+    deriving (Eq, Ord, Show, Enum, Bounded)
+
+builtinLabels :: [BuiltinLabel]
+builtinLabels = [minBound .. maxBound]
+
+-- | The name of the label, which is that of its file.
+builtinLabelName :: BuiltinLabel -> Text
+builtinLabelName BuiltinOrganicEu = "organic-eu"
+
+builtinLabelContent :: BuiltinLabel -> BL.ByteString
+builtinLabelContent BuiltinOrganicEu = decode L.organicEuCsv
 
 decode :: String -> BL.ByteString
 decode = BL.fromStrict . B64.decodeLenient . BC.pack

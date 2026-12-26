@@ -1,0 +1,137 @@
+kind,text,cas,note
+concerned-flow,"Occupation, annual crop",,
+concerned-flow,"Occupation, permanent crop",,
+concerned-flow,"Occupation, arable",,
+concerned-flow,"Occupation, pasture",,
+concerned-flow,"Occupation, grassland",,
+claim,organic,,
+claim,bio,,
+not-a-claim,organic fertiliser,,"how the field is fertilised, not how it is farmed"
+not-a-claim,organic fertilisers,,"how the field is fertilised, not how it is farmed"
+not-a-claim,organic fertilizer,,"how the field is fertilised, not how it is farmed"
+not-a-claim,organic fertilizers,,"how the field is fertilised, not how it is farmed"
+not-a-claim,organic manure,,"how the field is fertilised, not how it is farmed"
+not-a-claim,organic compost,,"how the field is fertilised, not how it is farmed"
+not-a-claim,conventional and organic,,a mix of both
+not-a-claim,non-organic,,the opposite
+not-a-claim,bio-based,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-diesel,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-energy,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-ethanol,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-fuel,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-gas,,"what the crop becomes, not how it is farmed"
+not-a-claim,bio-mass,,"what the crop becomes, not how it is farmed"
+not-a-claim,"chemical, organic",,organic chemistry
+not-a-claim,"solvent, organic",,organic chemistry
+allowed-emission,Equisetum arvense L.,,"Annex I, 1C"
+allowed-emission,Chitosan hydrochloride,9012-76-4,"Annex I, 2C"
+allowed-emission,Sucrose,57-50-1,"Annex I, 3C"
+allowed-emission,Calcium hydroxide,1305-62-0,"Annex I, 4C"
+allowed-emission,Vinegar,90132-02-8,"Annex I, 5C"
+allowed-emission,Lecithins,8002-43-5,"Annex I, 6C"
+allowed-emission,Salix spp. cortex,,"Annex I, 7C"
+allowed-emission,Fructose,57-48-7,"Annex I, 8C"
+allowed-emission,Sodium hydrogen carbonate,144-55-8,"Annex I, 9C"
+allowed-emission,Whey,92129-90-3,"Annex I, 10C"
+allowed-emission,Sunflower oil,8001-21-6,"Annex I, 12C"
+allowed-emission,Urtica dioica extract,84012-40-8,"Annex I, 14C"
+allowed-emission,Urtica urens extract,90131-83-2,"Annex I, 14C"
+allowed-emission,Hydrogen peroxide,7722-84-1,"Annex I, 15C"
+allowed-emission,Sodium chloride,7647-14-5,"Annex I, 16C"
+allowed-emission,Beer,8029-31-0,"Annex I, 17C"
+allowed-emission,Mustard seeds powder,,"Annex I, 18C"
+allowed-emission,Onion oil,8002-72-0,"Annex I, 20C"
+allowed-emission,L-cysteine,52-89-1,"Annex I, 21C"
+allowed-emission,Cow milk,8049-98-7,"Annex I, 22C"
+allowed-emission,Allium cepa L. bulb extract,,"Annex I, 23C"
+allowed-emission,COS-OGA,,"Annex I, 2D"
+allowed-emission,Cerevisane,,"Annex I, 3D"
+allowed-emission,Ferric phosphate,10045-86-0,"Annex I, 5D, printed there as 10045-86-6, whose check digit is wrong"
+allowed-emission,Laminarin,9008-22-4,"Annex I, 12D"
+allowed-emission,Bacillus thuringiensis,,"Annex I, point 3: micro-organisms"
+allowed-emission,Biological pest controls,,"read as the micro-organisms of Annex I, point 3"
+allowed-emission,Spinosad,131929-60-7,"Annex I, 139A"
+allowed-emission,Spinosad,131929-63-0,"Annex I, 139A"
+allowed-emission,Spinosad,168316-95-8,"read as the two components of Annex I, 139A, under one number"
+allowed-emission,Carbon dioxide,124-38-9,"Annex I, 225A"
+allowed-emission,Fatty acids,67701-09-1,"Annex I, 230A"
+allowed-emission,"Fatty acids, C9-13-neo-",68938-07-8,"read as the fatty acids of Annex I, 230A, whose CAS number is given as an example"
+allowed-emission,Garlic extract,8008-99-9,"Annex I, 231A"
+allowed-emission,Hydrolysed proteins,,"Annex I, 234A"
+allowed-emission,Potassium hydrogen carbonate,298-14-6,"Annex I, 244A"
+allowed-emission,Potassium bicarbonate,298-14-6,"Annex I, 244A"
+allowed-emission,Sheep fat,98999-15-6,"Annex I, 249A"
+allowed-emission,Aluminium silicate,1332-58-7,"Annex I, 220A"
+allowed-emission,Kaolin,1332-58-7,"Annex I, 220A"
+allowed-emission,Kieselgur,61790-53-2,"Annex I, 236A"
+allowed-emission,Quartz sand,14808-60-7,"Annex I, 247A"
+allowed-emission,Quartz sand,7631-86-9,"Annex I, 247A, printed there as 7637-86-9, whose check digit is wrong"
+allowed-emission,Azadirachtin,11141-17-6,"Annex I, 343A"
+allowed-emission,Azadirachtin,84696-25-3,"Annex I, 343A"
+allowed-emission,Citronella oil,8000-29-1,"Annex I, 240A"
+allowed-emission,Clove oil,84961-50-2,"Annex I, 241A"
+allowed-emission,Rape seed oil,8002-13-9,"Annex I, 242A"
+allowed-emission,Spearmint oil,8008-79-5,"Annex I, 243A"
+allowed-emission,Orange oil,8028-48-6,"Annex I, 56A"
+allowed-emission,Orange oil,5989-27-5,"Annex I, 56A"
+allowed-emission,Tea tree oil,68647-73-4,"Annex I, 228A"
+allowed-emission,"Oils, unspecified",,"read as the plant and paraffin oils of Annex I, 240A to 243A and 294A"
+allowed-emission,Pyrethrins,8003-34-7,"Annex I, 246A"
+allowed-emission,Pyrethrin,121-29-9,"read as one of the pyrethrins of Annex I, 246A"
+allowed-emission,Sulphur,7704-34-9,"Annex I, 292A"
+allowed-emission,Sulfur,7704-34-9,"Annex I, 292A"
+allowed-emission,Paraffin oils,64742-46-7,"Annex I, 294A and 295A"
+allowed-emission,Paraffin oils,72623-86-0,"Annex I, 294A and 295A"
+allowed-emission,Paraffin oils,97862-82-3,"Annex I, 294A and 295A"
+allowed-emission,Paraffin oils,8042-47-5,"Annex I, 294A and 295A"
+allowed-emission,Paraffins,8002-74-2,"read as the paraffin oils of Annex I, 294A and 295A"
+allowed-emission,Lime sulphur,1344-81-6,"Annex I, 345A"
+allowed-emission,Calcium polysulfide,1344-81-6,"Annex I, 345A"
+allowed-emission,Maltodextrin,9050-36-6,"Annex I, 44B"
+allowed-emission,Eugenol,97-53-0,"Annex I, 45B"
+allowed-emission,Geraniol,106-24-1,"Annex I, 46B"
+allowed-emission,Thymol,89-83-8,"Annex I, 47B"
+allowed-emission,Copper hydroxide,20427-59-2,"Annex I, 10E"
+allowed-emission,Copper(II) hydroxide,20427-59-2,"Annex I, 10E"
+allowed-emission,Copper oxychloride,1332-65-6,"Annex I, 10E"
+allowed-emission,Copper oxychloride,1332-40-7,"Annex I, 10E"
+allowed-emission,Copper oxide,1317-39-1,"Annex I, 10E"
+allowed-emission,Bordeaux mixture,8011-63-0,"Annex I, 10E"
+allowed-emission,Tribasic copper sulphate,12527-76-3,"Annex I, 10E"
+allowed-emission,Copper sulfate,7758-98-7,"read as the Bordeaux mixture of Annex I, 10E"
+allowed-emission,Copper sulphate,7758-98-7,"read as the Bordeaux mixture of Annex I, 10E"
+allowed-emission,"Alcohols, C12-14, ethoxylated",68439-50-9,"read as a co-formulant, which the introduction of Annex I allows"
+allowed-emission,"Chromium, ion",7440-47-3,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,"Copper, ion",7440-50-8,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Boron,7440-42-8,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Cadmium (II),22537-48-0,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Cadmium,7440-43-9,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Chromium (III),16065-83-1,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Chromium,7440-47-3,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Copper,7440-50-8,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Lead (II),14280-50-3,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Lead,7439-92-1,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Magnesium,7439-95-4,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Mercury (II),14302-87-5,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Mercury,7439-97-6,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Nickel (II),14701-22-5,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Nickel,7440-02-0,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Silicon,7440-21-3,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Zinc (II),23713-49-7,found in the fertilisers and soil conditioners of Annex II
+allowed-emission,Zinc,7440-66-6,found in the fertilisers and soil conditioners of Annex II
+excluded-purchase,Inorganic nitrogen fertiliser,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Nitrogen fertiliser,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,"Average mineral fertilizer, as N",,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Urea,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Ammonium nitrate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Ammonium sulfate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Ammonium sulphate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Calcium ammonium nitrate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,"Ammonia, anhydrous, liquid",,"mineral nitrogen, absent from Annex II"
+excluded-purchase,"Ammonia, liquid",,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Monoammonium phosphate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,Diammonium phosphate,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,NPK,,"mineral nitrogen, absent from Annex II"
+excluded-purchase,[sulfonyl]urea,,"herbicides, absent from Annex I"
+excluded-purchase,Triple superphosphate,,"absent from Annex II, whose phosphates are not treated with acid"
+excluded-purchase,Single superphosphate,,"absent from Annex II, whose phosphates are not treated with acid"

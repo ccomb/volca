@@ -66,6 +66,9 @@ simaProSubcompartmentsCsv = "$(b64 data/simapro_subcompartments.csv)"
 
 openLcaUnitsCsv :: String
 openLcaUnitsCsv = "$(b64 data/openlca_units.csv)"
+
+organicEuCsv :: String
+organicEuCsv = "$(b64 data/labels/organic-eu.csv)"
 EOF
 
 echo "Generated src/Builtin/Literals.hs (data version $DATA_VERSION)"

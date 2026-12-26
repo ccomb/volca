@@ -261,6 +261,7 @@ import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
 import Database.Allocation (dividedAsWritten)
 import qualified Database.Child as Child
 import Database.Cutoffs (GapIndex, gapIndexMoved, linkCheckIn, refusesSomewhere, scannedGaps, withLinksAnswered)
+import Database.Label (Label, readyLabels)
 import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
@@ -4936,12 +4937,15 @@ defects a score can't reveal. Both phases reduce to the same pure scan, so a
 maker gets the same answer before and after building the matrices.
 -}
 databaseQualityReport :: DatabaseManager -> Text -> IO (Either Text Quality.QualityReport)
-databaseQualityReport manager dbName =
-    loadedOrStaged
-        (Quality.qualityReport dbName . toSimpleDatabase . ldDatabase)
-        (Quality.qualityReport dbName . sdSimpleDB)
-        manager
-        dbName
+databaseQualityReport manager dbName = either (pure . Left) report readyLabels
+  where
+    report :: [Label] -> IO (Either Text Quality.QualityReport)
+    report labels =
+        loadedOrStaged
+            (Quality.qualityReport labels dbName . toSimpleDatabase . ldDatabase)
+            (Quality.qualityReport labels dbName . sdSimpleDB)
+            manager
+            dbName
 
 -- | What the named database gives, read from it loaded when it is, else staged; refused when it is neither.
 loadedOrStaged :: (LoadedDatabase -> r) -> (StagedDatabase -> r) -> DatabaseManager -> Text -> IO (Either Text r)
