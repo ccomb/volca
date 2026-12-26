@@ -548,6 +548,31 @@ spec = do
             M.lookup (fid, Location "DE") (tablesFrom [exact, medium])
                 `shouldBe` Just (CF 3.0 (CFUnit "kg"))
 
+        it "prefers the line that names the flow over a synonym's, even a larger one" $ do
+            -- The registry ties "forest, intensive, short-cycle" to "forest,
+            -- intensive": both lines reach the flow, at one place. Its own says 0.
+            let fid = mkUuid 135
+                uidM2a = mkUuid 201
+                forest =
+                    (mkFlow fid "Occupation, forest, intensive" uidM2a)
+                        { bfCompartment = Just (VT.Compartment NaturalResource (Just "land"))
+                        }
+                lineAt name value =
+                    (mkCF fid value)
+                        { mcfFlowName = name
+                        , mcfCompartment = Just (Compartment "natural resource" "" "")
+                        , mcfConsumerLocation = Just "SE"
+                        }
+                tablesFrom rows =
+                    mtRegionalizedCF (buildMethodTables mempty UnitConversion.defaultUnitConfig M.empty rows)
+                -- The synonym fan-out tags every flow it reaches, even one that
+                -- bears the line's own name.
+                own strategy = (lineAt "Occupation, forest, intensive" 0.0, Just (Resolution forest strategy))
+                other = (lineAt "Occupation, forest, intensive, short-cycle" 100.0, Just (Resolution forest BySynonym))
+                kept rows = fmap cfValue (M.lookup (fid, Location "SE") (tablesFrom rows))
+            [kept rows | strategy <- [ByName, BySynonym], rows <- [[own strategy, other], [other, own strategy]]]
+                `shouldBe` replicate 4 (Just 0.0)
+
         it "lets the sea line win over the line for the whole medium" $ do
             let fid = mkUuid 130
                 uidKg = mkUuid 200
