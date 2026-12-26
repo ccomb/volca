@@ -363,6 +363,8 @@ import Database.Manager (
     mapMethodSetToTablesCached,
     mapMethodToTablesCached,
     mkDepSolverLookup,
+    offeredOriginal,
+    offersItsFiles,
     readDocumentFile,
     readPackageMethods,
     readRefDataSource,
@@ -2210,9 +2212,9 @@ convertDbStatus ds =
         , dsaLicence = dsLicence ds
         , dsaRelease = dsRelease ds
         , dsaModification = dsModification ds
-        , dsaPackageRefusal = dsPackageRefusal ds
-        , dsaPackageItsFiles = dsPackageItsFiles ds
-        , dsaPackageOriginal = dsPackageOriginal ds
+        , dsaPackageRefusal = either Just (const Nothing) (dsPackage ds)
+        , dsaPackageItsFiles = offersItsFiles (dsPackage ds)
+        , dsaPackageOriginal = offeredOriginal (dsPackage ds)
         , dsaAdded = addedText <$> dsAdded ds
         , dsaArrival = dsArrival ds
         }

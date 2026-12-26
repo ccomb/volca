@@ -89,6 +89,7 @@ import Database.Manager (
     DependencyEdit (..),
     LoadedDatabase (..),
     MissingSupplier (..),
+    PackageOffer (..),
     RelativeDataPath (..),
     SetupError (..),
     addDatabase,
@@ -924,13 +925,12 @@ spec = describe "persisting an edit" $ do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
                 removeDirectoryRecursive (homeOf dataRoot "bakery" </> "data")
                 statuses <- listDatabases manager
-                let said = M.fromList [(dsName s, (dsPackageItsFiles s, poName <$> dsPackageOriginal s, isJust (dsPackageRefusal s))) | s <- statuses]
-                said
+                M.map (first (const ())) (M.fromList [(dsName s, dsPackage s) | s <- statuses])
                     `shouldBe` M.fromList
-                        [ ("mill", (True, Nothing, False))
-                        , ("mill-v2", (False, Just "mill", False))
-                        , ("lyocell", (False, Nothing, False))
-                        , ("bakery", (False, Nothing, True))
+                        [ ("mill", Right OfferItsFiles)
+                        , ("mill-v2", Right (OfferOriginal PackageOriginal{poName = "mill", poDisplayName = "mill", poRefusal = Nothing}))
+                        , ("lyocell", Right OfferJournalAlone)
+                        , ("bakery", Left ())
                         ]
 
         it "refuses a package hiding a file under a name the engine keeps, and writes nothing" $
@@ -1478,7 +1478,8 @@ packagedFrom manager name = do
 ownFilesOf :: Replay -> Maybe [FilePath]
 ownFilesOf replay = case shReplays (rpJournal replay) of
     OnItsFiles files -> Just (ogFiles files)
-    _ -> Nothing
+    OnNothing -> Nothing
+    OnOriginal _ -> Nothing
 
 -- | A package written, then read back as an upload is.
 openedWork :: CrateInput -> Replay -> IO Work

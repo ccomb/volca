@@ -139,6 +139,9 @@ module Database.Manager (
     madeFrom,
     workPackage,
     packageOffer,
+    PackageOffer (..),
+    offersItsFiles,
+    offeredOriginal,
     PackageBase (..),
     packageBase,
     filesOf,
@@ -223,9 +226,10 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
 import Data.Aeson (FromJSON (..), ToJSON (..), (.:), (.:?), (.=))
 import qualified Data.Aeson as A
+import Data.Aeson.Types (Parser)
 import Data.Bifunctor (bimap, first)
 import Data.Char (toLower)
-import Data.Either (fromRight, isLeft, isRight, lefts, partitionEithers)
+import Data.Either (fromRight, isLeft, lefts, partitionEithers)
 import Data.Foldable (asum, toList)
 import Data.Functor ((<&>))
 import Data.Indexing (groupInOrder)
@@ -688,9 +692,7 @@ data DatabaseStatus = DatabaseStatus
     , dsLicence :: !Licence -- What it is served under, its source's for a copy
     , dsRelease :: !(Maybe Release) -- Which published database it is, as its owner declared
     , dsModification :: !Modification -- How its data differs from the files it reads
-    , dsPackageRefusal :: !(Maybe Text) -- Why it has no package for another Volca; none when it has one
-    , dsPackageItsFiles :: !Bool -- Whether its package always carries its own files
-    , dsPackageOriginal :: !(Maybe PackageOriginal) -- The original its package replays on, when it has a package that replays on one
+    , dsPackage :: !(Either Text PackageOffer) -- Its package for another Volca, or why it has none
     , dsAdded :: !(Maybe AddedAt) -- When the engine made it; none for a configured database
     , dsArrival :: !(Maybe Arrival) -- What its work package asked for and what stands for it here; none unless imported from one
     }
@@ -715,9 +717,9 @@ instance ToJSON DatabaseStatus where
             , "dsLicence" .= dsLicence
             , "dsRelease" .= dsRelease
             , "dsModification" .= dsModification
-            , "dsPackageRefusal" .= dsPackageRefusal
-            , "dsPackageItsFiles" .= dsPackageItsFiles
-            , "dsPackageOriginal" .= dsPackageOriginal
+            , "dsPackageRefusal" .= either Just (const Nothing) dsPackage
+            , "dsPackageItsFiles" .= offersItsFiles dsPackage
+            , "dsPackageOriginal" .= offeredOriginal dsPackage
             , "dsAdded" .= dsAdded
             , "dsArrival" .= dsArrival
             ]
@@ -750,16 +752,21 @@ instance FromJSON DatabaseStatus where
             <*> v .:? "dsRelease"
             -- Before modifications were on the wire none was reported.
             <*> v .:? "dsModification" A..!= unmodified
-            -- Before the package for another Volca was on the wire no database had one.
-            <*> (fromMaybe (Just "This engine makes no package for another Volca.") <$> v A..:! "dsPackageRefusal")
-            -- Before a package carried its database's own files none did.
-            <*> v .:? "dsPackageItsFiles" A..!= False
-            -- Before the original was on the wire no package could carry its files.
-            <*> v .:? "dsPackageOriginal"
+            <*> packageRead v
             -- Before the moment was on the wire none was known.
             <*> v .:? "dsAdded"
             -- Before imports were on the wire no database came from a work package.
             <*> v .:? "dsArrival"
+      where
+        packageRead :: A.Object -> Parser (Either Text PackageOffer)
+        packageRead v = do
+            -- Before the package for another Volca was on the wire no database had one.
+            refusal <- fromMaybe (Just "This engine makes no package for another Volca.") <$> v A..:! "dsPackageRefusal"
+            -- Before a package carried its database's own files none did.
+            itsFiles <- v .:? "dsPackageItsFiles" A..!= False
+            -- Before the original was on the wire no package could carry its files.
+            original <- v .:? "dsPackageOriginal"
+            pure (maybe (Right (if itsFiles then OfferItsFiles else maybe OfferJournalAlone OfferOriginal original)) Left refusal)
 
 -- | Status of a method collection (e.g., EF-3.1) for API responses
 data MethodCollectionStatus = MethodCollectionStatus
@@ -2833,18 +2840,10 @@ databaseStatus manager configs config loaded = do
             , dsLicence = licenceOf configs config
             , dsRelease = dcRelease config
             , dsModification = modification
-            , dsPackageRefusal = either Just (const Nothing) offer
-            , dsPackageItsFiles = isRight offer && either (const False) onItsFiles (packageBase configs config)
-            , dsPackageOriginal = fromRight Nothing offer
+            , dsPackage = offer
             , dsAdded = dcAdded config
             , dsArrival = arrival
             }
-  where
-    onItsFiles :: PackageBase -> Bool
-    onItsFiles = \case
-        BaseItsFiles -> True
-        BaseNothing -> False
-        BaseOriginal _ -> False
 
 {- | Resolve a database path: if it's an archive, extract it first.
 Extracts to "{archivePath}.d/" and finds the actual data directory inside.
@@ -3875,19 +3874,37 @@ workPackage configs config = runExceptT $ do
     readIfPresent :: FilePath -> IO (Maybe BL.ByteString)
     readIfPresent path = doesFileExist path >>= \present -> if present then Just . BL.fromStrict <$> BS.readFile path else pure Nothing
 
-{- | A database's package for another Volca, as its status says it: why it
-has none ('Left'), or the original its journal replays on, if it replays on
-one, with why its files cannot travel in the package when they cannot. A
-database that owns its files has no original: they travel, or it has no
-package. Read without listing a file, for every database a listing shows.
+{- | A database's package for another Volca, as its status says it, by what
+its journal replays on. A database that owns its files has a package only when
+they can travel; the original of a copy says why its files cannot, when they
+cannot.
 -}
-packageOffer :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text (Maybe PackageOriginal))
+data PackageOffer
+    = OfferJournalAlone
+    | OfferItsFiles
+    | OfferOriginal !PackageOriginal
+    deriving (Show, Eq)
+
+-- | Whether a database has a package, which carries the database's own files.
+offersItsFiles :: Either Text PackageOffer -> Bool
+offersItsFiles = (== Right OfferItsFiles)
+
+-- | The original a database's package replays on, when it has one that does.
+offeredOriginal :: Either Text PackageOffer -> Maybe PackageOriginal
+offeredOriginal = \case
+    Left _ -> Nothing
+    Right OfferJournalAlone -> Nothing
+    Right OfferItsFiles -> Nothing
+    Right (OfferOriginal original) -> Just original
+
+-- | The package a database has, or why it has none. Read without listing a file, for every database a listing shows.
+packageOffer :: M.Map Text DatabaseConfig -> DatabaseConfig -> IO (Either Text PackageOffer)
 packageOffer configs config = runExceptT $ do
     base <- except (packageBase configs config)
     case base of
-        BaseNothing -> pure Nothing
-        BaseItsFiles -> Nothing <$ (mapM_ throwE =<< liftIO (carryRefusal config))
-        BaseOriginal original -> Just . PackageOriginal (dcName original) (dcDisplayName original) <$> liftIO (carryRefusal original)
+        BaseNothing -> pure OfferJournalAlone
+        BaseItsFiles -> OfferItsFiles <$ (mapM_ throwE =<< liftIO (carryRefusal config))
+        BaseOriginal original -> OfferOriginal . PackageOriginal (dcName original) (dcDisplayName original) <$> liftIO (carryRefusal original)
 
 {- | A package that also carries the files of the original it replays on, for
 an engine that does not hold it. One that carries its own files is left as it

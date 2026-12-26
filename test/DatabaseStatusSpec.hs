@@ -3,6 +3,7 @@
 
 module DatabaseStatusSpec (spec) where
 
+import Control.Monad (forM_)
 import Data.Aeson (decode, encode)
 import qualified Data.Aeson as A
 import qualified Data.Aeson.KeyMap as KM
@@ -16,7 +17,7 @@ import API.Types (DatabaseStatusAPI (..))
 import Config (DatabaseConfig (..))
 import Database.Arrival (Arrival (..), Asked (..), OriginRetained (..), Retained (..))
 import Database.Crate (PackageOriginal (..))
-import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), PackageBase (..), databaseModification, packageBase, packageOffer)
+import Database.Manager (DatabaseLoadStatus (..), DatabaseStatus (..), PackageBase (..), PackageOffer (..), databaseModification, packageBase, packageOffer)
 import TestHelpers (dbConfigFor, membersOnly, modelDividingBy)
 import Types (AllocationKey (..), AllocationProperty (..), FileReading (..), Licence (..), Modification (..), Reading (..), Release (..), parseAdded)
 
@@ -39,9 +40,7 @@ mkStatus _ =
         , dsLicence = membersOnly
         , dsRelease = Just (Release "Agribalyse" "3.2" Nothing)
         , dsModification = Modification{modificationEdited = True, modificationReallocated = False, modificationOriginal = Just "agribalyse-3-2-declared"}
-        , dsPackageRefusal = Nothing
-        , dsPackageItsFiles = True
-        , dsPackageOriginal = Just PackageOriginal{poName = "agribalyse-3-2-declared", poDisplayName = "Agribalyse 3.2 declared", poRefusal = Just "Its files are not on this engine's disk."}
+        , dsPackage = Right (OfferOriginal PackageOriginal{poName = "agribalyse-3-2-declared", poDisplayName = "Agribalyse 3.2 declared", poRefusal = Just "Its files are not on this engine's disk."})
         , dsAdded = Nothing
         , dsArrival = Just Arrival{arOrigin = Just (OriginRetained (Asked "agribalyse" Nothing) "agribalyse-3-2-declared" True), arDepends = [Retained (Asked "ei-391" (Just (Release "ecoinvent" "3.9.1" Nothing))) "ecoinvent-3-9-1-adapted"]}
         }
@@ -132,10 +131,16 @@ spec = do
             dsaSource api `shouldBe` Just "agribalyse-3-2-declared"
 
         it "says whether its package carries its own files, and reads a status written before as not" $ do
-            dsaPackageItsFiles (convertDbStatus (mkStatus [])) `shouldBe` True
-            case A.toJSON (mkStatus []) of
-                A.Object o -> (dsPackageItsFiles <$> A.decode (encode (KM.delete "dsPackageItsFiles" o))) `shouldBe` Just False
+            let own = (mkStatus []){dsPackage = Right OfferItsFiles}
+            map (dsaPackageItsFiles . convertDbStatus) [own, mkStatus []] `shouldBe` [True, False]
+            case A.toJSON own of
+                A.Object o -> (dsaPackageItsFiles . convertDbStatus <$> A.decode (encode (KM.delete "dsPackageItsFiles" o))) `shouldBe` Just False
                 other -> expectationFailure ("expected object, got: " <> show other)
+
+        it "keeps what its package carries, or why it has none, through the status's own JSON" $
+            forM_ [Left "divided by a model", Right OfferJournalAlone, Right OfferItsFiles, dsPackage (mkStatus [])] $ \offer ->
+                let offered = (mkStatus []){dsPackage = offer}
+                 in decode (encode offered) `shouldBe` Just offered
 
         it "says the licence it is served under" $
             dsaLicence (convertDbStatus (mkStatus [])) `shouldBe` membersOnly
