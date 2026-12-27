@@ -4451,37 +4451,47 @@ relinkDependents manager newlyLoaded = do
                 reportProgress Warning $
                     "Re-link of " <> T.unpack depName <> " failed: " <> T.unpack err
 
--- | The databases one needs loaded before it: those its configuration names, and those of the releases it requires.
-neededBy :: Map Text DatabaseConfig -> Text -> [Text]
-neededBy configs name = maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases configs c) (M.lookup name configs)
-
-{- | Load the databases named that are not loaded, each after those it needs
-itself. Two that need each other are not walked twice: 'loadDatabaseSingle'
-refuses the first of them, its own need not being loaded.
+{- | The databases one needs loaded before it: those its configuration names,
+those of the releases it requires, and those it was linked to if it is staged.
 -}
-autoLoadDeps :: DatabaseManager -> [Text] -> IO [DepLoadResult]
-autoLoadDeps manager = after S.empty
-  where
-    after :: S.Set Text -> [Text] -> IO [DepLoadResult]
-    after walked = fmap concat . mapM (load walked)
+neededBy :: Map Text DatabaseConfig -> Map Text StagedDatabase -> Text -> [Text]
+neededBy configs stagedDbs name =
+    maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases configs c) (M.lookup name configs)
+        <> maybe [] sdSelectedDeps (M.lookup name stagedDbs)
 
-    load :: S.Set Text -> Text -> IO [DepLoadResult]
-    load walked depName = do
-        isLoaded <- M.member depName <$> readTVarIO (dmLoadedDbs manager)
-        if isLoaded || S.member depName walked
-            then return []
-            else do
-                configs <- readTVarIO (dmAvailableDbs manager)
-                before <- after (S.insert depName walked) (neededBy configs depName)
-                reportProgress Info $ "Auto-loading dependency: " <> T.unpack depName
-                depResult <- loadDatabaseSingle manager depName
-                case depResult of
-                    Right _ -> do
-                        reportProgress Info $ "  [OK] Auto-loaded: " <> T.unpack depName
-                        return (before <> [DepLoaded depName])
-                    Left err -> do
-                        reportProgress Error $ "  [FAIL] " <> T.unpack depName <> ": " <> T.unpack err
-                        return (before <> [DepLoadFailed depName err])
+{- | The databases named and all that they need, each once and after those it
+needs itself. Those to skip are neither listed nor followed: what is loaded
+already, and the database they are loaded for, which one of them may need.
+-}
+inLoadOrder :: (Text -> [Text]) -> S.Set Text -> [Text] -> [Text]
+inLoadOrder needsOf skipped = reverse . snd . foldl' visit (skipped, [])
+  where
+    visit :: (S.Set Text, [Text]) -> Text -> (S.Set Text, [Text])
+    visit (seen, before) name
+        | S.member name seen = (seen, before)
+        | otherwise = (name :) <$> foldl' visit (S.insert name seen, before) (needsOf name)
+
+{- | Load for one database those named that are not loaded, and all that they
+need. One that needs a database that failed, or the one asked for, is refused
+by 'loadDatabaseSingle'.
+-}
+autoLoadDeps :: DatabaseManager -> Text -> [Text] -> IO [DepLoadResult]
+autoLoadDeps manager dbName deps = do
+    needsOf <- neededBy <$> readTVarIO (dmAvailableDbs manager) <*> readTVarIO (dmStagedDbs manager)
+    loaded <- M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+    mapM load (inLoadOrder needsOf (S.insert dbName loaded) deps)
+  where
+    load :: Text -> IO DepLoadResult
+    load depName = do
+        reportProgress Info $ "Auto-loading dependency: " <> T.unpack depName
+        depResult <- loadDatabaseSingle manager depName
+        case depResult of
+            Right _ -> do
+                reportProgress Info $ "  [OK] Auto-loaded: " <> T.unpack depName
+                return (DepLoaded depName)
+            Left err -> do
+                reportProgress Error $ "  [FAIL] " <> T.unpack depName <> ": " <> T.unpack err
+                return (DepLoadFailed depName err)
 
 {- | Load a database on demand with automatic dependency loading
 Loads first all that it needs, and what those need in turn, so cross-DB
@@ -4504,14 +4514,15 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
     go = do
         -- Pre-load declared dependencies so they're available for cross-DB linking
         availableDbs <- readTVarIO (dmAvailableDbs manager)
-        depResults1 <- autoLoadDeps manager (neededBy availableDbs dbName)
+        stagedDbs <- readTVarIO (dmStagedDbs manager)
+        depResults1 <- autoLoadDeps manager dbName (neededBy availableDbs stagedDbs dbName)
 
         result <- loadDatabaseSingle manager dbName
         case result of
             Left err -> return (Left (T.unwords (err : failures availableDbs depResults1)))
             Right loaded -> do
                 -- Also auto-load any runtime-discovered dependencies
-                depResults2 <- autoLoadDeps manager (dbDependsOn (ldDatabase loaded))
+                depResults2 <- autoLoadDeps manager dbName (dbDependsOn (ldDatabase loaded))
                 -- Warm the method-table cache off the request path so the first
                 -- score doesn't pay the (regional) build cost on demand.
                 warmMethodTables manager dbName
@@ -4526,7 +4537,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
     liftIO $ reportProgress Info $ "[STARTING] Staging: " <> T.unpack (dcDisplayName dbConfig)
     -- Try cache first: if valid, reconstruct StagedDatabase without re-parsing
     configs <- liftIO $ readTVarIO (dmAvailableDbs manager)
-    _ <- liftIO $ autoLoadDeps manager (requiredDatabases configs dbConfig)
+    _ <- liftIO $ autoLoadDeps manager dbName (requiredDatabases configs dbConfig)
     inputs <- liftIO $ (`buildInputsOf` dbConfig) <$> getMergedUnitConfig manager
     mCachedDb <- liftIO $ Loader.loadCachedDatabaseWithMatrices dbName (dcPath dbConfig) inputs
     maybe (parseAndLink configs inputs) fromCache mCachedDb
@@ -4546,7 +4557,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
                 Settled _ names -> names
                 Unsettled -> dbDependsOn cachedDb
         -- Cache hit: auto-load dependencies so cross-DB solving works
-        _ <- autoLoadDeps manager chosen
+        _ <- autoLoadDeps manager dbName chosen
         mapping <- storedSupplierMapping manager dbConfig
         let cached =
                 StagedDatabase
@@ -4575,7 +4586,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
     parseAndLink :: Map Text DatabaseConfig -> BuildInputs -> ExceptT Text IO ()
     parseAndLink configs inputs = do
         let config = fromMaybe dbConfig (M.lookup dbName configs)
-        forM_ (settledNames (dcDepends config)) (liftIO . autoLoadDeps manager)
+        forM_ (settledNames (dcDepends config)) (liftIO . autoLoadDeps manager dbName)
         -- Resolve nested directory structure (e.g. ZIP extracts with multiple subdirs)
         path <- liftIO $ Upload.findDataDirectory (dcPath dbConfig)
         indexedDbs <- liftIO $ M.filterWithKey (\name _ -> linksTo configs config name) <$> readTVarIO (dmIndexedDbs manager)

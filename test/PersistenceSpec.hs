@@ -22,7 +22,7 @@ module PersistenceSpec (spec) where
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (forM_, void, when)
 import Data.Bifunctor (first)
-import Data.Either (isRight)
+import Data.Either (fromLeft, isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.JournalFile (noOrigin)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -729,7 +729,23 @@ spec = describe "persisting an edit" $ do
                 (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["jacket"]}) "lyocell")
-                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on jacket, which is not loaded") . void
+                void <$> loadDatabase manager "jacket" `shouldReturn` Left "jacket depends on lyocell, which is not loaded: load lyocell first. lyocell did not load: lyocell depends on jacket, which is not loaded: load jacket first."
+
+        it "tries once a database that two others need, and says once why it does not load" $
+            withBakeryAndMill $ \_ manager -> do
+                forM_ ["lyocell", "viscose"] $ \name -> (void <$> createDatabase manager name ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ("lyocell" :| ["viscose"])) `shouldReturn` Right ()
+                forM_ ["bakery", "jacket", "lyocell", "viscose", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["granary"]}) "mill")
+                refused <- fromLeft "" <$> loadDatabase manager "jacket"
+                T.count "mill did not load" refused `shouldBe` 1
+
+        it "loads with a database in preparation those it was linked to, which its configuration does not name yet" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Unsettled}) "bakery")
+                unloadDatabase manager "mill" `shouldReturn` Right ()
+                (fmap (\(_, needed) -> [name | DepLoaded name <- needed]) <$> loadDatabase manager "bakery") `shouldReturn` Right ["mill"]
 
         it "does not finalize a staged dependency of another once its own dependency is gone" $
             withBakeryAndMill $ \_ manager -> do
