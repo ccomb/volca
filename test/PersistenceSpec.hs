@@ -41,6 +41,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Info (os)
 import Test.Hspec
 
+import API.Types.Database (DepLoadResult (..))
 import Conduit (runConduit, sinkLazy, (.|))
 import Config (Config (..), DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), declaredDepends, defaultConfig)
 import qualified Data.ByteString.Lazy as BL
@@ -705,21 +706,39 @@ spec = describe "persisting an edit" $ do
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
                 loadDatabase manager "lyocell" >>= (`shouldSatisfy` failsWith "depends on granary, which this engine does not hold") . void
 
+        it "loads with all that it needs, each database after those it needs itself" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                (fmap (\(_, needed) -> [name | DepLoaded name <- needed]) <$> loadDatabase manager "jacket") `shouldReturn` Right ["mill", "lyocell"]
+                M.keys <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` ["jacket", "lyocell", "mill"]
+
         it "does not load a dependency loaded for another while its own is missing" $
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
                 (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
-                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on mill, which is not loaded") . void
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
+                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on granary, which this engine does not hold") . void
                 M.member "lyocell" <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` False
 
-        it "does not finalize a staged dependency of another once its own dependency is unloaded" $
+        it "refuses databases that need each other, rather than load one after the other without end" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["jacket"]}) "lyocell")
+                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on jacket, which is not loaded") . void
+
+        it "does not finalize a staged dependency of another once its own dependency is gone" $
             withBakeryAndMill $ \_ manager -> do
                 (void <$> createDatabase manager "jacket" ("bakery" :| [])) `shouldReturn` Right ()
                 unloadDatabase manager "jacket" `shouldReturn` Right ()
                 (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
                 unloadDatabase manager "mill" `shouldReturn` Right ()
-                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "bakery depends on mill, which is not loaded") . void
+                atomically $ modifyTVar' (dmAvailableDbs manager) (M.delete "mill")
+                loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "bakery depends on mill, which this engine does not hold") . void
                 M.member "bakery" <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` False
 
         it "sets up a database read from its files on what remains when a dependency is gone, then loads it" $

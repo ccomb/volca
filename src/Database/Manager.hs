@@ -4451,27 +4451,41 @@ relinkDependents manager newlyLoaded = do
                 reportProgress Warning $
                     "Re-link of " <> T.unpack depName <> " failed: " <> T.unpack err
 
--- | Auto-load unloaded dependencies via loadDatabaseSingle
+-- | The databases one needs loaded before it: those its configuration names, and those of the releases it requires.
+neededBy :: Map Text DatabaseConfig -> Text -> [Text]
+neededBy configs name = maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases configs c) (M.lookup name configs)
+
+{- | Load the databases named that are not loaded, each after those it needs
+itself. Two that need each other are not walked twice: 'loadDatabaseSingle'
+refuses the first of them, its own need not being loaded.
+-}
 autoLoadDeps :: DatabaseManager -> [Text] -> IO [DepLoadResult]
-autoLoadDeps manager deps =
-    fmap catMaybes $ forM deps $ \depName -> do
+autoLoadDeps manager = after S.empty
+  where
+    after :: S.Set Text -> [Text] -> IO [DepLoadResult]
+    after walked = fmap concat . mapM (load walked)
+
+    load :: S.Set Text -> Text -> IO [DepLoadResult]
+    load walked depName = do
         isLoaded <- M.member depName <$> readTVarIO (dmLoadedDbs manager)
-        if isLoaded
-            then return Nothing
+        if isLoaded || S.member depName walked
+            then return []
             else do
+                configs <- readTVarIO (dmAvailableDbs manager)
+                before <- after (S.insert depName walked) (neededBy configs depName)
                 reportProgress Info $ "Auto-loading dependency: " <> T.unpack depName
                 depResult <- loadDatabaseSingle manager depName
                 case depResult of
                     Right _ -> do
                         reportProgress Info $ "  [OK] Auto-loaded: " <> T.unpack depName
-                        return (Just (DepLoaded depName))
+                        return (before <> [DepLoaded depName])
                     Left err -> do
                         reportProgress Error $ "  [FAIL] " <> T.unpack depName <> ": " <> T.unpack err
-                        return (Just (DepLoadFailed depName err))
+                        return (before <> [DepLoadFailed depName err])
 
 {- | Load a database on demand with automatic dependency loading
-Pre-loads declared dependencies (from TOML config) so cross-DB linking works,
-then loads the target database.
+Loads first all that it needs, and what those need in turn, so cross-DB
+linking works, then loads the target database.
 -}
 loadDatabase :: DatabaseManager -> Text -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
 loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
@@ -4490,8 +4504,7 @@ loadDatabase manager dbName = fmap flattenLoad (try (withLogScope dbName go))
     go = do
         -- Pre-load declared dependencies so they're available for cross-DB linking
         availableDbs <- readTVarIO (dmAvailableDbs manager)
-        let configDeps = maybe [] (\c -> dependsNames (dcDepends c) <> requiredDatabases availableDbs c) (M.lookup dbName availableDbs)
-        depResults1 <- autoLoadDeps manager configDeps
+        depResults1 <- autoLoadDeps manager (neededBy availableDbs dbName)
 
         result <- loadDatabaseSingle manager dbName
         case result of
