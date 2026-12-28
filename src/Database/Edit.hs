@@ -119,7 +119,6 @@ import Database.Author (
     WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
-    editingContext,
     inputSelector,
     lineSelector,
     retextsAuthoredIdentity,
@@ -153,6 +152,7 @@ import Database.Manager (
     DatabaseManager (..),
     DepLoadResult,
     LoadedDatabase (..),
+    authorContext,
     clearMethodMappingCacheForDb,
     deleteUpload,
     dependencyNames,
@@ -1611,12 +1611,6 @@ canonicalTarget db target = case parseProcessRef target of
         pid <- findProcessIdByActivityUUID db actUUID
         processRefText <$> processIdToRef db pid
 
--- | The loaded databases a database draws suppliers from.
-loadedDependencies :: DatabaseManager -> Database -> IO [Database]
-loadedDependencies manager db = do
-    loadedDbs <- readTVarIO (dmLoadedDbs manager)
-    pure [ldDatabase ld | name <- dbDependsOn db, Just ld <- [M.lookup name loadedDbs]]
-
 {- | Plain-language rendering, for callers with nowhere to put a status code.
 An HTTP caller maps the constructors to codes instead.
 -}
@@ -1725,17 +1719,6 @@ editedDatabase manager dbName loaded ops = do
     configs <- readTVarIO (dmAvailableDbs manager)
     ctx <- authorContext manager (ldDatabase loaded)
     pure (guardDependents configs dbName loadedDbs *> applyOps ctx ops)
-
-{- | Everything an edit is judged against: the database it applies to, the
-dependencies its suppliers may live in, and the units its amounts are stated
-in. The same context serves a live edit and a replay, which is what keeps the
-two from disagreeing about what is valid.
--}
-authorContext :: DatabaseManager -> Database -> IO AuthorContext
-authorContext manager db = do
-    deps <- loadedDependencies manager db
-    unitConfig <- getMergedUnitConfig manager
-    pure (editingContext unitConfig db deps)
 
 -- | 'guardDependents' read from the manager, as a refusal: judging an edit refuses what committing it would.
 stillRequired :: DatabaseManager -> Text -> IO (Either WriteRefusal ())

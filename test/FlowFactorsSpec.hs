@@ -8,7 +8,7 @@ energy method writes one in a unit the amount cannot reach, and whose water
 method says nothing about it; and a second holding only the water method. The
 specs pin which side of the answer each method lands on, on both surfaces.
 -}
-module FlowFactorsSpec (spec) where
+module FlowFactorsSpec (spec, methodNamed, carbonDioxideIn, climate, energy, water, scarcity, loadedManager) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.Aeson (Value (..))

@@ -53,6 +53,12 @@ module Database.Author (
     AuthorContext (..),
     editingContext,
 
+    -- * The flow a line names
+    NewFlow (..),
+    NamedFlow (..),
+    FoundBioFlow (..),
+    flowNamed,
+
     -- * What the database can take
     ResolvedInsert (..),
     validateAuthored,
@@ -553,11 +559,11 @@ nameChosen ctx act sel = do
     what = case sel of
         SelectInput provider -> fromMaybe provider (supplierNamed ctx provider)
         SelectWaste provider -> fromMaybe provider (supplierNamed ctx provider)
-        SelectBiosphere flowId -> flowNamed flowId
-        SelectUnlinkedInput flowId location -> flowNamed flowId <> maybe "" locatedAt location
-        SelectUnlinkedWaste flowId location -> flowNamed flowId <> maybe "" locatedAt location
-    flowNamed :: UUID -> Text
-    flowNamed flowId =
+        SelectBiosphere flowId -> nameOfFlow flowId
+        SelectUnlinkedInput flowId location -> nameOfFlow flowId <> maybe "" locatedAt location
+        SelectUnlinkedWaste flowId location -> nameOfFlow flowId <> maybe "" locatedAt location
+    nameOfFlow :: UUID -> Text
+    nameOfFlow flowId =
         fromMaybe (UUID.toText flowId) $
             listToMaybe $
                 concat
@@ -1451,6 +1457,114 @@ conversionError ctx stated supplierUnit
             && not (T.null stated)
             && not (T.null supplierUnit)
 
+-- | An emission or a resource in words, before any line holds it.
+data NewFlow = NewFlow
+    { nfName :: Text
+    , nfCompartment :: Compartment
+    , nfUnit :: Text
+    , nfCas :: Maybe CASNumber
+    }
+    deriving (Eq, Show)
+
+-- | The flow a name, a compartment and a unit address.
+data NamedFlow
+    = -- | One the database or a dependency already carries: a CAS number given beside it is not read.
+      Held FoundBioFlow
+    | -- | One the write would bring in, with the row of its unit.
+      Introduced BiosphereFlow Unit
+
+{- | The flow a line naming one in words would exchange, or why the line would
+be refused.
+
+A name the database already carries addresses that flow, rather than minting a
+second one under it: an introduced flow matches no characterization factor by
+identity, so the twin of a curated flow would score as zero next to the
+original.
+-}
+flowNamed :: AuthorContext -> NewFlow -> Either Text NamedFlow
+flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = stated, nfCas = cas} =
+    case findBioFlowsByName ctx name comp of
+        [] -> introduced
+        [found] -> held found
+        several -> case filter statedIn several of
+            [found] -> held found
+            [] -> Left (unitAmong several)
+            ties -> Left (severalNamed ties)
+  where
+    held :: FoundBioFlow -> Either Text NamedFlow
+    held found
+        | statedIn found = Held found <$ unitOfHeld ctx found
+        | otherwise = Left (unitMismatch stated (fbUnit found))
+    -- The unit the author states and the one the flow carries must be the
+    -- same unit, since the amount is carried through unconverted: @L@ passes
+    -- for @l@, at factor 1, and case still keeps @mJ@ from passing for @MJ@.
+    -- One name and compartment in two units (an energy carrier recorded in
+    -- kg and in MJ) is told apart by that unit, which the author has already
+    -- written. Nothing else is guessed at.
+    statedIn :: FoundBioFlow -> Bool
+    statedIn found = sameUnit (acUnitConfig ctx) stated (fbUnit found)
+    introduced :: Either Text NamedFlow
+    introduced = case lookupUnit ctx stated >>= \(unitRef, _) -> M.lookup unitRef (dbUnits (acDb ctx)) of
+        Nothing -> Left (unitRefusal ctx stated <> " for flow \"" <> name <> "\"")
+        Just unit ->
+            let flowId = authoredBioFlowUUID name comp (unitName unit)
+             in Right (Introduced (newBioFlow flowId name comp (unitId unit)){bfCAS = maybe CasAbsent CasValid cas} unit)
+    -- Several flows carry the name and none is recorded in the unit stated.
+    -- That is a unit to restate, not a choice to make: calling it ambiguous
+    -- would send the author to identifiers that refuse for the same reason.
+    unitAmong :: [FoundBioFlow] -> Text
+    unitAmong cands =
+        "the flows carrying this name are recorded in "
+            <> T.intercalate " and " (map quoted (nub (map fbUnit cands)))
+            <> " but the exchange states \""
+            <> stated
+            <> "\"; emission and resource amounts are not converted, so restate it in one of them"
+    -- The refusal carries the identifiers, because an author who reaches it
+    -- has to name one of them and has no other place to read them from.
+    severalNamed :: [FoundBioFlow] -> Text
+    severalNamed several =
+        "more than one flow carries this name in "
+            <> renderCompartment comp
+            <> ": "
+            <> T.intercalate ", " (map describeFlow several)
+            <> "; name the one this exchange means by its identifier"
+    describeFlow :: FoundBioFlow -> Text
+    describeFlow found = UUID.toText (bfId (fbFlow found)) <> " (" <> fbUnit found <> ")"
+    quoted :: Text -> Text
+    quoted u = "\"" <> u <> "\""
+
+{- | The row of the edited database a held flow's amounts are stated in. A flow
+found in a dependency is copied into the edited database with its unit
+remapped, which takes a row to remap it to.
+-}
+unitOfHeld :: AuthorContext -> FoundBioFlow -> Either Text UUID
+unitOfHeld ctx FoundBioFlow{fbFlow = flow, fbUnit = flowUnit, fbHome = home} = case home of
+    InEditedDatabase -> Right (bfUnitId flow)
+    InDependency -> case lookupUnit ctx flowUnit of
+        Just (unitRef, _) -> Right unitRef
+        Nothing ->
+            Left
+                ( "emission or resource flow \""
+                    <> bfName flow
+                    <> "\" from a dependency is stated in \""
+                    <> flowUnit
+                    <> "\", a unit this database does not have"
+                )
+
+{- | The biosphere matrix carries amounts through unconverted, so a unit the
+flow does not use would land as a wrong number rather than as a conversion.
+Refuse and name both units.
+-}
+unitMismatch :: Text -> Text -> Text
+unitMismatch stated flowUnit =
+    "the flow is recorded in \""
+        <> flowUnit
+        <> "\" but the exchange states \""
+        <> stated
+        <> "\"; emission and resource amounts are not converted, so restate it in \""
+        <> flowUnit
+        <> "\""
+
 resolveBio ::
     AuthorContext ->
     FlowRef ->
@@ -1462,119 +1576,54 @@ resolveBio ::
 resolveBio ctx flowRef direction amount mUnit comment
     | not (isUsableAmount amount) =
         Left ["the amount is " <> T.pack (show amount) <> "; it must be a finite non-zero number"]
-    | otherwise = case flowRef of
+    | otherwise = mapLeft (: []) $ case flowRef of
         FlowById flowId -> case findBioFlow ctx flowId of
             Nothing ->
                 Left
-                    [ "no emission or resource flow "
+                    ( "no emission or resource flow "
                         <> UUID.toText flowId
                         <> " in this database or its dependencies"
-                    ]
+                    )
             Just found -> case mUnit of
-                Just stated | not (sameUnitAs stated (fbUnit found)) -> Left [mismatch stated (fbUnit found)]
-                _ -> emitKnown flowId found
-        FlowByName name comp unit -> case findBioFlowsByName ctx name comp of
-            [] -> introduce name comp unit
-            [found] -> attach unit found
-            several -> case filter (statedIn unit) several of
-                [found] -> attach unit found
-                [] -> Left [unitAmong unit several]
-                ties -> Left [severalNamed comp ties]
+                Just stated | not (sameUnit (acUnitConfig ctx) stated (fbUnit found)) -> Left (unitMismatch stated (fbUnit found))
+                _ -> emitHeld found
+        FlowByName name comp unit ->
+            flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = unit, nfCas = Nothing} >>= \case
+                Held found -> emitHeld found
+                Introduced flow _ ->
+                    Right $
+                        emit
+                            flow
+                            (AdoptBio flow)
+                            [ "emission or resource flow \""
+                                <> name
+                                <> "\" is new to this database; no characterization factor matches it by identity yet"
+                            ]
   where
-    -- The unit the author states and the one the flow carries must be the
-    -- same unit, since the amount is carried through unconverted: @L@ passes
-    -- for @l@, at factor 1, and case still keeps @mJ@ from passing for @MJ@.
-    sameUnitAs :: Text -> Text -> Bool
-    sameUnitAs = sameUnit (acUnitConfig ctx)
-    -- A name the database already carries addresses that flow, rather than
-    -- minting a second one under it: an introduced flow matches no
-    -- characterization factor by identity, so the twin of a curated flow
-    -- would score as zero next to the original.
-    attach :: Text -> FoundBioFlow -> Either [Text] ResolvedExchange
-    attach stated found
-        | not (sameUnitAs stated (fbUnit found)) = Left [mismatch stated (fbUnit found)]
-        | otherwise = emitKnown (bfId (fbFlow found)) found
-    -- One name and compartment in two units (an energy carrier recorded in
-    -- kg and in MJ) is told apart by the unit the exchange states, which the
-    -- author has already written. Nothing else is guessed at.
-    statedIn :: Text -> FoundBioFlow -> Bool
-    statedIn stated found = sameUnitAs stated (fbUnit found)
-    introduce name comp unit = case lookupUnit ctx unit of
-        Nothing -> Left [unitRefusal ctx unit <> " for flow \"" <> name <> "\""]
-        Just (unitRef, unitLabel) ->
-            let flowId = authoredBioFlowUUID name comp unitLabel
-             in emit
-                    flowId
-                    unitRef
-                    (Just (newBioFlow flowId name comp unitRef))
-                    [ "emission or resource flow \""
-                        <> name
-                        <> "\" is new to this database; no characterization factor matches it by identity yet"
-                    ]
-    -- Several flows carry the name and none is recorded in the unit stated.
-    -- That is a unit to restate, not a choice to make: calling it ambiguous
-    -- would send the author to identifiers that refuse for the same reason.
-    unitAmong stated cands =
-        "the flows carrying this name are recorded in "
-            <> T.intercalate " and " (map quoted (nub (map fbUnit cands)))
-            <> " but the exchange states \""
-            <> stated
-            <> "\"; emission and resource amounts are not converted, so restate it in one of them"
-    -- The refusal carries the identifiers, because an author who reaches it
-    -- has to name one of them and has no other place to read them from.
-    severalNamed comp several =
-        "more than one flow carries this name in "
-            <> renderCompartment comp
-            <> ": "
-            <> T.intercalate ", " (map describeFlow several)
-            <> "; name the one this exchange means by its identifier"
-    describeFlow :: FoundBioFlow -> Text
-    describeFlow found = UUID.toText (bfId (fbFlow found)) <> " (" <> fbUnit found <> ")"
-    quoted u = "\"" <> u <> "\""
-    -- A flow found in a dependency is copied into the edited database with
-    -- its unit remapped: characterization resolves flows through the edited
-    -- database's own vocabulary ('dbBioFlows'), so an exchange must never
-    -- reference a flow only a dependency declares.
-    emitKnown :: UUID -> FoundBioFlow -> Either [Text] ResolvedExchange
-    emitKnown flowId FoundBioFlow{fbFlow = flow, fbHome = InEditedDatabase} = emit flowId (bfUnitId flow) Nothing []
-    emitKnown flowId FoundBioFlow{fbFlow = flow, fbUnit = flowUnit, fbHome = InDependency} = case lookupUnit ctx flowUnit of
-        Nothing ->
-            Left
-                [ "emission or resource flow \""
-                    <> bfName flow
-                    <> "\" from a dependency is stated in \""
-                    <> flowUnit
-                    <> "\", a unit this database does not have"
-                ]
-        Just (unitRef, _) -> emit flowId unitRef (Just flow{bfUnitId = unitRef}) []
-    emit flowId unitRef mNew warnings =
-        Right
-            ( ResolvedExchange
-                BiosphereExchange
-                    { bioFlowId = flowId
-                    , bioAmount = amount
-                    , bioUnitId = unitRef
-                    , bioDirection = direction
-                    , bioLocation = ""
-                    , bioComment = comment
-                    , bioPedigree = Nothing
-                    , bioFormula = Nothing
-                    , bioSpread = Nothing
-                    }
-                (maybe NothingToAdopt AdoptBio mNew)
-                warnings
-            )
-    -- The biosphere matrix carries amounts through unconverted, so a unit the
-    -- flow does not use would land as a wrong number rather than as a
-    -- conversion. Refuse and name both units.
-    mismatch stated flowUnit =
-        "the flow is recorded in \""
-            <> flowUnit
-            <> "\" but the exchange states \""
-            <> stated
-            <> "\"; emission and resource amounts are not converted, so restate it in \""
-            <> flowUnit
-            <> "\""
+    -- A dependency's flow is copied in: characterization resolves flows
+    -- through the edited database's own vocabulary ('dbBioFlows'), so an
+    -- exchange must never reference a flow only a dependency declares.
+    emitHeld :: FoundBioFlow -> Either Text ResolvedExchange
+    emitHeld found = do
+        unitRef <- unitOfHeld ctx found
+        let flow = (fbFlow found){bfUnitId = unitRef}
+        pure $ case fbHome found of
+            InEditedDatabase -> emit flow NothingToAdopt []
+            InDependency -> emit flow (AdoptBio flow) []
+    emit :: BiosphereFlow -> Adoption -> [Text] -> ResolvedExchange
+    emit flow =
+        ResolvedExchange
+            BiosphereExchange
+                { bioFlowId = bfId flow
+                , bioAmount = amount
+                , bioUnitId = bfUnitId flow
+                , bioDirection = direction
+                , bioLocation = ""
+                , bioComment = comment
+                , bioPedigree = Nothing
+                , bioFormula = Nothing
+                , bioSpread = Nothing
+                }
 
 newBioFlow :: UUID -> Text -> Compartment -> UUID -> BiosphereFlow
 newBioFlow flowId name comp unitRef =

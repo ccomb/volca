@@ -37,6 +37,12 @@ module Method.Explain (
     StepTried (..),
     StepResult (..),
 
+    -- * At one place
+    CategoryReach (..),
+    PlaceReading (..),
+    reachAt,
+    writtenIn,
+
     -- * Batch annotation
     flowMatchKind,
 
@@ -59,6 +65,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 
 import EcoSpold.Common (formatDouble)
+import Geographies (placeInName)
 import Method.Mapping (
     BuildProvenance (..),
     CF (..),
@@ -78,10 +85,15 @@ import Method.Mapping (
     cascadeTrail,
     factorsByPlace,
     flowToCFOutcome,
+    locatedFactors,
+    nearestPlaced,
+    placeChain,
  )
-import Method.Types (Compartment (..), EnergyDensity (..), MethodCF (..), isEnergyUnit)
-import SubstanceRegistry (casText, validCas)
-import Types (BiosphereFlow (..), UUID, UnitDB)
+import Method.Types (Compartment (..), EnergyDensity (..), Location (..), MethodCF (..), Subcompartment (..), isEnergyUnit)
+import SubstanceRegistry (NormName (..), casText, validCas)
+import SynonymDB (normalizeName)
+import Types (BiosphereFlow (..), Medium, UUID, UnitDB)
+import qualified Types as VT
 import UnitConversion (UnitConfig)
 
 -- | The factor a flow resolved to, and how it got there.
@@ -197,6 +209,77 @@ explainFlowCF unitCfg unitDB tables fid flow =
              in case convert cf of
                     Converted _ bridge -> Characterized match bridge
                     Unconvertible reason -> ConversionRefused match reason
+
+-- | What one impact category makes of a flow at one place.
+data CategoryReach
+    = -- | What one unit of the flow adds to the score, in the category's unit.
+      Counts !Double
+    | -- | The method states a factor of zero.
+      CountsAsZero
+    | -- | A factor in a unit the flow's does not reach, with the reason.
+      CannotConvert !Text
+    | {- | Factors by place, none for the place read (empty when none is
+      stated), its parents or the world.
+      -}
+      NoFactorAtPlace !Location
+    | NoFactor
+    deriving (Eq, Show)
+
+-- | Where a flow is read, and the units its amount is converted with.
+data PlaceReading = PlaceReading
+    { prUnits :: !UnitConfig
+    , prUnitDB :: !UnitDB
+    , prHierarchy :: !(M.Map Location [Location])
+    , prPlace :: !Location
+    -- ^ The process's place, read unless the flow's own name ends in one.
+    }
+
+{- | What a line of this flow, stating no place of its own, adds to the score of
+a process: the reading 'Method.Mapping.fillRegionalActivityWeights' makes of a
+row, so the two agree. The tables must have been filled with the flow.
+-}
+reachAt :: PlaceReading -> MethodTables -> BiosphereFlow -> CategoryReach
+reachAt reading tables flow
+    | Just cf <- (\factors -> nearestPlaced (`M.lookup` factors) (placeChain (prHierarchy reading) place)) =<< located = converted cf
+    -- Read before the factor, which a refused conversion leaves at 0.
+    | Just reason <- ftRefusal =<< M.lookup (bfId flow) (mtResolution tables) = refused reason
+    | Just factor <- M.lookup (bfId flow) (mtBroadcast tables) = counted factor
+    | isJust located = NoFactorAtPlace place
+    | otherwise = NoFactor
+  where
+    located :: Maybe (M.Map Location CF)
+    located = locatedFactors tables flow
+
+    place :: Location
+    place = maybe (prPlace reading) Location (placeInName (bfName flow))
+
+    converted :: CF -> CategoryReach
+    converted cf = case flowToCFOutcome (prUnits reading) (prUnitDB reading) (mtEnergyDensities tables) (Just flow) (cfUnit cf) 1.0 of
+        Converted quantity _ -> counted (quantity * cfValue cf)
+        Unconvertible reason -> refused reason
+
+    refused :: RefusalReason -> CategoryReach
+    refused = CannotConvert . refusalSentence Everywhere
+
+    counted :: Double -> CategoryReach
+    counted 0 = CountsAsZero
+    counted factor = Counts factor
+
+{- | The compartments the method writes this substance in, by its name or its CAS
+number, in every medium. A line a synonym gave to another flow is found too:
+the expansion files it under each name of its class that names a flow.
+-}
+writtenIn :: MethodTables -> BiosphereFlow -> [VT.Compartment]
+writtenIn tables flow =
+    nubOrd $
+        [at medium sub | (filed, medium, sub) <- M.keys (mtExactCF tables), filed == name]
+            ++ [at medium sub | Just cas <- [validCas (bfCAS flow)], (number, medium, sub) <- M.keys (mtCasCF tables), number == cas]
+  where
+    name :: NormName
+    name = NormName (normalizeName (bfName flow))
+
+    at :: Medium -> Subcompartment -> VT.Compartment
+    at medium (Subcompartment sub) = VT.Compartment medium (if T.null sub then Nothing else Just sub)
 
 {- | How a flow's factor was found, read from the resolution recorded when the
 broadcast vector was filled rather than replayed. This is the cheap answer, for

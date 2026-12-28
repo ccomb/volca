@@ -121,6 +121,7 @@ module Method.Mapping (
     placedFactors,
     PlaceRead (..),
     factorsByPlace,
+    locatedFactors,
     placeChain,
     nearestPlaced,
     expandProxyEdges,

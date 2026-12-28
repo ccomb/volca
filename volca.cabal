@@ -451,6 +451,7 @@ test-suite lca-tests
                      , FlowContributionSpec
                      , FunctionalUnitSpec
                      , FlowFactorsSpec
+                     , AnnouncedFlowSpec
                      , MCPEnrichSpec
                      , MCPColumnarSpec
                      , NormalizeSpec

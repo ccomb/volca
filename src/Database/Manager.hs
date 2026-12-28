@@ -168,6 +168,12 @@ module Database.Manager (
     FlowFactors (..),
     CollectionExplanation (..),
     MethodExplanation (..),
+    authorContext,
+    announceFlows,
+    Announcement (..),
+    AnnouncedFlow (..),
+    CollectionReach (..),
+    MethodReach (..),
     addDependencyToStaged,
     DependencyEdit (..),
     removeDependencyFromStaged,
@@ -218,6 +224,7 @@ import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (QSem, newQSem)
 import Control.Concurrent.STM
+import Control.DeepSeq (force)
 import Control.Exception (IOException, SomeException, try)
 import qualified Control.Exception
 import Control.Lens ((&), (?~))
@@ -400,6 +407,8 @@ import Types (
     bfCompartmentSub,
     biosphereFlowIds,
     blockerReason,
+    buildFlowCASIndex,
+    buildFlowNameIndex,
     computeMinimalSelectedDeps,
     crossDBBySource,
     crossDBRedundantSources,
@@ -433,6 +442,7 @@ import Types (
     unresolvedCount,
     upDemands,
  )
+import qualified Types as VT
 import qualified UnitConversion
 
 -- CrossDBLinkingStats is now in Types, re-exported from Database.Loader
@@ -442,7 +452,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
 import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
-import Database.Author (editingContext)
+import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, withStatedUnits)
 import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
@@ -452,6 +462,7 @@ import Database.Requirements (ReleaseSubstitution (..), RequiredRelease, acceptS
 import Database.Upload (detectMethodFormat, detectedFormatLabel, findMethodDirectory)
 import qualified Database.Upload as Upload
 import qualified Database.UploadedDatabase as UploadedDB
+import EcoSpold.Common (acrossCapabilities)
 import ILCD.Common (Indexed (..), unreadLine)
 import ILCD.Parser (FlowClass (..), classifyFlowType, propertyReferenceUnits)
 import Method.Cache (BinaryStamp, MethodRead (..), binaryStamp, methodCacheFile, readMethodCache, writeMethodCache)
@@ -1236,16 +1247,20 @@ data MatchBasis = MatchBasis
     , mbUnits :: UnitDB
     }
 
-{- | The basis scoring reads: the cached closure and the cached metadata.
-Metadata not cached yet is merged here and left out of the cache, since
-'getMergedFlowMetadata', which fills it, writes in the log what it finds.
+{- | The cached metadata. Not cached yet, it is merged here and left out of the
+cache, since 'getMergedFlowMetadata', which fills it, writes in the log what it
+finds.
 -}
+metadataUnsaid :: DatabaseManager -> Text -> IO (BioFlowDB, UnitDB)
+metadataUnsaid manager dbName = atomically $ do
+    cached <- M.lookup dbName <$> readTVar (dmMergedFlowMetadataCache manager)
+    maybe (mergedMetadata . metadataSources dbName <$> readTVar (dmLoadedDbs manager)) pure cached
+
+-- | The basis scoring reads: the cached closure and the cached metadata.
 matchBasis :: DatabaseManager -> Text -> CollectionName -> Database -> IO MatchBasis
 matchBasis manager dbName collection db = do
     closure <- getFlowClosure manager dbName db
-    merged <- atomically $ do
-        cached <- M.lookup dbName <$> readTVar (dmMergedFlowMetadataCache manager)
-        maybe (mergedMetadata . metadataSources dbName <$> readTVar (dmLoadedDbs manager)) pure cached
+    merged <- metadataUnsaid manager dbName
     pure MatchBasis{mbCollection = collection, mbDatabase = db, mbClosure = closure, mbFlows = fst merged, mbUnits = snd merged}
 
 {- | The factor lines of a method, each with the flow of the basis it resolves
@@ -1408,8 +1423,9 @@ data FlowTables = FlowTables
     { ftTables :: !MethodTables
     , ftBeforeBroadcast :: !MethodTables
     -- ^ The same before the factor of each flow is read, which is where a flow with several still shows.
-    , ftUnreadSynonyms :: !(Map UUID SiblingLines)
-    , ftDirectionWarnings :: ![Text]
+    , ftUnreadSynonyms :: Map UUID SiblingLines
+    , ftDirectionWarnings :: [Text]
+    -- ^ Lazy: only the caller that says them pays for the walk.
     }
 
 {- | Stack the expanded lines of a method into its broadcast, CAS and regional
@@ -5189,6 +5205,146 @@ flowFactors manager dbName db mCollection fid = do
   where
     knownFlow :: BioFlowDB -> Either Text BiosphereFlow
     knownFlow = maybe (Left ("No such flow in " <> dbName <> ": " <> T.pack (show fid))) Right . M.lookup fid
+
+-- | The loaded databases a database draws suppliers from.
+loadedDependencies :: DatabaseManager -> Database -> IO [Database]
+loadedDependencies manager db = do
+    loadedDbs <- readTVarIO (dmLoadedDbs manager)
+    pure [ldDatabase ld | name <- dbDependsOn db, Just ld <- [M.lookup name loadedDbs]]
+
+{- | Everything an edit is judged against: the database it applies to, the
+dependencies its suppliers may live in, and the units its amounts are stated
+in. The same context serves a live edit and a replay, which is what keeps the
+two from disagreeing about what is valid.
+-}
+authorContext :: DatabaseManager -> Database -> IO AuthorContext
+authorContext manager db = do
+    deps <- loadedDependencies manager db
+    unitConfig <- getMergedUnitConfig manager
+    pure (editingContext unitConfig db deps)
+
+-- | Emissions or resources asked about before any line holds them, in a process at this place.
+data Announcement = Announcement
+    { anFlows :: ![NewFlow]
+    , anPlace :: !Location
+    -- ^ Empty when the process states none.
+    , anCollection :: !(Maybe Text)
+    -- ^ One collection, or every loaded one.
+    }
+
+-- | What each loaded collection would make of a flow.
+data AnnouncedFlow = AnnouncedFlow
+    { afFlow :: !NamedFlow
+    , afCollections :: ![CollectionReach]
+    }
+
+data CollectionReach = CollectionReach
+    { crCollection :: !CollectionName
+    , crMethods :: ![MethodReach]
+    , crWrittenIn :: ![VT.Compartment]
+    -- ^ Where the collection writes this substance, whether or not it reaches the flow there.
+    }
+
+data MethodReach = MethodReach
+    { mrMethod :: !Method
+    , mrReach :: !Explain.CategoryReach
+    }
+
+{- | Which impact categories would count flows the database may not hold yet,
+and for how much: what a write followed by a score would say, without the
+write. Nothing is cached under the database's name and nothing is said in the
+log.
+
+The outer 'Left' is the collection that is not loaded; an inner one is a flow
+the write would refuse, in its words.
+
+Each flow is matched on its own: a line of a method resolves to one flow, so
+two of them sharing a CAS number would take it from each other.
+-}
+announceFlows :: DatabaseManager -> LoadedDatabase -> Announcement -> IO (Either Text [Either Text AnnouncedFlow])
+announceFlows manager loaded asked = do
+    methods <- readTVarIO (dmLoadedMethods manager)
+    ctx <- authorContext manager (ldDatabase loaded)
+    let judged :: NewFlow -> Either Text NamedFlow
+        judged new = flowNamed (withStatedUnits [nfUnit new] ctx) new
+    forM (loadedCollectionsNamed (anCollection asked) methods) $ \collections ->
+        mapM (traverse (announcedIn collections) . judged) (anFlows asked)
+  where
+    announcedIn :: [(Text, MethodCollection)] -> NamedFlow -> IO AnnouncedFlow
+    announcedIn collections named = do
+        reading <- flowReading manager loaded named
+        unitConfig <- getMergedUnitConfig manager
+        let place = Explain.PlaceReading{Explain.prUnits = unitConfig, Explain.prUnitDB = frUnits reading, Explain.prHierarchy = dmLocationHierarchy manager, Explain.prPlace = anPlace asked}
+        AnnouncedFlow named <$> mapM (collectionReach place reading) collections
+
+    collectionReach :: Explain.PlaceReading -> FlowReading -> (Text, MethodCollection) -> IO CollectionReach
+    collectionReach place reading (name, collection) = do
+        (reaches, written) <- unzip <$> acrossCapabilities (methodReach place reading (CollectionName name)) (mcMethods collection)
+        pure (CollectionReach (CollectionName name) reaches (nubOrd (concat written)))
+
+    methodReach :: Explain.PlaceReading -> FlowReading -> CollectionName -> Method -> IO (MethodReach, [VT.Compartment])
+    methodReach place reading collection method = do
+        tables <- frTables reading collection method
+        -- Forced, or the answer holds the tables of every method until it is read.
+        reach <- Control.Exception.evaluate (Explain.reachAt place tables (frFlow reading))
+        written <- Control.Exception.evaluate (force (Explain.writtenIn tables (frFlow reading)))
+        pure (MethodReach method reach, written)
+
+-- | A flow with the units and the tables that say what each method makes of it.
+data FlowReading = FlowReading
+    { frFlow :: !BiosphereFlow
+    , frUnits :: UnitDB
+    , frTables :: CollectionName -> Method -> IO MethodTables
+    }
+
+{- | The cached tables for a flow already held; for one the write would bring
+in, tables built over the database as the write would leave it, and kept
+nowhere.
+-}
+flowReading :: DatabaseManager -> LoadedDatabase -> NamedFlow -> IO FlowReading
+flowReading manager loaded named = case named of
+    Held found -> do
+        merged <- metadataUnsaid manager dbName
+        pure
+            FlowReading
+                { frFlow = fbFlow found
+                , frUnits = snd merged
+                , frTables = \collection -> mapMethodToTablesCached manager dbName collection (ldDatabase loaded)
+                }
+    Introduced flow unit -> do
+        dependencies <- (`dependencyClosure` dbName) <$> readTVarIO (dmLoadedDbs manager)
+        synonyms <- getMergedSynonymDB manager
+        let written = withNewFlow flow unit (ldDatabase loaded){dbSynonymDB = Just synonyms}
+            units = M.singleton (unitId unit) unit
+            closure = flowClosure written dependencies
+            basisIn :: CollectionName -> MatchBasis
+            basisIn collection =
+                MatchBasis{mbCollection = collection, mbDatabase = written, mbClosure = closure, mbFlows = M.singleton (bfId flow) flow, mbUnits = units}
+        pure
+            FlowReading
+                { frFlow = flow
+                , frUnits = units
+                , frTables = \collection method -> do
+                    let basis = basisIn collection
+                    matched <- matchedOn manager basis method
+                    ftTables <$> flowTablesOn manager basis (effectiveOn manager basis method (mlLines matched)) method
+                }
+  where
+    dbName :: Text
+    dbName = dcName (ldConfig loaded)
+
+-- | The database with one more flow and its unit, found by name and by CAS as a write leaves it.
+withNewFlow :: BiosphereFlow -> Unit -> Database -> Database
+withNewFlow flow unit db =
+    db
+        { dbUnits = M.insert (unitId unit) unit (dbUnits db)
+        , dbBioFlows = flows
+        , dbFlowsByName = buildFlowNameIndex flows
+        , dbFlowsByCAS = buildFlowCASIndex flows
+        }
+  where
+    flows :: BioFlowDB
+    flows = M.insert (bfId flow) flow (dbBioFlows db)
 
 -- | The named collection, which must be loaded, or every loaded one, by name.
 loadedCollectionsNamed :: Maybe Text -> Map Text MethodCollection -> Either Text [(Text, MethodCollection)]
