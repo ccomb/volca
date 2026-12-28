@@ -5,8 +5,9 @@
 
 module API.Types.Impacts where
 
-import API.JsonOptions (Stripped (..), parseClosed)
+import API.JsonOptions (Stripped (..), parseClosed, stripLowerPrefix)
 import API.Types.Activity (ParameterAPI, ParameterValue, Substitution)
+import API.Types.Authoring (compartmentStated)
 import API.Types.Common
 import API.Types.MethodComparison
 import Control.DeepSeq (NFData)
@@ -15,11 +16,13 @@ import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import qualified Data.Map as M
-import Data.OpenApi (NamedSchema (..), OpenApiType (..), ToSchema (..), declareSchemaRef, properties, required, type_)
+import Data.OpenApi (NamedSchema (..), OpenApiType (..), Referenced (..), ToSchema (..), declareSchemaRef, enum_, properties, required, type_)
 import Data.Proxy (Proxy (..))
 import Data.Text (Text)
+import Database.Author (NewFlow (..))
 import Expr (Formula)
 import GHC.Generics
+import SubstanceRegistry (Cas (..), casDefectText, readCas)
 import Types (
     Medium,
     Release,
@@ -621,6 +624,135 @@ data CollectionFactors = CollectionFactors
     }
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped CollectionFactors)
+
+-- | Emissions or resources no line holds yet, asked about before a process at this location does.
+data NewFlowsRequest = NewFlowsRequest
+    { nwrFlows :: [NewFlowAPI]
+    , nwrLocation :: Maybe Text
+    , nwrCollection :: Maybe Text -- One collection, or every loaded one
+    }
+    deriving (Generic)
+    deriving (ToSchema) via (Stripped NewFlowsRequest)
+
+-- Closed: a misspelt @location@ would be read as absent, and the factors given for no place.
+instance FromJSON NewFlowsRequest where
+    parseJSON = parseClosed
+
+data NewFlowAPI = NewFlowAPI
+    { nwfName :: Text
+    , nwfCompartment :: Text
+    , nwfSubCompartment :: Maybe Text
+    , nwfUnit :: Text
+    , nwfCas :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToSchema) via (Stripped NewFlowAPI)
+
+-- Closed: a misspelt @subCompartment@ would be read as absent, and the answer be about another flow.
+instance FromJSON NewFlowAPI where
+    parseJSON = parseClosed
+
+-- | The flow a request writes in words, or why it names none.
+toNewFlow :: NewFlowAPI -> Either Text NewFlow
+toNewFlow asked = do
+    compartment <- compartmentStated (nwfCompartment asked) (nwfSubCompartment asked)
+    cas <- case maybe CasAbsent readCas (nwfCas asked) of
+        CasValid number -> Right (Just number)
+        CasInvalid raw defect -> Left (casDefectText raw defect)
+        CasAbsent -> Right Nothing
+    Right NewFlow{nfName = nwfName asked, nfCompartment = compartment, nfUnit = nwfUnit asked, nfCas = cas}
+
+-- | One entry per flow of the request, in its order.
+newtype NewFlowsFactors = NewFlowsFactors
+    { nwsFlows :: [NewFlowFactors]
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped NewFlowsFactors)
+
+-- | What the collections would make of a flow, or why a write would refuse it.
+data NewFlowFactors
+    = FactorsOfNew [CollectionReachAPI]
+    | -- | Of the flow a loaded database already holds under these words.
+      FactorsOfHeld UUID [CollectionReachAPI]
+    | FactorsRefused Text
+
+instance ToJSON NewFlowFactors where
+    toJSON answer = object $ case answer of
+        FactorsOfNew collections -> ["status" .= ("new" :: Text), "collections" .= collections]
+        FactorsOfHeld flowId collections -> ["status" .= ("held" :: Text), "flowId" .= flowId, "collections" .= collections]
+        FactorsRefused why -> ["status" .= ("refused" :: Text), "why" .= why]
+
+instance ToSchema NewFlowFactors where
+    declareNamedSchema _ = do
+        flowIdRef <- declareSchemaRef (Proxy :: Proxy UUID)
+        collectionsRef <- declareSchemaRef (Proxy :: Proxy [CollectionReachAPI])
+        textRef <- declareSchemaRef (Proxy :: Proxy Text)
+        pure $
+            NamedSchema (Just "NewFlowFactors") $
+                mempty
+                    & type_ ?~ OpenApiObject
+                    & properties
+                        .~ InsOrdHashMap.fromList
+                            [ ("status", Inline (mempty & type_ ?~ OpenApiString & enum_ ?~ ["new", "held", "refused"]))
+                            , ("flowId", flowIdRef)
+                            , ("collections", collectionsRef)
+                            , ("why", textRef)
+                            ]
+                    & required .~ ["status"]
+
+{- | What one collection would make of a flow. A category that knows nothing of
+it is in none of the lists.
+-}
+data CollectionReachAPI = CollectionReachAPI
+    { crhCollection :: Text
+    , crhCounts :: [CountedIn]
+    , crhCountsAsZero :: [Text] -- The categories whose factor for it is zero
+    , crhCannotConvert :: [NotConverted]
+    , crhNoFactorHere :: [NoFactorHere]
+    , crhWouldCountIn :: [FlowCompartment] -- Where a category would count it, when none does where it is
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped CollectionReachAPI)
+
+-- | A category that counts the flow, and for how much per unit of it.
+data CountedIn = CountedIn
+    { cinMethodId :: UUID
+    , cinMethod :: Text
+    , cinUnit :: Text -- Of the category
+    , cinFactor :: Double
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped CountedIn)
+
+-- | A category whose factor is in a unit the flow's does not reach.
+data NotConverted = NotConverted
+    { ncvMethodId :: UUID
+    , ncvMethod :: Text
+    , ncvWhy :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped NotConverted)
+
+-- | A category that has factors for the flow, none for this place.
+data NoFactorHere = NoFactorHere
+    { nfhMethod :: Text
+    , nfhPlace :: Maybe Text -- The one its name ends in, or the process's; left out when neither states one
+    }
+    deriving (Generic)
+    deriving (ToSchema) via (Stripped NoFactorHere)
+
+instance ToJSON NoFactorHere where
+    toJSON = genericToJSON stripLowerPrefix{omitNothingFields = True}
+
+data FlowCompartment = FlowCompartment
+    { flcCompartment :: Medium
+    , flcSubCompartment :: Maybe Text -- Left out when the method names the medium alone
+    }
+    deriving (Generic)
+    deriving (ToSchema) via (Stripped FlowCompartment)
+
+instance ToJSON FlowCompartment where
+    toJSON = genericToJSON stripLowerPrefix{omitNothingFields = True}
 
 -- | The flow being explained, as the cascade sees it after normalization.
 data ExplainedFlowAPI = ExplainedFlowAPI

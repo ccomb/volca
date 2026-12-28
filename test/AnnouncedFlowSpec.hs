@@ -1,5 +1,6 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- | What an emission would count in, asked before it exists.
 
@@ -12,8 +13,13 @@ module AnnouncedFlowSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO, writeTVar)
 import Control.Monad (forM_, unless, void)
+import Data.Aeson (Value, eitherDecode, encode, object, (.=))
+import Data.Aeson.Types (Pair)
 import Data.Bifunctor (first)
+import Data.ByteString.Builder (toLazyByteString)
+import qualified Data.ByteString.Lazy as BSL
 import Data.Either (rights)
+import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.JournalFile (noOrigin)
 import Data.List (elemIndex, isInfixOf)
 import Data.List.NonEmpty (NonEmpty (..))
@@ -22,18 +28,23 @@ import Data.Maybe (mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
+import Network.HTTP.Types (statusCode)
+import Network.Wai (defaultRequest, pathInfo, requestHeaders, requestMethod, setRequestBodyChunks)
+import Network.Wai.Internal (Response (..), ResponseReceived (..))
+import Servant (serve)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
-import API.Routes (batchedScoresFor)
+import API.Routes (batchedScoresFor, lcaAPI, lcaServer)
 import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), FlowEdit (..), FlowRef (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..))
 import Database.Edit (WriteVerb (..), createDatabase, editFlows, refusalMessage, writeActivities)
 import Database.Journal (nothingStated)
-import Database.Manager (AnnouncedFlow (..), Announcement (..), BuiltFrom (..), CollectionExplanation (..), CollectionName (..), CollectionReach (..), DatabaseManager (..), FlowFactors (..), LoadedDatabase (..), MethodExplanation (..), MethodReach (..), VersionedCache (..), announceFlows, flowFactors, getDatabase, getMergedUnitConfig, mapMethodToTablesCached, mkDepSolverLookup)
-import FlowFactorsSpec (carbonDioxideIn, climate, energy, loadedManager, methodNamed, scarcity, water)
+import Database.Manager (AnnouncedFlow (..), Announcement (..), AnnouncementFailure (..), BuiltFrom (..), CollectionExplanation (..), CollectionName (..), CollectionReach (..), DatabaseManager (..), FlowFactors (..), LoadedDatabase (..), MethodExplanation (..), MethodReach (..), VersionedCache (..), announceFlows, flowFactors, getDatabase, getMergedUnitConfig, mapMethodToTablesCached, mkDepSolverLookup)
+import FlowFactorsSpec (carbonDioxideIn, climate, energy, envOf, loadedManager, methodNamed, scarcity, water)
 import Impact (checkSolution)
 import Method.Explain (CFExplanation (..), CFMatch (..), CFResolution (..), CategoryReach (..))
 import Method.Mapping (CF (..), MethodTables (..), Resolution (..))
@@ -135,8 +146,8 @@ heldGas = (toAir "Carbon dioxide, fossil"){nfCompartment = Compartment Air (Just
 ask :: DatabaseManager -> Text -> [NewFlow] -> IO [Either Text AnnouncedFlow]
 ask manager place flows = do
     farm <- farmOf manager
-    announceFlows manager farm Announcement{anFlows = flows, anPlace = Location place, anCollection = Nothing}
-        >>= either (fail . T.unpack) pure
+    announceFlows manager farm Announcement{anFlows = map Right flows, anPlace = Location place, anCollection = Nothing}
+        >>= either (fail . show) pure
 
 announced :: DatabaseManager -> Text -> NewFlow -> IO AnnouncedFlow
 announced manager place flow =
@@ -231,6 +242,44 @@ togetherThenScored manager place already new = do
     createAll manager place new
     mapM (scores manager) (already <> new) `shouldReturn` map releasedTwice factors
     pure factors
+
+-- | The status and the body the engine answers this request with, about new emissions of a database.
+posted :: DatabaseManager -> Text -> [Pair] -> IO (Int, BSL.ByteString)
+posted manager dbName asked = do
+    unread <- newIORef (BSL.toStrict (encode (object asked)))
+    answer <- newIORef Nothing
+    let request =
+            defaultRequest
+                { requestMethod = "POST"
+                , pathInfo = ["api", "v1", "db", dbName, "new-flows", "factors"]
+                , requestHeaders = [("Content-Type", "application/json")]
+                }
+    _ <- serve lcaAPI (lcaServer (envOf manager)) (setRequestBodyChunks (atomicModifyIORef' unread ("",)) request) $ \response ->
+        ResponseReceived <$ writeIORef answer (Just response)
+    readIORef answer >>= \case
+        Just (ResponseBuilder status _ body) -> pure (statusCode status, toLazyByteString body)
+        _ -> fail "the engine answered with no plain body"
+
+-- | What the engine answers about these emissions of a process of the farm, when it answers.
+answered :: DatabaseManager -> [Pair] -> IO Value
+answered manager asked =
+    posted manager "farm" asked >>= \case
+        (200, body) -> either fail pure (eitherDecode body)
+        (status, body) -> fail (show status <> ": " <> show body)
+
+-- | An emission in kilograms, as a request writes it, with what else it states.
+stated :: Text -> Text -> [Pair] -> Value
+stated name compartment more = object (["name" .= name, "compartment" .= compartment, "unit" .= ("kg" :: Text)] <> more)
+
+-- | What the collection of these examples makes of an emission: nothing but the fields given.
+examinedWith :: [Pair] -> Pair
+examinedWith fields = "collections" .= [M.union (M.fromList (("collection" .= ("examined" :: Text)) : fields)) nothingFound]
+  where
+    nothingFound = M.fromList [field .= ([] :: [Value]) | field <- ["counts", "countsAsZero", "cannotConvert", "noFactorHere", "wouldCountIn"]]
+
+-- | A category that counts an emission, for so much.
+countedBy :: Method -> Double -> Value
+countedBy method factor = object ["methodId" .= methodId method, "method" .= methodName method, "unit" .= methodUnit method, "factor" .= factor]
 
 releasedTwice :: [(Text, Double)] -> [(Text, Double)]
 releasedTwice factors = [(method, 2 * factor) | (method, factor) <- factors]
@@ -393,8 +442,8 @@ spec = describe "an emission that does not exist yet" $ do
 
     it "is refused as a whole for a collection that is not loaded" $ withFarm $ \manager -> do
         farm <- farmOf manager
-        answer <- announceFlows manager farm Announcement{anFlows = [toAir "Ammonia"], anPlace = Location "FR", anCollection = Just "absent"}
-        first (T.isInfixOf "absent") (void answer) `shouldBe` Left True
+        answer <- announceFlows manager farm Announcement{anFlows = [Right (toAir "Ammonia")], anPlace = Location "FR", anCollection = Just "absent"}
+        void answer `shouldBe` Left (UnknownCollection "Method collection not loaded: absent")
 
     describe "leaves nothing behind" $ do
         it "in the caches of the database, nor in its scores" $ withFarm $ \manager -> do
@@ -459,18 +508,85 @@ spec = describe "an emission that does not exist yet" $ do
             answers <- ask manager "FR" [toAir "Ammonia", (toAir "Azane"){nfUnit = "kgg"}, toAir "Unobtainium"]
             map (either (const Nothing) (Just . counted)) answers `shouldBe` [Just [("Acidification", 3)], Nothing, Just []]
 
-    it "is refused rather than said to count in nothing when the tables were read without it" $ withFarm $ \manager -> do
-        void (announced manager "CH" heldGas)
-        sampleGas <-
-            announced manager "CH" heldGas >>= \answer -> case afFlow answer of
-                Held found -> pure (fbFlow found)
-                Introduced _ _ -> fail "the sample's gas is not held"
+    it "answers nothing rather than say it counts in nothing when the tables were read without it" $ withFarm $ \manager -> do
+        sampleGas <- heldFlow =<< announced manager "CH" heldGas
         let late = sampleGas{bfId = UUID.fromWords 0x4c415445 0 0 0, bfName = "Late gas"}
             withLate loaded = loaded{ldDatabase = (ldDatabase loaded){dbBioFlows = M.insert (bfId late) late (dbBioFlows (ldDatabase loaded))}}
         -- The caches as they stand when a database changes between the reading that finds the flow and theirs.
         atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust withLate "sample")
-        answers <- ask manager "CH" [heldGas{nfName = "Late gas"}, heldGas]
-        map (first (T.isInfixOf "Late gas") . fmap (null . counted)) answers `shouldBe` [Left True, Right False]
+        farm <- farmOf manager
+        let whyNot = "the loaded databases changed while \"Late gas\" was looked up, so the impact categories were read without it; ask again"
+        answer <- announceFlows manager farm Announcement{anFlows = map Right [heldGas{nfName = "Late gas"}, heldGas], anPlace = Location "CH", anCollection = Nothing}
+        void answer `shouldBe` Left (ChangedMeanwhile whyNot)
+        (status, body) <- posted manager "farm" ["flows" .= [stated "Late gas" "air" ["subCompartment" .= ("unspecified" :: Text)]]]
+        (status, T.decodeUtf8 (BSL.toStrict body)) `shouldBe` (409, whyNot)
+
+    describe "is asked about over HTTP" $ do
+        let answers flows = object ["flows" .= flows]
+            new fields = object ["status" .= ("new" :: Text), examinedWith fields]
+            refused why = object ["status" .= ("refused" :: Text), "why" .= (why :: Text)]
+            notPerMJ = object ["methodId" .= methodId energy, "method" .= methodName energy, "why" .= ("The factor is written per MJ, which does not measure the same thing as this flow's kg. The engine refuses to convert between them, so the flow adds nothing to the score." :: Text)]
+            nowhereIn fields = object ("method" .= methodName scarcity : fields)
+            ammonia = stated "Ammonia" "air" []
+            refusal (status, body) = (status, T.decodeUtf8 (BSL.toStrict body))
+
+        it "with every field of what each collection makes of it" $ withFarm $ \manager -> do
+            let from place = answered manager (["flows" .= [stated "Fossil gas" "air" [], stated "Nitrogen" "air" [], stated "Nickel" "soil" []]] <> place)
+                fossilAt place =
+                    answers
+                        [ new ["counts" .= [countedBy climate 27], "cannotConvert" .= [notPerMJ], "noFactorHere" .= [nowhereIn place]]
+                        , new ["countsAsZero" .= [methodName acidification]]
+                        , new ["wouldCountIn" .= [object ["compartment" .= ("water" :: Text), "subCompartment" .= ("unspecified" :: Text)]]]
+                        ]
+            from ["location" .= ("FR" :: Text)] `shouldReturn` fossilAt ["place" .= ("FR" :: Text)]
+            from [] `shouldReturn` fossilAt []
+
+        it "naming the compartment alone when the method gives no other" $ withFarm $ \manager -> do
+            scoringOnly manager [(factorOn "Nickel" "water" 4){mcfCompartment = Just (Method.Compartment "water" "" "")}]
+            answered manager ["flows" .= [stated "Nickel" "soil" []]]
+                `shouldReturn` answers [new ["wouldCountIn" .= [object ["compartment" .= ("water" :: Text)]]]]
+
+        it "with the flow already held, by its identifier" $ withFarm $ \manager -> do
+            sampleGas <- heldFlow =<< announced manager "CH" heldGas
+            answered manager ["flows" .= [stated "Carbon dioxide, fossil" "air" ["subCompartment" .= ("unspecified" :: Text)]], "location" .= ("CH" :: Text), "collection" .= ("examined" :: Text)]
+                `shouldReturn` answers
+                    [object ["status" .= ("held" :: Text), "flowId" .= bfId sampleGas, examinedWith ["counts" .= [countedBy climate 27, countedBy scarcity 5], "cannotConvert" .= [notPerMJ]]]]
+
+        it "by the CAS number it states, none when it is blank" $ withFarm $ \manager -> do
+            let numbered cas = answered manager ["flows" .= [stated "Unnamed liquor" "water" ["cas" .= (cas :: Text)]]]
+            numbered "7664-41-7" `shouldReturn` answers [new ["counts" .= [countedBy acidification 2]]]
+            numbered " " `shouldReturn` answers [new []]
+
+        it "each refusal in the place of its emission, the others answered" $ withFarm $ \manager ->
+            answered
+                manager
+                [ "flows"
+                    .= [ stated "Ammonia" "air" ["cas" .= ("7664-41-8" :: Text)]
+                       , ammonia
+                       , stated "Ammonia" "the moon" []
+                       , object ["name" .= ("Ammonia" :: Text), "compartment" .= ("air" :: Text), "unit" .= ("kgg" :: Text)]
+                       , stated "Unobtainium" "air" []
+                       ]
+                ]
+                `shouldReturn` answers
+                    [ refused "\"7664-41-8\" is not a CAS registry number: its check digit should be 7"
+                    , new ["counts" .= [countedBy acidification 3]]
+                    , refused "unknown compartment medium \"the moon\" (expected one of: air, water, soil, natural resource, inventory indicator, economic, waste, social, immaterial emission)"
+                    , refused "unknown unit \"kgg\" for flow \"Ammonia\""
+                    , new []
+                    ]
+
+        it "and refused as a whole, with the reason" $ withFarm $ \manager -> do
+            (refusal <$> posted manager "nowhere" ["flows" .= [ammonia]]) `shouldReturn` (404, "Database not loaded: nowhere")
+            (refusal <$> posted manager "farm" ["flows" .= [ammonia], "collection" .= ("absent" :: Text)]) `shouldReturn` (400, "Method collection not loaded: absent")
+            (refusal <$> posted manager "farm" ["flows" .= ([] :: [Value])]) `shouldReturn` (400, "No emission or resource to look up: flows is empty.")
+            (fst <$> posted manager "farm" ["flows" .= [stated "Ammonia" "air" ["subcompartment" .= ("indoor" :: Text)]]]) `shouldReturn` 400
+
+-- | The flow a database already holds, when the answer is about one.
+heldFlow :: AnnouncedFlow -> IO BiosphereFlow
+heldFlow answer = case afFlow answer of
+    Held found -> pure (fbFlow found)
+    Introduced _ _ -> fail "announced as a new flow"
 
 -- | The answer is the held flow, with the factors the database's own flow has.
 isHeldAs :: DatabaseManager -> AnnouncedFlow -> Expectation

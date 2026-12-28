@@ -917,12 +917,14 @@ bioFlowRef be = case (beFlow be, beName be) of
         -- defaulted.
         (_, Nothing) -> Left ("flow \"" <> name <> "\" needs a unit")
         (Just medium, Just unit) -> do
-            reading <- first (T.pack . unknownMedium) (parseMedium medium)
-            Right $
-                FlowByName
-                    name
-                    Compartment{compartmentName = reading, compartmentSub = beSubCompartment be}
-                    unit
+            compartment <- compartmentStated medium (beSubCompartment be)
+            Right (FlowByName name compartment unit)
+
+-- | The compartment a request writes as a medium and perhaps a sub-compartment.
+compartmentStated :: Text -> Maybe Text -> Either Text Compartment
+compartmentStated medium sub = do
+    reading <- first (T.pack . unknownMedium) (parseMedium medium)
+    Right Compartment{compartmentName = reading, compartmentSub = sub}
 
 {- | A name written into the identifier field is the common mistake, so the
 refusal says where identifiers come from and how a name is written instead.

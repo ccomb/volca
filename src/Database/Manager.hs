@@ -171,6 +171,7 @@ module Database.Manager (
     authorContext,
     announceFlows,
     Announcement (..),
+    AnnouncementFailure (..),
     AnnouncedFlow (..),
     CollectionReach (..),
     MethodReach (..),
@@ -5220,12 +5221,20 @@ authorContext manager db = do
 
 -- | Emissions or resources asked about before any line holds them, in a process at this place.
 data Announcement = Announcement
-    { anFlows :: ![NewFlow]
+    { anFlows :: ![Either Text NewFlow]
+    -- ^ One that could not be read keeps its position, with the reason.
     , anPlace :: !Location
     -- ^ Empty when the process states none.
     , anCollection :: !(Maybe Text)
     -- ^ One collection, or every loaded one.
     }
+
+-- | Why none of the flows is answered, in a sentence for whoever asked.
+data AnnouncementFailure
+    = UnknownCollection !Text
+    | -- | A database changed between the reading of a flow and that of its tables: the same request can succeed.
+      ChangedMeanwhile !Text
+    deriving (Eq, Show)
 
 -- | What each loaded collection would make of a flow.
 data AnnouncedFlow = AnnouncedFlow
@@ -5251,9 +5260,8 @@ data MethodReach = MethodReach
 and for how much: what a write of them all followed by a score would say,
 without the write.
 
-The outer 'Left' is the collection that is not loaded; an inner one is a flow
-the write would refuse, in its words, or one the tables were not read with
-because a database changed meanwhile.
+The outer 'Left' is a request that is not answered at all; an inner one is a
+flow that could not be read, or that the write would refuse, in its words.
 
 As soon as one flow is new, all of them are matched together over the database
 as the write would leave it: a line of a method goes to one flow, so a new one
@@ -5270,9 +5278,11 @@ request: the answer is for all of them moved. Two that share a CAS number can
 then change each other's list. A line that names the first goes to it, and its
 compartment is missing from the list of the second. A line the first may not
 take by the number, being for another substance, is lent to it once the second
-has taken it, and its compartment is on both lists.
+has taken it, and its compartment is on both lists. When a method has an
+exception limited to one sub-compartment, the copies matched together can
+change each other's list in the same way.
 -}
-announceFlows :: DatabaseManager -> LoadedDatabase -> Announcement -> IO (Either Text [Either Text AnnouncedFlow])
+announceFlows :: DatabaseManager -> LoadedDatabase -> Announcement -> IO (Either AnnouncementFailure [Either Text AnnouncedFlow])
 announceFlows manager loaded asked = do
     methods <- readTVarIO (dmLoadedMethods manager)
     -- Read once: the flows are judged and matched among the same databases.
@@ -5281,8 +5291,8 @@ announceFlows manager loaded asked = do
     synonyms <- getMergedSynonymDB manager
     cmap <- getMergedCompartmentMap manager
     let db = ldDatabase loaded
-        ctx = withStatedUnits (map nfUnit (anFlows asked)) (editingContext unitConfig db (loadedDependencies loadedDbs db))
-        judged = map (flowNamed ctx) (anFlows asked)
+        ctx = withStatedUnits (map nfUnit (rights (anFlows asked))) (editingContext unitConfig db (loadedDependencies loadedDbs db))
+        judged = map (>>= flowNamed ctx) (anFlows asked)
         flows = flowsWritten (rights judged)
         units = M.unions (map dbUnits (acDb ctx : metadataSources dbName loadedDbs))
         reading = Explain.PlaceReading{Explain.prUnits = unitConfig, Explain.prUnitDB = units, Explain.prHierarchy = dmLocationHierarchy manager, Explain.prPlace = place}
@@ -5311,7 +5321,7 @@ announceFlows manager loaded asked = do
         reachesIn :: (Text, MethodCollection) -> IO CollectionReaches
         reachesIn (name, collection) = do
             here <- flowsReached reading (tablesNow (CollectionName name)) flows collection
-            let moves = concat [movesIn collection (numberedAs written new) flow | (new, Right named) <- zip (anFlows asked) judged, let written = asWritten flows named, let flow = flowOf written, not (countedAmong here (bfId flow))]
+            let moves = concat [movesIn collection (numberedAs written new) flow | (Right new, Right named) <- zip (anFlows asked) judged, let written = asWritten flows named, let flow = flowOf written, not (countedAmong here (bfId flow))]
                 moved = M.union flows (flowsWritten (map mvFlow moves))
             there <- if null moves then pure [] else flowsReached reading (tablesWith moved (CollectionName name)) moved collection
             pure
@@ -5320,9 +5330,11 @@ announceFlows manager loaded asked = do
                     , csHere = here
                     , csElsewhere = groupInOrder [(mvFrom move, mvTo move) | move <- moves, countedAmong there (bfId (flowOf (mvFlow move)))]
                     }
-    forM (loadedCollectionsNamed (anCollection asked) methods) $ \collections -> do
-        reaches <- mapM reachesIn (if M.null flows then [] else collections)
-        pure [named >>= announcedIn reaches . asWritten flows | named <- judged]
+    case loadedCollectionsNamed (anCollection asked) methods of
+        Left notLoaded -> pure (Left (UnknownCollection notLoaded))
+        Right collections -> do
+            reaches <- mapM reachesIn (if M.null flows then [] else collections)
+            pure (traverse (traverse (announcedIn reaches . asWritten flows)) judged)
   where
     dbName :: Text
     dbName = dcName (ldConfig loaded)
@@ -5343,17 +5355,17 @@ announceFlows manager loaded asked = do
     countedAmong :: FlowsReached -> UUID -> Bool
     countedAmong reached fid = not (null [() | (_, byFlow) <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
 
-    announcedIn :: [CollectionReaches] -> NamedFlow -> Either Text AnnouncedFlow
+    announcedIn :: [CollectionReaches] -> NamedFlow -> Either AnnouncementFailure AnnouncedFlow
     announcedIn reaches named = AnnouncedFlow named <$> mapM (collectionReach (flowOf named)) reaches
 
-    collectionReach :: BiosphereFlow -> CollectionReaches -> Either Text CollectionReach
+    collectionReach :: BiosphereFlow -> CollectionReaches -> Either AnnouncementFailure CollectionReach
     collectionReach flow reaches = do
         found <- forM (csHere reaches) $ \(method, byFlow) -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach method) (M.lookup (bfId flow) byFlow)
         pure CollectionReach{crCollection = csName reaches, crMethods = found, crWouldCountIn = nubOrd (foldMap toList (M.lookup (bfId flow) (csElsewhere reaches)))}
 
-    changedMeanwhile :: BiosphereFlow -> Text
+    changedMeanwhile :: BiosphereFlow -> AnnouncementFailure
     changedMeanwhile flow =
-        "the loaded databases changed while \"" <> bfName flow <> "\" was looked up, so the impact categories were read without it; ask again"
+        ChangedMeanwhile ("the loaded databases changed while \"" <> bfName flow <> "\" was looked up, so the impact categories were read without it; ask again")
 
 -- | What each method of a collection makes of each flow its tables were read with.
 type FlowsReached = [(Method, Map UUID Explain.CategoryReach)]

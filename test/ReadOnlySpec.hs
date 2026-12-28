@@ -6,7 +6,10 @@ One server can be reached by many unrelated callers. Loading, unloading,
 uploading and deleting all act on process-wide state, so any one caller doing
 them acts on behalf of all the others. These specs pin the refusal on both
 surfaces that reach that state, the REST handlers and the MCP tools, and
-check that analysis is left alone.
+check that analysis is left alone. One question is refused with the writes:
+what an emission no line holds yet would count in. It is asked on the way to
+writing that emission, which such an instance refuses, and each time costs a
+matching of the methods that is kept nowhere.
 
 The middleware guarding @/api/v1/shutdown@ and @/api/v1/idle-timeout@ lives in
 the executable, so it is covered end-to-end in "ServerSpec" instead.
@@ -56,7 +59,7 @@ import API.DatabaseHandlers (
 import API.MCP (callTool, noRequestId, toolDefinitions)
 import API.MethodEditHandlers (copyMethodCollectionHandler, createMethodCollectionHandler, editMethodCategoriesHandler, editMethodFactorsHandler, editScoringSetsHandler, methodHistoryHandler, undoMethodEditHandler)
 import API.Resources (Resource (..), allResources, resourceMutates)
-import API.Routes (getHosting, loadMethodCollectionHandler, unloadMethodCollectionHandler)
+import API.Routes (getHosting, loadMethodCollectionHandler, newFlowFactorsHandler, unloadMethodCollectionHandler)
 import API.Types (
     ActivitiesEditRequest (..),
     ActivityInput (..),
@@ -69,6 +72,7 @@ import API.Types (
     FactorEditOp (..),
     FactorEditRequest (..),
     FlowsEditRequest (..),
+    NewFlowsRequest (..),
     ParametersEditRequest (..),
     RelinkRequest (..),
     ScenarioSaveRequest (..),
@@ -122,7 +126,7 @@ envWith hc = do
 statusOf :: Either ServerError a -> Maybe Int
 statusOf = either (Just . errHTTPCode) (const Nothing)
 
-{- | Every mutating REST handler, named, applied to arguments that never have
+{- | Every REST handler a read-only instance refuses, named, applied to arguments that never have
 to be valid: the refusal must come before the handler looks at whether the
 database exists, so a missing database and a refused mutation stay
 distinguishable.
@@ -147,6 +151,7 @@ mutatingHandlers =
     , ("supply-missing", run (supplyMissingHandler "nope" (SupplyMissingRequest "barley" Nothing "a_b" Nothing Nothing)))
     , ("edit-database-parameters", run (editDatabaseParametersHandler "nope" (ParametersEditRequest [] [] Nothing Nothing)))
     , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] [] Nothing Nothing)))
+    , ("new-flow-factors", run (newFlowFactorsHandler "nope" (NewFlowsRequest [] Nothing Nothing)))
     , ("save-scenario", run (saveScenarioHandler "nope" "high salt" (ScenarioSaveRequest [])))
     , ("drop-scenario", run (dropScenarioHandler "nope" "high salt"))
     , ("set-data-path", run (setDataPathHandler "nope" Null))
