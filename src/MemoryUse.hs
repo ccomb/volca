@@ -1,3 +1,5 @@
+{-# LANGUAGE ScopedTypeVariables #-}
+
 {- | How much of the memory given to the engine it holds.
 
 At its limit the engine stops, whatever it was doing, so whoever loads
@@ -57,19 +59,21 @@ closeToLimit use = 4 * muHeld use >= 3 * muLimit use
 'Nothing' when only a complete collection can tell: the latest is close to the
 limit, garbage may be the reason, and the one kept is of no use.
 -}
-settled :: (Eq loaded) => Maybe (Figure loaded) -> Figure loaded -> Maybe (Figure loaded)
+settled :: forall loaded. (Eq loaded) => Maybe (Figure loaded) -> Figure loaded -> Maybe (Figure loaded)
 settled kept latest
     | fgAfter latest == Complete || not (closeToLimit (fgUse latest)) = Just latest
     | otherwise = find stillGood kept
   where
-    -- Scoring adds to what the same databases hold, so a figure is not kept for ever.
-    stillGood known = fgLoaded known == fgLoaded latest && fgSecond latest - fgSecond known < 5 * 60
+    -- The same databases hold more once their tables are built, in the half
+    -- minute after a load, and once they are scored: twelve points of the limit
+    -- more after five databases loaded in a row.
+    stillGood :: Figure loaded -> Bool
+    stillGood known = fgLoaded known == fgLoaded latest && fgSecond latest - fgSecond known < 60
 
 {- | What the engine holds, 'Nothing' when it was given no limit.
 
 A complete collection stops everything for seconds on gigabytes, so it is asked
-for only close to the limit, and once in five minutes at most for the same
-databases.
+for only close to the limit, and once a minute at most for the same databases.
 -}
 settledMemoryUse :: (Eq loaded) => MVar (Maybe (Figure loaded)) -> loaded -> IO (Maybe MemoryUse)
 settledMemoryUse keptVar loaded = modifyMVar keptVar $ \kept -> do
@@ -80,7 +84,7 @@ settledMemoryUse keptVar loaded = modifyMVar keptVar $ \kept -> do
     pure (reading, fgUse <$> reading)
 
 -- | The figure left by the last collection, 'Nothing' without a limit or without statistics.
-readMemoryUse :: loaded -> IO (Maybe (Figure loaded))
+readMemoryUse :: forall loaded. loaded -> IO (Maybe (Figure loaded))
 readMemoryUse loaded = do
     counted <- getRTSStatsEnabled
     flags <- getGCFlags
@@ -88,6 +92,7 @@ readMemoryUse loaded = do
         then Just <$> (figureOf flags <$> getMonotonicTime <*> getRTSStats)
         else pure Nothing
   where
+    figureOf :: GCFlags -> Double -> RTSStats -> Figure loaded
     figureOf flags second stats =
         Figure
             { fgLoaded = loaded
@@ -97,7 +102,7 @@ readMemoryUse loaded = do
             }
       where
         lastOne :: GCDetails
-        lastOne = GHC.Stats.gc (stats :: RTSStats)
+        lastOne = GHC.Stats.gc stats
 
     -- The runtime counts its limit in blocks of this size.
     blockBytes :: Word64

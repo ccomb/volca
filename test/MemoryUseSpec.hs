@@ -29,10 +29,10 @@ spec = do
             settled Nothing latest `shouldBe` Just latest
 
         it "keeps the figure it had for the same databases when garbage may be what brings it close" $
-            settled (Just kept) (figure "one" 299 Partial 80) `shouldBe` Just kept
+            settled (Just kept) (figure "one" 59 Partial 80) `shouldBe` Just kept
 
-        it "asks for a complete collection once the figure it had is five minutes old" $
-            settled (Just kept) (figure "one" 300 Partial 80) `shouldBe` Nothing
+        it "asks for a complete collection once the figure it had is a minute old" $
+            settled (Just kept) (figure "one" 60 Partial 80) `shouldBe` Nothing
 
         it "asks for a complete collection when the databases are no longer the same" $
             settled (Just kept) (figure "one and two" 10 Partial 80) `shouldBe` Nothing
