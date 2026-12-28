@@ -6,13 +6,16 @@ databases has to be told before.
 module MemoryUse (
     MemoryUse (..),
     Collection (..),
+    Figure (..),
     closeToLimit,
     settled,
     settledMemoryUse,
 ) where
 
 import Control.Concurrent.MVar (MVar, modifyMVar)
+import Data.Foldable (find)
 import Data.Word (Word64)
+import GHC.Clock (getMonotonicTime)
 import GHC.RTS.Flags (GCFlags (generations, maxHeapSize), getGCFlags)
 import GHC.Stats (GCDetails (gcdetails_gen, gcdetails_live_bytes), RTSStats, getRTSStats, getRTSStatsEnabled)
 import qualified GHC.Stats
@@ -33,6 +36,16 @@ data Collection
       Partial
     deriving (Eq, Show)
 
+-- | What was read at one time, and what was loaded then.
+data Figure loaded = Figure
+    { fgLoaded :: !loaded
+    , fgSecond :: !Double
+    -- ^ On a clock that only goes forward
+    , fgAfter :: !Collection
+    , fgUse :: !MemoryUse
+    }
+    deriving (Eq, Show)
+
 {- | From three quarters of the limit on. Reading the files of a database takes
 several hundred megabytes more than the database keeps, and an engine that held
 83 % of three gigabytes stopped on a medium-sized one.
@@ -40,51 +53,51 @@ several hundred megabytes more than the database keeps, and an engine that held
 closeToLimit :: MemoryUse -> Bool
 closeToLimit use = 4 * muHeld use >= 3 * muLimit use
 
-{- | What the engine holds, from the figure just read and the one kept from
-before with what was loaded then. 'Nothing' when only a complete collection can
-tell: the figure is close to the limit, garbage may be the reason, and what is
-loaded has changed.
+{- | The figure to answer with, of the one kept from before and the latest.
+'Nothing' when only a complete collection can tell: the latest is close to the
+limit, garbage may be the reason, and the one kept is of no use.
 -}
-settled :: (Eq loaded) => Maybe (loaded, MemoryUse) -> loaded -> (Collection, MemoryUse) -> Maybe MemoryUse
-settled kept loaded (collection, use)
-    | collection == Complete || not (closeToLimit use) = Just use
-    | otherwise = case kept of
-        Just (before, known) | before == loaded -> Just known
-        _ -> Nothing
+settled :: (Eq loaded) => Maybe (Figure loaded) -> Figure loaded -> Maybe (Figure loaded)
+settled kept latest
+    | fgAfter latest == Complete || not (closeToLimit (fgUse latest)) = Just latest
+    | otherwise = find stillGood kept
+  where
+    -- Scoring adds to what the same databases hold, so a figure is not kept for ever.
+    stillGood known = fgLoaded known == fgLoaded latest && fgSecond latest - fgSecond known < 5 * 60
 
 {- | What the engine holds, 'Nothing' when it was given no limit.
 
 A complete collection stops everything for seconds on gigabytes, so it is asked
-for once at most for the same databases, and never far from the limit.
+for only close to the limit, and once in five minutes at most for the same
+databases.
 -}
-settledMemoryUse :: (Eq loaded) => MVar (Maybe (loaded, MemoryUse)) -> loaded -> IO (Maybe MemoryUse)
+settledMemoryUse :: (Eq loaded) => MVar (Maybe (Figure loaded)) -> loaded -> IO (Maybe MemoryUse)
 settledMemoryUse keptVar loaded = modifyMVar keptVar $ \kept -> do
-    reading <- readMemoryUse
-    use <- case reading of
+    latest <- readMemoryUse loaded
+    reading <- case latest of
         Nothing -> pure Nothing
-        Just figure -> maybe collected (pure . Just) (settled kept loaded figure)
-    pure ((,) loaded <$> use, use)
-  where
-    collected :: IO (Maybe MemoryUse)
-    collected = performMajorGC >> fmap snd <$> readMemoryUse
+        Just figure -> maybe (performMajorGC >> readMemoryUse loaded) (pure . Just) (settled kept figure)
+    pure (reading, fgUse <$> reading)
 
 -- | The figure left by the last collection, 'Nothing' without a limit or without statistics.
-readMemoryUse :: IO (Maybe (Collection, MemoryUse))
-readMemoryUse = do
+readMemoryUse :: loaded -> IO (Maybe (Figure loaded))
+readMemoryUse loaded = do
     counted <- getRTSStatsEnabled
     flags <- getGCFlags
     if counted && maxHeapSize flags > 0
-        then Just . figure flags <$> getRTSStats
+        then Just <$> (figureOf flags <$> getMonotonicTime <*> getRTSStats)
         else pure Nothing
   where
-    figure :: GCFlags -> RTSStats -> (Collection, MemoryUse)
-    figure flags stats =
-        ( if gcdetails_gen lastOne + 1 == generations flags then Complete else Partial
-        , MemoryUse{muHeld = gcdetails_live_bytes lastOne, muLimit = blockBytes * fromIntegral (maxHeapSize flags)}
-        )
+    figureOf flags second stats =
+        Figure
+            { fgLoaded = loaded
+            , fgSecond = second
+            , fgAfter = if gcdetails_gen lastOne + 1 == generations flags then Complete else Partial
+            , fgUse = MemoryUse{muHeld = gcdetails_live_bytes lastOne, muLimit = blockBytes * fromIntegral (maxHeapSize flags)}
+            }
       where
         lastOne :: GCDetails
-        lastOne = GHC.Stats.gc stats
+        lastOne = GHC.Stats.gc (stats :: RTSStats)
 
     -- The runtime counts its limit in blocks of this size.
     blockBytes :: Word64

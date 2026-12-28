@@ -274,7 +274,7 @@ import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
 import Geographies (parseGeographies, shippedTable)
-import MemoryUse (MemoryUse, settledMemoryUse)
+import MemoryUse (Figure, MemoryUse, settledMemoryUse)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, loadChemSynonyms, shippedChemSynonyms)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -886,8 +886,8 @@ data DatabaseManager = DatabaseManager
     uncharacterized flows. Keyed identically to the tables cache and
     invalidated on the same conditions.
     -}
-    , dmMemoryUse :: !(MVar (Maybe ([S.Set Text], MemoryUse)))
-    -- ^ What the engine held when last asked, with what was loaded then
+    , dmMemoryUse :: !(MVar (Maybe (Figure [S.Set Text])))
+    -- ^ What the engine held when last asked
     , dmChemSynonyms :: !ChemSynonyms
     {- ^ Vendored PubChem snapshot loaded once at startup. Drives the
     suggester's synonym-expansion signal. Empty when no path is configured
@@ -4681,7 +4681,9 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         reportProgress Info $ what <> T.unpack (dcDisplayName dbConfig)
 
 {- | How much memory the engine holds, 'Nothing' when it was given no limit.
-Taken again once what is loaded has changed.
+The names are those of the loaded databases, of the ones being set up, and of
+the loaded method collections: a change of any of them makes an earlier figure
+of no use.
 -}
 memoryUse :: DatabaseManager -> IO (Maybe MemoryUse)
 memoryUse manager = do
