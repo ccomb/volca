@@ -30,8 +30,11 @@ spec = do
             let latest = figure "one" 5 10 Partial 74
             settled Nothing latest `shouldBe` Just latest
 
-        it "keeps the figure it had for as long as nothing was loaded or built since" $
-            settled (Just kept) (figure "one" 5 86400 Partial 80) `shouldBe` Just kept
+        it "keeps the figure it had for ten minutes when nothing was loaded or built since" $
+            settled (Just kept) (figure "one" 5 599 Partial 80) `shouldBe` Just kept
+
+        it "asks for a complete collection after those ten minutes, for what it cannot see" $
+            settled (Just kept) (figure "one" 5 600 Partial 80) `shouldBe` Nothing
 
         it "keeps it for a minute while tables are being built" $
             settled (Just kept) (figure "one" 6 59 Partial 80) `shouldBe` Just kept

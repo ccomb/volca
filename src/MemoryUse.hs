@@ -42,7 +42,7 @@ data Collection
 data Figure loaded = Figure
     { fgLoaded :: !loaded
     , fgTables :: !Int
-    -- ^ How many tables were built from it by then
+    -- ^ How many tables built for it were kept then
     , fgSecond :: !Double
     -- ^ On a clock that only goes forward
     , fgAfter :: !Collection
@@ -68,16 +68,19 @@ settled kept latest
   where
     -- The tables of a database are built in the half minute after its load:
     -- twelve points of the limit more after five databases loaded in a row.
-    -- Computing adds next to nothing once they are there, and only garbage
-    -- would then bring the latest close.
+    -- Computing adds next to nothing once they are there. Names and a number of
+    -- tables do not tell everything, a larger database put under the same name
+    -- for one, so no figure lasts for good.
     stillGood :: Figure loaded -> Bool
-    stillGood known = fgLoaded known == fgLoaded latest && (fgTables known == fgTables latest || fgSecond latest - fgSecond known < 60)
+    stillGood known = fgLoaded known == fgLoaded latest && fgSecond latest - fgSecond known < lasting known
+    lasting :: Figure loaded -> Double
+    lasting known = if fgTables known == fgTables latest then 600 else 60
 
 {- | What the engine holds, 'Nothing' when it was given no limit.
 
 A complete collection stops everything for seconds on gigabytes, so it is asked
-for only when the latest figure is close to the limit and something was loaded
-or built since the one kept, and once a minute at most for the same databases.
+for only when the latest figure is close to the limit, and for the same
+databases once in ten minutes, or once a minute while their tables are built.
 -}
 settledMemoryUse :: (Eq loaded) => MVar (Maybe (Figure loaded)) -> loaded -> Int -> IO (Maybe MemoryUse)
 settledMemoryUse keptVar loaded tables = modifyMVar keptVar $ \kept -> do
