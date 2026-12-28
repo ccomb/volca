@@ -41,6 +41,8 @@ data Collection
 -- | What was read at one time, and what was loaded then.
 data Figure loaded = Figure
     { fgLoaded :: !loaded
+    , fgTables :: !Int
+    -- ^ How many tables were built from it by then
     , fgSecond :: !Double
     -- ^ On a clock that only goes forward
     , fgAfter :: !Collection
@@ -64,28 +66,30 @@ settled kept latest
     | fgAfter latest == Complete || not (closeToLimit (fgUse latest)) = Just latest
     | otherwise = find stillGood kept
   where
-    -- The same databases hold more once their tables are built, in the half
-    -- minute after a load, and once they are scored: twelve points of the limit
-    -- more after five databases loaded in a row.
+    -- The tables of a database are built in the half minute after its load:
+    -- twelve points of the limit more after five databases loaded in a row.
+    -- Computing adds next to nothing once they are there, and only garbage
+    -- would then bring the latest close.
     stillGood :: Figure loaded -> Bool
-    stillGood known = fgLoaded known == fgLoaded latest && fgSecond latest - fgSecond known < 60
+    stillGood known = fgLoaded known == fgLoaded latest && (fgTables known == fgTables latest || fgSecond latest - fgSecond known < 60)
 
 {- | What the engine holds, 'Nothing' when it was given no limit.
 
 A complete collection stops everything for seconds on gigabytes, so it is asked
-for only close to the limit, and once a minute at most for the same databases.
+for only when the latest figure is close to the limit and something was loaded
+or built since the one kept, and once a minute at most for the same databases.
 -}
-settledMemoryUse :: (Eq loaded) => MVar (Maybe (Figure loaded)) -> loaded -> IO (Maybe MemoryUse)
-settledMemoryUse keptVar loaded = modifyMVar keptVar $ \kept -> do
-    latest <- readMemoryUse loaded
+settledMemoryUse :: (Eq loaded) => MVar (Maybe (Figure loaded)) -> loaded -> Int -> IO (Maybe MemoryUse)
+settledMemoryUse keptVar loaded tables = modifyMVar keptVar $ \kept -> do
+    latest <- readMemoryUse loaded tables
     reading <- case latest of
         Nothing -> pure Nothing
-        Just figure -> maybe (performMajorGC >> readMemoryUse loaded) (pure . Just) (settled kept figure)
+        Just figure -> maybe (performMajorGC >> readMemoryUse loaded tables) (pure . Just) (settled kept figure)
     pure (reading, fgUse <$> reading)
 
 -- | The figure left by the last collection, 'Nothing' without a limit or without statistics.
-readMemoryUse :: forall loaded. loaded -> IO (Maybe (Figure loaded))
-readMemoryUse loaded = do
+readMemoryUse :: forall loaded. loaded -> Int -> IO (Maybe (Figure loaded))
+readMemoryUse loaded tables = do
     counted <- getRTSStatsEnabled
     flags <- getGCFlags
     if counted && maxHeapSize flags > 0
@@ -96,6 +100,7 @@ readMemoryUse loaded = do
     figureOf flags second stats =
         Figure
             { fgLoaded = loaded
+            , fgTables = tables
             , fgSecond = second
             , fgAfter = if gcdetails_gen lastOne + 1 == generations flags then Complete else Partial
             , fgUse = MemoryUse{muHeld = gcdetails_live_bytes lastOne, muLimit = blockBytes * fromIntegral (maxHeapSize flags)}

@@ -4683,7 +4683,8 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
 {- | How much memory the engine holds, 'Nothing' when it was given no limit.
 The names are those of the loaded databases, of the ones being set up, and of
 the loaded method collections: a change of any of them makes an earlier figure
-of no use.
+of no use. The tables are those built for scoring, the most of what a database
+takes after its load.
 -}
 memoryUse :: DatabaseManager -> IO (Maybe MemoryUse)
 memoryUse manager = do
@@ -4693,7 +4694,9 @@ memoryUse manager = do
             , M.keysSet <$> readTVarIO (dmStagedDbs manager)
             , M.keysSet <$> readTVarIO (dmLoadedMethods manager)
             ]
-    settledMemoryUse (dmMemoryUse manager) loaded
+    perMethod <- M.size <$> readTVarIO (vcBuilt (dmMethodTablesCache manager))
+    perSet <- M.size <$> readTVarIO (vcBuilt (dmMethodSetTablesCache manager))
+    settledMemoryUse (dmMemoryUse manager) loaded (perMethod + perSet)
 
 {- | Unload a database from memory (keeps config for reloading).
 Refuses to unload if any currently-loaded database declares this one as a
