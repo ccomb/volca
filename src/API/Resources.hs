@@ -1305,7 +1305,7 @@ description r = case r of
         \id (get_activity with verbose); reference product and coproducts \
         \unreachable (they make the process what it is). Selector \
         \matching nothing: refused; matching several lines: all edited, count \
-        \given. Formulas in the engine's language (get_formula_language; \
+        \given (a comment: refused when theirs differ). Formulas in the engine's language (get_formula_language; \
         \check_formula tries one). After all changes, a line whose formula no \
         \longer gives its amount takes the formula's value, listed under \
         \restated. Refused on databases read from the engine's configuration \

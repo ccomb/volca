@@ -328,10 +328,11 @@ the texts to restate, and its parameters.
 Lists rather than one tagged list, for the reason 'ActivityInput' has
 three: what makes sense on an addition cannot be sent on a removal and back
 again. They apply in one order: removals, parameters set, amounts, formulas,
-prices, dry masses, wet masses, suppliers, comments, additions, texts, parameters removed. So an edit that drops one supplier and
-adds another is never ambiguous about which happened first, a formula reads
-the parameters set beside it, and a parameter is removed once the formulas set
-here have stopped reading it. A parameter set is replaced whole: a unit,
+prices, dry masses, wet masses, comments, suppliers, additions, texts,
+parameters removed. So an edit that drops one supplier and adds another is never
+ambiguous about which happened first, a line that moves to another supplier is
+named by the one it had, a formula reads the parameters set beside it, and a
+parameter is removed once the formulas set here have stopped reading it. A parameter set is replaced whole: a unit,
 description or uncertainty left out is dropped.
 
 Once every change is in, each line whose formula no longer gives its amount
@@ -684,8 +685,8 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
             <> map (\sp -> toSetProperty Price (sprProduct sp) (sprPrice sp)) (eerSetPrices req)
             <> map (\sd -> toSetProperty DryMass (sdmProduct sd) (sdmDryMass sd)) (eerSetDryMasses req)
             <> map (\sw -> toSetProperty WetMass (swmProduct sw) (swmWetMass sw)) (eerSetWetMasses req)
-            <> map toSetSupplier (eerSetSuppliers req)
             <> map toSetComment (eerSetComments req)
+            <> map toSetSupplier (eerSetSuppliers req)
             <> [(`AddExchange` amountFrom (Added list) i) <$> line | ((list, i), line) <- addedLines req]
             <> map (Right . SetText) texts
             <> either (pure . Left) (map (Right . SetText . ActivityStates)) entries
