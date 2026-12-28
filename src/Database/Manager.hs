@@ -1231,8 +1231,9 @@ data MatchBasis = MatchBasis
     { mbCollection :: !CollectionName
     , mbDatabase :: !Database
     , mbClosure :: !FlowClosure
-    , mbFlows :: !BioFlowDB
-    , mbUnits :: !UnitDB
+    , mbFlows :: BioFlowDB
+    -- ^ Lazy, as the units are: only the tables read them, and merging those of every loaded database costs.
+    , mbUnits :: UnitDB
     }
 
 {- | The basis scoring reads: the cached closure and the cached metadata.
@@ -1242,10 +1243,10 @@ Metadata not cached yet is merged here and left out of the cache, since
 matchBasis :: DatabaseManager -> Text -> CollectionName -> Database -> IO MatchBasis
 matchBasis manager dbName collection db = do
     closure <- getFlowClosure manager dbName db
-    (flows, units) <- atomically $ do
+    merged <- atomically $ do
         cached <- M.lookup dbName <$> readTVar (dmMergedFlowMetadataCache manager)
         maybe (mergedMetadata . metadataSources dbName <$> readTVar (dmLoadedDbs manager)) pure cached
-    pure MatchBasis{mbCollection = collection, mbDatabase = db, mbClosure = closure, mbFlows = flows, mbUnits = units}
+    pure MatchBasis{mbCollection = collection, mbDatabase = db, mbClosure = closure, mbFlows = fst merged, mbUnits = snd merged}
 
 {- | The factor lines of a method, each with the flow of the basis it resolves
 to. Neither cached nor said: 'mapMethodToFlowsCached' does both.
@@ -1254,7 +1255,8 @@ matchedOn :: DatabaseManager -> MatchBasis -> Method -> IO MatchedLines
 matchedOn manager basis method = do
     cmap <- getMergedCompartmentMap manager
     vocabulary <- collectionVocabulary manager (mbCollection basis) cmap method
-    let ctx = mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
+    -- Forced: the lines are cached, and may keep it.
+    let !ctx = mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
     matchMethodFlows ctx method
 
 {- | Cached flow mapping: avoids re-matching method CFs to database flows on every LCIA call.
@@ -1438,8 +1440,10 @@ flowTablesOn manager basis expanded method = do
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
                 else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace (mbDatabase basis)) (methodFactors method)}
-        !filled = fillBroadcastVector unitConfig (mbUnits basis) (mbFlows basis) raw
-        unreadSynonyms = synonymLines synDB unitConfig (mbUnits basis) filled (clByUUID closure)
+        -- Forced: the tables are cached, and an unread merge holds every loaded database.
+        !units = mbUnits basis
+        !filled = fillBroadcastVector unitConfig units (mbFlows basis) raw
+        unreadSynonyms = synonymLines synDB unitConfig units filled (clByUUID closure)
         !withBroadcast = filled{mtSiblingLines = M.union unreadSynonyms (mtSiblingLines filled)}
     pure
         FlowTables
