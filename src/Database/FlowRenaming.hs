@@ -508,11 +508,11 @@ renameElementaryFlows writesPlace contexts sdb =
 
     -- Every unit the lines of each flow are written in.
     lineUnits :: M.Map UUID (S.Set UUID)
-    lineUnits = M.fromListWith S.union [(bioFlowId ex, S.singleton (bioUnitId ex)) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{} <- exchanges act]
+    lineUnits = M.fromListWith S.union [(flow, S.singleton unit) | act <- M.elems (sdbActivities sdb), BiosphereExchange{bioFlowId = flow, bioUnitId = unit} <- exchanges act]
 
     -- The places the lines of each flow state of their own, for the flows that state any.
     statedPlaces :: M.Map UUID (S.Set Text)
-    statedPlaces = M.fromListWith S.union [(bioFlowId ex, S.singleton code) | act <- M.elems (sdbActivities sdb), ex@BiosphereExchange{bioLocation = LocationCode code} <- exchanges act]
+    statedPlaces = M.fromListWith S.union [(flow, S.singleton code) | act <- M.elems (sdbActivities sdb), BiosphereExchange{bioFlowId = flow, bioLocation = LocationCode code} <- exchanges act]
 
     -- Later targets are asked only when an earlier one passes the flow on.
     route :: NonEmpty RenameContext -> BiosphereFlow -> S.Set UUID -> Route

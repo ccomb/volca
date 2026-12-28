@@ -1236,17 +1236,17 @@ checkILCDSuppliers opts db =
   where
     flowName flow = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
     unfound =
-        [ (activityName act, flowName (techFlowId ex), why)
+        [ (activityName act, flowName flow, why)
         | (pair, act) <- M.toList (sdbActivities db)
-        , (i, ex@TechnosphereExchange{}) <- zip [0 ..] (exchanges act)
-        , Just why <- [unwritable ex (maker pair (i, ex))]
+        , (i, ex@TechnosphereExchange{techFlowId = flow}) <- zip [0 ..] (exchanges act)
+        , Just why <- [unwritable flow (maker pair (i, ex))]
         ]
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
     packageMakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a]
-    unwritable ex = \case
+    unwritable flow = \case
         InDependency e
-            | Just own <- M.lookup (techFlowId ex) packageMakers ->
+            | Just own <- M.lookup flow packageMakers ->
                 Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " makes a product that \"" <> activityName own <> "\" of the package also makes, and a reader links it there")
             | T.null (T.strip (elLocation e)) -> Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " states no location")
             | twin : _ <- elTwins e -> Just (elDatabase e <> " makes it at " <> elLocation e <> " in both \"" <> elActivity e <> "\" and \"" <> twin <> "\"")

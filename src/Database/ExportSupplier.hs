@@ -258,17 +258,17 @@ namedProducts reader db = S.intersection (sharedProducts reader db) (S.union ask
     asked :: S.Set UUID
     asked =
         S.fromList $
-            [ techFlowId ex
+            [ flow
             | activity <- M.elems (sdbActivities db)
-            , ex@TechnosphereExchange{} <- nonPlainExchanges activity
-            , buys (techRole ex)
+            , TechnosphereExchange{techFlowId = flow, techRole = role} <- nonPlainExchanges activity
+            , buys role
             ]
                 <> case reader of
                     FollowsFlows -> []
                     ReadsNames _ ->
-                        [ waFlowId ex
+                        [ flow
                         | activity <- M.elems (sdbActivities db)
-                        , ex@WasteExchange{waActivityLinkId = Just _} <- nonPlainExchanges activity
+                        , WasteExchange{waFlowId = flow, waActivityLinkId = Just _} <- nonPlainExchanges activity
                         ]
 
     confused :: S.Set UUID
@@ -330,9 +330,9 @@ unnamedWarnings suppliers@Suppliers{suReader = reader, suDatabase = db} =
   where
     inputs :: [(Text, Maker, UUID)]
     inputs =
-        [ (activityName act <> " · " <> maybe "?" tfName (M.lookup (techFlowId ex) (sdbTechFlows db)), maker key (i, ex), techFlowId ex)
+        [ (activityName act <> " · " <> maybe "?" tfName (M.lookup flow (sdbTechFlows db)), maker key (i, ex), flow)
         | (key, act) <- M.toList (sdbActivities db)
-        , (i, ex@TechnosphereExchange{techRole = Input}) <- zip [0 ..] (exchanges act)
+        , (i, ex@TechnosphereExchange{techFlowId = flow, techRole = Input}) <- zip [0 ..] (exchanges act)
         ]
 
     maker :: (UUID, UUID) -> (Int, Exchange) -> Maker
@@ -346,8 +346,8 @@ unnamedWarnings suppliers@Suppliers{suReader = reader, suDatabase = db} =
     unlinked = [line | (line, NoLink, flow) <- inputs, S.member flow shared]
     -- A waste naming a treatment the file and its dependencies answer for is written with it.
     unsent =
-        [ activityName act <> " · " <> maybe "?" wfName (M.lookup (waFlowId ex) (sdbWasteFlows db))
+        [ activityName act <> " · " <> maybe "?" wfName (M.lookup flow (sdbWasteFlows db))
         | (key, act) <- M.toList (sdbActivities db)
-        , (i, ex@WasteExchange{waActivityLinkId = Just _}) <- zip [0 ..] (exchanges act)
+        , (i, ex@WasteExchange{waFlowId = flow, waActivityLinkId = Just _}) <- zip [0 ..] (exchanges act)
         , NoLink <- [maker key (i, ex)]
         ]

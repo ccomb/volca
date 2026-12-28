@@ -4,7 +4,7 @@ Guidance for AI agents working in the Volca engine repository.
 
 ## What this is
 
-Volca is an in-memory Life Cycle Assessment (LCA) engine in Haskell (GHC 9.12.4,
+Volca is an in-memory Life Cycle Assessment (LCA) engine in Haskell (GHC, pinned in `versions.env`,
 package `volca`, Apache-2.0). It loads EcoSpold 1/2, SimaPro CSV, ILCD, and Excel
 databases, builds supply-chain dependency trees, computes life-cycle inventories (LCI)
 via sparse-matrix algebra, and applies characterization methods for impact assessment.

@@ -1304,11 +1304,11 @@ unlinkedWarnings maker db =
     unlinked =
         [ activityName act <> " · " <> name
         | (key, act) <- M.toList (sdbActivities db)
-        , iex@(_, ex@TechnosphereExchange{techRole = Input}) <- zip [0 ..] (exchanges act)
-        , S.member (techFlowId ex) made
-        , S.notMember (techFlowId ex) shared
+        , iex@(_, TechnosphereExchange{techFlowId = flow, techRole = Input}) <- zip [0 ..] (exchanges act)
+        , S.member flow made
+        , S.notMember flow shared
         , NoLink <- [maker key iex]
-        , Just name <- [productName db (techFlowId ex)]
+        , Just name <- [productName db flow]
         , S.notMember (normalizeText name) rows
         ]
 

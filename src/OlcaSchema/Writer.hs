@@ -181,7 +181,7 @@ wasteFlowIds db =
             ]
   where
     givenOut :: S.Set UUID
-    givenOut = S.fromList [techFlowId ex | act <- M.elems (sdbActivities db), ex@TechnosphereExchange{techRole = ReferenceProduct} <- exchanges act, techAmount ex > 0]
+    givenOut = S.fromList [flow | act <- M.elems (sdbActivities db), TechnosphereExchange{techFlowId = flow, techRole = ReferenceProduct, techAmount = amount} <- exchanges act, amount > 0]
 
     treats :: Exchange -> Bool
     treats ex = case ex of

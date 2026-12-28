@@ -602,26 +602,20 @@ renderTechnosphere env lf ex =
         IntermediateLine
             { ilName = reTechName env flowId
             , ilFlow = flowId
-            , ilUnit = techUnitId ex
-            , ilAmount = writtenSign ex * techAmount ex
-            , ilUnitName = reUnitName env (techUnitId ex)
+            , ilUnit = exchangeUnitId ex
+            , ilAmount = writtenSign ex * exchangeAmount ex
+            , ilUnitName = reUnitName env (exchangeUnitId ex)
             , ilSynonyms = reTechSyns env flowId
-            , ilGroup = groupLine
+            , ilGroup = groupLine ex
             , ilLink = statedLink ex
             , ilClassification = Nothing
-            , ilComment = techComment ex
+            , ilComment = exchangeComment ex
             , ilSpread = exchangeSpread ex
             , ilFormula = lf
-            , ilProperties = techProperties ex
+            , ilProperties = exchangeProperties ex
             }
   where
-    flowId = techFlowId ex
-    groupLine = case techRole ex of
-        ReferenceProduct -> outputGroupLine "0"
-        Coproduct -> outputGroupLine "2"
-        AvoidedProduct -> inputGroupLine "5"
-        Input -> inputGroupLine "5"
-        ReferenceInput -> inputGroupLine "5"
+    flowId = exchangeFlowId ex
 
 {- | Waste exchange → @intermediateExchange@ tagged with the
 @By-product classification = Waste@ classification. The
@@ -638,21 +632,20 @@ renderWaste env lf ex =
         IntermediateLine
             { ilName = reWasteName env flowId
             , ilFlow = flowId
-            , ilUnit = waUnitId ex
-            , ilAmount = waAmount ex
-            , ilUnitName = reUnitName env (waUnitId ex)
+            , ilUnit = exchangeUnitId ex
+            , ilAmount = exchangeAmount ex
+            , ilUnitName = reUnitName env (exchangeUnitId ex)
             , ilSynonyms = reWasteSyns env flowId
-            , ilGroup = groupLine
+            , ilGroup = groupLine ex
             , ilLink = statedLink ex
             , ilClassification = Just ("By-product classification", "Waste")
-            , ilComment = waComment ex
+            , ilComment = exchangeComment ex
             , ilSpread = exchangeSpread ex
             , ilFormula = lf
             , ilProperties = noProperties
             }
   where
-    flowId = waFlowId ex
-    groupLine = if waIsInput ex then inputGroupLine "5" else outputGroupLine "2"
+    flowId = exchangeFlowId ex
 
 {- | Biosphere exchange → @elementaryExchange@. Direction maps to in/out group:
 'Resource' → @inputGroup@ 4, 'Emission' → @outputGroup@ 4. The compartment is
@@ -662,15 +655,15 @@ renderBiosphere :: ResolveEnv -> LineFormula -> Exchange -> [Text]
 renderBiosphere env lf ex =
     [openTag]
         ++ nameLine 8 (reBioFlow env flowId >>= justName)
-        ++ unitNameLine 8 (reUnitName env (bioUnitId ex))
-        ++ uncertaintyLines (spreadAt (bioAmount ex) (exchangeSpread ex))
+        ++ unitNameLine 8 (reUnitName env (exchangeUnitId ex))
+        ++ uncertaintyLines (spreadAt (exchangeAmount ex) (exchangeSpread ex))
         ++ compartmentBlock (reBioFlow env flowId >>= bfCompartment)
-        ++ [groupLine]
+        ++ [groupLine ex]
         ++ synonymLines 8 (reBioSyns env flowId)
-        ++ commentLines 8 (bioComment ex)
+        ++ commentLines 8 (exchangeComment ex)
         ++ ["      </elementaryExchange>"]
   where
-    flowId = bioFlowId ex
+    flowId = exchangeFlowId ex
     justName f = let n = bfName f in if T.null n then Nothing else Just n
     casAttr = case reBioFlow env flowId >>= validCas . bfCAS of
         Just cas -> " casNumber=\"" <> escapeXmlAttr (casText cas) <> "\""
@@ -679,16 +672,27 @@ renderBiosphere env lf ex =
         "      <elementaryExchange elementaryExchangeId=\""
             <> escapeXmlAttr (UUID.toText flowId)
             <> "\" unitId=\""
-            <> escapeXmlAttr (UUID.toText (bioUnitId ex))
+            <> escapeXmlAttr (UUID.toText (exchangeUnitId ex))
             <> "\" amount=\""
-            <> formatDouble (bioAmount ex)
+            <> formatDouble (exchangeAmount ex)
             <> "\""
             <> casAttr
             <> formulaAttrs lf
             <> ">"
-    groupLine = case bioDirection ex of
-        Resource -> "        <inputGroup>4</inputGroup>"
-        Emission -> "        <outputGroup>4</outputGroup>"
+
+-- | The group line saying which way an exchange goes, as each renderer above describes it for its kind.
+groupLine :: Exchange -> Text
+groupLine = \case
+    TechnosphereExchange{techRole = role} -> case role of
+        ReferenceProduct -> outputGroupLine "0"
+        Coproduct -> outputGroupLine "2"
+        AvoidedProduct -> inputGroupLine "5"
+        Input -> inputGroupLine "5"
+        ReferenceInput -> inputGroupLine "5"
+    WasteExchange{waIsInput = isInput} -> if isInput then inputGroupLine "5" else outputGroupLine "2"
+    BiosphereExchange{bioDirection = direction} -> case direction of
+        Resource -> inputGroupLine "4"
+        Emission -> outputGroupLine "4"
 
 {- | The activity a line's @activityLinkId@ should name: the supplier the load
 resolved, or, where nothing was resolved, the one the source itself named. The
