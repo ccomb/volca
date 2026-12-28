@@ -44,7 +44,7 @@ import qualified SharedSolver as SS
 import SubstanceRegistry (CASNumber, Cas (..))
 import SynonymDB (buildFromPairs)
 import TestHelpers (casNumber, withDataDirAt)
-import Types (Activity (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), FlowClosure (..), Medium (..), Permission (..))
+import Types (Activity (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), FlowClosure (..), Medium (..), Permission (..), Unit (..))
 
 -- | A factor on a substance, by its name alone, for a kilogram of it.
 factorOn :: Text -> Text -> Double -> MethodCF
@@ -67,13 +67,11 @@ acidification =
         , factorOn "Spent lye" "water" 6
         , (factorOn "Nitrogen" "air" 0){mcfCAS = CasValid nitrogenCas}
         , (factorOn "Heavy gas" "air" 5){mcfCAS = CasValid heavyCas, mcfUnit = "MJ"}
-        , (factorOn "Located gas" "air" 7){mcfCAS = CasValid locatedCas, mcfConsumerLocation = Just "CH"}
+        , (factorOn "Located gas" "air" 7){mcfCAS = CasValid methaneCas, mcfConsumerLocation = Just "CH"}
         , (factorOn "Worldwide gas" "air" 8){mcfConsumerLocation = Just "CH"}
         , (factorOn "Worldwide gas" "air" 2){mcfConsumerLocation = Just "GLO"}
         , factorOn "Worldwide gas" "air" 1
         ]
-  where
-    locatedCas = casNumber "74-82-8"
 
 {- | An empty database, « farm », that draws on the sample one, and the methods
 these examples score with in place of every other.
@@ -88,10 +86,15 @@ withFarm act =
         warmedUp since
         -- After the farm: a write reads the synonyms loaded by then, not those the database was loaded with.
         atomically $ do
-            modifyTVar' (dmLoadedFlowSyns manager) (M.insert "announced" (buildFromPairs [("azane", "ammonia"), ("fossil gas", "carbon dioxide, fossil"), ("spent lye", "caustic soda")]))
+            modifyTVar' (dmLoadedFlowSyns manager) (M.insert "announced" (buildFromPairs [("azane", "ammonia"), ("fossil gas", "carbon dioxide, fossil"), ("spent lye", "caustic soda"), ("methane", "methane, fossil"), ("methane, land transformation", "methane, from soil or biomass stock")]))
             writeTVar (dmMergedSynonymCache manager) Nothing
             writeTVar (dmLoadedMethods manager) (M.singleton "examined" (collectionOf [climate, energy, water, scarcity, acidification]))
         act manager
+
+-- | Score with one category made of these lines, in place of every other.
+scoringOnly :: DatabaseManager -> [MethodCF] -> IO ()
+scoringOnly manager factors =
+    atomically $ writeTVar (dmLoadedMethods manager) (M.singleton "examined" (collectionOf [methodNamed 7 "Only category" "kg eq" factors]))
 
 collectionOf :: [Method] -> MethodCollection
 collectionOf methods = MethodCollection methods [] [] noFlowUnits noPackageFlows
@@ -119,10 +122,11 @@ toWater name = (toAir name){nfCompartment = Compartment Water Nothing}
 byNumberAlone :: NewFlow
 byNumberAlone = (toWater "Unnamed liquor"){nfCas = Just ammoniaCas}
 
-ammoniaCas, nitrogenCas, heavyCas :: CASNumber
+ammoniaCas, nitrogenCas, heavyCas, methaneCas :: CASNumber
 ammoniaCas = casNumber "7664-41-7"
 nitrogenCas = casNumber "7727-37-9"
 heavyCas = casNumber "2551-62-4"
+methaneCas = casNumber "74-82-8"
 
 -- | The sample's carbon dioxide.
 heldGas :: NewFlow
@@ -151,8 +155,8 @@ reachIn method = lookup (methodName method) . reaches
 counted :: AnnouncedFlow -> [(Text, Double)]
 counted answer = [(method, factor) | (method, Counts factor) <- reaches answer]
 
-writtenAt :: AnnouncedFlow -> [Compartment]
-writtenAt = concatMap crWrittenIn . afCollections
+wouldCountIn :: AnnouncedFlow -> [Compartment]
+wouldCountIn = concatMap crWouldCountIn . afCollections
 
 create :: DatabaseManager -> Text -> NewFlow -> IO ()
 create manager place flow = createAll manager place [flow]
@@ -162,6 +166,11 @@ createAll :: DatabaseManager -> Text -> [NewFlow] -> IO ()
 createAll manager place flows = do
     writeActivities manager "farm" noOrigin nothingStated CreateActivities (map (emitting place) flows)
         >>= either (fail . T.unpack . refusalMessage) (void . pure)
+    giveNumbers manager flows
+
+-- | Give the flows created under these names the CAS numbers stated for them.
+giveNumbers :: DatabaseManager -> [NewFlow] -> IO ()
+giveNumbers manager flows = do
     held <- M.elems . dbBioFlows . ldDatabase <$> farmOf manager
     case [SetCas (bfId f) cas | flow <- flows, Just cas <- [nfCas flow], f <- held, bfName f == nfName flow] of
         [] -> pure ()
@@ -244,7 +253,7 @@ spec = describe "an emission that does not exist yet" $ do
 
     it "counts in nothing when no method knows it" $ withFarm $ \manager -> do
         answer <- announced manager "FR" (toAir "Unobtainium")
-        (map snd (reaches answer), writtenAt answer) `shouldBe` (replicate 5 NoFactor, [])
+        (map snd (reaches answer), wouldCountIn answer) `shouldBe` (replicate 5 NoFactor, [])
 
     it "says why when the unit cannot be converted" $ withFarm $ \manager -> do
         answer <- announced manager "FR" (toAir "Fossil gas")
@@ -266,7 +275,7 @@ spec = describe "an emission that does not exist yet" $ do
 
     it "reads the place its name ends in before the process's, as the score does" $ do
         announcedThenScored "FR" (toAir "Carbon dioxide, fossil, CH") `shouldReturn` [("Climate change", 27), ("Scarcity", 5)]
-        let frenchGas = (toAir "Unnamed gas, FR"){nfCas = Just (casNumber "74-82-8")}
+        let frenchGas = (toAir "Unnamed gas, FR"){nfCas = Just methaneCas}
         withFarm $ \manager ->
             (reachIn acidification <$> announced manager "CH" frenchGas) `shouldReturn` Just (NoFactorAtPlace (Location "FR"))
         announcedThenScored "CH" frenchGas `shouldReturn` []
@@ -276,38 +285,79 @@ spec = describe "an emission that does not exist yet" $ do
             (reachIn acidification <$> announced manager "FR" (toAir "Nitrogen")) `shouldReturn` Just CountsAsZero
         announcedThenScored "FR" (toAir "Nitrogen") `shouldReturn` []
 
-    describe "names the compartments the emission would count in" $ do
+    describe "names the compartments an emission counted in nothing would count in" $ do
         let toSoil name = (toAir name){nfCompartment = Compartment Soil Nothing}
             unspecified medium = Compartment medium (Just "unspecified")
-            -- What acidification makes of it, and the compartments listed, each once checked to make it count.
-            missedIn manager flow = do
-                answer <- announced manager "FR" flow
-                forM_ (writtenAt answer) $ \there -> do
-                    moved <- announced manager "FR" flow{nfCompartment = there}
+            soil = Compartment Soil Nothing
+            -- The compartments listed for an emission nothing counts, each once checked to make it count.
+            elsewhereFrom place manager flow = do
+                answer <- announced manager place flow
+                counted answer `shouldBe` []
+                forM_ (wouldCountIn answer) $ \there -> do
+                    moved <- announced manager place flow{nfCompartment = there}
                     counted moved `shouldNotBe` []
-                pure (reachIn acidification answer, writtenAt answer)
+                pure (wouldCountIn answer)
+            elsewhere = elsewhereFrom "FR"
         it "when no loaded database holds it" $
-            withFarm (\manager -> missedIn manager (toSoil "Nickel")) `shouldReturn` (Just NoFactor, [unspecified Water])
+            withFarm (\manager -> elsewhere manager (toSoil "Nickel")) `shouldReturn` [unspecified Water]
         it "when the number alone says which substance it is" $
-            withFarm (\manager -> missedIn manager byNumberAlone{nfCompartment = Compartment Soil Nothing}) `shouldReturn` (Just NoFactor, [unspecified Air, unspecified Water])
+            withFarm (\manager -> elsewhere manager byNumberAlone{nfCompartment = soil}) `shouldReturn` [unspecified Air, unspecified Water]
         it "when a flow of the same substance is held elsewhere than the method's line" $ withFarm $ \manager -> do
             create manager "FR" (toSoil "Ammonia")
-            missedIn manager byNumberAlone{nfCompartment = Compartment Soil Nothing} `shouldReturn` (Just NoFactor, [unspecified Air, unspecified Water])
+            elsewhere manager byNumberAlone{nfCompartment = soil} `shouldReturn` [unspecified Air, unspecified Water]
+        it "when it is held where nothing counts it" $ withFarm $ \manager -> do
+            create manager "FR" byNumberAlone{nfCompartment = soil}
+            elsewhere manager byNumberAlone{nfCompartment = soil} `shouldReturn` [unspecified Air, unspecified Water]
+            -- Moved as it was asked, without its number, it would be a flow nothing knows.
+            elsewhere manager (toSoil "Unnamed liquor") `shouldReturn` []
         it "when a synonym took the method's line to another flow" $ withFarm $ \manager -> do
             create manager "FR" (toWater "Caustic soda")
-            missedIn manager (toSoil "Spent lye") `shouldReturn` (Just NoFactor, [unspecified Water])
+            elsewhere manager (toSoil "Spent lye") `shouldReturn` [unspecified Water]
+        it "when the method knows it by a synonym only" $
+            withFarm (\manager -> elsewhere manager (toSoil "Azane")) `shouldReturn` [unspecified Air]
         it "when only another sub-compartment of the same medium has a line" $
-            withFarm (\manager -> missedIn manager (toAir "Ammonia"){nfCompartment = Compartment Air (Just "indoor")}) `shouldReturn` (Just NoFactor, [unspecified Air])
+            withFarm (\manager -> elsewhere manager (toAir "Ammonia"){nfCompartment = Compartment Air (Just "indoor")}) `shouldReturn` [unspecified Air]
+        it "when the line there is written for the process's place" $ withFarm $ \manager -> do
+            elsewhereFrom "CH" manager (toSoil "Located gas") `shouldReturn` [unspecified Air]
+            elsewhereFrom "FR" manager (toSoil "Located gas") `shouldReturn` []
+        it "as if all those of the request moved together" $ withFarm $ \manager -> do
+            let listed flows = map wouldCountIn . rights <$> ask manager "FR" flows
+                fossil = (toSoil "Methane, fossil"){nfCas = Just methaneCas}
+            -- The line to water goes to the one it names, and no longer to the other by its number.
+            listed [toSoil "Ammoniacal liquor", byNumberAlone{nfCompartment = soil}] `shouldReturn` [[unspecified Water], [unspecified Air]]
+            scoringOnly manager [(factorOn "Methane, land transformation" "air" 3){mcfCAS = CasValid methaneCas}]
+            listed [fossil] `shouldReturn` [[]]
+            -- A name the registry does not know takes the line by its number, which lends it to every flow of that number.
+            listed [fossil, fossil{nfName = "Unnamed gas"}] `shouldReturn` [[unspecified Air], [unspecified Air]]
+        it "by the last number stated, when two entries are one flow" $ withFarm $ \manager -> do
+            let stating cas = byNumberAlone{nfCompartment = soil, nfCas = Just cas}
+                listed flows = map wouldCountIn . rights <$> ask manager "FR" flows
+            listed [stating ammoniaCas, stating nitrogenCas] `shouldReturn` [[], []]
+            listed [stating nitrogenCas, stating ammoniaCas] `shouldReturn` replicate 2 [unspecified Air, unspecified Water]
+        it "but none when a category counts it already" $ withFarm $ \manager -> do
+            answer <- announced manager "FR" (toAir "Azane"){nfCas = Just ammoniaCas}
+            (null (counted answer), wouldCountIn answer) `shouldBe` (False, [])
         it "but none where the lines of its number went to flows named by the method" $ withFarm $ \manager -> do
             createAll manager "FR" [toAir "Ammonia", toWater "Ammoniacal liquor"]
             forM_ [Air, Soil] $ \medium ->
-                missedIn manager byNumberAlone{nfCompartment = Compartment medium Nothing} `shouldReturn` (Just NoFactor, [])
+                elsewhere manager byNumberAlone{nfCompartment = Compartment medium Nothing} `shouldReturn` []
         it "but none where the factor is zero, by its name or its number" $ withFarm $ \manager ->
             forM_ [toSoil "Nitrogen", (toSoil "Unnamed gas"){nfCas = Just nitrogenCas}] $ \flow ->
-                missedIn manager flow `shouldReturn` (Just NoFactor, [])
+                elsewhere manager flow `shouldReturn` []
         it "but none where its unit does not reach the factor's, by its name or its number" $ withFarm $ \manager ->
             forM_ [toSoil "Heavy gas", (toSoil "Unnamed gas"){nfCas = Just heavyCas}] $ \flow ->
-                missedIn manager flow `shouldReturn` (Just NoFactor, [])
+                elsewhere manager flow `shouldReturn` []
+        it "but none where the line of its number is for another substance" $ withFarm $ \manager -> do
+            scoringOnly manager [(factorOn "Methane, land transformation" "air" 3){mcfCAS = CasValid methaneCas}]
+            forM_ [toSoil, toAir] $ \to ->
+                elsewhere manager (to "Methane, fossil"){nfCas = Just methaneCas} `shouldReturn` []
+        it "but none where the line of its number is for a family of other names" $ withFarm $ \manager -> do
+            scoringOnly manager [(factorOn "Solvent*" "air" 3){mcfCAS = CasValid heavyCas}]
+            elsewhere manager (toSoil "Unnamed gas"){nfCas = Just heavyCas} `shouldReturn` []
+        it "but none where the method takes it back" $ withFarm $ \manager -> do
+            scoringOnly manager [(factorOn "Solvent" "air" 3){mcfCAS = CasValid heavyCas}, factorOn "!Unnamed gas" "air" 1]
+            elsewhere manager (toSoil "Unnamed gas"){nfCas = Just heavyCas} `shouldReturn` []
+            elsewhere manager (toSoil "Other gas"){nfCas = Just heavyCas} `shouldReturn` [unspecified Air]
 
     describe "is about the flow already held under the same name and compartment" $ do
         it "by the database" $ withFarm $ \manager -> do
@@ -389,6 +439,22 @@ spec = describe "an emission that does not exist yet" $ do
             let twice = [byNumberAlone, byNumberAlone{nfCas = Nothing}]
             forM_ [twice, reverse twice] $ \flows ->
                 (map (fmap reaches) <$> ask manager "CH" flows) `shouldReturn` [Right alone, Right alone]
+        it "when two are one flow, each stating a number: the last one stated" $ withFarm $ \manager -> do
+            let given = [byNumberAlone{nfCas = Just nitrogenCas}, byNumberAlone]
+            answers <- rights <$> ask manager "CH" given
+            createAll manager "CH" (take 1 given)
+            giveNumbers manager (drop 1 given)
+            scored <- scores manager byNumberAlone
+            scored `shouldNotBe` []
+            map (releasedTwice . counted) answers `shouldBe` [scored, scored]
+        it "when one held by a dependency only is counted by a factor in another unit" $ withFarm $ \manager -> do
+            -- The farm's row for the kilogram is not the dependency's, which the flow names.
+            let ownKilogram = Unit{unitId = UUID.fromWords 0x4b494c4f 0 0 0, unitName = "kg", unitSymbol = "kg", unitComment = ""}
+                withOwn loaded = loaded{ldDatabase = (ldDatabase loaded){dbUnits = M.insert (unitId ownKilogram) ownKilogram (dbUnits (ldDatabase loaded))}}
+            atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust withOwn "farm")
+            scoringOnly manager [carbonDioxideIn "t" 27000]
+            factors <- togetherThenScored manager "CH" [] [heldGas, toAir "Unobtainium"]
+            map null factors `shouldBe` [False, True]
         it "when one of them is refused" $ withFarm $ \manager -> do
             answers <- ask manager "FR" [toAir "Ammonia", (toAir "Azane"){nfUnit = "kgg"}, toAir "Unobtainium"]
             map (either (const Nothing) (Just . counted)) answers `shouldBe` [Just [("Acidification", 3)], Nothing, Just []]

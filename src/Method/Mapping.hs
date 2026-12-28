@@ -101,8 +101,6 @@ module Method.Mapping (
     lendsToPackageFlow,
     definedByPackage,
     TableEntry (..),
-    CasLine (..),
-    lentByNumber,
     BuildProvenance (..),
     convertForCharacterization,
     characterizationOutcome,
@@ -124,6 +122,7 @@ module Method.Mapping (
     PlaceRead (..),
     factorsByPlace,
     locatedFactors,
+    writtenIn,
     placeChain,
     nearestPlaced,
     expandProxyEdges,
@@ -161,7 +160,7 @@ import Control.Concurrent (getNumCapabilities)
 import Control.Concurrent.Async (mapConcurrently)
 import Control.DeepSeq (NFData)
 import Control.Exception (evaluate)
-import Control.Monad (guard, mfilter, unless, when)
+import Control.Monad (guard, join, mfilter, unless, when)
 import Control.Monad.ST (runST)
 import Data.Aeson (ToJSON)
 import Data.Either (lefts, rights)
@@ -991,22 +990,6 @@ data TableEntry = TableEntry
     }
     deriving (Eq, Show)
 
--- | The line a method writes for a CAS number at one place, by what became of it.
-data CasLine
-    = -- | It matched by the number, and is lent to every flow bearing it.
-      LentByNumber !TableEntry
-    | -- | It matched no flow: one of this number, written there, would take it. Nothing reads it.
-      Unclaimed !TableEntry
-    | -- | It went to the flow it names, and no other of its number reads it.
-      TakenByName
-    deriving (Eq, Show)
-
--- | The entry the CAS bridge serves.
-lentByNumber :: CasLine -> Maybe TableEntry
-lentByNumber (LentByNumber entry) = Just entry
-lentByNumber (Unclaimed _) = Nothing
-lentByNumber TakenByName = Nothing
-
 {- | Precomputed CF lookup tables for one (database, method) pair.
 Building these from raw mappings is O(n log n) over thousands of CFs, so they
 should be computed once per method and reused across inventories.
@@ -1033,7 +1016,7 @@ data MethodTables = MethodTables
     subcompartment is keyed at the empty one: it is the substance's factor for
     every subcompartment it has no line of its own for (see 'subReadings').
     -}
-    , mtCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) CasLine)
+    , mtCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) (Maybe TableEntry))
     {- ^ (CAS, normalized medium, subcompartment) → CF, from non-regionalized
     CFs. Read-path fallback after UUID and name. Without it, a CF resolves to a
     single database flow at build time, so when many flows share one CAS in a
@@ -1041,9 +1024,9 @@ data MethodTables = MethodTables
     characterized and the rest score zero. Keyed by the CF's own CAS, medium
     and subcompartment, and read at the places an author wrote
     ('writtenReadings'): where a name would, except a resource's line at
-    @unspecified@, which only its own name reaches. A key the
-    bridge may not serve (its line matched by name, or no flow, see 'CasLine')
-    is a place the substance has a line: it is taken all the same, so the walk
+    @unspecified@, which only its own name reaches. A key with
+    no entry is a place the substance has a line the bridge may not serve (one
+    matched by name, see below): the place is taken all the same, so the walk
     stops there rather than reading the substance's line for the whole medium
     over it. Empty for methods whose CFs carry no CAS.
     -}
@@ -1740,6 +1723,27 @@ cfMediumSub cmap cf = do
     medium <- mediumKey normMedRaw
     pure (medium, Subcompartment normSub)
 
+{- | The compartments, in every medium, where these lines name a substance: by
+its name or a synonym, or by one of its CAS numbers. Which flow a line goes to
+is not looked at.
+-}
+writtenIn :: CompartmentMap -> SynonymDB -> Text -> [SR.CASNumber] -> [MethodCF] -> [VT.Compartment]
+writtenIn cmap synonyms name numbers factors =
+    [ VT.Compartment medium (if T.null sub then Nothing else Just sub)
+    | cf <- factors
+    , maybe False (`elem` numbers) (SR.validCas (mcfCAS cf)) || S.member (normalizeName (mcfFlowName cf)) (namesIn (mcfDirection cf))
+    , Just (medium, Subcompartment sub) <- [cfMediumSub cmap cf]
+    ]
+  where
+    namesIn :: FlowDirection -> S.Set Text
+    namesIn Input = drawn
+    namesIn Output = released
+    drawn, released :: S.Set Text
+    drawn = namesFrom Input
+    released = namesFrom Output
+    namesFrom :: FlowDirection -> S.Set Text
+    namesFrom direction = S.fromList (normalizeName name : synonymNames (viewFor direction synonyms) name)
+
 {- | Whether a method says what one unit of energy costs, and what it costs.
 
 The three cases are kept apart because they are three different answers to a
@@ -2063,9 +2067,10 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
             -- out. Same never-guess rule as 'agreedValue'.
             M.filterWithKey (\(casNo, medium, _) _ -> not (S.member (casNo, medium) casDiscriminated)) $
                 M.fromListWith
-                    lentFirst
-                    [ ((casNo, medium, sub), casLine cf mflow)
+                    (servedOver (preferLargerBy teCF))
+                    [ ((casNo, medium, sub), bridged)
                     | (cf, mflow) <- mappings
+                    , let bridged = entryOf cf mflow <$ mfilter (servedByCasBridge . resStrategy) mflow
                     , Just casNo <- [SR.validCas (mcfCAS cf)]
                     , Nothing <- [mcfConsumerLocation cf]
                     , (_, Nothing) <- [extractLocationSuffix (mcfFlowName cf)]
@@ -2191,21 +2196,10 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
     servedByCasBridge BySynonym = False
     servedByCasBridge ByProxy = False
 
-    casLine :: MethodCF -> Maybe Resolution -> CasLine
-    casLine cf mflow = case mflow of
-        Nothing -> Unclaimed (entryOf cf mflow)
-        Just resolution
-            | servedByCasBridge (resStrategy resolution) -> LentByNumber (entryOf cf mflow)
-            | otherwise -> TakenByName
-
-    -- At one place, a line the bridge may serve outranks one it may not, and one no flow took outranks one taken.
-    lentFirst :: CasLine -> CasLine -> CasLine
-    lentFirst (LentByNumber a) (LentByNumber b) = LentByNumber (preferLargerBy teCF a b)
-    lentFirst a@(LentByNumber _) _ = a
-    lentFirst _ b@(LentByNumber _) = b
-    lentFirst (Unclaimed a) (Unclaimed b) = Unclaimed (preferLargerBy teCF a b)
-    lentFirst a@(Unclaimed _) TakenByName = a
-    lentFirst TakenByName b = b
+    -- A line the bridge may serve outranks one it may not, at one place.
+    servedOver :: (a -> a -> a) -> Maybe a -> Maybe a -> Maybe a
+    servedOver pick (Just a) (Just b) = Just (pick a b)
+    servedOver _ a b = a <|> b
 
     ifAbsent :: M.Map (Medium, Subcompartment) Subcompartment
     ifAbsent = ifAbsentInForce cmap vocabulary
@@ -3345,7 +3339,7 @@ cascadeTrail unitDB tables flowDB fid =
 
         casOutcome = case SR.validCas (bfCAS flow) of
             Nothing -> RungNotApplicable
-            Just casNo -> lend (lentByNumber =<< firstWritten (\sub -> at casNo sub (mtCasCF tables)))
+            Just casNo -> lend (join (firstWritten (\sub -> at casNo sub (mtCasCF tables))))
 
         -- A method collection that writes "Water, river, RER" in one category
         -- and only "Water, river" in another has said the regional flow counts
@@ -4553,7 +4547,7 @@ siblingLines unitConfig unitDB tables flow =
 
         written =
             [(sub, e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
-                ++ [(sub, e) | c <- cas, ((_, _, sub), LentByNumber e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` readsAt (Just ByCAS)]
+                ++ [(sub, e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` readsAt (Just ByCAS)]
 
     (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
     -- The places the flow reads a line at, by how the line was attached: the

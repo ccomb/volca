@@ -18,7 +18,7 @@ import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
 import Method.Explain (CFExplanation (..), CFResolution (..), explainFlowCF)
-import Method.Mapping (CasLine (..), MapContext (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
+import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
 import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..))
 import SubstanceRegistry (CASNumber, readCas, validCas)
 import SynonymDB (SynonymDB, buildFromCSV, normalizeName)
@@ -122,7 +122,7 @@ factorOf tables f = cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f)
 -- | The water factors the CAS bridges would lend, worldwide and by region.
 bridgedWater :: MethodTables -> [CASNumber]
 bridgedWater tables =
-    [cas | ((cas, _, _), LentByNumber _) <- M.toList (mtCasCF tables), cas == water']
+    [cas | ((cas, _, _), Just _) <- M.toList (mtCasCF tables), cas == water']
         ++ [cas | ((cas, _, _), located) <- M.toList (mtRegionalCasCF tables), cas == water', not (M.null located)]
   where
     water' = casNumber "7732-18-5"

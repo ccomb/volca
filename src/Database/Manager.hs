@@ -224,7 +224,6 @@ import Control.Concurrent.Async (mapConcurrently, mapConcurrently_)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.QSem (QSem, newQSem)
 import Control.Concurrent.STM
-import Control.DeepSeq (force)
 import Control.Exception (IOException, SomeException, try)
 import qualified Control.Exception
 import Control.Lens ((&), (?~))
@@ -329,6 +328,7 @@ import Method.Mapping (
     statedPlacesUnnamed,
     synonymLines,
     withSynonymNames,
+    writtenIn,
     zeroedMatchedCFs,
  )
 import Method.Types (
@@ -359,7 +359,7 @@ import qualified Search.BM25 as BM25
 import Servant.API (FromHttpApiData)
 import SharedSolver (SharedSolver, correctedFor, createSharedSolver)
 import qualified SharedSolver
-import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, edgesWithoutEffect, parseSubstanceEdges)
+import SubstanceRegistry (CASNumber, Cas (..), NormName (..), SubstanceEdge, casBindingsFromEdges, casText, edgesWithoutEffect, parseSubstanceEdges, validCas)
 import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB (..), buildFromCSV, emptySynonymDB, loadFromCSVFileWithCache, mergeSynonymDBs, normalizeName, reopenedBridges, synonymCount, uncoveredUnitSuffixes)
 import Types (
     Activity,
@@ -5236,8 +5236,10 @@ data AnnouncedFlow = AnnouncedFlow
 data CollectionReach = CollectionReach
     { crCollection :: !CollectionName
     , crMethods :: ![MethodReach]
-    , crWrittenIn :: ![VT.Compartment]
-    -- ^ Where a method of the collection would count this substance ('Explain.writtenIn').
+    , crWouldCountIn :: ![VT.Compartment]
+    {- ^ For an emission no category counts, the other compartments where at
+    least one would. Empty as soon as one counts it where it is.
+    -}
     }
 
 data MethodReach = MethodReach
@@ -5260,6 +5262,15 @@ and says nothing in the log. When the database or a dependency holds them all,
 the tables scoring keeps answer, built, kept and said in the log if they were
 not yet; they read the synonyms the database was loaded with, where a write
 reads those of now.
+
+The flows no category of a collection counts are then matched once more, as
+they were asked but for the compartment, in each one the collection names them
+in ('writtenIn'). They are matched there all at once, with the others of the
+request: the answer is for all of them moved. Two that share a CAS number can
+then change each other's list. A line that names the first goes to it, and its
+compartment is missing from the list of the second. A line the first may not
+take by the number, being for another substance, is lent to it once the second
+has taken it, and its compartment is on both lists.
 -}
 announceFlows :: DatabaseManager -> LoadedDatabase -> Announcement -> IO (Either Text [Either Text AnnouncedFlow])
 announceFlows manager loaded asked = do
@@ -5267,23 +5278,50 @@ announceFlows manager loaded asked = do
     -- Read once: the flows are judged and matched among the same databases.
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     unitConfig <- getMergedUnitConfig manager
+    synonyms <- getMergedSynonymDB manager
+    cmap <- getMergedCompartmentMap manager
     let db = ldDatabase loaded
         ctx = withStatedUnits (map nfUnit (anFlows asked)) (editingContext unitConfig db (loadedDependencies loadedDbs db))
         judged = map (flowNamed ctx) (anFlows asked)
         flows = flowsWritten (rights judged)
         units = M.unions (map dbUnits (acDb ctx : metadataSources dbName loadedDbs))
         reading = Explain.PlaceReading{Explain.prUnits = unitConfig, Explain.prUnitDB = units, Explain.prHierarchy = dmLocationHierarchy manager, Explain.prPlace = place}
+
+        -- The tables over the database as a write of these flows would leave it.
+        tablesWith :: BioFlowDB -> CollectionName -> Method -> IO MethodTables
+        tablesWith added =
+            let written = withFlows added (acDb ctx){dbSynonymDB = Just synonyms}
+                closure = flowClosure written (dependencyClosure loadedDbs dbName)
+             in \collection -> tablesKeptNowhere manager MatchBasis{mbCollection = collection, mbDatabase = written, mbClosure = closure, mbFlows = added, mbUnits = units}
+
+        tablesNow :: CollectionName -> Method -> IO MethodTables
+        tablesNow
+            | all alreadyHeld (rights judged) = \collection -> mapMethodToTablesCached manager dbName collection db
+            | otherwise = tablesWith flows
+
+        -- A flow as it was asked but for the compartment, in each other one the collection names it in.
+        movesIn :: MethodCollection -> NewFlow -> BiosphereFlow -> [Move]
+        movesIn collection new flow =
+            [ Move{mvFrom = bfId flow, mvTo = there, mvFlow = moved}
+            | there <- nubOrd (writtenIn cmap synonyms (nfName new) (catMaybes [validCas (bfCAS flow), nfCas new]) (concatMap methodFactors (mcMethods collection)))
+            , Right moved <- [flowNamed ctx new{nfCompartment = there}]
+            , bfId (flowOf moved) /= bfId flow
+            ]
+
+        reachesIn :: (Text, MethodCollection) -> IO CollectionReaches
+        reachesIn (name, collection) = do
+            here <- flowsReached reading (tablesNow (CollectionName name)) flows collection
+            let moves = concat [movesIn collection (numberedAs written new) flow | (new, Right named) <- zip (anFlows asked) judged, let written = asWritten flows named, let flow = flowOf written, not (countedAmong here (bfId flow))]
+                moved = M.union flows (flowsWritten (map mvFlow moves))
+            there <- if null moves then pure [] else flowsReached reading (tablesWith moved (CollectionName name)) moved collection
+            pure
+                CollectionReaches
+                    { csName = CollectionName name
+                    , csHere = here
+                    , csElsewhere = groupInOrder [(mvFrom move, mvTo move) | move <- moves, countedAmong there (bfId (flowOf (mvFlow move)))]
+                    }
     forM (loadedCollectionsNamed (anCollection asked) methods) $ \collections -> do
-        tablesFor <-
-            if all alreadyHeld (rights judged)
-                then pure (\collection -> mapMethodToTablesCached manager dbName collection db)
-                else do
-                    synonyms <- getMergedSynonymDB manager
-                    let written = withFlows flows (acDb ctx){dbSynonymDB = Just synonyms}
-                        closure = flowClosure written (dependencyClosure loadedDbs dbName)
-                    pure $ \collection ->
-                        tablesKeptNowhere manager MatchBasis{mbCollection = collection, mbDatabase = written, mbClosure = closure, mbFlows = flows, mbUnits = units}
-        reaches <- mapM (collectionReaches reading tablesFor flows) (if M.null flows then [] else collections)
+        reaches <- mapM reachesIn (if M.null flows then [] else collections)
         pure [named >>= announcedIn reaches . asWritten flows | named <- judged]
   where
     dbName :: Text
@@ -5297,39 +5335,53 @@ announceFlows manager loaded asked = do
     alreadyHeld (Held _) = True
     alreadyHeld (Introduced _ _) = False
 
-    announcedIn :: [(CollectionName, [(Method, FlowsReached)])] -> NamedFlow -> Either Text AnnouncedFlow
-    announcedIn reaches named = AnnouncedFlow named <$> mapM (uncurry (collectionReach (flowOf named))) reaches
+    -- With the CAS number the other entries of the same new flow leave it; a held flow's is not the write's to give.
+    numberedAs :: NamedFlow -> NewFlow -> NewFlow
+    numberedAs (Held _) new = new
+    numberedAs (Introduced flow _) new = new{nfCas = validCas (bfCAS flow)}
 
-    collectionReach :: BiosphereFlow -> CollectionName -> [(Method, FlowsReached)] -> Either Text CollectionReach
-    collectionReach flow collection byMethod = do
-        found <- forM byMethod $ \(method, reached) -> maybe (Left (changedMeanwhile flow)) (Right . (,) method) (M.lookup (bfId flow) reached)
-        pure
-            CollectionReach
-                { crCollection = collection
-                , crMethods = [MethodReach method reach | (method, (reach, _)) <- found]
-                , crWrittenIn = nubOrd (concat [written | (_, (_, written)) <- found])
-                }
+    countedAmong :: FlowsReached -> UUID -> Bool
+    countedAmong reached fid = not (null [() | (_, byFlow) <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
+
+    announcedIn :: [CollectionReaches] -> NamedFlow -> Either Text AnnouncedFlow
+    announcedIn reaches named = AnnouncedFlow named <$> mapM (collectionReach (flowOf named)) reaches
+
+    collectionReach :: BiosphereFlow -> CollectionReaches -> Either Text CollectionReach
+    collectionReach flow reaches = do
+        found <- forM (csHere reaches) $ \(method, byFlow) -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach method) (M.lookup (bfId flow) byFlow)
+        pure CollectionReach{crCollection = csName reaches, crMethods = found, crWouldCountIn = nubOrd (foldMap toList (M.lookup (bfId flow) (csElsewhere reaches)))}
 
     changedMeanwhile :: BiosphereFlow -> Text
     changedMeanwhile flow =
         "the loaded databases changed while \"" <> bfName flow <> "\" was looked up, so the impact categories were read without it; ask again"
 
--- | What a method makes of each flow its tables were read with, and where it would count it.
-type FlowsReached = Map UUID (Explain.CategoryReach, [VT.Compartment])
+-- | What each method of a collection makes of each flow its tables were read with.
+type FlowsReached = [(Method, Map UUID Explain.CategoryReach)]
 
--- | Every method of a collection, with what it makes of these flows.
-collectionReaches :: Explain.PlaceReading -> (CollectionName -> Method -> IO MethodTables) -> BioFlowDB -> (Text, MethodCollection) -> IO (CollectionName, [(Method, FlowsReached)])
-collectionReaches reading tablesFor flows (name, collection) =
-    (,) (CollectionName name) <$> acrossCapabilities (\method -> (,) method <$> flowsReached method) (mcMethods collection)
+-- | An emission put in another compartment than its own.
+data Move = Move
+    { mvFrom :: !UUID
+    -- ^ The flow where it was asked.
+    , mvTo :: !VT.Compartment
+    , mvFlow :: !NamedFlow
+    }
+
+-- | What a collection makes of the flows of a request, and where it would count those it does not.
+data CollectionReaches = CollectionReaches
+    { csName :: !CollectionName
+    , csHere :: !FlowsReached
+    , csElsewhere :: !(Map UUID (NonEmpty VT.Compartment))
+    }
+
+flowsReached :: Explain.PlaceReading -> (Method -> IO MethodTables) -> BioFlowDB -> MethodCollection -> IO FlowsReached
+flowsReached reading tablesOf flows collection =
+    acrossCapabilities (\method -> (,) method <$> reachedBy method) (mcMethods collection)
   where
-    flowsReached :: Method -> IO FlowsReached
-    flowsReached method = do
-        tables <- tablesFor (CollectionName name) method
-        forM (M.restrictKeys flows (mtJudged tables)) $ \flow -> do
-            -- Forced, or the answer holds the tables of every method until it is read.
-            reach <- Control.Exception.evaluate (Explain.reachAt reading tables flow)
-            written <- Control.Exception.evaluate (force (Explain.writtenIn reading tables flow))
-            pure (reach, written)
+    reachedBy :: Method -> IO (Map UUID Explain.CategoryReach)
+    reachedBy method = do
+        tables <- tablesOf method
+        -- Forced, or the answer holds the tables of every method until it is read.
+        mapM (Control.Exception.evaluate . Explain.reachAt reading tables) (M.restrictKeys flows (mtJudged tables))
 
 -- | The tables of a method over a basis no cache may hold.
 tablesKeptNowhere :: DatabaseManager -> MatchBasis -> Method -> IO MethodTables

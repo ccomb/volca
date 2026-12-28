@@ -564,8 +564,8 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
                         }
             mappings <- mapMethodFlows ctx acrMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
-            fmap (fmap teCF . lentByNumber) (M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
-            fmap (fmap teCF . lentByNumber) (M.lookup (casNumber acrCAS, Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
+            fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
 
         it "reaches an urban flow with the line for the whole medium, not the indoor one" $ do
             mappings <- mapMethodFlows acrCtx acrMethod
