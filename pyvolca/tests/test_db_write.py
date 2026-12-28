@@ -23,6 +23,7 @@ from volca.types import (
     BioExchange,
     ExchangeSelector,
     SetAmount,
+    SetComment,
     SetFormula,
     SetParameter,
     SetDryMass,
@@ -932,6 +933,32 @@ class TestEditExchanges:
         _version_ok(session, wire=72)
         with pytest.raises(VolcaError, match="wire revision >= 73"):
             client.edit_exchanges("a_b", remove_parameters=["old"])
+        session.post.assert_not_called()
+
+    def test_comments_travel_only_when_stated(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=162)
+        _ok(session, {"removed": [], "amountsSet": [], "added": 0, "commentsSet": [1, 1], "transient": False, "warnings": []})
+        client.edit_exchanges(
+            "a_b",
+            set_comments=[
+                SetComment(ExchangeSelector.input_from("c_d"), "page 9"),
+                SetComment(ExchangeSelector.biosphere_flow("f-1"), None),
+            ],
+        )
+        # A null comment takes the line's comment away, so it is sent, not dropped.
+        assert session.post.call_args[1]["json"]["setComments"] == [
+            {"select": {"kind": "input", "provider": "c_d"}, "comment": "page 9"},
+            {"select": {"kind": "biosphere", "flow": "f-1"}, "comment": None},
+        ]
+        client.edit_exchanges("a_b", name="milk")
+        assert "setComments" not in session.post.call_args[1]["json"]
+
+    def test_comments_never_sent_to_an_engine_that_cannot_write_them(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=161)
+        with pytest.raises(VolcaError, match="wire revision >= 162"):
+            client.edit_exchanges("a_b", set_comments=[SetComment(ExchangeSelector.input_from("c_d"), "page 9")])
         session.post.assert_not_called()
 
     def test_prices_travel_only_when_stated(self, mocked_client):

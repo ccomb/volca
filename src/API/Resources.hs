@@ -2093,6 +2093,7 @@ params r = case r of
         , Param "set_dry_masses" "array" Optional "Product dry masses, for the dry mass key: {product, dryMass}, product as in set_prices, dryMass {amount, unit} per unit of product in a mass unit, or null to remove."
         , Param "set_wet_masses" "array" Optional "Product wet masses, for the wet mass key: {product, wetMass}, as set_dry_masses. On a product in litres or cubic metres it is the density, multiplied by the line's amount, which alone cannot be weighed."
         , Param "set_suppliers" "array" Optional "Inputs to move to another supplier, linked or not: {select: {kind: \"input\", provider|flow, location?}, provider}, provider the new supplier's process_id here or in a dependency. The line keeps amount, unit, formula, comment, pedigree."
+        , Param "set_comments" "array" Optional "Comments to write on lines already there, e.g. where a figure comes from: {select: {kind, provider|flow, location?}, comment}; null takes the comment away. Refused when the selector names lines whose comments differ."
         , Param "remove_parameters" "array" Optional "Process parameters to remove, once the formulas set here no longer read them. Refused while a formula reads one the database does not define."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
@@ -2107,7 +2108,7 @@ params r = case r of
         ]
     EditActivities ->
         [ pDatabase
-        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, remove_parameters), each as edit_exchanges reads it."
+        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, set_comments, remove_parameters), each as edit_exchanges reads it."
         , Param "note" "string" Optional "Why, in a sentence, for every process edited. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

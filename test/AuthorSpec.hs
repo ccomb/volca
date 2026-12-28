@@ -44,6 +44,7 @@ import Database.Author (
     applyExchangeEdits,
     authoredActivityUUID,
     authoredProductUUID,
+    describeSelector,
     editingContext,
     lineSelector,
     nameAdded,
@@ -91,6 +92,7 @@ import Types (
     activityReferenceShare,
     dbActivityCount,
     exchangeAmount,
+    exchangeComment,
     exchangeSpread,
     exchanges,
     findProcessId,
@@ -934,6 +936,76 @@ spec = do
 
                 it "refuses a supplier the database does not hold" $
                     editRefused "input from" [SetSupplier (SelectInput supplierPid) (UUID.toText (mkUUID 997))]
+
+            describe "the comment of a line" $ do
+                -- A field using one line of diesel and two of a same fertiliser,
+                -- beside the lines of the cheese, one emission among them.
+                let field fertiliserComments =
+                        importedActivity
+                            { activityLines =
+                                packExchanges $
+                                    filter ((/= Just "second compartment") . exchangeComment) (exchanges importedActivity)
+                                        <> (boughtFrom dieselId Nothing : map (boughtFrom fertiliserId) fertiliserComments)
+                            }
+                    boughtFrom supplier comment = (unlinkedMilk "FR" 2){techActivityLinkId = Just supplier, techComment = comment}
+                    dieselId = mkUUID 701
+                    fertiliserId = mkUUID 702
+                    fromSupplier supplier = SelectInput (UUID.toText supplier <> "_" <> UUID.toText supplierProdId)
+                    diesel = fromSupplier dieselId
+                    fertiliser = fromSupplier fertiliserId
+                    commenting act edits = applyExchangeEdits (contextOf fixtureDb) edits act
+                    commented act edits = case commenting act edits of
+                        Left errs -> fail ("applyExchangeEdits: " <> show errs)
+                        Right edited -> pure edited
+                    linesOf = exchanges . eaActivity
+                    uncommented ex = case ex of
+                        TechnosphereExchange{} -> ex{techComment = Nothing}
+                        BiosphereExchange{} -> ex{bioComment = Nothing}
+                        WasteExchange{} -> ex{waComment = Nothing}
+
+                it "is written on an input, a waste or an emission, and nothing else moves" $ do
+                    let before = field []
+                        writes selector = do
+                            edited <- commented before [SetComment selector (Just "page 9")]
+                            eaMatched edited `shouldBe` [1]
+                            map exchangeComment (linesOf edited)
+                                `shouldBe` [if lineSelector ex == Just selector then Just "page 9" else exchangeComment ex | ex <- exchanges before]
+                            map uncommented (linesOf edited) `shouldBe` map uncommented (exchanges before)
+                            activityFacts (eaActivity edited) `shouldBe` activityFacts before
+                    mapM_ writes [diesel, SelectWaste treatPid, SelectBiosphere co2Id]
+
+                it "is taken away by none, and by a blank text" $ do
+                    -- The milk reads "milk in" before; the diesel has no comment.
+                    byNone <- commented (field []) [SetComment (SelectInput supplierPid) Nothing]
+                    byBlank <- commented (field []) [SetComment (SelectInput supplierPid) (Just "   ")]
+                    linesOf byNone `shouldBe` linesOf byBlank
+                    map techComment (inputsOf (eaActivity byNone)) `shouldBe` [Nothing, Nothing]
+
+                it "goes on every line one supplier has, when they all said the same" $ do
+                    edited <- commented (field [Nothing, Nothing]) [SetComment fertiliser (Just "page 9")]
+                    eaMatched edited `shouldBe` [2]
+                    [techComment ex | ex <- inputsOf (eaActivity edited), techActivityLinkId ex == Just fertiliserId]
+                        `shouldBe` [Just "page 9", Just "page 9"]
+
+                it "is refused when those lines say different things, a line without a comment being different from one that has one, and a removal being refused too" $ do
+                    let refusal comments comment = either id (const []) (commenting (field comments) [SetComment fertiliser comment])
+                        different said =
+                            [ describeSelector fertiliser
+                                <> ": its "
+                                <> T.pack (show (length said))
+                                <> " lines have different comments: "
+                                <> T.intercalate ", " said
+                                <> ". Writing one would erase the other. Remove these lines, which takes their formulas and distributions along, and add each again with its own."
+                            ]
+                    refusal [Just "page 9", Nothing] (Just "page 12") `shouldBe` different ["\"page 9\"", "none"]
+                    refusal [Just "page 9", Nothing] Nothing `shouldBe` different ["\"page 9\"", "none"]
+                    refusal [Just "page 9", Just "page 12"] (Just "page 9") `shouldBe` different ["\"page 9\"", "\"page 12\""]
+
+                it "is refused for a line that is not there, as an amount is" $ do
+                    let absent = SelectBiosphere (mkUUID 998)
+                        refusal edit = either id (const []) (commenting (field []) [edit])
+                    refusal (SetComment absent (Just "page 9")) `shouldBe` refusal (SetAmount absent 1 FromCall KeepSpread)
+                    refusal (SetComment absent (Just "page 9")) `shouldSatisfy` any (isInfixOf "matches no exchange")
 
             it "refuses a provider that is not a process id" $
                 -- Otherwise "matches nothing" would send the author looking for

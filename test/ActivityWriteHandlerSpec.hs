@@ -21,6 +21,7 @@ import Data.Aeson (Value (..), decode, eitherDecode, encode, object, toJSON, (.=
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
+import Data.Foldable (toList)
 import Data.List (find, isInfixOf, sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
@@ -30,7 +31,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Servant (ServerError, errBody, errHTTPCode, getResponse, runHandler)
 import SubstanceRegistry (Cas (..), readCas)
-import System.Directory (createDirectoryIfMissing)
+import System.Directory (createDirectory, createDirectoryIfMissing)
 import System.FilePath ((</>))
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -40,7 +41,10 @@ import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
 import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
 
 import API.MCP (callTool, noRequestId)
+import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, getActivityInfo)
 import API.Types (
+    ActivityForAPI (..),
+    ActivityInfo (..),
     ActivityInput (..),
     ActivityWriteRequest (..),
     ActivityWriteResponse (..),
@@ -51,7 +55,11 @@ import API.Types (
     ExchangeEditRequest (..),
     ExchangeEditResponse (..),
     ExchangeSelectorAPI (..),
+    ExchangeWithUnit (..),
+    LCIABatchResult (..),
+    LCIAResult (..),
     SetAmountAPI (..),
+    SetCommentAPI (..),
     SetDryMassAPI (..),
     SetPriceAPI (..),
     SetSupplierAPI (..),
@@ -59,13 +67,16 @@ import API.Types (
     TechInputAPI (..),
     toExchangeEdits,
  )
-import App.Env (AppEnv (..), runApp)
+import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Data.JournalFile (Author (..), journalPath, sourceFrom)
 import Database (buildDatabaseWithMatrices)
 import Database.Crate (Opened (..), openPackage, saveWork)
-import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), databaseModification, editHome, getDatabase, initDatabaseManager)
-import Database.Upload (DatabaseFormat (..))
+import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
+import Database.Upload (DatabaseFormat (..), extractArchiveFile)
+import Method.Mapping (LongTermMode (..))
+import Method.Types (Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
+import qualified Method.Types as MT
 import Service (qualityRatingForAPI)
 import SharedSolver (createSharedSolver)
 import TestHelpers (drained, withDataDirAt)
@@ -100,6 +111,7 @@ import Types (
     Uncertainty (..),
     Unit (..),
     dbActivityCount,
+    exchangeComment,
     exchanges,
     gradeFromHalves,
     noDates,
@@ -584,6 +596,7 @@ noEdits =
         , eerSetDryMasses = []
         , eerSetWetMasses = []
         , eerSetSuppliers = []
+        , eerSetComments = []
         , eerRemoveParameters = []
         , eerNote = Nothing
         , eerSource = Nothing
@@ -628,6 +641,57 @@ documentingSpec = describe "documenting the changes made to a database" $ do
             void (edit env "authored" supplierPid (setCo2 4 Nothing))
             fmap (map dheBy) <$> runHandler (runApp env (databaseHistoryHandler "authored"))
                 `shouldReturn` Right [Just "ana", Nothing]
+
+    describe "the comment of a line" $ do
+        let milk = object ["kind" .= ("input" :: Text), "provider" .= supplierPid]
+            carbonDioxide = object ["kind" .= ("biosphere" :: Text), "flow" .= co2Id]
+            commenting select comment = requestOf (object ["setComments" .= [object ["select" .= select, "comment" .= (comment :: Text)]]])
+            requestOf = either fail pure . eitherDecode . encode
+            commentsShown env dbName processId = do
+                shown <- answered env (getActivityInfo dbName processId)
+                pure [exchangeComment (ewuExchange line) | line <- pfaExchanges (piActivity shown)]
+
+        it "is written on a line already there, counted, shown when the process is read again, and told in the history" $
+            withWritableDb $ \env -> do
+                void (create env "authored" [cheese])
+                res <- edit env "authored" (keyOf cheese) =<< commenting milk "page 9"
+                either (expectationFailure . showErr) ((`shouldBe` [1]) . eepCommentsSet) res
+                commentsShown env "authored" (keyOf cheese) `shouldReturn` [Nothing, Just "page 9"]
+                lastDetails <- fmap (map snd . drop 1) <$> history env
+                lastDetails `shouldBe` Right [["Input from \"milk production\" (FR): comment set to \"page 9\""]]
+
+        it "is taken away by a comment left out, null or blank, the history saying so" $ do
+            let taken = map (fmap scmComment . eerSetComments) . toList . (decode :: BSL.ByteString -> Maybe ExchangeEditRequest)
+            taken "{\"setComments\":[{\"select\":{\"kind\":\"input\",\"provider\":\"a_b\"}},{\"select\":{\"kind\":\"input\",\"provider\":\"a_b\"},\"comment\":null}]}" `shouldBe` [[Nothing, Nothing]]
+            withWritableDb $ \env -> do
+                void (edit env "authored" supplierPid =<< commenting carbonDioxide "   ")
+                history env `shouldReturn` Right [(Nothing, ["Flow \"Carbon dioxide\": comment removed"])]
+
+        it "leaves a process typed in scoring as the same process loaded from a file, its comments kept" $
+            withWritableDb $ \env -> do
+                let typedIn = cheese{aiBiosphere = [emission{beFlow = Just (UUID.toText co2Id), beCompartment = Nothing, beUnit = Nothing}, emission{beName = Just "Methane"}]}
+                    manager = aeDbManager env
+                    scores dbName = map lrScore . lbrResults <$> answered env (activityLCIABatchH dbName (keyOf typedIn) (CollectionName "two") (PanelAsk Nothing IncludeLongTerm WithoutLines Nothing))
+                atomically $ modifyTVar' (dmLoadedMethods manager) (M.insert "two" twoCategories)
+                void (create env "authored" [typedIn])
+                void (edit env "authored" (keyOf typedIn) =<< commenting milk "page 9")
+                void (edit env "authored" (keyOf typedIn) =<< commenting carbonDioxide "measured on site")
+                exported <- either (fail . showErr) (pure . getResponse) =<< export env Nothing
+                withSystemTempDirectory "loaded-again" $ \dir -> do
+                    BSL.writeFile (dir </> "export.zip") exported
+                    createDirectory (dir </> "files")
+                    extractArchiveFile (dir </> "export.zip") (dir </> "files") `shouldReturn` Right ()
+                    addDatabase manager (uploadedConfig "again" (dir </> "files"))
+                    loadDatabase manager "again" >>= either (fail . T.unpack) (const (pure ()))
+                    typedScores <- scores "authored"
+                    loadedScores <- scores "again"
+                    length typedScores `shouldBe` 2
+                    typedScores `shouldSatisfy` all (> 0)
+                    and (zipWith (\a b -> abs (a - b) <= 1e-9 * abs a) typedScores loadedScores) `shouldBe` True
+                    length loadedScores `shouldBe` 2
+                    typedComments <- commentsShown env "authored" (keyOf typedIn)
+                    typedComments `shouldMatchList` [Nothing, Just "page 9", Just "measured on site", Nothing]
+                    commentsShown env "again" (keyOf typedIn) >>= (`shouldMatchList` typedComments)
 
     describe "what a change came through and where its figures come from" $ do
         let camplone = either (const Nothing) Just (sourceFrom "Camplone 2025" (Just 7) (Just "63 kg N/ha"))
@@ -798,6 +862,26 @@ documentingSpec = describe "documenting the changes made to a database" $ do
         withWritableDb $ \env -> do
             plain <- export env (Just False)
             either (Just . errHTTPCode) (const Nothing) plain `shouldBe` Nothing
+
+-- | What a handler answers, a refusal failing the test.
+answered :: AppEnv -> AppM a -> IO a
+answered env handler = runHandler (runApp env handler) >>= either (fail . showErr) pure
+
+-- | Two impact categories, which the carbon dioxide and the methane of a process both count in.
+twoCategories :: MethodCollection
+twoCategories = MethodCollection [category 1 "Climate change" 1 28, category 2 "Ozone formation" 0.001 0.01] [] [] noFlowUnits noPackageFlows
+  where
+    category n name carbonDioxide methane =
+        Method
+            { methodId = mkUUID n
+            , methodName = name
+            , methodDescription = Nothing
+            , methodUnit = "kg eq"
+            , methodCategory = name
+            , methodMethodology = Nothing
+            , methodFactors = [factor "Carbon dioxide" carbonDioxide, factor "Methane" methane]
+            }
+    factor substance value = MethodCF (mkUUID 0) substance MT.Output value (Just (MT.Compartment "air" "unspecified" "")) CasAbsent "kg" Nothing
 
 bodyOf :: ServerError -> String
 bodyOf = BSL.unpack . errBody

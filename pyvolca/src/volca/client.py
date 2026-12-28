@@ -127,6 +127,7 @@ from .types import (
     SetFormula,
     SetDryMass,
     SetSupplier,
+    SetComment,
     SetWetMass,
     ActivityEdit,
     SetPrice,
@@ -1498,6 +1499,7 @@ class Client:
         set_dry_masses: Sequence[SetDryMass] = (),
         set_wet_masses: Sequence[SetWetMass] = (),
         set_suppliers: Sequence[SetSupplier] = (),
+        set_comments: Sequence[SetComment] = (),
         remove_parameters: Sequence[str] = (),
         set_documentation: Mapping[str, str | None] | None = None,
         set_classifications: Mapping[str, str | None] | None = None,
@@ -1558,6 +1560,11 @@ class Client:
         its amount, unit, formula, comment, pedigree and place, and
         ``suppliersSet`` counts the lines moved. Needs wire revision 108.
 
+        ``set_comments`` writes the comment of lines already there, to say for
+        instance where a figure comes from, or takes it away with ``None``;
+        ``commentsSet`` counts the lines reached. Lines one selector names are
+        refused when their comments differ. Needs wire revision 162.
+
         ``set_documentation``, ``set_classifications``, ``set_dates`` and
         ``set_edition`` each map a name to its value, or to ``None`` to erase
         it; what they do not name stays::
@@ -1614,6 +1621,7 @@ class Client:
             set_dry_masses=set_dry_masses,
             set_wet_masses=set_wet_masses,
             set_suppliers=set_suppliers,
+            set_comments=set_comments,
             remove_parameters=remove_parameters,
             set_documentation=set_documentation or {},
             set_classifications=set_classifications or {},
@@ -1747,6 +1755,8 @@ class Client:
             self._require_wire(89, f"{feature}(set_wet_masses=)", engine_hint="0.16.1")
         if edit.set_suppliers:
             self._require_wire(108, f"{feature}(set_suppliers=)", engine_hint="0.17.0")
+        if edit.set_comments:
+            self._require_wire(162, f"{feature}(set_comments=)", engine_hint="0.22.0")
         if any(a.spread is not None or a.remove_spread for a in edit.set_amounts) or any(
             line.spread is not None for line in [*edit.add_inputs, *edit.add_biosphere, *edit.add_waste_outputs]
         ):

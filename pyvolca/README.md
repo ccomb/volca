@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 161** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 162** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -1039,7 +1039,7 @@ carries. Needs wire revision 79.
 "page": 7, "passage": ...}`` (page and passage are optional): it is
 kept beside the reason. Needs wire revision 111.
 
-##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), remove_parameters: Sequence[str] = (), set_documentation: Mapping[str, str | None] | None = None, set_classifications: Mapping[str, str | None] | None = None, set_dates: Mapping[str, date | str | None] | None = None, set_edition: Mapping[str, str | int | None] | None = None, set_quality_rating: Mapping[str, str | float | None] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+##### `Client.edit_exchanges(process_id: str, *, remove: Sequence[ExchangeSelector] = (), set_amounts: Sequence[SetAmount] = (), add_inputs: Sequence[TechInput] = (), add_biosphere: Sequence[BioExchange] = (), add_waste_outputs: Sequence[WasteOutput] = (), name: str | None = None, location: str | None = None, description: list[str] | None = None, set_parameters: Sequence[SetParameter] = (), set_formulas: Sequence[SetFormula] = (), set_prices: Sequence[SetPrice] = (), set_dry_masses: Sequence[SetDryMass] = (), set_wet_masses: Sequence[SetWetMass] = (), set_suppliers: Sequence[SetSupplier] = (), set_comments: Sequence[SetComment] = (), remove_parameters: Sequence[str] = (), set_documentation: Mapping[str, str | None] | None = None, set_classifications: Mapping[str, str | None] | None = None, set_dates: Mapping[str, date | str | None] | None = None, set_edition: Mapping[str, str | int | None] | None = None, set_quality_rating: Mapping[str, str | float | None] | None = None, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
 
 Change what one activity consumes and emits, its texts or its parameters, keeping the activity.
 
@@ -1090,6 +1090,11 @@ those lines by ``position``, with the amount moved ``from`` and ``to``.
 or a dependency, and links an input that named none: each line keeps
 its amount, unit, formula, comment, pedigree and place, and
 ``suppliersSet`` counts the lines moved. Needs wire revision 108.
+
+``set_comments`` writes the comment of lines already there, to say for
+instance where a figure comes from, or takes it away with ``None``;
+``commentsSet`` counts the lines reached. Lines one selector names are
+refused when their comments differ. Needs wire revision 162.
 
 ``set_documentation``, ``set_classifications``, ``set_dates`` and
 ``set_edition`` each map a name to its value, or to ``None`` to erase
@@ -5403,6 +5408,16 @@ keeps its amount, unit, formula, comment and pedigree.
 | `select` | `ExchangeSelector` | _required_ |
 | `provider` | `str` | _required_ |
 
+### `SetComment`
+
+The lines to give a comment, in place of the one they have, or ``None``
+to take it away. Refused when the lines have different comments.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `select` | `ExchangeSelector` | _required_ |
+| `comment` | `str \| None` | _required_ |
+
 ### `SetWetMass`
 
 The wet mass of one unit of a product output, named by its flow id:
@@ -5441,6 +5456,7 @@ whole change, so it is not here.
 | `set_dry_masses` | `collections.abc.Sequence[SetDryMass]` | () |
 | `set_wet_masses` | `collections.abc.Sequence[SetWetMass]` | () |
 | `set_suppliers` | `collections.abc.Sequence[SetSupplier]` | () |
+| `set_comments` | `collections.abc.Sequence[SetComment]` | () |
 | `remove_parameters` | `collections.abc.Sequence[str]` | () |
 | `set_documentation` | `Mapping[str, str \| None]` | dict() |
 | `set_classifications` | `Mapping[str, str \| None]` | dict() |

@@ -189,6 +189,7 @@ mutatingHandlers =
             , eerSetDryMasses = []
             , eerSetWetMasses = []
             , eerSetSuppliers = []
+            , eerSetComments = []
             , eerRemoveParameters = []
             , eerNote = Nothing
             , eerSource = Nothing

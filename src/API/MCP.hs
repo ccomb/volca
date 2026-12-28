@@ -682,6 +682,7 @@ paramsToSchema ps =
         "set_dry_masses" -> setDryMassItemSchema
         "set_wet_masses" -> setWetMassItemSchema
         "set_suppliers" -> setSupplierItemSchema
+        "set_comments" -> setCommentItemSchema
         "set_cas" -> setCasItemSchema
         "set_subcompartment" -> setSubcompartmentItemSchema
         "set_parameters" -> setParameterItemSchema
@@ -808,6 +809,17 @@ paramsToSchema ps =
                     , "provider" .= stringField "Process id of the new supplier, in this database or a dependency"
                     ]
             , "required" .= (["select", "provider"] :: [Text])
+            ]
+
+    setCommentItemSchema =
+        object
+            [ "type" .= ("object" :: Text)
+            , "properties"
+                .= object
+                    [ "select" .= selectorItemSchema
+                    , "comment" .= object ["type" .= (["string", "null"] :: [Text]), "description" .= ("Comment for every line the selector names, in place of the one they have; null takes it away" :: Text)]
+                    ]
+            , "required" .= (["select", "comment"] :: [Text])
             ]
 
     setCasItemSchema =
@@ -3243,6 +3255,7 @@ exchangeEditRequestOf args =
         <*> parseArrayArg "set_dry_masses" Nothing args
         <*> parseArrayArg "set_wet_masses" Nothing args
         <*> parseArrayArg "set_suppliers" Nothing args
+        <*> parseArrayArg "set_comments" Nothing args
         <*> parseArrayArg "remove_parameters" Nothing args
         <*> optionalText "note" args
         <*> optionalSource args

@@ -105,6 +105,7 @@ import Types (
     UUID,
     Uncertainty (..),
     Unit (..),
+    exchangeComment,
     exchangeUnitId,
     exchanges,
     flowCasIn,
@@ -335,6 +336,16 @@ spec = do
                 Right db -> do
                     processKeys db `shouldBe` processKeys fixture
                     emissionsOf db `shouldBe` [3]
+
+        it "shows the comment written on a line once the database is reopened, and none once it is taken away" $
+            withSystemTempDirectory "journal" $ \home -> do
+                let comments db = [exchangeComment ex | act <- V.toList (dbActivities db), ex@BiosphereExchange{} <- exchanges act]
+                    written comment = appendOrFail home (Change nothingStated (edited supplierPid [(SetComment (SelectBiosphere co2Id) comment, 1)]))
+                    reopened = fmap comments . (replayJournal ctx =<<) <$> readJournal home
+                written (Just "page 9")
+                reopened `shouldReturn` Right [Just "page 9"]
+                written Nothing
+                reopened `shouldReturn` Right [Nothing]
 
         it "restates an activity's texts in place, leaving its identity alone" $
             case replayJournal ctx [event retexted] of
@@ -724,6 +735,7 @@ richEvents =
     , event dryMassed
     , event wetMassed
     , event resupplied
+    , event recommented
     , event respread
     , Entry "2026-10-21T10:00:00Z" Nothing Nothing (Change (Stated (noteFrom "Measured on site") Nothing) rememberedEdit)
     , Entry "2026-10-21T10:05:00Z" Nothing Nothing (Change nothingStated rememberedParameters)
@@ -792,6 +804,15 @@ resupplied =
         supplierPid
         [ (SetSupplier (SelectInput supplierPid) "00000000-0000-0001-0000-000000000000", 1)
         , (SetSupplier (SelectUnlinkedInput supplierProdId (Just (LocationCode "FR"))) supplierPid, 1)
+        ]
+
+-- | A comment written on a line, and one taken away.
+recommented :: JournalOp
+recommented =
+    edited
+        supplierPid
+        [ (SetComment (SelectInput supplierPid) (Just "page 9"), 1)
+        , (SetComment (SelectBiosphere co2Id) Nothing, 1)
         ]
 
 -- | A product priced, then its price taken off.

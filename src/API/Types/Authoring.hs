@@ -53,6 +53,7 @@ import Types (
     UUID,
     Uncertainty,
     locationCode,
+    nonBlankText,
     parseMedium,
     propertyName,
     readExchangeLocation,
@@ -256,6 +257,16 @@ data SetSupplierAPI = SetSupplierAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetSupplierAPI)
 
+{- | The lines to give a comment, and the comment; one left out, null or blank
+takes away the comment they have. Lines with different comments are refused.
+-}
+data SetCommentAPI = SetCommentAPI
+    { scmSelect :: ExchangeSelectorAPI
+    , scmComment :: Maybe Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetCommentAPI)
+
 -- | The lines to give a formula, and the formula, in Volca's language; none drops it and keeps the amount.
 data SetFormulaAPI = SetFormulaAPI
     { sfSelect :: ExchangeSelectorAPI
@@ -317,7 +328,7 @@ the texts to restate, and its parameters.
 Lists rather than one tagged list, for the reason 'ActivityInput' has
 three: what makes sense on an addition cannot be sent on a removal and back
 again. They apply in one order: removals, parameters set, amounts, formulas,
-prices, dry masses, wet masses, additions, texts, parameters removed. So an edit that drops one supplier and
+prices, dry masses, wet masses, suppliers, comments, additions, texts, parameters removed. So an edit that drops one supplier and
 adds another is never ambiguous about which happened first, a formula reads
 the parameters set beside it, and a parameter is removed once the formulas set
 here have stopped reading it. A parameter set is replaced whole: a unit,
@@ -354,6 +365,7 @@ data ExchangeEditRequest = ExchangeEditRequest
     , eerSetDryMasses :: [SetDryMassAPI]
     , eerSetWetMasses :: [SetWetMassAPI]
     , eerSetSuppliers :: [SetSupplierAPI]
+    , eerSetComments :: [SetCommentAPI]
     , eerRemoveParameters :: [Text]
     , eerNote :: Maybe Text
     -- ^ Why the change was made, kept in the database's history
@@ -389,6 +401,7 @@ instance FromJSON ExchangeEditRequest where
             <*> o .:? "setDryMasses" .!= []
             <*> o .:? "setWetMasses" .!= []
             <*> o .:? "setSuppliers" .!= []
+            <*> o .:? "setComments" .!= []
             <*> o .:? "removeParameters" .!= []
             <*> o .:? "note"
             <*> o .:? "source"
@@ -408,6 +421,7 @@ data ExchangeEditResponse = ExchangeEditResponse
     , eepDryMassesSet :: [Int]
     , eepWetMassesSet :: [Int]
     , eepSuppliersSet :: [Int]
+    , eepCommentsSet :: [Int]
     , eepParametersSet :: [Text]
     , eepParametersRemoved :: [Text]
     , eepRestated :: [RestatedLineAPI]
@@ -671,6 +685,7 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
             <> map (\sd -> toSetProperty DryMass (sdmProduct sd) (sdmDryMass sd)) (eerSetDryMasses req)
             <> map (\sw -> toSetProperty WetMass (swmProduct sw) (swmWetMass sw)) (eerSetWetMasses req)
             <> map toSetSupplier (eerSetSuppliers req)
+            <> map toSetComment (eerSetComments req)
             <> [(`AddExchange` amountFrom (Added list) i) <$> line | ((list, i), line) <- addedLines req]
             <> map (Right . SetText) texts
             <> either (pure . Left) (map (Right . SetText . ActivityStates)) entries
@@ -698,6 +713,8 @@ toExchangeEditsTyped amountFrom req = case partitionEithers stated of
         (Nothing, _) -> Right KeepSpread
     toSetFormula sf = flip SetFormula (sfFormula sf) <$> toSelector (sfSelect sf)
     toSetSupplier ss = flip SetSupplier (ssProvider ss) <$> toSelector (ssSelect ss)
+    -- A blank comment is none already here, so that the history says it was removed.
+    toSetComment sc = flip SetComment (nonBlankText =<< scmComment sc) <$> toSelector (scmSelect sc)
     toSetProperty prop named value = case UUID.fromText named of
         Just flow -> Right (SetProperty prop flow value)
         Nothing -> Left ["a " <> propertyName prop <> " names its product by flow identifier, not " <> named]

@@ -4215,6 +4215,18 @@ class SetSupplier:
 
 
 @dataclass(frozen=True)
+class SetComment:
+    """The lines to give a comment, in place of the one they have, or ``None``
+    to take it away. Refused when the lines have different comments."""
+
+    select: ExchangeSelector
+    comment: str | None
+
+    def to_wire(self) -> dict:
+        return {"select": self.select.to_wire(), "comment": self.comment}
+
+
+@dataclass(frozen=True)
 class SetPrice:
     """The price of a product output, named by its flow id: ``amount`` for one
     unit of the product, in ``currency`` as written (``"EUR2005"``). An
@@ -4322,6 +4334,7 @@ class ActivityEdit:
     set_dry_masses: Sequence[SetDryMass] = ()
     set_wet_masses: Sequence[SetWetMass] = ()
     set_suppliers: Sequence[SetSupplier] = ()
+    set_comments: Sequence[SetComment] = ()
     remove_parameters: Sequence[str] = ()
     set_documentation: "Mapping[str, str | None]" = field(default_factory=dict)
     set_classifications: "Mapping[str, str | None]" = field(default_factory=dict)
@@ -4353,6 +4366,7 @@ class ActivityEdit:
                 ("setDryMasses", [d.to_wire() for d in self.set_dry_masses]),
                 ("setWetMasses", [w.to_wire() for w in self.set_wet_masses]),
                 ("setSuppliers", [s.to_wire() for s in self.set_suppliers]),
+                ("setComments", [c.to_wire() for c in self.set_comments]),
                 ("setDocumentation", _entries(self.set_documentation)),
                 ("setClassifications", _entries(self.set_classifications)),
                 ("setDates", _entries(self.set_dates)),
