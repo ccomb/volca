@@ -667,6 +667,21 @@ documentingSpec = describe "documenting the changes made to a database" $ do
                 void (edit env "authored" supplierPid =<< commenting carbonDioxide "   ")
                 history env `shouldReturn` Right [(Nothing, ["Flow \"Carbon dioxide\": comment removed"])]
 
+        it "is written on a line the same edit moves to another supplier, named by the one it had, as an amount is" $
+            withWritableDb $ \env -> do
+                let butter = cheese{aiName = "butter, at dairy"}
+                void (create env "authored" [cheese, butter])
+                moving <-
+                    requestOf $
+                        object
+                            [ "setAmounts" .= [object ["select" .= milk, "amount" .= (4 :: Double)]]
+                            , "setComments" .= [object ["select" .= milk, "comment" .= ("page 9" :: Text)]]
+                            , "setSuppliers" .= [object ["select" .= milk, "provider" .= keyOf butter]]
+                            ]
+                res <- edit env "authored" (keyOf cheese) moving
+                either (expectationFailure . showErr) ((`shouldBe` [1]) . eepCommentsSet) res
+                commentsShown env "authored" (keyOf cheese) `shouldReturn` [Nothing, Just "page 9"]
+
         it "leaves a process typed in scoring as the same process loaded from a file, its comments kept" $
             withWritableDb $ \env -> do
                 let typedIn = cheese{aiBiosphere = [emission{beFlow = Just (UUID.toText co2Id), beCompartment = Nothing, beUnit = Nothing}, emission{beName = Just "Methane"}]}

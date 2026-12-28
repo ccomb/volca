@@ -782,7 +782,8 @@ other formulas read. So the edited activity is restated ('Parametric.restated')
 once every edit is in, and the lines it moved are reported.
 
 A selector matching nothing is refused rather than passed off as done. One
-matching several lines applies to all of them and reports how many. Complaints
+matching several lines applies to all of them and reports how many, except a
+comment, refused when theirs differ: one text would erase the others. Complaints
 accumulate across the whole list, as they do for a written batch.
 -}
 applyExchangeEdits :: AuthorContext -> [ExchangeEdit] -> Activity -> Either [Text] EditedActivity
@@ -1218,7 +1219,7 @@ atLocation wanted stated = maybe True (== stated) wanted
 {- | The selector that names this line from what the line itself stores, so it
 names the same line at every replay; none for the product side, which no
 selector reaches. Two lines it cannot tell apart get the same one, and an edit
-by it changes both.
+by it changes both or is refused.
 -}
 lineSelector :: Exchange -> Maybe ExchangeSelector
 lineSelector = \case

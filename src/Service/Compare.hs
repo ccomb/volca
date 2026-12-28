@@ -669,8 +669,8 @@ presentIn p = \case
     AskedSummary change -> summaryPresence p change == ChangePresent
     AskedLine change -> exchangePresence (linesOf p) change == ChangePresent
 
-{- | Texts first, then amounts on the lines as they are, then supplier changes
-and removals, then additions: an amount set on a line before it moves to
+{- | Texts first, then amounts and comments on the lines as they are, then supplier
+changes and removals, then additions: an amount set on a line before it moves to
 another supplier stays with it, a line removed before its amount is set is a
 refusal.
 -}
@@ -684,8 +684,8 @@ inEditOrder = L.sortOn rank
         SetAmount{} -> 1
         SetFormula _ _ -> 1
         SetProperty{} -> 1
+        SetComment _ _ -> 1
         SetSupplier _ _ -> 2
-        SetComment _ _ -> 2
         RemoveExchange _ -> 2
         RemoveParameter _ -> 2
         AddExchange _ _ -> 3
