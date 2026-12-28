@@ -988,7 +988,7 @@ spec = do
                         `shouldBe` [Just "page 9", Just "page 9"]
 
                 it "is refused when those lines say different things, a line without a comment being different from one that has one, and a removal being refused too" $ do
-                    let refusal comments comment = either id (const []) (commenting (field comments) [SetComment fertiliser comment])
+                    let refusal comments comment = fromLeft [] (commenting (field comments) [SetComment fertiliser comment])
                         different said =
                             [ describeSelector fertiliser
                                 <> ": its "
@@ -1003,7 +1003,7 @@ spec = do
 
                 it "is refused for a line that is not there, as an amount is" $ do
                     let absent = SelectBiosphere (mkUUID 998)
-                        refusal edit = either id (const []) (commenting (field []) [edit])
+                        refusal edit = fromLeft [] (commenting (field []) [edit])
                     refusal (SetComment absent (Just "page 9")) `shouldBe` refusal (SetAmount absent 1 FromCall KeepSpread)
                     refusal (SetComment absent (Just "page 9")) `shouldSatisfy` any (isInfixOf "matches no exchange")
 
