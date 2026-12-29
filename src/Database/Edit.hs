@@ -36,7 +36,6 @@ module Database.Edit (
     Intake (..),
     importRefusalText,
     importWork,
-    dependsOf,
     deriveDatabase,
     Derivation (..),
     derivationOf,
@@ -275,16 +274,8 @@ nameIsFree manager slug = do
             then Left ("Database already exists: " <> slug)
             else Right ()
 
-{- | The databases a created one depends on, at least one: without a database
-to take its suppliers from, a process written there could take no input.
--}
-dependsOf :: [Text] -> Either Text (NonEmpty Text)
-dependsOf names =
-    maybe (Left "name at least one loaded database in depends: the processes written here take their suppliers from it") Right $
-        NE.nonEmpty (filter (not . T.null . T.strip) names)
-
 {- | Create an empty database of one's own under @newName@, for an author to
-write processes into, their suppliers taken from @depends@.
+write processes into, their suppliers taken from @depends@ and from itself.
 
 It has no file: its home holds a @meta.toml@ saying it is read from its
 journal, and the journal its writes fill. It is loaded the way a restart
@@ -292,10 +283,10 @@ loads it, so the two cannot disagree. Every dependency must be loaded
 already: a database links only to what is in memory, and a load of several
 minutes is not something a create should start unasked.
 -}
-createDatabase :: DatabaseManager -> Text -> NonEmpty Text -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
+createDatabase :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
 createDatabase manager newName depends = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
-    case filter (`M.notMember` loadedDbs) (NE.toList depends) of
+    case filter (`M.notMember` loadedDbs) depends of
         _ | T.null slug -> pure (Left ("Invalid name (no usable characters): " <> newName))
         missing@(_ : _) -> pure (Left ("Load " <> T.intercalate ", " missing <> " first: a database depends only on loaded ones"))
         [] -> withReservedName manager slug (nameIsFree manager slug) $ \() -> loadCreated manager slug depends
@@ -306,14 +297,20 @@ createDatabase manager newName depends = do
 {- | Give the created database its home, register it and load it, or take
 everything back when the load refuses it.
 -}
-loadCreated :: DatabaseManager -> Text -> NonEmpty Text -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
+loadCreated :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
 loadCreated manager slug depends =
     recordCreated slug depends >>= \case
         Left err -> pure (Left err)
-        Right config -> do
-            -- Its dependencies are the ones its meta.toml declares, which a
-            -- restart reads back: nothing more to keep for them.
+        Right recorded -> do
+            -- A restart reads back the dependencies meta.toml declares, but an
+            -- empty list reads as not settled, which links to every database
+            -- loaded beside it: that there is none has to be kept apart.
+            let none = Settled Clicked []
+                config = if null depends then recorded{dcDepends = none} else recorded
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
+            when (null depends) $
+                recordDependencies manager slug none
+                    >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
             loadDatabase manager slug >>= \case
                 Left err -> Left err <$ discardDerived manager slug
                 Right result -> pure (Right result)
@@ -321,7 +318,7 @@ loadCreated manager slug depends =
 {- | Write the created database's home, and the config a restart reads back
 from it, so the database is the same before and after one.
 -}
-recordCreated :: Text -> NonEmpty Text -> IO (Either Text DatabaseConfig)
+recordCreated :: Text -> [Text] -> IO (Either Text DatabaseConfig)
 recordCreated slug depends = inNewHome slug $ \home -> do
     added <- addedNow
     let meta =
@@ -331,7 +328,7 @@ recordCreated slug depends = inNewHome slug $ \home -> do
                 , UploadedDB.umDescription = Nothing
                 , UploadedDB.umFormat = UnknownFormat
                 , UploadedDB.umDataPath = "."
-                , UploadedDB.umDepends = NE.toList depends
+                , UploadedDB.umDepends = depends
                 , UploadedDB.umSource = Nothing
                 , UploadedDB.umReading = FromJournal
                 , UploadedDB.umBuiltIn = Nothing
@@ -1622,7 +1619,8 @@ refusalMessage = \case
             <> " is a database this engine reads from its configuration, so it is shared\
                \ background data rather than yours to write. Copy it, or upload a database\
                \ of your own, and work there; new processes can also go in an empty\
-               \ database of your own that depends on it."
+               \ database of your own, depending on this one if they take suppliers\
+               \ from it."
     Malformed errs -> T.intercalate "\n" errs
     AlreadyPresent keys -> "Already in this database: " <> T.intercalate ", " keys
     NotPresent keys -> "Not in this database: " <> T.intercalate ", " keys

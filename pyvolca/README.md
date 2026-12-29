@@ -793,11 +793,13 @@ kept beside the reason. Needs wire revision 111.
 Create an empty database of your own under ``new_name``, to write
 processes into with `create_activities`.
 
-Its processes take their suppliers from the databases ``depends``
-names, at least one, each already loaded: search them for suppliers,
-since the new database holds none. It is kept across restarts and can
-be deleted. Refused when ``depends`` is empty or names a database not
-loaded, when the name is taken, or when the hosting quota is met.
+Its processes take their suppliers from itself and from the databases
+``depends`` names, each already loaded: search them for suppliers,
+since the new database holds none. An empty ``depends``, for processes
+of emissions and resources alone or a chain written whole, needs wire
+revision 164. It is kept across restarts and can be deleted. Refused
+when ``depends`` names a database not loaded, when the name is taken,
+or when the hosting quota is met.
 
 Returns the engine's ``LoadDatabaseResponse`` dict, as
 `load_database` does: ``"database"`` describes the new database,

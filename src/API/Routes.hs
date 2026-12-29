@@ -2373,8 +2373,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 164: the @flowUnit@ each row of a collection's flows carries, and the
-flow named exactly as asked first in that list;
+(revision 164: the @flowUnit@ each row of a collection's flows carries, the
+flow named exactly as asked first in that list, and a database created with an
+empty @depends@, which an older engine refuses;
 revision 163: @new-flows/factors@, what the loaded collections would make of
 emissions no line holds yet;
 revision 162: @setComments@ on the edit of a process, the comment of a line

@@ -22,7 +22,6 @@ import Data.Either (rights)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.JournalFile (noOrigin)
 import Data.List (elemIndex, isInfixOf)
-import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
 import qualified Data.Set as S
@@ -93,7 +92,7 @@ withFarm act =
         loaded <- loadedManager
         let manager = loaded{dmLocationHierarchy = M.fromList [(Location "CH-ZH", [Location "CH"]), (Location "FR", [Location "GLO"])]}
         (since, _) <- getLogLines 0
-        createDatabase manager "farm" ("sample" :| []) >>= either (fail . T.unpack) (void . pure)
+        createDatabase manager "farm" ["sample"] >>= either (fail . T.unpack) (void . pure)
         warmedUp since
         -- After the farm: a write reads the synonyms loaded by then, not those the database was loaded with.
         atomically $ do

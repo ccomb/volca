@@ -698,9 +698,10 @@ description r = case r of
     CreateDatabase ->
         "LCA / ACV: create an empty database of your own, to write processes \
         \into with create_activities when no database at hand takes writes. \
-        \Its processes take their suppliers from the databases named in depends, which must be \
-        \loaded: search suppliers there, since the new one holds none. Kept \
-        \across restarts, deletable. Refused: no dependency, one not loaded, \
+        \Its processes take their suppliers from itself and from the databases named in depends, \
+        \which must be loaded: search suppliers there, since the new one holds none. An empty \
+        \depends is accepted, for processes of emissions and resources alone or a chain written \
+        \whole. Kept across restarts, deletable. Refused: a dependency not loaded, \
         \name taken, quota met, read-only instance."
     ListPresets ->
         "LCA / ACV: this instance's classification filter presets: each a label \
@@ -1691,7 +1692,7 @@ params r = case r of
         ]
     CreateDatabase ->
         [ Param "new_name" "string" Required "Name to register the new database under. Must not already exist."
-        , Param "depends" "array" Required "Names of the loaded databases its processes take their suppliers from, at least one (list_databases)."
+        , Param "depends" "array" Required "Names of the loaded databases its processes take their suppliers from (list_databases), [] for none."
         ]
     ListPresets -> []
     SearchActivities ->

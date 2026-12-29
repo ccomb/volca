@@ -41,7 +41,8 @@ revision only matter to a client that opted out of that check with
 
 KNOWN_WIRE = 164
 """The newest wire revision this pyvolca understands (revision 164 added
-``flowUnit`` to the rows of ``search_method_flows()``, the exact name first;
+``flowUnit`` to the rows of ``search_method_flows()``, the exact name first, and
+let ``create_database()`` take an empty ``depends``;
 revision 163 added the
 factors of flows no line holds yet, which this client does not ask for;
 revision 162 added

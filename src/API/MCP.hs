@@ -49,7 +49,7 @@ import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, dependsOf, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
@@ -1975,6 +1975,12 @@ optionalTexts key args = case KM.lookup (fromText key) args of
         Success texts -> Right texts
         Error _ -> Left ("Parameter '" <> key <> "' must be a list of texts")
 
+-- | A list the call has to send, empty or not.
+requiredTexts :: Text -> KeyMap Value -> Either Text [Text]
+requiredTexts key args
+    | KM.lookup (fromText key) args `elem` [Nothing, Just Null] = Left ("Missing required parameter: " <> key)
+    | otherwise = optionalTexts key args
+
 {- | Parse an array-valued argument into '[a]' via the 'FromJSON' instance.
 A 'Just' @whenMissing@ rejects missing\/null with that message; 'Nothing'
 treats both as the empty list. Aeson errors are surfaced verbatim.
@@ -2073,14 +2079,14 @@ callDeriveDatabase dbManager mHosting rid args = runTool rid $ do
                 ]
 
 {- | Create an empty database of one's own, its suppliers taken from the
-loaded databases @depends@ names. Wraps 'Edit.createDatabase'; the hosting
+loaded databases @depends@ names, if any. Wraps 'Edit.createDatabase'; the hosting
 quota applies as it does to a copy. The answer names the database as
 registered, the slug of the name asked, which is the one later tools take.
 -}
 callCreateDatabase :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
 callCreateDatabase dbManager mHosting rid args = runTool rid $ do
     newName <- except (requireText "new_name" args)
-    depends <- except (dependsOf =<< optionalTexts "depends" args)
+    depends <- except (filter (not . T.null . T.strip) <$> requiredTexts "depends" args)
     liftIO (copyQuotaRefusal dbManager mHosting) >>= mapM_ throwE
     (loaded, deps) <- ExceptT (createDatabase dbManager newName depends)
     pure $

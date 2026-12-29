@@ -12,8 +12,11 @@ module FailureStatusSpec (spec) where
 
 import API.Types (CreateRequest (..), DeriveRequest (..), UploadChunk (..))
 import Control.Exception (AsyncException (HeapOverflow), Exception, SomeException, toException)
+import Data.Aeson (eitherDecode)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
+import Data.Either (isLeft)
+import Data.Text (Text)
 import qualified Data.Text as T
 import Test.Hspec
 import TestHelpers (withScratchDataDir)
@@ -148,6 +151,15 @@ spec = describe "A failed request" $ do
             fmap fst <$> failure env (uploadDatabaseHandler (Just "nope") Nothing (source [])) `shouldReturn` Just 403
             fmap fst <$> failure env (copyDatabaseHandler "nope" "nope-copy") `shouldReturn` Just 403
             fmap fst <$> failure env (createDatabaseHandler "nope-new" (CreateRequest ["nope"])) `shouldReturn` Just 403
+
+    it "creates a database that depends on none, blank names aside" $
+        withScratchDataDir $ do
+            env <- envWith Nothing
+            failure env (createDatabaseHandler "kiln" (CreateRequest [" "])) `shouldReturn` Nothing
+
+    it "refuses the body of a create that does not say what it depends on" $ do
+        fmap crDepends (eitherDecode "{}" :: Either String CreateRequest) `shouldSatisfy` isLeft
+        fmap crDepends (eitherDecode "{\"depends\":[]}") `shouldBe` (Right [] :: Either String [Text])
 
     it "answers 413 when the upload is larger than the plan allows" $
         withScratchDataDir $ do
