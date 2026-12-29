@@ -39,7 +39,7 @@ import qualified Version
 import API.Resources (Param (..), ParamKind (..), Resource)
 import qualified API.Resources as R
 import App.Env (usageLookup)
-import Config (ClassificationEntry (..), ClassificationPreset (..), DatabaseConfig (..), HostingConfig, ReadOnly (..), ServerName, expandClassificationPreset, hostingReadOnly, readOnlyRefusalFor, unServerName)
+import Config (ClassificationEntry (..), ClassificationPreset (..), DatabaseConfig (..), HostingConfig, ReadOnly (..), ServerName, dependsNames, expandClassificationPreset, hostingReadOnly, readOnlyRefusalFor, unServerName)
 import Control.Applicative ((<|>))
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Except (ExceptT (..), except, runExceptT, throwE, withExceptT)
@@ -2086,7 +2086,7 @@ registered, the slug of the name asked, which is the one later tools take.
 callCreateDatabase :: DatabaseManager -> Maybe HostingConfig -> RequestId -> KeyMap Value -> IO Value
 callCreateDatabase dbManager mHosting rid args = runTool rid $ do
     newName <- except (requireText "new_name" args)
-    depends <- except (filter (not . T.null . T.strip) <$> requiredTexts "depends" args)
+    depends <- except (requiredTexts "depends" args)
     liftIO (copyQuotaRefusal dbManager mHosting) >>= mapM_ throwE
     (loaded, deps) <- ExceptT (createDatabase dbManager newName depends)
     pure $
@@ -2094,7 +2094,7 @@ callCreateDatabase dbManager mHosting rid args = runTool rid $ do
             object
                 [ "status" .= ("loaded" :: Text)
                 , "database" .= dcName (ldConfig loaded)
-                , "depends" .= depends
+                , "depends" .= dependsNames (dcDepends (ldConfig loaded))
                 , "dependencies" .= deps
                 ]
 

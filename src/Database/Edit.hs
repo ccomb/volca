@@ -284,7 +284,7 @@ already: a database links only to what is in memory, and a load of several
 minutes is not something a create should start unasked.
 -}
 createDatabase :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
-createDatabase manager newName depends = do
+createDatabase manager newName asked = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     case filter (`M.notMember` loadedDbs) depends of
         _ | T.null slug -> pure (Left ("Invalid name (no usable characters): " <> newName))
@@ -293,6 +293,8 @@ createDatabase manager newName depends = do
   where
     slug :: Text
     slug = slugify newName
+    depends :: [Text]
+    depends = filter (not . T.null . T.strip) asked
 
 {- | Give the created database its home, register it and load it, or take
 everything back when the load refuses it.

@@ -1460,8 +1460,8 @@ description r = case r of
         \and compartment, whose name holds every word of 'q' (case aside): the \
         \exact name first, then the closest names. Gives flowId and compartment \
         \for writing a new factor, unit (the factor's) and flowUnit (the flow's \
-        \own, which a process line takes; null when the collection does not \
-        \state it, or for a pattern or an exception row)."
+        \own, which a process line takes; null when the method collection \
+        \does not state it, or for a pattern or an exception row)."
 
 -- ---------------------------------------------------------------------------
 -- Projection: parameter schema

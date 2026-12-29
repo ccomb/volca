@@ -814,11 +814,10 @@ of the user's own.
 createDatabaseHandler :: Text -> CreateRequest -> AppM LoadDatabaseResponse
 createDatabaseHandler newName request = do
     guardMutation
-    let depends = filter (not . T.null . T.strip) (crDepends request)
     dbManager <- asks aeDbManager
     hostingConfig <- asks aeHostingConfig
     liftIO (copyQuotaRefusal dbManager hostingConfig) >>= mapM_ (failWith err403)
-    (loadedDb, depResults) <- ioEither400 (createDatabase dbManager newName depends)
+    (loadedDb, depResults) <- ioEither400 (createDatabase dbManager newName (crDepends request))
     status <- liftIO (loadedStatus dbManager loadedDb)
     pure (LoadSucceeded status depResults)
 
