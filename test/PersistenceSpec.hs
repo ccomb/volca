@@ -1086,7 +1086,7 @@ spec = describe "persisting an edit" $ do
                 first refusalMessage (void written) `shouldSatisfy` either (isInfixOf milled) (const False)
                 unloadDatabase manager "lyocell" `shouldReturn` Right ()
                 mustLoad manager "lyocell"
-                suppliersOf manager "lyocell" `shouldReturn` Set.empty
+                dependenciesOf manager "lyocell" `shouldReturn` Just (Settled Clicked [])
 
         it "links two processes of its own" $
             withBakeryAndMill $ \_ manager -> do
@@ -1106,6 +1106,9 @@ spec = describe "persisting an edit" $ do
                 processKeysOf manager "lyocell" `shouldReturn` keys
                 milled <- head' <$> processKeysOf manager "mill"
                 (first refusalMessage . void <$> writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]) `shouldReturn` Right ()
+                suppliersOf manager "lyocell" `shouldReturn` Set.singleton "mill"
+                unloadDatabase manager "lyocell" `shouldReturn` Right ()
+                mustLoad manager "lyocell"
                 suppliersOf manager "lyocell" `shouldReturn` Set.singleton "mill"
 
     describe "deleting an uploaded database" $

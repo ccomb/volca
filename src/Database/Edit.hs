@@ -302,18 +302,21 @@ loadCreated manager slug depends =
     recordCreated slug depends >>= \case
         Left err -> pure (Left err)
         Right recorded -> do
-            -- A restart reads back the dependencies meta.toml declares, but an
-            -- empty list reads as not settled, which links to every database
-            -- loaded beside it: that there is none has to be kept apart.
+            -- An empty list in meta.toml reads as not settled, which links to
+            -- every database loaded beside it: that there is none is kept apart.
             let none = Settled Clicked []
                 config = if null depends then recorded{dcDepends = none} else recorded
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
             when (null depends) $
-                recordDependencies manager slug none
-                    >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+                keepDependencies manager slug none
             loadDatabase manager slug >>= \case
                 Left err -> Left err <$ discardDerived manager slug
                 Right result -> pure (Right result)
+
+-- | Keep the dependencies of a database for the next start; a failure is said in the log, since they hold until then.
+keepDependencies :: DatabaseManager -> Text -> Dependencies -> IO ()
+keepDependencies manager slug =
+    recordDependencies manager slug >=> either (reportProgress Warning . T.unpack . (("the dependencies of " <> slug <> " hold until the restart only: ") <>)) pure
 
 {- | Write the created database's home, and the config a restart reads back
 from it, so the database is the same before and after one.
@@ -481,8 +484,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
             mapM_ (\o -> modifyTVar' (dmAvailableDbs manager) (M.insert (dcName o) o)) original
             modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
         -- It links where the package said, after a restart too: one written on no database links to none.
-        recordDependencies manager slug (dcDepends config)
-            >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+        keepDependencies manager slug (dcDepends config)
         pure Imported{imName = slug, imArrival = arrival, imOriginal = dcName <$> original}
 
     -- The original's files, as the package carries them, made a database of their own: its dependencies left to choose, as an upload's are.
@@ -722,8 +724,7 @@ loadDerived manager slug srcConfig derivation = do
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug derivedConfig)
             -- It links where its source does, after a restart too: a source
             -- left with no dependency on its setup page leaves it none.
-            recordDependencies manager slug (dcDepends derivedConfig)
-                >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+            keepDependencies manager slug (dcDepends derivedConfig)
             loadDatabase manager slug >>= \case
                 Left err -> Left err <$ discardDerived manager slug
                 Right (loaded, deps) -> do
@@ -918,8 +919,7 @@ registerCopy manager slug loaded = do
             clearMethodMappingCacheForDb manager slug
             -- The copy links where its source does, after a restart too: a
             -- source left with no dependency on its setup page keeps none.
-            recordDependencies manager slug (dcDepends newConfig)
-                >>= either (reportProgress Warning . T.unpack . ("the dependencies of the copy " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+            keepDependencies manager slug (dcDepends newConfig)
             pure (Right copied)
 
 {- | Give the copy a home: a directory of its own holding the @meta.toml@ that
