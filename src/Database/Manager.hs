@@ -376,6 +376,7 @@ import Types (
     BioFlowDB,
     BioRow,
     BiosphereFlow (..),
+    Block,
     BlockerReason (..),
     BuildInputs (..),
     CountedRelease (..),
@@ -506,6 +507,10 @@ This is the intermediate state before building matrices
 data StagedDatabase = StagedDatabase
     { sdSimpleDB :: !SimpleDatabase
     -- ^ Parsed data (activities, flows, units)
+    , sdBlocks :: !(M.Map UUID Block)
+    {- ^ The whole processes, which 'sdSimpleDB' holds divided only. Finalizing
+    puts them back, or a change of dependencies would lose them.
+    -}
     , sdConfig :: !DatabaseConfig
     -- ^ Configuration
     , sdMissingProducts :: ![MissingProduct]
@@ -4675,6 +4680,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         let cached =
                 StagedDatabase
                     { sdSimpleDB = toSimpleDatabase cachedDb
+                    , sdBlocks = dbBlocks cachedDb
                     , sdConfig = config
                     , sdMissingProducts = []
                     , sdSelectedDeps = dbDependsOn cachedDb
@@ -4731,6 +4737,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
             stage "  [OK] Staged: " $
                 StagedDatabase
                     { sdSimpleDB = finalDB
+                    , sdBlocks = M.empty
                     , sdConfig = config
                     , sdMissingProducts = stagedMissingProducts finalDB finalStats
                     , sdSelectedDeps = selected
@@ -6006,6 +6013,7 @@ restageLoadedDatabase manager dbName ld = do
         staged =
             StagedDatabase
                 { sdSimpleDB = toSimpleDatabase db
+                , sdBlocks = dbBlocks db
                 , sdConfig = ldConfig ld
                 , sdMissingProducts = stagedMissingProducts (toSimpleDatabase db) stats
                 , sdSelectedDeps = dbDependsOn db
@@ -6242,14 +6250,15 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
                     , fbNeedsSave = True
                     }
 
-    -- The staged pin and the links recomputed under it win over whatever the
-    -- built or cached database carries.
+    -- The staged pin, the links recomputed under it and the whole processes win
+    -- over whatever the built or cached database carries.
     withStagedPin :: StagedDatabase -> Database -> Database
     withStagedPin staged db =
         db
             { dbCrossDBLinks = sdCrossDBLinks staged
             , dbDependsOn = sdSelectedDeps staged
             , dbLinkingStats = sdLinkingStats staged
+            , dbBlocks = sdBlocks staged
             }
 
     readyToServe :: SynonymDB -> Database -> Database

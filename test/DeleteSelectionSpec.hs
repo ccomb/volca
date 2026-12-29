@@ -76,7 +76,9 @@ import TestHelpers (shippedHierarchy)
 import Types (
     Activity (..),
     AllocationKey (..),
+    AllocationProperty (..),
     BioDirection (..),
+    BlockKey (..),
     BuildInputs (..),
     ClassificationFilter (..),
     ClassificationMatch (..),
@@ -90,6 +92,7 @@ import Types (
     Licence (..),
     LocationSource (..),
     ProcessId,
+    ProcessRef (..),
     ProductShare (..),
     Reading (..),
     ReferenceConvention (..),
@@ -112,6 +115,7 @@ import Types (
     toSimpleDatabase,
  )
 import UnitConversion (defaultUnitConfig)
+import WholeProcessFixture (candy, kitchen, sugarFactory)
 
 -- | Empty CLI delete args; tests tweak only the fields they need.
 emptyDeleteArgs :: DbDeleteArgs
@@ -532,6 +536,23 @@ spec = describe "Database.Edit delete-by-selection primitive" $ do
             let c = keptChain 3350
             (manager, db) <- installedFrom "cut" (chParts c)
             outcome <- outcomeOf manager "cut" (namingKeys db CutSuppliers (chMatched c))
+            (doRemoved outcome, doSpared outcome) `shouldBe` (4, 0)
+
+        it "refuses a filter that spares a product others consume, and says which" $ do
+            manager <- initDatabaseManager defaultConfig NoCache
+            db <- either (fail . unpack) pure (kitchen (sugarFactory (By Price)))
+            installLoaded manager "kitchen" db
+            before <- heldKeys manager "kitchen"
+            forM_ [DryRun, RealRun] $ \run -> do
+                r <- deleteActivitiesInDB manager "kitchen" noOrigin emptyDelete{drName = Just "Sugar factory", drSpare = SpareSuppliers, drRun = run}
+                refusal r `shouldBe` Just "Sugar factory makes white sugar, molasses and dried pulp: delete the three, or change its products. Kept because other processes use it: molasses."
+            heldKeys manager "kitchen" `shouldReturn` before
+
+        it "deletes a whole process its filter matches when nothing else uses its products" $ do
+            manager <- initDatabaseManager defaultConfig NoCache
+            db <- either (fail . unpack) pure (kitchen (sugarFactory (By Price)))
+            installLoaded manager "kitchen" db
+            outcome <- outcomeOf manager "kitchen" emptyDelete{drName = Just "Sugar factory", drExtra = [processIdToText db (pidFor2 db (prActivity candy) (prProduct candy))], drSpare = SpareSuppliers}
             (doRemoved outcome, doSpared outcome) `shouldBe` (4, 0)
 
         it "an everything-except delete made of exclusions only spares the suppliers" $ do

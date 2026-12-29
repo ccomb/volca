@@ -98,6 +98,7 @@ import Database.Manager (
     carryingOriginal,
     databaseModification,
     filesOf,
+    finalizeDatabase,
     getDatabaseSetupInfo,
     getMergedFlowMetadata,
     initDatabaseManager,
@@ -122,6 +123,7 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
+    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     CrossDBLink (..),
@@ -157,6 +159,7 @@ import Types (
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
+import WholeProcessFixture (kitchen, sameProcesses, sugarFactory)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -456,6 +459,25 @@ spec = describe "persisting an edit" $ do
                 manager <- initDatabaseManager defaultConfig UseCache
                 forM_ ["barley-farm", "oat-farm", "bakery"] (mustLoad manager)
                 suppliersOf manager "bakery" `shouldReturn` Set.singleton "barley-farm"
+
+        it "leave a whole process as it is when they change, after a restart too" $
+            withWholeProcess $ \manager whole -> do
+                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
+                (void <$> finalizeDatabase manager "bakery") `shouldReturn` Right ()
+                loadedAs manager "bakery" >>= sameProcesses whole
+                restarted <- initDatabaseManager defaultConfig UseCache
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses whole
+
+        it "leave a whole process as it is when they change on a setup page opened from its cache" $
+            withWholeProcess $ \manager whole -> do
+                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
+                (void <$> finalizeDatabase manager "bakery") `shouldReturn` Right ()
+                restarted <- initDatabaseManager defaultConfig UseCache
+                (void <$> getDatabaseSetupInfo restarted "bakery") `shouldReturn` Right ()
+                (void <$> removeDependencyFromStaged restarted (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
+                (void <$> finalizeDatabase restarted "bakery") `shouldReturn` Right ()
+                loadedAs restarted "bakery" >>= sameProcesses whole
 
         it "are linked again at start, when the dependency has come to supply what its cache left unresolved" $
             withDataDir $ \dataRoot -> do
@@ -1552,6 +1574,23 @@ withGranaryAndBakery act =
         writeUpload dataRoot "granary" [] [datasetBuying 1 "barley" "kg" []]
         writeUpload dataRoot "bakery" [] [datasetBuying 1 "bread" "kg" [("barley, output", 2)]]
         initDatabaseManager defaultConfig UseCache >>= act dataRoot
+
+{- | A granary, and a bakery holding a whole process in place of what its files
+say, both loaded, with the bakery as it stands.
+-}
+withWholeProcess :: (DatabaseManager -> Database -> IO ()) -> IO ()
+withWholeProcess act =
+    withGranaryAndBakery $ \_ manager -> do
+        forM_ ["granary", "bakery"] (mustLoad manager)
+        asRead <- loadedAs manager "bakery"
+        whole <- either (fail . T.unpack) pure (kitchen (sugarFactory (By Price)))
+        M.size (dbBlocks whole) `shouldBe` 1
+        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldDatabase = whole{dbBuiltWith = dbBuiltWith asRead}}) "bakery")
+        act manager whole
+
+-- | A database as the engine holds it.
+loadedAs :: DatabaseManager -> Text -> IO Database
+loadedAs manager name = readTVarIO (dmLoadedDbs manager) >>= maybe (fail (T.unpack name <> " is not loaded")) (pure . ldDatabase) . M.lookup name
 
 -- | An import that has room, and whose package carries its journal only.
 savingOnly :: (FilePath -> IO (Either Text ())) -> Intake

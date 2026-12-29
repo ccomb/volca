@@ -79,8 +79,9 @@ sugarFactory key =
             , techProperties = noProperties{epPrice = Just (StatedPrice (StatedAmount "EUR" price))}
             }
 
+-- | A line saying where it buys by its link alone, with no place of its own.
 boughtFrom :: ProcessRef -> Double -> Exchange
-boughtFrom supplier amount = (techInput (prProduct supplier) amount){techActivityLinkId = Just (prActivity supplier), techSupplierClaim = ClaimById (prActivity supplier)}
+boughtFrom supplier amount = (techInput (prProduct supplier) amount){techActivityLinkId = Just (prActivity supplier), techSupplierClaim = ClaimById (prActivity supplier), techLocation = LocationNone}
 
 emitted :: Double -> Exchange
 emitted amount =

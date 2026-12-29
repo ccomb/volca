@@ -47,7 +47,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Written (..), blockProducts, dividedProcesses, productKey, wholeProcessName, writtenOf, writtenRows)
+import Database.Block (Written (..), blockProducts, dividedProcesses, partOfWhole, productKey, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -111,33 +111,32 @@ Steps, all pure:
 
 Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
 construction reports an inconsistency (e.g. an unknown unit conversion under
-the given config), or when a requested process is that of a product of a whole
-process. A result with no process is a database like any other: whether a
-delete may empty one is the caller's to decide ('Database.Journal.applyOp').
+the given config), or when the request takes some of the products of a whole
+process and leaves the others: all of them together take the whole process. A
+result with no process is a database like any other: whether a delete may empty
+one is the caller's to decide ('Database.Journal.applyOp').
 -}
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do
     deletedKeys <- resolveDeleteKeys db pids
     let written = writtenOf db
-    mapM_ (refuseProducts deletedKeys) (M.toList (wrBlocks written))
+    case partOfWhole (dbTechFlows db) written deletedKeys of
+        [] -> Right ()
+        refusals@(_ : _) -> Left (T.unwords refusals)
     -- The two halves come from one split, because the survivors are unlinked
     -- against what the other half says: where each deleted activity supplied
     -- from, which after the delete nothing else records.
-    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (wrProcesses written)
-        unlink = unlinkActivity (writtenRows written{wrProcesses = survivors}) (M.map suppliedFrom removed)
+    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (writtenRows written)
+        unlink = unlinkActivity survivors (M.map suppliedFrom removed)
+        stays :: UUID -> Block -> Bool
+        stays activity block = all ((`M.member` survivors) . productKey) (blockProducts activity block)
     rebuildFromActivities
         unitConfig
         db
         Written
-            { wrProcesses = M.map unlink survivors
-            , wrBlocks = M.map (\block -> block{blWhole = unlink (blWhole block)}) (wrBlocks written)
+            { wrProcesses = M.map unlink (M.withoutKeys (wrProcesses written) deletedKeys)
+            , wrBlocks = M.map (\block -> block{blWhole = unlink (blWhole block)}) (M.filterWithKey stays (wrBlocks written))
             }
-  where
-    refuseProducts :: S.Set (UUID, UUID) -> (UUID, Block) -> Either Text ()
-    refuseProducts deletedKeys (activity, block)
-        | any ((`S.member` deletedKeys) . productKey) (blockProducts activity block) =
-            Left (wholeProcessName block <> " is a whole process: its products cannot be deleted")
-        | otherwise = Right ()
 
 {- | Resolve each requested 'ProcessId' to its @(activityUUID, productUUID)@ key.
 Every id must be in range – an out-of-range id is a caller error, surfaced as

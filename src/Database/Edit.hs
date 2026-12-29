@@ -125,7 +125,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
-import Database.Block (writtenOf, writtenRows)
+import Database.Block (listed, partOfWhole, productKey, productName, writtenOf, writtenRows)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
@@ -2033,7 +2033,9 @@ data DeleteOutcome = DeleteOutcome
 {- | What a request deletes and what it spares in a database: its selection
 resolved ('drIds' verbatim, else the filter's full matching set), adjusted by
 the explicit keep and extra process ids, then divided by 'planDeletion'. Pure,
-so the delete and its dry run ask the same question and cannot disagree.
+so the delete and its dry run ask the same question and cannot disagree. A plan
+that takes a part of a whole process is refused here rather than by the rebuild,
+which does not know that a product was spared.
 -}
 deletionPlan :: Geographies -> Database -> DeleteRequest -> Either Text DeletePlan
 deletionPlan geographies db req = do
@@ -2041,9 +2043,28 @@ deletionPlan geographies db req = do
     extraPids <- traverse (resolveProcess db) (drExtra req)
     filtered <- selection
     refuseIdle (idleExclusions geographies db (placeReading (drExactName req)) (drExcluded req))
-    pure . planDeletion (drSpare req) db $
-        resolveDeleteSelection DeleteSelection{dsFiltered = filtered, dsKeep = keepPids, dsExtra = extraPids}
+    let plan = planDeletion (drSpare req) db (resolveDeleteSelection DeleteSelection{dsFiltered = filtered, dsKeep = keepPids, dsExtra = extraPids})
+    deleted <- traverse (processKey db) (dpDeleted plan)
+    spared <- traverse (processKey db) (dpSpared plan)
+    case partOfWhole (dbTechFlows db) (writtenOf db) (S.fromList (map productKey deleted)) of
+        [] -> Right plan
+        refusals@(_ : _) -> Left (T.unwords (refusals <> keptFor (partlyDeleted deleted spared)))
   where
+    -- A whole process stands alone under its activity, so a product spared under a deleted activity is one of its own.
+    partlyDeleted :: [ProcessRef] -> [ProcessRef] -> [Text]
+    partlyDeleted deleted spared =
+        [ productName (dbTechFlows db) (prProduct ref)
+        | let torn = M.restrictKeys (dbBlocks db) (S.fromList (map prActivity deleted))
+        , ref <- spared
+        , M.member (prActivity ref) torn
+        ]
+
+    keptFor :: [Text] -> [Text]
+    keptFor = \case
+        [] -> []
+        [only] -> ["Kept because other processes use it: " <> only <> "."]
+        several@(_ : _ : _) -> ["Kept because other processes use them: " <> listed several <> "."]
+
     -- The two selection modes are exclusive: ids name the set verbatim,
     -- filters compute it. A request carrying both is ambiguous, so it is
     -- refused rather than guessed at: exact included, since it only modifies

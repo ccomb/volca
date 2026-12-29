@@ -13,12 +13,13 @@ import Control.Monad (forM, forM_, void)
 import CrossDBRegionalLCIAFixture (mkUUID)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
+import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector.Unboxed as U
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Written (..), blockProducts, processesAlone, writtenOf)
+import Database.Block (Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
 import Test.Hspec
@@ -138,21 +139,53 @@ spec = describe "WholeProcess" $ do
             sameProcesses db back
             encode back `shouldBe` encode db
 
-    describe "deleted beside" $ do
-        it "leaves the consumer its supplier, and unlinks the line of the whole process" $ do
+    describe "deleted" $ do
+        it "keeps the supplier of a process that consumes molasses when another process is deleted" $ do
             db <- opened (sugarFactory (By Price))
             farm <- pidOf beetFarm db
             after <- built (deleteActivities [farm] db)
             linksOf <$> processOf candy after `shouldReturn` [factoryId]
-            before <- wholeOf db
+
+        it "takes the supplier off the whole process and its products when the beet is deleted" $ do
+            db <- opened (sugarFactory (By Price))
+            farm <- pidOf beetFarm db
+            after <- built (deleteActivities [farm] db)
             whole <- wholeOf after
-            linksOf before `shouldBe` prActivity beetFarm : linksOf whole
+            boughtOf beetFarm whole `shouldBe` [(Nothing, "FR")]
+            lineAmount "sugar beet" whole `shouldBe` Just 6.67
+            linksOf whole `shouldSatisfy` ((== 2) . length)
+            forM_ products $ \ref -> do
+                piece <- processOf ref after
+                boughtOf beetFarm piece `shouldBe` [(Nothing, "FR")]
             amountsOf "sugar beet" after >>= near [5.737, 0.444, 0.489]
 
-        it "refuses to delete a product of a whole process" $ do
+        it "deletes the whole process with its three products" $ do
+            let others = M.delete (prActivity candy, prProduct candy) neighbours
+            before <- built (kitchenOf (processesAlone others))
+            db <- built (kitchenOf Written{wrProcesses = others, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            pids <- forM products (`pidOf` db)
+            after <- built (deleteActivities pids db)
+            M.keys (dbBlocks after) `shouldBe` []
+            sameProcesses after before
+
+        it "leaves on a consumer the place its molasses came from when the whole process is deleted" $ do
             db <- opened (sugarFactory (By Price))
-            pid <- pidOf molasses db
-            void (deleteActivities [pid] db) `shouldBe` Left "Sugar factory (FR) is a whole process: its products cannot be deleted"
+            pids <- forM products (`pidOf` db)
+            after <- built (deleteActivities pids db)
+            boughtOf molasses <$> processOf candy after `shouldReturn` [(Nothing, "FR")]
+
+        it "refuses to delete some of its products" $ do
+            db <- opened (sugarFactory (By Price))
+            sugar <- pidOf whiteSugar db
+            void (deleteActivities [sugar] db)
+                `shouldBe` Left "Sugar factory makes white sugar, molasses and dried pulp: delete the three, or change its products."
+
+        it "says how many products to delete" $ do
+            db <- opened (sugarFactory (By Price))
+            let making made = partOfWhole (dbTechFlows db) Written{wrProcesses = M.empty, wrBlocks = M.singleton factoryId made} (S.singleton (factoryId, prProduct whiteSugar))
+                five = foldr alsoMaking (sugarFactory (By Price)) [candy, beetFarm]
+            making (makingOnly [whiteSugar, molasses]) `shouldBe` ["Sugar factory makes white sugar and molasses: delete both, or change its products."]
+            making five `shouldBe` ["Sugar factory makes candy, sugar beet, white sugar, molasses and dried pulp: delete the 5, or change its products."]
 
 products :: [ProcessRef]
 products = [whiteSugar, molasses, driedPulp]
@@ -206,6 +239,13 @@ makingOnly kept = block{blWhole = whole{activityLines = packExchanges [ex | ex <
     whole :: Activity
     whole = blWhole block
 
+-- | The whole process with one more product, first in its lines.
+alsoMaking :: ProcessRef -> Block -> Block
+alsoMaking ref block = block{blWhole = whole{activityLines = packExchanges ((reference (prProduct ref)){techRole = Coproduct} : filter ((/= prProduct ref) . exchangeFlowId) (exchanges whole))}}
+  where
+    whole :: Activity
+    whole = blWhole block
+
 refusal :: Block -> Either Text ()
 refusal = void . kitchen
 
@@ -226,6 +266,10 @@ wholeOf db = maybe (fail "no whole process") (pure . blWhole) (M.lookup factoryI
 
 linksOf :: Activity -> [UUID]
 linksOf = mapMaybe exchangeActivityLinkId . exchanges
+
+-- | The link and the place of each line that consumes this product.
+boughtOf :: ProcessRef -> Activity -> [(Maybe UUID, ExchangeLocation)]
+boughtOf supplier act = [(link, place) | TechnosphereExchange{techFlowId = flow, techActivityLinkId = link, techLocation = place} <- exchanges act, flow == prProduct supplier]
 
 -- | The amount of one line in the process of each product, for the amount that product makes.
 amountsOf :: Text -> Database -> IO [Maybe Double]

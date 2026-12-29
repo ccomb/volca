@@ -16,8 +16,10 @@ module Database.Block (
     writtenRows,
     undividable,
     dividedProcesses,
-    wholeProcessName,
+    partOfWhole,
     productKey,
+    productName,
+    listed,
 ) where
 
 import Data.Containers.ListUtils (nubOrd)
@@ -219,6 +221,24 @@ dividedProcesses unitConfig unitDB flows written = case beside <> refused of
         TechnosphereExchange{} -> ex{techShare = Nothing}
         BiosphereExchange{} -> ex
         WasteExchange{} -> ex
+
+{- | One refusal for each whole process that loses some of its products, not all,
+when these processes are deleted.
+-}
+partOfWhole :: TechFlowDB -> Written -> S.Set (UUID, UUID) -> [Text]
+partOfWhole flows written deleted =
+    [ activityName (blWhole block) <> " makes " <> listed (map (productName flows . snd) keys) <> ": delete " <> allOf keys <> ", or change its products."
+    | (activity, block) <- M.toList (wrBlocks written)
+    , let keys = map productKey (blockProducts activity block)
+    , any (`S.member` deleted) keys
+    , not (all (`S.member` deleted) keys)
+    ]
+  where
+    allOf :: [(UUID, UUID)] -> Text
+    allOf keys = case length keys of
+        2 -> "both"
+        3 -> "the three"
+        count -> "the " <> T.pack (show count)
 
 -- | A process's key in a 'Written', which the loaders' builders share.
 productKey :: ProcessRef -> (UUID, UUID)

@@ -203,6 +203,7 @@ spec = describe "relinkDatabase strict dependency pin" $ do
             let staged =
                     StagedDatabase
                         { sdSimpleDB = toSimpleDatabase consumerDb
+                        , sdBlocks = M.empty
                         , sdConfig = consumerConfig (tmp </> "consumer-data")
                         , sdMissingProducts = []
                         , sdSelectedDeps = []
@@ -244,6 +245,7 @@ spec = describe "relinkDatabase strict dependency pin" $ do
                 staged =
                     StagedDatabase
                         { sdSimpleDB = toSimpleDatabase consumerDb
+                        , sdBlocks = M.empty
                         , sdConfig = config
                         , sdMissingProducts = []
                         , sdSelectedDeps = ["alpha"]
