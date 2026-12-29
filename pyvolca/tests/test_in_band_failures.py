@@ -47,14 +47,14 @@ def test_create_database_sends_its_dependencies_in_the_body(client):
     client._call.assert_called_once_with("create_database", new_name="Lyocell", body={"depends": ["mill"]})
 
 
-def test_create_database_with_no_dependency_needs_revision_164(client):
-    client._checked, client._server_wire = True, 163
+def test_create_database_with_no_dependency_needs_revision_165(client):
+    client._checked, client._server_wire = True, 164
     client._call = mock.Mock(return_value={"tag": "LoadSucceeded", "database": {"name": "kiln"}})  # type: ignore[method-assign]
-    with pytest.raises(VolcaError, match="wire revision >= 164"):
+    with pytest.raises(VolcaError, match="wire revision >= 165"):
         client.create_database("kiln", [])
     client._call.assert_not_called()
     client.create_database("Lyocell", ["mill"])
-    client._server_wire = 164
+    client._server_wire = 165
     client.create_database("kiln", [])
     assert client._call.call_args.kwargs["body"] == {"depends": []}
 

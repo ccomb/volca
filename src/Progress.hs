@@ -31,7 +31,6 @@ module Progress (
     formatDuration,
 
     -- * Performance monitoring
-    reportMemoryUsage,
     formatBytes,
     reportCacheInfo,
 
@@ -51,7 +50,7 @@ module Progress (
 import Control.Concurrent (ThreadId, myThreadId)
 import Control.Concurrent.MVar (MVar, newMVar, withMVar)
 import Control.Concurrent.STM (TVar, atomically, modifyTVar', newTVarIO, readTVar, readTVarIO, retry)
-import Control.Exception (SomeException, bracket_, catch, try)
+import Control.Exception (SomeException, bracket_, catch)
 import Control.Monad (when)
 import Data.Aeson (ToJSON (toJSON), object, (.=))
 import Data.Foldable (toList)
@@ -60,7 +59,6 @@ import Data.Sequence (Seq)
 import qualified Data.Sequence as Seq
 import Data.Text (Text)
 import Data.Time (diffUTCTime, getCurrentTime)
-import GHC.Stats (RTSStats (..), getRTSStats)
 import System.Directory (doesFileExist, getFileSize)
 import System.IO (hFlush, hPutStrLn, stderr)
 import System.IO.Unsafe (unsafePerformIO)
@@ -264,17 +262,6 @@ formatDuration duration
     | duration < 1.0 = printf "%.0fms" (duration * 1000)
     | duration < 60.0 = printf "%.2fs" duration
     | otherwise = printf "%.1fmin" (duration / 60)
-
--- | Report current memory usage (if RTS stats are enabled)
-reportMemoryUsage :: String -> IO ()
-reportMemoryUsage operation = do
-    result <- try getRTSStats :: IO (Either SomeException RTSStats)
-    case result of
-        Right stats -> do
-            let memoryBytes = fromIntegral (allocated_bytes stats) :: Double
-            reportProgress Info $ operation ++ " - Memory allocated: " ++ formatBytes memoryBytes
-        Left _ ->
-            reportProgress Info $ operation ++ " - Memory stats disabled (use +RTS -T to enable)"
 
 -- | Format bytes in human-readable format
 formatBytes :: Double -> String

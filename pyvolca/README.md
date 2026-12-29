@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 164** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 165** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -797,7 +797,7 @@ Its processes take their suppliers from itself and from the databases
 ``depends`` names, each already loaded: search them for suppliers,
 since the new database holds none. An empty ``depends``, for processes
 of emissions and resources alone or a chain written whole, needs wire
-revision 164. It is kept across restarts and can be deleted. Refused
+revision 165. It is kept across restarts and can be deleted. Refused
 when ``depends`` names a database not loaded, when the name is taken,
 or when the hosting quota is met.
 
@@ -1096,7 +1096,7 @@ its amount, unit, formula, comment, pedigree and place, and
 ``set_comments`` writes the comment of lines already there, to say for
 instance where a figure comes from, or takes it away with ``None``;
 ``commentsSet`` counts the lines reached. Lines one selector names are
-refused when their comments differ. Needs wire revision 162.
+refused when their comments differ. Needs wire revision 163.
 
 ``set_documentation``, ``set_classifications``, ``set_dates`` and
 ``set_edition`` each map a name to its value, or to ``None`` to erase
@@ -1585,7 +1585,16 @@ name at another version; `accept_substitution` names another.
 
 ##### `Client.get_stats()`
 
-Return the engine's runtime statistics (memory use, loaded sizes).
+Return the engine's runtime statistics.
+
+``memory`` is what the engine holds (``held_bytes``), the most it may
+hold (``limit_bytes``), at which it stops, and whether the first is
+``close_to_limit``: ``None`` for an engine given no limit, absent before
+wire revision 162. The tables the engine builds after a load, or
+for a first score, show up to a minute later, and a database replaced
+under its name up to ten. ``memory_used_bytes`` counts data no longer
+used as well, so it goes up and down while nothing is loaded or
+unloaded.
 
 Keys are already snake_case on the wire, so this returns the raw dict.
 
@@ -2206,7 +2215,7 @@ for that flow is written with (50 at most unless ``limit`` says
 otherwise). ``unit`` is the unit of the factor; ``flowUnit`` is the
 flow's own, the one to write it on a process in, ``None`` when the
 collection does not state it and on a pattern or exception row. An
-engine before wire revision 164 sends no ``flowUnit`` and lists by name.
+engine before wire revision 165 sends no ``flowUnit`` and lists by name.
 
 ##### `Client.set_data_path(path: str, db_name: str | None = None) -> dict`
 

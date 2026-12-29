@@ -53,6 +53,7 @@ module Database.Manager (
     loadDatabase,
     uploadMetaToConfig,
     unloadDatabase,
+    memoryUse,
     relinkDatabase,
     recordDependencies,
     relinkDatabaseWithMapping,
@@ -280,6 +281,7 @@ import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
 import Geographies (parseGeographies, shippedTable)
+import MemoryUse (Figure, MemoryUse, settledMemoryUse)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, loadChemSynonyms, shippedChemSynonyms)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -298,6 +300,7 @@ import Method.Mapping (
     RegionalActivityWeights (..),
     Resolution,
     SiblingLines (..),
+    Substance (..),
     SynonymSearch (..),
     buildMethodIndex,
     buildMethodSetTables,
@@ -899,6 +902,8 @@ data DatabaseManager = DatabaseManager
     uncharacterized flows. Keyed identically to the tables cache and
     invalidated on the same conditions.
     -}
+    , dmMemoryUse :: !(MVar (Maybe (Figure [S.Set Text])))
+    -- ^ What the engine held when last asked
     , dmChemSynonyms :: !ChemSynonyms
     {- ^ Vendored PubChem snapshot loaded once at startup. Drives the
     suggester's synonym-expansion signal. Empty when no path is configured
@@ -2142,6 +2147,7 @@ newManager ManagerSeed{..} = do
     scenarioLock <- newMVar ()
     factorisationLock <- newMVar ()
     acceptedTermsVar <- newTVarIO M.empty
+    memoryUseVar <- newMVar Nothing
     return
         DatabaseManager
             { dmLoadedDbs = loadedDbsVar
@@ -2170,6 +2176,7 @@ newManager ManagerSeed{..} = do
             , dmMethodMappingInflight = methodMappingInflightVar
             , dmMethodSetTablesCache = methodSetTablesCache
             , dmMethodIndexCache = methodIndexCacheVar
+            , dmMemoryUse = memoryUseVar
             , dmChemSynonyms = msChemSynonyms
             , dmSubstanceEdges = msSubstanceEdges
             , dmCasBindings = msCasBindings
@@ -4759,6 +4766,24 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         atomically $ modifyTVar' (dmStagedDbs manager) (M.insert dbName staged)
         reportProgress Info $ what <> T.unpack (dcDisplayName dbConfig)
 
+{- | How much memory the engine holds, 'Nothing' when it was given no limit.
+The names are those of the loaded databases, of the ones being set up, and of
+the loaded method collections: a change of any of them makes an earlier figure
+of no use. The tables are those built for scoring, the most of what a database
+takes after its load.
+-}
+memoryUse :: DatabaseManager -> IO (Maybe MemoryUse)
+memoryUse manager = do
+    loaded <-
+        sequence
+            [ M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+            , M.keysSet <$> readTVarIO (dmStagedDbs manager)
+            , M.keysSet <$> readTVarIO (dmLoadedMethods manager)
+            ]
+    perMethod <- M.size <$> readTVarIO (vcBuilt (dmMethodTablesCache manager))
+    perSet <- M.size <$> readTVarIO (vcBuilt (dmMethodSetTablesCache manager))
+    settledMemoryUse (dmMemoryUse manager) loaded (perMethod + perSet)
+
 {- | Unload a database from memory (keeps config for reloading).
 Refuses to unload if any currently-loaded database declares this one as a
 dependency: unloading would leave the dependent's cross-DB links dangling.
@@ -5313,7 +5338,7 @@ announceFlows manager loaded asked = do
         movesIn :: MethodCollection -> NewFlow -> BiosphereFlow -> [Move]
         movesIn collection new flow =
             [ Move{mvFrom = bfId flow, mvTo = there, mvFlow = moved}
-            | there <- nubOrd (writtenIn cmap synonyms (nfName new) (catMaybes [validCas (bfCAS flow), nfCas new]) (concatMap methodFactors (mcMethods collection)))
+            | there <- nubOrd (writtenIn cmap synonyms Substance{suName = nfName new, suNumbers = catMaybes [validCas (bfCAS flow), nfCas new]} (concatMap methodFactors (mcMethods collection)))
             , Right moved <- [flowNamed ctx new{nfCompartment = there}]
             , bfId (flowOf moved) /= bfId flow
             ]
@@ -5345,30 +5370,33 @@ announceFlows manager loaded asked = do
 
     alreadyHeld :: NamedFlow -> Bool
     alreadyHeld (Held _) = True
-    alreadyHeld (Introduced _ _) = False
+    alreadyHeld (Introduced _) = False
 
     -- With the CAS number the other entries of the same new flow leave it; a held flow's is not the write's to give.
     numberedAs :: NamedFlow -> NewFlow -> NewFlow
     numberedAs (Held _) new = new
-    numberedAs (Introduced flow _) new = new{nfCas = validCas (bfCAS flow)}
+    numberedAs (Introduced flow) new = new{nfCas = validCas (bfCAS flow)}
 
-    countedAmong :: FlowsReached -> UUID -> Bool
-    countedAmong reached fid = not (null [() | (_, byFlow) <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
+    countedAmong :: [FlowsReached] -> UUID -> Bool
+    countedAmong reached fid = not (null [() | FlowsReached{frByFlow = byFlow} <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
 
     announcedIn :: [CollectionReaches] -> NamedFlow -> Either AnnouncementFailure AnnouncedFlow
     announcedIn reaches named = AnnouncedFlow named <$> mapM (collectionReach (flowOf named)) reaches
 
     collectionReach :: BiosphereFlow -> CollectionReaches -> Either AnnouncementFailure CollectionReach
     collectionReach flow reaches = do
-        found <- forM (csHere reaches) $ \(method, byFlow) -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach method) (M.lookup (bfId flow) byFlow)
+        found <- forM (csHere reaches) $ \reached -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach (frMethod reached)) (M.lookup (bfId flow) (frByFlow reached))
         pure CollectionReach{crCollection = csName reaches, crMethods = found, crWouldCountIn = nubOrd (foldMap toList (M.lookup (bfId flow) (csElsewhere reaches)))}
 
     changedMeanwhile :: BiosphereFlow -> AnnouncementFailure
     changedMeanwhile flow =
         ChangedMeanwhile ("the loaded databases changed while \"" <> bfName flow <> "\" was looked up, so the impact categories were read without it; ask again")
 
--- | What each method of a collection makes of each flow its tables were read with.
-type FlowsReached = [(Method, Map UUID Explain.CategoryReach)]
+-- | What a method makes of each flow its tables were read with.
+data FlowsReached = FlowsReached
+    { frMethod :: !Method
+    , frByFlow :: !(Map UUID Explain.CategoryReach)
+    }
 
 -- | An emission put in another compartment than its own.
 data Move = Move
@@ -5381,13 +5409,13 @@ data Move = Move
 -- | What a collection makes of the flows of a request, and where it would count those it does not.
 data CollectionReaches = CollectionReaches
     { csName :: !CollectionName
-    , csHere :: !FlowsReached
+    , csHere :: ![FlowsReached]
     , csElsewhere :: !(Map UUID (NonEmpty VT.Compartment))
     }
 
-flowsReached :: Explain.PlaceReading -> (Method -> IO MethodTables) -> BioFlowDB -> MethodCollection -> IO FlowsReached
+flowsReached :: Explain.PlaceReading -> (Method -> IO MethodTables) -> BioFlowDB -> MethodCollection -> IO [FlowsReached]
 flowsReached reading tablesOf flows collection =
-    acrossCapabilities (\method -> (,) method <$> reachedBy method) (mcMethods collection)
+    acrossCapabilities (\method -> FlowsReached method <$> reachedBy method) (mcMethods collection)
   where
     reachedBy :: Method -> IO (Map UUID Explain.CategoryReach)
     reachedBy method = do
@@ -5403,7 +5431,7 @@ tablesKeptNowhere manager basis method = do
 
 flowOf :: NamedFlow -> BiosphereFlow
 flowOf (Held found) = fbFlow found
-flowOf (Introduced flow _) = flow
+flowOf (Introduced flow) = flow
 
 {- | The flows a write of all these would leave. Two entries of one name,
 compartment and unit are one flow, with the CAS number the last to state one gives.
@@ -5419,7 +5447,7 @@ flowsWritten named = M.fromListWith keepNumber [(bfId flow, flow) | flow <- map 
 -- | The flow as the others of its request leave it ('flowsWritten').
 asWritten :: BioFlowDB -> NamedFlow -> NamedFlow
 asWritten _ (Held found) = Held found
-asWritten flows (Introduced flow unit) = Introduced (M.findWithDefault flow (bfId flow) flows) unit
+asWritten flows (Introduced flow) = Introduced (M.findWithDefault flow (bfId flow) flows)
 
 -- | The database with these flows, found by name and by CAS as a write leaves them.
 withFlows :: BioFlowDB -> Database -> Database
