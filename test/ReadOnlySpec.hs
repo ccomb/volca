@@ -1,15 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 
-{- | A read-only instance answers every question and changes nothing.
+{- | A read-only instance changes nothing, and answers every question but one.
 
 One server can be reached by many unrelated callers. Loading, unloading,
 uploading and deleting all act on process-wide state, so any one caller doing
 them acts on behalf of all the others. These specs pin the refusal on both
 surfaces that reach that state, the REST handlers and the MCP tools, and
-check that analysis is left alone. One question is refused with the writes:
-what an emission no line holds yet would count in. It is asked on the way to
-writing that emission, which such an instance refuses, and each time costs a
-matching of the methods that is kept nowhere.
+check that analysis is left alone. The question refused is what an emission no
+line holds yet would count in. It changes nothing, but each time takes several
+seconds of every core, anybody could ask it there, and nobody can write there.
 
 The middleware guarding @/api/v1/shutdown@ and @/api/v1/idle-timeout@ lives in
 the executable, so it is covered end-to-end in "ServerSpec" instead.
@@ -126,13 +125,13 @@ envWith hc = do
 statusOf :: Either ServerError a -> Maybe Int
 statusOf = either (Just . errHTTPCode) (const Nothing)
 
-{- | Every REST handler a read-only instance refuses, named, applied to arguments that never have
-to be valid: the refusal must come before the handler looks at whether the
-database exists, so a missing database and a refused mutation stay
-distinguishable.
+{- | Every REST handler a read-only instance refuses, named, applied to
+arguments that never have to be valid: the refusal must come before the handler
+looks at whether the database exists, so a missing database and a refused
+request stay distinguishable.
 -}
-mutatingHandlers :: [(String, AppEnv -> IO (Maybe Int))]
-mutatingHandlers =
+refusedHandlers :: [(String, AppEnv -> IO (Maybe Int))]
+refusedHandlers =
     [ ("load", run (loadDatabaseHandler "nope"))
     , ("unload", run (unloadDatabaseHandler "nope"))
     , ("delete", run (deleteDatabaseHandler "nope"))
@@ -274,11 +273,11 @@ spec = do
             filter resourceMutates allResources `shouldBe` [LoadDatabase, UnloadDatabase, DeriveDatabase, CreateDatabase, CreateActivities, EditExchanges, EditActivities, SupplyMissing, EditDatabaseParameters, EditFlows, SaveScenario, DropScenario, LoadMethodCollection, CopyMethodCollection, CreateMethodCollection, EditMethodFactors, EditMethodCategories, EditMethodScoringSets, UndoMethodEdit]
 
     describe "REST handlers under read_only" $ do
-        it "refuse every mutating endpoint with 403" $
+        it "refuse every change, and the one question, with 403" $
             withScratchDataDir $ do
                 env <- envWith (Just (hosting True))
-                results <- mapM (\(name, run) -> (,) name <$> run env) mutatingHandlers
-                results `shouldBe` [(name, Just 403) | (name, _) <- mutatingHandlers]
+                results <- mapM (\(name, run) -> (,) name <$> run env) refusedHandlers
+                results `shouldBe` [(name, Just 403) | (name, _) <- refusedHandlers]
 
         it "carry the operator's message in the refusal body when configured" $ do
             env <- envWith (Just ((hosting True){hcReadOnlyMessage = "Ask the operator."}))
@@ -299,7 +298,7 @@ spec = do
             -- out of the working tree.
             withScratchDataDir $ do
                 env <- envWith (Just (hosting False))
-                results <- mapM (\(name, run) -> (,) name <$> run env) mutatingHandlers
+                results <- mapM (\(name, run) -> (,) name <$> run env) refusedHandlers
                 map snd results `shouldNotContain` [Just 403]
 
     describe "MCP tools under read_only" $ do

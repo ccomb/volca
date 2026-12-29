@@ -4897,10 +4897,11 @@ flowFactorsToAPI db (DM.FlowFactors flow collections) =
 {- | What the loaded collections, or the one named, would make of emissions no
 line holds yet, each with its own verdict.
 
-It changes nothing, and is guarded as the write it prepares: an instance that
-refuses the write has no use for the matching, kept nowhere, that each request
-costs. A database that changed while it was read is a conflict, not a fault of
-the request, so a client can tell that asking again is enough.
+It changes nothing, yet a read-only instance refuses it: each time takes
+several seconds of every core, anybody could ask it there, and nobody can write
+there. Elsewhere it takes a scoring slot, for the same cost. A database that
+changed while it was read is a conflict, not a fault of the request, so a client
+can tell that asking again is enough.
 -}
 newFlowFactorsHandler :: Text -> NewFlowsRequest -> AppM NewFlowsFactors
 newFlowFactorsHandler dbName req = do
@@ -4908,7 +4909,7 @@ newFlowFactorsHandler dbName req = do
     when (null (nwrFlows req)) $ badRequest "No emission or resource to look up: flows is empty."
     dbManager <- asks aeDbManager
     loaded <- liftIO (getDatabase dbManager dbName) >>= maybe (throwError err404{errBody = databaseNotLoadedBody dbName}) pure
-    liftIO (DM.announceFlows dbManager loaded announcement) >>= \case
+    withScoringSlot dbManager (liftIO (DM.announceFlows dbManager loaded announcement)) >>= \case
         Left (DM.UnknownCollection why) -> badRequest why
         Left (DM.ChangedMeanwhile why) -> throwError err409{errBody = BSL.fromStrict (T.encodeUtf8 why)}
         Right flows -> pure (NewFlowsFactors (map (either FactorsRefused announcedToAPI) flows))
