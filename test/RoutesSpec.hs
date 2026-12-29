@@ -14,7 +14,7 @@ module RoutesSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket, try)
-import Data.Aeson (Value (..), decode)
+import Data.Aeson (Value (..), decode, object, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
@@ -262,6 +262,13 @@ routeSpecs = do
             decode (responseBody resp) `shouldSatisfy` \case
                 Just (Object km) -> KM.lookup "dataVersion" km == Just (String expected)
                 _ -> False
+
+        it "GET /api/v1/geographies names each place a process can be in, by the code it is written with" $ \b -> do
+            resp <- doGet b "/api/v1/geographies"
+            statusCode (responseStatus resp) `shouldBe` 200
+            decode (responseBody resp) `shouldSatisfy` \case
+                Just places -> object ["code" .= ("FR" :: T.Text), "name" .= ("France" :: T.Text)] `elem` (places :: [Value])
+                Nothing -> False
 
         it "GET /api/v1/openapi.json returns an OpenAPI 3 document with 'paths'" $ \b -> do
             -- The OpenAPI spec is served at /api/v1/openapi.json (not /openapi).

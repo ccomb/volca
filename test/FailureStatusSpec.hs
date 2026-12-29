@@ -10,9 +10,10 @@ below is given a name that exists nowhere, on a writable instance.
 -}
 module FailureStatusSpec (spec) where
 
-import API.Types (CreateRequest (..), DeriveRequest (..), UploadChunk (..))
+import API.Types (ActivityWriteResponse (..), CreateRequest (..), DatabaseHistoryEntry (..), DatabaseStatusAPI (..), DeriveRequest (..), LoadDatabaseResponse (..), UploadChunk (..))
 import Control.Exception (AsyncException (HeapOverflow), Exception, SomeException, toException)
-import Data.Aeson (eitherDecode)
+import Data.Aeson (Value (..), eitherDecode, toJSON)
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
@@ -25,6 +26,7 @@ import API.DatabaseHandlers (
     RefDataKind (..),
     copyDatabaseHandler,
     createDatabaseHandler,
+    databaseHistoryHandler,
     deleteDatabaseHandler,
     deleteMethodHandler,
     deleteRefData,
@@ -42,7 +44,7 @@ import API.Routes (loadMethodCollectionHandler, unloadMethodCollectionHandler)
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (HostingConfig (..), defaultConfig)
 import Database.Manager (CachePolicy (..), initDatabaseManager)
-import Database.UploadedDatabase (getMethodUploadsDir)
+import Database.UploadedDatabase (getDatabaseUploadsDir, getMethodUploadsDir)
 import Servant (ServerError (..), runHandler)
 import Servant.Types.SourceT (source)
 import System.Directory (listDirectory)
@@ -75,7 +77,7 @@ failing =
     , ("delete", (`failure` deleteDatabaseHandler "nope"))
     , ("copy", (`failure` copyDatabaseHandler "nope" "nope-copy"))
     , ("derive", (`failure` deriveDatabaseHandler "nope" "nope-derived" DeriveRequest{drParent = Just True, drSystemModel = Nothing}))
-    , ("create", (`failure` createDatabaseHandler "nope-new" (CreateRequest ["nope"])))
+    , ("create", (`failure` createDatabaseHandler "nope-new" (CreateRequest ["nope"] Nothing)))
     , ("finalize", (`failure` finalizeDatabaseHandler "nope"))
     , ("upload", (`failure` uploadDatabaseHandler (Just "nope") Nothing (source [])))
     , ("upload without a name", (`failure` uploadDatabaseHandler Nothing Nothing (source [])))
@@ -150,16 +152,55 @@ spec = describe "A failed request" $ do
             env <- envWith (Just noUploadsLeft)
             fmap fst <$> failure env (uploadDatabaseHandler (Just "nope") Nothing (source [])) `shouldReturn` Just 403
             fmap fst <$> failure env (copyDatabaseHandler "nope" "nope-copy") `shouldReturn` Just 403
-            fmap fst <$> failure env (createDatabaseHandler "nope-new" (CreateRequest ["nope"])) `shouldReturn` Just 403
+            fmap fst <$> failure env (createDatabaseHandler "nope-new" (CreateRequest ["nope"] Nothing)) `shouldReturn` Just 403
 
     it "creates a database that depends on none, blank names aside" $
         withScratchDataDir $ do
             env <- envWith Nothing
-            failure env (createDatabaseHandler "kiln" (CreateRequest [" "])) `shouldReturn` Nothing
+            failure env (createDatabaseHandler "kiln" (CreateRequest [" "] Nothing)) `shouldReturn` Nothing
 
     it "refuses the body of a create that does not say what it depends on" $ do
         fmap crDepends (eitherDecode "{}" :: Either String CreateRequest) `shouldSatisfy` isLeft
         fmap crDepends (eitherDecode "{\"depends\":[]}") `shouldBe` (Right [] :: Either String [Text])
+
+    describe "a database created with its first process" $ do
+        let creating :: BSL.ByteString -> CreateRequest
+            creating unit =
+                either error id . eitherDecode $
+                    "{\"depends\":[],\"write\":{\"note\":\"Measured at the kiln\",\"activities\":[{\"name\":\"Brick firing\",\"location\":\"FR\",\"description\":[],\"productName\":\"brick\",\"productAmount\":1,\"productUnit\":\""
+                        <> unit
+                        <> "\",\"inputs\":[],\"biosphere\":[],\"wasteOutputs\":[]}]}}"
+            answer env = either (fail . BSL.unpack . errBody) pure =<< runHandler (runApp env (createDatabaseHandler "kiln" (creating "kg")))
+
+        it "holds it, says under which identity, and keeps the reason given" $
+            withScratchDataDir $ do
+                env <- envWith Nothing
+                made <- answer env
+                dsaActivityCount (ldrDatabase made) `shouldBe` 1
+                fmap (length . awpWritten) (ldrWrite made) `shouldBe` Just 1
+                history <- runHandler (runApp env (databaseHistoryHandler "kiln"))
+                either (const []) (map dheNote) history `shouldBe` [Just "Measured at the kiln"]
+
+        it "is not created when the process is refused, so its name stays free" $
+            withScratchDataDir $ do
+                env <- envWith Nothing
+                failure env (createDatabaseHandler "kiln" (creating "kgg")) >>= \case
+                    Just (status, body) -> do
+                        status `shouldBe` 400
+                        body `shouldContain` "kgg"
+                    Nothing -> expectationFailure "a process in a unit nobody knows was written"
+                (listDirectory =<< getDatabaseUploadsDir) `shouldReturn` []
+                failure env (loadDatabaseHandler "kiln") >>= (`shouldBe` Just 400) . fmap fst
+                made <- answer env
+                dsaActivityCount (ldrDatabase made) `shouldBe` 1
+
+        it "says nothing of a write where none was asked" $
+            withScratchDataDir $ do
+                env <- envWith Nothing
+                made <- runHandler (runApp env (createDatabaseHandler "kiln" (CreateRequest [] Nothing)))
+                case toJSON <$> made of
+                    Right (Object fields) -> KM.member "write" fields `shouldBe` False
+                    _ -> expectationFailure "an empty database was refused"
 
     it "answers 413 when the upload is larger than the plan allows" $
         withScratchDataDir $ do

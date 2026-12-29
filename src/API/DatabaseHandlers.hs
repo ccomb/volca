@@ -62,6 +62,7 @@ module API.DatabaseHandlers (
     setDisplayNameHandler,
     setDescriptionHandler,
     acceptSubstitutionHandler,
+    geographiesHandler,
     licenceRefusal,
     refuseUnlessGranted,
     servedLicence,
@@ -181,6 +182,7 @@ import API.Types (
     DeleteClassFilter (..),
     DeleteSelectionRequest (..),
     DeleteSelectionResponse (..),
+    DepLoadResult,
     DeriveRequest (..),
     DroppedFactors (..),
     ExchangeEditRequest (..),
@@ -199,6 +201,7 @@ import API.Types (
     GapConsumerAPI (..),
     GapEntryAPI (..),
     GapReportAPI (..),
+    GeographyAPI (..),
     LoadDatabaseResponse (..),
     ModelExceptionAPI (..),
     ModelParameterAPI (..),
@@ -281,6 +284,7 @@ import Database.Edit (
     WriteVerb (..),
     copyDatabase,
     createDatabase,
+    createDatabaseHolding,
     databaseHistory,
     databaseProvenance,
     deleteActivitiesInDB,
@@ -502,7 +506,7 @@ loadDatabaseHandler dbName = do
     liftIO (loadQuotaRefusal dbManager hostingConfig dbName) >>= mapM_ (failWith err403)
     (loadedDb, depResults) <- ioEither400 (loadDatabase dbManager dbName)
     status <- liftIO (loadedStatus dbManager loadedDb)
-    pure (LoadSucceeded status depResults)
+    pure (LoadSucceeded status depResults Nothing)
 
 -- | Unload a database from memory
 unloadDatabaseHandler :: Text -> AppM ActivateResponse
@@ -801,7 +805,7 @@ deriveDatabaseHandler dbName newName request = do
     liftIO (copyQuotaRefusal dbManager hostingConfig) >>= mapM_ (failWith err403)
     (loadedDb, depResults) <- ioEither400 (deriveDatabase dbManager dbName newName derivation)
     status <- liftIO (loadedStatus dbManager loadedDb)
-    pure (LoadSucceeded status depResults)
+    pure (LoadSucceeded status depResults Nothing)
   where
     badRequest :: Text -> AppM a
     badRequest err = throwError err400{errBody = BSL.fromStrict (T.encodeUtf8 err)}
@@ -810,6 +814,10 @@ deriveDatabaseHandler dbName newName request = do
 from the loaded databases @depends@ names, if any. It answers as a load does, and
 spends both budgets as a copy does: what comes out is another loaded database
 of the user's own.
+
+Asked with @write@, it writes those first processes too and answers what
+'createActivitiesHandler' would. A process refused leaves no database behind,
+and the refusal has the status that route gives it.
 -}
 createDatabaseHandler :: Text -> CreateRequest -> AppM LoadDatabaseResponse
 createDatabaseHandler newName request = do
@@ -817,9 +825,26 @@ createDatabaseHandler newName request = do
     dbManager <- asks aeDbManager
     hostingConfig <- asks aeHostingConfig
     liftIO (copyQuotaRefusal dbManager hostingConfig) >>= mapM_ (failWith err403)
-    (loadedDb, depResults) <- ioEither400 (createDatabase dbManager newName (crDepends request))
-    status <- liftIO (loadedStatus dbManager loadedDb)
-    pure (LoadSucceeded status depResults)
+    case crWrite request of
+        Nothing -> ioEither400 (createDatabase dbManager newName (crDepends request)) >>= answer dbManager Nothing
+        Just write -> do
+            origin <- httpOrigin
+            authored <- either (writeErr err400 . T.intercalate "\n") pure (toAuthoredActivities (awrActivities write))
+            outcome <- liftIO (createDatabaseHolding dbManager newName (crDepends request) origin (statedFrom (awrNote write) (awrSource write)) authored)
+            (made, report) <- either refuseWrite pure outcome
+            answer dbManager (Just (writeReportToAPI report)) made
+  where
+    answer :: DatabaseManager -> Maybe ActivityWriteResponse -> (LoadedDatabase, [DepLoadResult]) -> AppM LoadDatabaseResponse
+    answer dbManager written (loadedDb, depResults) = do
+        status <- liftIO (loadedStatus dbManager loadedDb)
+        pure (LoadSucceeded status depResults written)
+
+-- | Every place the engine's table holds, in the order of the codes.
+geographiesHandler :: AppM [GeographyAPI]
+geographiesHandler = asks (map place . M.toList . dmGeographies . aeDbManager)
+  where
+    place :: (Text, (Text, [Text])) -> GeographyAPI
+    place (code, (name, _)) = GeographyAPI{geoCode = code, geoName = name}
 
 {- | A child's system model, each exception with the processes it takes from
 the parent as loaded. A database read from its files has none: a 400 that says
@@ -988,12 +1013,15 @@ replaceActivityHandler dbName processId note source body =
 
 runWrite :: Text -> Stated -> WriteVerb -> [ActivityInput] -> AppM ActivityWriteResponse
 runWrite dbName stated verb inputs =
-    writeHandler (toAuthoredActivities inputs) stated (\m o s -> writeActivities m dbName o s verb) $ \report ->
-        ActivityWriteResponse
-            { awpWritten = wrWritten report
-            , awpTransient = not (wrPersisted report)
-            , awpWarnings = wrWarnings report
-            }
+    writeHandler (toAuthoredActivities inputs) stated (\m o s -> writeActivities m dbName o s verb) writeReportToAPI
+
+writeReportToAPI :: WriteReport -> ActivityWriteResponse
+writeReportToAPI report =
+    ActivityWriteResponse
+        { awpWritten = wrWritten report
+        , awpTransient = not (wrPersisted report)
+        , awpWarnings = wrWarnings report
+        }
 
 {- | A write asked over HTTP: refused on a read-only engine, refused with every
 complaint when the request does not read, else applied by its author as one

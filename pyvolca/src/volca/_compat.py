@@ -39,8 +39,11 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 165
-"""The newest wire revision this pyvolca understands (revision 165 added
+KNOWN_WIRE = 166
+"""The newest wire revision this pyvolca understands (revision 166 let a
+database be created with its first processes, and lists the places the engine
+knows, neither of which this client asks for;
+revision 165 added
 ``flowUnit`` to the rows of ``search_method_flows()``, the exact name first, and
 let ``create_database()`` take an empty ``depends``;
 revision 164 added the

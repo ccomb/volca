@@ -136,7 +136,7 @@ refusedHandlers =
     , ("unload", run (unloadDatabaseHandler "nope"))
     , ("delete", run (deleteDatabaseHandler "nope"))
     , ("copy", run (copyDatabaseHandler "nope" "nope-copy"))
-    , ("create", run (createDatabaseHandler "nope-new" (CreateRequest ["nope"])))
+    , ("create", run (createDatabaseHandler "nope-new" (CreateRequest ["nope"] Nothing)))
     , ("relink", run (relinkDatabaseHandler "nope" (RelinkRequest Nothing Nothing)))
     , ("delete-selection", run (deleteActivitiesHandler "nope" everything))
     , ("add-dependency", run (addDependencyHandler "nope" "dep"))
