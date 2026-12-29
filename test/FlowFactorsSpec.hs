@@ -8,7 +8,7 @@ energy method writes one in a unit the amount cannot reach, and whose water
 method says nothing about it; and a second holding only the water method. The
 specs pin which side of the answer each method lands on, on both surfaces.
 -}
-module FlowFactorsSpec (spec) where
+module FlowFactorsSpec (spec, methodNamed, carbonDioxideIn, climate, energy, water, scarcity, loadedManager, envOf) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.Aeson (Value (..))
@@ -94,21 +94,21 @@ carbonDioxide manager = do
         found -> fail ("expected one carbon dioxide flow, found " <> show (length found))
 
 run :: DatabaseManager -> AppM a -> IO (Either ServerError a)
-run manager =
-    runHandler . runApp env
-  where
-    env =
-        AppEnv
-            { aeDbManager = manager
-            , aeMaxTreeDepth = 5
-            , aePassword = Nothing
-            , aeHostingConfig = Nothing
-            , aeClassificationPresets = []
-            , aeDataVersion = Nothing
-            , aeUsageLog = Nothing
-            , aeReader = Nothing
-            , aeAuthor = Nothing
-            }
+run manager = runHandler . runApp (envOf manager)
+
+envOf :: DatabaseManager -> AppEnv
+envOf manager =
+    AppEnv
+        { aeDbManager = manager
+        , aeMaxTreeDepth = 5
+        , aePassword = Nothing
+        , aeHostingConfig = Nothing
+        , aeClassificationPresets = []
+        , aeDataVersion = Nothing
+        , aeUsageLog = Nothing
+        , aeReader = Nothing
+        , aeAuthor = Nothing
+        }
 
 -- | Ask the route about carbon dioxide, failing the test on an error status.
 factorsOfCarbonDioxide :: Maybe Text -> IO FlowFactorsResult

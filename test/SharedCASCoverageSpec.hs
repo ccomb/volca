@@ -4,7 +4,7 @@
 (no production database).
 
 Every water biosphere flow shares one CAS number (7732-18-5). The CF→flow
-matcher ('mapMethodFlows') resolves each method CF to a __single__ flow, and
+matcher ('matchMethodFlows') resolves each method CF to a __single__ flow, and
 the scoring read path ('lookupCascadeCF') keys a flow back to a CF by its
 __name__ + compartment. AWARE's resource-side CF names ("freshwater",
 "river water", …) do not lexically match ecoinvent's resource-water flow
@@ -163,7 +163,7 @@ mapCtx =
 -- Build scoring tables through the real mapper + table build + broadcast fill.
 buildTablesFor :: Method -> IO MethodTables
 buildTablesFor method = do
-    mappings <- mapMethodFlows mapCtx method
+    mappings <- mlLines <$> matchMethodFlows mapCtx method
     let raw = buildMethodTables mempty defaultUnitConfig M.empty mappings
     pure (fillBroadcastVector defaultUnitConfig M.empty flowDB raw)
 
@@ -244,7 +244,7 @@ carbonSynonyms =
 
 buildCarbonTables :: IO MethodTables
 buildCarbonTables = do
-    mappings <- mapMethodFlows carbonSynonyms biogenicMethaneMethod
+    mappings <- mlLines <$> matchMethodFlows carbonSynonyms biogenicMethaneMethod
     let raw = buildMethodTables mempty defaultUnitConfig M.empty mappings
     pure (fillBroadcastVector defaultUnitConfig M.empty carbonFlows raw)
 
@@ -360,7 +360,7 @@ fallbackCtx =
 
 buildFallbackTables :: IO MethodTables
 buildFallbackTables = do
-    mappings <- mapMethodFlows fallbackCtx fallbackMethod
+    mappings <- mlLines <$> matchMethodFlows fallbackCtx fallbackMethod
     let raw = buildMethodTables mempty defaultUnitConfig M.empty mappings
     pure (fillBroadcastVector defaultUnitConfig M.empty fallbackFlowDB raw)
 
@@ -474,14 +474,14 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
 
     describe "regionalized rows stay out of the global tables" $ do
         it "routes a location-bearing CAS-matched CF to mtRegionalCasCF only" $ do
-            mappings <- mapMethodFlows mapCtx regionalCasMethod
+            mappings <- mlLines <$> matchMethodFlows mapCtx regionalCasMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
             M.lookup (casNumber waterCAS, NaturalResource, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 9 (CFUnit "m3"))])
             M.member (casNumber waterCAS, NaturalResource, Subcompartment "") (mtCasCF tables) `shouldBe` False
 
         it "keeps regionalized UUID-matched rows out of mtUuidCF" $ do
-            mappings <- mapMethodFlows mapCtx uuidRegionalMethod
+            mappings <- mlLines <$> matchMethodFlows mapCtx uuidRegionalMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
             -- The global row stands; the location row lives in the regional
             -- table instead of clobbering the flow's universal value.
@@ -520,7 +520,7 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
             case parseSimaProMethodCSVBytes csv of
                 Left err -> expectationFailure ("Parse failed: " ++ err)
                 Right coll -> do
-                    mappings <- concat <$> mapM (mapMethodFlows mapCtx) (smfMethods coll)
+                    mappings <- concatMap mlLines <$> mapM (matchMethodFlows mapCtx) (smfMethods coll)
                     let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
                     M.lookup (casNumber waterCAS, NaturalResource, Subcompartment "") (mtCasCF tables)
                         `shouldBe` Nothing
@@ -537,7 +537,7 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
         it "a line at unspecified covers unspecified only" $ do
             -- In an ILCD package, a JSON-LD package or this engine's CSV,
             -- "unspecified" names one subcompartment like any other.
-            mappings <- mapMethodFlows fallbackCtx fallbackMethod{methodFactors = [mkAirCF "Radon-222" "unspecified" 10]}
+            mappings <- mlLines <$> matchMethodFlows fallbackCtx fallbackMethod{methodFactors = [mkAirCF "Radon-222" "unspecified" 10]}
             let tables = fillBroadcastVector defaultUnitConfig M.empty fallbackFlowDB (buildMethodTables mempty defaultUnitConfig M.empty mappings)
             M.lookup (bfId radonLongTerm) (mtBroadcast tables) `shouldBe` Nothing
 
@@ -562,19 +562,19 @@ spec = describe "Water-use sign: CAS-shared resource flows must be characterized
                         { mcBioFlowsByUUID = M.insert (bfId indoor) indoor (mcBioFlowsByUUID acrCtx)
                         , mcBioFlowsByCAS = FlowsByCAS $ M.fromList [(casNumber acrCAS, [acrFlow, indoor])]
                         }
-            mappings <- mapMethodFlows ctx acrMethod
+            mappings <- mlLines <$> matchMethodFlows ctx acrMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
             fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtCasCF tables)) `shouldBe` Just (Just (CF 1 (CFUnit "kg")))
             fmap (fmap teCF) (M.lookup (casNumber acrCAS, Air, Subcompartment "indoor") (mtCasCF tables)) `shouldBe` Just (Just (CF 100 (CFUnit "kg")))
 
         it "reaches an urban flow with the line for the whole medium, not the indoor one" $ do
-            mappings <- mapMethodFlows acrCtx acrMethod
+            mappings <- mlLines <$> matchMethodFlows acrCtx acrMethod
             let raw = buildMethodTables mempty defaultUnitConfig M.empty mappings
                 tables = fillBroadcastVector defaultUnitConfig M.empty (mcBioFlowsByUUID acrCtx) raw
             M.lookup (bfId acrFlow) (mtBroadcast tables) `shouldBe` Just 1
 
         it "the regional bridge keeps each subcompartment apart per location too" $ do
-            mappings <- mapMethodFlows acrCtx acrRegionalMethod
+            mappings <- mlLines <$> matchMethodFlows acrCtx acrRegionalMethod
             let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
             M.lookup (casNumber acrCAS, Air, Subcompartment "") (mtRegionalCasCF tables)
                 `shouldBe` Just (M.fromList [(Location "FR", CF 1 (CFUnit "kg"))])

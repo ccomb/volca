@@ -15,7 +15,9 @@ Default cascade: UUID → Name → Synonym → CAS.
 module Method.Mapping (
     -- * Mapping functions
     MapContext (..),
-    mapMethodFlows,
+    MatchedLines (..),
+    matchMethodFlows,
+    lciaLine,
     resolveCF,
     isPatternCF,
     patternPrefix,
@@ -118,7 +120,11 @@ module Method.Mapping (
     placedFactors,
     PlaceRead (..),
     factorsByPlace,
+    locatedFactors,
+    Substance (..),
+    writtenIn,
     placeChain,
+    nearestPlaced,
     expandProxyEdges,
 
     -- * Multi-method scoring
@@ -184,7 +190,6 @@ import Geographies (dashParent, placeInName)
 import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
-import Progress (ProgressLevel (..), reportProgress)
 import qualified SubstanceRegistry as SR
 import SynonymDB
 import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbActivityCount, dbBiosphereOrder, dbBiosphereTriples, ownFlowClosure, parseMedium)
@@ -266,7 +271,7 @@ data MapContext = MapContext
     -- ^ What deciding the flow a row names reads; see 'Placing'.
     , mcSynGroupFlows :: !(M.Map (FlowDirection, Int) [BiosphereFlow])
     {- ^ Memoized @(direction, synonym-group id)@ → candidate flows, precomputed
-    once per method by 'mapMethodFlows'. The synonym matcher resolves a CF whose
+    once per method by 'matchMethodFlows'. The synonym matcher resolves a CF whose
     name lands in a shared (often large) synonym group via a single lookup here,
     instead of re-expanding that group for every such CF. Keyed by direction
     because input-only and output-only bridges yield different groups. Empty when
@@ -316,6 +321,18 @@ buildMapContext :: Placing -> Database -> MapContext
 buildMapContext place db =
     mapContextFor (ownFlowClosure db) (fromMaybe emptySynonymDB (dbSynonymDB db)) place
 
+{- | The factor lines of a method, each with the flow it resolves to, and what
+is worth warning about, one line of the log each.
+-}
+data MatchedLines = MatchedLines
+    { mlLines :: ![(MethodCF, Maybe Resolution)]
+    , mlWarnings :: ![Text]
+    }
+
+-- | What the log says of a method while its tables are built.
+lciaLine :: Method -> Text -> Text
+lciaLine method body = "[LCIA " <> methodName method <> "] " <> body
+
 {- | Map every method CF to a database biosphere flow via the built-in matcher
 cascade ('resolveCF'). Each CF resolves independently (no cross-CF state), so
 chunk the CFs across capabilities and resolve the chunks concurrently:
@@ -326,11 +343,8 @@ run in parallel rather than as thunks the caller forces later. The chunking wins
 on a cold single-method mapping; the method-set build already fans out across
 methods, so there the inner parallelism mostly nests under that outer fan-out.
 -}
-mapMethodFlows ::
-    MapContext ->
-    Method ->
-    IO [(MethodCF, Maybe Resolution)]
-mapMethodFlows ctx0 method = do
+matchMethodFlows :: MapContext -> Method -> IO MatchedLines
+matchMethodFlows ctx0 method = do
     caps <- getNumCapabilities
     let (exclusionCFs, plainCFs) = partition isExclusionCF (methodFactors method)
         (patternCFs, cfs) = partition isPatternCF plainCFs
@@ -345,17 +359,18 @@ mapMethodFlows ctx0 method = do
         if caps <= 1 || n < parCfThreshold
             then mapM resolve cfs
             else concat <$> mapConcurrently (mapM resolve) (chunksOf (max 1 ((n + caps - 1) `div` caps)) cfs)
-    mapM_ (warn . pure) (mapMaybe (exclusionWarning (mcBioFlowsByUUID ctx0)) exclusionCFs)
-    warn (maybeToList (compartmentGapWarning (plCompartments (mcPlacing ctx0)) (mcBioFlowsByName ctx0) concrete))
-    expanded <- fmap concat . mapM (materialize exclusionCFs) $ patternCFs
-    pure (concrete ++ expanded)
+    let expanded = map (expandPatternCF (mcBioFlowsByUUID ctx0) exclusionCFs) patternCFs
+    pure
+        MatchedLines
+            { mlLines = concrete ++ concatMap fst expanded
+            , mlWarnings =
+                map (lciaLine method) $
+                    mapMaybe (exclusionWarning (mcBioFlowsByUUID ctx0)) exclusionCFs
+                        <> maybeToList (compartmentGapWarning (plCompartments (mcPlacing ctx0)) (mcBioFlowsByName ctx0) concrete)
+                        <> concatMap snd expanded
+            }
   where
     parCfThreshold = 1000
-    warn = mapM_ (reportProgress Warning . T.unpack . (("[LCIA " <> methodName method <> "] ") <>))
-    materialize exclusions cf = do
-        let (rows, warnings) = expandPatternCF (mcBioFlowsByUUID ctx0) exclusions cf
-        warn warnings
-        pure rows
 
 {- | Resolve one method CF to a database biosphere flow. The built-in matchers
 are tried in cascade order – UUID → name → synonym → CAS – and the first whose
@@ -770,7 +785,7 @@ viewFor Input = inputView
 viewFor Output = outputView
 
 {- | Synonym match that reads a precomputed group → flows memo. When
-'mapMethodFlows' has expanded this CF's group (the common path), the resolution
+'matchMethodFlows' has expanded this CF's group (the common path), the resolution
 is a single map lookup plus the compartment pick; otherwise it falls back to
 'findFlowBySynonymComp'. The memoized flow list is exactly that function's
 inline @concatMap@ (same elements, same order), so the pick – and the flow it
@@ -794,7 +809,7 @@ findFlowBySynonymMemo ctx cf =
 
 {- | Expand, once per @(direction, synonym group)@, the candidate flows reachable
 from that group's names – for exactly the groups the given CFs reference.
-'mapMethodFlows' runs this before resolving a method's CFs, so the synonym matcher
+'matchMethodFlows' runs this before resolving a method's CFs, so the synonym matcher
 reads a shared (often large) group's flows from the memo instead of re-expanding
 it per CF. The per-group value is identical to 'findFlowBySynonymComp''s inline
 @concatMap@. Keyed by direction because a CF resolves against its direction's view.
@@ -1697,6 +1712,33 @@ cfMediumSub cmap cf = do
     medium <- mediumKey normMedRaw
     pure (medium, Subcompartment normSub)
 
+-- | What a line of a method may know a substance by.
+data Substance = Substance
+    { suName :: !Text
+    , suNumbers :: ![SR.CASNumber]
+    }
+
+{- | The compartments, in every medium, where these lines name a substance: by
+its name or a synonym, or by one of its CAS numbers. Which flow a line goes to
+is not looked at.
+-}
+writtenIn :: CompartmentMap -> SynonymDB -> Substance -> [MethodCF] -> [VT.Compartment]
+writtenIn cmap synonyms Substance{suName = name, suNumbers = numbers} factors =
+    [ VT.Compartment medium (if T.null sub then Nothing else Just sub)
+    | cf <- factors
+    , maybe False (`elem` numbers) (SR.validCas (mcfCAS cf)) || S.member (normalizeName (mcfFlowName cf)) (namesIn (mcfDirection cf))
+    , Just (medium, Subcompartment sub) <- [cfMediumSub cmap cf]
+    ]
+  where
+    namesIn :: FlowDirection -> S.Set Text
+    namesIn Input = drawn
+    namesIn Output = released
+    drawn, released :: S.Set Text
+    drawn = namesFrom Input
+    released = namesFrom Output
+    namesFrom :: FlowDirection -> S.Set Text
+    namesFrom direction = S.fromList (normalizeName name : synonymNames (viewFor direction synonyms) name)
+
 {- | Whether a method says what one unit of energy costs, and what it costs.
 
 The three cases are kept apart because they are three different answers to a
@@ -2433,6 +2475,15 @@ placeChain hier place@(Location code) = place : M.findWithDefault viaHyphen plac
     viaHyphen :: [Location]
     viaHyphen = foldMap (\parent -> Location parent : M.findWithDefault [] (Location parent) hier) (dashParent code)
 
+{- | The factor written at the first place of a chain that has one. Allocates
+no list cells, unlike @firstJust [.. | p <- chain]@.
+-}
+nearestPlaced :: (Location -> Maybe CF) -> [Location] -> Maybe CF
+nearestPlaced _ [] = Nothing
+nearestPlaced factorAt (p : ps) = case factorAt p of
+    Just cf -> Just cf
+    Nothing -> nearestPlaced factorAt ps
+
 {- | Precompute per-activity-column contributions for a regionalized method.
 
 This is the regionalized analogue of 'fillBroadcastVector': it walks the
@@ -2549,7 +2600,7 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
     -- only when its flow has located factors, since a factor named with a place
     -- never covered the places a line does not state.
     cellAt :: Int -> Location -> (Double, Bool)
-    cellAt r column = case lookupParents (placeChain hier loc) of
+    cellAt r column = case nearestPlaced (\p -> (located >>= M.lookup p) <|> (stated >>= M.lookup p)) (placeChain hier loc) of
         Just cf -> (perUnitOf r cf, False)
         Nothing -> case M.lookup (bioFlows V.! r) broadcast of
             Just preMultipliedCF -> (preMultipliedCF, False)
@@ -2560,13 +2611,6 @@ fillRegionalActivityWeights unitCfg unitDB flowDB db hier tables
         loc = maybe column Location (brPlace (dbBiosphereOrder db V.! r))
         located = regionalByRow V.! r
         stated = statedByRow V.! r
-        -- Walk the parent locations until one yields a factor. Allocates no
-        -- list cells, unlike @firstJust [.. | p <- parents]@.
-        lookupParents :: [Location] -> Maybe CF
-        lookupParents [] = Nothing
-        lookupParents (p : ps) = case (located >>= M.lookup p) <|> (stated >>= M.lookup p) of
-            Just cf -> Just cf
-            Nothing -> lookupParents ps
 
     perUnitOf :: Int -> CF -> Double
     perUnitOf r cf =

@@ -15,7 +15,7 @@ import API.DatabaseHandlers (explainCFToAPI, explainedFlowAPI, simpleAction)
 import qualified API.DatabaseHandlers as DBHandlers
 import qualified API.MethodEditHandlers as MethodEdit
 import qualified API.OpenApi
-import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), PairRefusal, ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), Quantity (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef)
+import API.Types (ActivateResponse (..), ActivitiesEditRequest, ActivitiesEditResponse, ActivityComparison, ActivityContribution (..), ActivityInfo (..), ActivityInput (..), ActivitySummary (..), ActivityWriteRequest (..), ActivityWriteResponse (..), Aggregation (..), AvailableMethodCollection, BatchImpactsEntry (..), BatchImpactsRequest (..), BatchImpactsResponse (..), BinaryContent (..), CatalogueEntry, CatalogueFingerprint (..), CataloguePage, CategoryEditRequest, ChainConsumers, ChangesApplied, ChangesPresence, ChangesQuery (..), CharacterizationEntry (..), CharacterizationResult (..), ClassificationEntryInfo (..), ClassificationPresetInfo (..), ClassificationSystem (..), CollectionCoverage (..), CollectionFactors (..), CollectionReachAPI (..), ComputedQualityReportAPI (..), ConsumersResponse (..), ContributingActivitiesResult (..), ContributingFlowsResult (..), CountedIn (..), CoverageReportAPI (..), CreateRequest (..), CutoffWasteFlow (..), DatabaseComparison, DatabaseExportHeaders, DatabaseExportRequest (..), DatabaseHistoryEntry, DatabaseListResponse, DeleteSelectionRequest (..), DeleteSelectionResponse (..), DeriveRequest (..), ExchangeContribution (..), ExchangeDetail (..), ExchangeEditRequest (..), ExchangeEditResponse (..), ExplainCFResult (..), ExportHeaders, ExportRequest (..), FactorEditRequest, FactorReading, FlowCFEntry (..), FlowCFMapping (..), FlowCompartment (..), FlowContributionEntry (..), FlowDetail (..), FlowFactorsResult (..), FlowListInfo (..), FlowSearchResult (..), FlowSummary (..), FlowsEditRequest, FlowsEditResponse, FormulaCheckRequest, FormulaCheckResponse, FormulaLanguage, FreeParameter (..), FunctionalUnit, GapReportAPI (..), GraphExport (..), GroupCandidate (..), GroupCandidates (..), GroupCandidatesRequest (..), GroupClassification (..), GroupContributions (..), GroupFilterSpec (..), GroupFlowSpec (..), GroupMembersRequest (..), GroupPart (..), GroupSet (..), GroupSpec (..), GroupSubstancePart (..), GroupSubstances (..), GroupsRequest (..), HostingInfo (..), InventoryExport (..), LCIABatchResult (..), LCIAResult (..), LoadDatabaseResponse (..), MappingStatus (..), MethodCollectionComparison (..), MethodCollectionListResponse (..), MethodCollectionProfile (..), MethodCollectionStatusAPI (..), MethodDetail (..), MethodEditResponse, MethodFactorAPI (..), MethodFlowAPI, MethodHistoryEntry, MethodSummary (..), ModelBinding (..), ModelEmission (..), ModelInput (..), ModelLine (..), ModelProcess (..), ModelReference (..), ModelScoringSet (..), ModelSupplier (..), NamedCategory (..), NewFlowFactors (..), NewFlowsFactors (..), NewFlowsRequest (..), NoFactorHere (..), NotConverted (..), PairRefusal, ParameterAPI, ParameterName (..), ParameterValue, ParametersEditRequest, ParametersEditResponse, PerturbedEntry (..), ProcessDivisionAPI (..), QualityReportAPI (..), Quantity (..), ReducedMethod (..), ReducedModel (..), ReducedModelRequest (..), RefDataListResponse (..), RefDataRowsResponse (..), RefusedEntry (..), RelinkRequest (..), RelinkResponse (..), RootDb (..), ScenarioAPI, ScenarioSaveRequest, ScoreBasis, ScorePairs, ScoreUnits, ScoreUnitsRequest (..), ScoringEditRequest, ScoringIndicator (..), ScoringSetAPI, SearchCountsAPI (..), SearchResults (..), SensitivityRequest (..), SensitivityResponse (..), SoftwareInfo (..), StreamedContent, SubstanceCell (..), SubstanceContributionEntry (..), SubstanceNamed (..), SubstancePart (..), SubstitutionRequest (..), SupplyChainResponse (..), SupplyMissingRequest, SynonymGroupsResponse (..), SystemModelAPI (..), TreeExport (..), UnmappedFlowAPI (..), UnsolvableEntry (..), UploadChunk (..), UploadResponse (..), WithheldScores (..), WithheldShare (..), apiFlowOfKind, formulaLanguage, parseProducerFilter, parseSubRef, toNewFlow)
 import qualified API.Types.MonteCarlo as MC
 import qualified API.Types.ScoreDifference as SD
 import App.Env (AppEnv (..), AppM, counted, countedEach, httpOrigin, runApp, withScoringSlot)
@@ -58,6 +58,7 @@ import qualified Data.Validation as V
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database
+import qualified Database.Author as Author
 import qualified Database.ComputedQuality as CQ
 import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIndex, chainRefusalSentence, checkedCutoffs, checkedSolution, refusalCount, reshaped)
 import Database.Edit (authorContext, editExchanges)
@@ -178,6 +179,7 @@ type LCAAPI =
                 :<|> "db" :> Capture "dbName" Text :> "flow" :> Capture "flowId" Text :> Get '[JSON] FlowDetail
                 :<|> "db" :> Capture "dbName" Text :> "flow" :> Capture "flowId" Text :> "activities" :> QueryParam "role" Text :> Get '[JSON] [ActivitySummary]
                 :<|> "db" :> Capture "dbName" Text :> "flow" :> Capture "flowId" Text :> "factors" :> QueryParam "collection" Text :> Get '[JSON] FlowFactorsResult
+                :<|> "db" :> Capture "dbName" Text :> "new-flows" :> "factors" :> ReqBody '[JSON] NewFlowsRequest :> Post '[JSON] NewFlowsFactors
                 :<|> "methods" :> Get '[JSON] [MethodSummary]
                 :<|> "method" :> Capture "methodId" Text :> QueryParam "collection" Text :> Get '[JSON] MethodDetail
                 :<|> "method" :> Capture "methodId" Text :> "factors" :> QueryParam "collection" Text :> Get '[JSON] [MethodFactorAPI]
@@ -2372,7 +2374,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 163: @setComments@ on the edit of a process, the comment of a line
+(revision 164: @new-flows/factors@, what the loaded collections would make of
+emissions no line holds yet;
+revision 163: @setComments@ on the edit of a process, the comment of a line
 already there, and the @commentsSet@ its answer gives;
 revision 162: the @memory@ of the @stats@ route, what the engine holds, the
 most it may hold and whether the first is close to the second, @null@ for an
@@ -2776,7 +2780,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 163
+currentWireVersion = 164
 
 getVersion :: AppM Value
 getVersion = do
@@ -4914,6 +4918,64 @@ flowFactorsToAPI db (DM.FlowFactors flow collections) =
       where
         (reached, missed) = partition (Explain.reachesFlow . DM.mxExplanation) methods
 
+{- | What the loaded collections, or the one named, would make of emissions no
+line holds yet, each with its own verdict.
+
+It changes nothing, yet a read-only instance refuses it: each time takes
+several seconds of every core, anybody could ask it there, and nobody can write
+there. Elsewhere it takes a scoring slot, for the same cost. A database that
+changed while it was read is a conflict, not a fault of the request, so a client
+can tell that asking again is enough.
+-}
+newFlowFactorsHandler :: Text -> NewFlowsRequest -> AppM NewFlowsFactors
+newFlowFactorsHandler dbName req = do
+    DBHandlers.guardMutation
+    when (null (nwrFlows req)) $ badRequest "No emission or resource to look up: flows is empty."
+    dbManager <- asks aeDbManager
+    loaded <- liftIO (getDatabase dbManager dbName) >>= maybe (throwError err404{errBody = databaseNotLoadedBody dbName}) pure
+    withScoringSlot dbManager (liftIO (DM.announceFlows dbManager loaded announcement)) >>= \case
+        Left (DM.UnknownCollection why) -> badRequest why
+        Left (DM.ChangedMeanwhile why) -> throwError err409{errBody = BSL.fromStrict (T.encodeUtf8 why)}
+        Right flows -> pure (NewFlowsFactors (map (either FactorsRefused announcedToAPI) flows))
+  where
+    announcement :: DM.Announcement
+    announcement =
+        DM.Announcement
+            { DM.anFlows = map toNewFlow (nwrFlows req)
+            , DM.anPlace = MT.Location (fromMaybe "" (nwrLocation req))
+            , DM.anCollection = nwrCollection req
+            }
+
+announcedToAPI :: DM.AnnouncedFlow -> NewFlowFactors
+announcedToAPI answer = case DM.afFlow answer of
+    Author.Held found -> FactorsOfHeld (bfId (Author.fbFlow found)) collections
+    Author.Introduced _ -> FactorsOfNew collections
+  where
+    collections :: [CollectionReachAPI]
+    collections = map collectionReachToAPI (DM.afCollections answer)
+
+collectionReachToAPI :: DM.CollectionReach -> CollectionReachAPI
+collectionReachToAPI collection = foldr listed nothingListed (DM.crMethods collection)
+  where
+    nothingListed :: CollectionReachAPI
+    nothingListed =
+        CollectionReachAPI
+            { crhCollection = DM.unCollectionName (DM.crCollection collection)
+            , crhCounts = []
+            , crhCountsAsZero = []
+            , crhCannotConvert = []
+            , crhNoFactorHere = []
+            , crhWouldCountIn = [FlowCompartment{flcCompartment = compartmentName c, flcSubCompartment = compartmentSub c} | c <- DM.crWouldCountIn collection]
+            }
+
+    listed :: DM.MethodReach -> CollectionReachAPI -> CollectionReachAPI
+    listed DM.MethodReach{DM.mrMethod = m, DM.mrReach = reach} answer = case reach of
+        Explain.Counts factor -> answer{crhCounts = CountedIn{cinMethodId = methodId m, cinMethod = methodName m, cinUnit = methodUnit m, cinFactor = factor} : crhCounts answer}
+        Explain.CountsAsZero -> answer{crhCountsAsZero = NamedCategory{ncaMethodId = methodId m, ncaMethod = methodName m} : crhCountsAsZero answer}
+        Explain.CannotConvert why -> answer{crhCannotConvert = NotConverted{ncvMethodId = methodId m, ncvMethod = methodName m, ncvWhy = why} : crhCannotConvert answer}
+        Explain.NoFactorAtPlace (MT.Location place) -> answer{crhNoFactorHere = NoFactorHere{nfhMethodId = methodId m, nfhMethod = methodName m, nfhPlace = nonBlankText place} : crhNoFactorHere answer}
+        Explain.NoFactor -> answer
+
 getCharacterization :: Text -> Text -> Maybe Text -> Maybe Int -> Maybe Text -> AppM CharacterizationResult
 getCharacterization dbName methodIdText flowFilter limitParam mCollection = do
     dbManager <- asks aeDbManager
@@ -5117,6 +5179,7 @@ lcaServer env = hoistServer lcaAPI (runApp env) handlers
             :<|> getFlowDetail
             :<|> getFlowActivities
             :<|> flowFactorsHandler
+            :<|> newFlowFactorsHandler
             :<|> getMethods
             :<|> getMethodDetail
             :<|> getMethodFactors

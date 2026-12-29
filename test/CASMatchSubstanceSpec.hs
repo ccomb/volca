@@ -5,7 +5,7 @@ EF splits methane into fossil, biogenic and land transformation under one CAS,
 and the flow registry keeps the three apart. A factor row whose own name finds
 no flow must not reach a flow the registry files as another substance through
 the CAS number they share: neither directly, nor through the CAS bridge that a
-CAS match arms. This goes through 'mapMethodFlows' and the scoring tables, the
+CAS match arms. This goes through 'matchMethodFlows' and the scoring tables, the
 path a database takes, so what it pins is the factor a flow ends up with.
 -}
 module CASMatchSubstanceSpec (spec) where
@@ -18,7 +18,7 @@ import SubstanceRegistry (readCas, validCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MapContext (..), buildMethodTables, cfValue, lookupCFForFlow, mapMethodFlows)
+import Method.Mapping (MapContext (..), MatchedLines (..), buildMethodTables, cfValue, lookupCFForFlow, matchMethodFlows)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..))
 import SynonymDB (SynonymDB, buildFromPairs, emptySynonymDB, normalizeName)
 import Types (BiosphereFlow (..), FlowsByCAS (..), FlowsByName (..), Medium (..))
@@ -74,7 +74,7 @@ the land transformation row is mapped onto it.
 -}
 factors :: SynonymDB -> [BiosphereFlow] -> IO [Maybe Double]
 factors synDB flows = do
-    mappings <- mapMethodFlows context method
+    mappings <- mlLines <$> matchMethodFlows context method
     let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
     pure [cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f) | f <- flows]
   where

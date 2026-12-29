@@ -243,7 +243,10 @@ instance safe to put in front of many unrelated callers, none of whom should be
 able to change the working set or end the server for the others. Every refusal
 carries one sentence explaining the stance; `read_only_message` replaces it
 with the operator's own words, and `GET /api/v1/hosting` reports both flags so
-a client can say so before attempting a change.
+a client can say so before attempting a change. One question is refused too,
+although it changes nothing: what an emission no process holds yet would count
+in (`POST /api/v1/db/{name}/new-flows/factors`). Each time takes several seconds
+of every core, anybody could ask it there, and nobody can write there.
 
 `max_batch_activities` and `max_top_flows` bound what one scoring request may
 ask for, which matters on the same kind of instance: scoring every activity of
@@ -261,8 +264,10 @@ refusal.
 
 `max_concurrent_scoring` bounds how many scoring requests compute at once;
 the others wait their turn rather than being refused. Every request in
-flight holds its solutions in memory, and many at once can exhaust it. Since
-nothing is refused, the hosting route does not report it.
+flight holds its solutions in memory, and many at once can exhaust it. Asking
+what an emission no process holds yet would count in takes a turn as well, since
+it keeps every core busy for several seconds. Since nothing is refused, the
+hosting route does not report it.
 
 The `depends` field names the databases this one links to, and no other: they load first, and their flows are the only ones its inputs are linked to. Setting `load = true` on a database transitively loads all its dependencies.
 
