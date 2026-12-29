@@ -110,5 +110,10 @@ spec = describe "CAS match within a registry substance" $ do
     it "charges fossil methane nothing beside a flow that does match by CAS" $
         factors registry [fossil, mkFlow 3 "Methane, from peat"] `shouldReturn` [Nothing, Just 29.8]
 
+    it "reads the substance of a flow that ends in a place under the name before it" $ do
+        let inFrance = mkFlow 4 "Methane, fossil, FR"
+        factors registry [inFrance] `shouldReturn` [Nothing]
+        factors registry [inFrance, mkFlow 3 "Methane, from peat"] `shouldReturn` [Nothing, Just 29.8]
+
     it "still matches by CAS when the registry knows neither name" $
         factors emptySynonymDB [fossil] `shouldReturn` [Just 29.8]

@@ -386,8 +386,8 @@ reachedWithout introduced ctx0 = concatMap widened
     further :: MapContext -> MethodCF -> Maybe Resolution -> [Resolution]
     further ctx cf found = case found of
         Just r
-            -- A row of a wildcard family names the flow it was made for, and goes to no other.
-            | introduced (resFlow r) && resStrategy r /= ByPattern ->
+            -- A line written for the flow itself goes to no other.
+            | introduced (resFlow r) && bfId (resFlow r) /= mcfFlowRef cf && not (writtenForTheFlow (resStrategy r)) ->
                 let less = withoutFlow (resFlow r) ctx
                     next = resolveCF less cf
                  in maybeToList next <> further less cf next
@@ -397,7 +397,7 @@ withoutFlow :: BiosphereFlow -> MapContext -> MapContext
 withoutFlow flow ctx =
     ctx
         { mcBioFlowsByUUID = M.delete (bfId flow) (mcBioFlowsByUUID ctx)
-        , mcBioFlowsByName = FlowsByName (foldr (M.adjust others) (unFlowsByName (mcBioFlowsByName ctx)) [normalizeName (bfName flow)])
+        , mcBioFlowsByName = FlowsByName (M.adjust others (normalizeName (bfName flow)) (unFlowsByName (mcBioFlowsByName ctx)))
         , mcBioFlowsByCAS = FlowsByCAS (maybe id (M.adjust others) (SR.validCas (bfCAS flow)) (unFlowsByCAS (mcBioFlowsByCAS ctx)))
         , mcSynGroupFlows = M.empty
         }
@@ -434,14 +434,19 @@ findFlowByCASWithinSubstance ctx cf =
     SR.validCas (mcfCAS cf) >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
         pickByCompartment ByCAS (mcPlacing ctx) (mcfFlowName cf) (filter (oneSubstance (mcSynonymDB ctx) cf) flows) (mcfCompartment cf)
 
--- | Whether nothing in the registry says the line and the flow are two substances.
+{- | Whether nothing in the registry says the line and the flow are two
+substances. A name that ends in a place (@"Methane, fossil, FR"@) is the
+substance's name before it, unless the registry knows it whole.
+-}
 oneSubstance :: SynonymDB -> MethodCF -> BiosphereFlow -> Bool
 oneSubstance synonyms cf flow = case (substanceOf (mcfFlowName cf), substanceOf (bfName flow)) of
     (Just row, Just other) -> row == other
     _ -> True
   where
     substanceOf :: Text -> Maybe Int
-    substanceOf = lookupSynonymGroup (viewFor (mcfDirection cf) synonyms)
+    substanceOf name = known name <|> known (fst (extractLocationSuffix name))
+    known :: Text -> Maybe Int
+    known = lookupSynonymGroup (viewFor (mcfDirection cf) synonyms)
 
 {- | A CF whose substance is a wildcard pattern rather than a literal flow
 name. A trailing @*@ makes the text before it a case-insensitive prefix
@@ -1005,8 +1010,10 @@ data BuildProvenance = BuildProvenance
     deriving (Eq, Show)
 
 {- | A CF as served by the read-time lookup tables, together with its build
-provenance. Scoring only ever reads 'teCF'; the provenance exists for
-explanation surfaces and for the match-strategy the API reports.
+provenance. A score takes its value from 'teCF' alone; the line in the
+provenance decides which flows may read an entry found by CAS number
+('ofItsSubstance'). The rest is for explanations and the match-strategy the API
+reports.
 -}
 data TableEntry = TableEntry
     { teCF :: !CF
@@ -1914,17 +1921,19 @@ locatedFactors :: MethodTables -> BiosphereFlow -> Maybe (M.Map Location CF)
 locatedFactors tables flow = factorsOf (bfId flow) (mtRegionalizedCF tables) <|> byCas
   where
     byCas :: Maybe (M.Map Location CF)
-    byCas = do
-        -- A category scored without its places keeps this table, unread.
-        guard (placedFactors tables)
-        -- Another flow's located lines, read by CAS: never for a flow its package defines.
-        guard (not (definedByPackage (mtVocabulary tables) (bfId flow)))
-        casNo <- SR.validCas (bfCAS flow)
-        let (flowMed, sub) = flowMediumSub (mtCompartmentMap tables) flow
-        medium <- flowMed
-        mfilter (not . M.null) $
-            M.map teCF . M.filter (ofItsSubstance tables flow)
-                <$> asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
+    byCas = mfilter (not . M.null) (M.map teCF . M.filter (ofItsSubstance tables flow) <$> locatedUnderNumber tables flow)
+
+-- | The lines written by place that bear the flow's CAS number, whichever substance they were written for.
+locatedUnderNumber :: MethodTables -> BiosphereFlow -> Maybe (M.Map Location TableEntry)
+locatedUnderNumber tables flow = do
+    -- A category scored without its places keeps this table, unread.
+    guard (placedFactors tables)
+    -- Another flow's located lines, read by CAS: never for a flow its package defines.
+    guard (not (definedByPackage (mtVocabulary tables) (bfId flow)))
+    casNo <- SR.validCas (bfCAS flow)
+    let (flowMed, sub) = flowMediumSub (mtCompartmentMap tables) flow
+    medium <- flowMed
+    asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
 
 -- | Which place a score reads a factor written by place at.
 data PlaceRead
@@ -1953,9 +1962,9 @@ entryOf cf mflow = TableEntry (cfOf cf) (BuildProvenance (resStrategy <$> mflow)
 
 The never-guess rule, in the one place every table that needs it reads it: a
 key several rows answer is only answered when they answer alike. Agreement is
-judged on the CF alone; the surviving entry's provenance is the first row's,
-the values being equal and which line authored the survivor presentation
-detail.
+judged on the CF alone, and the surviving entry's provenance is the first row's.
+The values being equal, that choice only settles which substance reads an entry
+found by CAS number ('ofItsSubstance').
 -}
 agreedValue :: [TableEntry] -> Maybe TableEntry
 agreedValue entries = case entries of
@@ -3381,6 +3390,7 @@ cascadeTrail unitDB tables flowDB fid =
             Nothing -> RungNotApplicable
             Just casNo -> case join (firstWritten (\sub -> at casNo sub (mtCasCF tables))) of
                 Just entry | not (ofItsSubstance tables flow entry) -> RungDeclined AnotherSubstance
+                Nothing | isJust (locatedUnderNumber tables flow), isNothing (locatedFactors tables flow) -> RungDeclined AnotherSubstance
                 found -> lend found
 
         -- A method collection that writes "Water, river, RER" in one category

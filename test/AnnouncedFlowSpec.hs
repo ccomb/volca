@@ -39,7 +39,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import API.Routes (batchedScoresFor, lcaAPI, lcaServer)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), FlowEdit (..), FlowRef (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), FlowEdit (..), FlowRef (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), authoredBioFlowUUID)
 import Database.Edit (WriteVerb (..), createDatabase, editFlows, refusalMessage, writeActivities)
 import Database.Journal (nothingStated)
 import Database.Manager (AnnouncedFlow (..), Announcement (..), AnnouncementFailure (..), BuiltFrom (..), CollectionExplanation (..), CollectionName (..), CollectionReach (..), DatabaseManager (..), FlowFactors (..), LoadedDatabase (..), MethodExplanation (..), MethodReach (..), VersionedCache (..), announceFlows, flowFactors, getDatabase, getMergedUnitConfig, mapMethodToTablesCached, mkDepSolverLookup)
@@ -504,6 +504,12 @@ spec = describe "an emission that does not exist yet" $ do
             scoringOnly manager [factorOn "Ammon*" "air" 3]
             create manager "CH" (toAir "Azane")
             factors <- togetherThenScored manager "CH" [toAir "Azane"] [toAir "Ammonia"]
+            map (map snd) factors `shouldBe` [[], [3]]
+        it "when a line was written for a new one, by its identifier: a held one of its number stays without a factor" $ withFarm $ \manager -> do
+            let numbered name = (toAir name){nfCas = Just methaneCas}
+            scoringOnly manager [(factorOn "Solvent mix S" "air" 3){mcfFlowRef = authoredBioFlowUUID "Solvent mix S" (Compartment Air Nothing) "kg", mcfCAS = CasValid methaneCas}]
+            create manager "CH" (numbered "Unnamed gas")
+            factors <- togetherThenScored manager "CH" [numbered "Unnamed gas"] [numbered "Solvent mix S"]
             map (map snd) factors `shouldBe` [[], [3]]
         forM_ [("written once", Nothing), ("written by place", Just "CH")] $ \(howWritten, place) ->
             it ("when a new one no table names shares its number with a held one of another substance than the line's, " <> howWritten) $ withFarm $ \manager -> do
