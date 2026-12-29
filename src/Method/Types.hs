@@ -22,6 +22,7 @@ module Method.Types (
     FlowUnits (..),
     noFlowUnits,
     flowUnitIn,
+    perFlowUnits,
     PackageFlows,
     pfFlows,
     pfElementary,
@@ -251,6 +252,19 @@ flowUnitIn :: MethodCollection -> MethodCF -> Maybe Text
 flowUnitIn collection cf =
     let FlowUnits units = mcFlowUnits collection
      in Data.Maybe.fromMaybe (Just (mcfUnit cf)) (M.lookup (mcfFlowRef cf) units)
+
+{- | The method with its factors stated per a unit of their flow, as far as the
+collection knows it. One read from ILCD bears the unit of its indicator, or none
+when the category states none. Read as the unit of an amount, @kBq U235 eq@ says
+nothing: a factor written per kilobecquerel would be charged on a kilogram.
+-}
+perFlowUnits :: MethodCollection -> Method -> Method
+perFlowUnits collection method = method{methodFactors = map perFlowUnit (methodFactors method)}
+  where
+    perFlowUnit :: MethodCF -> MethodCF
+    perFlowUnit cf
+        | mcfUnit cf `elem` [T.empty, methodUnit method], Just unit <- flowUnitIn collection cf = cf{mcfUnit = unit}
+        | otherwise = cf
 
 {- | Formula-based scoring set.
 Variables map short names to impact category names.

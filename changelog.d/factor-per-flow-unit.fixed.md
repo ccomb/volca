@@ -1,0 +1,2 @@
+- An amount written in a unit a factor cannot apply to no longer counts as if it were in the right one. The ILCD package of a method measures uranium-235 in kilobecquerels; an emission of it written in kilograms was charged the factor of a kilobecquerel for each kilogram. It now counts for nothing, and the explanation of the factor says that the unit cannot be converted.
+- The unit shown beside a factor read from an ILCD package is the one the factor applies to (`kg`), as for every other format, and no longer the unit of the result (`kg CO2 eq`).
