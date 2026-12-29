@@ -290,6 +290,12 @@ matched alike, the larger value. Synonyms lead to the same choice when two
 names of a method reach one database flow. The log names each such place,
 with every value written there and the one read.
 
+A line is written per a unit of its flow, and an amount in a unit that does not
+convert to it counts nothing. A line read from ILCD bears the unit of its
+category's result instead, `kBq U235 eq`. When the unit table does not know that
+unit, the line is read in the one its package measures the flow in, `kBq`, or as
+it is written when the package states none.
+
 A method can also write one line per unit of a substance, its unit at the
 end of the name: "Gas, natural/kg" at 43.1 MJ/kg and "Gas, natural/m3" at
 34.5 MJ/m3. A flow named with that unit reads its own line first

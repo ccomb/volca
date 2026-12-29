@@ -47,7 +47,7 @@ import FlowFactorsSpec (carbonDioxideIn, climate, energy, envOf, loadedManager, 
 import Impact (checkSolution)
 import Method.Explain (CFExplanation (..), CFMatch (..), CFResolution (..), CategoryReach (..))
 import Method.Mapping (CF (..), MethodTables (..), Resolution (..))
-import Method.Types (Location (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
+import Method.Types (FlowUnits (..), Location (..), Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import qualified Method.Types as Method
 import Progress (LogLine (..), getLogLines, waitForNewLines)
 import qualified SharedSolver as SS
@@ -438,6 +438,24 @@ spec = describe "an emission that does not exist yet" $ do
 
     it "is accepted in a unit the engine knows and no database records" $
         announcedThenScored "FR" (toAir "Ammonia"){nfUnit = "t"} `shouldReturn` [("Acidification", 3000)]
+
+    describe "in a category whose package measures it in kilobecquerels" $ do
+        let radon unit = (toAir "Radon"){nfUnit = unit}
+            countedWith = countedIn "kBq U235 eq"
+            countedIn resultUnit lineUnit flow = withFarm $ \manager -> do
+                let category = methodNamed 7 "Ionising radiation" resultUnit [(factorOn "Radon" "air" 0.5){mcfUnit = lineUnit}]
+                atomically $ writeTVar (dmLoadedMethods manager) (M.singleton "examined" (collectionOf [category]){mcFlowUnits = FlowUnits (M.singleton UUID.nil (Just "kBq"))})
+                map (map snd) <$> togetherThenScored manager "FR" [] [flow]
+        forM_ [("as the unit of the result", "kBq U235 eq"), ("not at all", "")] $ \(howStated, lineUnit) ->
+            describe ("with the unit of the factor stated " <> howStated) $ do
+                it "counts in that unit" $ countedWith lineUnit (radon "kBq") `shouldReturn` [[0.5]]
+                it "counts once converted to it" $ countedWith lineUnit (radon "Bq") `shouldReturn` [[0.0005]]
+                it "does not count in kilograms" $ countedWith lineUnit (radon "kg") `shouldReturn` [[]]
+        it "does not count in kilograms either once the unit of the result is written another way" $
+            countedIn "kBq U-235 eq" "kBq U235 eq" (radon "kg") `shouldReturn` [[]]
+        forM_ ["kBq U235 eq", "kg"] $ \resultUnit ->
+            it ("counts in kilograms where a line added by hand is written per kilogram, the result being in " <> T.unpack resultUnit) $
+                countedIn resultUnit "kg" (radon "kg") `shouldReturn` [[0.5]]
 
     it "answers with no collection when none is loaded" $ withFarm $ \manager -> do
         atomically $ writeTVar (dmLoadedMethods manager) M.empty

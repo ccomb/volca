@@ -356,6 +356,7 @@ import Method.Types (
     noFlowUnits,
     noPackageFlows,
     packageFlows,
+    perFlowUnits,
     pfFlows,
     pfMethods,
  )
@@ -1268,13 +1269,14 @@ matchBasis manager dbName collection db = do
         maybe (mergedMetadata . metadataSources dbName <$> readTVar (dmLoadedDbs manager)) pure cached
     pure MatchBasis{mbCollection = collection, mbDatabase = db, mbClosure = closure, mbFlows = fst merged, mbUnits = snd merged}
 
-{- | The factor lines of a method, each with the flow of the basis it resolves
-to. Neither cached nor said: 'mapMethodToFlowsCached' does both.
+{- | The factor lines of a method, stated per a unit of their flow
+('perFlowUnits'), each with the flow of the basis it resolves to. Neither
+cached nor said: 'mapMethodToFlowsCached' does both.
 -}
 matchedOn :: DatabaseManager -> MatchBasis -> Method -> IO MatchedLines
 matchedOn manager basis method = do
     ctx <- matchContext manager basis method
-    matchMethodFlows ctx method
+    matchMethodFlows ctx =<< statedPerFlow manager (mbCollection basis) method
 
 matchContext :: DatabaseManager -> MatchBasis -> Method -> IO MapContext
 matchContext manager basis method = do
@@ -1282,6 +1284,12 @@ matchContext manager basis method = do
     vocabulary <- collectionVocabulary manager (mbCollection basis) cmap method
     -- Forced: the lines are cached, and may keep it.
     pure $! mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
+
+-- | A method of a collection as its factors are read, see 'perFlowUnits'.
+statedPerFlow :: DatabaseManager -> CollectionName -> Method -> IO Method
+statedPerFlow manager (CollectionName name) method = do
+    units <- getMergedUnitConfig manager
+    maybe method (\collection -> perFlowUnits units collection method) <$> getMethodCollection manager name
 
 {- | Cached flow mapping: avoids re-matching method CFs to database flows on every LCIA call.
 The mapping depends only on (database, method), not on the process being evaluated.
@@ -1463,6 +1471,7 @@ flowTablesOn manager basis expanded method = do
     -- question; a method whose CFs are all region-tagged would be left with none.
     -- The loader warns when such a name matches no method.
     globalMethods <- maybe [] mcUnregionalized <$> getMethodCollection manager (unCollectionName (mbCollection basis))
+    stated <- statedPerFlow manager (mbCollection basis) method
     let synDB = fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))
         closure = mbClosure basis
         placing = Placing cmap (withSynonymNames synDB vocabulary)
@@ -1470,7 +1479,7 @@ flowTablesOn manager basis expanded method = do
         !raw =
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
-                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace (mbDatabase basis)) (methodFactors method)}
+                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace (mbDatabase basis)) (methodFactors stated)}
         -- Forced: the tables are cached, and an unread merge holds every loaded database.
         !units = mbUnits basis
         !filled = fillBroadcastVector unitConfig units (mbFlows basis) raw
@@ -1738,7 +1747,7 @@ mapMethodToIndexCached manager dbName collection method = do
     case M.lookup key cache of
         Just idx -> pure idx
         Nothing -> do
-            let !idx = buildMethodIndex method
+            !idx <- buildMethodIndex <$> statedPerFlow manager collection method
             atomically $ cacheIfCurrent manager collection [method] (modifyTVar' (dmMethodIndexCache manager) (M.insert key idx))
             pure idx
 
