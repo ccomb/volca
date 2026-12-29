@@ -31,7 +31,6 @@ module Database.Rebuild (
     rebuildFromActivities,
 
     -- * Identity
-    activityMap,
     processKey,
     resolveProcess,
 ) where
@@ -48,6 +47,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
+import Database.Block (Written (..), blockProducts, dividedProcesses, wholeProcessName, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -59,6 +59,7 @@ import Database.MatrixBuild (
 import Types (
     Activity (..),
     BiosphereFlow (..),
+    Block (..),
     Database (..),
     Exchange (..),
     ExchangeLocation (..),
@@ -110,20 +111,33 @@ Steps, all pure:
 
 Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
 construction reports an inconsistency (e.g. an unknown unit conversion under
-the given config). A result with no process is a database like any other:
-whether a delete may empty one is the caller's to decide
-('Database.Journal.applyOp').
+the given config), or when a requested process is that of a product of a whole
+process. A result with no process is a database like any other: whether a
+delete may empty one is the caller's to decide ('Database.Journal.applyOp').
 -}
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do
     deletedKeys <- resolveDeleteKeys db pids
+    let written = writtenOf db
+    mapM_ (refuseProducts deletedKeys) (M.toList (wrBlocks written))
     -- The two halves come from one split, because the survivors are unlinked
     -- against what the other half says: where each deleted activity supplied
     -- from, which after the delete nothing else records.
-    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (activityMap db)
-        unlink = unlinkActivity survivors (M.map suppliedFrom removed)
-        unlinkedMap = M.map unlink survivors
-    rebuildFromActivities unitConfig db unlinkedMap
+    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (wrProcesses written)
+        unlink = unlinkActivity (writtenRows written{wrProcesses = survivors}) (M.map suppliedFrom removed)
+    rebuildFromActivities
+        unitConfig
+        db
+        Written
+            { wrProcesses = M.map unlink survivors
+            , wrBlocks = M.map (\block -> block{blWhole = unlink (blWhole block)}) (wrBlocks written)
+            }
+  where
+    refuseProducts :: S.Set (UUID, UUID) -> (UUID, Block) -> Either Text ()
+    refuseProducts deletedKeys (activity, block)
+        | any ((`S.member` deletedKeys) . mapKey) (blockProducts activity block) =
+            Left (wholeProcessName block <> " is a whole process: its products cannot be deleted")
+        | otherwise = Right ()
 
 {- | Resolve each requested 'ProcessId' to its @(activityUUID, productUUID)@ key.
 Every id must be in range – an out-of-range id is a caller error, surfaced as
@@ -133,15 +147,7 @@ during unlinking are @O(log n)@.
 resolveDeleteKeys :: Database -> [ProcessId] -> Either Text (S.Set (UUID, UUID))
 resolveDeleteKeys db = fmap S.fromList . traverse (fmap mapKey . processKey db)
 
--- | The database's activities, keyed the way a rebuild takes them.
-activityMap :: Database -> M.Map (UUID, UUID) Activity
-activityMap db =
-    M.fromList
-        [ (dbProcessIdTable db V.! i, dbActivities db V.! i)
-        | i <- [0 .. V.length (dbActivities db) - 1]
-        ]
-
--- | A process's key in 'activityMap', which the loaders' builders share.
+-- | A process's key in a 'Written', which the loaders' builders share.
 mapKey :: ProcessRef -> (UUID, UUID)
 mapKey ref = (prActivity ref, prProduct ref)
 
@@ -201,15 +207,17 @@ keptLocation :: ExchangeLocation -> Maybe ExchangeLocation -> ExchangeLocation
 keptLocation LocationNone (Just gone) = gone
 keptLocation stated _ = stated
 
-{- | Rebuild a 'Database' from a surviving activity map, reusing the exact pure
-builders that back a freshly-loaded database. Flow / unit tables are carried
-over unchanged: deletion removes activities, never the flow or unit
-vocabulary, so a relink can still resolve the surviving links. Runtime fields
-(synonym, flow-name, BM25 indexes) are reset to their unloaded state; the
-effectful caller re-attaches them with the merged synonym DB.
+{- | Rebuild a 'Database' from its processes as written, reusing the exact pure
+builders that back a freshly-loaded database. The whole processes are divided
+here, and the database keeps those handed over, not the ones it held. Flow /
+unit tables are carried over unchanged: deletion removes activities, never the
+flow or unit vocabulary, so a relink can still resolve the surviving links.
+Runtime fields (synonym, flow-name, BM25 indexes) are reset to their unloaded
+state; the effectful caller re-attaches them with the merged synonym DB.
 -}
-rebuildFromActivities :: UnitConfig -> Database -> M.Map (UUID, UUID) Activity -> Either Text Database
-rebuildFromActivities unitConfig db activities =
+rebuildFromActivities :: UnitConfig -> Database -> Written -> Either Text Database
+rebuildFromActivities unitConfig db written = do
+    activities <- dividedProcesses unitConfig (dbUnits db) (dbTechFlows db) written
     let tables = buildInterningTables activities
         supplierRefUnits = buildSupplierRefUnits (dbUnits db) (itActivities tables)
         indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
@@ -228,6 +236,7 @@ rebuildFromActivities unitConfig db activities =
                     , dbProductIndex = productIndex
                     , dbActivities = itActivities tables
                     , dbIndexes = indexes
+                    , dbBlocks = wrBlocks written
                     , dbTechnosphereTriples = techTriples
                     , dbBiosphere = biosphere
                     , dbActivityIndex = V.generate (fromIntegral (itActivityCount tables)) fromIntegral
@@ -291,8 +300,8 @@ applyResolved :: WriteIntent -> UnitConfig -> [ResolvedInsert] -> Database -> Ei
 applyResolved intent unitConfig inserts db
     | null inserts = Right db
     | otherwise = do
-        let existing = activityMap db
-        checkKeys intent existing (map riKey inserts)
+        let existing = writtenOf db
+        checkKeys intent (writtenRows existing) (map riKey inserts)
         rebuildFromActivities
             unitConfig
             db
@@ -300,7 +309,7 @@ applyResolved intent unitConfig inserts db
                 , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
                 , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
                 }
-            (M.union (M.fromList [(mapKey (riKey i), riActivity i) | i <- inserts]) existing)
+            existing{wrProcesses = M.union (M.fromList [(mapKey (riKey i), riActivity i) | i <- inserts]) (wrProcesses existing)}
   where
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 

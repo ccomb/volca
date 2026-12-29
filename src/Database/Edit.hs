@@ -125,6 +125,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     validateRecorded,
  )
+import Database.Block (writtenOf, writtenRows)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
@@ -178,7 +179,7 @@ import Database.Manager (
     uploadMetaToConfig,
     withReservedName,
  )
-import Database.Rebuild (activityMap, processKey, resolveProcess)
+import Database.Rebuild (processKey, resolveProcess)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -1927,7 +1928,7 @@ planDeletion choice db matched = case choice of
     remaining = filter (`IS.notMember` matchedSet) [0 .. V.length (dbActivities db) - 1]
 
     used :: IS.IntSet
-    used = reachable (linkedSuppliers db (activityMap db)) remaining
+    used = reachable (linkedSuppliers db (writtenRows (writtenOf db))) remaining
 
     pids :: IS.IntSet -> [ProcessId]
     pids = map fromIntegral . IS.toList

@@ -25,6 +25,7 @@ import qualified Data.Text as T
 import Data.UUID (UUID)
 
 import Database.Allocation (Allocating (..), allocate, describePropertyRefusal, dividedAsWritten, piecesByKey, propertyKeyRefusals)
+import Database.Block (processesAlone)
 import Database.Loader (getReferenceProductUUID, linkWithinDatabaseByName)
 import Database.Rebuild (rebuildFromActivities)
 import Database.SystemModel (OnParent (..), Resolution (..), Substituted (..), buys, onParent, severalProducts)
@@ -100,7 +101,7 @@ childOf unitConfig model parent = case onParent model parent of
                     Right pieces -> do
                         reportRefusals whys
                         linked <- linkWithinDatabaseByName unitConfig simple{sdbActivities = pieces}
-                        pure (rebuildFromActivities unitConfig parent (sdbActivities linked))
+                        pure (rebuildFromActivities unitConfig parent (processesAlone (sdbActivities linked)))
   where
     simple :: SimpleDatabase
     simple = toSimpleDatabase parent
@@ -290,7 +291,7 @@ dividedAsExported unitConfig db
         Left why -> pure (DivisionRefused why)
         Right processes -> do
             linked <- linkWithinDatabaseByName unitConfig simple{sdbActivities = processes}
-            pure (either DivisionRefused Divided (rebuildFromActivities unitConfig db (sdbActivities linked)))
+            pure (either DivisionRefused Divided (rebuildFromActivities unitConfig db (processesAlone (sdbActivities linked))))
   where
     simple :: SimpleDatabase
     simple = toSimpleDatabase db

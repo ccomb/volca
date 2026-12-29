@@ -800,6 +800,8 @@ History of manual bumps:
      per an unknown one, where it had a kilogram nothing states; and one that
      points at no reference takes the unit of its sole product. Nothing changes
      type.
+- 127: Database gained dbBlocks, the processes of several products as they were
+     written, which the process of each product is computed from.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -807,7 +809,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 126
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 127
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -1,0 +1,217 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | A whole process kept as written, and its products' processes divided from
+it by the rebuild alone.
+
+One kilogram of white sugar at 595 EUR/t, 0.253 kg of molasses at 182 and
+0.373 kg of dried pulp at 136 bring in 0.692 EUR, 86 % of it from the sugar:
+the sugar takes 5.74 of the 6.67 kg of beet.
+-}
+module WholeProcessSpec (spec) where
+
+import Control.Monad (forM, forM_, void)
+import qualified Data.Map.Strict as M
+import Data.Maybe (mapMaybe)
+import Data.Store (decode, encode)
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Vector.Unboxed as U
+import Database.Block (Written (..), blockProducts, processesAlone, writtenOf)
+import Database.Rebuild (deleteActivities, rebuildFromActivities)
+import Matrix (Inventory, computeInventoryMatrix)
+import Test.Hspec
+import TestHelpers (loadSampleDatabase, withinTolerance)
+import Types
+import UnitConversion (defaultUnitConfig)
+import WholeProcessFixture
+
+spec :: Spec
+spec = describe "WholeProcess" $ do
+    describe "divided" $ do
+        it "gives each product its part of every line, by price" $ do
+            db <- opened (sugarFactory (By Price))
+            amountsOf "sugar beet" db >>= near [5.737, 0.444, 0.489]
+            amountsOf "carbon dioxide" db >>= near [0.0584, 0.0045, 0.0050]
+
+        it "gives them other parts by wet mass" $ do
+            db <- opened (sugarFactory (By WetMass))
+            amountsOf "sugar beet" db >>= near [4.102, 1.038, 1.530]
+
+        it "gives them the shares typed" $ do
+            db <- opened (sharedAt [70, 20, 10])
+            amountsOf "sugar beet" db >>= near [4.669, 1.334, 0.667]
+
+        it "gives a product its part by price whatever share was left on it" $ do
+            db <- opened (sharedAt [100, 0, 0]){blKey = By Price}
+            amountsOf "sugar beet" db >>= near [5.737, 0.444, 0.489]
+
+        it "records on each product the share applied" $ do
+            db <- opened (sugarFactory (By Price))
+            shares <- forM products $ \ref -> do
+                act <- processOf ref db
+                pure [dsPercent share | ex <- exchanges act, exchangeIsReference ex, Just share <- [exchangeDeclaredShare ex]]
+            zipWith (map . withinTolerance 0.005) [86.01, 6.66, 7.33] shares `shouldBe` [[True], [True], [True]]
+
+        it "keeps the whole process as written" $ do
+            db <- opened (sugarFactory (By Price))
+            (lineAmount "sugar beet" . blWhole =<< M.lookup factoryId (dbBlocks db)) `shouldBe` Just 6.67
+            (blockProducts factoryId <$> M.lookup factoryId (dbBlocks db)) `shouldBe` Just products
+
+        it "answers a consumer of a coproduct" $ do
+            db <- opened (sugarFactory (By Price))
+            consumer <- pidOf candy db
+            supplier <- pidOf molasses db
+            [(i, amount) | SparseTriple i j amount <- U.toList (dbTechnosphereTriples db), j == consumer] `shouldBe` [(supplier, 0.1)]
+
+        it "adds up to the process written with one product" $ do
+            let whole = blWhole (sugarFactory (By Price))
+                sugarAlone = whole{activityLines = packExchanges [ex | ex <- exchanges whole, exchangeFlowId ex `notElem` map prProduct [molasses, driedPulp]]}
+                others = M.delete (prActivity candy, prProduct candy) neighbours
+            db <- opened (sugarFactory (By Price))
+            alone <- built (kitchenOf (processesAlone (M.insert (factoryId, prProduct whiteSugar) sugarAlone others)))
+            expected <- inventoryOf whiteSugar alone
+            parts <- forM (zip products [1, 0.253, 0.373]) $ \(ref, amount) -> M.map (amount *) <$> inventoryOf ref db
+            let total = M.unionsWith (+) parts
+            sum expected `shouldSatisfy` (> 0.7)
+            M.keys total `shouldBe` M.keys expected
+            M.elems (M.intersectionWith (withinTolerance 1e-9) expected total) `shouldSatisfy` and
+
+    describe "refused" $ do
+        it "refuses a price that is missing, naming the product" $
+            refusal (withProduct molasses withoutPrice (sugarFactory (By Price)))
+                `shouldBe` Left "Sugar factory (FR) cannot be shared by price: molasses has no price"
+
+        forM_ undivided $ \(why, block, expected) ->
+            it ("says all at once " <> why) $ refusal block `shouldBe` Left ("Sugar factory (FR) cannot be shared by " <> expected)
+
+        it "refuses a whole process beside a process of the same activity" $ do
+            let pulpAlone = M.insert (factoryId, prProduct driedPulp) (blWhole (sugarFactory (By Price))) neighbours
+            void (kitchenOf Written{wrProcesses = pulpAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+                `shouldBe` Left "Sugar factory (FR) is a whole process: no other process of the same activity can stand beside it, and one makes dried pulp"
+
+        it "refuses a whole process of one product" $
+            refusal (makingOnly [whiteSugar])
+                `shouldBe` Left "Sugar factory (FR) is a whole process that makes white sugar alone: it takes two products or more to share one"
+
+        it "refuses a whole process of no product" $
+            refusal (makingOnly [])
+                `shouldBe` Left "Sugar factory (FR) is a whole process that makes no product: it takes two products or more to share one"
+
+    describe "rebuilt" $ do
+        it "rebuilds a database that has none as before" $ do
+            db <- loadSampleDatabase "SAMPLE.min3"
+            again <- built (rebuildFromActivities defaultUnitConfig db (writtenOf db))
+            sameProcesses db again
+
+        it "rebuilds a database that has one as before" $ do
+            db <- opened (sugarFactory (By Price))
+            again <- built (kitchenOf (writtenOf db))
+            sameProcesses db again
+
+        it "keeps no whole process its writer did not hand over" $ do
+            db <- opened (sugarFactory (By Price))
+            again <- built (rebuildFromActivities defaultUnitConfig db (processesAlone M.empty))
+            M.size (dbBlocks again) `shouldBe` 0
+
+        it "comes back whole from its cache" $ do
+            db <- opened (sugarFactory (By Price))
+            back <- either (fail . show) pure (decode (encode db))
+            M.keys (dbBlocks back) `shouldBe` [factoryId]
+            sameProcesses db back
+            encode back `shouldBe` encode db
+
+    describe "deleted beside" $ do
+        it "leaves the consumer its supplier, and unlinks the line of the whole process" $ do
+            db <- opened (sugarFactory (By Price))
+            farm <- pidOf beetFarm db
+            after <- built (deleteActivities [farm] db)
+            linksOf <$> processOf candy after `shouldReturn` [factoryId]
+            before <- wholeOf db
+            whole <- wholeOf after
+            linksOf before `shouldBe` prActivity beetFarm : linksOf whole
+            amountsOf "sugar beet" after >>= near [5.737, 0.444, 0.489]
+
+        it "refuses to delete a product of a whole process" $ do
+            db <- opened (sugarFactory (By Price))
+            pid <- pidOf molasses db
+            void (deleteActivities [pid] db) `shouldBe` Left "Sugar factory (FR) is a whole process: its products cannot be deleted"
+
+products :: [ProcessRef]
+products = [whiteSugar, molasses, driedPulp]
+
+-- | What keeps the factory from being divided, and how it is said.
+undivided :: [(String, Block, Text)]
+undivided =
+    [ ("every price that is missing", withProduct driedPulp withoutPrice (withProduct molasses withoutPrice (sugarFactory (By Price))), "price: molasses has no price; dried pulp has no price")
+    , ("every dry mass that is missing", sugarFactory (By DryMass), "dry mass: white sugar has no dry mass; molasses has no dry mass; dried pulp has no dry mass")
+    , ("a product that is not in a mass", withProduct molasses inLitres (sugarFactory (By WetMass)), "wet mass: molasses is in L, which is not a mass, and has no wet mass")
+    , ("a product that weighs nothing", withProduct molasses (weighing (StatedAmount "kg" 0)) (sugarFactory (By WetMass)), "wet mass: molasses weighs 0 kg")
+    , ("prices in two currencies", withProduct molasses (priced (StatedAmount "USD" 0.2)) (sugarFactory (By Price)), "price: the prices are in EUR and USD")
+    , ("prices that are all nothing", foldr (`withProduct` priced (StatedAmount "EUR" 0)) (sugarFactory (By Price)) products, "price: every price is 0")
+    , ("every share that is missing", sugarFactory ByShares, "shares: white sugar has no share; molasses has no share; dried pulp has no share")
+    , ("an amount of nothing", withProduct molasses (\ex -> ex{techAmount = 0}) (sugarFactory (By Price)), "price: molasses has an amount of 0")
+    , ("what the division alone finds", withProduct molasses (weighing (StatedAmount "MJ" 1)) (sugarFactory (By WetMass)), "wet mass: wet mass: MJ is not a mass")
+    ]
+  where
+    inLitres, withNoProperty :: Exchange -> Exchange
+    inLitres ex = (withNoProperty ex){techUnitId = litre}
+    withNoProperty ex = ex{techProperties = noProperties}
+
+    priced, weighing :: StatedAmount -> Exchange -> Exchange
+    priced amount ex = ex{techProperties = noProperties{epPrice = Just (StatedPrice amount)}}
+    weighing amount ex = ex{techProperties = noProperties{epWetMass = Just amount}}
+
+withoutPrice :: Exchange -> Exchange
+withoutPrice ex = ex{techProperties = noProperties}
+
+-- | The factory with typed shares, in the order of its products.
+sharedAt :: [Double] -> Block
+sharedAt shares = foldr (\(ref, share) -> withProduct ref (\ex -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))})) (sugarFactory ByShares) (zip products shares)
+
+withProduct :: ProcessRef -> (Exchange -> Exchange) -> Block -> Block
+withProduct ref change block = block{blWhole = whole{activityLines = packExchanges [if exchangeFlowId ex == prProduct ref then change ex else ex | ex <- exchanges whole]}}
+  where
+    whole :: Activity
+    whole = blWhole block
+
+makingOnly :: [ProcessRef] -> Block
+makingOnly kept = block{blWhole = whole{activityLines = packExchanges [ex | ex <- exchanges whole, not (exchangeIsProductOutput ex) || exchangeFlowId ex `elem` map prProduct kept]}}
+  where
+    block :: Block
+    block = sugarFactory (By Price)
+
+    whole :: Activity
+    whole = blWhole block
+
+refusal :: Block -> Either Text ()
+refusal = void . kitchen
+
+built :: Either Text Database -> IO Database
+built = either (fail . T.unpack) pure
+
+opened :: Block -> IO Database
+opened = built . kitchen
+
+pidOf :: ProcessRef -> Database -> IO ProcessId
+pidOf ref db = maybe (fail ("no process " <> show ref)) pure (findProcessId db (prActivity ref) (prProduct ref))
+
+processOf :: ProcessRef -> Database -> IO Activity
+processOf ref db = pidOf ref db >>= maybe (fail ("no row for " <> show ref)) pure . getActivity db
+
+wholeOf :: Database -> IO Activity
+wholeOf db = maybe (fail "no whole process") (pure . blWhole) (M.lookup factoryId (dbBlocks db))
+
+linksOf :: Activity -> [UUID]
+linksOf = mapMaybe exchangeActivityLinkId . exchanges
+
+-- | The amount of one line in the process of each product, for the amount that product makes.
+amountsOf :: Text -> Database -> IO [Maybe Double]
+amountsOf name db = forM products $ \ref -> lineAmount name <$> processOf ref db
+
+near :: [Double] -> [Maybe Double] -> Expectation
+near expected actual
+    | length expected == length actual, and (zipWith (maybe False . withinTolerance 1e-3) expected actual) = pure ()
+    | otherwise = actual `shouldBe` map Just expected
+
+inventoryOf :: ProcessRef -> Database -> IO Inventory
+inventoryOf ref db = pidOf ref db >>= computeInventoryMatrix db >>= either (fail . T.unpack) pure

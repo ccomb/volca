@@ -1,0 +1,156 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+{- | A sugar factory written as it runs: white sugar, molasses and dried pulp
+from the same beet, with the amounts of the whole process. Around it, the
+processes supplying its lines, and a candy that consumes its molasses.
+-}
+module WholeProcessFixture (
+    factoryId,
+    whiteSugar,
+    molasses,
+    driedPulp,
+    candy,
+    beetFarm,
+    sugarFactory,
+    kitchen,
+    kitchenOf,
+    neighbours,
+    lineAmount,
+    sameProcesses,
+    litre,
+) where
+
+import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import qualified Data.Map.Strict as M
+import Data.Store (encode)
+import Data.Text (Text)
+import Database.Block (Written (..))
+import Database.Rebuild (rebuildFromActivities)
+import SubstanceRegistry (Cas (..))
+import Test.Hspec
+import TestHelpers (kgUnit, mkActivity, mkTechFlow, reference, techInput, unitDef, units, wasteInput)
+import Types
+import UnitConversion (UnitConfig, defaultDimensionOrder, mkUnitConfig)
+
+factoryId :: UUID
+factoryId = mkUUID 100
+
+whiteSugar, molasses, driedPulp :: ProcessRef
+whiteSugar = ProcessRef factoryId (mkUUID 201)
+molasses = ProcessRef factoryId (mkUUID 202)
+driedPulp = ProcessRef factoryId (mkUUID 203)
+
+candy, beetFarm, boiler, treatment :: ProcessRef
+candy = ProcessRef (mkUUID 101) (mkUUID 204)
+beetFarm = ProcessRef (mkUUID 102) (mkUUID 205)
+boiler = ProcessRef (mkUUID 103) (mkUUID 206)
+treatment = ProcessRef (mkUUID 104) (mkUUID 207)
+
+carbonDioxide :: UUID
+carbonDioxide = mkUUID 208
+
+megajoule, cubicMetre, litre :: UUID
+megajoule = mkUUID 301
+cubicMetre = mkUUID 302
+litre = mkUUID 303
+
+sugarFactory :: BlockKey -> Block
+sugarFactory key =
+    Block
+        { blWhole =
+            mkActivity
+                "Sugar factory"
+                [ (sold whiteSugar 1 0.595){techRole = ReferenceProduct}
+                , sold molasses 0.253 0.182
+                , sold driedPulp 0.373 0.136
+                , boughtFrom beetFarm 6.67
+                , (boughtFrom boiler 4.65){techUnitId = megajoule}
+                , (wasteInput (prProduct treatment) 0.0030){waIsInput = False, waUnitId = cubicMetre, waActivityLinkId = Just (prActivity treatment), waSupplierClaim = ClaimById (prActivity treatment)}
+                , emitted 0.0679
+                ]
+        , blKey = key
+        }
+  where
+    -- A price per kilogram, where the factory counts by the tonne.
+    sold :: ProcessRef -> Double -> Double -> Exchange
+    sold product' amount price =
+        (techInput (prProduct product') amount)
+            { techRole = Coproduct
+            , techProperties = noProperties{epPrice = Just (StatedPrice (StatedAmount "EUR" price))}
+            }
+
+boughtFrom :: ProcessRef -> Double -> Exchange
+boughtFrom supplier amount = (techInput (prProduct supplier) amount){techActivityLinkId = Just (prActivity supplier), techSupplierClaim = ClaimById (prActivity supplier)}
+
+emitted :: Double -> Exchange
+emitted amount =
+    BiosphereExchange
+        { bioFlowId = carbonDioxide
+        , bioAmount = amount
+        , bioUnitId = kgUnit
+        , bioDirection = Emission
+        , bioLocation = ""
+        , bioComment = Nothing
+        , bioPedigree = Nothing
+        , bioFormula = Nothing
+        , bioSpread = Nothing
+        }
+
+-- | The processes around the factory: its suppliers, and the consumer of its molasses.
+neighbours :: M.Map (UUID, UUID) Activity
+neighbours =
+    M.fromList
+        [ (keyOf candy, mkActivity "Candy" [reference (prProduct candy), boughtFrom molasses 0.1])
+        , (keyOf beetFarm, mkActivity "Beet farm" [reference (prProduct beetFarm), emitted 0.05])
+        , (keyOf boiler, mkActivity "Boiler" [(reference (prProduct boiler)){techUnitId = megajoule}, emitted 0.07])
+        , (keyOf treatment, mkActivity "Wastewater plant" [(reference (prProduct treatment)){techRole = ReferenceInput, techUnitId = cubicMetre}, emitted 0.3])
+        ]
+  where
+    keyOf :: ProcessRef -> (UUID, UUID)
+    keyOf ref = (prActivity ref, prProduct ref)
+
+kitchen :: Block -> Either Text Database
+kitchen block = kitchenOf Written{wrProcesses = neighbours, wrBlocks = M.singleton factoryId block}
+
+-- | The same tables of flows and units, holding these processes.
+kitchenOf :: Written -> Either Text Database
+kitchenOf =
+    rebuildFromActivities
+        unitConfig
+        (mkDB 0 [] [])
+            { dbTechFlows = M.fromList [(prProduct ref, mkTechFlow (prProduct ref) name) | (ref, name) <- technosphere]
+            , dbBioFlows = M.singleton carbonDioxide (BiosphereFlow carbonDioxide "carbon dioxide" kgUnit M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
+            , dbWasteFlows = M.singleton (prProduct treatment) (WasteFlow (prProduct treatment) "wastewater treatment" cubicMetre M.empty CasAbsent Nothing)
+            , dbUnits = M.union units (M.fromList [(unit, Unit unit name name "") | (unit, name) <- [(megajoule, "MJ"), (cubicMetre, "m3"), (litre, "L")]])
+            }
+  where
+    unitConfig :: UnitConfig
+    unitConfig = mkUnitConfig defaultDimensionOrder (M.fromList [("kg", unitDef "mass" 1), ("MJ", unitDef "energy" 1), ("m3", unitDef "volume" 1), ("L", unitDef "volume" 0.001)])
+
+technosphere :: [(ProcessRef, Text)]
+technosphere =
+    [ (whiteSugar, "white sugar")
+    , (molasses, "molasses")
+    , (driedPulp, "dried pulp")
+    , (candy, "candy")
+    , (beetFarm, "sugar beet")
+    , (boiler, "heat")
+    , (treatment, "wastewater treatment")
+    ]
+
+lineAmount :: Text -> Activity -> Maybe Double
+lineAmount name act = lookup name [(flow, exchangeAmount ex) | ex <- exchanges act, Just flow <- [M.lookup (exchangeFlowId ex) names]]
+  where
+    names :: M.Map UUID Text
+    names = M.fromList ((carbonDioxide, "carbon dioxide") : [(prProduct ref, flow) | (ref, flow) <- technosphere])
+
+{- | The same processes, whole processes and matrices once saved. The tables of
+flows are left out: a line taken away may leave its flow there.
+-}
+sameProcesses :: Database -> Database -> Expectation
+sameProcesses a b = do
+    encode (dbProcessIdTable a) `shouldBe` encode (dbProcessIdTable b)
+    encode (dbActivities a) `shouldBe` encode (dbActivities b)
+    encode (dbBlocks a) `shouldBe` encode (dbBlocks b)
+    encode (dbTechnosphereTriples a) `shouldBe` encode (dbTechnosphereTriples b)
+    encode (dbBiosphereTriples a) `shouldBe` encode (dbBiosphereTriples b)
