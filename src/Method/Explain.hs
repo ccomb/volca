@@ -372,6 +372,8 @@ renderExplanation explanation =
         "The method collection writes this flow's own name, region included, in another impact category, so no other name lends it a factor here."
     declinedSentence DefinedByPackage =
         "The package this impact category was read from defines this flow, so it reads only the factors written for it, and no other flow lends it one."
+    declinedSentence AnotherSubstance =
+        "The impact category has a factor for this flow's CAS number, but for another substance that bears it, so it is not lent to this flow."
 
 {- | The resolution, unless factors written by place make it wrong: a flow no
 rung reaches still counts where one of them applies, and the factor found, or

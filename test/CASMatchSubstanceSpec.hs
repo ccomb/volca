@@ -5,7 +5,7 @@ EF splits methane into fossil, biogenic and land transformation under one CAS,
 and the flow registry keeps the three apart. A factor row whose own name finds
 no flow must not reach a flow the registry files as another substance through
 the CAS number they share: neither directly, nor through the CAS bridge that a
-CAS match arms. This goes through 'matchMethodFlows' and the scoring tables, the
+CAS match arms, when a flow the registry does not know armed it. This goes through 'matchMethodFlows' and the scoring tables, the
 path a database takes, so what it pins is the factor a flow ends up with.
 -}
 module CASMatchSubstanceSpec (spec) where
@@ -18,7 +18,7 @@ import SubstanceRegistry (readCas, validCas)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MapContext (..), MatchedLines (..), buildMethodTables, cfValue, lookupCFForFlow, matchMethodFlows)
+import Method.Mapping (MapContext (..), MatchedLines (..), buildMethodTables, cfValue, lookupCFForFlow, matchMethodFlows, mtSynonyms)
 import Method.Types (Compartment (..), FlowDirection (..), Method (..), MethodCF (..))
 import SynonymDB (SynonymDB, buildFromPairs, emptySynonymDB, normalizeName)
 import Types (BiosphereFlow (..), FlowsByCAS (..), FlowsByName (..), Medium (..))
@@ -75,7 +75,7 @@ the land transformation row is mapped onto it.
 factors :: SynonymDB -> [BiosphereFlow] -> IO [Maybe Double]
 factors synDB flows = do
     mappings <- mlLines <$> matchMethodFlows context method
-    let tables = buildMethodTables mempty defaultUnitConfig M.empty mappings
+    let tables = (buildMethodTables mempty defaultUnitConfig M.empty mappings){mtSynonyms = synDB}
     pure [cfValue <$> lookupCFForFlow M.empty tables (bfId f) (Just f) | f <- flows]
   where
     context =
@@ -106,6 +106,14 @@ spec = describe "CAS match within a registry substance" $ do
 
     it "still matches by CAS a flow whose name the registry does not know" $
         factors registry [mkFlow 3 "Methane, from peat"] `shouldReturn` [Just 29.8]
+
+    it "charges fossil methane nothing beside a flow that does match by CAS" $
+        factors registry [fossil, mkFlow 3 "Methane, from peat"] `shouldReturn` [Nothing, Just 29.8]
+
+    it "reads the substance of a flow that ends in a place under the name before it" $ do
+        let inFrance = mkFlow 4 "Methane, fossil, FR"
+        factors registry [inFrance] `shouldReturn` [Nothing]
+        factors registry [inFrance, mkFlow 3 "Methane, from peat"] `shouldReturn` [Nothing, Just 29.8]
 
     it "still matches by CAS when the registry knows neither name" $
         factors emptySynonymDB [fossil] `shouldReturn` [Just 29.8]

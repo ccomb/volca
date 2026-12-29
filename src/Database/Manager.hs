@@ -289,6 +289,7 @@ import Method.Mapping (
     CF (..),
     CFUnit (..),
     ContestedFactor (..),
+    MapContext,
     MatchedLines (..),
     MethodIndex,
     MethodSetEntry (..),
@@ -325,6 +326,7 @@ import Method.Mapping (
     mtStatedPlaceCF,
     mtSynonyms,
     projectRegionalFlows,
+    reachedWithout,
     readMappings,
     reweigh,
     spreadLocatedRows,
@@ -458,7 +460,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.JournalFile (Entry (..), readEntries)
 import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
-import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, withStatedUnits)
+import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, isAuthoredBioFlow, withStatedUnits)
 import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
@@ -1273,11 +1275,15 @@ cached nor said: 'mapMethodToFlowsCached' does both.
 -}
 matchedOn :: DatabaseManager -> MatchBasis -> Method -> IO MatchedLines
 matchedOn manager basis method = do
+    ctx <- matchContext manager basis method
+    matchMethodFlows ctx =<< statedPerFlow manager (mbCollection basis) method
+
+matchContext :: DatabaseManager -> MatchBasis -> Method -> IO MapContext
+matchContext manager basis method = do
     cmap <- getMergedCompartmentMap manager
     vocabulary <- collectionVocabulary manager (mbCollection basis) cmap method
     -- Forced: the lines are cached, and may keep it.
-    let !ctx = mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
-    matchMethodFlows ctx =<< statedPerFlow manager (mbCollection basis) method
+    pure $! mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
 
 -- | A method of a collection as its factors are read, see 'perFlowUnits'.
 statedPerFlow :: DatabaseManager -> CollectionName -> Method -> IO Method
@@ -1325,6 +1331,10 @@ rows, synonyms, regions, proxies, exclusions). They attach a line to flows that
 do not read it, which the tables leave out; a diagnostic that lists what a flow
 reads takes 'readMethodMappings' instead.
 
+Before them, a line that went to a flow an author introduced is given back to
+the flows it would reach without it ('reachedWithout'): writing an emission
+takes no line from another.
+
 Uses the database's frozen-at-load-time synonym DB, which holds the curated
 registry plus any source the user had explicitly activated at load time
 (auto-extracted candidates are persisted but never loaded by the engine).
@@ -1333,13 +1343,15 @@ The method's exclusions are re-applied last: the expansions travel by flow
 name and would otherwise hand an excepted flow the factor of a sibling it
 shares a synonym group with (see 'dropExcludedMappings').
 -}
-effectiveOn :: DatabaseManager -> MatchBasis -> Method -> [(MethodCF, Maybe Resolution)] -> [(MethodCF, Maybe Resolution)]
-effectiveOn manager basis method mappings =
-    dropExcludedMappings (filter isExclusionCF (methodFactors method)) $
+effectiveOn :: DatabaseManager -> MatchBasis -> Method -> [(MethodCF, Maybe Resolution)] -> IO [(MethodCF, Maybe Resolution)]
+effectiveOn manager basis method mappings = do
+    ctx <- matchContext manager basis method
+    pure . dropExcludedMappings (filter isExclusionCF (methodFactors method)) $
         expandProxyEdges closure (dmSubstanceEdges manager) $
             projectRegionalFlows (dmLocationHierarchy manager) synDB (clByUUID closure) $
                 expandSynonymMappings synDB (clByName closure) $
-                    spreadLocatedRows (clByName closure) mappings
+                    spreadLocatedRows (clByName closure) $
+                        reachedWithout (isAuthoredBioFlow (mbUnits basis)) ctx mappings
   where
     closure :: FlowClosure
     closure = mbClosure basis
@@ -1351,7 +1363,7 @@ effectiveMethodMappings :: DatabaseManager -> Text -> CollectionName -> Database
 effectiveMethodMappings manager dbName collection db method = do
     mappings <- mapMethodToFlowsCached manager dbName collection db method
     basis <- matchBasis manager dbName collection db
-    pure (effectiveOn manager basis method mappings)
+    effectiveOn manager basis method mappings
 
 {- | The pairs of 'effectiveMethodMappings' in which the flow reads the line,
 by the placing the score tables are built with: what the factor listing and
@@ -1505,7 +1517,7 @@ buildMethodTablesFor ::
     DatabaseManager -> Text -> CollectionName -> Database -> Method -> IO MethodTables
 buildMethodTablesFor manager dbName collection db method = do
     basis <- matchBasis manager dbName collection db
-    expanded <- effectiveOn manager basis method <$> mapMethodToFlowsCached manager dbName collection db method
+    expanded <- effectiveOn manager basis method =<< mapMethodToFlowsCached manager dbName collection db method
     built <- flowTablesOn manager basis expanded method
     cmap <- getMergedCompartmentMap manager
     unitConfig <- getMergedUnitConfig manager
@@ -5298,8 +5310,7 @@ The outer 'Left' is a request that is not answered at all; an inner one is a
 flow that could not be read, or that the write would refuse, in its words.
 
 As soon as one flow is new, all of them are matched together over the database
-as the write would leave it: a line of a method goes to one flow, so a new one
-may take the line another was counted by. That leaves nothing in the caches
+as the write would leave it. That leaves nothing in the caches
 and says nothing in the log. When the database or a dependency holds them all,
 the tables scoring keeps answer, built, kept and said in the log if they were
 not yet; they read the synonyms the database was loaded with, where a write
@@ -5308,13 +5319,9 @@ reads those of now.
 The flows no category of a collection counts are then matched once more, as
 they were asked but for the compartment, in each one the collection names them
 in ('writtenIn'). They are matched there all at once, with the others of the
-request: the answer is for all of them moved. Two that share a CAS number can
-then change each other's list. A line that names the first goes to it, and its
-compartment is missing from the list of the second. A line the first may not
-take by the number, being for another substance, is lent to it once the second
-has taken it, and its compartment is on both lists. When a method has an
-exception limited to one sub-compartment, the copies matched together can
-change each other's list in the same way.
+request: the answer is for all of them moved. When a method has an exception
+limited to one sub-compartment, the copies matched together can change each
+other's list.
 -}
 announceFlows :: DatabaseManager -> LoadedDatabase -> Announcement -> IO (Either AnnouncementFailure [Either Text AnnouncedFlow])
 announceFlows manager loaded asked = do
@@ -5436,7 +5443,8 @@ flowsReached reading tablesOf flows collection =
 tablesKeptNowhere :: DatabaseManager -> MatchBasis -> Method -> IO MethodTables
 tablesKeptNowhere manager basis method = do
     matched <- matchedOn manager basis method
-    ftTables <$> flowTablesOn manager basis (effectiveOn manager basis method (mlLines matched)) method
+    expanded <- effectiveOn manager basis method (mlLines matched)
+    ftTables <$> flowTablesOn manager basis expanded method
 
 flowOf :: NamedFlow -> BiosphereFlow
 flowOf (Held found) = fbFlow found

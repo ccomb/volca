@@ -39,7 +39,7 @@ import Method.Mapping (
     methodVocabulary,
  )
 import Method.Types (Compartment (..), CompartmentMap (..), EnergyDensity (..), EnergyDensityMap, FlowDirection (..), Location (..), MethodCF (..), Redirect (..), Subcompartment (..))
-import SynonymDB (normalizeName)
+import SynonymDB (buildFromPairs, normalizeName)
 import TestHelpers (unitDef)
 import Types (
     BiosphereFlow (..),
@@ -131,6 +131,11 @@ spec = do
             renderExplanation (CFExplanation Uncharacterized [StepTried RungExactName (StepDeclined DefinedByPackage), StepTried RungCasBridge (StepDeclined DefinedByPackage)] [])
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
                            , "The package this impact category was read from defines this flow, so it reads only the factors written for it, and no other flow lends it one."
+                           ]
+        it "says a factor found by its number was written for another substance" $
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungCasBridge (StepDeclined AnotherSubstance)] [])
+                `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
+                           , "The impact category has a factor for this flow's CAS number, but for another substance that bears it, so it is not lent to this flow."
                            ]
         it "says why a declined loan left the flow without a factor" $
             renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase (StepDeclined WrittenByCollection)] [])
@@ -461,6 +466,22 @@ spec = do
                 tables = tablesFor M.empty [(at "FR" "kg" 10, Just (Resolution water ByCAS))] [water, vapour]
             answerFor defaultUnitConfig tables vapour `shouldBe` (True, [byPlace])
             flowMatchKind tables vapour `shouldBe` Just regionalName
+
+        it "says that such a line was written for another substance of the same number" $ do
+            let numbered n name = (flowIn n name Air Nothing){bfCAS = readCas "74-82-8"}
+                fossil = numbered 42 "Methane, fossil"
+                peat = numbered 43 "Peat gas"
+                line = (cfLine "Methane, land transformation" "" "kg" 29.8){mcfConsumerLocation = Just "CH", mcfCAS = readCas "74-82-8"}
+                registry = buildFromPairs [("Methane, fossil", "Fossil methane"), ("Methane, land transformation", "Methane, from soil")]
+                tables = (tablesFor M.empty [(line, Just (Resolution peat ByCAS))] [fossil, peat]){mtSynonyms = registry}
+            answerFor defaultUnitConfig tables peat `shouldBe` (True, [byPlace])
+            answerFor defaultUnitConfig tables fossil
+                `shouldBe` ( False
+                           ,
+                               [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
+                               , "The impact category has a factor for this flow's CAS number, but for another substance that bears it, so it is not lent to this flow."
+                               ]
+                           )
 
         it "says so of a flow only a line stating its place gives a factor to" $ do
             -- A process in FR whose line states nothing reads no such factor, so

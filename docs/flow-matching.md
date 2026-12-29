@@ -190,6 +190,21 @@ why. A name an exclusion line writes counts as written, and so does one a
 synonym of the written name gives. A line located at a region rather than
 named with it does not.
 
+A CAS number can name several substances the table keeps apart. EF 3.1 writes
+fossil methane, biogenic methane and methane from land transformation, each
+with its factor, under `74-82-8`. A line found by that number is lent to the
+flows of its own substance, and to a flow whose name the table does not know:
+`Peat gas` reads the land transformation line, `Methane, fossil` beside it does
+not. A name that ends in a place is read without it. `explain-cf` marks the
+step `declined` and says why.
+
+A method's line goes to one flow, the best match, and a flow an author wrote
+in a database never takes it from another. Written by hand beside an imported
+`Ethane, 1,1,1,2-tetrafluoro-, HFC-134a`, an emission named `HFC-134a` takes
+the line `HFC-134a` by its name, and the imported flow still takes it by its
+CAS number. A line that states the identifier of the flow written by hand, or
+a wildcard line that covers it, was written for it and goes to no other.
+
 A flow that a method category's own ILCD package defines, in its `flows/`
 directory, reads only the lines that name it by its identifier. Where the
 category writes none, it counts nothing there, whatever its name, synonyms or
