@@ -1568,9 +1568,9 @@ body that mints elsewhere would silently become a second row.
 -}
 presenceRefusal :: Database -> WriteVerb -> [ResolvedInsert] -> Maybe WriteRefusal
 presenceRefusal db verb resolved = case verb of
-    CreateActivities -> case filter present keys of
+    CreateActivities -> case filter (present . riKey) resolved of
         [] -> Nothing
-        clashes -> Just (AlreadyPresent (map processRefText clashes))
+        clashes -> Just (AlreadyPresent (map named clashes))
     -- The mismatch is checked before presence on purpose: a body that mints
     -- elsewhere describes a process the database may well not have, and
     -- answering "no such activity" would send the author looking for the wrong
@@ -1593,6 +1593,9 @@ presenceRefusal db verb resolved = case verb of
     keys = map riKey resolved
     present :: ProcessRef -> Bool
     present key = M.member (prActivity key, prProduct key) (dbProcessIdLookup db)
+    named :: ResolvedInsert -> Text
+    named ResolvedInsert{riKey = key, riActivity = act} =
+        activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")"
 
 {- | The PUT target in the currency 'processRefText' speaks. A process is addressed
 by the canonical @activityUUID_productUUID@ pair, or by the bare activity UUID
@@ -1622,7 +1625,8 @@ refusalMessage = \case
                \ database of your own, depending on this one if they take suppliers\
                \ from it."
     Malformed errs -> T.intercalate "\n" errs
-    AlreadyPresent keys -> "Already in this database: " <> T.intercalate ", " keys
+    -- A semicolon parts them: a process's name may hold a comma.
+    AlreadyPresent processes -> "Already in this database: " <> T.intercalate "; " processes
     NotPresent keys -> "Not in this database: " <> T.intercalate ", " keys
     WriteFailed err -> err
 
