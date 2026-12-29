@@ -363,9 +363,8 @@ activity: an author fixing a ten-line inventory sees ten complaints once, not
 one complaint ten times. Each message names the activity it belongs to.
 
 Warnings ('snd' of the success case) never block. Today the only one is a
-biosphere flow new to the database, which by construction no characterization
-factor matches by UUID – it may still be reached by name, so it is a caution
-and not a refusal.
+biosphere flow new to the database: a misspelt name makes one too, so it is
+said, and a flow nobody listed is a fair thing to write, so it is not refused.
 
 Whether the key may already exist is not decided here: this function does not
 know if the caller means to insert or to replace.
@@ -1477,9 +1476,8 @@ data NamedFlow
 be refused.
 
 A name the database already carries addresses that flow, rather than minting a
-second one under it: an introduced flow matches no characterization factor by
-identity, so the twin of a curated flow would score as zero next to the
-original.
+second one under it: the twin would have another identifier and none of the
+original's synonyms, so a factor that reaches the original could miss it.
 -}
 flowNamed :: AuthorContext -> NewFlow -> Either Text NamedFlow
 flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = stated, nfCas = cas} =
@@ -1597,7 +1595,7 @@ resolveBio ctx flowRef direction amount mUnit comment
                             (AdoptBio flow)
                             [ "emission or resource flow \""
                                 <> name
-                                <> "\" is new to this database; no characterization factor matches it by identity yet"
+                                <> "\" is new to this database"
                             ]
   where
     -- A dependency's flow is copied in: characterization resolves flows

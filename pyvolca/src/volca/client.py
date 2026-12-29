@@ -2073,9 +2073,13 @@ class Client:
     def search_method_flows(self, collection: str, q: str, *, limit: int | None = None) -> list[dict]:
         """The flows a loaded collection characterizes whose name holds every word of ``q``.
 
-        Once per direction and compartment, sorted by name, with the flow id
-        and compartment a new factor for that flow is written with (50 at most
-        unless ``limit`` says otherwise).
+        Once per direction and compartment, the flow named exactly as ``q`` first,
+        then the closest names, with the flow id and compartment a new factor
+        for that flow is written with (50 at most unless ``limit`` says
+        otherwise). ``unit`` is the unit of the factor; ``flowUnit`` is the
+        flow's own, the one to write it on a process in, ``None`` when the
+        collection does not state it and on a pattern or exception row. An
+        engine before wire revision 164 sends no ``flowUnit`` and lists by name.
         """
         self._require_wire(42, "search_method_flows", engine_hint="0.15.0")
         params: dict = {"q": q}

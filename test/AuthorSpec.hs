@@ -494,7 +494,7 @@ spec = do
                     Left errs -> expectationFailure ("expected acceptance, got " <> show errs)
                     Right ([r], warnings) -> do
                         map bfName (riNewBioFlows r) `shouldBe` ["Nitrous oxide"]
-                        warnings `shouldSatisfy` any (isInfixOf "no characterization factor matches it")
+                        warnings `shouldSatisfy` any (T.isSuffixOf "emission or resource flow \"Nitrous oxide\" is new to this database")
                     Right (rs, _) -> expectationFailure ("expected one insert, got " <> show (length rs))
 
             it "copies a dependency's biosphere flow into the edited database" $ do
@@ -869,7 +869,7 @@ spec = do
                 edited <- editOrFail [AddExchange (bioOf (FlowByName "Nitrous oxide" air "kg") 0.5 Nothing) FromCall]
                 eaMatched edited `shouldBe` [1]
                 map bfName (eaNewBioFlows edited) `shouldBe` ["Nitrous oxide"]
-                eaWarnings edited `shouldSatisfy` any (isInfixOf "no characterization factor matches it")
+                eaWarnings edited `shouldSatisfy` any (T.isSuffixOf "emission or resource flow \"Nitrous oxide\" is new to this database")
 
             it "brings along the product flow an added dependency line needs" $ do
                 -- The technosphere twin of the line above: an added input whose

@@ -1456,8 +1456,11 @@ description r = case r of
     SearchMethodFlows ->
         "LCA / ACV: flows a loaded method collection \
         \characterizes, once per direction \
-        \and compartment, whose name holds every word of 'q' (case aside), by \
-        \name. Gives flow_id and compartment for writing a new factor."
+        \and compartment, whose name holds every word of 'q' (case aside): the \
+        \exact name first, then the closest names. Gives flowId and compartment \
+        \for writing a new factor, unit (the factor's) and flowUnit (the flow's \
+        \own, which a process line takes; null when the collection does not \
+        \state it, or for a pattern or an exception row)."
 
 -- ---------------------------------------------------------------------------
 -- Projection: parameter schema
@@ -2193,5 +2196,5 @@ params r = case r of
     SearchMethodFlows ->
         [ Param "collection" "string" Required "Loaded method collection"
         , Param "q" "string" Optional "Words the flow name holds; every flow when absent"
-        , pLimit "Max flows to return, in name order (default: 50)"
+        , pLimit "Max flows to return, the closest to 'q' kept (default: 50)"
         ]
