@@ -26,6 +26,7 @@ module Database.Block (
     productName,
     processName,
     listed,
+    listedWith,
 ) where
 
 import Data.Containers.ListUtils (nubOrd)
@@ -288,10 +289,14 @@ productKey ref = (prActivity ref, prProduct ref)
 
 -- | Names as a sentence lists them: "white sugar, molasses and dried pulp".
 listed :: [Text] -> Text
-listed names = case unsnoc names of
+listed = listedWith "and"
+
+-- | The same, this word before the last name.
+listedWith :: Text -> [Text] -> Text
+listedWith word names = case unsnoc names of
     Nothing -> ""
     Just ([], only) -> only
-    Just (others@(_ : _), final) -> T.intercalate ", " others <> " and " <> final
+    Just (others@(_ : _), final) -> T.intercalate ", " others <> " " <> word <> " " <> final
 
 wholeProcessName :: Block -> Text
 wholeProcessName = processName . blWhole

@@ -149,6 +149,7 @@ import Database.Author (
     Minted (..),
     ResolvedInsert (..),
     SpreadEdit (..),
+    StatedProduct (..),
     WithIdentity (..),
     applyExchangeEdits,
     authoredProducts,
@@ -862,7 +863,7 @@ parseCreated o = do
     written <- o .: "written" >>= traverse parseWritten
     if length activities == length written
         then pure (Created (zipWith CreatedProcess activities written))
-        else fail ("the line adds " <> show (length activities) <> " processes and gives the identifiers of " <> show (length written))
+        else fail ("the line adds processes and gives identifiers in different numbers: " <> show (length activities) <> " and " <> show (length written))
 
 -- | The identifiers of a created process: one on its own when the process states no more than its product.
 writtenJSON :: CreatedProcess -> Value
@@ -1102,8 +1103,8 @@ productsJSON products = case productAlone products of
     measuredPairs :: AuthoredProduct -> [Pair]
     measuredPairs p = ["name" .= apName p, "amount" .= apAmount p, "unit" .= apUnit p]
 
-    productJSON :: (AuthoredProduct, Maybe Double) -> Value
-    productJSON (p, share) =
+    productJSON :: StatedProduct -> Value
+    productJSON (StatedProduct p share) =
         object $
             measuredPairs p
                 <> [valueKey Price .= object (["amount" .= aqAmount price, "unit" .= aqCurrency price] <> ["per" .= per | Just per <- [aqPer price]]) | Just price <- [apPrice p]]
@@ -1126,9 +1127,9 @@ parseProducts o = do
     readOr :: Either Text a -> Parser a
     readOr = either (fail . T.unpack) pure
 
-    parseProduct :: Value -> Parser (AuthoredProduct, Maybe Double)
+    parseProduct :: Value -> Parser StatedProduct
     parseProduct = withObject "product" $ \p ->
-        (,)
+        StatedProduct
             <$> (AuthoredProduct <$> p .: "name" <*> p .: "amount" <*> p .: "unit" <*> (p .:? valueKey Price >>= traverse parsePrice) <*> p .:? valueKey WetMass <*> p .:? valueKey DryMass)
             <*> p .:? "share"
 

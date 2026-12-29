@@ -129,7 +129,7 @@ import Database.Author (
     sharedBy,
     validateRecorded,
  )
-import Database.Block (Row (..), listed, partOfWhole, processName, productKey, productName, rowActivity, rowProducts, writtenOf, writtenRows)
+import Database.Block (Row (..), blockProducts, listed, partOfWhole, processName, productKey, productName, rowActivity, rowProducts, writtenOf, writtenRows)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
@@ -1182,12 +1182,13 @@ judgeWrite manager dbName verb stated =
     unfitHere :: Reading -> [Text]
     unfitHere reading
         | not (any (isJust . sharedBy . aaProducts) stated) = []
-        | otherwise = case (verb, reading) of
-            (ReplaceActivity _, _) -> ["A process is replaced by one of the same single product: change its products by an edit."]
-            (CreateActivities, FromFiles ReadWhole) -> ["This database keeps its processes of several products whole, for its children to divide. Write this one in another database."]
-            (CreateActivities, FromFiles ReadDeclared) -> []
-            (CreateActivities, ByModel _) -> []
-            (CreateActivities, FromJournal) -> []
+        | otherwise = case verb of
+            ReplaceActivity _ -> ["A process is replaced by one of the same single product: change its products by an edit."]
+            CreateActivities -> case reading of
+                FromFiles ReadWhole -> ["This database keeps its processes of several products whole, for its children to divide. Write this one in another database."]
+                FromFiles ReadDeclared -> []
+                ByModel _ -> []
+                FromJournal -> []
 
     -- A process is named without the spaces around what was typed: they would
     -- hide its place from the factors and make another identity. One rewritten
@@ -1671,15 +1672,15 @@ presenceRefusal db verb minted = case verb of
     present :: ProcessRef -> Bool
     present key = M.member (productKey key) (dbProcessIdLookup db)
     clash :: Minted -> Maybe Text
-    clash one = case (riRow (miInsert one), sameNameAndPlace db one) of
-        (_, Nothing) -> Nothing
-        (WholeRow _ _, Just there) -> Just (toChange there)
-        (ProcessRow key act, Just there)
-            | M.member (prActivity key) (dbBlocks db) -> Just (toChange there)
-            | present key -> Just (activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")")
-            | otherwise -> Nothing
-    toChange :: (Text, Text) -> Text
-    toChange (process, made) = process <> ", which makes " <> made <> ": change its products instead of writing it again"
+    clash one =
+        sameNameAndPlace db one >>= \there -> case riRow (miInsert one) of
+            WholeRow _ _ -> Just (toChange there)
+            ProcessRow key act
+                | M.member (prActivity key) (dbBlocks db) -> Just (toChange there)
+                | present key -> Just (activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")")
+                | otherwise -> Nothing
+    toChange :: AlreadyMaking -> Text
+    toChange there = amProcess there <> ", which makes " <> amProducts there <> ": change its products instead of writing it again"
 
 {- | A process of one product written beside another of the same name and place:
 two processes, where the author may have meant one with both products.
@@ -1687,14 +1688,22 @@ two processes, where the author may have meant one with both products.
 besideWarnings :: Database -> WriteVerb -> [Minted] -> [Text]
 besideWarnings db verb minted = case verb of
     ReplaceActivity _ -> []
-    CreateActivities -> [process <> " already makes " <> made <> ": this is another process, with its own lines." | Just (process, made) <- map (sameNameAndPlace db) minted]
+    CreateActivities -> [amProcess there <> " already makes " <> amProducts there <> ": this is another process, with its own lines." | there <- mapMaybe (sameNameAndPlace db) minted]
 
--- | The process the database already holds under the name and place of this one, as a person reads it, and what it makes.
-sameNameAndPlace :: Database -> Minted -> Maybe (Text, Text)
+-- | A process the database holds, and its products, as a person reads them.
+data AlreadyMaking = AlreadyMaking
+    { amProcess :: Text
+    , amProducts :: Text
+    }
+
+-- | The process the database already holds under the name and place of this one.
+sameNameAndPlace :: Database -> Minted -> Maybe AlreadyMaking
 sameNameAndPlace db minted = do
-    pids <- M.lookup (prActivity (NE.head (miProducts minted))) (dbActivityUUIDIndex db)
+    let activity = prActivity (NE.head (miProducts minted))
+    pids <- M.lookup activity (dbActivityUUIDIndex db)
     act <- getActivity db (NE.head pids)
-    pure (processName act, listed (map (productName (dbTechFlows db) . prProduct) (mapMaybe (processIdToRef db) (NE.toList pids))))
+    let products = maybe (mapMaybe (processIdToRef db) (NE.toList pids)) (blockProducts activity) (M.lookup activity (dbBlocks db))
+    pure AlreadyMaking{amProcess = processName act, amProducts = listed (map (productName (dbTechFlows db) . prProduct) products)}
 
 {- | The PUT target in the currency 'processRefText' speaks. A process is addressed
 by the canonical @activityUUID_productUUID@ pair, or by the bare activity UUID

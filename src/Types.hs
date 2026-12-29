@@ -3152,7 +3152,11 @@ blockKeyText key = case key of
 
 -- | What a word shares a whole process by, case-blind, with the words it could have been when it names nothing.
 parseBlockKey :: Text -> Either Text BlockKey
-parseBlockKey = parseWord [(blockKeyText k, k) | k <- [By Price, By WetMass, By DryMass, ByShares]]
+parseBlockKey = parseWord [(blockKeyText k, k) | k <- blockKeys]
+
+-- | Everything a whole process can be shared by, in the order a message offers them.
+blockKeys :: [BlockKey]
+blockKeys = [By Price, By WetMass, By DryMass, ByShares]
 
 parseWord :: [(Text, a)] -> Text -> Either Text a
 parseWord table raw = maybe (Left refusal) Right (lookup (T.toLower (T.strip raw)) table)

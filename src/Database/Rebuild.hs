@@ -47,7 +47,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, productKey, rowProducts, writtenOf, writtenRows)
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, processName, productKey, rowActivity, rowProducts, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -297,6 +297,7 @@ applyResolved intent unitConfig inserts db
     | otherwise = do
         let existing = writtenOf db
         checkKeys intent (writtenRows existing) (concatMap rowProducts rows)
+        checkAlone intent db rows
         rebuildFromActivities
             unitConfig
             db
@@ -304,13 +305,15 @@ applyResolved intent unitConfig inserts db
                 , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
                 , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
                 }
-            Written
-                { wrProcesses = M.union (M.fromList [(productKey ref, act) | ProcessRow ref act <- rows]) (wrProcesses existing)
-                , wrBlocks = M.union (M.fromList [(activity, block) | WholeRow activity block <- rows]) (wrBlocks existing)
-                }
+            (foldl' written existing rows)
   where
     rows :: [Row]
     rows = map riRow inserts
+
+    written :: Written -> Row -> Written
+    written held row = case row of
+        ProcessRow ref act -> held{wrProcesses = M.insert (productKey ref) act (wrProcesses held)}
+        WholeRow activity block -> held{wrBlocks = M.insert activity block (wrBlocks held)}
 
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 
@@ -332,6 +335,25 @@ checkKeys intent existing keys = case intent of
                 <> " "
                 <> what
                 <> " in this database"
+
+{- | Refuse a whole process beside another process of its name and place, either
+one already there. The write was judged on a database another write may have
+changed since, and a whole process written over another would replace it unsaid.
+-}
+checkAlone :: WriteIntent -> Database -> [Row] -> Either Text ()
+checkAlone intent db rows = case intent of
+    Replace -> Right ()
+    Insert -> case filter crowded rows of
+        [] -> Right ()
+        offenders@(_ : _) ->
+            Left $
+                "Refusing to write: already in this database, where a whole process is the only one of its name and place: "
+                    <> T.intercalate ", " (map (processName . rowActivity) offenders)
+  where
+    crowded :: Row -> Bool
+    crowded row = case row of
+        ProcessRow ref _ -> M.member (prActivity ref) (dbBlocks db)
+        WholeRow activity _ -> M.member activity (dbActivityUUIDIndex db)
 
 {- | The identity a 'ProcessId' currently stands for. Out of range is a caller
 error and says so, rather than resolving to whichever row is at that index

@@ -1,7 +1,6 @@
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : Database.Author
@@ -54,6 +53,7 @@ module Database.Author (
     AuthoredProduct (..),
     AuthoredPrice (..),
     SharedProduct (..),
+    StatedProduct (..),
     AtLeastTwo (..),
     oneProduct,
     authoredProducts,
@@ -135,7 +135,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
-import Database.Block (Row (..), blockProducts, processName, productKey, productName, resolveRow, rowActivity, undividable)
+import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productName, resolveRow, rowActivity, undividable)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -171,6 +171,8 @@ import Types (
     Unit (..),
     UnitDB,
     WasteFlow (..),
+    blockKeyText,
+    blockKeys,
     declaredLocationSource,
     exchangeAmount,
     exchangeComment,
@@ -365,6 +367,13 @@ data AuthoredProducts
     | SharedByProperty !AllocationProperty !(AtLeastTwo AuthoredProduct)
     deriving (Eq, Show)
 
+-- | A product and the share stated for it, if any, before what the process is shared by says whether a share counts.
+data StatedProduct = StatedProduct
+    { spProduct :: !AuthoredProduct
+    , spShare :: !(Maybe Double)
+    }
+    deriving (Eq, Show)
+
 -- | One product, its name, amount and unit, with neither price nor mass.
 oneProduct :: Text -> Double -> Text -> AuthoredProducts
 oneProduct name amount unit =
@@ -374,34 +383,34 @@ oneProduct name amount unit =
 for it, and what the process is shared by. Whatever would have to be left out or
 guessed is refused.
 -}
-authoredProducts :: Maybe BlockKey -> [(AuthoredProduct, Maybe Double)] -> Either Text AuthoredProducts
+authoredProducts :: Maybe BlockKey -> [StatedProduct] -> Either Text AuthoredProducts
 authoredProducts key stated = case (stated, key) of
     ([], _) -> Left "a process makes at least one product"
-    ([(only, Nothing)], Nothing) -> Right (OneProduct only)
-    ([(only, Just _)], Nothing) -> Left (idleShare only)
+    ([StatedProduct only Nothing], Nothing) -> Right (OneProduct only)
+    ([StatedProduct only (Just _)], Nothing) -> Left (idleShare only)
     ([_], Just _) -> Left "sharedBy is for two products or more"
-    (_ : _ : _, Nothing) -> Left "say how the process is shared between its products: price, wet mass, dry mass or shares"
+    (_ : _ : _, Nothing) -> Left ("say how the process is shared between its products: " <> listedWith "or" (map blockKeyText blockKeys))
     (a : b : rest, Just ByShares) -> SharedByShares <$> traverse shared (AtLeastTwo a b rest)
     (a : b : rest, Just (By prop)) -> SharedByProperty prop <$> traverse unshared (AtLeastTwo a b rest)
   where
-    shared :: (AuthoredProduct, Maybe Double) -> Either Text SharedProduct
-    shared (product', share) = maybe (Left (apName product' <> " has no share")) (Right . SharedProduct product') share
+    shared :: StatedProduct -> Either Text SharedProduct
+    shared (StatedProduct product' share) = maybe (Left (apName product' <> " has no share")) (Right . SharedProduct product') share
 
-    unshared :: (AuthoredProduct, Maybe Double) -> Either Text AuthoredProduct
-    unshared (product', share) = maybe (Right product') (const (Left (idleShare product'))) share
+    unshared :: StatedProduct -> Either Text AuthoredProduct
+    unshared (StatedProduct product' share) = maybe (Right product') (const (Left (idleShare product'))) share
 
     idleShare :: AuthoredProduct -> Text
     idleShare product' = apName product' <> " has a share, which counts only when the process is shared by shares"
 
 productsOf :: AuthoredProducts -> NonEmpty AuthoredProduct
-productsOf = fmap fst . statedProducts
+productsOf = fmap spProduct . statedProducts
 
 -- | Every product, in the order stated, with the share typed for it where the shares decide.
-statedProducts :: AuthoredProducts -> NonEmpty (AuthoredProduct, Maybe Double)
+statedProducts :: AuthoredProducts -> NonEmpty StatedProduct
 statedProducts = \case
-    OneProduct only -> (only, Nothing) :| []
-    SharedByShares (AtLeastTwo a b rest) -> (\shared -> (shProduct shared, Just (shPercent shared))) <$> a :| b : rest
-    SharedByProperty _ (AtLeastTwo a b rest) -> (,Nothing) <$> a :| b : rest
+    OneProduct only -> StatedProduct only Nothing :| []
+    SharedByShares (AtLeastTwo a b rest) -> (\shared -> StatedProduct (shProduct shared) (Just (shPercent shared))) <$> a :| b : rest
+    SharedByProperty _ (AtLeastTwo a b rest) -> (`StatedProduct` Nothing) <$> a :| b : rest
 
 mapProducts :: (AuthoredProduct -> AuthoredProduct) -> AuthoredProducts -> AuthoredProducts
 mapProducts change = \case
@@ -534,16 +543,16 @@ validateRecorded given activities =
 
     writtenTwice :: [Minted] -> [Text]
     writtenTwice minted =
-        map duplicateMessage (repeated [ref | ProcessRow ref _ <- map (riRow . miInsert) minted])
+        map duplicateMessage (repeated (mapMaybe (soleProduct . riRow . miInsert) minted))
             <> [ processName (rowActivity row) <> " is in this batch more than once, and makes several products: write it once, with all of them"
                | (_, rows) <- collisions [(prActivity (NE.head (miProducts m)), riRow (miInsert m)) | m <- minted]
-               , Just row <- [find makesSeveral rows]
+               , Just row <- [find (isNothing . soleProduct) rows]
                ]
 
-    makesSeveral :: Row -> Bool
-    makesSeveral = \case
-        ProcessRow _ _ -> False
-        WholeRow _ _ -> True
+    soleProduct :: Row -> Maybe ProcessRef
+    soleProduct = \case
+        ProcessRow ref _ -> Just ref
+        WholeRow _ _ -> Nothing
 
     duplicateMessage :: ProcessRef -> Text
     duplicateMessage key =
@@ -587,16 +596,16 @@ validateOne ctx (WithIdentity a recorded) =
     cfg :: UnitConfig
     cfg = acUnitConfig ctx
 
-    stated :: NonEmpty (AuthoredProduct, Maybe Double)
+    stated :: NonEmpty StatedProduct
     stated = statedProducts (aaProducts a)
 
-    produced :: (AuthoredProduct, Maybe Double) -> Maybe Produced
-    produced (p, share) = do
+    produced :: StatedProduct -> Maybe Produced
+    produced (StatedProduct p share) = do
         (unit, label) <- lookupUnit ctx (apUnit p)
         pure Produced{pdStated = p, pdShare = share, pdRef = identityOf ctx a recorded p label, pdUnit = unit, pdUnitName = label}
 
-    priced :: (AuthoredProduct, Maybe Double) -> Maybe Produced
-    priced (p, share) = either (const Nothing) (\perUnit -> produced (perUnit, share)) (pricedPerUnit cfg p)
+    priced :: StatedProduct -> Maybe Produced
+    priced one = either (const Nothing) (\perUnit -> produced one{spProduct = perUnit}) (pricedPerUnit cfg (spProduct one))
 
     own :: [Produced]
     own = catMaybes (toList (produced <$> stated))
@@ -659,7 +668,7 @@ validateOne ctx (WithIdentity a recorded) =
     lackingFor :: AllocationProperty -> AtLeastTwo AuthoredProduct -> [Text]
     lackingFor prop products = fromMaybe [] $ do
         guard (and [readableProperty prop value | p <- toList products, (key, value) <- propertiesStated p, key == prop])
-        made <- traverse (produced . first refusedAside) stated
+        made <- traverse (\one -> produced one{spProduct = refusedAside (spProduct one)}) stated
         let flows = M.fromList [(prProduct (pdRef p), productFlow p) | p <- toList made]
         pure (undividable cfg (dbUnits (acDb ctx)) flows Block{blWhole = buildActivity a "" (productRows made), blKey = By prop})
 

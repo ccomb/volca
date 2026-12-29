@@ -1,6 +1,5 @@
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
-{-# LANGUAGE TupleSections #-}
 
 {- | Tests for authoring activities into an editable database
 ('Database.Author.validateAuthored', 'Database.Edit.insertActivities' and
@@ -14,6 +13,7 @@ key), and writing then deleting leaves the activity set it started from.
 -}
 module AuthorSpec (spec) where
 
+import Control.Monad (forM_, void)
 import Data.Bifunctor (first)
 import Data.Either (fromLeft)
 import qualified Data.List.NonEmpty as NE
@@ -51,6 +51,7 @@ import Database.Author (
     ResolvedInsert (..),
     SharedProduct (..),
     SpreadEdit (..),
+    StatedProduct (..),
     WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
@@ -129,7 +130,7 @@ import Types (
     toSimpleDatabase,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
-import WholeProcessFixture (byShares, driedPulp, factoryId, kitchen, molasses, molassesMade, pulpMade, sugarFactory, sugarMade, threeMade, whiteSugar, writtenFactory)
+import WholeProcessFixture (byShares, driedPulp, factoryId, kitchen, molasses, molassesMade, perKilogram, pulpMade, sugarFactory, sugarMade, threeMade, whiteSugar, writtenFactory)
 
 spec :: Spec
 spec = do
@@ -351,19 +352,19 @@ spec = do
 
         describe "authoredProducts" $ do
             let refusedOf key = fromLeft "taken" . authoredProducts key
-                bare = map (,Nothing)
+                bare = map (`StatedProduct` Nothing)
             it "takes one product, shares with each product's own, or a property alone" $ do
                 authoredProducts Nothing (bare [sugarMade]) `shouldBe` Right (OneProduct sugarMade)
-                authoredProducts (Just ByShares) [(sugarMade, Just 70), (molassesMade, Just 20), (pulpMade, Just 10)] `shouldBe` Right (byShares 70 20 10)
+                authoredProducts (Just ByShares) [StatedProduct sugarMade (Just 70), StatedProduct molassesMade (Just 20), StatedProduct pulpMade (Just 10)] `shouldBe` Right (byShares 70 20 10)
                 authoredProducts (Just (By Price)) (bare [sugarMade, molassesMade, pulpMade]) `shouldBe` Right (SharedByProperty Price threeMade)
 
             it "refuses what it would have to leave out or guess" $ do
                 refusedOf Nothing [] `shouldBe` "a process makes at least one product"
                 refusedOf (Just (By Price)) (bare [sugarMade]) `shouldBe` "sharedBy is for two products or more"
-                refusedOf Nothing [(sugarMade, Just 100)] `shouldBe` "white sugar has a share, which counts only when the process is shared by shares"
+                refusedOf Nothing [StatedProduct sugarMade (Just 100)] `shouldBe` "white sugar has a share, which counts only when the process is shared by shares"
                 refusedOf Nothing (bare [sugarMade, molassesMade]) `shouldBe` "say how the process is shared between its products: price, wet mass, dry mass or shares"
-                refusedOf (Just ByShares) [(sugarMade, Just 100), (molassesMade, Nothing)] `shouldBe` "molasses has no share"
-                refusedOf (Just (By Price)) [(sugarMade, Nothing), (molassesMade, Just 20)] `shouldBe` "molasses has a share, which counts only when the process is shared by shares"
+                refusedOf (Just ByShares) [StatedProduct sugarMade (Just 100), StatedProduct molassesMade Nothing] `shouldBe` "molasses has no share"
+                refusedOf (Just (By Price)) [StatedProduct sugarMade Nothing, StatedProduct molassesMade (Just 20)] `shouldBe` "molasses has a share, which counts only when the process is shared by shares"
 
         describe "validateAuthored (resolution)" $ do
             it "mints the same identity for the same description, twice" $ do
@@ -799,6 +800,18 @@ spec = do
                     Left err -> err `shouldBe` ("Refusing to write: " <> authoredKeyText <> " already exists in this database")
                     Right _ -> expectationFailure "expected the second insert to be refused"
 
+            -- Each row is judged against the database before the other is written, as two writes at once are.
+            it "refuses a whole process beside another process of its name and place, whichever came first" $ do
+                let several one other = writtenFactory (SharedByProperty Price (perKilogram <$> AtLeastTwo one other []))
+                    sugarAndMolasses = several sugarMade molassesMade
+                    pulpAndLime = several pulpMade molassesMade{apName = "lime"}
+                    syrup = writtenFactory (oneProduct "syrup" 1 "kg")
+                forM_ [(sugarAndMolasses, pulpAndLime), (sugarAndMolasses, syrup), (syrup, sugarAndMolasses)] $ \(held, added) -> do
+                    before <- resolveOrFail fixtureDb held
+                    after <- resolveOrFail fixtureDb added
+                    void (insertActivities defaultUnitConfig [before] fixtureDb >>= insertActivities defaultUnitConfig [after])
+                        `shouldBe` Left "Refusing to write: already in this database, where a whole process is the only one of its name and place: Sugar factory (FR)"
+
             it "leaves the database untouched on an empty batch" $
                 -- A rebuild would clear cross-database links; "nothing to write"
                 -- must not silently unlink the database.
@@ -1189,15 +1202,14 @@ spec = do
 -- Helpers
 -- ---------------------------------------------------------------------------
 
-{- | "Authoring this against that database is refused, and says why."
-| The shares and the prices stated on the products of a row, in order.
--}
+-- | The shares and the prices stated on the products of a row, in order.
 sharesOf :: Row -> [Double]
 sharesOf row = [dsPercent share | ex <- exchanges (rowActivity row), Just share <- [exchangeDeclaredShare ex]]
 
 pricesOf :: Row -> [Price]
 pricesOf row = [price | TechnosphereExchange{techProperties = stated} <- exchanges (rowActivity row), Just price <- [epPrice stated]]
 
+-- | "Authoring this against that database is refused, and says why."
 refusalOf :: Database -> Text -> AuthoredActivity -> Expectation
 refusalOf db needle authored =
     case validateAuthored (contextOf db) [authored] of

@@ -48,7 +48,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), oneProduct)
+import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 import Database.Crate (CarriedOriginal (..), Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), WorkOrigin (..), openPackage, packageWork, saveCarried, saveWork, workCarries)
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
@@ -158,7 +158,7 @@ import Types (
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (perKilogram, sameProcesses, sugarMade, threeMade, writtenFactory)
+import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -467,17 +467,6 @@ spec = describe "persisting an edit" $ do
                 restarted <- initDatabaseManager defaultConfig UseCache
                 mustLoad restarted "bakery"
                 loadedAs restarted "bakery" >>= sameProcesses whole
-
-        it "stay with a database whose whole process is deleted, after a restart from its journal too" $
-            withWholeProcess $ \manager whole -> do
-                let consumers = [processRefText key | (key, act) <- zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable whole))) (V.toList (dbActivities whole)), activityName act `elem` ["porridge", "Sugar factory"]]
-                length consumers `shouldBe` 4
-                (void <$> deleteActivitiesInDB manager "bakery" noOrigin (deleteIds consumers)) `shouldReturn` Right ()
-                without <- loadedAs manager "bakery"
-                M.size (dbBlocks without) `shouldBe` 0
-                restarted <- initDatabaseManager defaultConfig NoCache
-                mustLoad restarted "bakery"
-                loadedAs restarted "bakery" >>= sameProcesses without
 
         it "leave a whole process as it is when they change after a restart, which its setup page opens on once loaded" $
             withWholeProcess $ \_ whole -> do
@@ -1094,32 +1083,39 @@ spec = describe "persisting an edit" $ do
                 createDatabase manager "bakery" ["mill"] >>= (`shouldSatisfy` failsWith "already exists") . void
 
     describe "a process of several products" $ do
-        let refusedIn manager verb activity = either refusalMessage (const "written") <$> writeActivities manager "study" noOrigin nothingStated verb [activity]
-            severalProducts = writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))
+        let severalProducts = writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))
             alone product' = writtenFactory (oneProduct product' 1 "kg")
-            withStudy act = withBakeryAndMill $ \_ manager -> do
+            molassesFirst = writtenFactory (SharedByProperty Price (perKilogram <$> AtLeastTwo molassesMade sugarMade [pulpMade]))
+            withStudy act = withStudyRefusing (\manager _ -> act manager)
+            -- What a write is refused for, the journal and the processes found as they were.
+            withStudyRefusing act = withBakeryAndMill $ \dataRoot manager -> do
                 (void <$> createDatabase manager "study" []) `shouldReturn` Right ()
-                act manager
+                act manager $ \verb activity -> do
+                    let kept = (,) <$> readJournal (homeOf dataRoot "study") <*> processKeysOf manager "study"
+                    before <- kept
+                    answer <- writeActivities manager "study" noOrigin nothingStated verb [activity]
+                    kept `shouldReturn` before
+                    pure (either refusalMessage (const "written") answer)
 
         it "answers the identifier of each product, and comes back from its journal" $
             withStudy $ \manager -> do
-                keys <- writtenIn manager "study" [severalProducts]
-                length keys `shouldBe` 3
+                writtenIn manager "study" [molassesFirst]
+                    `shouldReturn` [processRefText (ProcessRef (authoredActivityUUID "Sugar factory" "FR") (authoredProductUUID name "kg")) | name <- ["molasses", "white sugar", "dried pulp"]]
                 written <- loadedAs manager "study"
                 restarted <- initDatabaseManager defaultConfig NoCache
                 mustLoad restarted "study"
                 loadedAs restarted "study" >>= sameProcesses written
 
         it "is not written beside a process of the same name and place, nor one beside it" $ do
-            withStudy $ \manager -> do
+            withStudyRefusing $ \manager refusedFor -> do
                 void (writtenIn manager "study" [alone "white sugar"])
-                refusedIn manager CreateActivities severalProducts
+                refusedFor CreateActivities severalProducts
                     `shouldReturn` "Already in this database: Sugar factory (FR), which makes white sugar: change its products instead of writing it again"
-            withStudy $ \manager -> do
-                void (writtenIn manager "study" [severalProducts])
-                forM_ [alone "white sugar", alone "syrup", severalProducts] $ \again ->
-                    refusedIn manager CreateActivities again
-                        `shouldReturn` "Already in this database: Sugar factory (FR), which makes white sugar, molasses and dried pulp: change its products instead of writing it again"
+            withStudyRefusing $ \manager refusedFor -> do
+                void (writtenIn manager "study" [molassesFirst])
+                forM_ [alone "white sugar", alone "syrup", molassesFirst] $ \again ->
+                    refusedFor CreateActivities again
+                        `shouldReturn` "Already in this database: Sugar factory (FR), which makes molasses, white sugar and dried pulp: change its products instead of writing it again"
 
         it "is suggested, not required, when one product is written after another" $
             withStudy $ \manager -> do
@@ -1129,17 +1125,28 @@ spec = describe "persisting an edit" $ do
                 length <$> processKeysOf manager "study" `shouldReturn` 2
 
         it "is refused by a database that keeps such processes whole for its children" $
-            withStudy $ \manager -> do
+            withStudyRefusing $ \manager refusedFor -> do
                 atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = (ldConfig loaded){dcReading = FromFiles ReadWhole}}) "study")
-                refusedIn manager CreateActivities severalProducts
+                refusedFor CreateActivities severalProducts
                     `shouldReturn` "This database keeps its processes of several products whole, for its children to divide. Write this one in another database."
-                refusedIn manager CreateActivities (writtenFactory (OneProduct (perKilogram sugarMade))) `shouldReturn` "written"
+                void (writtenIn manager "study" [writtenFactory (OneProduct (perKilogram sugarMade))])
 
         it "does not replace a process of one product" $
-            withStudy $ \manager -> do
+            withStudyRefusing $ \manager refusedFor -> do
                 key <- head' <$> writtenIn manager "study" [alone "white sugar"]
-                refusedIn manager (ReplaceActivity key) severalProducts
+                refusedFor (ReplaceActivity key) severalProducts
                     `shouldReturn` "A process is replaced by one of the same single product: change its products by an edit."
+
+        it "leaves nothing behind when deleted with what consumes it, after a restart from the journal too" $
+            withWholeProcess $ \manager whole -> do
+                let consumers = [processRefText key | (key, act) <- zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable whole))) (V.toList (dbActivities whole)), activityName act `elem` ["porridge", "Sugar factory"]]
+                length consumers `shouldBe` 4
+                (void <$> deleteActivitiesInDB manager "bakery" noOrigin (deleteIds consumers)) `shouldReturn` Right ()
+                without <- loadedAs manager "bakery"
+                M.size (dbBlocks without) `shouldBe` 0
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses without
 
     describe "a database created with no dependency" $ do
         it "keeps a process of emissions alone across a restart, and stays with none" $

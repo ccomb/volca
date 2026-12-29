@@ -43,6 +43,7 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
     AuthoredProduct (..),
     AuthoredProducts (..),
     ExchangeEdit (..),
@@ -54,6 +55,7 @@ import Database.Author (
     editingContext,
     oneProduct,
     productsOf,
+    sharedBy,
     validateAuthored,
  )
 import Database.Journal (
@@ -77,13 +79,14 @@ import Database.Journal (
     readJournal,
     replayJournal,
  )
-import Database.Rebuild (insertActivities)
+import Database.Rebuild (insertActivities, resolveProcess)
 import Types (
     Activity (..),
     AllocationProperty (..),
     Applicable (..),
     BioDirection (..),
     BiosphereFlow (..),
+    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     Database (..),
@@ -115,6 +118,7 @@ import Types (
     exchangeUnitId,
     exchanges,
     flowCasIn,
+    getActivity,
     gradeFromHalves,
     noDates,
     noDocumentation,
@@ -126,7 +130,7 @@ import Types (
     yearNumber,
  )
 import UnitConversion (buildFromCSV, defaultUnitConfig)
-import WholeProcessFixture (byShares, molassesMade, sameProcesses, sugarMade, threeMade, writtenFactory)
+import WholeProcessFixture (byShares, molassesMade, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory)
 
 rightOf :: Either Text a -> Maybe a
 rightOf = either (const Nothing) Just
@@ -163,6 +167,7 @@ spec = do
                         [ byShares 70 20 10
                         , SharedByProperty Price threeMade
                         , SharedByProperty Price (AtLeastTwo weighed molassesMade [])
+                        , SharedByProperty DryMass (AtLeastTwo weighed weighed{apName = "molasses"} [])
                         , SharedByProperty WetMass (AtLeastTwo weighed weighed{apName = "molasses", apPrice = Nothing} [])
                         ]
             map (decodeStrict . BL.toStrict . Aeson.encode) lines' `shouldBe` map Just lines'
@@ -178,7 +183,18 @@ spec = do
         it "refuses a line whose processes and identifiers differ in number" $
             withJournalFile
                 ["{\"v\":1,\"at\":\"now\",\"op\":\"create\",\"activities\":[{\"name\":\"a\",\"location\":\"FR\",\"description\":[],\"product\":{\"name\":\"a\",\"amount\":1,\"unit\":\"kg\"},\"exchanges\":[]}],\"written\":[\"a_b\",\"c_d\"]}", deleteLine]
-                (`shouldSatisfy` failsWith "the line adds 1 processes and gives the identifiers of 2")
+                (`shouldSatisfy` failsWith "the line adds processes and gives identifiers in different numbers: 1 and 2")
+
+        it "reads the word a process is shared by, and refuses one that names nothing" $ do
+            let sharedLine word = "{\"v\":1,\"at\":\"now\",\"op\":\"create\",\"activities\":[{\"name\":\"a\",\"location\":\"FR\",\"description\":[],\"products\":[{\"name\":\"b\",\"amount\":1,\"unit\":\"kg\"},{\"name\":\"c\",\"amount\":1,\"unit\":\"kg\"}],\"sharedBy\":\"" <> word <> "\",\"exchanges\":[]}],\"written\":[[\"a_b\",\"a_c\"]]}"
+                wordsOf journal = [sharedBy (aaProducts activity) | Entry{jeOp = Change _ (Created created)} <- journal, CreatedProcess activity _ <- created]
+            withJournalFile [sharedLine "dry mass", deleteLine] ((`shouldBe` Right [Just (By DryMass)]) . fmap wordsOf)
+            withJournalFile [sharedLine "colour", deleteLine] (`shouldSatisfy` failsWith "expected one of price | wet mass | dry mass | shares, got: colour")
+
+        it "refuses a share on the product of a process stating one" $
+            withJournalFile
+                ["{\"v\":1,\"at\":\"now\",\"op\":\"create\",\"activities\":[{\"name\":\"a\",\"location\":\"FR\",\"description\":[],\"product\":{\"name\":\"b\",\"amount\":1,\"unit\":\"kg\",\"share\":100},\"exchanges\":[]}],\"written\":[\"a_b\"]}", deleteLine]
+                (`shouldSatisfy` failsWith "b has a share, which counts only when the process is shared by shares")
 
         it "refuses a process stating one product and several" $
             withJournalFile
@@ -364,6 +380,21 @@ spec = do
             live <- either (fail . T.unpack) pure (insertActivities spellings resolved fixture)
             M.size (dbBlocks live) `shouldBe` 1
             either (fail . T.unpack) (sameProcesses live) (replayJournal marketCtx [factoryLine factory])
+
+        it "keeps the process of a product that takes nothing, by a share of 0 % or a price of 0" $ do
+            let marketCtx = ctx{acUnitConfig = spellings}
+                free = molassesMade{apPrice = (\price -> price{aqAmount = 0}) <$> apPrice molassesMade}
+                usedOilOf db key = do
+                    act <- either (fail . T.unpack) (maybe (fail "no process") pure . getActivity db) (resolveProcess db key)
+                    pure (sum [waAmount ex | ex@WasteExchange{} <- exchanges act])
+            forM_ [(byShares 70 30 0, [False, False, True]), (SharedByProperty Price (AtLeastTwo sugarMade free [pulpMade]), [False, True, False])] $ \(products, takesNothing) -> do
+                let factory = (writtenFactory products){aaExchanges = [AuthoredLine usedOilOut FromCall]}
+                resolved <- either (fail . show) (pure . fst) (validateAuthored marketCtx [factory])
+                live <- either (fail . T.unpack) pure (insertActivities spellings resolved fixture)
+                oil <- traverse (usedOilOf live) (NE.toList (factoryKeys factory))
+                map (== 0) oil `shouldBe` takesNothing
+                sum oil `shouldSatisfy` (< 1e-9) . abs . subtract 0.2
+                either (fail . T.unpack) (sameProcesses live) (replayJournal marketCtx [factoryLine factory])
 
         it "refuses the identifier of any one product that no longer mints the same way" $ do
             let marketCtx = ctx{acUnitConfig = spellings}
