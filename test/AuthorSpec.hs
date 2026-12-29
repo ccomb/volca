@@ -519,8 +519,8 @@ spec = do
 
             it "reads a flow named in words as the one the database already declares" $ do
                 -- The name an inventory shows is what an author writes back;
-                -- minting a twin of a curated flow would carry no
-                -- characterization factor and score as zero beside it.
+                -- a twin of a curated flow would have none of its synonyms, so a
+                -- factor that reaches the one could miss the other.
                 r <- resolveOrFail fixtureDb baseActivity{aaExchanges = fromCall [bioOf (FlowByName "carbon dioxide" air "kg") 2 Nothing]}
                 map bfName (riNewBioFlows r) `shouldBe` []
                 bioFlowIds r `shouldBe` [co2Id]
