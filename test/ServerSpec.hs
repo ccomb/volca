@@ -106,6 +106,7 @@ withServerOn runtimeOptions config action = withSystemTempDirectory "volca-test-
                 why <- readFile (dir </> "stderr.log")
                 error $ "Server failed to start within timeout: " ++ why
   where
+    cleanup :: ProcessHandle -> IO ()
     cleanup ph = do
         mCode <- getProcessExitCode ph
         case mCode of
@@ -128,6 +129,7 @@ waitForServer ph mgr said remaining = do
             if alive then pure (Just server) else again
         [] -> again
   where
+    again :: IO (Maybe Server)
     again = waitForServer ph mgr said (remaining - 1)
 
 {- | Poll 'getProcessExitCode' until the process exits or budget runs out.
