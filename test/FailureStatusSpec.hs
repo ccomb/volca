@@ -163,6 +163,9 @@ spec = describe "A failed request" $ do
         fmap crDepends (eitherDecode "{}" :: Either String CreateRequest) `shouldSatisfy` isLeft
         fmap crDepends (eitherDecode "{\"depends\":[]}") `shouldBe` (Right [] :: Either String [Text])
 
+    it "refuses the body of a create with a field it does not know, rather than create an empty database" $
+        fmap crDepends (eitherDecode "{\"depends\":[],\"writes\":{\"activities\":[]}}" :: Either String CreateRequest) `shouldSatisfy` isLeft
+
     describe "a database created with its first process" $ do
         let creating :: BSL.ByteString -> CreateRequest
             creating unit =

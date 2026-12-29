@@ -31,6 +31,7 @@ module Database.Edit (
     copyDatabase,
     createDatabase,
     createDatabaseHolding,
+    NewDatabase (..),
     Imported (..),
     Naming (..),
     ImportRefusal (..),
@@ -286,7 +287,14 @@ minutes is not something a create should start unasked.
 -}
 createDatabase :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
 createDatabase manager newName asked =
-    bimap refusalMessage fst <$> creating manager newName asked (const (pure (Right ())))
+    bimap refusalMessage (\made -> (ndDatabase made, ndDependencies made)) <$> creating manager newName asked (const (pure (Right ())))
+
+-- | A database just created, how its dependencies loaded, and what filled it.
+data NewDatabase a = NewDatabase
+    { ndDatabase :: LoadedDatabase
+    , ndDependencies :: [DepLoadResult]
+    , ndFilled :: a
+    }
 
 {- | Create a database as 'createDatabase' does and write its first processes,
 or do neither: when one is refused, the database is taken away and its name is
@@ -300,7 +308,7 @@ createDatabaseHolding ::
     Origin ->
     Stated ->
     [AuthoredActivity] ->
-    IO (Either WriteRefusal ((LoadedDatabase, [DepLoadResult]), WriteReport))
+    IO (Either WriteRefusal (NewDatabase WriteReport))
 createDatabaseHolding manager newName asked origin stated authored =
     creating manager newName asked $ \slug ->
         writeThrough (mutateReserved manager slug origin) manager slug stated CreateActivities authored
@@ -311,7 +319,7 @@ creating ::
     Text ->
     [Text] ->
     (Text -> IO (Either WriteRefusal a)) ->
-    IO (Either WriteRefusal ((LoadedDatabase, [DepLoadResult]), a))
+    IO (Either WriteRefusal (NewDatabase a))
 creating manager newName asked fill = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     case filter (`M.notMember` loadedDbs) depends of
@@ -322,7 +330,7 @@ creating manager newName asked fill = do
             filled <- ExceptT (fill slug >>= either (\refusal -> Left refusal <$ discardDerived manager slug) (pure . Right))
             -- Read again: what filled it left another value in the registry.
             loaded <- ExceptT (maybe (Left (NotLoaded slug)) Right <$> getDatabase manager slug)
-            pure ((loaded, deps), filled)
+            pure NewDatabase{ndDatabase = loaded, ndDependencies = deps, ndFilled = filled}
   where
     refused :: Text -> IO (Either WriteRefusal b)
     refused = pure . Left . WriteFailed

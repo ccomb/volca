@@ -277,6 +277,7 @@ import Database.Edit (
     MissingRequest (..),
     MutationOutcome (..),
     Naming (..),
+    NewDatabase (..),
     ParametersReport (..),
     SpareChoice (..),
     WriteRefusal (..),
@@ -826,16 +827,13 @@ createDatabaseHandler newName request = do
     hostingConfig <- asks aeHostingConfig
     liftIO (copyQuotaRefusal dbManager hostingConfig) >>= mapM_ (failWith err403)
     case crWrite request of
-        Nothing -> ioEither400 (createDatabase dbManager newName (crDepends request)) >>= answer dbManager Nothing
+        Nothing -> ioEither400 (createDatabase dbManager newName (crDepends request)) >>= uncurry (answer dbManager Nothing)
         Just write -> do
-            origin <- httpOrigin
-            authored <- either (writeErr err400 . T.intercalate "\n") pure (toAuthoredActivities (awrActivities write))
-            outcome <- liftIO (createDatabaseHolding dbManager newName (crDepends request) origin (statedFrom (awrNote write) (awrSource write)) authored)
-            (made, report) <- either refuseWrite pure outcome
-            answer dbManager (Just (writeReportToAPI report)) made
+            made <- writeHandler (toAuthoredActivities (awrActivities write)) (statedFrom (awrNote write) (awrSource write)) (\m -> createDatabaseHolding m newName (crDepends request)) id
+            answer dbManager (Just (writeReportToAPI (ndFilled made))) (ndDatabase made) (ndDependencies made)
   where
-    answer :: DatabaseManager -> Maybe ActivityWriteResponse -> (LoadedDatabase, [DepLoadResult]) -> AppM LoadDatabaseResponse
-    answer dbManager written (loadedDb, depResults) = do
+    answer :: DatabaseManager -> Maybe ActivityWriteResponse -> LoadedDatabase -> [DepLoadResult] -> AppM LoadDatabaseResponse
+    answer dbManager written loadedDb depResults = do
         status <- liftIO (loadedStatus dbManager loadedDb)
         pure (LoadSucceeded status depResults written)
 

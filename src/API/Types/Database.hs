@@ -446,7 +446,11 @@ data CreateRequest = CreateRequest
     , crWrite :: Maybe ActivityWriteRequest
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped CreateRequest)
+    deriving (ToJSON, ToSchema) via (Stripped CreateRequest)
+
+-- Closed: a misspelt @write@ would be read as absent, and the database created empty.
+instance FromJSON CreateRequest where
+    parseJSON = parseClosed
 
 {- | A child's system model: its file as written, each exception with the
 processes of the parent it takes, each substitution with the processes it
