@@ -82,6 +82,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (PartRow (..), Spelling (..), SubstanceContribution (..), SubstanceGrid (..), bySubstance, substanceCompartments, substanceFlowIds, substanceGrid, substancesNamed)
 import Matrix (Inventory)
 import qualified Matrix
+import MemoryUse (MemoryUse (..), closeToLimit)
 import qualified Method.Explain as Explain
 import Method.Mapping (BuildProvenance (..), CF (..), FlowContribution (..), LongTermMode (..), MappingStats (..), MethodTables (..), Participant (..), Resolution (..), TableEntry (..), characterizedFlowIds, computeLCIAScoreSetFromTables, computeMappingStats, longTermModeFromExclude, lookupEntryForFlow, provenanceStrategyText, strategyToText)
 import qualified Method.Mapping
@@ -2373,10 +2374,13 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 163: @new-flows/factors@, what the loaded collections would make of
+(revision 164: @new-flows/factors@, what the loaded collections would make of
 emissions no line holds yet;
-revision 162: @setComments@ on the edit of a process, the comment of a line
+revision 163: @setComments@ on the edit of a process, the comment of a line
 already there, and the @commentsSet@ its answer gives;
+revision 162: the @memory@ of the @stats@ route, what the engine holds, the
+most it may hold and whether the first is close to the second, @null@ for an
+engine given no limit;
 revision 161: @without-author@ on the package route, which an older engine
 would ignore and send the names it was asked to leave out;
 revision 160: the package of an uploaded database carries its own files and
@@ -2776,7 +2780,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 163
+currentWireVersion = 164
 
 getVersion :: AppM Value
 getVersion = do
@@ -2834,21 +2838,41 @@ hostingInfo hostingConfig = case hostingConfig of
             }
 
 getStats :: AppM Value
-getStats = liftIO $ do
+getStats = do
+    manager <- asks aeDbManager
+    liftIO $ statsOf manager
+
+{- | The memory of the running engine. @memory_used_bytes@ is what the last
+collection left, garbage included, and moves by a quarter while the same
+databases are loaded; @memory@ says what they hold, beside the limit.
+-}
+statsOf :: DatabaseManager -> IO Value
+statsOf manager = do
     enabled <- GHC.Stats.getRTSStatsEnabled
     if enabled
         then do
+            -- Read first: it may ask for a collection, which the figures below then count.
+            memory <- DM.memoryUse manager
             stats <- GHC.Stats.getRTSStats
             return $
                 object
                     [ "memory_used_bytes" .= GHC.Stats.gcdetails_live_bytes (GHC.Stats.gc stats)
                     , "memory_allocated_bytes" .= GHC.Stats.allocated_bytes stats
                     , "gc_count" .= GHC.Stats.gcs stats
+                    , "memory" .= fmap memoryObject memory
                     ]
         else
             return $
                 object
                     ["error" .= ("RTS stats not enabled. Run with +RTS -T to enable." :: Text)]
+  where
+    memoryObject :: MemoryUse -> Value
+    memoryObject use =
+        object
+            [ "held_bytes" .= muHeld use
+            , "limit_bytes" .= muLimit use
+            , "close_to_limit" .= closeToLimit use
+            ]
 
 getClassificationPresets :: AppM [ClassificationPresetInfo]
 getClassificationPresets = do

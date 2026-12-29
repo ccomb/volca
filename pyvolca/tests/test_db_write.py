@@ -937,7 +937,7 @@ class TestEditExchanges:
 
     def test_comments_travel_only_when_stated(self, mocked_client):
         client, session = mocked_client
-        _version_ok(session, wire=162)
+        _version_ok(session, wire=163)
         _ok(session, {"removed": [], "amountsSet": [], "added": 0, "commentsSet": [1, 1], "transient": False, "warnings": []})
         client.edit_exchanges(
             "a_b",
@@ -956,8 +956,8 @@ class TestEditExchanges:
 
     def test_comments_never_sent_to_an_engine_that_cannot_write_them(self, mocked_client):
         client, session = mocked_client
-        _version_ok(session, wire=161)
-        with pytest.raises(VolcaError, match="wire revision >= 162"):
+        _version_ok(session, wire=162)
+        with pytest.raises(VolcaError, match="wire revision >= 163"):
             client.edit_exchanges("a_b", set_comments=[SetComment(ExchangeSelector.input_from("c_d"), "page 9")])
         session.post.assert_not_called()
 

@@ -53,6 +53,7 @@ module Database.Manager (
     loadDatabase,
     uploadMetaToConfig,
     unloadDatabase,
+    memoryUse,
     relinkDatabase,
     recordDependencies,
     relinkDatabaseWithMapping,
@@ -280,6 +281,7 @@ import qualified Database.Loader as Loader
 import Database.MatrixBuild (technosphereChange)
 import qualified Database.Quality as Quality
 import Geographies (parseGeographies, shippedTable)
+import MemoryUse (Figure, MemoryUse, settledMemoryUse)
 import Method.ChemSynonyms (ChemSynonyms, emptyChemSynonyms, loadChemSynonyms, shippedChemSynonyms)
 import qualified Method.Coverage as Coverage
 import qualified Method.Explain as Explain
@@ -899,6 +901,8 @@ data DatabaseManager = DatabaseManager
     uncharacterized flows. Keyed identically to the tables cache and
     invalidated on the same conditions.
     -}
+    , dmMemoryUse :: !(MVar (Maybe (Figure [S.Set Text])))
+    -- ^ What the engine held when last asked
     , dmChemSynonyms :: !ChemSynonyms
     {- ^ Vendored PubChem snapshot loaded once at startup. Drives the
     suggester's synonym-expansion signal. Empty when no path is configured
@@ -2142,6 +2146,7 @@ newManager ManagerSeed{..} = do
     scenarioLock <- newMVar ()
     factorisationLock <- newMVar ()
     acceptedTermsVar <- newTVarIO M.empty
+    memoryUseVar <- newMVar Nothing
     return
         DatabaseManager
             { dmLoadedDbs = loadedDbsVar
@@ -2170,6 +2175,7 @@ newManager ManagerSeed{..} = do
             , dmMethodMappingInflight = methodMappingInflightVar
             , dmMethodSetTablesCache = methodSetTablesCache
             , dmMethodIndexCache = methodIndexCacheVar
+            , dmMemoryUse = memoryUseVar
             , dmChemSynonyms = msChemSynonyms
             , dmSubstanceEdges = msSubstanceEdges
             , dmCasBindings = msCasBindings
@@ -4758,6 +4764,24 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
     stage what staged = do
         atomically $ modifyTVar' (dmStagedDbs manager) (M.insert dbName staged)
         reportProgress Info $ what <> T.unpack (dcDisplayName dbConfig)
+
+{- | How much memory the engine holds, 'Nothing' when it was given no limit.
+The names are those of the loaded databases, of the ones being set up, and of
+the loaded method collections: a change of any of them makes an earlier figure
+of no use. The tables are those built for scoring, the most of what a database
+takes after its load.
+-}
+memoryUse :: DatabaseManager -> IO (Maybe MemoryUse)
+memoryUse manager = do
+    loaded <-
+        sequence
+            [ M.keysSet <$> readTVarIO (dmLoadedDbs manager)
+            , M.keysSet <$> readTVarIO (dmStagedDbs manager)
+            , M.keysSet <$> readTVarIO (dmLoadedMethods manager)
+            ]
+    perMethod <- M.size <$> readTVarIO (vcBuilt (dmMethodTablesCache manager))
+    perSet <- M.size <$> readTVarIO (vcBuilt (dmMethodSetTablesCache manager))
+    settledMemoryUse (dmMemoryUse manager) loaded (perMethod + perSet)
 
 {- | Unload a database from memory (keeps config for reloading).
 Refuses to unload if any currently-loaded database declares this one as a
