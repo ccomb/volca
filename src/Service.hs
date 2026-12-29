@@ -257,11 +257,13 @@ findActivityByProcessId db processId =
         then Just $ dbActivities db V.! fromIntegral processId
         else Nothing
 
-{- | A refusal to score and a licence's refusal are sentences written for the
-caller and travel as is; every other error renders as before.
+{- | A refusal to score, a licence's refusal and the list of an activity's
+processes are sentences written for the caller and travel as is; every other
+error renders with its constructor.
 -}
 serviceMessage :: ServiceError -> Text
 serviceMessage = \case
+    AmbiguousActivity msg -> msg
     NotScorable msg -> msg
     Withheld msg -> msg
     ParameterRefused msg -> msg
@@ -269,7 +271,6 @@ serviceMessage = \case
     ChainRefused msg -> msg
     e@(InvalidUUID _) -> T.pack (show e)
     e@(InvalidProcessId _) -> T.pack (show e)
-    e@(AmbiguousActivity _) -> T.pack (show e)
     e@(ActivityNotFound _) -> T.pack (show e)
     e@(FlowNotFound _) -> T.pack (show e)
     e@(MatrixError _) -> T.pack (show e)
@@ -3929,6 +3930,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
                         MatrixError $
                             "swap references unloaded database: " <> refDb
                 Just (depDb, _) -> case resolveScorable depDb pidText of
+                    Left told@(AmbiguousActivity _) -> Left told
                     Left _ ->
                         Left $
                             MatrixError $

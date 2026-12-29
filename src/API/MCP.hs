@@ -1826,10 +1826,6 @@ requireCollection dbManager collName = do
     loaded <- liftIO $ readTVarIO (dmLoadedMethods dbManager)
     maybe (throwE (collectionNotLoadedMessage collName (M.keys loaded))) pure (M.lookup collName loaded)
 
--- | Lift an 'Either' whose error only has a 'Show' instance into the handler monad.
-liftShow :: (Show e) => Either e a -> ExceptT Text IO a
-liftShow = either (throwE . T.pack . show) pure
-
 {- | Run with the database at the parameter values the @parameters@ argument
 states, and a solver for it; the loaded ones when it states none.
 -}
@@ -2189,7 +2185,7 @@ callSearchActivities geographies presets mBaseUrl rid args (db, _) = runTool rid
     processes <- except (parseArrayArg "process" Nothing args)
     val <-
         if null processes
-            then liftIO (Service.searchActivities geographies db sf) >>= liftShow
+            then liftIO (Service.searchActivities geographies db sf) >>= liftService
             else toJSON <$> liftService (Service.searchNamed geographies db sf processes)
     pure . toolSuccessJson rid $ if brief then processPages mBaseUrl dbName (briefProcesses "results" val) else val
 
@@ -2287,7 +2283,7 @@ callGetActivity licence chemicals mBaseUrl rid args (db, _) = runTool rid $ do
     dbName <- except (requireText "database" args)
     pid <- except (requireText "process_id" args)
     _ <- except validatedExchangeType
-    val <- liftShow (Service.getActivityInfo db pid)
+    val <- liftService (Service.getActivityInfo db pid)
     pure $ case fromJSON val of
         -- 'val' was built from an 'ActivityInfo' upstream, so a decode
         -- failure is genuinely defensive -- pass it through unchanged,
@@ -2383,13 +2379,13 @@ callGetSupplyChain dbManager presets rid args = runTool rid $ do
         chain <-
             if null subs
                 then -- Plain cross-DB supply chain.
-                    liftIO (Service.getSupplyChain unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName solver pid scf) >>= liftShow
+                    liftIO (Service.getSupplyChain unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName solver pid scf) >>= liftService
                 else do
                     -- Substitution-aware: re-solve the root scaling, then build from it.
                     (processId, _) <- liftService (Service.resolveScorable db pid)
                     root <-
-                        liftIO (Service.computeScalingVectorWithSubstitutionsCrossDB unitCfg depLookup db dbName solver processId subs) >>= liftShow
-                    liftIO (Service.buildSupplyChainFromScalingVectorCrossDB unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName processId root scf) >>= liftShow
+                        liftIO (Service.computeScalingVectorWithSubstitutionsCrossDB unitCfg depLookup db dbName solver processId subs) >>= liftService
+                    liftIO (Service.buildSupplyChainFromScalingVectorCrossDB unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName processId root scf) >>= liftService
         pure $ toolSuccessJson rid (withCutoffNotice (Cutoffs (scrCutoffInputs chain) (scrWithheldCutoffs chain) []) (toJSON chain))
 
 {- | Generic SQL-group-by aggregation. One small primitive for "how much X is
@@ -2484,7 +2480,7 @@ callGetPathTo dbManager rid args = runTool rid $ do
                     subs
                     (Service.TargetNamed (Service.NamePattern target))
                 )
-                >>= liftShow
+                >>= liftService
         pure (toolSuccessJson rid val)
 
 callGetConsumers :: Geographies -> [ClassificationPreset] -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
@@ -2509,7 +2505,7 @@ callGetConsumers geographies presets rid args (db, _) = runTool rid $ do
                 , Service.cnfMaxDepth = intArg "max_depth" args
                 , Service.cnfEdges = if fromMaybe False (boolArg "include_edges" args) then Service.WithEdges else Service.EntriesOnly
                 }
-    results <- liftShow (Service.getConsumers geographies db dbName pid cnf)
+    results <- liftService (Service.getConsumers geographies db dbName pid cnf)
     pure (toolSuccessJson rid (toJSON results))
 
 {- | MCP get_inventory: route through the cross-DB back-substitution path
@@ -2535,7 +2531,7 @@ callGetInventory dbManager rid args =
                     if null subs
                         then computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver processId
                         else
-                            first (T.pack . show)
+                            first Service.serviceMessage
                                 <$> Service.inventoryWithSubsAndDeps
                                     unitCfg
                                     (DM.mkDepSolverLookup dbManager)
@@ -2657,7 +2653,7 @@ runImpactsRequest dbManager args req = withParameters dbManager (lrDbName req) a
             if null subs
                 then computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver (raPid ra)
                 else
-                    first (T.pack . show)
+                    first Service.serviceMessage
                         <$> Service.inventoryWithSubsAndDeps
                             unitCfg
                             (DM.mkDepSolverLookup dbManager)
@@ -2858,7 +2854,7 @@ callComputeSensitivity dbManager mBaseUrl rid args =
         eRes <-
             liftIO $
                 Service.computeSensitivities db (ldSharedSolver ld) (raPid ra) perts
-        (baselineX, perResults) <- liftShow eRes
+        (baselineX, perResults) <- liftService eRes
         -- This tool takes no long-term policy: it compares a baseline with
         -- perturbations of it, and both sides count the same flows.
         let what = activityName (raActivity ra)

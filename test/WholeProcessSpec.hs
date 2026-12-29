@@ -11,13 +11,13 @@ the sugar takes 5.74 of the 6.67 kg of beet.
 module WholeProcessSpec (spec) where
 
 import API.MCP.Brief (briefProcesses)
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivitySummary (..), ExchangeWithUnit (..), SearchResults (..), WholeProcessAPI (..), toSelector)
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivitySummary (..), ExchangeWithUnit (..), SearchResults (..), Substitution (..), SubstitutionScope (..), WholeProcessAPI (..), toSelector)
 import Control.Monad (forM, forM_, void)
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.Aeson (Value (..), parseJSON, withObject, (.:))
 import Data.Aeson.Types (parseEither)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isNothing, mapMaybe)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
@@ -27,11 +27,14 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Author (AuthorContext (..), EditedActivity (..), ExchangeEdit (..), ResolvedInsert (..), applyExchangeEdits)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
+import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
+import Database.Loader (findAllCrossDBLinks)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
-import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), getActivityInfo, noExclusions, resolveScorable, searchActivities)
+import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), computeScalingVectorWithSubstitutionsCrossDB, getActivityInfo, noExclusions, resolveScorable, searchActivities)
+import SynonymDB (emptySynonymDB)
 import Test.Hspec
-import TestHelpers (loadSampleDatabase, mkActivity, mkTechFlow, reference, shippedGeographies, withinTolerance)
+import TestHelpers (loadSampleDatabase, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, withinTolerance)
 import Types
 import UnitConversion (defaultUnitConfig)
 import WholeProcessFixture
@@ -247,6 +250,28 @@ spec = describe "WholeProcess" $ do
             ambiguity (resolveScorable db (UUID.toText factoryId))
                 `shouldBe` Just ("Sugar factory makes 3 products, and each has its own score: " <> T.intercalate ", " (zipWith made ["white sugar", "molasses", "dried pulp"] products) <> ".")
 
+        it "refuses a substitution by the whole process of a dependency in the same words" $ do
+            db <- opened (sugarFactory (By Price))
+            solver <- mkSolverFromDb db "kitchen"
+            candied <- pidOf candy db
+            let swap = Substitution{subFrom = processRefText molasses, subTo = "factories::" <> UUID.toText factoryId, subScope = OneEdge (processRefText candy)}
+                lookup' = mkDepLookupFromMap (M.singleton "factories" (db, solver))
+            solved <- computeScalingVectorWithSubstitutionsCrossDB defaultUnitConfig lookup' db "kitchen" solver candied [swap]
+            ambiguity solved `shouldSatisfy` isJust
+            ambiguity solved `shouldBe` ambiguity (resolveScorable db (UUID.toText factoryId))
+
+        it "names the supplier another database gives a line, as one product does" $ do
+            farms <- built (kitchenOf (processesAlone (M.singleton farm (mkActivity "Beet farm" [(reference (prProduct beetFarm)){techLocation = "DE"}]){activityLocation = "DE"})))
+            alone <- built (kitchenOf Written{wrProcesses = M.delete farm neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            let links = cdlLinks (findAllCrossDBLinks (suppliedBy farms) (toSimpleDatabase alone))
+                linked = alone{dbCrossDBLinks = links, dbDependsOn = ["farms"]}
+                supplier processId = do
+                    lines' <- pfaExchanges <$> readAs processId linked
+                    pure [(ewuTargetActivityName line, ewuTargetLocation line, ewuTargetProcessId line) | line <- lines', ewuFlowName line == "sugar beet"]
+            ofSugar <- supplier (processRefText whiteSugar)
+            ofSugar `shouldBe` [(Just "sugar beet", Just "DE", Just ("farms::" <> processRefText beetFarm))]
+            supplier (UUID.toText factoryId) `shouldReturn` ofSugar
+
         it "keeps the refusal of an activity read from a file as several rows" $ do
             let rows = M.fromList [((factoryId, prProduct ref), mkActivity "Sugar factory" [reference (prProduct ref)]) | ref <- products]
             db <- built (kitchenOf (processesAlone rows))
@@ -267,6 +292,23 @@ spec = describe "WholeProcess" $ do
 -- | What the engine answers of the process this identifier names.
 readAs :: Text -> Database -> IO ActivityForAPI
 readAs processId db = either (fail . show) (either fail (pure . piActivity) . parseEither parseJSON) (getActivityInfo db processId)
+
+-- | The key of the beet farm among the processes of a database.
+farm :: (UUID, UUID)
+farm = (prActivity beetFarm, prProduct beetFarm)
+
+-- | What links a database to the suppliers of this one, called @farms@.
+suppliedBy :: Database -> LinkingContext
+suppliedBy db =
+    LinkingContext
+        { lcIndexedDatabases = [buildIndexedDatabaseFromDB "farms" emptySynonymDB db]
+        , lcSynonymDB = emptySynonymDB
+        , lcUnitConfig = defaultUnitConfig
+        , lcThreshold = defaultLinkingThreshold
+        , lcLocationHierarchy = M.empty
+        , lcGeographyPolicy = GeoGlobal
+        , lcSupplierAliases = emptyAliasMap
+        }
 
 -- | What a refusal says of an identifier that names several processes.
 ambiguity :: Either ServiceError a -> Maybe Text

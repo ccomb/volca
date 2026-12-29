@@ -15,13 +15,14 @@ module RoutesSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (SomeException, bracket, try)
-import Data.Aeson (Value (..), decode, object, (.=))
+import Data.Aeson (Value (..), decode, object, toJSON, (.=))
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
 import Data.ByteString.Builder (toLazyByteString)
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isSpace)
+import Data.Foldable (forM_, toList)
 import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
 import qualified Data.Map.Strict as M
@@ -74,21 +75,23 @@ import System.Process (
  )
 import Test.Hspec
 
+import API.MCP (callTool, noRequestId)
 import API.Routes (lcaAPI, lcaServer, serviceErrorToServerError)
 import App.Env (usageLookup)
 import Config (defaultConfig)
+import Database.Block (processesAlone)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), initDatabaseManager)
 import FlowContributionSpec (sampleConfig)
 import FlowFactorsSpec (climate, envOf)
-import Method.Types (MethodCollection (..), noFlowUnits, noPackageFlows)
+import Method.Types (Method (..), MethodCollection (..), noFlowUnits, noPackageFlows)
 import Servant.Server (errHTTPCode, serve)
 import Service (ServiceError (..))
 import SharedSolver (createSharedSolver)
 import System.IO.Temp (withSystemTempDirectory)
-import TestHelpers (withDataDirAt)
-import Types (AllocationProperty (..), BlockKey (..), Database (..), dbActivityCount, processRefText)
-import Usage (Lookup (..), ProcessKey (..), ProcessNaming (..))
-import WholeProcessFixture (driedPulp, factoryId, kitchen, molasses, sugarFactory, whiteSugar)
+import TestHelpers (mkActivity, reference, withDataDirAt)
+import Types (Activity (..), AllocationProperty (..), Block (..), BlockKey (..), Database (..), ProcessRef (..), dbActivityCount, processRefText)
+import Usage (Lookup (..), ProcessKey (..), ProcessNaming (..), anonymous)
+import WholeProcessFixture (candy, driedPulp, factoryId, kitchen, kitchenOf, molasses, sugarFactory, whiteSugar)
 
 -- | Resources owned for the lifetime of the spec, threaded via beforeAll.
 data Booted = Booted
@@ -237,12 +240,46 @@ wholeProcessSpec = describe "a process of several products" $ do
         (status, body) <- asked manager ["impacts", "examined"]
         status `shouldBe` 400
         TE.decodeUtf8 (BL.toStrict body)
-            `shouldSatisfy` T.isInfixOf ("Sugar factory makes 3 products, and each has its own score: " <> T.intercalate ", " [name <> " (" <> processRefText ref <> ")" | (name, ref) <- [("white sugar", whiteSugar), ("molasses", molasses), ("dried pulp", driedPulp)]] <> ".")
+            `shouldSatisfy` T.isInfixOf ("Sugar factory makes 3 products, and each has its own score: " <> productsListed <> ".")
 
     it "is named in the usage log" $ withKitchen $ \manager ->
         namingOf (usageLookup manager) "kitchen" (ProcessKey (UUID.toText factoryId))
             `shouldReturn` Just ProcessNaming{pnActivityName = "Sugar factory", pnProductName = Nothing, pnLocation = "FR"}
+
+    it "is refused over MCP in the words its author typed" $ do
+        let block = sugarFactory (By Price)
+            whole = String (UUID.toText factoryId)
+            swapped = [("process_id", String (processRefText candy)), ("substitutions", toJSON [object ["from" .= processRefText molasses, "to" .= UUID.toText factoryId, "consumer" .= processRefText candy]])]
+            examined = [("collection", String "examined"), ("method_id", String (UUID.toText (methodId climate)))]
+        withDatabase (kitchen block{blWhole = (blWhole block){activityName = "Sucrerie d'été"}}) $ \manager ->
+            forM_ [("get_supply_chain", [("process_id", whole)]), ("get_consumers", [("process_id", whole)]), ("get_path_to", [("process_id", whole), ("target", String "beet")]), ("get_inventory", [("process_id", whole)]), ("get_supply_chain", swapped), ("get_inventory", swapped), ("get_impacts", swapped <> examined)] $ \(tool, args) -> do
+                told <- refusedBy manager tool args
+                (tool, told) `shouldBe` (tool, Just ("Sucrerie d'été makes 3 products, and each has its own score: " <> productsListed <> "."))
+
+    it "is not told apart by a constructor's name when a file holds it as several rows" $ do
+        let rows = M.fromList [((factoryId, prProduct ref), mkActivity "Sugar factory" [reference (prProduct ref)]) | (_, ref) <- made]
+        withDatabase (kitchenOf (processesAlone rows)) $ \manager ->
+            refusedBy manager "get_activity" [("process_id", String (UUID.toText factoryId))]
+                `shouldReturn` Just (UUID.toText factoryId <> " names an activity written as 3 processes, one per product it makes. Name one of them as activityUUID_productUUID.")
   where
+    made :: [(T.Text, ProcessRef)]
+    made = [("white sugar", whiteSugar), ("molasses", molasses), ("dried pulp", driedPulp)]
+
+    productsListed :: T.Text
+    productsListed = T.intercalate ", " [name <> " (" <> processRefText ref <> ")" | (name, ref) <- made]
+
+    refusedBy :: DatabaseManager -> T.Text -> [(Key, Value)] -> IO (Maybe T.Text)
+    refusedBy manager tool args = do
+        answer <- callTool anonymous manager [] Nothing Nothing noRequestId tool (KM.fromList (("database", String "kitchen") : args))
+        pure $ case (at ["result", "isError"] answer, at ["result", "content"] answer) of
+            (Just (Bool True), Just (Array said)) -> T.concat <$> traverse (\part -> at ["text"] part >>= textOf) (toList said)
+            _ -> Nothing
+
+    textOf :: Value -> Maybe T.Text
+    textOf = \case
+        String text -> Just text
+        _ -> Nothing
+
     at :: [Key] -> Value -> Maybe Value
     at keys value = case (keys, value) of
         ([], found) -> Just found
@@ -260,9 +297,13 @@ wholeProcessSpec = describe "a process of several products" $ do
 
 -- | An engine holding the sugar factory and its neighbours, shared by price.
 withKitchen :: (DatabaseManager -> IO ()) -> IO ()
-withKitchen act = withSystemTempDirectory "volca-kitchen" $ \dir -> withDataDirAt dir $ do
+withKitchen = withDatabase (kitchen (sugarFactory (By Price)))
+
+-- | An engine holding this database under the name @kitchen@.
+withDatabase :: Either T.Text Database -> (DatabaseManager -> IO ()) -> IO ()
+withDatabase opened act = withSystemTempDirectory "volca-kitchen" $ \dir -> withDataDirAt dir $ do
     manager <- initDatabaseManager defaultConfig NoCache
-    db <- either (fail . T.unpack) pure (kitchen (sugarFactory (By Price)))
+    db <- either (fail . T.unpack) pure opened
     solver <- createSharedSolver "kitchen" (dbTechnosphereTriples db) (fromIntegral (dbActivityCount db))
     atomically $ do
         modifyTVar' (dmLoadedDbs manager) (M.insert "kitchen" LoadedDatabase{ldDatabase = db, ldSharedSolver = solver, ldConfig = sampleConfig, ldSupplierMapping = Nothing})
