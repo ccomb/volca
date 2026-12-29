@@ -85,6 +85,7 @@ import SubstanceRegistry (Cas)
 import SynonymDB (normalizeName)
 import Text.Read (readMaybe)
 import Types (Medium, mediumText, parseMedium)
+import UnitConversion (UnitConfig, isKnownUnit)
 
 -- | Direction of a biosphere flow (input from or output to environment)
 data FlowDirection
@@ -253,17 +254,20 @@ flowUnitIn collection cf =
     let FlowUnits units = mcFlowUnits collection
      in Data.Maybe.fromMaybe (Just (mcfUnit cf)) (M.lookup (mcfFlowRef cf) units)
 
-{- | The method with its factors stated per a unit of their flow, as far as the
-collection knows it. One read from ILCD bears the unit of its indicator, or none
-when the category states none. Read as the unit of an amount, @kBq U235 eq@ says
-nothing: a factor written per kilobecquerel would be charged on a kilogram.
+{- | The method with each factor stated per a unit of its flow, as far as the
+collection knows it. One read from ILCD bears the unit of its indicator
+(@kBq U235 eq@), or none. A unit the table does not know says nothing of the
+amount the factor applies to, and a factor written per kilobecquerel would be
+charged on a kilogram. One it knows stays, since a line added by hand is written
+in it; a line read from an indicator in @MJ@ is thus per megajoule, whatever unit
+its package measures the flow in.
 -}
-perFlowUnits :: MethodCollection -> Method -> Method
-perFlowUnits collection method = method{methodFactors = map perFlowUnit (methodFactors method)}
+perFlowUnits :: UnitConfig -> MethodCollection -> Method -> Method
+perFlowUnits units collection method = method{methodFactors = map perFlowUnit (methodFactors method)}
   where
     perFlowUnit :: MethodCF -> MethodCF
     perFlowUnit cf
-        | mcfUnit cf `elem` [T.empty, methodUnit method], Just unit <- flowUnitIn collection cf = cf{mcfUnit = unit}
+        | not (isKnownUnit units (mcfUnit cf)), Just unit <- flowUnitIn collection cf = cf{mcfUnit = unit}
         | otherwise = cf
 
 {- | Formula-based scoring set.

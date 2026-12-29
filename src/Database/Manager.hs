@@ -1277,8 +1277,13 @@ matchedOn manager basis method = do
     vocabulary <- collectionVocabulary manager (mbCollection basis) cmap method
     -- Forced: the lines are cached, and may keep it.
     let !ctx = mapContextFor (mbClosure basis) (fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))) (Placing cmap vocabulary)
-    collection <- getMethodCollection manager (unCollectionName (mbCollection basis))
-    matchMethodFlows ctx (maybe id perFlowUnits collection method)
+    matchMethodFlows ctx =<< statedPerFlow manager (mbCollection basis) method
+
+-- | A method of a collection as its factors are read, see 'perFlowUnits'.
+statedPerFlow :: DatabaseManager -> CollectionName -> Method -> IO Method
+statedPerFlow manager (CollectionName name) method = do
+    units <- getMergedUnitConfig manager
+    maybe method (\collection -> perFlowUnits units collection method) <$> getMethodCollection manager name
 
 {- | Cached flow mapping: avoids re-matching method CFs to database flows on every LCIA call.
 The mapping depends only on (database, method), not on the process being evaluated.
@@ -1453,16 +1458,16 @@ flowTablesOn manager basis expanded method = do
     -- This assumes the method carries such an unlocated default for the flows in
     -- question; a method whose CFs are all region-tagged would be left with none.
     -- The loader warns when such a name matches no method.
-    collection <- getMethodCollection manager (unCollectionName (mbCollection basis))
-    let globalMethods = maybe [] mcUnregionalized collection
-        synDB = fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))
+    globalMethods <- maybe [] mcUnregionalized <$> getMethodCollection manager (unCollectionName (mbCollection basis))
+    stated <- statedPerFlow manager (mbCollection basis) method
+    let synDB = fromMaybe emptySynonymDB (dbSynonymDB (mbDatabase basis))
         closure = mbClosure basis
         placing = Placing cmap (withSynonymNames synDB vocabulary)
         !raw0 = (buildMethodTables placing unitConfig energyDensities expanded){mtSynonyms = synDB}
         !raw =
             if methodName method `elem` globalMethods
                 then raw0{mtRegionalizedCF = M.empty}
-                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace (mbDatabase basis)) (methodFactors (maybe id perFlowUnits collection method))}
+                else raw0{mtStatedPlaceCF = statedPlaceFactors (SynonymSearch synDB (clByName closure) placing) (flowsStatingPlace (mbDatabase basis)) (methodFactors stated)}
         -- Forced: the tables are cached, and an unread merge holds every loaded database.
         !units = mbUnits basis
         !filled = fillBroadcastVector unitConfig units (mbFlows basis) raw
@@ -1730,7 +1735,7 @@ mapMethodToIndexCached manager dbName collection method = do
     case M.lookup key cache of
         Just idx -> pure idx
         Nothing -> do
-            let !idx = buildMethodIndex method
+            !idx <- buildMethodIndex <$> statedPerFlow manager collection method
             atomically $ cacheIfCurrent manager collection [method] (modifyTVar' (dmMethodIndexCache manager) (M.insert key idx))
             pure idx
 
