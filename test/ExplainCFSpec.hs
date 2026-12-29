@@ -132,6 +132,11 @@ spec = do
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
                            , "The package this impact category was read from defines this flow, so it reads only the factors written for it, and no other flow lends it one."
                            ]
+        it "says a factor found by its number was written for another substance" $
+            renderExplanation (CFExplanation Uncharacterized [StepTried RungCasBridge (StepDeclined AnotherSubstance)] [])
+                `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."
+                           , "The impact category has a factor for this flow's CAS number, but for another substance that bears it, so it is not lent to this flow."
+                           ]
         it "says why a declined loan left the flow without a factor" $
             renderExplanation (CFExplanation Uncharacterized [StepTried RungRegionBase (StepDeclined WrittenByCollection)] [])
                 `shouldBe` [ "No factor in this impact category reaches this flow, so it adds nothing to the score."

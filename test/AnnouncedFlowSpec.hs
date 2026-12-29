@@ -54,7 +54,7 @@ import qualified SharedSolver as SS
 import SubstanceRegistry (CASNumber, Cas (..))
 import SynonymDB (buildFromPairs)
 import TestHelpers (casNumber, withDataDirAt)
-import Types (Activity (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), FlowClosure (..), Medium (..), Permission (..), Unit (..))
+import Types (Activity (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), FlowClosure (..), Medium (..), Permission (..), Unit (..), addFlowNameIndexToDatabase)
 
 -- | A factor on a substance, by its name alone, for a kilogram of it.
 factorOn :: Text -> Text -> Double -> MethodCF
@@ -371,12 +371,12 @@ spec = describe "an emission that does not exist yet" $ do
         it "as if all those of the request moved together" $ withFarm $ \manager -> do
             let listed flows = map wouldCountIn . rights <$> ask manager "FR" flows
                 fossil = (toSoil "Methane, fossil"){nfCas = Just methaneCas}
-            -- The line to water goes to the one it names, and no longer to the other by its number.
-            listed [toSoil "Ammoniacal liquor", byNumberAlone{nfCompartment = soil}] `shouldReturn` [[unspecified Water], [unspecified Air]]
+            -- The line to water goes to the one it names, and still to the other by its number.
+            listed [toSoil "Ammoniacal liquor", byNumberAlone{nfCompartment = soil}] `shouldReturn` [[unspecified Water], [unspecified Air, unspecified Water]]
             scoringOnly manager [(factorOn "Methane, land transformation" "air" 3){mcfCAS = CasValid methaneCas}]
             listed [fossil] `shouldReturn` [[]]
-            -- A name the registry does not know takes the line by its number, which lends it to every flow of that number.
-            listed [fossil, fossil{nfName = "Unnamed gas"}] `shouldReturn` [[unspecified Air], [unspecified Air]]
+            -- A name the registry does not know takes the line by its number, which lends it to no other substance.
+            listed [fossil, fossil{nfName = "Unnamed gas"}] `shouldReturn` [[], [unspecified Air]]
         it "by the last number stated, when two entries are one flow" $ withFarm $ \manager -> do
             let stating cas = byNumberAlone{nfCompartment = soil, nfCas = Just cas}
                 listed flows = map wouldCountIn . rights <$> ask manager "FR" flows
@@ -385,10 +385,14 @@ spec = describe "an emission that does not exist yet" $ do
         it "but none when a category counts it already" $ withFarm $ \manager -> do
             answer <- announced manager "FR" (toAir "Azane"){nfCas = Just ammoniaCas}
             (null (counted answer), wouldCountIn answer) `shouldBe` (False, [])
-        it "but none where the lines of its number went to flows named by the method" $ withFarm $ \manager -> do
+        it "even once emissions named by the method are written" $ withFarm $ \manager -> do
             createAll manager "FR" [toAir "Ammonia", toWater "Ammoniacal liquor"]
-            forM_ [Air, Soil] $ \medium ->
-                elsewhere manager byNumberAlone{nfCompartment = Compartment medium Nothing} `shouldReturn` []
+            elsewhere manager byNumberAlone{nfCompartment = soil} `shouldReturn` [unspecified Air, unspecified Water]
+        it "but none where the line of its number went to an imported flow named by the method" $ withFarm $ \manager -> do
+            let carbonDioxideCas = casNumber "124-38-9"
+            scoringOnly manager [(carbonDioxideIn "kg" 27){mcfCAS = CasValid carbonDioxideCas}]
+            forM_ [toAir, toSoil] $ \to ->
+                elsewhere manager (to "Unnamed gas"){nfCas = Just carbonDioxideCas} `shouldReturn` []
         it "but none where the factor is zero, by its name or its number" $ withFarm $ \manager ->
             forM_ [toSoil "Nitrogen", (toSoil "Unnamed gas"){nfCas = Just nitrogenCas}] $ \flow ->
                 elsewhere manager flow `shouldReturn` []
@@ -475,13 +479,39 @@ spec = describe "an emission that does not exist yet" $ do
 
     describe "is announced with the others of its request, as once all are created" $ do
         it "when two share a number and one of them bears the method's name for it" $ withFarm $ \manager -> do
+            alone <- counted <$> announced manager "CH" byNumberAlone
             factors <- togetherThenScored manager "CH" [] [toWater "Ammoniacal liquor", byNumberAlone, toAir "Azane", heldGas, toAir "Unobtainium"]
-            map null factors `shouldBe` [False, True, False, False, True]
-        it "when a new one takes the line a held one was counted by" $ withFarm $ \manager -> do
+            map null factors `shouldBe` [False, False, False, False, True]
+            take 1 (drop 1 factors) `shouldBe` [alone]
+        it "when a new one bears the name of the line a held one is counted by: both are" $ withFarm $ \manager -> do
             create manager "CH" byNumberAlone
-            (null . counted <$> announced manager "CH" byNumberAlone) `shouldReturn` False
+            before <- scores manager byNumberAlone
+            before `shouldNotBe` []
             factors <- togetherThenScored manager "CH" [byNumberAlone] [toWater "Ammoniacal liquor"]
-            map null factors `shouldBe` [True, False]
+            map releasedTwice factors `shouldBe` [before, before]
+        it "when a new one bears the name of the line an imported one is counted by: both are" $ withFarm $ \manager -> do
+            let carbonDioxideCas = CasValid (casNumber "124-38-9")
+                numbered db = addFlowNameIndexToDatabase db{dbBioFlows = M.map (\f -> if bfName f == nfName heldGas then f{bfCAS = carbonDioxideCas} else f) (dbBioFlows db)}
+            atomically $ do
+                modifyTVar' (dmLoadedDbs manager) (M.adjust (\sample -> sample{ldDatabase = numbered (ldDatabase sample)}) "sample")
+                writeTVar (dmFlowClosureCache manager) M.empty
+                writeTVar (dmMergedFlowMetadataCache manager) M.empty
+            scoringOnly manager [(factorOn "Carbonic gas" "air" 27){mcfCAS = carbonDioxideCas}]
+            create manager "CH" heldGas
+            factors <- togetherThenScored manager "CH" [heldGas] [toAir "Carbonic gas"]
+            map (map snd) factors `shouldBe` [[27], [27]]
+        it "when a wildcard line takes a new one: a held one its name does not cover stays without a factor" $ withFarm $ \manager -> do
+            scoringOnly manager [factorOn "Ammon*" "air" 3]
+            create manager "CH" (toAir "Azane")
+            factors <- togetherThenScored manager "CH" [toAir "Azane"] [toAir "Ammonia"]
+            map (map snd) factors `shouldBe` [[], [3]]
+        forM_ [("written once", Nothing), ("written by place", Just "CH")] $ \(howWritten, place) ->
+            it ("when a new one no table names shares its number with a held one of another substance than the line's, " <> howWritten) $ withFarm $ \manager -> do
+                let numbered name = (toAir name){nfCas = Just methaneCas}
+                scoringOnly manager [(factorOn "Methane, land transformation" "air" 29.8){mcfCAS = CasValid methaneCas, mcfConsumerLocation = place}]
+                create manager "CH" (numbered "Methane, fossil")
+                factors <- togetherThenScored manager "CH" [numbered "Methane, fossil"] [numbered "Peat gas"]
+                map (map snd) factors `shouldBe` [[], [29.8]]
         it "when two are one flow, only one of them stating its number" $ withFarm $ \manager -> do
             alone <- reaches <$> announced manager "CH" byNumberAlone
             let twice = [byNumberAlone, byNumberAlone{nfCas = Nothing}]

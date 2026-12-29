@@ -96,6 +96,7 @@ module Database.Author (
     authoredActivityUUID,
     authoredProductUUID,
     authoredBioFlowUUID,
+    isAuthoredBioFlow,
 ) where
 
 import Control.Applicative ((<|>))
@@ -218,6 +219,14 @@ instead, which for SimaPro is the name and the compartment alone.
 authoredBioFlowUUID :: Text -> Compartment -> Text -> UUID
 authoredBioFlowUUID name comp unit =
     mintAuthored ["flow", name, mediumText (compartmentName comp), fromMaybe "" (compartmentSub comp), unit]
+
+{- | Whether an author introduced this flow, read off its identifier: it is the
+one 'authoredBioFlowUUID' gives what the flow states.
+-}
+isAuthoredBioFlow :: UnitDB -> BiosphereFlow -> Bool
+isAuthoredBioFlow units flow = case (bfCompartment flow, M.lookup (bfUnitId flow) units) of
+    (Just comp, Just unit) -> bfId flow == authoredBioFlowUUID (bfName flow) comp (unitName unit)
+    _ -> False
 
 -- ---------------------------------------------------------------------------
 -- What an author writes

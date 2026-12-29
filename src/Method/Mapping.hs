@@ -30,6 +30,7 @@ module Method.Mapping (
     lineSubject,
     expandPatternCF,
     dropExcludedMappings,
+    reachedWithout,
     exclusionWarning,
     compartmentGapWarning,
     Placing (..),
@@ -372,6 +373,38 @@ matchMethodFlows ctx0 method = do
   where
     parCfThreshold = 1000
 
+{- | Each line, and once more for every flow it would go to if the ones an author
+introduced were not there. A line goes to one flow, the best match, so an
+emission written under the method's own name for a substance would otherwise take
+the line from the flow that was counted by it through a synonym or a CAS number.
+-}
+reachedWithout :: (BiosphereFlow -> Bool) -> MapContext -> [(MethodCF, Maybe Resolution)] -> [(MethodCF, Maybe Resolution)]
+reachedWithout introduced ctx0 = concatMap widened
+  where
+    widened :: (MethodCF, Maybe Resolution) -> [(MethodCF, Maybe Resolution)]
+    widened (cf, found) = (cf, found) : [(cf, Just next) | next <- further ctx0 cf found]
+    further :: MapContext -> MethodCF -> Maybe Resolution -> [Resolution]
+    further ctx cf found = case found of
+        Just r
+            -- A row of a wildcard family names the flow it was made for, and goes to no other.
+            | introduced (resFlow r) && resStrategy r /= ByPattern ->
+                let less = withoutFlow (resFlow r) ctx
+                    next = resolveCF less cf
+                 in maybeToList next <> further less cf next
+        _ -> []
+
+withoutFlow :: BiosphereFlow -> MapContext -> MapContext
+withoutFlow flow ctx =
+    ctx
+        { mcBioFlowsByUUID = M.delete (bfId flow) (mcBioFlowsByUUID ctx)
+        , mcBioFlowsByName = FlowsByName (foldr (M.adjust others) (unFlowsByName (mcBioFlowsByName ctx)) [normalizeName (bfName flow)])
+        , mcBioFlowsByCAS = FlowsByCAS (maybe id (M.adjust others) (SR.validCas (bfCAS flow)) (unFlowsByCAS (mcBioFlowsByCAS ctx)))
+        , mcSynGroupFlows = M.empty
+        }
+  where
+    others :: [BiosphereFlow] -> [BiosphereFlow]
+    others = filter ((/= bfId flow) . bfId)
+
 {- | Resolve one method CF to a database biosphere flow. The built-in matchers
 are tried in cascade order – UUID → name → synonym → CAS – and the first whose
 target flow is present in the by-UUID index wins. A matcher resolving to a flow
@@ -399,14 +432,16 @@ CAS number is the evidence there is.
 findFlowByCASWithinSubstance :: MapContext -> MethodCF -> Maybe BiosphereFlow
 findFlowByCASWithinSubstance ctx cf =
     SR.validCas (mcfCAS cf) >>= (`M.lookup` unFlowsByCAS (mcBioFlowsByCAS ctx)) >>= \flows ->
-        pickByCompartment ByCAS (mcPlacing ctx) (mcfFlowName cf) (filter sameSubstance flows) (mcfCompartment cf)
+        pickByCompartment ByCAS (mcPlacing ctx) (mcfFlowName cf) (filter (oneSubstance (mcSynonymDB ctx) cf) flows) (mcfCompartment cf)
+
+-- | Whether nothing in the registry says the line and the flow are two substances.
+oneSubstance :: SynonymDB -> MethodCF -> BiosphereFlow -> Bool
+oneSubstance synonyms cf flow = case (substanceOf (mcfFlowName cf), substanceOf (bfName flow)) of
+    (Just row, Just other) -> row == other
+    _ -> True
   where
     substanceOf :: Text -> Maybe Int
-    substanceOf = lookupSynonymGroup (viewFor (mcfDirection cf) (mcSynonymDB ctx))
-    sameSubstance :: BiosphereFlow -> Bool
-    sameSubstance flow = case (substanceOf (mcfFlowName cf), substanceOf (bfName flow)) of
-        (Just row, Just other) -> row == other
-        _ -> True
+    substanceOf = lookupSynonymGroup (viewFor (mcfDirection cf) synonyms)
 
 {- | A CF whose substance is a wildcard pattern rather than a literal flow
 name. A trailing @*@ makes the text before it a case-insensitive prefix
@@ -1019,7 +1054,7 @@ data MethodTables = MethodTables
     stops there rather than reading the substance's line for the whole medium
     over it. Empty for methods whose CFs carry no CAS.
     -}
-    , mtRegionalCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) (M.Map Location CF))
+    , mtRegionalCasCF :: !(M.Map (SR.CASNumber, Medium, Subcompartment) (M.Map Location TableEntry))
     {- ^ (CAS, normalized medium, subcompartment) → (location → CF), from regionalized
     CFs. The regionalized analogue of 'mtCasCF': lets the regionalized build
     characterize every same-CAS flow per location, not just the one a CF
@@ -1863,6 +1898,13 @@ factorsOf fid =
         . M.takeWhileAntitone ((== fid) . fst)
         . M.dropWhileAntitone ((< fid) . fst)
 
+{- | Whether an entry read by CAS number was written for the flow's substance. The
+build keeps a line from going to a flow of another substance ('oneSubstance'),
+but one flow the registry does not know is enough to open the number to them all.
+-}
+ofItsSubstance :: MethodTables -> BiosphereFlow -> TableEntry -> Bool
+ofItsSubstance tables flow entry = oneSubstance (mtSynonyms tables) (bpSource (teProvenance entry)) flow
+
 {- | The factors a score reads for a flow wherever it occurs, by place: those
 located for the flow itself or, when it has none, those its CAS number leads
 to, so that every flow sharing the number is charged by place and not only the
@@ -1881,7 +1923,8 @@ locatedFactors tables flow = factorsOf (bfId flow) (mtRegionalizedCF tables) <|>
         let (flowMed, sub) = flowMediumSub (mtCompartmentMap tables) flow
         medium <- flowMed
         mfilter (not . M.null) $
-            asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
+            M.map teCF . M.filter (ofItsSubstance tables flow)
+                <$> asum [M.lookup (casNo, medium, at) (mtRegionalCasCF tables) | (_, at) <- writtenReadings (mtIfAbsent tables) flowMed sub]
 
 -- | Which place a score reads a factor written by place at.
 data PlaceRead
@@ -2083,11 +2126,11 @@ buildMethodTables placing@(Placing cmap vocabulary) unitConfig energyDensities m
             -- activity's location instead of the flow's own projected value.
             M.filterWithKey (\(casNo, medium, _) _ -> not (S.member (casNo, medium) casDiscriminated)) $
                 M.fromListWith
-                    (M.unionWith (preferLargerBy id))
+                    (M.unionWith (preferLargerBy teCF))
                     [ ((casNo, medium, sub), bridged)
                     | (cf, mflow) <- mappings
                     , Just loc <- [mcfConsumerLocation cf]
-                    , let bridged = maybe M.empty (const (M.singleton (Location loc) (cfOf cf))) (mfilter (servedByCasBridge . resStrategy) mflow)
+                    , let bridged = maybe M.empty (const (M.singleton (Location loc) (entryOf cf mflow))) (mfilter (servedByCasBridge . resStrategy) mflow)
                     , Just casNo <- [SR.validCas (mcfCAS cf)]
                     , Just (medium, sub) <- [cfMediumSub cmap cf]
                     ]
@@ -3219,6 +3262,8 @@ data LoanDeclined
       WrittenByCollection
     | -- | The flow is one its category's package defines ('definedByPackage', 'lendsToPackageFlow').
       DefinedByPackage
+    | -- | The line bears the flow's CAS number for another substance ('oneSubstance').
+      AnotherSubstance
     deriving (Eq, Ord, Show)
 
 {- | Every rung's verdict for one flow, in cascade order. Lazy in each
@@ -3334,7 +3379,9 @@ cascadeTrail unitDB tables flowDB fid =
 
         casOutcome = case SR.validCas (bfCAS flow) of
             Nothing -> RungNotApplicable
-            Just casNo -> lend (join (firstWritten (\sub -> at casNo sub (mtCasCF tables))))
+            Just casNo -> case join (firstWritten (\sub -> at casNo sub (mtCasCF tables))) of
+                Just entry | not (ofItsSubstance tables flow entry) -> RungDeclined AnotherSubstance
+                found -> lend found
 
         -- A method collection that writes "Water, river, RER" in one category
         -- and only "Water, river" in another has said the regional flow counts
@@ -4494,7 +4541,13 @@ synonymLines synDB unitConfig unitDB tables flowDB =
 readsLocated :: MethodTables -> BiosphereFlow -> Bool
 readsLocated tables flow =
     any (maybe False ((== bfId flow) . fst . fst) . M.lookupGE (bfId flow, Location T.empty)) [mtRegionalizedCF tables, mtStatedPlaceCF tables]
-        || or [M.member (c, med, sub) (mtRegionalCasCF tables) | med <- maybeToList flowMed, c <- maybeToList (SR.validCas (bfCAS flow)), (_, sub) <- placesFor (Just ByCAS) (mtIfAbsent tables) flowMed own]
+        || or
+            [ M.null located || any (ofItsSubstance tables flow) located
+            | med <- maybeToList flowMed
+            , c <- maybeToList (SR.validCas (bfCAS flow))
+            , (_, sub) <- placesFor (Just ByCAS) (mtIfAbsent tables) flowMed own
+            , Just located <- [M.lookup (c, med, sub) (mtRegionalCasCF tables)]
+            ]
   where
     (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
 
@@ -4542,7 +4595,7 @@ siblingLines unitConfig unitDB tables flow =
 
         written =
             [(sub, e) | ((_, _, sub), e) <- atMedium (name, med) (mtExactCF tables), sub `notElem` readsAt (bpStrategy (teProvenance e))]
-                ++ [(sub, e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` readsAt (Just ByCAS)]
+                ++ [(sub, e) | c <- cas, ((_, _, sub), Just e) <- atMedium (c, med) (mtCasCF tables), sub `notElem` readsAt (Just ByCAS), ofItsSubstance tables flow e]
 
     (flowMed, own) = flowMediumSub (mtCompartmentMap tables) flow
     -- The places the flow reads a line at, by how the line was attached: the

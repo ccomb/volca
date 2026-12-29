@@ -17,7 +17,7 @@ import SynonymDB (BridgeDirection (..), SynEdge (..), SynonymDB, buildFromEdges)
 import Test.Hspec
 import UnitConversion (defaultUnitConfig)
 
-import Method.Mapping (MatchStrategy (..), MethodTables, MethodVocabulary (..), Placing (..), ProbableMiss (..), Resolution (..), SiblingLines (..), buildMethodTables, fillBroadcastVector, methodVocabulary, missesWorthSaying, pmUpTo, probableMisses, synonymLines)
+import Method.Mapping (MatchStrategy (..), MethodTables, MethodVocabulary (..), Placing (..), ProbableMiss (..), Resolution (..), SiblingLines (..), buildMethodTables, fillBroadcastVector, methodVocabulary, missesWorthSaying, mtSynonyms, pmUpTo, probableMisses, synonymLines)
 import Method.Types (Compartment (..), FlowDirection (..), MethodCF (..), Subcompartment (..))
 import Types (BioFlowDB, BiosphereFlow (..), Medium (..), Unit (..), UnitDB)
 import qualified Types as VT
@@ -138,6 +138,20 @@ spec = describe "probableMisses" $ do
                 ]
             well = (flowAt 4 "Water, well" NaturalResource (Just "in ground")){bfCAS = readCas "7732-18-5"}
         map pmUpTo (missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs) [(well, 1)]) `shouldBe` []
+
+    describe "for a flow whose CAS number the method writes for another substance" $ do
+        let methane = readCas "74-82-8"
+            peat = (flowAt 2 "Peat gas" Air Nothing){bfCAS = methane}
+            fossil = (flowAt 3 "Methane, fossil" Air (Just "indoor")){bfCAS = methane}
+            lent sub = ((line "Methane, land transformation" "air" sub 29.8){mcfCAS = methane}, Just (Resolution peat ByCAS))
+            misses cfs = missesOf (buildMethodTables mempty defaultUnitConfig M.empty cfs){mtSynonyms = twoMethanes} [(fossil, 1)]
+            twoMethanes = buildFromEdges [SynEdge "Methane, fossil" "Fossil methane" BridgeBoth, SynEdge "Methane, land transformation" "Methane, from soil" BridgeBoth]
+        it "names no line of that substance" $
+            map pmUpTo (misses [lent "urban"]) `shouldBe` []
+        it "still names the lines of its own, wherever the other's are located" $ do
+            let (located, reached) = lent ""
+                own = (line "Methane, fossil" "air" "urban" 28, Nothing)
+            map pmUpTo (misses [(located{mcfConsumerLocation = Just "FR"}, reached), own]) `shouldBe` [28]
 
     it "names nothing for a flow a regionalized table characterizes" $ do
         let located = (line "Ammonia" "air" "indoor" 5.0){mcfConsumerLocation = Just "FR"}
