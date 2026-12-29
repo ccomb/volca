@@ -5,6 +5,8 @@ module ServerSpec (spec) where
 
 import Control.Concurrent (threadDelay)
 import Control.Exception (SomeException, bracket, try)
+import Data.Aeson (Object, Value (..), eitherDecode, (.:))
+import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
 import Data.Char (isSpace)
@@ -87,13 +89,17 @@ operatorMessage = "Ask the operator."
 
 -- | Start the server, run action, ensure cleanup
 withServer :: FilePath -> (ProcessHandle -> Manager -> IO a) -> IO a
-withServer cfgPath action = do
+withServer = withServerOn []
+
+-- | The same, with options for the Haskell runtime.
+withServerOn :: [String] -> FilePath -> (ProcessHandle -> Manager -> IO a) -> IO a
+withServerOn runtimeOptions cfgPath action = do
     exe <- findVolcaExe
     mgr <- newManager defaultManagerSettings
     tmpDir <- getTemporaryDirectory
     let logFile = tmpDir </> "volca-test-server.log"
     logHandle <- openFile logFile AppendMode
-    let args = ["--config", cfgPath, "server", "--port", show testPort]
+    let args = ["+RTS"] ++ runtimeOptions ++ ["-RTS", "--config", cfgPath, "server", "--port", show testPort]
     (_, _, _, ph) <-
         createProcess
             (proc exe args)
@@ -171,6 +177,12 @@ postEndpointWithBody mgr path = do
     resp <- httpLbs req mgr
     return (statusCode (responseStatus resp), TE.decodeUtf8Lenient (BSL.toStrict (responseBody resp)))
 
+-- | The JSON object a GET answers.
+getObject :: Manager -> String -> IO Object
+getObject mgr path = do
+    req <- parseRequest $ "http://127.0.0.1:" ++ show testPort ++ path
+    either fail pure . eitherDecode . responseBody =<< httpLbs req mgr
+
 -- | The Content-Encoding a GET answers with, asking for gzip; only the headers are read.
 encodingOf :: Manager -> String -> IO (Maybe BS.ByteString)
 encodingOf mgr path = do
@@ -211,6 +223,25 @@ serverSpecs = do
                 withServer cfgPath $ \_ mgr -> do
                     encodingOf mgr "/api/v1/openapi.json" `shouldReturn` Just "gzip"
                     encodingOf mgr "/api/v1/logs/stream" `shouldReturn` Nothing
+
+    describe "Memory" $ do
+        it "says how much it holds of the most it may hold" $
+            withMinimalConfig $ \cfgPath ->
+                withServerOn ["-M3g"] cfgPath $ \_ mgr -> do
+                    stats <- getObject mgr "/api/v1/stats"
+                    case parseEither (.: "memory") stats of
+                        Left err -> expectationFailure err
+                        Right memory -> do
+                            parseEither (.: "limit_bytes") memory `shouldBe` Right (3 * 1024 ^ (3 :: Int) :: Integer)
+                            parseEither (.: "close_to_limit") memory `shouldBe` Right False
+                            parseEither (.: "held_bytes") memory `shouldSatisfy` either (const False) (> (0 :: Integer))
+
+        it "has no limit to speak of when it was given none" $
+            withMinimalConfig $ \cfgPath ->
+                withServer cfgPath $ \_ mgr -> do
+                    stats <- getObject mgr "/api/v1/stats"
+                    parseEither (.: "memory") stats `shouldBe` Right Null
+                    parseEither (.: "memory_used_bytes") stats `shouldSatisfy` either (const False) (> (0 :: Integer))
 
     describe "Read-only instance" $ do
         it "refuses to be shut down, and survives the attempt" $ do

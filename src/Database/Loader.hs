@@ -1912,7 +1912,6 @@ loadEcoSpoldFiles opts files = do
                     (M.size (hvUnits harvested))
                     unitDeduplication
                     totalRawUnits
-            reportMemoryUsage "Final parsing memory usage"
             mapM_ (reportProgress Warning . T.unpack) (editionWarning (hvEditionsLeftOut harvested))
 
             -- For EcoSpold1: fix activity links using supplier lookup table

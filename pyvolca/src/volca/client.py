@@ -4913,7 +4913,16 @@ class Client:
         )
 
     def get_stats(self) -> dict:
-        """Return the engine's runtime statistics (memory use, loaded sizes).
+        """Return the engine's runtime statistics.
+
+        ``memory`` is what the engine holds (``held_bytes``), the most it may
+        hold (``limit_bytes``), at which it stops, and whether the first is
+        ``close_to_limit``: ``None`` for an engine given no limit, absent before
+        wire revision 162. The tables the engine builds after a load, or
+        for a first score, show up to a minute later, and a database replaced
+        under its name up to ten. ``memory_used_bytes`` counts data no longer
+        used as well, so it goes up and down while nothing is loaded or
+        unloaded.
 
         Keys are already snake_case on the wire, so this returns the raw dict.
         """
