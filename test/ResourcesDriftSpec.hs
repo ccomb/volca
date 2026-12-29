@@ -140,6 +140,7 @@ knownDivergences =
     , ("edit_exchanges", "set_quality_rating")
     , ("edit_exchanges", "source")
     , ("edit_exchanges", "set_suppliers")
+    , ("edit_exchanges", "set_comments")
     , ("edit_method_categories", "csv")
     , ("edit_method_categories", "impact_category")
     , ("edit_method_categories", "method_id")

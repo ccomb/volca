@@ -93,7 +93,7 @@ module Database.Author (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (mfilter)
+import Control.Monad (mfilter, (<=<))
 import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
 import Data.Indexing (repeated)
@@ -141,6 +141,7 @@ import Types (
     WasteFlow (..),
     declaredLocationSource,
     exchangeAmount,
+    exchangeComment,
     exchangeFlowId,
     exchangeFormula,
     exchangeIsInput,
@@ -160,6 +161,7 @@ import Types (
     noEdition,
     noProperties,
     noQualityRating,
+    nonBlankText,
     packExchanges,
     parseProcessRef,
     processRefText,
@@ -694,6 +696,11 @@ data ExchangeEdit
       place in the inventory.
       -}
       SetSupplier ExchangeSelector Text
+    | {- | The comment of a line, or none; a blank text is none. Refused when
+      the lines selected have different comments: one text for all of them would
+      erase what the others say.
+      -}
+      SetComment ExchangeSelector (Maybe Text)
     deriving (Eq, Show)
 
 -- | A text of an activity, as an edit restates it.
@@ -775,7 +782,8 @@ other formulas read. So the edited activity is restated ('Parametric.restated')
 once every edit is in, and the lines it moved are reported.
 
 A selector matching nothing is refused rather than passed off as done. One
-matching several lines applies to all of them and reports how many. Complaints
+matching several lines applies to all of them and reports how many, except a
+comment, refused when theirs differ: one text would erase the others. Complaints
 accumulate across the whole list, as they do for a written batch.
 -}
 applyExchangeEdits :: AuthorContext -> [ExchangeEdit] -> Activity -> Either [Text] EditedActivity
@@ -830,6 +838,7 @@ amountsBefore activity = \case
     RemoveExchange selector -> named selector
     SetFormula selector _ -> named selector
     SetSupplier selector _ -> named selector
+    SetComment selector _ -> named selector
     SetProperty{} -> []
     AddExchange _ _ -> []
     SetText _ -> []
@@ -916,6 +925,7 @@ applyOneEdit ctx act edit = case edit of
                   esAdoption = fromMaybe NothingToAdopt (listToMaybe [a | (_, a@(AdoptProduct _)) <- relinked])
                 , esWarnings = []
                 }
+    SetComment sel comment -> onSelected [] (selectFrom sel current >>= sayingOneThing sel current) (withComment (nonBlankText =<< comment))
   where
     current :: [Exchange]
     current = exchanges act
@@ -935,6 +945,29 @@ applyOneEdit ctx act edit = case edit of
             Right (changed (map (\ex -> if isSelected ex then change ex else ex) current) matched)
         (errs, Right _) -> Left errs
         (errs, Left err) -> Left (errs <> [err])
+
+{- | The lines selected, refused when their comments differ, a line without one
+included: nothing tells which of them a new comment is about.
+-}
+sayingOneThing :: ExchangeSelector -> [Exchange] -> (Int, Exchange -> Bool) -> Either Text (Int, Exchange -> Bool)
+sayingOneThing sel current selection@(matched, isSelected) = case nub (map (nonBlankText <=< exchangeComment) (filter isSelected current)) of
+    [] -> Right selection
+    [_] -> Right selection
+    different ->
+        Left
+            ( describeSelector sel
+                <> ": its "
+                <> T.pack (show matched)
+                <> " lines have different comments: "
+                <> T.intercalate ", " (map (maybe "none" (\said -> "\"" <> said <> "\"")) different)
+                <> ". Writing one would erase the other. Remove these lines, which takes their formulas and distributions along, and add each again with its own."
+            )
+
+withComment :: Maybe Text -> Exchange -> Exchange
+withComment comment ex = case ex of
+    TechnosphereExchange{} -> ex{techComment = comment}
+    BiosphereExchange{} -> ex{bioComment = comment}
+    WasteExchange{} -> ex{waComment = comment}
 
 {- | Only an input takes a supplier: a waste output names its treatment and a
 flow of nature has none.
@@ -1033,6 +1066,7 @@ besideDeduced edits final =
         SetParameter _ _ -> False
         RemoveParameter _ -> False
         SetSupplier _ _ -> False
+        SetComment _ _ -> False
     isStated :: Price -> Bool
     isStated = \case
         StatedPrice{} -> True
@@ -1185,7 +1219,7 @@ atLocation wanted stated = maybe True (== stated) wanted
 {- | The selector that names this line from what the line itself stores, so it
 names the same line at every replay; none for the product side, which no
 selector reaches. Two lines it cannot tell apart get the same one, and an edit
-by it changes both.
+by it changes both or is refused.
 -}
 lineSelector :: Exchange -> Maybe ExchangeSelector
 lineSelector = \case

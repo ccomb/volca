@@ -706,6 +706,7 @@ editedInserts ctx target editLines = do
         AddExchange _ _ -> False
         SetFormula _ _ -> False
         SetSupplier _ _ -> False
+        SetComment _ _ -> False
         SetProperty{} -> False
     siblingsOf pid activityUUID =
         [ other
@@ -867,6 +868,8 @@ editJSON (EditLine edit matched before) = object (("matched" .= matched) : prior
             ["edit" .= ("unparameter" :: Text), "name" .= name]
         SetSupplier selector provider ->
             ["edit" .= ("supplier" :: Text), "select" .= selectorJSON selector, "provider" .= provider]
+        SetComment selector comment ->
+            ["edit" .= ("comment" :: Text), "select" .= selectorJSON selector, "comment" .= comment]
 
 -- | Absent, a set keeps the distribution: every set journaled before sets could say otherwise did.
 spreadEditPairs :: SpreadEdit -> [Pair]
@@ -907,6 +910,7 @@ parseEdit = withObject "exchange edit" $ \o -> do
             "parameter" -> SetParameter <$> o .: "name" <*> (o .: "parameter" >>= parseParameter)
             "unparameter" -> RemoveParameter <$> o .: "name"
             "supplier" -> SetSupplier <$> (o .: "select" >>= parseSelector) <*> o .: "provider"
+            "comment" -> SetComment <$> (o .: "select" >>= parseSelector) <*> o .: "comment"
             other -> case parseKind other of
                 Just kind -> SetText . ActivityStates <$> parseEntry kind o
                 Nothing -> fail ("unknown exchange edit: " <> T.unpack other)

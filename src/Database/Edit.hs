@@ -1177,6 +1177,7 @@ data EditReport = EditReport
     , erDryMassesSet :: [Int]
     , erWetMassesSet :: [Int]
     , erSuppliersSet :: [Int]
+    , erCommentsSet :: [Int]
     , erParametersSet :: [Text]
     , erParametersRemoved :: [Text]
     , erRestated :: [RestatedLine]
@@ -1389,6 +1390,7 @@ reportOf done (JudgedEdit _ edits _ edited) =
         , erDryMassesSet = [n | (SetProperty DryMass _ _, n) <- zip edits matched]
         , erWetMassesSet = [n | (SetProperty WetMass _ _, n) <- zip edits matched]
         , erSuppliersSet = [n | (SetSupplier _ _, n) <- zip edits matched]
+        , erCommentsSet = [n | (SetComment _ _, n) <- zip edits matched]
         , erParametersSet = [name | SetParameter name _ <- edits]
         , erParametersRemoved = [name | RemoveParameter name <- edits]
         , erRestated = eaRestated edited

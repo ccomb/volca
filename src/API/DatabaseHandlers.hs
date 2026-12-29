@@ -1064,6 +1064,7 @@ editReportToAPI report =
         , eepDryMassesSet = erDryMassesSet report
         , eepWetMassesSet = erWetMassesSet report
         , eepSuppliersSet = erSuppliersSet report
+        , eepCommentsSet = erCommentsSet report
         , eepParametersSet = erParametersSet report
         , eepParametersRemoved = erParametersRemoved report
         , eepRestated = [RestatedLineAPI{rsPosition = rlPosition line, rsFrom = rlFrom line, rsTo = rlTo line} | line <- erRestated report]

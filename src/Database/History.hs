@@ -183,6 +183,8 @@ describeEdit namer (EditLine edit _ before) = case edit of
     SetParameter name parameter -> "Parameter " <> name <> " set to " <> parameterValue parameter
     RemoveParameter name -> "Parameter " <> name <> " removed"
     SetSupplier selector provider -> selected selector <> ": supplier set to " <> activityNamed namer provider
+    SetComment selector (Just comment) -> selected selector <> ": comment set to " <> quoted comment
+    SetComment selector Nothing -> selected selector <> ": comment removed"
   where
     selected :: ExchangeSelector -> Text
     selected = \case

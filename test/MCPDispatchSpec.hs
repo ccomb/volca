@@ -8,7 +8,7 @@ including the reply to a name the registry does not declare.
 module MCPDispatchSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Control.Monad (forM_)
+import Control.Monad (forM_, void)
 import Data.Aeson (Value (..), decodeStrict, object, toJSON, (.=))
 import Data.Aeson.Key (Key, fromText, toText)
 import qualified Data.Aeson.KeyMap as KM
@@ -24,6 +24,8 @@ import Test.Hspec
 import API.MCP (RequestId (..), RpcRequest (..), callTool, handleInitialize, mcpCountsAsActivity, noRequestId, toolDefinitions, webUrlBase)
 import API.Resources (allResources, mcpName)
 import API.Routes (collectionNotLoadedMessage)
+import ActivityWriteHandlerSpec (cheese, create, keyOf, supplierPid, withWritableDb)
+import App.Env (AppEnv (..))
 import Config (ClassificationEntry (..), ClassificationPreset (..), DatabaseConfig (..), Dependencies (..), ReadOnly (..), ServerName (..), defaultConfig)
 import qualified Data.UUID as UUID
 import Database.Manager (CachePolicy (..), DatabaseManager (..), addDatabase, getMethodCollection, initDatabaseManager, loadDatabase)
@@ -369,6 +371,7 @@ spec = describe "MCP database load/unload tools" $ do
                            , ("remove_parameters", "string")
                            , ("set_amounts", "object")
                            , ("set_classifications", "object")
+                           , ("set_comments", "object")
                            , ("set_dates", "object")
                            , ("set_description", "string")
                            , ("set_documentation", "object")
@@ -381,6 +384,16 @@ spec = describe "MCP database load/unload tools" $ do
                            , ("set_suppliers", "object")
                            , ("set_wet_masses", "object")
                            ]
+
+        it "writes the comment of a line already there, which the process then shows" $
+            withWritableDb $ \env -> do
+                void (create env "authored" [cheese])
+                let tool name args = callTool anonymous (aeDbManager env) [] Nothing Nothing noRequestId name (KM.fromList ([("database", String "authored"), ("process_id", String (keyOf cheese))] <> args))
+                    milk = object ["kind" .= ("input" :: Text), "provider" .= supplierPid]
+                edited <- tool "edit_exchanges" [("set_comments", toJSON [object ["select" .= milk, "comment" .= ("page 9" :: Text)]])]
+                jsonField "commentsSet" edited `shouldBe` Just (toJSON [1 :: Int])
+                shown <- tool "get_activity" [("verbose", Bool True)]
+                resultText shown `shouldSatisfy` maybe False ("\"page 9\"" `T.isInfixOf`)
 
     describe "create_activities tool" $
         it "describes each list of a new process, nested ones included, as holding what it holds" $ do
