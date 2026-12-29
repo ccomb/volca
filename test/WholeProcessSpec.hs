@@ -10,17 +10,19 @@ the sugar takes 5.74 of the 6.67 kg of beet.
 module WholeProcessSpec (spec) where
 
 import Control.Monad (forM, forM_, void)
+import CrossDBRegionalLCIAFixture (mkUUID)
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
 import Data.Store (decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector.Unboxed as U
+import Database.Author (ResolvedInsert (..))
 import Database.Block (Written (..), blockProducts, processesAlone, writtenOf)
-import Database.Rebuild (deleteActivities, rebuildFromActivities)
+import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
 import Test.Hspec
-import TestHelpers (loadSampleDatabase, withinTolerance)
+import TestHelpers (loadSampleDatabase, mkActivity, mkTechFlow, reference, withinTolerance)
 import Types
 import UnitConversion (defaultUnitConfig)
 import WholeProcessFixture
@@ -87,7 +89,13 @@ spec = describe "WholeProcess" $ do
         it "refuses a whole process beside a process of the same activity" $ do
             let pulpAlone = M.insert (factoryId, prProduct driedPulp) (blWhole (sugarFactory (By Price))) neighbours
             void (kitchenOf Written{wrProcesses = pulpAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
-                `shouldBe` Left "Sugar factory (FR) is a whole process: no other process of the same activity can stand beside it, and one makes dried pulp"
+                `shouldBe` Left "Sugar factory (FR) is a whole process: dried pulp cannot have a process of its own beside it"
+
+        it "names in one sentence every process standing beside a whole process" $ do
+            let whole = blWhole (sugarFactory (By Price))
+                twoAlone = M.union neighbours (M.fromList [((factoryId, prProduct product'), whole) | product' <- [molasses, driedPulp]])
+            void (kitchenOf Written{wrProcesses = twoAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+                `shouldBe` Left "Sugar factory (FR) is a whole process: molasses and dried pulp cannot have a process of their own beside it"
 
         it "refuses a whole process of one product" $
             refusal (makingOnly [whiteSugar])
@@ -112,6 +120,16 @@ spec = describe "WholeProcess" $ do
             db <- opened (sugarFactory (By Price))
             again <- built (rebuildFromActivities defaultUnitConfig db (processesAlone M.empty))
             M.size (dbBlocks again) `shouldBe` 0
+
+        it "keeps the whole process and its products when another process is written" $ do
+            db <- opened (sugarFactory (By Price))
+            let mill = ProcessRef (mkUUID 105) (mkUUID 209)
+                flour = mkActivity "Mill" [reference (prProduct mill)]
+                row = ResolvedInsert{riKey = mill, riActivity = flour, riNewTechFlows = [mkTechFlow (prProduct mill) "flour"], riNewWasteFlows = [], riNewBioFlows = []}
+            after <- built (insertActivities defaultUnitConfig [row] db)
+            expected <- built (kitchenOf (writtenOf db){wrProcesses = M.insert (prActivity mill, prProduct mill) flour neighbours})
+            M.keys (dbBlocks after) `shouldBe` [factoryId]
+            sameProcesses after expected
 
         it "comes back whole from its cache" $ do
             db <- opened (sugarFactory (By Price))
@@ -150,16 +168,21 @@ undivided =
     , ("prices that are all nothing", foldr (`withProduct` priced (StatedAmount "EUR" 0)) (sugarFactory (By Price)) products, "price: every price is 0")
     , ("every share that is missing", sugarFactory ByShares, "shares: white sugar has no share; molasses has no share; dried pulp has no share")
     , ("an amount of nothing", withProduct molasses (\ex -> ex{techAmount = 0}) (sugarFactory (By Price)), "price: molasses has an amount of 0")
-    , ("what the division alone finds", withProduct molasses (weighing (StatedAmount "MJ" 1)) (sugarFactory (By WetMass)), "wet mass: wet mass: MJ is not a mass")
+    , ("a wet mass that is not one", withProduct molasses (weighing (StatedAmount "MJ" 1)) (sugarFactory (By WetMass)), "wet mass: the wet mass of molasses is in MJ, which is not a mass")
+    , ("a dry mass that is not one", withProduct molasses (dried (StatedAmount "MJ" 1)) (foldr (`withProduct` dried (StatedAmount "kg" 1)) (sugarFactory (By DryMass)) products), "dry mass: the dry mass of molasses is in MJ, which is not a mass")
+    , ("a price below nothing", withProduct molasses (priced (StatedAmount "EUR" (-0.2))) (sugarFactory (By Price)), "price: the price of molasses is below 0")
+    , ("a mass below nothing", withProduct molasses (weighing (StatedAmount "kg" (-1))) (sugarFactory (By WetMass)), "wet mass: molasses weighs less than 0 kg")
+    , ("what the division alone finds", withProduct molasses (\ex -> (priced (StatedAmount "EUR" 0.5) ex){techAmount = -1}) (sugarFactory (By Price)), "price: price: a product brings in -0.5")
     ]
   where
     inLitres, withNoProperty :: Exchange -> Exchange
     inLitres ex = (withNoProperty ex){techUnitId = litre}
     withNoProperty ex = ex{techProperties = noProperties}
 
-    priced, weighing :: StatedAmount -> Exchange -> Exchange
+    priced, weighing, dried :: StatedAmount -> Exchange -> Exchange
     priced amount ex = ex{techProperties = noProperties{epPrice = Just (StatedPrice amount)}}
     weighing amount ex = ex{techProperties = noProperties{epWetMass = Just amount}}
+    dried amount ex = ex{techProperties = noProperties{epDryMass = Just amount}}
 
 withoutPrice :: Exchange -> Exchange
 withoutPrice ex = ex{techProperties = noProperties}

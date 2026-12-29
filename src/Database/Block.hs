@@ -17,13 +17,18 @@ module Database.Block (
     undividable,
     dividedProcesses,
     wholeProcessName,
+    productKey,
 ) where
 
 import Data.Containers.ListUtils (nubOrd)
+import Data.Either (partitionEithers)
+import Data.Indexing (groupInOrder)
+import Data.List (unsnoc)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (isNothing)
+import Data.Maybe (isJust, isNothing)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
@@ -68,18 +73,18 @@ writtenRows :: Written -> M.Map (UUID, UUID) Activity
 writtenRows written =
     M.union (wrProcesses written) $
         M.fromList
-            [ ((prActivity ref, prProduct ref), blWhole block)
+            [ (productKey ref, blWhole block)
             | (activity, block) <- M.toList (wrBlocks written)
             , ref <- blockProducts activity block
             ]
 
 {- | Every reason a whole process cannot be shared between its products, none
-when it can.
+when it can. How many products it has is 'dividedProcesses' to check.
 -}
 undividable :: UnitConfig -> UnitDB -> TechFlowDB -> Block -> [Text]
 undividable unitConfig unitDB flows block = case lacking of
     [] -> beyond
-    listed@(_ : _) -> listed
+    reasons@(_ : _) -> reasons
   where
     products :: [Exchange]
     products = productRows block
@@ -90,25 +95,46 @@ undividable unitConfig unitDB flows block = case lacking of
     lacking :: [Text]
     lacking = case blKey block of
         ByShares -> [named p <> " has no share" | p <- products, isNothing (exchangeDeclaredShare p)] <> amountless
-        By Price -> [named p <> " has no price" | p <- products, isNothing (epPrice (exchangeProperties p))] <> incomparable <> amountless
-        By DryMass -> [named p <> " has no dry mass" | p <- products, isNothing (epDryMass (exchangeProperties p))] <> weightless DryMass
+        By Price ->
+            [named p <> " has no price" | p <- products, isNothing (epPrice (exchangeProperties p))]
+                <> ["the price of " <> named p <> " is below 0" | p <- products, Just price <- [statedPrice p], saAmount price < 0]
+                <> incomparable
+                <> amountless
+        By DryMass -> [named p <> " has no dry mass" | p <- products, isNothing (epDryMass (exchangeProperties p))] <> notInMass DryMass epDryMass <> weightless DryMass
         By WetMass ->
             [ named p <> " is in " <> unitOf p <> ", which is not a mass, and has no wet mass"
             | p <- products
             , isNothing (epWetMass (exchangeProperties p))
-            , isNothing (convertUnit unitConfig (unitOf p) "kg" 1)
+            , not (isMass (unitOf p))
             ]
+                <> notInMass WetMass epWetMass
                 <> weightless WetMass
 
     unitOf :: Exchange -> Text
     unitOf = getUnitNameForExchange unitDB
+
+    isMass :: Text -> Bool
+    isMass unit = isJust (convertUnit unitConfig unit "kg" 1)
+
+    notInMass :: AllocationProperty -> (ExchangeProperties -> Maybe StatedAmount) -> [Text]
+    notInMass prop stated =
+        [ "the " <> propertyName prop <> " of " <> named p <> " is in " <> saUnit mass <> ", which is not a mass"
+        | p <- products
+        , Just mass <- [stated (exchangeProperties p)]
+        , not (isMass (saUnit mass))
+        ]
 
     -- The division leaves such a product out, or counts a run of the whole as one unit of it.
     amountless :: [Text]
     amountless = [named p <> " has an amount of 0" | p <- products, exchangeAmount p == 0]
 
     weightless :: AllocationProperty -> [Text]
-    weightless prop = [named p <> " weighs 0 kg" | p <- products, (saAmount <$> productProperty prop unitDB p) == Just 0]
+    weightless prop =
+        [ named p <> (if weight == 0 then " weighs 0 kg" else " weighs less than 0 kg")
+        | p <- products
+        , Just weight <- [saAmount <$> productProperty prop unitDB p]
+        , weight <= 0
+        ]
 
     incomparable :: [Text]
     incomparable =
@@ -145,28 +171,39 @@ product of each whole process. Refused, with every reason at once, when a whole
 process cannot be divided or does not stand alone under its activity.
 -}
 dividedProcesses :: UnitConfig -> UnitDB -> TechFlowDB -> Written -> Either Text (M.Map (UUID, UUID) Activity)
-dividedProcesses unitConfig unitDB flows written = case beside <> concatMap refusals (M.elems (wrBlocks written)) of
-    [] -> M.union (wrProcesses written) <$> piecesByKey (concatMap pieces (M.toList (wrBlocks written)))
+dividedProcesses unitConfig unitDB flows written = case beside <> refused of
+    [] -> M.union (wrProcesses written) <$> piecesByKey (concat pieces)
     reasons@(_ : _) -> Left (T.intercalate "; " reasons)
   where
-    beside :: [Text]
-    beside =
-        [ wholeProcessName block <> " is a whole process: no other process of the same activity can stand beside it, and one makes " <> productName flows product'
-        | (activity, product') <- M.keys (wrProcesses written)
-        , Just block <- [M.lookup activity (wrBlocks written)]
-        ]
+    refused :: [Text]
+    pieces :: [[((UUID, UUID), Activity)]]
+    (refused, pieces) = partitionEithers (map piecesOf (M.toList (wrBlocks written)))
 
-    refusals :: Block -> [Text]
-    refusals block = case productRows block of
-        [] -> [wholeProcessName block <> " is a whole process that makes no product" <> atLeastTwo]
-        [only] -> [wholeProcessName block <> " is a whole process that makes " <> productName flows (exchangeFlowId only) <> " alone" <> atLeastTwo]
-        _ : _ : _ -> [wholeProcessName block <> " cannot be shared by " <> keyName (blKey block) <> ": " <> T.intercalate "; " reasons | reasons@(_ : _) <- [undividable unitConfig unitDB flows block]]
+    beside :: [Text]
+    beside = M.elems (M.intersectionWith besideOne (wrBlocks written) (groupInOrder (M.keys (wrProcesses written))))
+
+    besideOne :: Block -> NonEmpty UUID -> Text
+    besideOne block alone =
+        wholeProcessName block <> " is a whole process: " <> listed (map (productName flows) (NE.toList alone)) <> case alone of
+            _ :| [] -> " cannot have a process of its own beside it"
+            _ :| _ : _ -> " cannot have a process of their own beside it"
+
+    piecesOf :: (UUID, Block) -> Either Text [((UUID, UUID), Activity)]
+    piecesOf (activity, block) = case productRows block of
+        [] -> Left (wholeProcessName block <> " is a whole process that makes no product" <> atLeastTwo)
+        [only] -> Left (wholeProcessName block <> " is a whole process that makes " <> productName flows (exchangeFlowId only) <> " alone" <> atLeastTwo)
+        _ : _ : _ -> case undividable unitConfig unitDB flows block of
+            reasons@(_ : _) -> Left (wholeProcessName block <> " cannot be shared by " <> keyName (blKey block) <> ": " <> T.intercalate "; " reasons)
+            []
+                -- 'allocate' hands back whole what it cannot divide: a reason 'undividable' missed would lose the coproducts.
+                | S.fromList (map fst divisions) == S.fromList (map productKey (blockProducts activity block)) -> Right divisions
+                | otherwise -> Left (wholeProcessName block <> " cannot be divided into one process for each of its products")
+      where
+        divisions :: [((UUID, UUID), Activity)]
+        divisions = [((activity, getReferenceProductUUID piece), piece) | piece <- NE.toList (divided block)]
 
     atLeastTwo :: Text
     atLeastTwo = ": it takes two products or more to share one"
-
-    pieces :: (UUID, Block) -> [((UUID, UUID), Activity)]
-    pieces (activity, block) = [((activity, getReferenceProductUUID piece), piece) | piece <- NE.toList (divided block)]
 
     divided :: Block -> NonEmpty Activity
     divided block = allocate (sharedBy unitConfig unitDB block) $ case blKey block of
@@ -182,6 +219,17 @@ dividedProcesses unitConfig unitDB flows written = case beside <> concatMap refu
         TechnosphereExchange{} -> ex{techShare = Nothing}
         BiosphereExchange{} -> ex
         WasteExchange{} -> ex
+
+-- | A process's key in a 'Written', which the loaders' builders share.
+productKey :: ProcessRef -> (UUID, UUID)
+productKey ref = (prActivity ref, prProduct ref)
+
+-- | Names as a sentence lists them: "white sugar, molasses and dried pulp".
+listed :: [Text] -> Text
+listed names = case unsnoc names of
+    Nothing -> ""
+    Just ([], only) -> only
+    Just (others@(_ : _), final) -> T.intercalate ", " others <> " and " <> final
 
 -- | A whole process as a person reads it, its name and its place.
 wholeProcessName :: Block -> Text

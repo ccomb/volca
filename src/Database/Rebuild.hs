@@ -47,7 +47,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Written (..), blockProducts, dividedProcesses, wholeProcessName, writtenOf, writtenRows)
+import Database.Block (Written (..), blockProducts, dividedProcesses, productKey, wholeProcessName, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -135,7 +135,7 @@ deleteActivitiesWith unitConfig pids db = do
   where
     refuseProducts :: S.Set (UUID, UUID) -> (UUID, Block) -> Either Text ()
     refuseProducts deletedKeys (activity, block)
-        | any ((`S.member` deletedKeys) . mapKey) (blockProducts activity block) =
+        | any ((`S.member` deletedKeys) . productKey) (blockProducts activity block) =
             Left (wholeProcessName block <> " is a whole process: its products cannot be deleted")
         | otherwise = Right ()
 
@@ -145,11 +145,7 @@ Every id must be in range – an out-of-range id is a caller error, surfaced as
 during unlinking are @O(log n)@.
 -}
 resolveDeleteKeys :: Database -> [ProcessId] -> Either Text (S.Set (UUID, UUID))
-resolveDeleteKeys db = fmap S.fromList . traverse (fmap mapKey . processKey db)
-
--- | A process's key in a 'Written', which the loaders' builders share.
-mapKey :: ProcessRef -> (UUID, UUID)
-mapKey ref = (prActivity ref, prProduct ref)
+resolveDeleteKeys db = fmap S.fromList . traverse (fmap productKey . processKey db)
 
 -- | Where an activity supplied from, as an exchange buying from it would state it.
 suppliedFrom :: Activity -> ExchangeLocation
@@ -309,7 +305,7 @@ applyResolved intent unitConfig inserts db
                 , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
                 , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
                 }
-            existing{wrProcesses = M.union (M.fromList [(mapKey (riKey i), riActivity i) | i <- inserts]) (wrProcesses existing)}
+            existing{wrProcesses = M.union (M.fromList [(productKey (riKey i), riActivity i) | i <- inserts]) (wrProcesses existing)}
   where
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 
@@ -322,7 +318,7 @@ checkKeys intent existing keys = case intent of
     Replace -> refuse "does not exist" (filter (not . held) keys)
   where
     held :: ProcessRef -> Bool
-    held key = M.member (mapKey key) existing
+    held key = M.member (productKey key) existing
     refuse _ [] = Right ()
     refuse what offenders =
         Left $
