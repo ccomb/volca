@@ -7,6 +7,7 @@ module API.Types.Database where
 
 import API.JsonOptions (Stripped (..), parseClosed, stripLowerPrefix)
 import API.Types.Activity (ParameterValue)
+import API.Types.Authoring (ActivityWriteRequest, ActivityWriteResponse)
 import Control.Lens ((&), (?~))
 import Data.Aeson
 import Data.Char (toLower)
@@ -85,6 +86,14 @@ data RefDataRowsResponse = RefDataRowsResponse
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RefDataRowsResponse)
+
+-- | A place of the engine's own table: the code a process is located with, and its name.
+data GeographyAPI = GeographyAPI
+    { geoCode :: Text
+    , geoName :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped GeographyAPI)
 
 -- | Database list response
 newtype DatabaseListResponse = DatabaseListResponse
@@ -427,14 +436,21 @@ data DeriveRequest = DeriveRequest
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped DeriveRequest)
 
-{- | What an empty database of one's own is created with: the loaded
-databases its processes take their suppliers from (@depends@), possibly none.
+{- | What a database of one's own is created with: the loaded databases its
+processes take their suppliers from (@depends@), possibly none, and the first
+processes to write in it (@write@), if any. The database is not created when
+one of them is refused.
 -}
-newtype CreateRequest = CreateRequest
+data CreateRequest = CreateRequest
     { crDepends :: [Text]
+    , crWrite :: Maybe ActivityWriteRequest
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped CreateRequest)
+    deriving (ToJSON, ToSchema) via (Stripped CreateRequest)
+
+-- Closed: a misspelt @write@ would be read as absent, and the database created empty.
+instance FromJSON CreateRequest where
+    parseJSON = parseClosed
 
 {- | A child's system model: its file as written, each exception with the
 processes of the parent it takes, each substitution with the processes it
@@ -514,13 +530,16 @@ data ProcessDivisionAPI = ProcessDivisionAPI
 {- | Response for the load database endpoint. A failure is an HTTP error. The
 @"tag": "LoadSucceeded"@ the answer carried when it could also be a failure
 stays on the wire for clients that still read it, until 0.16.0.
+
+@write@ is there only for a database created with its first processes: what
+writing them alone would answer.
 -}
-data LoadDatabaseResponse = LoadSucceeded {ldrDatabase :: DatabaseStatusAPI, ldrDeps :: [DepLoadResult]}
+data LoadDatabaseResponse = LoadSucceeded {ldrDatabase :: DatabaseStatusAPI, ldrDeps :: [DepLoadResult], ldrWrite :: Maybe ActivityWriteResponse}
     deriving (Generic)
     deriving (ToSchema) via (Stripped LoadDatabaseResponse)
 
 instance ToJSON LoadDatabaseResponse where
-    toJSON = genericToJSON stripLowerPrefix{tagSingleConstructors = True}
+    toJSON = genericToJSON stripLowerPrefix{tagSingleConstructors = True, omitNothingFields = True}
 
 instance FromJSON LoadDatabaseResponse where
     parseJSON = genericParseJSON stripLowerPrefix{tagSingleConstructors = True}

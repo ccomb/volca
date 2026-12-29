@@ -30,6 +30,8 @@ while any copy of it is loaded.
 module Database.Edit (
     copyDatabase,
     createDatabase,
+    createDatabaseHolding,
+    NewDatabase (..),
     Imported (..),
     Naming (..),
     ImportRefusal (..),
@@ -284,13 +286,55 @@ already: a database links only to what is in memory, and a load of several
 minutes is not something a create should start unasked.
 -}
 createDatabase :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
-createDatabase manager newName asked = do
+createDatabase manager newName asked =
+    bimap refusalMessage (\made -> (ndDatabase made, ndDependencies made)) <$> creating manager newName asked (const (pure (Right ())))
+
+-- | A database just created, how its dependencies loaded, and what filled it.
+data NewDatabase a = NewDatabase
+    { ndDatabase :: LoadedDatabase
+    , ndDependencies :: [DepLoadResult]
+    , ndFilled :: a
+    }
+
+{- | Create a database as 'createDatabase' does and write its first processes,
+or do neither: when one is refused, the database is taken away and its name is
+free again. The name stays reserved in between, so nobody writes in a database
+that may still go.
+-}
+createDatabaseHolding ::
+    DatabaseManager ->
+    Text ->
+    [Text] ->
+    Origin ->
+    Stated ->
+    [AuthoredActivity] ->
+    IO (Either WriteRefusal (NewDatabase WriteReport))
+createDatabaseHolding manager newName asked origin stated authored =
+    creating manager newName asked $ \slug ->
+        writeThrough (mutateReserved manager slug origin) manager slug stated CreateActivities authored
+
+-- | Create a database and fill it, under one reservation of its name.
+creating ::
+    DatabaseManager ->
+    Text ->
+    [Text] ->
+    (Text -> IO (Either WriteRefusal a)) ->
+    IO (Either WriteRefusal (NewDatabase a))
+creating manager newName asked fill = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
     case filter (`M.notMember` loadedDbs) depends of
-        _ | T.null slug -> pure (Left ("Invalid name (no usable characters): " <> newName))
-        missing@(_ : _) -> pure (Left ("Load " <> T.intercalate ", " missing <> " first: a database depends only on loaded ones"))
-        [] -> withReservedName manager slug (nameIsFree manager slug) $ \() -> loadCreated manager slug depends
+        _ | T.null slug -> refused ("Invalid name (no usable characters): " <> newName)
+        missing@(_ : _) -> refused ("Load " <> T.intercalate ", " missing <> " first: a database depends only on loaded ones")
+        [] -> withReservedName manager slug (first WriteFailed <$> nameIsFree manager slug) $ \() -> runExceptT $ do
+            (_, deps) <- ExceptT (first WriteFailed <$> loadCreated manager slug depends)
+            filled <- ExceptT (fill slug >>= either (\refusal -> Left refusal <$ discardDerived manager slug) (pure . Right))
+            -- Read again: what filled it left another value in the registry.
+            loaded <- ExceptT (maybe (Left (NotLoaded slug)) Right <$> getDatabase manager slug)
+            pure NewDatabase{ndDatabase = loaded, ndDependencies = deps, ndFilled = filled}
   where
+    refused :: Text -> IO (Either WriteRefusal b)
+    refused = pure . Left . WriteFailed
+
     slug :: Text
     slug = slugify newName
     depends :: [Text]
@@ -1063,7 +1107,18 @@ writeActivities ::
     WriteVerb ->
     [AuthoredActivity] ->
     IO (Either WriteRefusal WriteReport)
-writeActivities manager dbName origin stated verb authored =
+writeActivities manager dbName origin = writeThrough (mutateUploadedDatabase manager dbName origin) manager dbName
+
+-- | 'writeActivities', the change made by the function given: whether it reserves the name or its caller did is its affair.
+writeThrough ::
+    (NonEmpty Change -> IO (Either Text MutationOutcome)) ->
+    DatabaseManager ->
+    Text ->
+    Stated ->
+    WriteVerb ->
+    [AuthoredActivity] ->
+    IO (Either WriteRefusal WriteReport)
+writeThrough mutate manager dbName stated verb authored =
     judgeWrite manager dbName verb authored >>= either (pure . Left) commit
   where
     -- Everything 'judgeWrite' judged was a snapshot taken before the reservation;
@@ -1075,7 +1130,7 @@ writeActivities manager dbName origin stated verb authored =
     -- link. Identity minting is pure, so the keys cannot differ between the
     -- two runs.
     commit judged = do
-        outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (jwOperation judged)))
+        outcome <- mutate (pure (Change stated (jwOperation judged)))
         pure $ case outcome of
             Left err -> Left (WriteFailed err)
             Right done ->
