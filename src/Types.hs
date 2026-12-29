@@ -3096,6 +3096,15 @@ instance FromJSON AllocationProperty where
 instance ToSchema AllocationProperty where
     declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy Text)
 
+instance ToJSON BlockKey where
+    toJSON = toJSON . blockKeyText
+
+instance FromJSON BlockKey where
+    parseJSON raw = parseJSON raw >>= either (fail . T.unpack) pure . parseBlockKey
+
+instance ToSchema BlockKey where
+    declareNamedSchema _ = pure (NamedSchema (Just "BlockKey") (mempty & type_ ?~ OpenApiString & enum_ ?~ map toJSON blockKeys))
+
 {- | How the shares of a multi-output activity are decided. Maps to TOML field
 @allocation@ on a database entry.
 

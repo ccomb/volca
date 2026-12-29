@@ -11,6 +11,7 @@ module WholeProcessFixture (
     driedPulp,
     candy,
     beetFarm,
+    treatment,
     sugarFactory,
     kitchen,
     kitchenOf,

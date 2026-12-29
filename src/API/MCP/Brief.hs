@@ -64,14 +64,15 @@ without :: [Text] -> KeyMap Value -> KeyMap Value
 without keys o = foldr (KM.delete . fromText) o keys
 
 {- | A process as a list names it. The dataset block and the source's own type
-serve an edit; one product in the block, or all of it allocated to this one, is
-what a reader expects unless told otherwise.
+serve an edit; one product in the block, all of it allocated to this one, or a
+process that makes a product where others treat a waste, is what a reader
+expects unless told otherwise.
 -}
 briefProcess :: Value -> Value
-briefProcess = withoutEmpties . overObject (dropWhen "blockProducts" 1 . dropWhen "allocationPercent" 100 . without ["block", "nativeType"])
+briefProcess = withoutEmpties . overObject (dropWhen "blockProducts" (Number 1) . dropWhen "allocationPercent" (Number 100) . dropWhen "treatsWaste" (Bool False) . without ["block", "nativeType"])
   where
-    dropWhen :: Text -> Double -> KeyMap Value -> KeyMap Value
-    dropWhen key usual = KM.filterWithKey (\k v -> Key.toText k /= key || v /= toJSON usual)
+    dropWhen :: Text -> Value -> KeyMap Value -> KeyMap Value
+    dropWhen key usual = KM.filterWithKey (\k v -> Key.toText k /= key || v /= usual)
 
 -- | An answer listing processes under this key, each in its short form.
 briefProcesses :: Text -> Value -> Value

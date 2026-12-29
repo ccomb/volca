@@ -103,6 +103,7 @@ module Database.Author (
     nameChosen,
     isUsableAmount,
     lineSelector,
+    treatsWaste,
     inputSelector,
     selectorPredicate,
 
@@ -135,7 +136,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
-import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productName, resolveRow, rowActivity, undividable)
+import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productsNamed, resolveRow, rowActivity, undividable)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -2001,6 +2002,13 @@ supplierUnitOf db act
     produced = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
     anyRef = refUnitOf db act exchangeIsReference
 
+-- | Whether a line naming this process as its supplier hands it a waste to treat.
+treatsWaste :: Database -> Activity -> Bool
+treatsWaste db act = case supplierUnitOf db act of
+    TreatedIn _ -> True
+    ProducedIn _ -> False
+    NoReferenceUnit -> False
+
 {- | Where a resolved provider lives, and what a foreign one obliges the edited
 database to adopt.
 
@@ -2058,7 +2066,7 @@ wholeSupplier ctx provider = case listToMaybe [(db, row) | db <- contextDbs ctx,
                     <> ", which makes "
                     <> T.pack (show (length products))
                     <> " products: name one as the supplier: "
-                    <> T.intercalate ", " [productName (dbTechFlows db) (prProduct ref) <> " (" <> processRefText ref <> ")" | ref <- products]
+                    <> productsNamed (dbTechFlows db) products
 
 {- | The product flow the edited database has to gain before this exchange can
 be linked, if any.

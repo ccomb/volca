@@ -13,15 +13,22 @@ OS-assigned ephemeral port so parallel CI runners do not collide.
 module RoutesSpec (spec) where
 
 import Control.Concurrent (threadDelay)
+import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (SomeException, bracket, try)
 import Data.Aeson (Value (..), decode, object, (.=))
+import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as BS
+import Data.ByteString.Builder (toLazyByteString)
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isSpace)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.List (dropWhileEnd)
+import qualified Data.Map.Strict as M
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.Text.IO as TIO
+import qualified Data.UUID as UUID
 import Network.HTTP.Client (
     Manager,
     Response,
@@ -47,6 +54,8 @@ import Network.Socket (
     socketPort,
     tupleToHostAddress,
  )
+import qualified Network.Wai as Wai
+import qualified Network.Wai.Internal as Wai (Response (ResponseBuilder), ResponseReceived (..))
 import System.Directory (doesFileExist, getTemporaryDirectory, removeFile)
 import System.Environment (lookupEnv)
 import System.FilePath ((</>))
@@ -65,9 +74,21 @@ import System.Process (
  )
 import Test.Hspec
 
-import API.Routes (serviceErrorToServerError)
-import Servant.Server (errHTTPCode)
+import API.Routes (lcaAPI, lcaServer, serviceErrorToServerError)
+import App.Env (usageLookup)
+import Config (defaultConfig)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), initDatabaseManager)
+import FlowContributionSpec (sampleConfig)
+import FlowFactorsSpec (climate, envOf)
+import Method.Types (MethodCollection (..), noFlowUnits, noPackageFlows)
+import Servant.Server (errHTTPCode, serve)
 import Service (ServiceError (..))
+import SharedSolver (createSharedSolver)
+import System.IO.Temp (withSystemTempDirectory)
+import TestHelpers (withDataDirAt)
+import Types (AllocationProperty (..), BlockKey (..), Database (..), dbActivityCount, processRefText)
+import Usage (Lookup (..), ProcessKey (..), ProcessNaming (..))
+import WholeProcessFixture (driedPulp, factoryId, kitchen, molasses, sugarFactory, whiteSugar)
 
 -- | Resources owned for the lifetime of the spec, threaded via beforeAll.
 data Booted = Booted
@@ -181,6 +202,7 @@ doPost b path = do
 spec :: Spec
 spec = do
     errorMappingSpec
+    wholeProcessSpec
     integrationSpec
 
 {- | Pure regression guard for the ServiceError -> HTTP status contract. Lives
@@ -201,6 +223,51 @@ errorMappingSpec = describe "serviceErrorToServerError (HTTP status contract)" $
         errHTTPCode (serviceErrorToServerError (FlowNotFound "x")) `shouldBe` 404
     it "maps MatrixError to 422" $
         errHTTPCode (serviceErrorToServerError (MatrixError "x")) `shouldBe` 422
+
+-- | Served without a network: no request can write a whole process yet, so the database is put in place.
+wholeProcessSpec :: Spec
+wholeProcessSpec = describe "a process of several products" $ do
+    it "is read by the bare identifier of its activity" $ withKitchen $ \manager -> do
+        (status, body) <- asked manager []
+        status `shouldBe` 200
+        (at ["activity", "processId"] =<< decode body, at ["activity", "wholeProcess", "sharedBy"] =<< decode body)
+            `shouldBe` (Just (String (UUID.toText factoryId)), Just (String "price"))
+
+    it "has no score of its own, and names the products that have one" $ withKitchen $ \manager -> do
+        (status, body) <- asked manager ["impacts", "examined"]
+        status `shouldBe` 400
+        TE.decodeUtf8 (BL.toStrict body)
+            `shouldSatisfy` T.isInfixOf ("Sugar factory makes 3 products, and each has its own score: " <> T.intercalate ", " [name <> " (" <> processRefText ref <> ")" | (name, ref) <- [("white sugar", whiteSugar), ("molasses", molasses), ("dried pulp", driedPulp)]] <> ".")
+
+    it "is named in the usage log" $ withKitchen $ \manager ->
+        namingOf (usageLookup manager) "kitchen" (ProcessKey (UUID.toText factoryId))
+            `shouldReturn` Just ProcessNaming{pnActivityName = "Sugar factory", pnProductName = Nothing, pnLocation = "FR"}
+  where
+    at :: [Key] -> Value -> Maybe Value
+    at keys value = case (keys, value) of
+        ([], found) -> Just found
+        (key : rest, Object fields) -> KM.lookup key fields >>= at rest
+        (_ : _, _) -> Nothing
+
+    asked :: DatabaseManager -> [T.Text] -> IO (Int, BL.ByteString)
+    asked manager rest = do
+        answer <- newIORef Nothing
+        _ <- serve lcaAPI (lcaServer (envOf manager)) Wai.defaultRequest{Wai.pathInfo = ["api", "v1", "db", "kitchen", "activity", UUID.toText factoryId] <> rest} $ \response ->
+            Wai.ResponseReceived <$ writeIORef answer (Just response)
+        readIORef answer >>= \case
+            Just (Wai.ResponseBuilder status _ body) -> pure (statusCode status, toLazyByteString body)
+            _ -> fail "the engine answered with no plain body"
+
+-- | An engine holding the sugar factory and its neighbours, shared by price.
+withKitchen :: (DatabaseManager -> IO ()) -> IO ()
+withKitchen act = withSystemTempDirectory "volca-kitchen" $ \dir -> withDataDirAt dir $ do
+    manager <- initDatabaseManager defaultConfig NoCache
+    db <- either (fail . T.unpack) pure (kitchen (sugarFactory (By Price)))
+    solver <- createSharedSolver "kitchen" (dbTechnosphereTriples db) (fromIntegral (dbActivityCount db))
+    atomically $ do
+        modifyTVar' (dmLoadedDbs manager) (M.insert "kitchen" LoadedDatabase{ldDatabase = db, ldSharedSolver = solver, ldConfig = sampleConfig, ldSupplierMapping = Nothing})
+        modifyTVar' (dmLoadedMethods manager) (M.insert "examined" (MethodCollection [climate] [] [] noFlowUnits noPackageFlows))
+    act manager
 
 integrationSpec :: Spec
 integrationSpec

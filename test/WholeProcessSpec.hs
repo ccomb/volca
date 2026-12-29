@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | A whole process kept as written, and its products' processes divided from
@@ -9,21 +10,28 @@ the sugar takes 5.74 of the 6.67 kg of beet.
 -}
 module WholeProcessSpec (spec) where
 
+import API.MCP.Brief (briefProcesses)
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivitySummary (..), ExchangeWithUnit (..), SearchResults (..), WholeProcessAPI (..), toSelector)
 import Control.Monad (forM, forM_, void)
 import CrossDBRegionalLCIAFixture (mkUUID)
+import Data.Aeson (Value (..), parseJSON, withObject, (.:))
+import Data.Aeson.Types (parseEither)
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.UUID as UUID
+import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Database.Author (ResolvedInsert (..))
+import Database.Author (AuthorContext (..), EditedActivity (..), ExchangeEdit (..), ResolvedInsert (..), applyExchangeEdits)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
+import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), getActivityInfo, noExclusions, resolveScorable, searchActivities)
 import Test.Hspec
-import TestHelpers (loadSampleDatabase, mkActivity, mkTechFlow, reference, withinTolerance)
+import TestHelpers (loadSampleDatabase, mkActivity, mkTechFlow, reference, shippedGeographies, withinTolerance)
 import Types
 import UnitConversion (defaultUnitConfig)
 import WholeProcessFixture
@@ -186,6 +194,106 @@ spec = describe "WholeProcess" $ do
                 five = foldr alsoMaking (sugarFactory (By Price)) [candy, beetFarm]
             making (makingOnly [whiteSugar, molasses]) `shouldBe` ["Sugar factory makes white sugar and molasses: delete both, or change its products."]
             making five `shouldBe` ["Sugar factory makes candy, sugar beet, white sugar, molasses and dried pulp: delete the 5, or change its products."]
+
+    describe "read" $ do
+        it "reads the whole process by its activity, with the amounts as written" $ do
+            db <- opened (sugarFactory (By Price))
+            whole <- readAs (UUID.toText factoryId) db
+            pfaProcessId whole `shouldBe` UUID.toText factoryId
+            [exchangeAmount (ewuExchange line) | line <- pfaExchanges whole, ewuFlowName line == "sugar beet"] `shouldBe` [6.67]
+            [ewuTargetProcessId line | line <- pfaExchanges whole, ewuFlowName line == "sugar beet"] `shouldBe` [Just (processRefText beetFarm)]
+            map prsProductName (pfaAllProducts whole) `shouldBe` ["white sugar", "molasses", "dried pulp"]
+            map prsProcessId (pfaAllProducts whole) `shouldBe` map processRefText products
+            near [86.01, 6.66, 7.33] (map (fmap hundredths . prsAllocationPercent) (pfaAllProducts whole))
+            map prsAllocationBy (pfaAllProducts whole) `shouldBe` replicate 3 (Just Price)
+            wholeNamedBy whole `shouldBe` Just (UUID.toText factoryId, By Price)
+
+        it "lists its products in the order written" $ do
+            db <- opened (reordered [molasses, whiteSugar, driedPulp] (sugarFactory (By Price)))
+            forM_ [UUID.toText factoryId, processRefText driedPulp] $ \processId ->
+                map prsProductName . pfaAllProducts <$> readAs processId db `shouldReturn` ["molasses", "white sugar", "dried pulp"]
+
+        it "says of a product which whole process it comes from" $ do
+            db <- opened (sharedAt [70, 20, 10]){blKey = By Price}
+            sugar <- readAs (processRefText whiteSugar) db
+            near [5.737] [Just (exchangeAmount (ewuExchange line)) | line <- pfaExchanges sugar, ewuFlowName line == "sugar beet"]
+            wholeNamedBy sugar `shouldBe` Just (UUID.toText factoryId, By Price)
+
+        it "says when the shares were typed" $ do
+            db <- opened (sharedAt [70, 20, 10])
+            whole <- readAs (UUID.toText factoryId) db
+            wholeNamedBy whole `shouldBe` Just (UUID.toText factoryId, ByShares)
+            map (\made -> (prsAllocationPercent made, prsAllocationBy made)) (pfaAllProducts whole) `shouldBe` [(Just 70, Nothing), (Just 20, Nothing), (Just 10, Nothing)]
+
+        it "says nothing of the kind of a process read from a file" $ do
+            db <- opened (sugarFactory (By Price))
+            candied <- readAs (processRefText candy) db
+            wholeNamedBy candied `shouldBe` Nothing
+            sample <- loadSampleDatabase "SAMPLE.min3"
+            forM_ (V.toList (dbProcessIdTable sample)) $ \key ->
+                wholeNamedBy <$> readAs (processRefText (uncurry ProcessRef key)) sample `shouldReturn` Nothing
+
+        it "gives its lines the selectors that reach them" $ do
+            db <- opened (sugarFactory (By Price))
+            whole <- wholeOf db
+            lines' <- pfaExchanges <$> readAs (UUID.toText factoryId) db
+            [ewuFlowName line | line <- lines', isNothing (ewuSelector line)] `shouldBe` ["white sugar", "molasses", "dried pulp"]
+            let reached selector = eaMatched <$> applyExchangeEdits AuthorContext{acDb = db, acDeps = [], acUnitConfig = defaultUnitConfig} [RemoveExchange selector] whole
+            [either (Left . map T.unpack) (Right . reached) (toSelector selector) | Just selector <- map ewuSelector lines'] `shouldBe` replicate 4 (Right (Right [1]))
+
+        it "refuses the whole process a score" $ do
+            db <- opened (sugarFactory (By Price))
+            let made name ref = name <> " (" <> processRefText ref <> ")"
+            ambiguity (resolveScorable db (UUID.toText factoryId))
+                `shouldBe` Just ("Sugar factory makes 3 products, and each has its own score: " <> T.intercalate ", " (zipWith made ["white sugar", "molasses", "dried pulp"] products) <> ".")
+
+        it "keeps the refusal of an activity read from a file as several rows" $ do
+            let rows = M.fromList [((factoryId, prProduct ref), mkActivity "Sugar factory" [reference (prProduct ref)]) | ref <- products]
+            db <- built (kitchenOf (processesAlone rows))
+            ambiguity (resolveScorable db (UUID.toText factoryId))
+                `shouldBe` Just (UUID.toText factoryId <> " names an activity written as 3 processes, one per product it makes. Name one of them as activityUUID_productUUID.")
+            ambiguity (getActivityInfo db (UUID.toText factoryId)) `shouldBe` ambiguity (resolveScorable db (UUID.toText factoryId))
+
+        it "says in a search which process treats a waste" $ do
+            db <- opened (sugarFactory (By Price))
+            answer <- searchActivities shippedGeographies db everyProcess >>= either (fail . show) pure
+            found <- either fail pure (parseEither parseJSON answer)
+            [(prsProcessId row, prsTreatsWaste row) | row <- srResults found, prsProcessId row `elem` map processRefText [treatment, beetFarm, molasses]]
+                `shouldMatchList` [(processRefText treatment, Just True), (processRefText beetFarm, Just False), (processRefText molasses, Just False)]
+            -- A short answer says it of a treatment alone.
+            brief <- either fail pure (parseEither (withObject "answer" (.: "results")) (briefProcesses "results" answer))
+            [(M.lookup "processId" row, said) | row <- brief :: [M.Map Text Value], Just said <- [M.lookup "treatsWaste" row]] `shouldBe` [(Just (String (processRefText treatment)), Bool True)]
+
+-- | What the engine answers of the process this identifier names.
+readAs :: Text -> Database -> IO ActivityForAPI
+readAs processId db = either (fail . show) (either fail (pure . piActivity) . parseEither parseJSON) (getActivityInfo db processId)
+
+-- | What a refusal says of an identifier that names several processes.
+ambiguity :: Either ServiceError a -> Maybe Text
+ambiguity = \case
+    Left (AmbiguousActivity told) -> Just told
+    _ -> Nothing
+
+wholeNamedBy :: ActivityForAPI -> Maybe (Text, BlockKey)
+wholeNamedBy read' = (\whole -> (wpaProcessId whole, wpaSharedBy whole)) <$> pfaWholeProcess read'
+
+-- | A percentage as a table shows it.
+hundredths :: Double -> Double
+hundredths percent = fromIntegral (round (percent * 100) :: Int) / 100
+
+everyProcess :: SearchFilter
+everyProcess =
+    SearchFilter
+        { sfCore = ActivityFilterCore{afcName = Nothing, afcLocation = Nothing, afcProduct = Nothing, afcClassifications = [], afcExcluded = noExclusions, afcLimit = Nothing, afcOffset = Nothing, afcSort = Nothing, afcOrder = Forward}
+        , sfExactMatch = False
+        }
+
+-- | The whole process with its products written in this order.
+reordered :: [ProcessRef] -> Block -> Block
+reordered order block = block{blWhole = whole{activityLines = packExchanges ([ex | ref <- order, ex <- exchanges whole, exchangeFlowId ex == prProduct ref] <> filter (not . exchangeIsProductOutput) (exchanges whole))}}
+  where
+    whole :: Activity
+    whole = blWhole block
 
 products :: [ProcessRef]
 products = [whiteSugar, molasses, driedPulp]

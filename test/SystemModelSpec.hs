@@ -10,6 +10,7 @@ a block two rules take, is a refusal too.
 -}
 module SystemModelSpec (spec) where
 
+import Data.Bifunctor (first)
 import Data.Either (fromLeft, isRight)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -19,9 +20,11 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import Test.Hspec
 
-import Database.SystemModel (Resolution (..), Substituted (..), parseSystemModel, resolveModel)
+import Database.Block (Written (..), processesAlone)
+import Database.SystemModel (Resolution (..), Substituted (..), Traced (..), parseSystemModel, resolveModel, takenProcesses, traceOf)
 import TestHelpers (mkActivity, reference, techInput)
-import Types (Activity (..), AllocationProperty (..), Exchange (..), ModelParameter (..), ModelSubstitution (..), SystemModel (..), TechRole (..), ratioValue)
+import Types (Activity (..), AllocationProperty (..), BlockKey (..), DeclaredShare (..), Exchange (..), ModelParameter (..), ModelSubstitution (..), ProcessRef (..), ProductShare (..), SystemModel (..), TechRole (..), exchangeIsReference, exchanges, packExchanges, ratioValue)
+import WholeProcessFixture (beetFarm, candy, kitchenOf, neighbours, sugarFactory, whiteSugar)
 
 spec :: Spec
 spec = do
@@ -129,6 +132,20 @@ spec = do
         it "refuses a coproduct taken twice, or a block left with no product" $ do
             problems (substituting [(ref cheese 2, ref steel 9), (ref cheese 2, ref drink 10)]) `shouldSatisfy` isInfixOf "is taken by two substitutions"
             problems (substituting [(ref cheese 1, ref steel 9), (ref cheese 2, ref oven 1)]) `shouldSatisfy` isInfixOf "cheese has every product substituted"
+
+    describe "traceOf" $
+        it "does not trace to the parent a whole process written in a child" $ do
+            -- Beside the factory, a farm whose source declares a share is still traced.
+            let farm = (prActivity beetFarm, prProduct beetFarm)
+                ofBeet ex = if exchangeIsReference ex then ex{techShare = Just (ShareDeclared (DeclaredShare 40 Nothing Nothing))} else ex
+                around = M.adjust (\act -> act{activityLines = packExchanges (map ofBeet (exchanges act))}) farm neighbours
+            traced <- either (fail . T.unpack) pure $ do
+                above <- kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) around))
+                child <- kitchenOf Written{wrProcesses = around, wrBlocks = M.singleton (prActivity whiteSugar) (sugarFactory (By Price))}
+                chosen <- parseSystemModel (model ["default = \"price\""])
+                onParent <- first (T.intercalate "; " . NE.toList) (takenProcesses chosen above)
+                pure (traceOf onParent above child)
+            map trProcess traced `shouldBe` [farm]
   where
     refusal :: Text -> Text
     refusal = fromLeft "" . parseSystemModel

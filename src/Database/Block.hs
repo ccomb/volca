@@ -24,6 +24,7 @@ module Database.Block (
     partOfWhole,
     productKey,
     productName,
+    productsNamed,
     processName,
     listed,
     listedWith,
@@ -202,6 +203,10 @@ undividable unitConfig unitDB flows block = case lacking of
 
 productName :: TechFlowDB -> UUID -> Text
 productName flows product' = maybe (UUID.toText product') tfName (M.lookup product' flows)
+
+-- | Products a message offers to choose from, each with the identifier of its process.
+productsNamed :: TechFlowDB -> [ProcessRef] -> Text
+productsNamed flows products = T.intercalate ", " [productName flows (prProduct ref) <> " (" <> processRefText ref <> ")" | ref <- products]
 
 sharedBy :: UnitConfig -> UnitDB -> Block -> Allocating
 sharedBy unitConfig unitDB block = Allocating{alKey = key, alUnitConfig = unitConfig, alUnitDB = unitDB}

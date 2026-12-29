@@ -48,6 +48,7 @@ import Data.Either (lefts, partitionEithers)
 import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
+import Database.Block (resolveRow)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
 import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
@@ -1020,7 +1021,7 @@ noteToolCall dbManager note rpcReq resp
     heldIn :: Use -> Database -> Bool
     heldIn Use{useKind = kind, useProcess = ProcessKey pid} db = case kind of
         Scoring -> either (const False) (const True) (Service.resolveScorable db pid)
-        Reading -> resolves
+        Reading -> isJust (resolveRow db pid)
         Inventorying -> resolves
         Contributing -> resolves
         Comparing -> resolves

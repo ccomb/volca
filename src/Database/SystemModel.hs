@@ -589,12 +589,14 @@ stands. A block left whole is listed once, under its reference product.
 
 A process comes from a block when its activity is the block's and its product
 one of the block's: a process of one product under the same activity is not
-the block's.
+the block's. Nor is a product of a whole process written in the child, whose
+shares are its author's and not the model's.
 -}
 traceOf :: ModelOnParent -> Database -> Database -> [Traced]
 traceOf mop parent child =
     [ Traced{trProcess = k, trParent = parentKey k, trActivity = activityName act, trProduct = productName ref, trShare = share, trRule = rule, trParameters = moving}
     | (k, act) <- M.toList (sdbActivities simple)
+    , M.notMember (fst k) (dbBlocks child)
     , let moving = M.findWithDefault [] (parentKey k) parametered
     , ref <- take 1 (filter exchangeIsReference (nonPlainExchanges act))
     , Just (share, rule) <- [orParametered moving (ruled k act (exchangeDeclaredShare ref))]
