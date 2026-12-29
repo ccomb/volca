@@ -39,6 +39,7 @@ import Database.Author (
     FlowEdit (..),
     FlowRef (..),
     SpreadEdit (..),
+    oneProduct,
  )
 import GHC.Generics
 import SubstanceRegistry (CASNumber, Cas (..), casDefectText, readCas)
@@ -557,9 +558,7 @@ toAuthoredActivity amountFrom ai = case (partitionEithers [(\exchange -> Authore
                 { aaName = aiName ai
                 , aaLocation = aiLocation ai
                 , aaDescription = aiDescription ai
-                , aaProductName = aiProductName ai
-                , aaProductAmount = aiProductAmount ai
-                , aaProductUnit = aiProductUnit ai
+                , aaProducts = oneProduct (aiProductName ai) (aiProductAmount ai) (aiProductUnit ai)
                 , aaExchanges = exchanges
                 , aaEntries = stated
                 }

@@ -48,7 +48,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), oneProduct)
 import Database.Crate (CarriedOriginal (..), Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), WorkOrigin (..), openPackage, packageWork, saveCarried, saveWork, workCarries)
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
@@ -123,7 +123,6 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
-    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     CrossDBLink (..),
@@ -159,7 +158,7 @@ import Types (
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (kitchen, sameProcesses, sugarFactory)
+import WholeProcessFixture (perKilogram, sameProcesses, sugarMade, threeMade, writtenFactory)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -469,13 +468,24 @@ spec = describe "persisting an edit" $ do
                 mustLoad restarted "bakery"
                 loadedAs restarted "bakery" >>= sameProcesses whole
 
-        it "leave a whole process as it is when they change on a setup page opened from its cache" $
+        it "stay with a database whose whole process is deleted, after a restart from its journal too" $
             withWholeProcess $ \manager whole -> do
-                (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
-                (void <$> finalizeDatabase manager "bakery") `shouldReturn` Right ()
+                let consumers = [processRefText key | (key, act) <- zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable whole))) (V.toList (dbActivities whole)), activityName act `elem` ["porridge", "Sugar factory"]]
+                length consumers `shouldBe` 4
+                (void <$> deleteActivitiesInDB manager "bakery" noOrigin (deleteIds consumers)) `shouldReturn` Right ()
+                without <- loadedAs manager "bakery"
+                M.size (dbBlocks without) `shouldBe` 0
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses without
+
+        it "leave a whole process as it is when they change after a restart, which its setup page opens on once loaded" $
+            withWholeProcess $ \_ whole -> do
                 restarted <- initDatabaseManager defaultConfig UseCache
+                (void <$> getDatabaseSetupInfo restarted "bakery") `shouldReturn` Left (SetupNotLoaded "bakery")
+                forM_ ["granary", "bakery"] (mustLoad restarted)
                 (void <$> getDatabaseSetupInfo restarted "bakery") `shouldReturn` Right ()
-                (void <$> removeDependencyFromStaged restarted (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
+                (void <$> addDependencyToStaged restarted (DependencyEdit "bakery" "granary")) `shouldReturn` Right ()
                 (void <$> finalizeDatabase restarted "bakery") `shouldReturn` Right ()
                 loadedAs restarted "bakery" >>= sameProcesses whole
 
@@ -1083,6 +1093,54 @@ spec = describe "persisting an edit" $ do
                 createDatabase manager "lyocell" ["nowhere"] >>= (`shouldSatisfy` failsWith "Load nowhere first") . void
                 createDatabase manager "bakery" ["mill"] >>= (`shouldSatisfy` failsWith "already exists") . void
 
+    describe "a process of several products" $ do
+        let refusedIn manager verb activity = either refusalMessage (const "written") <$> writeActivities manager "study" noOrigin nothingStated verb [activity]
+            severalProducts = writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))
+            alone product' = writtenFactory (oneProduct product' 1 "kg")
+            withStudy act = withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "study" []) `shouldReturn` Right ()
+                act manager
+
+        it "answers the identifier of each product, and comes back from its journal" $
+            withStudy $ \manager -> do
+                keys <- writtenIn manager "study" [severalProducts]
+                length keys `shouldBe` 3
+                written <- loadedAs manager "study"
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "study"
+                loadedAs restarted "study" >>= sameProcesses written
+
+        it "is not written beside a process of the same name and place, nor one beside it" $ do
+            withStudy $ \manager -> do
+                void (writtenIn manager "study" [alone "white sugar"])
+                refusedIn manager CreateActivities severalProducts
+                    `shouldReturn` "Already in this database: Sugar factory (FR), which makes white sugar: change its products instead of writing it again"
+            withStudy $ \manager -> do
+                void (writtenIn manager "study" [severalProducts])
+                forM_ [alone "white sugar", alone "syrup", severalProducts] $ \again ->
+                    refusedIn manager CreateActivities again
+                        `shouldReturn` "Already in this database: Sugar factory (FR), which makes white sugar, molasses and dried pulp: change its products instead of writing it again"
+
+        it "is suggested, not required, when one product is written after another" $
+            withStudy $ \manager -> do
+                void (writtenIn manager "study" [alone "white sugar"])
+                second <- writeActivities manager "study" noOrigin nothingStated CreateActivities [alone "molasses"]
+                fmap wrWarnings (first refusalMessage second) `shouldBe` Right ["Sugar factory (FR) already makes white sugar: this is another process, with its own lines."]
+                length <$> processKeysOf manager "study" `shouldReturn` 2
+
+        it "is refused by a database that keeps such processes whole for its children" $
+            withStudy $ \manager -> do
+                atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = (ldConfig loaded){dcReading = FromFiles ReadWhole}}) "study")
+                refusedIn manager CreateActivities severalProducts
+                    `shouldReturn` "This database keeps its processes of several products whole, for its children to divide. Write this one in another database."
+                refusedIn manager CreateActivities (writtenFactory (OneProduct (perKilogram sugarMade))) `shouldReturn` "written"
+
+        it "does not replace a process of one product" $
+            withStudy $ \manager -> do
+                key <- head' <$> writtenIn manager "study" [alone "white sugar"]
+                refusedIn manager (ReplaceActivity key) severalProducts
+                    `shouldReturn` "A process is replaced by one of the same single product: change its products by an edit."
+
     describe "a database created with no dependency" $ do
         it "keeps a process of emissions alone across a restart, and stays with none" $
             withBakeryAndMill $ \_ manager -> do
@@ -1575,18 +1633,28 @@ withGranaryAndBakery act =
         writeUpload dataRoot "bakery" [] [datasetBuying 1 "bread" "kg" [("barley, output", 2)]]
         initDatabaseManager defaultConfig UseCache >>= act dataRoot
 
-{- | A granary, and a bakery holding a whole process in place of what its files
-say, both loaded, with the bakery as it stands.
+{- | A granary, and a bakery where a sugar factory was written, both loaded,
+with the bakery as it stands. The factory uses the lime of a kiln written with
+it, and porridge is made of its molasses.
 -}
 withWholeProcess :: (DatabaseManager -> Database -> IO ()) -> IO ()
 withWholeProcess act =
     withGranaryAndBakery $ \_ manager -> do
         forM_ ["granary", "bakery"] (mustLoad manager)
-        asRead <- loadedAs manager "bakery"
-        whole <- either (fail . T.unpack) pure (kitchen (sugarFactory (By Price)))
+        limed <- writtenIn manager "bakery" [kiln]
+        made <- writtenIn manager "bakery" [factoryUsing (head' limed)]
+        void (writtenIn manager "bakery" [porridge (made !! 1)])
+        whole <- loadedAs manager "bakery"
         M.size (dbBlocks whole) `shouldBe` 1
-        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldDatabase = whole{dbBuiltWith = dbBuiltWith asRead}}) "bakery")
         act manager whole
+
+-- | The factory, its prices per kilogram, using lime of this process.
+factoryUsing :: Text -> AuthoredActivity
+factoryUsing lime = (writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))){aaExchanges = [AuthoredLine (AuthoredTechInput lime 0.02 Nothing Nothing Nothing) FromCall]}
+
+-- | Write these processes, and say the identifiers they got.
+writtenIn :: DatabaseManager -> Text -> [AuthoredActivity] -> IO [Text]
+writtenIn manager name activities = writeActivities manager name noOrigin nothingStated CreateActivities activities >>= either (fail . T.unpack . refusalMessage) (pure . wrWritten)
 
 -- | A database as the engine holds it.
 loadedAs :: DatabaseManager -> Text -> IO Database
@@ -1655,7 +1723,7 @@ kiln :: AuthoredActivity
 kiln =
     (porridge "")
         { aaName = "kiln"
-        , aaProductName = "lime"
+        , aaProducts = oneProduct "lime" 1 "kg"
         , aaExchanges = [AuthoredLine (AuthoredBio (FlowByName "carbon dioxide, fossil" air "kg") Emission 0.7 Nothing Nothing Nothing) FromCall]
         }
 
@@ -1669,9 +1737,7 @@ porridge milled =
         { aaName = "porridge"
         , aaLocation = "FR"
         , aaDescription = []
-        , aaProductName = "porridge"
-        , aaProductAmount = 1
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "porridge" 1 "kg"
         , aaExchanges = [AuthoredLine (AuthoredTechInput milled 0.5 Nothing Nothing Nothing) FromCall]
         , aaEntries = []
         }
@@ -1815,7 +1881,7 @@ setCo2 co2 keys = case zipWith (\key amount -> (key, [SetAmount (SelectBiosphere
 opTarget :: JournalOp -> Maybe Text
 opTarget = \case
     Edited target _ -> Just target
-    Created _ _ -> Nothing
+    Created _ -> Nothing
     Replaced _ _ -> Nothing
     Deleted _ -> Nothing
     ParametersEdited _ -> Nothing

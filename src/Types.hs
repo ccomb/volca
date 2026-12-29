@@ -3142,12 +3142,21 @@ nobody asked for, carrying the name of the key they did ask for, is the silent
 misbehaviour this returns 'Left' to avoid.
 -}
 parseAllocationKey :: Text -> Either Text AllocationKey
-parseAllocationKey raw =
-    maybe (Left refusal) Right (lookup (T.toLower (T.strip raw)) table)
-  where
-    table :: [(Text, AllocationKey)]
-    table = [(allocationKeyText k, k) | k <- [Declared, ByProperty DryMass, ByProperty WetMass, ByProperty Price, Unallocated]]
+parseAllocationKey = parseWord [(allocationKeyText k, k) | k <- [Declared, ByProperty DryMass, ByProperty WetMass, ByProperty Price, Unallocated]]
 
+-- | The word for what a whole process is shared by, wherever one is written. Inverse of 'parseBlockKey'.
+blockKeyText :: BlockKey -> Text
+blockKeyText key = case key of
+    ByShares -> "shares"
+    By prop -> propertyName prop
+
+-- | What a word shares a whole process by, case-blind, with the words it could have been when it names nothing.
+parseBlockKey :: Text -> Either Text BlockKey
+parseBlockKey = parseWord [(blockKeyText k, k) | k <- [By Price, By WetMass, By DryMass, ByShares]]
+
+parseWord :: [(Text, a)] -> Text -> Either Text a
+parseWord table raw = maybe (Left refusal) Right (lookup (T.toLower (T.strip raw)) table)
+  where
     refusal :: Text
     refusal = "expected one of " <> T.intercalate " | " (map fst table) <> ", got: " <> raw
 

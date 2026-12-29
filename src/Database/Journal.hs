@@ -28,9 +28,15 @@ The file is @journal.jsonl@ in the database's upload directory, one JSON
 object per line:
 
 > {"v":1,"at":"2026-08-03T09:12:41Z","op":"create","activities":[…],"written":["8f3c…_a1b2…"]}
+> {"v":1,"at":"2026-08-03T09:13:20Z","op":"create","activities":[{…,"products":[…],"sharedBy":"price"}],"written":[["8f3c…_a1b2…","8f3c…_d3e4…"]]}
 > {"v":1,"at":"2026-08-03T09:14:02Z","op":"replace","target":"8f3c…_a1b2…","activity":{…}}
 > {"v":1,"at":"2026-08-03T09:15:30Z","op":"delete","targets":["3e7a…_c4d5…"]}
 > {"v":1,"at":"2026-08-03T09:16:08Z","op":"flows","edits":[{"flow":"5b0e…","cas":"7446-09-5","before":"0"}]}
+
+A process of one product with neither price nor mass is written with its
+@product@ and one identifier. Any other states its @products@, what shares it
+between them, and one identifier for each: an engine too old to know them finds
+no @product@ there and refuses the line.
 
 Two things guard the replay.
 
@@ -50,6 +56,7 @@ module Database.Journal (
     JournalEvent,
     Change (..),
     JournalOp (..),
+    CreatedProcess (..),
     EditLine (..),
     ParameterLine (..),
     FlowLine (..),
@@ -86,6 +93,7 @@ module Database.Journal (
     replayJournal,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Exception (SomeException, try)
 import Control.Monad (foldM)
 import Data.Aeson (
@@ -93,6 +101,8 @@ import Data.Aeson (
     Object,
     Value (Null),
     object,
+    parseJSON,
+    toJSON,
     withObject,
     (.!=),
     (.:),
@@ -129,20 +139,28 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
+    AuthoredProduct (..),
+    AuthoredProducts (..),
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
+    Minted (..),
     ResolvedInsert (..),
     SpreadEdit (..),
     WithIdentity (..),
     applyExchangeEdits,
+    authoredProducts,
+    sharedBy,
+    statedProducts,
     unitsAdded,
     unitsStated,
     validateRecorded,
     withStatedUnits,
     writtenHere,
  )
+import Database.Block (Row (..), mapRow)
 import Database.Rebuild (
     deleteActivitiesWith,
     insertActivities,
@@ -153,7 +171,7 @@ import Database.Rebuild (
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, validCas)
-import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), dbActivityCount, exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), blockKeyText, dbActivityCount, exchangeFlowIds, flowCasIn, flowSubcompartment, getActivity, locationCode, packExchanges, parseBlockKey, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
 import qualified Types
 import UnitConversion (UnitConfig)
 
@@ -341,14 +359,21 @@ filingTarget db flow place
     quoted :: Text -> Text
     quoted t = "\"" <> t <> "\""
 
+-- | An activity added, and the process ids it minted, one for each of its products in the order stated.
+data CreatedProcess = CreatedProcess
+    { cdActivity :: !AuthoredActivity
+    , cdWritten :: !(NonEmpty Text)
+    }
+    deriving (Eq, Show)
+
 {- | The ways a database changes. Each carries what the edit produced, so a
 replay can check that it still produces it: an identity for the operations
 that mint one, and the number of lines each selector matched for the one that
 edits an inventory in place.
 -}
 data JournalOp
-    = -- | Activities added, and the process ids they minted.
-      Created [AuthoredActivity] [Text]
+    = -- | Activities added.
+      Created [CreatedProcess]
     | {- | The process rewritten, and the description written over it. The
       target is the identity the new description has to keep.
       -}
@@ -525,7 +550,7 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
             first (Failure (fmap eNumbered edits)) (replaceActivities (acUnitConfig ctx) (concat inserts) withUnits)
     unitsOf :: JournalOp -> [Text]
     unitsOf = \case
-        Created activities _ -> concatMap unitsStated activities
+        Created created -> concatMap (unitsStated . cdActivity) created
         Replaced _ activity -> unitsStated activity
         Edited _ editLines -> unitsAdded (map elEdit editLines)
         Deleted _ -> []
@@ -576,7 +601,7 @@ runs = \case
     asEdit :: (Int, JournalOp) -> Maybe NumberedEdit
     asEdit numbered = case snd numbered of
         Edited target editLines -> Just (NumberedEdit numbered target editLines)
-        Created _ _ -> Nothing
+        Created _ -> Nothing
         Replaced _ _ -> Nothing
         Deleted _ -> Nothing
         ParametersEdited _ -> Nothing
@@ -586,21 +611,21 @@ runs = \case
 
 applyOne :: AuthorContext -> JournalOp -> Either Text Database
 applyOne ctx = \case
-    Created activities written -> do
-        -- Paired by rank: a list of another length is a drift the comparison reports.
-        resolved <- resolve (zipWith WithIdentity activities (map parseProcessRef written <> repeat Nothing))
-        let minted = map (processRefText . riKey) resolved
-        if minted == written
-            then insertActivities (acUnitConfig ctx) resolved (acDb ctx)
-            else Left (drift written minted)
+    Created created -> do
+        minted <- resolve [WithIdentity (cdActivity process) (traverse parseProcessRef (cdWritten process)) | process <- created]
+        let written = map cdWritten created
+            mints = map keysOf minted
+        if mints == written
+            then insertActivities (acUnitConfig ctx) (map miInsert minted) (acDb ctx)
+            else Left (drift (concatMap NE.toList written) (concatMap NE.toList mints))
     Replaced target activity -> do
-        resolved <- resolve [WithIdentity activity (parseProcessRef target)]
-        case map (processRefText . riKey) resolved of
-            [minted]
-                | minted == target -> do
+        minted <- resolve [WithIdentity activity (pure <$> parseProcessRef target)]
+        case concatMap (NE.toList . keysOf) minted of
+            [key]
+                | key == target -> do
                     pid <- resolveProcess (acDb ctx) target
                     let restate = applyEntries (aaEntries activity) . maybe id keepEntries (getActivity (acDb ctx) pid)
-                    replaceActivities (acUnitConfig ctx) [insert{riActivity = restate (riActivity insert)} | insert <- resolved] (acDb ctx)
+                    replaceActivities (acUnitConfig ctx) [insert{riRow = mapRow restate (riRow insert)} | insert <- map miInsert minted] (acDb ctx)
             others -> Left (drift [target] others)
     Deleted targets -> do
         pids <- traverse (resolveProcess (acDb ctx)) targets
@@ -627,11 +652,13 @@ applyOne ctx = \case
             refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
   where
+    keysOf :: Minted -> NonEmpty Text
+    keysOf = fmap processRefText . miProducts
     processes :: Database -> [(ProcessRef, Activity)]
     processes db = zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable db))) (V.toList (dbActivities db))
     restatedRow db (pid, act) = do
         key <- processKey db pid
-        pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+        pure ResolvedInsert{riRow = ProcessRow key act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
     resolve = bimap (T.intercalate "; ") fst . validateRecorded ctx
 
 {- | The database with the exchanges of each flow handed to the flow its line
@@ -662,7 +689,7 @@ refiled unitConfig db moves = do
     insertOf :: HandedOver -> Either Text ResolvedInsert
     insertOf (HandedOver pid act _) = do
         key <- processKey db pid
-        pure ResolvedInsert{riKey = key, riActivity = act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+        pure ResolvedInsert{riRow = ProcessRow key act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
 {- | The rows an edit writes: the edited activity, and its siblings when the
 edit changes what belongs to the activity rather than to one product.
@@ -684,8 +711,7 @@ editedInserts ctx target editLines = do
         then
             Right
                 ( ResolvedInsert
-                    { riKey = key
-                    , riActivity = eaActivity edited
+                    { riRow = ProcessRow key (eaActivity edited)
                     , riNewTechFlows = eaNewTechFlows edited
                     , riNewWasteFlows = eaNewWasteFlows edited
                     , riNewBioFlows = eaNewBioFlows edited
@@ -717,7 +743,7 @@ editedInserts ctx target editLines = do
         key <- processKey (acDb ctx) other
         act <- maybe (Left ("ProcessId out of range: " <> T.pack (show other))) Right (getActivity (acDb ctx) other)
         edited <- first (T.intercalate "; ") (applyExchangeEdits ctx shared act)
-        pure ResolvedInsert{riKey = key, riActivity = eaActivity edited, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+        pure ResolvedInsert{riRow = ProcessRow key (eaActivity edited), riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
 {- | The one failure a journal exists to make impossible to miss: the same
 description no longer minting the identity it was recorded under. Everything
@@ -754,7 +780,7 @@ matchDrift recorded matched =
 
 opName :: JournalOp -> Text
 opName = \case
-    Created _ _ -> "create"
+    Created _ -> "create"
     Replaced _ _ -> "replace"
     Deleted _ -> "delete"
     Edited _ _ -> "edit"
@@ -787,10 +813,10 @@ instance JournalVocabulary Change where
 
 databaseOpFields :: JournalOp -> [Pair]
 databaseOpFields = \case
-    Created activities written ->
-        [ "op" .= writeVerb "create" activities
-        , "activities" .= map activityJSON activities
-        , "written" .= written
+    Created created ->
+        [ "op" .= writeVerb "create" (map cdActivity created)
+        , "activities" .= map (activityJSON . cdActivity) created
+        , "written" .= map writtenJSON created
         ]
     Replaced target activity ->
         ["op" .= writeVerb "replace" [activity], "target" .= target, "activity" .= activityJSON activity]
@@ -817,7 +843,7 @@ databaseParseOp o =
     o .: "op" >>= \case
         verb
             | verb `elem` ["create" :: Text, "createDocumented"] ->
-                Created <$> (o .: "activities" >>= traverse parseActivity) <*> o .: "written"
+                parseCreated o
             | verb `elem` ["replace", "replaceDocumented"] ->
                 Replaced <$> o .: "target" <*> (o .: "activity" >>= parseActivity)
         "delete" ->
@@ -829,6 +855,24 @@ databaseParseOp o =
         "flows" ->
             FlowsEdited <$> (o .: "edits" >>= traverse parseFlowLine)
         other -> fail ("unknown journal operation: " <> T.unpack other)
+
+parseCreated :: Object -> Parser JournalOp
+parseCreated o = do
+    activities <- o .: "activities" >>= traverse parseActivity
+    written <- o .: "written" >>= traverse parseWritten
+    if length activities == length written
+        then pure (Created (zipWith CreatedProcess activities written))
+        else fail ("the line adds " <> show (length activities) <> " processes and gives the identifiers of " <> show (length written))
+
+-- | The identifiers of a created process: one on its own when the process states no more than its product.
+writtenJSON :: CreatedProcess -> Value
+writtenJSON (CreatedProcess activity written) = case (productAlone (aaProducts activity), written) of
+    (Just _, key :| []) -> toJSON key
+    (Just _, _ :| _ : _) -> toJSON written
+    (Nothing, _) -> toJSON written
+
+parseWritten :: Value -> Parser (NonEmpty Text)
+parseWritten v = (pure <$> parseJSON v) <|> parseJSON v
 
 {- | One edit, with the number of exchanges it matched when it was made. That
 count is what makes the edit checkable on replay: without it, a selector that
@@ -1035,25 +1079,68 @@ activityJSON a =
         [ "name" .= aaName a
         , "location" .= aaLocation a
         , "description" .= aaDescription a
-        , "product"
-            .= object
-                [ "name" .= aaProductName a
-                , "amount" .= aaProductAmount a
-                , "unit" .= aaProductUnit a
-                ]
         , "exchanges" .= map lineJSON (aaExchanges a)
         ]
+            <> productsJSON (aaProducts a)
             <> ["states" .= map (object . entryFields "kind") (aaEntries a) | not (null (aaEntries a))]
+
+-- | The product of a process that states nothing more, written as it was before a process could state more.
+productAlone :: AuthoredProducts -> Maybe AuthoredProduct
+productAlone = \case
+    OneProduct p@AuthoredProduct{apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing} -> Just p
+    OneProduct _ -> Nothing
+    SharedByShares _ -> Nothing
+    SharedByProperty _ _ -> Nothing
+
+productsJSON :: AuthoredProducts -> [Pair]
+productsJSON products = case productAlone products of
+    Just p -> ["product" .= object (measuredPairs p)]
+    Nothing ->
+        ("products" .= map productJSON (NE.toList (statedProducts products)))
+            : ["sharedBy" .= blockKeyText key | Just key <- [sharedBy products]]
+  where
+    measuredPairs :: AuthoredProduct -> [Pair]
+    measuredPairs p = ["name" .= apName p, "amount" .= apAmount p, "unit" .= apUnit p]
+
+    productJSON :: (AuthoredProduct, Maybe Double) -> Value
+    productJSON (p, share) =
+        object $
+            measuredPairs p
+                <> [valueKey Price .= object (["amount" .= aqAmount price, "unit" .= aqCurrency price] <> ["per" .= per | Just per <- [aqPer price]]) | Just price <- [apPrice p]]
+                <> [valueKey WetMass .= mass | Just mass <- [apWetMass p]]
+                <> [valueKey DryMass .= mass | Just mass <- [apDryMass p]]
+                <> ["share" .= percent | Just percent <- [share]]
+
+parseProducts :: Object -> Parser AuthoredProducts
+parseProducts o = do
+    products <- stated >>= traverse parseProduct
+    key <- o .:? "sharedBy" >>= traverse (readOr . parseBlockKey)
+    readOr (authoredProducts key products)
+  where
+    stated :: Parser [Value]
+    stated
+        | not (KM.member "products" o) = pure <$> o .: "product"
+        | KM.member "product" o = fail "a process states product or products, not both"
+        | otherwise = o .: "products"
+
+    readOr :: Either Text a -> Parser a
+    readOr = either (fail . T.unpack) pure
+
+    parseProduct :: Value -> Parser (AuthoredProduct, Maybe Double)
+    parseProduct = withObject "product" $ \p ->
+        (,)
+            <$> (AuthoredProduct <$> p .: "name" <*> p .: "amount" <*> p .: "unit" <*> (p .:? valueKey Price >>= traverse parsePrice) <*> p .:? valueKey WetMass <*> p .:? valueKey DryMass)
+            <*> p .:? "share"
+
+    parsePrice :: Value -> Parser AuthoredPrice
+    parsePrice = withObject "price" $ \p -> AuthoredPrice <$> p .: "amount" <*> p .: "unit" <*> p .:? "per"
 
 parseActivity :: Value -> Parser AuthoredActivity
 parseActivity = withObject "authored activity" $ \o -> do
-    prod <- o .: "product"
+    products <- parseProducts o
     name <- o .: "name"
     location <- o .: "location"
     description <- o .: "description"
-    productName <- prod .: "name"
-    productAmount <- prod .: "amount"
-    productUnit <- prod .: "unit"
     exchanges <- o .: "exchanges" >>= traverse parseLine
     entries <- o .:? "states" .!= [] >>= traverse parseStated
     pure
@@ -1061,9 +1148,7 @@ parseActivity = withObject "authored activity" $ \o -> do
             { aaName = name
             , aaLocation = location
             , aaDescription = description
-            , aaProductName = productName
-            , aaProductAmount = productAmount
-            , aaProductUnit = productUnit
+            , aaProducts = products
             , aaExchanges = exchanges
             , aaEntries = entries
             }

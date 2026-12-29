@@ -10,7 +10,7 @@ rather than quietly losing an edit.
 -}
 module JournalSpec (spec) where
 
-import Control.Monad (foldM, void)
+import Control.Monad (foldM, forM_, void)
 import Data.Aeson (Value, decodeStrict, toJSON)
 import qualified Data.Aeson as Aeson
 import qualified Data.Aeson.KeyMap as KM
@@ -31,29 +31,34 @@ import qualified Data.Vector as V
 import SubstanceRegistry (CASNumber, Cas (..), readCas)
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (casNumber)
+import TestHelpers (casNumber, createdAs, insertKey)
 
 import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (ActivityEntry, EntryKind (..), EntryText (..), readEntry)
 import Database.Author (
     ActivityText (..),
     AmountFrom (..),
+    AtLeastTwo (..),
     AuthorContext (..),
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredProduct (..),
+    AuthoredProducts (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
-    ResolvedInsert (..),
     SpreadEdit (..),
     authoredActivityUUID,
     authoredProductUUID,
     editingContext,
+    oneProduct,
+    productsOf,
     validateAuthored,
  )
 import Database.Journal (
     Change (..),
+    CreatedProcess (..),
     EditLine (..),
     Entry (..),
     FlowLine (..),
@@ -72,6 +77,7 @@ import Database.Journal (
     readJournal,
     replayJournal,
  )
+import Database.Rebuild (insertActivities)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -120,6 +126,7 @@ import Types (
     yearNumber,
  )
 import UnitConversion (buildFromCSV, defaultUnitConfig)
+import WholeProcessFixture (byShares, molassesMade, sameProcesses, sugarMade, threeMade, writtenFactory)
 
 rightOf :: Either Text a -> Maybe a
 rightOf = either (const Nothing) Just
@@ -137,8 +144,46 @@ spec = do
             -- A golden on names and nesting rather than on bytes: what has to
             -- stay stable is the vocabulary on disk, not the order aeson
             -- happens to serialize an object in.
-            Just (toJSON (event (Created [cheese] ["a_b"])))
+            Just (toJSON (event (Created [createdAs "a_b" cheese])))
                 `shouldBe` (decodeStrict expectedCreateJSON :: Maybe Value)
+
+        it "writes a process of one product as it always has" $
+            Aeson.encode (event (Created [createdAs "a_b" cheese{aaExchanges = [AuthoredLine usedOilOut FromCall]}]))
+                `shouldBe` "{\"activities\":[{\"description\":[\"An authored activity.\"],\"exchanges\":[{\"amount\":0.2,\"kind\":\"waste\",\"provider\":\"00000000-0000-0001-0000-000000000000_00000000-0000-0002-0000-000000000000\"}],\"location\":\"FR\",\"name\":\"cheese, at dairy\",\"product\":{\"amount\":1,\"name\":\"cheese\",\"unit\":\"kg\"}}],\"at\":\"2026-08-03T09:12:41Z\",\"op\":\"create\",\"v\":1,\"written\":[\"a_b\"]}"
+
+        it "writes the products, the key and their identifiers" $ do
+            let line = factoryLine (writtenFactory (SharedByProperty Price threeMade)){aaExchanges = [AuthoredLine usedOilOut FromCall]}
+            Just (toJSON line) `shouldBe` (decodeStrict expectedWholeJSON :: Maybe Value)
+
+        it "reads back what it writes" $ do
+            let weighed = sugarMade{apWetMass = Just (StatedAmount "kg" 1), apDryMass = Just (StatedAmount "kg" 0.99)}
+                lines' =
+                    map
+                        (factoryLine . writtenFactory)
+                        [ byShares 70 20 10
+                        , SharedByProperty Price threeMade
+                        , SharedByProperty Price (AtLeastTwo weighed molassesMade [])
+                        , SharedByProperty WetMass (AtLeastTwo weighed weighed{apName = "molasses", apPrice = Nothing} [])
+                        ]
+            map (decodeStrict . BL.toStrict . Aeson.encode) lines' `shouldBe` map Just lines'
+
+        it "writes a process of one product with its price under products, shared by nothing" $ do
+            let priced = event (Created [createdAs "f_s" (writtenFactory (OneProduct sugarMade))])
+                written = BL.toStrict (Aeson.encode priced)
+            decodeStrict written `shouldBe` Just priced
+            written `shouldSatisfy` BS.isInfixOf "\"products\":[{"
+            written `shouldSatisfy` not . BS.isInfixOf "sharedBy"
+            written `shouldSatisfy` not . BS.isInfixOf "\"product\":"
+
+        it "refuses a line whose processes and identifiers differ in number" $
+            withJournalFile
+                ["{\"v\":1,\"at\":\"now\",\"op\":\"create\",\"activities\":[{\"name\":\"a\",\"location\":\"FR\",\"description\":[],\"product\":{\"name\":\"a\",\"amount\":1,\"unit\":\"kg\"},\"exchanges\":[]}],\"written\":[\"a_b\",\"c_d\"]}", deleteLine]
+                (`shouldSatisfy` failsWith "the line adds 1 processes and gives the identifiers of 2")
+
+        it "refuses a process stating one product and several" $
+            withJournalFile
+                ["{\"v\":1,\"at\":\"now\",\"op\":\"create\",\"activities\":[{\"name\":\"a\",\"location\":\"FR\",\"product\":{\"name\":\"a\",\"amount\":1,\"unit\":\"kg\"},\"products\":[{\"name\":\"a\",\"amount\":1,\"unit\":\"kg\"}],\"exchanges\":[]}],\"written\":[\"a_b\"]}", deleteLine]
+                (`shouldSatisfy` failsWith "product or products, not both")
 
         it "writes the shape an inventory edit documents" $
             Just (toJSON (event editedInventory))
@@ -181,7 +226,7 @@ spec = do
             T.count "\"typed\":true" (TE.decodeUtf8 written) `shouldBe` 1
 
         it "marks a created line whose amount the person typed, and only that line" $ do
-            let created = event (Created [cheese{aaExchanges = [AuthoredLine usedOilOut TypedByPerson, AuthoredLine usedOilOut FromCall]}] ["a_b"])
+            let created = event (Created [createdAs "a_b" cheese{aaExchanges = [AuthoredLine usedOilOut TypedByPerson, AuthoredLine usedOilOut FromCall]}])
                 written = BL.toStrict (Aeson.encode created)
             decodeStrict written `shouldBe` Just created
             T.count "\"typed\":true" (TE.decodeUtf8 written) `shouldBe` 1
@@ -229,7 +274,7 @@ spec = do
 
     describe "Database.Journal (replay)" $ do
         it "applies a create" $
-            case replayJournal ctx [event (Created [cheese] [cheeseKey])] of
+            case replayJournal ctx [event (Created [createdAs cheeseKey cheese])] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> processKeys db `shouldBe` S.insert cheeseKey (processKeys fixture)
 
@@ -239,11 +284,11 @@ spec = do
             -- rather than minting a second one of the same unit.
             tonnes <- either (fail . T.unpack) pure (buildFromCSV "name,dimension,factor\nkg,mass,1.0\nt,mass,1000\ntonne,mass,1000\n")
             let withTonnes = ctx{acUnitConfig = tonnes}
-                perTonne = cheese{aaProductUnit = "t"}
-                tonneKey = either (const "the activity does not resolve") (\(rs, _) -> T.concat (map (processRefText . riKey) rs)) (validateAuthored withTonnes [perTonne])
+                perTonne = cheese{aaProducts = oneProduct "cheese" 1 "t"}
+                tonneKey = either (const "the activity does not resolve") (\(rs, _) -> T.concat (map (processRefText . insertKey) rs)) (validateAuthored withTonnes [perTonne])
                 addTonne = AuthoredTechInput{atiProvider = supplierPid, atiAmount = 0.5, atiUnit = Just "tonne", atiComment = Nothing, atiSpread = Nothing}
                 journal =
-                    [ event (Created [perTonne] [tonneKey])
+                    [ event (Created [createdAs tonneKey perTonne])
                     , event (Edited tonneKey [EditLine (AddExchange addTonne FromCall) 1 (Prior [])])
                     ]
             case replayJournal withTonnes journal of
@@ -259,24 +304,24 @@ spec = do
             -- "tonne" row, which answers "t" on replay; the identity the
             -- journal recorded must still be the one the process gets, and
             -- the second activity of the batch keeps its own.
-            let perTonne = cheese{aaProductUnit = "t"}
-                written = map (processRefText . riKey) (either (const []) fst (validateAuthored ctx{acUnitConfig = spellings} [perTonne, butter]))
+            let perTonne = cheese{aaProducts = oneProduct "cheese" 1 "t"}
+                written = map (processRefText . insertKey) (either (const []) fst (validateAuthored ctx{acUnitConfig = spellings} [perTonne, butter]))
                 later = editingContext spellings fixture [dependency{dbUnits = M.insert tonneUnitId (namedUnit tonneUnitId "tonne") (dbUnits dependency)}]
             length written `shouldBe` 2
-            case replayJournal later [event (Created [perTonne, butter] written)] of
+            case replayJournal later [event (Created (zipWith createdAs written [perTonne, butter]))] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> S.fromList written `S.isSubsetOf` processKeys db `shouldBe` True
 
         it "replays twins whose units are one unit spelt twice, and rewrites the second" $ do
             -- A database with rows "kg" and "kilogram" held two processes,
             -- one per row, before identities followed the unit. They stay two.
-            let twin = cheese{aaProductUnit = "kilogram"}
+            let twin = cheese{aaProducts = oneProduct "cheese" 1 "kilogram"}
                 withKilogram = fixture{dbUnits = M.insert kilogramUnitId (namedUnit kilogramUnitId "kilogram") (dbUnits fixture)}
-                twinKey = processRefText (ProcessRef (authoredActivityUUID (aaName twin) (aaLocation twin)) (authoredProductUUID (aaProductName twin) "kilogram"))
+                twinKey = processRefText (ProcessRef (authoredActivityUUID (aaName twin) (aaLocation twin)) (authoredProductUUID "cheese" "kilogram"))
                 journal =
-                    [ event (Created [cheese] [cheeseKey])
-                    , event (Created [twin] [twinKey])
-                    , event (Replaced twinKey twin{aaProductAmount = 2})
+                    [ event (Created [createdAs cheeseKey cheese])
+                    , event (Created [createdAs twinKey twin])
+                    , event (Replaced twinKey twin{aaProducts = oneProduct "cheese" 2 "kilogram"})
                     ]
             case replayJournal ctx{acDb = withKilogram, acUnitConfig = spellings} journal of
                 Left err -> expectationFailure ("replay: " <> show err)
@@ -286,34 +331,64 @@ spec = do
             -- The database has a "kilogram" row of its own, so the restatement
             -- would otherwise mint from that row a twin of the cheese per "kg".
             let withKilogram = fixture{dbUnits = M.insert kilogramUnitId (namedUnit kilogramUnitId "kilogram") (dbUnits fixture)}
-            withCheese <- either (fail . T.unpack) pure (replayJournal ctx{acDb = withKilogram} [event (Created [cheese] [cheeseKey])])
-            fmap (map (processRefText . riKey) . fst) (validateAuthored ctx{acDb = withCheese, acUnitConfig = spellings} [cheese{aaProductUnit = "kilogram"}])
+            withCheese <- either (fail . T.unpack) pure (replayJournal ctx{acDb = withKilogram} [event (Created [createdAs cheeseKey cheese])])
+            fmap (map (processRefText . insertKey) . fst) (validateAuthored ctx{acDb = withCheese, acUnitConfig = spellings} [cheese{aaProducts = oneProduct "cheese" 1 "kilogram"}])
                 `shouldBe` Right [cheeseKey]
 
         it "gives the same database every time it is replayed" $
-            let journal = [event (Created [cheese] [cheeseKey]), event (Replaced cheeseKey cheese{aaProductAmount = 2})]
+            let journal = [event (Created [createdAs cheeseKey cheese]), event (Replaced cheeseKey cheese{aaProducts = oneProduct "cheese" 2 "kg"})]
              in fmap processKeys (replayJournal ctx journal)
                     `shouldBe` fmap processKeys (replayJournal ctx journal)
 
         it "gives the same database with or without a source and a channel" $
-            let plain = event (Created [cheese] [cheeseKey])
+            let plain = event (Created [createdAs cheeseKey cheese])
                 cited = plain{jeVia = Just ThroughMcp, jeOp = (jeOp plain){changeStated = Stated Nothing (rightOf (sourceFrom "d" Nothing Nothing))}}
              in fmap processKeys (replayJournal ctx [cited])
                     `shouldBe` fmap processKeys (replayJournal ctx [plain])
 
         it "applies a delete, leaving the database it started from" $
-            case replayJournal ctx [event (Created [cheese] [cheeseKey]), event (Deleted [cheeseKey])] of
+            case replayJournal ctx [event (Created [createdAs cheeseKey cheese]), event (Deleted [cheeseKey])] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> processKeys db `shouldBe` processKeys fixture
 
         it "refuses an identity that no longer mints the same way" $
             -- The guard the whole file exists for: if minting ever moves, a
             -- replay must stop rather than land the activity somewhere else.
-            replayOutcome ctx [event (Created [cheese] ["8f3c-not-what-this-mints"])]
+            replayOutcome ctx [event (Created [createdAs "8f3c-not-what-this-mints" cheese])]
                 `shouldSatisfy` failsWith "now mints"
 
+        it "gives the same database by replay as by writing" $ do
+            let marketCtx = ctx{acUnitConfig = spellings}
+                factory = (writtenFactory (SharedByProperty Price threeMade)){aaExchanges = [AuthoredLine usedOilOut FromCall]}
+            resolved <- either (fail . show) (pure . fst) (validateAuthored marketCtx [factory])
+            live <- either (fail . T.unpack) pure (insertActivities spellings resolved fixture)
+            M.size (dbBlocks live) `shouldBe` 1
+            either (fail . T.unpack) (sameProcesses live) (replayJournal marketCtx [factoryLine factory])
+
+        it "refuses the identifier of any one product that no longer mints the same way" $ do
+            let marketCtx = ctx{acUnitConfig = spellings}
+                factory = writtenFactory (SharedByProperty Price threeMade)
+                replayedAs keys = replayOutcome marketCtx [event (Created [CreatedProcess factory keys])]
+            replayedAs (factoryKeys factory) `shouldBe` Right ()
+            forM_ [0, 1, 2] $ \rank ->
+                replayedAs (NE.zipWith (\i key -> if i == rank then "8f3c-not-what-this-mints" else key) (0 :| [1 :: Int ..]) (factoryKeys factory))
+                    `shouldSatisfy` failsWith "now mint"
+            replayedAs (NE.head (factoryKeys factory) :| []) `shouldSatisfy` failsWith "now mint"
+
+        it "replays two processes of one name and place written before" $ do
+            let whey = cheese{aaProducts = oneProduct "whey" 1 "kg"}
+                wheyKey = mintedKey fixture whey
+                journals =
+                    [ [event (Created [createdAs cheeseKey cheese, createdAs wheyKey whey])]
+                    , [event (Created [createdAs cheeseKey cheese]), event (Created [createdAs wheyKey whey])]
+                    ]
+            forM_ journals $ \journal -> do
+                db <- either (fail . T.unpack) pure (replayJournal ctx journal)
+                processKeys db `shouldBe` S.fromList [cheeseKey, wheyKey] <> processKeys fixture
+                M.size (dbBlocks db) `shouldBe` 0
+
         it "names the event that failed" $
-            replayOutcome ctx [event (Deleted [cheeseKey]), event (Created [cheese] [cheeseKey])]
+            replayOutcome ctx [event (Deleted [cheeseKey]), event (Created [createdAs cheeseKey cheese])]
                 `shouldSatisfy` failsWith "journal event 1 (delete)"
 
         it "refuses a delete that would leave no process read from elsewhere" $
@@ -420,7 +495,7 @@ spec = do
         it "files the flow of a replayed waste output as a waste flow" $
             -- The live edit files it there; a replay that filed it elsewhere
             -- would give back, after a restart, a database that cannot export.
-            case replayJournal ctx [event (Created [cheese{aaExchanges = [AuthoredLine usedOilOut FromCall]}] [cheeseKey])] of
+            case replayJournal ctx [event (Created [createdAs cheeseKey cheese{aaExchanges = [AuthoredLine usedOilOut FromCall]}])] of
                 Left err -> expectationFailure ("replay: " <> show err)
                 Right db -> M.member supplierProdId (dbWasteFlows db) `shouldBe` True
 
@@ -464,7 +539,7 @@ spec = do
         it "keeps what a process states about itself when it is rewritten" $
             case replayJournal
                 ctx
-                [ event (Created [cheese] [cheeseKey])
+                [ event (Created [createdAs cheeseKey cheese])
                 , event (edited cheeseKey [(stating Documentation "Technology" (Just "Pressed."), 1), (stating Classification "ISIC" (Just "1050"), 1), (stating Dates "created" (Just "2025-11-02"), 1), (stating Editions "validUntil" (Just "2030"), 1)])
                 , event (Replaced cheeseKey cheese{aaDescription = ["Rewritten."]})
                 ] of
@@ -479,7 +554,7 @@ spec = do
         it "replays a quality rating set criterion by criterion, one erased, and keeps it when the process is rewritten" $
             case replayJournal
                 ctx
-                [ event (Created [cheese] [cheeseKey])
+                [ event (Created [createdAs cheeseKey cheese])
                 , event (edited cheeseKey [(stating QualityRatings "inventoryValues.precision" (Just "2.0"), 1), (stating QualityRatings "inventoryValues.representativeness" (Just "3.5"), 1), (stating QualityRatings "includedDatasets.precision" (Just "not applicable"), 1)])
                 , event (edited cheeseKey [(stating QualityRatings "inventoryValues.precision" Nothing, 1)])
                 , event (Replaced cheeseKey cheese{aaDescription = ["Rewritten."]})
@@ -494,10 +569,10 @@ spec = do
                 op logged = case toJSON logged of
                     Aeson.Object fields -> KM.lookup "op" fields
                     _ -> Nothing
-            map (op . event) [Created [cheese] ["a_b"], Created [cheese, documented] ["a_b", "c_d"], Replaced "a_b" documented]
+            map (op . event) [Created [createdAs "a_b" cheese], Created [createdAs "a_b" cheese, createdAs "c_d" documented], Replaced "a_b" documented]
                 `shouldBe` map (Just . Aeson.String) ["create", "createDocumented", "replaceDocumented"]
-            map (Aeson.decode . Aeson.encode . event) [Created [documented] ["a_b"], Replaced "a_b" documented]
-                `shouldBe` map (Just . event) [Created [documented] ["a_b"], Replaced "a_b" documented]
+            map (Aeson.decode . Aeson.encode . event) [Created [createdAs "a_b" documented], Replaced "a_b" documented]
+                `shouldBe` map (Just . event) [Created [createdAs "a_b" documented], Replaced "a_b" documented]
 
         it "refuses a recorded entry that does not read" $
             (decodeStrict "{\"v\":1,\"at\":\"now\",\"op\":\"edit\",\"target\":\"a_b\",\"edits\":[{\"matched\":1,\"edit\":\"edition\",\"name\":\"referenceYear\",\"value\":\"20255\"}]}" :: Maybe JournalEvent)
@@ -516,7 +591,7 @@ spec = do
     describe "Database.Journal (edits of several activities)" $ do
         withCream <- runIO buildSiblingFixture
         let creamCtx = ctx{acDb = withCream}
-            created = Created [cheese, butter] [mintedKey withCream cheese, mintedKey withCream butter]
+            created = Created [createdAs (mintedKey withCream activity) activity | activity <- [cheese, butter]]
             -- The supplier's rename reaches its sibling, the cream row.
             supplierEdit = edited supplierPid [(SetText (ActivityName "milk production, corrected"), 1), (SetAmount (SelectBiosphere co2Id) 3 FromCall KeepSpread, 1)]
             dairyEdit activity amount = edited (mintedKey withCream activity) [(SetAmount (SelectBiosphere co2Id) amount FromCall KeepSpread, 1)]
@@ -545,6 +620,13 @@ spec = do
 
 event :: JournalOp -> JournalEvent
 event = Entry "2026-08-03T09:12:41Z" Nothing Nothing . Change nothingStated
+
+-- | The line adding the factory, its products under the identifiers a write gives them.
+factoryLine :: AuthoredActivity -> JournalEvent
+factoryLine factory = event (Created [CreatedProcess factory (factoryKeys factory)])
+
+factoryKeys :: AuthoredActivity -> NonEmpty Text
+factoryKeys factory = processRefText . ProcessRef (authoredActivityUUID (aaName factory) (aaLocation factory)) . (\p -> authoredProductUUID (apName p) (apUnit p)) <$> productsOf (aaProducts factory)
 
 -- | An inventory edit written before the amounts it replaced were kept.
 edited :: Text -> [(ExchangeEdit, Int)] -> JournalOp
@@ -586,7 +668,7 @@ depends on it fails on the assertion rather than here.
 -}
 mintedKey :: Database -> AuthoredActivity -> Text
 mintedKey db activity = case validateAuthored ctx [activity] of
-    Right ([resolved], _) -> processRefText (riKey resolved)
+    Right ([resolved], _) -> processRefText (insertKey resolved)
     Right _ -> "the fixture activity resolved to something other than one process"
     Left errs -> "the fixture activity does not resolve: " <> T.intercalate "; " errs
   where
@@ -615,9 +697,7 @@ cheese =
         , aaLocation = "FR"
         , aaDescription = ["An authored activity."]
         , aaEntries = []
-        , aaProductName = "cheese"
-        , aaProductAmount = 1.0
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "cheese" 1 "kg"
         , aaExchanges =
             map
                 (`AuthoredLine` FromCall)
@@ -653,7 +733,7 @@ cheese =
 
 -- | A second authored activity, so a run of edits can name several.
 butter :: AuthoredActivity
-butter = cheese{aaName = "butter, at dairy", aaProductName = "butter"}
+butter = cheese{aaName = "butter, at dairy", aaProducts = oneProduct "butter" 1 "kg"}
 
 -- | A biosphere line introducing a flow the fixture does not have.
 methane :: AuthoredExchange
@@ -720,10 +800,10 @@ wheatIn location amount =
 
 richEvents :: [JournalEvent]
 richEvents =
-    [ event (Created [cheese] ["a_b"])
+    [ event (Created [createdAs "a_b" cheese])
     , event (Replaced "a_b" cheese)
     , event (Deleted ["a_b", "c_d"])
-    , event (Created [cheese{aaExchanges = [AuthoredLine usedOilOut FromCall]}] ["a_b"])
+    , event (Created [createdAs "a_b" cheese{aaExchanges = [AuthoredLine usedOilOut FromCall]}])
     , event editedInventory
     , event unlinkedEdits
     , event retexted
@@ -917,6 +997,22 @@ expectedCreateJSON =
            \{\"kind\":\"biosphere\",\"flow\":{\"name\":\"Methane\",\"compartment\":\"air\",\
            \\"sub_compartment\":\"low population density\",\"unit\":\"kg\"},\
            \\"direction\":\"emission\",\"amount\":0.01,\"unit\":\"kg\"}]}]}"
+
+-- | A process of several products as it lands on disk.
+expectedWholeJSON :: BS.ByteString
+expectedWholeJSON =
+    "{\"v\":1,\"at\":\"2026-08-03T09:12:41Z\",\"op\":\"create\",\"activities\":[{\
+    \\"name\":\"Sugar factory\",\"location\":\"FR\",\"description\":[],\
+    \\"products\":[\
+    \{\"name\":\"white sugar\",\"amount\":1,\"unit\":\"kg\",\"price\":{\"amount\":595,\"unit\":\"EUR\",\"per\":\"t\"}},\
+    \{\"name\":\"molasses\",\"amount\":0.253,\"unit\":\"kg\",\"price\":{\"amount\":182,\"unit\":\"EUR\",\"per\":\"t\"}},\
+    \{\"name\":\"dried pulp\",\"amount\":0.373,\"unit\":\"kg\",\"price\":{\"amount\":136,\"unit\":\"EUR\",\"per\":\"t\"}}],\
+    \\"sharedBy\":\"price\",\
+    \\"exchanges\":[{\"kind\":\"waste\",\"provider\":\""
+        <> ascii supplierPid
+        <> "\",\"amount\":0.2}]}],\"written\":[["
+        <> BS.intercalate "," ["\"" <> ascii key <> "\"" | key <- NE.toList (factoryKeys (writtenFactory (SharedByProperty Price threeMade)))]
+        <> "]]}"
 
 {- | An inventory edit as it lands on disk. A selector's flow is a bare
 identifier where a written biosphere line nests an object, because a selector

@@ -48,6 +48,11 @@ module TestHelpers (
     wasteInput,
     drained,
     casNumber,
+
+    -- * Authored processes
+    createdAs,
+    insertKey,
+    insertActivity,
 ) where
 
 import API.Types (StreamedContent (..), SupplyChainResponse)
@@ -72,7 +77,10 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database (Geographies, buildDatabaseWithMatrices, readGeographies)
+import Database.Author (AuthoredActivity, ResolvedInsert (..))
+import Database.Block (Row (..), rowActivity)
 import Database.Cutoffs (gapIndexOf)
+import Database.Journal (CreatedProcess (..))
 import Database.Loader (loadDatabase)
 import Database.Manager (hierarchyFromGeographies)
 import qualified Database.Manager as DM
@@ -534,3 +542,16 @@ lostFrom sections db =
 -- | The CAS registry number a test means.
 casNumber :: Text -> CASNumber
 casNumber text = fromMaybe (error ("not a CAS number: " <> T.unpack text)) (validCas (readCas text))
+
+-- | A process of one product, created under this identifier.
+createdAs :: Text -> AuthoredActivity -> CreatedProcess
+createdAs key activity = CreatedProcess{cdActivity = activity, cdWritten = pure key}
+
+-- | The identity of a validated process of one product.
+insertKey :: ResolvedInsert -> ProcessRef
+insertKey insert = case riRow insert of
+    ProcessRow key _ -> key
+    WholeRow _ _ -> error "a whole process, where the example writes a process of one product"
+
+insertActivity :: ResolvedInsert -> Activity
+insertActivity = rowActivity . riRow

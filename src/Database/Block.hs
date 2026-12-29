@@ -11,6 +11,11 @@ takes a 'Written', and has to say what it does of the whole processes.
 module Database.Block (
     Written (..),
     writtenOf,
+    Row (..),
+    rowProducts,
+    rowActivity,
+    mapRow,
+    resolveRow,
     processesAlone,
     blockProducts,
     writtenRows,
@@ -19,6 +24,7 @@ module Database.Block (
     partOfWhole,
     productKey,
     productName,
+    processName,
     listed,
 ) where
 
@@ -60,6 +66,42 @@ writtenOf db =
 
 processesAlone :: M.Map (UUID, UUID) Activity -> Written
 processesAlone processes = Written{wrProcesses = processes, wrBlocks = M.empty}
+
+-- | What one statement writes, and what one identifier names: the process of one product, or a whole process.
+data Row
+    = ProcessRow !ProcessRef !Activity
+    | WholeRow !UUID !Block
+
+rowProducts :: Row -> [ProcessRef]
+rowProducts row = case row of
+    ProcessRow ref _ -> [ref]
+    WholeRow activity block -> blockProducts activity block
+
+rowActivity :: Row -> Activity
+rowActivity row = case row of
+    ProcessRow _ act -> act
+    WholeRow _ block -> blWhole block
+
+mapRow :: (Activity -> Activity) -> Row -> Row
+mapRow change row = case row of
+    ProcessRow ref act -> ProcessRow ref (change act)
+    WholeRow activity block -> WholeRow activity block{blWhole = change (blWhole block)}
+
+{- | What a process identifier names: the process of one product, or by its bare
+activity identifier a whole process, which has no product of its own to name it by.
+-}
+resolveRow :: Database -> Text -> Maybe Row
+resolveRow db query = case parseProcessRef query of
+    Just ref -> processRow =<< M.lookup (productKey ref) (dbProcessIdLookup db)
+    Nothing -> UUID.fromText query >>= named
+  where
+    named :: UUID -> Maybe Row
+    named activity = case M.lookup activity (dbBlocks db) of
+        Just block -> Just (WholeRow activity block)
+        Nothing -> processRow =<< findProcessIdByActivityUUID db activity
+
+    processRow :: ProcessId -> Maybe Row
+    processRow pid = ProcessRow <$> processIdToRef db pid <*> getActivity db pid
 
 -- | The products of a whole process, in the order written.
 blockProducts :: UUID -> Block -> [ProcessRef]
@@ -195,7 +237,7 @@ dividedProcesses unitConfig unitDB flows written = case beside <> refused of
         [] -> Left (wholeProcessName block <> " is a whole process that makes no product" <> atLeastTwo)
         [only] -> Left (wholeProcessName block <> " is a whole process that makes " <> productName flows (exchangeFlowId only) <> " alone" <> atLeastTwo)
         _ : _ : _ -> case undividable unitConfig unitDB flows block of
-            reasons@(_ : _) -> Left (wholeProcessName block <> " cannot be shared by " <> keyName (blKey block) <> ": " <> T.intercalate "; " reasons)
+            reasons@(_ : _) -> Left (wholeProcessName block <> " cannot be shared by " <> blockKeyText (blKey block) <> ": " <> T.intercalate "; " reasons)
             []
                 -- 'allocate' hands back whole what it cannot divide: a reason 'undividable' missed would lose the coproducts.
                 | S.fromList (map fst divisions) == S.fromList (map productKey (blockProducts activity block)) -> Right divisions
@@ -251,11 +293,9 @@ listed names = case unsnoc names of
     Just ([], only) -> only
     Just (others@(_ : _), final) -> T.intercalate ", " others <> " and " <> final
 
--- | A whole process as a person reads it, its name and its place.
 wholeProcessName :: Block -> Text
-wholeProcessName block = activityName (blWhole block) <> " (" <> activityLocation (blWhole block) <> ")"
+wholeProcessName = processName . blWhole
 
-keyName :: BlockKey -> Text
-keyName key = case key of
-    ByShares -> "shares"
-    By prop -> propertyName prop
+-- | A process as a person reads it, its name and its place.
+processName :: Activity -> Text
+processName act = activityName act <> " (" <> activityLocation act <> ")"

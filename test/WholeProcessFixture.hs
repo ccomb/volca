@@ -18,12 +18,22 @@ module WholeProcessFixture (
     lineAmount,
     sameProcesses,
     litre,
+
+    -- * The same factory, as an author states it
+    writtenFactory,
+    byShares,
+    threeMade,
+    sugarMade,
+    molassesMade,
+    pulpMade,
+    perKilogram,
 ) where
 
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
 import qualified Data.Map.Strict as M
 import Data.Store (encode)
 import Data.Text (Text)
+import Database.Author (AtLeastTwo (..), AuthoredActivity (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), SharedProduct (..))
 import Database.Block (Written (..))
 import Database.Rebuild (rebuildFromActivities)
 import SubstanceRegistry (Cas (..))
@@ -79,6 +89,28 @@ sugarFactory key =
             , techProperties = noProperties{epPrice = Just (StatedPrice (StatedAmount "EUR" price))}
             }
 
+writtenFactory :: AuthoredProducts -> AuthoredActivity
+writtenFactory products = AuthoredActivity{aaName = "Sugar factory", aaLocation = "FR", aaDescription = [], aaProducts = products, aaExchanges = [], aaEntries = []}
+
+threeMade :: AtLeastTwo AuthoredProduct
+threeMade = AtLeastTwo sugarMade molassesMade [pulpMade]
+
+byShares :: Double -> Double -> Double -> AuthoredProducts
+byShares sugar syrup pulp = SharedByShares (AtLeastTwo (SharedProduct sugarMade sugar) (SharedProduct molassesMade syrup) [SharedProduct pulpMade pulp])
+
+sugarMade, molassesMade, pulpMade :: AuthoredProduct
+sugarMade = madeAt "white sugar" 1 595
+molassesMade = madeAt "molasses" 0.253 182
+pulpMade = madeAt "dried pulp" 0.373 136
+
+-- | A product counted in kilograms, its price per tonne as a market gives it.
+madeAt :: Text -> Double -> Double -> AuthoredProduct
+madeAt name amount price = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Just (AuthoredPrice price "EUR" (Just "t")), apWetMass = Nothing, apDryMass = Nothing}
+
+-- | The product with its price per kilogram, for an engine whose units hold no tonne.
+perKilogram :: AuthoredProduct -> AuthoredProduct
+perKilogram p = p{apPrice = (\price -> price{aqAmount = aqAmount price / 1000, aqPer = Nothing}) <$> apPrice p}
+
 -- | A line saying where it buys by its link alone, with no place of its own.
 boughtFrom :: ProcessRef -> Double -> Exchange
 boughtFrom supplier amount = (techInput (prProduct supplier) amount){techActivityLinkId = Just (prActivity supplier), techSupplierClaim = ClaimById (prActivity supplier), techLocation = LocationNone}
@@ -102,7 +134,7 @@ neighbours :: M.Map (UUID, UUID) Activity
 neighbours =
     M.fromList
         [ (keyOf candy, mkActivity "Candy" [reference (prProduct candy), boughtFrom molasses 0.1])
-        , (keyOf beetFarm, mkActivity "Beet farm" [reference (prProduct beetFarm), emitted 0.05])
+        , (keyOf beetFarm, (mkActivity "Beet farm" [reference (prProduct beetFarm), emitted 0.05]){activityLocation = "DE"})
         , (keyOf boiler, mkActivity "Boiler" [(reference (prProduct boiler)){techUnitId = megajoule}, emitted 0.07])
         , (keyOf treatment, mkActivity "Wastewater plant" [(reference (prProduct treatment)){techRole = ReferenceInput, techUnitId = cubicMetre}, emitted 0.3])
         ]

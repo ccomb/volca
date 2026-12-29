@@ -39,7 +39,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 
 import API.Routes (batchedScoresFor, lcaAPI, lcaServer)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), FlowEdit (..), FlowRef (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), authoredBioFlowUUID)
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), FlowEdit (..), FlowRef (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), authoredBioFlowUUID, oneProduct)
 import Database.Edit (WriteVerb (..), createDatabase, editFlows, refusalMessage, writeActivities)
 import Database.Journal (nothingStated)
 import Database.Manager (AnnouncedFlow (..), Announcement (..), AnnouncementFailure (..), BuiltFrom (..), CollectionExplanation (..), CollectionName (..), CollectionReach (..), DatabaseManager (..), FlowFactors (..), LoadedDatabase (..), MethodExplanation (..), MethodReach (..), VersionedCache (..), announceFlows, flowFactors, getDatabase, getMergedUnitConfig, mapMethodToTablesCached, mkDepSolverLookup)
@@ -192,9 +192,7 @@ emitting place flow =
         { aaName = releaseOf flow
         , aaLocation = place
         , aaDescription = []
-        , aaProductName = "wheat grain"
-        , aaProductAmount = 1
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "wheat grain" 1 "kg"
         , aaExchanges = [AuthoredLine (AuthoredBio (FlowByName (nfName flow) (nfCompartment flow) (nfUnit flow)) Emission 2 (Just (nfUnit flow)) Nothing Nothing) FromCall]
         , aaEntries = []
         }

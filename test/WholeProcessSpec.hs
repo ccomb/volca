@@ -19,7 +19,7 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vector.Unboxed as U
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
+import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
 import Test.Hspec
@@ -126,7 +126,7 @@ spec = describe "WholeProcess" $ do
             db <- opened (sugarFactory (By Price))
             let mill = ProcessRef (mkUUID 105) (mkUUID 209)
                 flour = mkActivity "Mill" [reference (prProduct mill)]
-                row = ResolvedInsert{riKey = mill, riActivity = flour, riNewTechFlows = [mkTechFlow (prProduct mill) "flour"], riNewWasteFlows = [], riNewBioFlows = []}
+                row = ResolvedInsert{riRow = ProcessRow mill flour, riNewTechFlows = [mkTechFlow (prProduct mill) "flour"], riNewWasteFlows = [], riNewBioFlows = []}
             after <- built (insertActivities defaultUnitConfig [row] db)
             expected <- built (kitchenOf (writtenOf db){wrProcesses = M.insert (prActivity mill, prProduct mill) flour neighbours})
             M.keys (dbBlocks after) `shouldBe` [factoryId]
@@ -151,12 +151,12 @@ spec = describe "WholeProcess" $ do
             farm <- pidOf beetFarm db
             after <- built (deleteActivities [farm] db)
             whole <- wholeOf after
-            boughtOf beetFarm whole `shouldBe` [(Nothing, "FR")]
+            boughtOf beetFarm whole `shouldBe` [(Nothing, "DE")]
             lineAmount "sugar beet" whole `shouldBe` Just 6.67
             linksOf whole `shouldSatisfy` ((== 2) . length)
             forM_ products $ \ref -> do
                 piece <- processOf ref after
-                boughtOf beetFarm piece `shouldBe` [(Nothing, "FR")]
+                boughtOf beetFarm piece `shouldBe` [(Nothing, "DE")]
             amountsOf "sugar beet" after >>= near [5.737, 0.444, 0.489]
 
         it "deletes the whole process with its three products" $ do

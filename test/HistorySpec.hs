@@ -2,6 +2,7 @@
 
 module HistorySpec (spec) where
 
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -10,12 +11,13 @@ import Test.Hspec
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
+import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..), oneProduct)
 import Database.History
-import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Refiling (..), Stated (..), noteFrom, nothingStated)
+import Database.Journal (Change (..), CreatedProcess (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Refiling (..), Stated (..), noteFrom, nothingStated)
 import SubstanceRegistry (Cas (..), readCas, validCas)
-import TestHelpers (modelDividingBy)
+import TestHelpers (createdAs, modelDividingBy)
 import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
+import WholeProcessFixture (threeMade, writtenFactory)
 
 bread :: AuthoredActivity
 bread =
@@ -23,9 +25,7 @@ bread =
         { aaName = "bread"
         , aaLocation = "FR"
         , aaDescription = []
-        , aaProductName = "bread"
-        , aaProductAmount = 1
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "bread" 1 "kg"
         , aaExchanges = []
         , aaEntries = []
         }
@@ -40,7 +40,7 @@ history :: [HistoryLine]
 history =
     describeJournal
         (namerFor Nothing)
-        [ Entry "2026-10-01" Nothing Nothing (Change nothingStated (Created [bread] ["a_b"]))
+        [ Entry "2026-10-01" Nothing Nothing (Change nothingStated (Created [createdAs "a_b" bread]))
         , Entry "2026-10-02" (Just (Author "acc-1" "ana")) Nothing (Change (Stated (noteFrom "Measured on site") Nothing) (Edited "a_b" [EditLine (SetAmount (SelectBiosphere flowId) 3 FromCall KeepSpread) 1 (Prior [1.2]), EditLine (RemoveExchange (SelectInput "c_d")) 1 PriorUnknown, EditLine (SetProperty Price flowId (Just (StatedAmount "EUR2005" 0.42))) 1 (Prior []), EditLine (SetProperty Price flowId Nothing) 1 (Prior [])]))
         , Entry "2026-10-03" Nothing Nothing (Change nothingStated (ParametersEdited [ParameterLine "distance" (Just (value 90)) (Prior (Just (value 120))), ParameterLine "new" (Just (value 1)) (Prior Nothing)]))
         , Entry "2026-10-04" Nothing Nothing (Change nothingStated (Deleted ["a_b"]))
@@ -57,6 +57,11 @@ reportOf events =
 
 spec :: Spec
 spec = describe "Database.History" $ do
+    it "says what it makes and how it is shared" $ do
+        let created = CreatedProcess{cdActivity = writtenFactory (SharedByProperty Price threeMade), cdWritten = "f_s" :| ["f_m", "f_p"]}
+        concatMap hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [created]))])
+            `shouldBe` ["Sugar factory (FR), which makes white sugar, molasses and dried pulp, shared by price"]
+
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))
         take 3 (T.lines report) `shouldBe` ["# Changes to duvet", "", "Written in Volca from an empty database, change by change."]
@@ -131,7 +136,7 @@ spec = describe "Database.History" $ do
     it "lists the lines of a created process whose amount the person typed, and only those" $ do
         let flour = AuthoredLine (AuthoredTechInput "c_d" 0.42 Nothing Nothing Nothing) TypedByPerson
             water = AuthoredLine (AuthoredTechInput "e_f" 0.6 Nothing Nothing Nothing) FromCall
-        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [bread{aaExchanges = [flour, water]}] ["a_b"]))])
+        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [createdAs "a_b" bread{aaExchanges = [flour, water]}]))])
             `shouldBe` [["\"bread\" (FR), a_b", "\"bread\" (FR): input from \"c_d\", 0.42 (typed by the user)"]]
 
     it "reports each change with who made it when known, and its reason or that it was given none" $ do

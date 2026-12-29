@@ -22,6 +22,8 @@ module Database.History (
 
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (mapMaybe)
 import qualified Data.Set as S
@@ -38,14 +40,19 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredProduct (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
     SpreadEdit (..),
+    productsOf,
     resolveProcess,
+    sharedBy,
  )
+import Database.Block (listed)
 import Database.Journal (
     Change (..),
+    CreatedProcess (..),
     EditLine (..),
     FlowLine (..),
     JournalEvent,
@@ -74,6 +81,7 @@ import Types (
     SystemModel (..),
     TechnosphereFlow (..),
     WasteFlow (..),
+    blockKeyText,
     getActivity,
     locationCode,
     propertyName,
@@ -149,8 +157,8 @@ unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . auth
 
 describeOp :: Namer -> JournalOp -> (Text, [Text])
 describeOp namer = \case
-    Created activities pids ->
-        ("Added " <> counted (length activities) "process" "processes", concat (zipWith created activities pids))
+    Created processes ->
+        ("Added " <> counted (length processes) "process" "processes", concatMap created processes)
     Replaced target act ->
         ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"] <> map (describeEntry . entryText) (aaEntries act))
     Deleted pids ->
@@ -163,8 +171,9 @@ describeOp namer = \case
         ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
   where
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
-    created act pid =
-        (authoredTitle act <> ", " <> pid)
+    created :: CreatedProcess -> [Text]
+    created (CreatedProcess act pids) =
+        whatItMakes act pids
             : [authoredTitle act <> ": " <> authoredExchange namer (alExchange line) <> typedBy (alFrom line) | line <- aaExchanges act, alFrom line == TypedByPerson]
 
 describeEdit :: Namer -> EditLine -> Text
@@ -335,11 +344,20 @@ changesReport provenance carried =
             <> (if null (hlDetails line) then [] else "" : map ("- " <>) (hlDetails line))
     releaseTitle release = T.unwords ([releaseName release, releaseVersion release] <> maybe [] pure (releaseSystemModel release))
 
+-- | A created process with its identifier, or one of several products with what it makes and how it is shared.
+whatItMakes :: AuthoredActivity -> NonEmpty Text -> Text
+whatItMakes act pids = case sharedBy (aaProducts act) of
+    Nothing -> T.intercalate ", " (authoredTitle act : NE.toList pids)
+    Just key -> placed (aaName act) (aaLocation act) <> ", which makes " <> listed (map apName (NE.toList (productsOf (aaProducts act)))) <> ", shared by " <> blockKeyText key
+
 authoredTitle :: AuthoredActivity -> Text
 authoredTitle act = titled (aaName act) (aaLocation act)
 
 titled :: Text -> Text -> Text
-titled name location = quoted name <> if T.null location then "" else " (" <> location <> ")"
+titled = placed . quoted
+
+placed :: Text -> Text -> Text
+placed what location = what <> if T.null location then "" else " (" <> location <> ")"
 
 quoted :: Text -> Text
 quoted text = "\"" <> text <> "\""

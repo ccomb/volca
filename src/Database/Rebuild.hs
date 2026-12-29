@@ -47,7 +47,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Written (..), blockProducts, dividedProcesses, partOfWhole, productKey, writtenOf, writtenRows)
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, productKey, rowProducts, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -296,7 +296,7 @@ applyResolved intent unitConfig inserts db
     | null inserts = Right db
     | otherwise = do
         let existing = writtenOf db
-        checkKeys intent (writtenRows existing) (map riKey inserts)
+        checkKeys intent (writtenRows existing) (concatMap rowProducts rows)
         rebuildFromActivities
             unitConfig
             db
@@ -304,8 +304,14 @@ applyResolved intent unitConfig inserts db
                 , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
                 , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
                 }
-            existing{wrProcesses = M.union (M.fromList [(productKey (riKey i), riActivity i) | i <- inserts]) (wrProcesses existing)}
+            Written
+                { wrProcesses = M.union (M.fromList [(productKey ref, act) | ProcessRow ref act <- rows]) (wrProcesses existing)
+                , wrBlocks = M.union (M.fromList [(activity, block) | WholeRow activity block <- rows]) (wrBlocks existing)
+                }
   where
+    rows :: [Row]
+    rows = map riRow inserts
+
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 
 {- | Refuse a batch whose keys contradict the intent, naming every offending
