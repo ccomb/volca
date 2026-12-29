@@ -36,7 +36,6 @@ module Database.Edit (
     Intake (..),
     importRefusalText,
     importWork,
-    dependsOf,
     deriveDatabase,
     Derivation (..),
     derivationOf,
@@ -275,16 +274,8 @@ nameIsFree manager slug = do
             then Left ("Database already exists: " <> slug)
             else Right ()
 
-{- | The databases a created one depends on, at least one: without a database
-to take its suppliers from, a process written there could take no input.
--}
-dependsOf :: [Text] -> Either Text (NonEmpty Text)
-dependsOf names =
-    maybe (Left "name at least one loaded database in depends: the processes written here take their suppliers from it") Right $
-        NE.nonEmpty (filter (not . T.null . T.strip) names)
-
 {- | Create an empty database of one's own under @newName@, for an author to
-write processes into, their suppliers taken from @depends@.
+write processes into, their suppliers taken from @depends@ and from itself.
 
 It has no file: its home holds a @meta.toml@ saying it is read from its
 journal, and the journal its writes fill. It is loaded the way a restart
@@ -292,36 +283,47 @@ loads it, so the two cannot disagree. Every dependency must be loaded
 already: a database links only to what is in memory, and a load of several
 minutes is not something a create should start unasked.
 -}
-createDatabase :: DatabaseManager -> Text -> NonEmpty Text -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
-createDatabase manager newName depends = do
+createDatabase :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
+createDatabase manager newName asked = do
     loadedDbs <- readTVarIO (dmLoadedDbs manager)
-    case filter (`M.notMember` loadedDbs) (NE.toList depends) of
+    case filter (`M.notMember` loadedDbs) depends of
         _ | T.null slug -> pure (Left ("Invalid name (no usable characters): " <> newName))
         missing@(_ : _) -> pure (Left ("Load " <> T.intercalate ", " missing <> " first: a database depends only on loaded ones"))
         [] -> withReservedName manager slug (nameIsFree manager slug) $ \() -> loadCreated manager slug depends
   where
     slug :: Text
     slug = slugify newName
+    depends :: [Text]
+    depends = filter (not . T.null . T.strip) asked
 
 {- | Give the created database its home, register it and load it, or take
 everything back when the load refuses it.
 -}
-loadCreated :: DatabaseManager -> Text -> NonEmpty Text -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
+loadCreated :: DatabaseManager -> Text -> [Text] -> IO (Either Text (LoadedDatabase, [DepLoadResult]))
 loadCreated manager slug depends =
     recordCreated slug depends >>= \case
         Left err -> pure (Left err)
-        Right config -> do
-            -- Its dependencies are the ones its meta.toml declares, which a
-            -- restart reads back: nothing more to keep for them.
+        Right recorded -> do
+            -- An empty list in meta.toml reads as not settled, which links to
+            -- every database loaded beside it: that there is none is kept apart.
+            let none = Settled Clicked []
+                config = if null depends then recorded{dcDepends = none} else recorded
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
+            when (null depends) $
+                keepDependencies manager slug none
             loadDatabase manager slug >>= \case
                 Left err -> Left err <$ discardDerived manager slug
                 Right result -> pure (Right result)
 
+-- | Keep the dependencies of a database for the next start; a failure is said in the log, since they hold until then.
+keepDependencies :: DatabaseManager -> Text -> Dependencies -> IO ()
+keepDependencies manager slug =
+    recordDependencies manager slug >=> either (reportProgress Warning . T.unpack . (("the dependencies of " <> slug <> " hold until the restart only: ") <>)) pure
+
 {- | Write the created database's home, and the config a restart reads back
 from it, so the database is the same before and after one.
 -}
-recordCreated :: Text -> NonEmpty Text -> IO (Either Text DatabaseConfig)
+recordCreated :: Text -> [Text] -> IO (Either Text DatabaseConfig)
 recordCreated slug depends = inNewHome slug $ \home -> do
     added <- addedNow
     let meta =
@@ -331,7 +333,7 @@ recordCreated slug depends = inNewHome slug $ \home -> do
                 , UploadedDB.umDescription = Nothing
                 , UploadedDB.umFormat = UnknownFormat
                 , UploadedDB.umDataPath = "."
-                , UploadedDB.umDepends = NE.toList depends
+                , UploadedDB.umDepends = depends
                 , UploadedDB.umSource = Nothing
                 , UploadedDB.umReading = FromJournal
                 , UploadedDB.umBuiltIn = Nothing
@@ -484,8 +486,7 @@ importWork manager Naming{nmName = newName, nmDescription = description} intake 
             mapM_ (\o -> modifyTVar' (dmAvailableDbs manager) (M.insert (dcName o) o)) original
             modifyTVar' (dmAvailableDbs manager) (M.insert slug config)
         -- It links where the package said, after a restart too: one written on no database links to none.
-        recordDependencies manager slug (dcDepends config)
-            >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+        keepDependencies manager slug (dcDepends config)
         pure Imported{imName = slug, imArrival = arrival, imOriginal = dcName <$> original}
 
     -- The original's files, as the package carries them, made a database of their own: its dependencies left to choose, as an upload's are.
@@ -725,8 +726,7 @@ loadDerived manager slug srcConfig derivation = do
             atomically $ modifyTVar' (dmAvailableDbs manager) (M.insert slug derivedConfig)
             -- It links where its source does, after a restart too: a source
             -- left with no dependency on its setup page leaves it none.
-            recordDependencies manager slug (dcDepends derivedConfig)
-                >>= either (reportProgress Warning . T.unpack . ("the dependencies of " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+            keepDependencies manager slug (dcDepends derivedConfig)
             loadDatabase manager slug >>= \case
                 Left err -> Left err <$ discardDerived manager slug
                 Right (loaded, deps) -> do
@@ -921,8 +921,7 @@ registerCopy manager slug loaded = do
             clearMethodMappingCacheForDb manager slug
             -- The copy links where its source does, after a restart too: a
             -- source left with no dependency on its setup page keeps none.
-            recordDependencies manager slug (dcDepends newConfig)
-                >>= either (reportProgress Warning . T.unpack . ("the dependencies of the copy " <>) . (slug <>) . (" hold until the restart only: " <>)) pure
+            keepDependencies manager slug (dcDepends newConfig)
             pure (Right copied)
 
 {- | Give the copy a home: a directory of its own holding the @meta.toml@ that
@@ -1571,9 +1570,9 @@ body that mints elsewhere would silently become a second row.
 -}
 presenceRefusal :: Database -> WriteVerb -> [ResolvedInsert] -> Maybe WriteRefusal
 presenceRefusal db verb resolved = case verb of
-    CreateActivities -> case filter present keys of
+    CreateActivities -> case filter (present . riKey) resolved of
         [] -> Nothing
-        clashes -> Just (AlreadyPresent (map processRefText clashes))
+        clashes -> Just (AlreadyPresent (map named clashes))
     -- The mismatch is checked before presence on purpose: a body that mints
     -- elsewhere describes a process the database may well not have, and
     -- answering "no such activity" would send the author looking for the wrong
@@ -1596,6 +1595,9 @@ presenceRefusal db verb resolved = case verb of
     keys = map riKey resolved
     present :: ProcessRef -> Bool
     present key = M.member (prActivity key, prProduct key) (dbProcessIdLookup db)
+    named :: ResolvedInsert -> Text
+    named ResolvedInsert{riKey = key, riActivity = act} =
+        activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")"
 
 {- | The PUT target in the currency 'processRefText' speaks. A process is addressed
 by the canonical @activityUUID_productUUID@ pair, or by the bare activity UUID
@@ -1622,9 +1624,11 @@ refusalMessage = \case
             <> " is a database this engine reads from its configuration, so it is shared\
                \ background data rather than yours to write. Copy it, or upload a database\
                \ of your own, and work there; new processes can also go in an empty\
-               \ database of your own that depends on it."
+               \ database of your own, depending on this one if they take suppliers\
+               \ from it."
     Malformed errs -> T.intercalate "\n" errs
-    AlreadyPresent keys -> "Already in this database: " <> T.intercalate ", " keys
+    -- A semicolon parts them: a process's name may hold a comma.
+    AlreadyPresent processes -> "Already in this database: " <> T.intercalate "; " processes
     NotPresent keys -> "Not in this database: " <> T.intercalate ", " keys
     WriteFailed err -> err
 

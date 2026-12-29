@@ -172,13 +172,15 @@ writingSpec = describe "writing activities over HTTP" $ do
 
     it "answers 409 when the batch would write over a row that already exists" $
         withWritableDb $ \env -> do
-            _ <- create env "authored" [cheese]
-            res <- create env "authored" [cheese]
+            let cream = cheese{aiName = "cream, at dairy", aiProductName = "cream"}
+                named ai = T.unpack (aiName ai <> " {" <> aiLocation ai <> "} (" <> keyOf ai <> ")")
+            _ <- create env "authored" [cheese, cream]
+            res <- create env "authored" [cheese, cream]
             case res of
                 Right _ -> expectationFailure "expected the second write to conflict"
                 Left err -> do
                     errHTTPCode err `shouldBe` 409
-                    bodyOf err `shouldSatisfy` isInfixOf "Already in this database"
+                    bodyOf err `shouldBe` "Already in this database: " <> named cheese <> "; " <> named cream
 
     it "answers 404 when rewriting an activity the database does not hold" $
         withWritableDb $ \env -> do

@@ -584,6 +584,19 @@ spec = describe "MCP database load/unload tools" $ do
             resp <- callOnSampleWith "search_activities" [("limit", Null), ("name", Null)]
             isError resp `shouldBe` False
 
+    describe "the databases a created one depends on" $ do
+        let asked depends = callOnSampleWith "create_database" (("new_name", String "mine") : depends)
+
+        it "may be none, blank names aside" $
+            withScratchDataDir $ do
+                resp <- asked [("depends", toJSON [String " "])]
+                (isError resp, jsonField "depends" resp) `shouldBe` (False, Just (toJSON ([] :: [Text])))
+
+        it "must be sent all the same" $
+            forM_ [[], [("depends", Null)]] $ \unsent -> do
+                resp <- asked unsent
+                (isError resp, resultText resp) `shouldBe` (True, Just "Missing required parameter: depends")
+
     it "refuses the values of a classification system no process has" $ do
         resp <- callOnSampleWith "list_classifications" [("system", String "No such system")]
         isError resp `shouldBe` True

@@ -428,7 +428,7 @@ data DeriveRequest = DeriveRequest
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped DeriveRequest)
 
 {- | What an empty database of one's own is created with: the loaded
-databases its processes take their suppliers from (@depends@), at least one.
+databases its processes take their suppliers from (@depends@), possibly none.
 -}
 newtype CreateRequest = CreateRequest
     { crDepends :: [Text]

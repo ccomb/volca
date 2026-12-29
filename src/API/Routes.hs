@@ -2374,7 +2374,10 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 164: @new-flows/factors@, what the loaded collections would make of
+(revision 165: the @flowUnit@ each row of a collection's flows carries, the
+flow named exactly as asked first in that list, and a database created with an
+empty @depends@, which an older engine refuses;
+revision 164: @new-flows/factors@, what the loaded collections would make of
 emissions no line holds yet;
 revision 163: @setComments@ on the edit of a process, the comment of a line
 already there, and the @commentsSet@ its answer gives;
@@ -2780,7 +2783,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 164
+currentWireVersion = 165
 
 getVersion :: AppM Value
 getVersion = do

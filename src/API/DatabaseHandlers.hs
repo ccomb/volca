@@ -284,7 +284,6 @@ import Database.Edit (
     databaseHistory,
     databaseProvenance,
     deleteActivitiesInDB,
-    dependsOf,
     derivationOf,
     deriveDatabase,
     editActivities,
@@ -808,18 +807,17 @@ deriveDatabaseHandler dbName newName request = do
     badRequest err = throwError err400{errBody = BSL.fromStrict (T.encodeUtf8 err)}
 
 {- | Create an empty database of one's own under @newName@, its suppliers taken
-from the loaded databases @depends@ names. It answers as a load does, and
+from the loaded databases @depends@ names, if any. It answers as a load does, and
 spends both budgets as a copy does: what comes out is another loaded database
 of the user's own.
 -}
 createDatabaseHandler :: Text -> CreateRequest -> AppM LoadDatabaseResponse
 createDatabaseHandler newName request = do
     guardMutation
-    depends <- either (failWith err400) pure (dependsOf (crDepends request))
     dbManager <- asks aeDbManager
     hostingConfig <- asks aeHostingConfig
     liftIO (copyQuotaRefusal dbManager hostingConfig) >>= mapM_ (failWith err403)
-    (loadedDb, depResults) <- ioEither400 (createDatabase dbManager newName depends)
+    (loadedDb, depResults) <- ioEither400 (createDatabase dbManager newName (crDepends request))
     status <- liftIO (loadedStatus dbManager loadedDb)
     pure (LoadSucceeded status depResults)
 

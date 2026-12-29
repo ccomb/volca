@@ -535,7 +535,8 @@ data ScoreAPI = ScoreAPI
     deriving (ToJSON, ToSchema) via (Stripped ScoreAPI)
 
 {- | A flow a collection characterizes, once per direction and compartment.
-Ordered by name, then compartment: the order a list of them is read in.
+Ordered by name, then compartment: how a search lists the names that answer it
+equally well.
 -}
 data MethodFlowAPI = MethodFlowAPI
     { mflName :: Text
@@ -544,6 +545,9 @@ data MethodFlowAPI = MethodFlowAPI
     , mflDirection :: FlowDirection
     , mflCas :: Maybe Text
     , mflUnit :: Text
+    -- ^ The unit of the factor, which a new factor copies.
+    , mflFlowUnit :: Maybe Text
+    -- ^ The flow's own unit, when the collection states it and the row names one flow.
     }
     deriving (Eq, Ord, Show, Generic)
     deriving (ToJSON, ToSchema) via (Stripped MethodFlowAPI)

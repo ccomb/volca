@@ -15,6 +15,7 @@ import Data.Maybe (isJust)
 import qualified Data.Text as T
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import Data.Word (Word32)
 import Servant (ServerError, errBody, errHTTPCode, runHandler)
 import Test.Hspec
 
@@ -23,7 +24,8 @@ import API.Types (CategoryEditRequest, FactorEditRequest, FactorSide (..), Metho
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (defaultConfig)
 import Database.Manager (CachePolicy (..), getMethodCollection, initDatabaseManager)
-import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..))
+import Method.Types (FlowDirection (..), FlowUnits (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), noFlowUnits, noPackageFlows)
+import SubstanceRegistry (Cas (..))
 import TestHelpers (withScratchDataDir)
 
 env :: IO AppEnv
@@ -196,6 +198,29 @@ spec = describe "changing a method collection over HTTP" $ do
             names `shouldBe` sort names
             flows `shouldBe` nub flows
 
+    describe "method flows" $ do
+        it "lists the exact name first, then the names holding the words as typed, then the others" $ do
+            names "  AMMONIA " Nothing `shouldBe` ["Ammonia", "2-Aminoethanol--ammonia", "Ammonia, as N", "acetaldehyde--ammonia"]
+            names "water sea" Nothing `shouldBe` ["Waste water sea", "Sea, water"]
+
+        it "cuts at the limit after ordering" $
+            names "ammonia" (Just 1) `shouldBe` ["Ammonia"]
+
+        it "keeps the order by name without a query" $
+            names "" Nothing `shouldBe` ["2-Aminoethanol--ammonia", "Ammonia", "Ammonia, as N", "Sea, water", "Waste water sea", "acetaldehyde--ammonia"]
+
+        it "gives each flow its own unit beside the factor's, and none to a pattern or an exception" $
+            map (\flow -> (mflName flow, mflUnit flow, mflFlowUnit flow)) (collectionFlows "" Nothing unitsCollection)
+                `shouldBe` [ ("!Occupation, sea*", "m2a", Nothing)
+                           , ("Carbon dioxide", "kg CO2 eq", Just "kg")
+                           , ("Methane", "kg", Just "kg")
+                           , ("Occupation*", "m2a", Nothing)
+                           , ("Peat", "MJ", Nothing)
+                           ]
+
+        it "says null for a unit the collection does not state, never leaves the key out" $
+            BSL.unpack (encode (collectionFlows "peat" Nothing unitsCollection)) `shouldContain` "\"flowUnit\":null"
+
     it "adds a category over HTTP and answers with its identifier" $
         withScratchDataDir $ do
             (e, _, _) <- copied
@@ -273,3 +298,33 @@ spec = describe "changing a method collection over HTTP" $ do
             answer <- call e (editScoringSetsHandler "copy" body)
             fmap fst (failure answer) `shouldBe` Just 400
             maybe "" snd (failure answer) `shouldSatisfy` ("row" `isInfixOf`)
+
+-- | The names a search of 'namedCollection' lists.
+names :: T.Text -> Maybe Int -> [T.Text]
+names q limit = map mflName (collectionFlows q limit namedCollection)
+
+namedCollection :: MethodCollection
+namedCollection =
+    collectionOf
+        noFlowUnits
+        [factor n name "kg" | (n, name) <- zip [1 ..] ["acetaldehyde--ammonia", "Ammonia, as N", "2-Aminoethanol--ammonia", "Ammonia", "Sea, water", "Waste water sea"]]
+
+{- | A package states kg for its carbon dioxide and no unit for its peat; the
+other factors are of no package, so each is stated per a unit of its flow.
+-}
+unitsCollection :: MethodCollection
+unitsCollection =
+    collectionOf
+        (FlowUnits (M.fromList [(UUID.fromWords 0 0 0 1, Just "kg"), (UUID.fromWords 0 0 0 2, Nothing)]))
+        [ factor 1 "Carbon dioxide" "kg CO2 eq"
+        , factor 2 "Peat" "MJ"
+        , factor 3 "Methane" "kg"
+        , factor 4 "Occupation*" "m2a"
+        , factor 5 "!Occupation, sea*" "m2a"
+        ]
+
+collectionOf :: FlowUnits -> [MethodCF] -> MethodCollection
+collectionOf units factors = MethodCollection [Method UUID.nil "Only category" Nothing "kg" "Only category" Nothing factors] [] [] units noPackageFlows
+
+factor :: Word32 -> T.Text -> T.Text -> MethodCF
+factor n name unit = MethodCF (UUID.fromWords 0 0 0 n) name Output 1 Nothing CasAbsent unit Nothing

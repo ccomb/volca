@@ -48,7 +48,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), SpreadEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..))
 import Database.Crate (CarriedOriginal (..), Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), WorkOrigin (..), openPackage, packageWork, saveCarried, saveWork, workCarries)
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
@@ -69,7 +69,6 @@ import Database.Edit (
     copyDatabase,
     createDatabase,
     deleteActivitiesInDB,
-    dependsOf,
     deriveDatabase,
     editActivities,
     editFlows,
@@ -609,7 +608,7 @@ spec = describe "persisting an edit" $ do
     describe "a database created empty" $ do
         it "holds no process, and a home saying it is read from its journal" $
             withBakeryAndMill $ \dataRoot manager -> do
-                created <- createDatabase manager "Lyocell study" ("mill" :| [])
+                created <- createDatabase manager "Lyocell study" ["mill"]
                 fmap (dcName . ldConfig . fst) created `shouldBe` Right "lyocell-study"
                 processKeysOf manager "lyocell-study" `shouldReturn` []
                 meta <- readUploadMeta (homeOf dataRoot "lyocell-study")
@@ -620,7 +619,7 @@ spec = describe "persisting an edit" $ do
 
         it "takes a process supplied by its dependency, and keeps it across a restart" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
                 written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
@@ -635,7 +634,7 @@ spec = describe "persisting an edit" $ do
 
         it "lets its last process go, and loads empty after a restart" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
                 written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
@@ -648,7 +647,7 @@ spec = describe "persisting an edit" $ do
 
         it "is deleted with its home" $
             withBakeryAndMill $ \dataRoot manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 unloadDatabase manager "lyocell" `shouldReturn` Right ()
                 removeDatabase manager "lyocell" `shouldReturn` Right ()
                 doesDirectoryExist (homeOf dataRoot "lyocell") `shouldReturn` False
@@ -657,7 +656,7 @@ spec = describe "persisting an edit" $ do
             -- The copy holds its own snapshot of the journal and reads no
             -- file, so nothing of it lives in the home that goes.
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 (void <$> copyDatabase manager "lyocell" "lyocell-v2") `shouldReturn` Right ()
@@ -669,7 +668,7 @@ spec = describe "persisting an edit" $ do
 
         it "modifies no original's data, where a copy of it modifies its own" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 (void <$> copyDatabase manager "lyocell" "lyocell-v2") `shouldReturn` Right ()
@@ -701,23 +700,23 @@ spec = describe "persisting an edit" $ do
 
         it "does not load while a database it depends on is missing, rather than link elsewhere" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 unloadDatabase manager "lyocell" `shouldReturn` Right ()
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
                 loadDatabase manager "lyocell" >>= (`shouldSatisfy` failsWith "depends on granary, which this engine does not hold") . void
 
         it "loads with all that it needs, each database after those it needs itself" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
-                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ["lyocell"]) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 (fmap (\(_, needed) -> [name | DepLoaded name <- needed]) <$> loadDatabase manager "jacket") `shouldReturn` Right ["mill", "lyocell"]
                 M.keys <$> readTVarIO (dmLoadedDbs manager) `shouldReturn` ["jacket", "lyocell", "mill"]
 
         it "does not load a dependency loaded for another while its own is missing" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
-                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ["lyocell"]) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["mill", "granary"]}) "lyocell")
                 loadDatabase manager "jacket" >>= (`shouldSatisfy` failsWith "lyocell depends on granary, which this engine does not hold") . void
@@ -725,16 +724,16 @@ spec = describe "persisting an edit" $ do
 
         it "refuses databases that need each other, rather than load one after the other without end" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
-                (void <$> createDatabase manager "jacket" ("lyocell" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ["lyocell"]) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["jacket"]}) "lyocell")
                 void <$> loadDatabase manager "jacket" `shouldReturn` Left "jacket depends on lyocell, which is not loaded: load lyocell first. lyocell did not load: lyocell depends on jacket, which is not loaded: load jacket first."
 
         it "tries once a database that two others need, and says once why it does not load" $
             withBakeryAndMill $ \_ manager -> do
-                forM_ ["lyocell", "viscose"] $ \name -> (void <$> createDatabase manager name ("mill" :| [])) `shouldReturn` Right ()
-                (void <$> createDatabase manager "jacket" ("lyocell" :| ["viscose"])) `shouldReturn` Right ()
+                forM_ ["lyocell", "viscose"] $ \name -> (void <$> createDatabase manager name ["mill"]) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ["lyocell", "viscose"]) `shouldReturn` Right ()
                 forM_ ["bakery", "jacket", "lyocell", "viscose", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 atomically $ modifyTVar' (dmAvailableDbs manager) (M.adjust (\c -> c{dcDepends = Settled Clicked ["granary"]}) "mill")
                 refused <- fromLeft "" <$> loadDatabase manager "jacket"
@@ -749,7 +748,7 @@ spec = describe "persisting an edit" $ do
 
         it "does not finalize a staged dependency of another once its own dependency is gone" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "jacket" ("bakery" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "jacket" ["bakery"]) `shouldReturn` Right ()
                 unloadDatabase manager "jacket" `shouldReturn` Right ()
                 (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
                 unloadDatabase manager "mill" `shouldReturn` Right ()
@@ -771,7 +770,7 @@ spec = describe "persisting an edit" $ do
                 writeUpload dataRoot "granary" [] [datasetBuying 3 "barley" "kg" []]
                 before <- initDatabaseManager defaultConfig UseCache
                 forM_ ["mill", "granary"] (mustLoad before)
-                (void <$> createDatabase before "lyocell" ("mill" :| ["granary"])) `shouldReturn` Right ()
+                (void <$> createDatabase before "lyocell" ["mill", "granary"]) `shouldReturn` Right ()
                 -- Taken away by hand, as an engine before this one let a dependency be deleted.
                 removeDirectoryRecursive (homeOf dataRoot "granary")
                 stranded <- initDatabaseManager defaultConfig UseCache
@@ -782,7 +781,7 @@ spec = describe "persisting an edit" $ do
 
         it "keeps a database while another depends on it, until it is taken out of their dependencies" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 (void <$> addDependencyToStaged manager (DependencyEdit "bakery" "mill")) `shouldReturn` Right ()
                 forM_ ["lyocell", "mill"] $ \name -> unloadDatabase manager name `shouldReturn` Right ()
                 removeDatabase manager "mill" >>= (`shouldSatisfy` failsWith "bakery, lyocell depend on it") . void
@@ -794,7 +793,7 @@ spec = describe "persisting an edit" $ do
 
         it "is made again from its work package under another name, its processes the same once loaded" $
             withBakeryAndMill $ \dataRoot manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 milled <- head' <$> processKeysOf manager "mill"
                 _ <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
                 -- Packaged where the mill was named otherwise: found here by its release.
@@ -917,7 +916,7 @@ spec = describe "persisting an edit" $ do
 
         it "comes back from its package empty, created and never written" $
             withBakeryAndMill $ \_ manager -> do
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 (imported, _) <- importedFrom manager (needing [Dependency "mill" (Undeclared "mill")]) =<< packagedFrom manager "lyocell"
                 (imName <$> imported) `shouldBe` Right "bakery-again"
                 fmap dcReading . M.lookup "bakery-again" <$> readTVarIO (dmAvailableDbs manager) `shouldReturn` Just FromJournal
@@ -959,7 +958,7 @@ spec = describe "persisting an edit" $ do
         it "says in its status what its package carries" $
             withBakeryAndMill $ \dataRoot manager -> do
                 (void <$> copyDatabase manager "mill" "mill-v2") `shouldReturn` Right ()
-                (void <$> createDatabase manager "lyocell" ("mill" :| [])) `shouldReturn` Right ()
+                (void <$> createDatabase manager "lyocell" ["mill"]) `shouldReturn` Right ()
                 removeDirectoryRecursive (homeOf dataRoot "bakery" </> "data")
                 statuses <- listDatabases manager
                 M.map (first (const ())) (M.fromList [(dsName s, dsPackage s) | s <- statuses])
@@ -1054,14 +1053,63 @@ spec = describe "persisting an edit" $ do
             withBakeryAndMill $ \dataRoot manager -> do
                 createDirectoryIfMissing True (homeOf dataRoot "lyocell")
                 TIO.writeFile (homeOf dataRoot "lyocell" </> "journal.jsonl") "kept\n"
-                createDatabase manager "lyocell" ("mill" :| []) >>= (`shouldSatisfy` failsWith "already exists") . void
+                createDatabase manager "lyocell" ["mill"] >>= (`shouldSatisfy` failsWith "already exists") . void
                 TIO.readFile (homeOf dataRoot "lyocell" </> "journal.jsonl") `shouldReturn` "kept\n"
 
-        it "is refused a dependency not loaded, a name taken, or no dependency at all" $
+        it "is refused a dependency not loaded, or a name taken" $
             withBakeryAndMill $ \_ manager -> do
-                createDatabase manager "lyocell" ("nowhere" :| []) >>= (`shouldSatisfy` failsWith "Load nowhere first") . void
-                createDatabase manager "bakery" ("mill" :| []) >>= (`shouldSatisfy` failsWith "already exists") . void
-                dependsOf ["", " "] `shouldSatisfy` failsWith "at least one"
+                createDatabase manager "lyocell" ["nowhere"] >>= (`shouldSatisfy` failsWith "Load nowhere first") . void
+                createDatabase manager "bakery" ["mill"] >>= (`shouldSatisfy` failsWith "already exists") . void
+
+    describe "a database created with no dependency" $ do
+        it "keeps a process of emissions alone across a restart, and stays with none" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "Kiln study" []) `shouldReturn` Right ()
+                dependenciesOf manager "kiln-study" `shouldReturn` Just (Settled Clicked [])
+                written <- writeActivities manager "kiln-study" noOrigin nothingStated CreateActivities [kiln]
+                fmap (length . wrWritten) (first refusalMessage written) `shouldBe` Right 1
+                keys <- processKeysOf manager "kiln-study"
+                unloadDatabase manager "kiln-study" `shouldReturn` Right ()
+                mustLoad manager "kiln-study"
+                processKeysOf manager "kiln-study" `shouldReturn` keys
+                dependenciesOf manager "kiln-study" `shouldReturn` Just (Settled Clicked [])
+                restarted <- initDatabaseManager defaultConfig UseCache
+                dependenciesOf restarted "kiln-study" `shouldReturn` Just (Settled Clicked [])
+                mustLoad restarted "kiln-study"
+                processKeysOf restarted "kiln-study" `shouldReturn` keys
+
+        it "takes no supplier from a database loaded beside it" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" []) `shouldReturn` Right ()
+                milled <- head' <$> processKeysOf manager "mill"
+                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]
+                first refusalMessage (void written) `shouldSatisfy` either (isInfixOf milled) (const False)
+                unloadDatabase manager "lyocell" `shouldReturn` Right ()
+                mustLoad manager "lyocell"
+                dependenciesOf manager "lyocell" `shouldReturn` Just (Settled Clicked [])
+
+        it "links two processes of its own" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" []) `shouldReturn` Right ()
+                (first refusalMessage . void <$> writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [kiln]) `shouldReturn` Right ()
+                burnt <- head' <$> processKeysOf manager "lyocell"
+                written <- writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge burnt]
+                fmap (\report -> (length (wrWritten report), wrWarnings report)) (first refusalMessage written) `shouldBe` Right (1, [])
+
+        it "takes a dependency later, keeping what it holds" $
+            withBakeryAndMill $ \_ manager -> do
+                (void <$> createDatabase manager "lyocell" []) `shouldReturn` Right ()
+                (first refusalMessage . void <$> writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [kiln]) `shouldReturn` Right ()
+                keys <- processKeysOf manager "lyocell"
+                (void <$> addDependencyToStaged manager (DependencyEdit "lyocell" "mill")) `shouldReturn` Right ()
+                mustLoad manager "lyocell"
+                processKeysOf manager "lyocell" `shouldReturn` keys
+                milled <- head' <$> processKeysOf manager "mill"
+                (first refusalMessage . void <$> writeActivities manager "lyocell" noOrigin nothingStated CreateActivities [porridge milled]) `shouldReturn` Right ()
+                suppliersOf manager "lyocell" `shouldReturn` Set.singleton "mill"
+                unloadDatabase manager "lyocell" `shouldReturn` Right ()
+                mustLoad manager "lyocell"
+                suppliersOf manager "lyocell" `shouldReturn` Set.singleton "mill"
 
     describe "deleting an uploaded database" $
         it "leaves no directory behind when its data sits in a subdirectory" $
@@ -1562,6 +1610,18 @@ importedFrom manager input replay = withSystemTempDirectory "package" $ \dir -> 
 -- | Write the journal of the database at this home where a work package's import puts it, as the package's would be.
 journalFrom :: FilePath -> FilePath -> IO (Either Text ())
 journalFrom source home = Right () <$ copyFile (source </> "journal.jsonl") (home </> "journal.jsonl")
+
+-- | A kiln stated with its emission alone.
+kiln :: AuthoredActivity
+kiln =
+    (porridge "")
+        { aaName = "kiln"
+        , aaProductName = "lime"
+        , aaExchanges = [AuthoredLine (AuthoredBio (FlowByName "carbon dioxide, fossil" air "kg") Emission 0.7 Nothing Nothing Nothing) FromCall]
+        }
+
+dependenciesOf :: DatabaseManager -> Text -> IO (Maybe Dependencies)
+dependenciesOf manager name = fmap dcDepends . M.lookup name <$> readTVarIO (dmAvailableDbs manager)
 
 -- | Porridge of the mill's product, written where the mill is a dependency.
 porridge :: Text -> AuthoredActivity

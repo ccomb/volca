@@ -3910,9 +3910,8 @@ class BioExchange:
         ``water/river`` is reached with ``sub_compartment="river"`` and not by
         ``water`` alone.
 
-        A name nothing answers to brings a flow into the database, and since no
-        characterization factor matches a brand-new flow by identity, the
-        engine returns a warning alongside the write rather than refusing it.
+        A name nothing answers to brings a flow into the database, and the engine
+        returns a warning alongside the write rather than refusing it.
         A name several flows answer to in the unit stated is refused, listing
         their identifiers, so the exchange can name the one it means; two flows
         of one name in two units are told apart by the unit itself.

@@ -27,9 +27,11 @@ module API.MethodEditHandlers (
     outcomeToAPI,
 ) where
 
+import Control.Monad (guard)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (asks)
 import qualified Data.ByteString.Lazy as BSL
+import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
@@ -64,13 +66,15 @@ import API.Types (
  )
 import App.Env (AppEnv (..), AppM, httpOrigin)
 import Data.JournalFile (Author (..), channelCode)
+import Database (flowNameRelevance)
 import Database.Manager (DatabaseLoadStatus (..), DatabaseManager, MethodCollectionStatus (..), getMergedUnitConfig, getMethodCollection, listMethodCollections)
 import Method.Edit (EditOutcome (..), HistoryLine (..), MethodEditRefusal (..), copyMethodCollection, createMethodCollection, editMethodCategories, editMethodFactors, editScoringSets, methodHistory, refusalText, undoMethodEdit)
 import Method.EditPlan (EditEffect (..))
 import Method.Journal (Exact (..), LineKind (..), MethodOp (..))
+import Method.Mapping (isLiteralCF)
 import Method.Patch (describePatch)
 import Method.Scoring (RowTerms (..), ScoringGesture (..), ScoringRow (..), rowsOf, sumOfRows, weighs)
-import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..))
+import Method.Types (Compartment (..), Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..), flowUnitIn)
 import Service.CompareMethods (factorSide)
 import SubstanceRegistry (statedCas)
 import Types (addedText)
@@ -282,19 +286,24 @@ historyToAPI loaded history = map entry history
         ChangeScoringSet{} -> []
 
 {- | The flows a collection characterizes, once each, whose name holds every
-word of the query, case aside; sorted by name, then compartment. Two rows that
-differ only in their CAS number or unit are both listed: which one a new
-factor should copy is the caller's choice.
+word of the query, case aside: the one named exactly as asked first, then by
+'flowNameRelevance', then by name and compartment, so a limit keeps the closest.
+Two rows that differ only in their CAS number or unit are both listed: which
+one a new factor should copy is the caller's choice.
 -}
 collectionFlows :: Text -> Maybe Int -> MethodCollection -> [MethodFlowAPI]
 collectionFlows q limit collection =
-    take (fromMaybe 50 limit) . S.toAscList $
+    take (fromMaybe 50 limit) . sortOn closeness . S.toAscList $
         S.fromList [flowOf f | m <- mcMethods collection, f <- methodFactors m, matches (mcfFlowName f)]
   where
     needles :: [Text]
     needles = T.words (T.toLower q)
     matches :: Text -> Bool
     matches name = all (`T.isInfixOf` T.toLower name) needles
+    closeness :: MethodFlowAPI -> (Bool, Int)
+    closeness row = (folded (mflName row) /= folded q, flowNameRelevance q (mflName row))
+    folded :: Text -> Text
+    folded = T.toCaseFold . T.strip
     flowOf :: MethodCF -> MethodFlowAPI
     flowOf f =
         MethodFlowAPI
@@ -304,4 +313,5 @@ collectionFlows q limit collection =
             , mflDirection = mcfDirection f
             , mflCas = statedCas (mcfCAS f)
             , mflUnit = mcfUnit f
+            , mflFlowUnit = guard (isLiteralCF f) *> flowUnitIn collection f
             }

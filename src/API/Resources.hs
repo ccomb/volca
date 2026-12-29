@@ -698,9 +698,10 @@ description r = case r of
     CreateDatabase ->
         "LCA / ACV: create an empty database of your own, to write processes \
         \into with create_activities when no database at hand takes writes. \
-        \Its processes take their suppliers from the databases named in depends, which must be \
-        \loaded: search suppliers there, since the new one holds none. Kept \
-        \across restarts, deletable. Refused: no dependency, one not loaded, \
+        \Its processes take their suppliers from itself and from the databases named in depends, \
+        \which must be loaded: search suppliers there, since the new one holds none. An empty \
+        \depends is accepted, for processes of emissions and resources alone or a chain written \
+        \whole. Kept across restarts, deletable. Refused: a dependency not loaded, \
         \name taken, quota met, read-only instance."
     ListPresets ->
         "LCA / ACV: this instance's classification filter presets: each a label \
@@ -1456,8 +1457,11 @@ description r = case r of
     SearchMethodFlows ->
         "LCA / ACV: flows a loaded method collection \
         \characterizes, once per direction \
-        \and compartment, whose name holds every word of 'q' (case aside), by \
-        \name. Gives flow_id and compartment for writing a new factor."
+        \and compartment, whose name holds every word of 'q' (case aside): the \
+        \exact name first, then the closest names. Gives flowId and compartment \
+        \for writing a new factor, unit (the factor's) and flowUnit (the flow's \
+        \own, which a process line takes; null when the method collection \
+        \does not state it, or for a pattern or an exception row)."
 
 -- ---------------------------------------------------------------------------
 -- Projection: parameter schema
@@ -1688,7 +1692,7 @@ params r = case r of
         ]
     CreateDatabase ->
         [ Param "new_name" "string" Required "Name to register the new database under. Must not already exist."
-        , Param "depends" "array" Required "Names of the loaded databases its processes take their suppliers from, at least one (list_databases)."
+        , Param "depends" "array" Required "Names of the loaded databases its processes take their suppliers from (list_databases), [] for none."
         ]
     ListPresets -> []
     SearchActivities ->
@@ -2193,5 +2197,5 @@ params r = case r of
     SearchMethodFlows ->
         [ Param "collection" "string" Required "Loaded method collection"
         , Param "q" "string" Optional "Words the flow name holds; every flow when absent"
-        , pLimit "Max flows to return, in name order (default: 50)"
+        , pLimit "Max flows to return, the closest to 'q' kept (default: 50)"
         ]

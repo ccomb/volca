@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 164** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 165** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -793,11 +793,13 @@ kept beside the reason. Needs wire revision 111.
 Create an empty database of your own under ``new_name``, to write
 processes into with `create_activities`.
 
-Its processes take their suppliers from the databases ``depends``
-names, at least one, each already loaded: search them for suppliers,
-since the new database holds none. It is kept across restarts and can
-be deleted. Refused when ``depends`` is empty or names a database not
-loaded, when the name is taken, or when the hosting quota is met.
+Its processes take their suppliers from itself and from the databases
+``depends`` names, each already loaded: search them for suppliers,
+since the new database holds none. An empty ``depends``, for processes
+of emissions and resources alone or a chain written whole, needs wire
+revision 165. It is kept across restarts and can be deleted. Refused
+when ``depends`` names a database not loaded, when the name is taken,
+or when the hosting quota is met.
 
 Returns the engine's ``LoadDatabaseResponse`` dict, as
 `load_database` does: ``"database"`` describes the new database,
@@ -2207,9 +2209,13 @@ Args:
 
 The flows a loaded collection characterizes whose name holds every word of ``q``.
 
-Once per direction and compartment, sorted by name, with the flow id
-and compartment a new factor for that flow is written with (50 at most
-unless ``limit`` says otherwise).
+Once per direction and compartment, the flow named exactly as ``q`` first,
+then the closest names, with the flow id and compartment a new factor
+for that flow is written with (50 at most unless ``limit`` says
+otherwise). ``unit`` is the unit of the factor; ``flowUnit`` is the
+flow's own, the one to write it on a process in, ``None`` when the
+collection does not state it and on a pattern or exception row. An
+engine before wire revision 165 sends no ``flowUnit`` and lists by name.
 
 ##### `Client.set_data_path(path: str, db_name: str | None = None) -> dict`
 
@@ -3497,9 +3503,8 @@ part of the address, not a decoration: a flow recorded in
 ``water/river`` is reached with ``sub_compartment="river"`` and not by
 ``water`` alone.
 
-A name nothing answers to brings a flow into the database, and since no
-characterization factor matches a brand-new flow by identity, the
-engine returns a warning alongside the write rather than refusing it.
+A name nothing answers to brings a flow into the database, and the engine
+returns a warning alongside the write rather than refusing it.
 A name several flows answer to in the unit stated is refused, listing
 their identifiers, so the exchange can name the one it means; two flows
 of one name in two units are told apart by the unit itself.

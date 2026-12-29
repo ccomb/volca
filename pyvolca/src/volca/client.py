@@ -1140,17 +1140,21 @@ class Client:
         """Create an empty database of your own under ``new_name``, to write
         processes into with :meth:`create_activities`.
 
-        Its processes take their suppliers from the databases ``depends``
-        names, at least one, each already loaded: search them for suppliers,
-        since the new database holds none. It is kept across restarts and can
-        be deleted. Refused when ``depends`` is empty or names a database not
-        loaded, when the name is taken, or when the hosting quota is met.
+        Its processes take their suppliers from itself and from the databases
+        ``depends`` names, each already loaded: search them for suppliers,
+        since the new database holds none. An empty ``depends``, for processes
+        of emissions and resources alone or a chain written whole, needs wire
+        revision 165. It is kept across restarts and can be deleted. Refused
+        when ``depends`` names a database not loaded, when the name is taken,
+        or when the hosting quota is met.
 
         Returns the engine's ``LoadDatabaseResponse`` dict, as
         :meth:`load_database` does: ``"database"`` describes the new database,
         under the name it was registered with.
         """
         self._require_wire(129, "create_database", engine_hint="0.20.0")
+        if not depends:
+            self._require_wire(165, "create_database with no dependency", engine_hint="0.22.0")
         return self._require_success(
             self._call("create_database", new_name=new_name, body={"depends": depends}),
             "create_database",
@@ -2073,9 +2077,13 @@ class Client:
     def search_method_flows(self, collection: str, q: str, *, limit: int | None = None) -> list[dict]:
         """The flows a loaded collection characterizes whose name holds every word of ``q``.
 
-        Once per direction and compartment, sorted by name, with the flow id
-        and compartment a new factor for that flow is written with (50 at most
-        unless ``limit`` says otherwise).
+        Once per direction and compartment, the flow named exactly as ``q`` first,
+        then the closest names, with the flow id and compartment a new factor
+        for that flow is written with (50 at most unless ``limit`` says
+        otherwise). ``unit`` is the unit of the factor; ``flowUnit`` is the
+        flow's own, the one to write it on a process in, ``None`` when the
+        collection does not state it and on a pattern or exception row. An
+        engine before wire revision 165 sends no ``flowUnit`` and lists by name.
         """
         self._require_wire(42, "search_method_flows", engine_hint="0.15.0")
         params: dict = {"q": q}
