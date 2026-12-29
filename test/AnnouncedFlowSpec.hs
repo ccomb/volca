@@ -451,7 +451,7 @@ spec = describe "an emission that does not exist yet" $ do
             before <- scores manager heldGas
             answer <- announced manager "CH" (toAir "Ammonia")
             fid <- case afFlow answer of
-                Introduced flow _ -> pure (bfId flow)
+                Introduced flow -> pure (bfId flow)
                 Held _ -> fail "ammonia is held"
             farm <- farmOf manager
             (either Just (const Nothing) <$> flowFactors manager "farm" (ldDatabase farm) Nothing fid)
@@ -526,7 +526,8 @@ spec = describe "an emission that does not exist yet" $ do
             new fields = object ["status" .= ("new" :: Text), examinedWith fields]
             refused why = object ["status" .= ("refused" :: Text), "why" .= (why :: Text)]
             notPerMJ = object ["methodId" .= methodId energy, "method" .= methodName energy, "why" .= ("The factor is written per MJ, which does not measure the same thing as this flow's kg. The engine refuses to convert between them, so the flow adds nothing to the score." :: Text)]
-            nowhereIn fields = object ("method" .= methodName scarcity : fields)
+            named method = object ["methodId" .= methodId method, "method" .= methodName method]
+            nowhereIn fields = object (["methodId" .= methodId scarcity, "method" .= methodName scarcity] <> fields)
             ammonia = stated "Ammonia" "air" []
             refusal (status, body) = (status, T.decodeUtf8 (BSL.toStrict body))
 
@@ -535,7 +536,7 @@ spec = describe "an emission that does not exist yet" $ do
                 fossilAt place =
                     answers
                         [ new ["counts" .= [countedBy climate 27], "cannotConvert" .= [notPerMJ], "noFactorHere" .= [nowhereIn place]]
-                        , new ["countsAsZero" .= [methodName acidification]]
+                        , new ["countsAsZero" .= [named acidification]]
                         , new ["wouldCountIn" .= [object ["compartment" .= ("water" :: Text), "subCompartment" .= ("unspecified" :: Text)]]]
                         ]
             from ["location" .= ("FR" :: Text)] `shouldReturn` fossilAt ["place" .= ("FR" :: Text)]
@@ -586,12 +587,12 @@ spec = describe "an emission that does not exist yet" $ do
 heldFlow :: AnnouncedFlow -> IO BiosphereFlow
 heldFlow answer = case afFlow answer of
     Held found -> pure (fbFlow found)
-    Introduced _ _ -> fail "announced as a new flow"
+    Introduced _ -> fail "announced as a new flow"
 
 -- | The answer is the held flow, with the factors the database's own flow has.
 isHeldAs :: DatabaseManager -> AnnouncedFlow -> Expectation
 isHeldAs manager answer = case afFlow answer of
-    Introduced _ _ -> expectationFailure "announced as a new flow"
+    Introduced _ -> expectationFailure "announced as a new flow"
     Held found -> do
         farm <- farmOf manager
         factors <- either (fail . T.unpack) pure =<< flowFactors manager "farm" (ldDatabase farm) Nothing (bfId (fbFlow found))

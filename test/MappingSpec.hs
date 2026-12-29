@@ -705,8 +705,7 @@ spec = do
                     }
             factors rows = do
                 mappings <-
-                    mapMethodFlows
-                        context
+                    fmap mlLines . matchMethodFlows context $
                         Method
                             { methodId = nil
                             , methodName = "Human toxicity, cancer - inorganics"
@@ -1672,7 +1671,7 @@ spec = do
             map (fmap (bfId . resFlow) . snd) rows `shouldBe` [Nothing]
             length warnings `shouldBe` 1
 
-        it "mapMethodFlows subtracts the category's exclusions from its patterns" $ do
+        it "matchMethodFlows subtracts the category's exclusions from its patterns" $ do
             let method =
                     Method
                         { methodId = nil
@@ -1688,7 +1687,7 @@ spec = do
                             ]
                         }
                 ctx = MapContext flowDB (byName allFlows) (FlowsByCAS M.empty) emptySynonymDB M.empty mempty M.empty
-            mappings <- mapMethodFlows ctx method
+            mappings <- mlLines <$> matchMethodFlows ctx method
             -- The exclusion rows themselves never become factors: a method that
             -- kept them would characterize the very flows it just disowned.
             map (fmap (bfId . resFlow) . snd) mappings
@@ -1718,7 +1717,7 @@ spec = do
                         [ ("Occupation, industrial area", "industrial area")
                         , ("Occupation, industrial area, benthos", "industrial area")
                         ]
-            mappings <- mapMethodFlows ctx method
+            mappings <- mlLines <$> matchMethodFlows ctx method
             map (fmap (bfId . resFlow) . snd) (expandSynonymMappings synDB (byName allFlows) mappings)
                 `shouldSatisfy` notElem (Just (bfId occBenthos))
 
@@ -1751,13 +1750,13 @@ spec = do
                         , methodFactors = [mkCFComp row "natural resource" "" 1.0]
                         }
                 reached row = do
-                    mappings <- mapMethodFlows ctx (categoryOf row)
+                    mappings <- mlLines <$> matchMethodFlows ctx (categoryOf row)
                     pure (map (fmap (bfId . resFlow) . snd) (expandSynonymMappings synDB (byName flows) mappings))
             reached "Energy, *" >>= (`shouldMatchList` [Just (bfId energyUranium)])
             -- A line naming the substance still reaches its other spellings.
             reached "Energy, from uranium" >>= (`shouldSatisfy` elem (Just (bfId uranium)))
 
-        it "mapMethodFlows resolves literal rows via the cascade and expands patterns" $ do
+        it "matchMethodFlows resolves literal rows via the cascade and expands patterns" $ do
             let method =
                     Method
                         { methodId = nil
@@ -1772,7 +1771,7 @@ spec = do
                             ]
                         }
                 ctx = MapContext flowDB (byName allFlows) (FlowsByCAS M.empty) emptySynonymDB M.empty mempty M.empty
-            mappings <- mapMethodFlows ctx method
+            mappings <- mlLines <$> matchMethodFlows ctx method
             map (fmap (bfId . resFlow) . snd) mappings
                 `shouldMatchList` map (Just . bfId) (waterRiver : occupationFlows)
 

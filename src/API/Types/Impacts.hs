@@ -644,6 +644,9 @@ data NewFlowAPI = NewFlowAPI
     , nwfSubCompartment :: Maybe Text
     , nwfUnit :: Text
     , nwfCas :: Maybe Text
+    {- ^ Answers for the emission once it has that number. A line that creates
+    an emission takes none: an edit of the flow gives it afterwards.
+    -}
     }
     deriving (Generic)
     deriving (ToSchema) via (Stripped NewFlowAPI)
@@ -706,7 +709,7 @@ it is in none of the lists.
 data CollectionReachAPI = CollectionReachAPI
     { crhCollection :: Text
     , crhCounts :: [CountedIn]
-    , crhCountsAsZero :: [Text] -- The categories whose factor for it is zero
+    , crhCountsAsZero :: [NamedCategory] -- The categories whose factor for it is zero
     , crhCannotConvert :: [NotConverted]
     , crhNoFactorHere :: [NoFactorHere]
     , crhWouldCountIn :: [FlowCompartment] -- Where a category would count it, when none does where it is
@@ -724,6 +727,13 @@ data CountedIn = CountedIn
     deriving (Generic)
     deriving (ToJSON, ToSchema) via (Stripped CountedIn)
 
+data NamedCategory = NamedCategory
+    { ncaMethodId :: UUID
+    , ncaMethod :: Text
+    }
+    deriving (Generic)
+    deriving (ToJSON, ToSchema) via (Stripped NamedCategory)
+
 -- | A category whose factor is in a unit the flow's does not reach.
 data NotConverted = NotConverted
     { ncvMethodId :: UUID
@@ -735,7 +745,8 @@ data NotConverted = NotConverted
 
 -- | A category that has factors for the flow, none for this place.
 data NoFactorHere = NoFactorHere
-    { nfhMethod :: Text
+    { nfhMethodId :: UUID
+    , nfhMethod :: Text
     , nfhPlace :: Maybe Text -- The one its name ends in, or the process's; left out when neither states one
     }
     deriving (Generic)

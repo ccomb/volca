@@ -300,6 +300,7 @@ import Method.Mapping (
     RegionalActivityWeights (..),
     Resolution,
     SiblingLines (..),
+    Substance (..),
     SynonymSearch (..),
     buildMethodIndex,
     buildMethodSetTables,
@@ -5337,7 +5338,7 @@ announceFlows manager loaded asked = do
         movesIn :: MethodCollection -> NewFlow -> BiosphereFlow -> [Move]
         movesIn collection new flow =
             [ Move{mvFrom = bfId flow, mvTo = there, mvFlow = moved}
-            | there <- nubOrd (writtenIn cmap synonyms (nfName new) (catMaybes [validCas (bfCAS flow), nfCas new]) (concatMap methodFactors (mcMethods collection)))
+            | there <- nubOrd (writtenIn cmap synonyms Substance{suName = nfName new, suNumbers = catMaybes [validCas (bfCAS flow), nfCas new]} (concatMap methodFactors (mcMethods collection)))
             , Right moved <- [flowNamed ctx new{nfCompartment = there}]
             , bfId (flowOf moved) /= bfId flow
             ]
@@ -5369,30 +5370,33 @@ announceFlows manager loaded asked = do
 
     alreadyHeld :: NamedFlow -> Bool
     alreadyHeld (Held _) = True
-    alreadyHeld (Introduced _ _) = False
+    alreadyHeld (Introduced _) = False
 
     -- With the CAS number the other entries of the same new flow leave it; a held flow's is not the write's to give.
     numberedAs :: NamedFlow -> NewFlow -> NewFlow
     numberedAs (Held _) new = new
-    numberedAs (Introduced flow _) new = new{nfCas = validCas (bfCAS flow)}
+    numberedAs (Introduced flow) new = new{nfCas = validCas (bfCAS flow)}
 
-    countedAmong :: FlowsReached -> UUID -> Bool
-    countedAmong reached fid = not (null [() | (_, byFlow) <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
+    countedAmong :: [FlowsReached] -> UUID -> Bool
+    countedAmong reached fid = not (null [() | FlowsReached{frByFlow = byFlow} <- reached, Just (Explain.Counts _) <- [M.lookup fid byFlow]])
 
     announcedIn :: [CollectionReaches] -> NamedFlow -> Either AnnouncementFailure AnnouncedFlow
     announcedIn reaches named = AnnouncedFlow named <$> mapM (collectionReach (flowOf named)) reaches
 
     collectionReach :: BiosphereFlow -> CollectionReaches -> Either AnnouncementFailure CollectionReach
     collectionReach flow reaches = do
-        found <- forM (csHere reaches) $ \(method, byFlow) -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach method) (M.lookup (bfId flow) byFlow)
+        found <- forM (csHere reaches) $ \reached -> maybe (Left (changedMeanwhile flow)) (Right . MethodReach (frMethod reached)) (M.lookup (bfId flow) (frByFlow reached))
         pure CollectionReach{crCollection = csName reaches, crMethods = found, crWouldCountIn = nubOrd (foldMap toList (M.lookup (bfId flow) (csElsewhere reaches)))}
 
     changedMeanwhile :: BiosphereFlow -> AnnouncementFailure
     changedMeanwhile flow =
         ChangedMeanwhile ("the loaded databases changed while \"" <> bfName flow <> "\" was looked up, so the impact categories were read without it; ask again")
 
--- | What each method of a collection makes of each flow its tables were read with.
-type FlowsReached = [(Method, Map UUID Explain.CategoryReach)]
+-- | What a method makes of each flow its tables were read with.
+data FlowsReached = FlowsReached
+    { frMethod :: !Method
+    , frByFlow :: !(Map UUID Explain.CategoryReach)
+    }
 
 -- | An emission put in another compartment than its own.
 data Move = Move
@@ -5405,13 +5409,13 @@ data Move = Move
 -- | What a collection makes of the flows of a request, and where it would count those it does not.
 data CollectionReaches = CollectionReaches
     { csName :: !CollectionName
-    , csHere :: !FlowsReached
+    , csHere :: ![FlowsReached]
     , csElsewhere :: !(Map UUID (NonEmpty VT.Compartment))
     }
 
-flowsReached :: Explain.PlaceReading -> (Method -> IO MethodTables) -> BioFlowDB -> MethodCollection -> IO FlowsReached
+flowsReached :: Explain.PlaceReading -> (Method -> IO MethodTables) -> BioFlowDB -> MethodCollection -> IO [FlowsReached]
 flowsReached reading tablesOf flows collection =
-    acrossCapabilities (\method -> (,) method <$> reachedBy method) (mcMethods collection)
+    acrossCapabilities (\method -> FlowsReached method <$> reachedBy method) (mcMethods collection)
   where
     reachedBy :: Method -> IO (Map UUID Explain.CategoryReach)
     reachedBy method = do
@@ -5427,7 +5431,7 @@ tablesKeptNowhere manager basis method = do
 
 flowOf :: NamedFlow -> BiosphereFlow
 flowOf (Held found) = fbFlow found
-flowOf (Introduced flow _) = flow
+flowOf (Introduced flow) = flow
 
 {- | The flows a write of all these would leave. Two entries of one name,
 compartment and unit are one flow, with the CAS number the last to state one gives.
@@ -5443,7 +5447,7 @@ flowsWritten named = M.fromListWith keepNumber [(bfId flow, flow) | flow <- map 
 -- | The flow as the others of its request leave it ('flowsWritten').
 asWritten :: BioFlowDB -> NamedFlow -> NamedFlow
 asWritten _ (Held found) = Held found
-asWritten flows (Introduced flow unit) = Introduced (M.findWithDefault flow (bfId flow) flows) unit
+asWritten flows (Introduced flow) = Introduced (M.findWithDefault flow (bfId flow) flows)
 
 -- | The database with these flows, found by name and by CAS as a write leaves them.
 withFlows :: BioFlowDB -> Database -> Database

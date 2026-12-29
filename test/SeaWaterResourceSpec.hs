@@ -18,7 +18,7 @@ import TestHelpers (casNumber)
 import UnitConversion (defaultUnitConfig)
 
 import Method.Explain (CFExplanation (..), CFResolution (..), explainFlowCF)
-import Method.Mapping (MapContext (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, mapMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
+import Method.Mapping (MapContext (..), MatchedLines (..), MethodTables, buildMethodTables, cfValue, expandSynonymMappings, lookupCFForFlow, matchMethodFlows, mtCasCF, mtRegionalCasCF, mtRegionalizedCF)
 import Method.Types (Compartment (..), FlowDirection (..), Location (..), Method (..), MethodCF (..))
 import SubstanceRegistry (CASNumber, readCas, validCas)
 import SynonymDB (SynonymDB, buildFromCSV, normalizeName)
@@ -84,7 +84,7 @@ tablesFor synDB = tablesWith synDB [waterRow Nothing 42.95, waterRow (Just "FR")
 
 tablesWith :: SynonymDB -> [MethodCF] -> [BiosphereFlow] -> IO MethodTables
 tablesWith synDB factors flows =
-    buildMethodTables mempty defaultUnitConfig M.empty . expandSynonymMappings synDB (mcBioFlowsByName context) <$> mapMethodFlows context method
+    buildMethodTables mempty defaultUnitConfig M.empty . expandSynonymMappings synDB (mcBioFlowsByName context) . mlLines <$> matchMethodFlows context method
   where
     context =
         MapContext

@@ -17,7 +17,6 @@ module Method.Mapping (
     MapContext (..),
     MatchedLines (..),
     matchMethodFlows,
-    mapMethodFlows,
     lciaLine,
     resolveCF,
     isPatternCF,
@@ -122,6 +121,7 @@ module Method.Mapping (
     PlaceRead (..),
     factorsByPlace,
     locatedFactors,
+    Substance (..),
     writtenIn,
     placeChain,
     nearestPlaced,
@@ -190,7 +190,6 @@ import Geographies (dashParent, placeInName)
 import Matrix (Inventory, Vector, applyBiosphereMatrix, chunksOf)
 import Method.ChemSynonyms (ChemSynonyms, expandedTokens)
 import Method.Types
-import Progress (ProgressLevel (..), reportProgress)
 import qualified SubstanceRegistry as SR
 import SynonymDB
 import Types (Activity (..), BioFlowDB, BioRow (..), BiosphereFlow (..), Database (..), FlowClosure (..), FlowsByCAS (..), FlowsByName (..), Medium (..), ProcessId, SparseTriple (..), Unit (..), UnitDB, dbActivityCount, dbBiosphereOrder, dbBiosphereTriples, ownFlowClosure, parseMedium)
@@ -333,16 +332,6 @@ data MatchedLines = MatchedLines
 -- | What the log says of a method while its tables are built.
 lciaLine :: Method -> Text -> Text
 lciaLine method body = "[LCIA " <> methodName method <> "] " <> body
-
--- | 'matchMethodFlows', its warnings said.
-mapMethodFlows ::
-    MapContext ->
-    Method ->
-    IO [(MethodCF, Maybe Resolution)]
-mapMethodFlows ctx method = do
-    matched <- matchMethodFlows ctx method
-    mapM_ (reportProgress Warning . T.unpack) (mlWarnings matched)
-    pure (mlLines matched)
 
 {- | Map every method CF to a database biosphere flow via the built-in matcher
 cascade ('resolveCF'). Each CF resolves independently (no cross-CF state), so
@@ -1723,12 +1712,18 @@ cfMediumSub cmap cf = do
     medium <- mediumKey normMedRaw
     pure (medium, Subcompartment normSub)
 
+-- | What a line of a method may know a substance by.
+data Substance = Substance
+    { suName :: !Text
+    , suNumbers :: ![SR.CASNumber]
+    }
+
 {- | The compartments, in every medium, where these lines name a substance: by
 its name or a synonym, or by one of its CAS numbers. Which flow a line goes to
 is not looked at.
 -}
-writtenIn :: CompartmentMap -> SynonymDB -> Text -> [SR.CASNumber] -> [MethodCF] -> [VT.Compartment]
-writtenIn cmap synonyms name numbers factors =
+writtenIn :: CompartmentMap -> SynonymDB -> Substance -> [MethodCF] -> [VT.Compartment]
+writtenIn cmap synonyms Substance{suName = name, suNumbers = numbers} factors =
     [ VT.Compartment medium (if T.null sub then Nothing else Just sub)
     | cf <- factors
     , maybe False (`elem` numbers) (SR.validCas (mcfCAS cf)) || S.member (normalizeName (mcfFlowName cf)) (namesIn (mcfDirection cf))

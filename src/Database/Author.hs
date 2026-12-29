@@ -1470,8 +1470,8 @@ data NewFlow = NewFlow
 data NamedFlow
     = -- | One the database or a dependency already carries: a CAS number given beside it is not read.
       Held FoundBioFlow
-    | -- | One the write would bring in, with the row of its unit.
-      Introduced BiosphereFlow Unit
+    | -- | One the write would bring in.
+      Introduced BiosphereFlow
 
 {- | The flow a line naming one in words would exchange, or why the line would
 be refused.
@@ -1504,11 +1504,11 @@ flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = stated, nfCa
     statedIn :: FoundBioFlow -> Bool
     statedIn found = sameUnit (acUnitConfig ctx) stated (fbUnit found)
     introduced :: Either Text NamedFlow
-    introduced = case lookupUnit ctx stated >>= \(unitRef, _) -> M.lookup unitRef (dbUnits (acDb ctx)) of
+    introduced = case lookupUnit ctx stated of
         Nothing -> Left (unitRefusal ctx stated <> " for flow \"" <> name <> "\"")
-        Just unit ->
-            let flowId = authoredBioFlowUUID name comp (unitName unit)
-             in Right (Introduced (newBioFlow flowId name comp (unitId unit)){bfCAS = maybe CasAbsent CasValid cas} unit)
+        Just (unitRef, unitLabel) ->
+            let flowId = authoredBioFlowUUID name comp unitLabel
+             in Right (Introduced (newBioFlow flowId name comp unitRef){bfCAS = maybe CasAbsent CasValid cas})
     -- Several flows carry the name and none is recorded in the unit stated.
     -- That is a unit to restate, not a choice to make: calling it ambiguous
     -- would send the author to identifiers that refuse for the same reason.
@@ -1590,7 +1590,7 @@ resolveBio ctx flowRef direction amount mUnit comment
         FlowByName name comp unit ->
             flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = unit, nfCas = Nothing} >>= \case
                 Held found -> emitHeld found
-                Introduced flow _ ->
+                Introduced flow ->
                     Right $
                         emit
                             flow
