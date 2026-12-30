@@ -17,6 +17,7 @@ import Control.Monad (filterM)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Either (partitionEithers)
+import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
@@ -29,12 +30,16 @@ import System.FilePath (takeExtension, takeFileName, (</>))
 -- | The tables and the recipes at the top of a folder, each by its name. Other files are not the model's.
 readModelFolder :: FilePath -> IO (Either Text (M.Map FileName Text))
 readModelFolder folder = attempting $ do
-    found <- filterM (doesFileExist . (folder </>)) . filter modelFile =<< listDirectory folder
+    found <- modelFilesIn folder
     texts <- mapM (\name -> fmap (FileName (T.pack name),) <$> readText (folder </> name)) found
     pure $ case partitionEithers texts of
         (fault : others, _) -> Left (T.intercalate "\n" (fault : others))
         ([], []) -> Left ("there is no .csv or .toml file in " <> T.pack folder)
         ([], files) -> Right (M.fromList files)
+
+-- | The names of the tables and recipes at the top of a folder.
+modelFilesIn :: FilePath -> IO [FilePath]
+modelFilesIn folder = filterM (doesFileExist . (folder </>)) . filter modelFile =<< listDirectory folder
 
 modelFile :: FilePath -> Bool
 modelFile name = takeExtension name `elem` [".csv", ".toml"]
@@ -46,9 +51,11 @@ readText path = first (const (T.pack path <> " is not written in UTF-8")) . fmap
 {- | Write the files of a model in a folder, made if need be. A file there that
 says something else may hold corrections not sent yet, so all of them are named
 and nothing is written, unless the caller chose to replace them. The names come
-from the engine, and one that leads out of the folder is refused.
+from the engine, and one that leads out of the folder is refused. The answer is
+the files of the folder that the model does not hold: they stay, and the next
+write from this folder would send them.
 -}
-fillModelFolder :: Differing -> FilePath -> M.Map FileName Text -> IO (Either Text ())
+fillModelFolder :: Differing -> FilePath -> M.Map FileName Text -> IO (Either Text [FileName])
 fillModelFolder differing folder files
     | not (null astray) = pure (Left ("not the name of a file of a model: " <> T.intercalate ", " astray))
     | otherwise = attempting $ do
@@ -56,11 +63,14 @@ fillModelFolder differing folder files
             ReplaceDiffering -> pure []
             KeepDiffering -> catMaybes <$> mapM saysElse (M.toList files)
         if null others
-            then Right <$> (createDirectoryIfMissing True folder >> mapM_ write (M.toList files))
+            then Right <$> (createDirectoryIfMissing True folder >> mapM_ write (M.toList files) >> notHeld)
             else pure (Left (T.intercalate ", " others <> " in " <> T.pack folder <> " would be lost: add --force to replace, or name another folder"))
   where
     astray :: [Text]
     astray = [name | FileName name <- M.keys files, takeFileName (T.unpack name) /= T.unpack name || not (modelFile (T.unpack name))]
+
+    notHeld :: IO [FileName]
+    notHeld = sort . filter (`M.notMember` files) . map (FileName . T.pack) <$> modelFilesIn folder
 
     path :: FileName -> FilePath
     path (FileName name) = folder </> T.unpack name

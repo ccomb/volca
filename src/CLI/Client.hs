@@ -26,6 +26,7 @@ module CLI.Client (
     ExportAsk (..),
     exportAsk,
     formatApiError,
+    savedIn,
 ) where
 
 import API.Auth (headerPassword)
@@ -196,10 +197,12 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                 (daFile args)
         Database (DbRecipesGet at differing) -> do
             requireEngineWire mgr rc 169 "recipes get"
-            kept <- apiGet mgr rc (recipesPath at) >>= orStop . (>>= modelFiles)
+            answer <- apiGet mgr rc (recipesPath at) >>= orStop
+            kept <- orStop (modelFiles answer)
             when (M.null kept) $ orStop (Left (T.unpack (dfDb at) ++ " has no process model"))
-            fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
-            output fmt jp (Right (object ["database" .= dfDb at, "folder" .= dfFolder at, "files" .= [name | FileName name <- M.keys kept]]))
+            notHeld <- fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
+            mapM_ (reportProgress Warning . T.unpack) (notHeldLines notHeld)
+            output fmt jp (savedIn at answer)
         Database (DbRecipesWrite at note) -> do
             requireEngineWire mgr rc 169 "recipes write"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
@@ -323,15 +326,25 @@ modelFiles = parseEither (withObject "process model" (.: "files"))
 withoutFiles :: Value -> Either String Value
 withoutFiles = parseEither (withObject "process model" (pure . Object . KM.delete "files"))
 
+-- | The answer to a reading, once its files are in the folder: their names say which.
+savedIn :: DbFolder -> Value -> Either String Value
+savedIn at answer = do
+    kept <- modelFiles answer
+    let place = KM.fromList ["database" .= dfDb at, "folder" .= dfFolder at, "files" .= [name | FileName name <- M.keys kept]]
+    parseEither (withObject "process model" (pure . Object . KM.union place)) answer
+
+notHeldLines :: [FileName] -> [Text]
+notHeldLines notHeld = ["In the folder and not in the model, a write from here would add: " <> listed notHeld | not (null notHeld)]
+
 sinceSentLines :: DbFolder -> SinceSent -> [Text]
 sinceSentLines at since =
     ["Not in the folder, and left as they are in the model: " <> listed (ssLeftAlone since) | not (null (ssLeftAlone since))]
         <> [ "Completed by the engine: " <> listed (ssCompleted since) <> ". To bring them back: volca database recipes get " <> dfDb at <> " " <> T.pack (dfFolder at) <> " --force"
            | not (null (ssCompleted since))
            ]
-  where
-    listed :: [FileName] -> Text
-    listed files = T.intercalate ", " [name | FileName name <- files]
+
+listed :: [FileName] -> Text
+listed files = T.intercalate ", " [name | FileName name <- files]
 
 -- | Say what is wrong and end the command there.
 orStop :: Either String a -> IO a
@@ -845,7 +858,7 @@ rawOutcome _ (Right resp)
 one, answers a success too, and so may a proxy with nothing in it.
 -}
 jsonReply :: BL.ByteString -> Either String Value
-jsonReply body = maybe (Left ("The answer is not JSON, so it is not an engine's" ++ bodyDetail body)) Right (decode body)
+jsonReply body = maybe (Left ("The answer is not JSON, so it is not an engine's" ++ bodyDetail (BL.take 200 body))) Right (decode body)
 
 -- | Core HTTP request helper with error handling
 apiRequest :: Manager -> RemoteConfig -> String -> String -> Maybe Value -> IO (Either String Value)
@@ -886,17 +899,19 @@ formatHttpError _ (HttpExceptionRequest _ content) =
 formatHttpError _ (InvalidUrlException url reason) =
     "Invalid URL '" ++ url ++ "': " ++ reason
 
-{- | Format API error responses. A refused request says every fault there is to
-correct, so it is given whole; the others may come from what stands before the
-engine, as a page.
--}
+-- | Format API error responses.
 formatApiError :: Int -> BL.ByteString -> String
 formatApiError 401 _ = "Authentication failed. Check --password or VOLCA_PASSWORD"
-formatApiError 400 body = "Refused" ++ (if BL.null body then "" else ": " ++ T.unpack (T.decodeUtf8Lenient (BL.toStrict body)))
+formatApiError 400 body = "Refused" ++ bodyDetail body
 formatApiError 404 body = "Not found" ++ bodyDetail body
 formatApiError status body = "Server error (HTTP " ++ show status ++ ")" ++ bodyDetail body
 
+-- | The engine's refusals are plain sentences that name every fault; only a proxy's page is cut.
 bodyDetail :: BL.ByteString -> String
 bodyDetail body
-    | BL.null body = ""
-    | otherwise = ": " ++ T.unpack (T.decodeUtf8Lenient (BL.toStrict (BL.take 200 body)))
+    | T.null text = ""
+    | "<" `T.isPrefixOf` T.stripStart text = ": " ++ T.unpack (T.take 200 text)
+    | otherwise = ": " ++ T.unpack text
+  where
+    text :: Text
+    text = T.decodeUtf8Lenient (BL.toStrict body)

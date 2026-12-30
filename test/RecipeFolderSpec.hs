@@ -18,9 +18,9 @@ import Test.Hspec
 
 import API.Types (RecipesAPI (..))
 import ActivityWriteHandlerSpec (sent)
-import CLI.Client (formatApiError)
+import CLI.Client (formatApiError, savedIn)
 import CLI.Recipes
-import CLI.Types (Differing (..))
+import CLI.Types (DbFolder (..), Differing (..))
 import Database.Manager (DatabaseManager)
 import Database.RecipeFile (FileName (..))
 import FlowFactorsSpec (envOf)
@@ -30,10 +30,10 @@ spec :: Spec
 spec = describe "a process model in a folder" $ do
     it "is written from a folder, and read into another that changes nothing when sent" $
         withEmptyModel $ \manager -> inFolder $ \folder -> do
-            fillModelFolder KeepDiffering (folder </> "mine") sentFiles `shouldReturn` Right ()
+            fillModelFolder KeepDiffering (folder </> "mine") sentFiles `shouldReturn` Right []
             _ <- readModelFolder (folder </> "mine") >>= either (fail . T.unpack) (written manager)
             kept <- held manager
-            fillModelFolder KeepDiffering (folder </> "kept") kept `shouldReturn` Right ()
+            fillModelFolder KeepDiffering (folder </> "kept") kept `shouldReturn` Right []
             readModelFolder (folder </> "kept") `shouldReturn` Right chainFiles
             again <- written manager kept
             (length (rcaMade again), length (rcaRemoved again), length (rcaChanged again)) `shouldBe` (0, 0, 0)
@@ -41,13 +41,25 @@ spec = describe "a process model in a folder" $ do
     it "is not written over a file that says something else, unless told to" $
         inFolder $ \folder -> do
             let mine = changed "place.csv" "TR,grid_tr" "TR,grid_in" chainFiles
-            fillModelFolder KeepDiffering folder mine `shouldReturn` Right ()
+            fillModelFolder KeepDiffering folder mine `shouldReturn` Right []
             refused <- fillModelFolder KeepDiffering folder chainFiles
             refused `shouldSatisfy` either (T.isInfixOf "place.csv") (const False)
             refused `shouldSatisfy` either (not . T.isInfixOf "chain.csv") (const False)
             readModelFolder folder `shouldReturn` Right mine
-            fillModelFolder ReplaceDiffering folder chainFiles `shouldReturn` Right ()
+            fillModelFolder ReplaceDiffering folder chainFiles `shouldReturn` Right []
             readModelFolder folder `shouldReturn` Right chainFiles
+
+    it "names the files of the folder that the model does not hold, and leaves them there" $
+        inFolder $ \folder -> do
+            _ <- fillModelFolder KeepDiffering folder (M.insert "old.toml" "name = \"Old\"\n" chainFiles)
+            writeFile (folder </> "notes.txt") "not a table"
+            fillModelFolder KeepDiffering folder chainFiles `shouldReturn` Right ["old.toml"]
+            M.member "old.toml" <$> (readModelFolder folder >>= either (fail . T.unpack) pure) `shouldReturn` True
+
+    it "is read with what the engine says of it, the files by their names alone" $ do
+        let told = object ["files" .= object ["b.csv" .= ("b\n" :: Text), "a.toml" .= ("name" :: Text)], "ready" .= ["south" :: Text], "warnings" .= ["A write of these files would be refused: why" :: Text]]
+        savedIn DbFolder{dfDb = "bread", dfFolder = "model"} told
+            `shouldBe` Right (object ["database" .= ("bread" :: Text), "folder" .= ("model" :: Text), "files" .= ["a.toml", "b.csv" :: Text], "ready" .= ["south" :: Text], "warnings" .= ["A write of these files would be refused: why" :: Text]])
 
     it "is the tables and the recipes at the top of the folder, and nothing else" $
         inFolder $ \folder -> do
@@ -90,6 +102,11 @@ spec = describe "a process model in a folder" $ do
     it "is refused with every fault, however many" $
         formatApiError 400 (BL.fromStrict (TE.encodeUtf8 (T.intercalate "\n" (replicate 40 "chain.csv, line 3: chain is empty") <> "\nplace.csv: the last one")))
             `shouldContain` "place.csv: the last one"
+
+    it "is refused in whole by any refusal of the engine, where the page of a proxy is cut" $ do
+        let long start = BL.fromStrict (TE.encodeUtf8 (start <> T.replicate 300 "a" <> " the last one"))
+        formatApiError 409 (long "Already in this database: ") `shouldContain` "the last one"
+        formatApiError 502 (long "\n<html>") `shouldNotContain` "the last one"
   where
     inFolder :: (FilePath -> IO a) -> IO a
     inFolder = withSystemTempDirectory "volca-model"
