@@ -183,7 +183,7 @@ import Database.Rebuild (
     replaceActivities,
     resolveProcess,
  )
-import Database.RecipeFile (FlowRow (..), RecipeName, RowKey, Variant (..), byRecipe, refiledBook)
+import Database.RecipeFile (FlowRow (..), byRecipe, byVariant, refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
@@ -428,7 +428,7 @@ data JournalOp
       FlowsEdited [FlowLine]
     | -- | The products of a process given anew.
       ProductsSet !ProductsChange
-    | -- | The files of the process model written, with the processes it makes since.
+    | -- | The files of the process model written, with the processes that this makes or removes.
       RecipesChanged !RecipesWritten
     deriving (Eq, Show)
 
@@ -962,8 +962,6 @@ databaseParseOp o =
             RecipesChanged <$> (RecipesWritten <$> o .: "files" <*> parseAdopted o <*> (o .: "made" >>= fmap byVariant . traverse (traverse (traverse processIn))))
         other -> fail ("unknown journal operation: " <> T.unpack other)
   where
-    byVariant :: M.Map RecipeName (M.Map RowKey a) -> M.Map Variant a
-    byVariant made = M.fromList [(Variant recipe key, one) | (recipe, rows) <- M.toList made, (key, one) <- M.toList rows]
     processIn :: Text -> Parser ProcessRef
     processIn raw = maybe (fail ("not a process id: " <> T.unpack raw)) pure (parseProcessRef raw)
 

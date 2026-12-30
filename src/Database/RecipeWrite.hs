@@ -46,7 +46,7 @@ import Database.Author
 import Database.Block (askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
-import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted, withChanges)
 import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import qualified Search.BM25 as BM25
@@ -224,7 +224,7 @@ is already made could not be made any more: what buys it would lose it. What onl
 keeps a new one from being made is said, and the rest is written.
 -}
 planRecipes :: WriteContext -> Map FileName (Maybe Text) -> Either (NonEmpty Text) RecipePlan
-planRecipes given sent = toEither (refusing absent () *> either Failure accepted (weigh given (M.mapMaybe id (M.union sent (M.map Just files)))))
+planRecipes given sent = toEither (refusing absent () *> either Failure accepted (weigh given (withChanges sent files)))
   where
     files :: Map FileName Text
     files = bookTexts (rsBook (dbRecipes (wcDatabase given)))
