@@ -4,7 +4,7 @@
 
 module Service where
 
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivityLinks (..), ActivityMetadata (..), ActivityStats (..), ActivitySummary (..), ApiFlow (..), ChainConsumer (..), ChainConsumers (..), ClassificationSystem (..), ConsumerResult (..), ConsumersResponse (..), CutoffWasteFlow (..), EdgeType (..), EditionAPI (..), ExchangeDetail (..), ExchangeName (..), ExchangeWithUnit (..), ExportNode (..), FlowDetail (..), FlowInfo (..), FlowRole (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest (..), FormulaCheckResponse (..), FunctionalUnit (..), GraphEdge (..), GraphExport (..), GraphNode (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), InventoryStatistics (..), LCIABatchResult (..), LCIAResult (..), NodeType (..), ParameterAPI (..), ParameterValue (..), Perturbation (..), ProbableMissEntry (..), ProbableMisses (..), ProducerFilter (..), RootDb (..), SearchResults (..), Substitution (..), SubstitutionScope (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..), ThisDb (..), TreeEdge (..), TreeExport (..), TreeMetadata (..), Unexplained (..), WholeProcessAPI (..), WithheldExchanges (..), WithheldInput (..), WithheldProcesses (..), WithheldShare (..), apiFlowOfKind, parseSubRef, selectorAPI, subAnchorRef, unresolvedFlowName)
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivityLinks (..), ActivityMetadata (..), ActivityStats (..), ActivitySummary (..), ApiFlow (..), ChainConsumer (..), ChainConsumers (..), ClassificationSystem (..), ConsumerResult (..), ConsumersResponse (..), CutoffWasteFlow (..), EdgeType (..), EditionAPI (..), ExchangeDetail (..), ExchangeName (..), ExchangeWithUnit (..), ExportNode (..), FlowDetail (..), FlowInfo (..), FlowRole (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest (..), FormulaCheckResponse (..), FunctionalUnit (..), GraphEdge (..), GraphExport (..), GraphNode (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), InventoryStatistics (..), LCIABatchResult (..), LCIAResult (..), NodeType (..), ParameterAPI (..), ParameterValue (..), Perturbation (..), ProbableMissEntry (..), ProbableMisses (..), ProducerFilter (..), RootDb (..), SearchResults (..), Substitution (..), SubstitutionScope (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..), ThisDb (..), TreeEdge (..), TreeExport (..), TreeMetadata (..), Unexplained (..), VariantAPI (..), WholeProcessAPI (..), WithheldExchanges (..), WithheldInput (..), WithheldProcesses (..), WithheldShare (..), apiFlowOfKind, parseSubRef, selectorAPI, subAnchorRef, unresolvedFlowName)
 import CLI.Types (DebugMatricesOptions (..))
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
@@ -38,6 +38,7 @@ import Database.Author (lineSelector, treatsWaste)
 import Database.Block (ResolvedRow (..), Row (..), blockProducts, productsNamed, resolveRow)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
+import Database.RecipeFile (RecipeName (..), RowKey (..), Variant (..))
 import Impact (PartScore (..))
 import Matrix (Demand (..), DepDemands, Solve, SupplierDemands, accumulateDepDemandsWith, activityNormalizationFactor, applyBiosphereMatrix, buildDemandVector, carriedBy, depDemandsToVector, inSupplierUnit, linkConsumer, perturbABatch, processScaling, rankOneCarry, toList)
 import qualified Matrix.Export as MatrixExport
@@ -1411,6 +1412,10 @@ convertActivityForAPI db processId activity =
             whole <- activityId
             block <- M.lookup whole (dbBlocks db)
             pure WholeProcessAPI{wpaProcessId = UUID.toText whole, wpaSharedBy = blKey block}
+        madeBy = do
+            ref <- processIdToRef db processId
+            (Variant (RecipeName recipe) (RowKey row), _) <- L.find ((== ref) . snd) (madeVariants (dbRecipes db))
+            pure VariantAPI{vraRecipe = recipe, vraVariant = row}
         -- A reference whose flow is unknown has no name, and is reported as absent.
         namedProduct = mfilter (not . T.null . rpName) (referenceProductOf (dbTechFlows db) (dbUnits db) activity)
         linkMap = buildCrossDBLinkMap db processId
@@ -1437,6 +1442,7 @@ convertActivityForAPI db processId activity =
             , pfaDatabaseParameters = parametersForAPI (databaseParametersRead activity (dbParameters db))
             , pfaNativeId = activityNativeId activity
             , pfaWholeProcess = wholeProcess
+            , pfaMadeBy = madeBy
             }
 
 -- | Each criterion rated, in the words a request sets it in.

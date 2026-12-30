@@ -18,6 +18,7 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 
 import ActivityWriteHandlerSpec (sent)
+import Database.Edit (copyDatabase)
 import Database.Manager (DatabaseManager (dmLoadedDbs))
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..))
 import FlowFactorsSpec (envOf)
@@ -96,7 +97,22 @@ spec = describe "a process model over HTTP" $ do
             (KM.lookup "ready" =<< decode back) `shouldBe` Just (toJSON [variant recipe key | (Variant recipe key, _) <- mintedMade])
             (status, answer) <- posting manager ["files" .= object []]
             (status, KM.lookup "made" =<< decode answer) `shouldBe` (200, Just (toJSON madeNow))
+    it "is named by the process it computes, with the row it computes it for, and by no other" $
+        withEmptyModel $ \manager -> do
+            _ <- posting manager (files sentFiles)
+            let farm = minted "farm" "IN organic"
+            madeBy manager "model" farm `shouldReturn` Just (variant "farm" "IN organic")
+            madeBy manager "background" compostRef `shouldReturn` Just Null
+            _ <- built =<< copyDatabase manager "model" "copied"
+            madeBy manager "copied" farm `shouldReturn` Just (variant "farm" "IN organic")
   where
+    -- What the page of a process says computes it.
+    madeBy :: DatabaseManager -> Text -> ProcessRef -> IO (Maybe Value)
+    madeBy manager name ref = do
+        (status, answer) <- sent (envOf manager) "GET" [name, "activity", processRefText ref] Null
+        status `shouldBe` 200
+        pure (KM.lookup "madeBy" =<< parseMaybe parseJSON =<< KM.lookup "activity" =<< decode answer)
+
     posting :: DatabaseManager -> [(KM.Key, Value)] -> IO (Int, BL.ByteString)
     posting manager = sent (envOf manager) "POST" ["model", "recipes"] . object
 

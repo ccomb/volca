@@ -2391,7 +2391,8 @@ says of the suppliers a process model recorded: @kept@, @elsewhere@, @several@
 and @lost@, and the @modelMoved@ of a correction of flows, the exchanges of the
 processes a model computes that went to the flow filed elsewhere, and the
 @recipes@ of a database, its process model: the files it keeps, written by a
-map from their names to their texts, and what was made of them;
+map from their names to their texts, and what was made of them, and the
+@madeBy@ of a process, the recipe and the row it is computed from;
 revision 167: a process of several products, kept as its author wrote it, read
 whole by the bare identifier of its activity, the @wholeProcess@ of a process,
 which names the one it comes from and what it is shared by, the

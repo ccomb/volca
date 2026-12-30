@@ -35,6 +35,7 @@ from volca.types import (
     SetPrice,
     TechInput,
     Uncertainty,
+    RecipeVariant,
     WholeProcess,
 )
 
@@ -910,6 +911,13 @@ class TestSeveralProducts:
         whole = ActivityDetail.from_json({"activity": {**read, "wholeProcess": {"processId": "f", "sharedBy": "price"}}})
         assert whole.whole_process == WholeProcess(process_id="f", shared_by="price")
         assert ActivityDetail.from_json({"activity": read}).whole_process is None
+
+    def test_a_process_says_which_recipe_computes_it(self):
+        read = {"processId": "f_s", "activityName": "seed cotton production", "location": "IN", "unit": "kg"}
+        made = ActivityDetail.from_json({"activity": {**read, "madeBy": {"recipe": "farm", "variant": "IN organic"}}})
+        assert made.made_by == RecipeVariant(recipe="farm", variant="IN organic")
+        assert ActivityDetail.from_json({"activity": {**read, "madeBy": None}}).made_by is None
+        assert ActivityDetail.from_json({"activity": read}).made_by is None
 
     def test_a_listed_process_says_whether_it_treats_a_waste(self):
         row = {"processId": "t_w", "activityName": "landfill", "location": "FR", "productName": "waste", "productAmount": 1.0, "productUnit": "kg"}

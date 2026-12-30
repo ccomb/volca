@@ -2915,6 +2915,7 @@ licence keeps the amounts to itself).
 | `edition` | `Edition` | Edition() |
 | `quality_rating` | `dict[str, str]` | dict() |
 | `whole_process` | `WholeProcess \| None` | None |
+| `made_by` | `RecipeVariant \| None` | None |
 
 #### Properties
 
@@ -5167,6 +5168,17 @@ A method a response scores: its ``id``, ``name`` and ``unit``.
 | `id` | `str` | _required_ |
 | `name` | `str` | _required_ |
 | `unit` | `str` | _required_ |
+
+### `RecipeVariant`
+
+One row of the table a recipe of a process model computes a process from:
+``recipe`` is the name of its file without ``.toml``, ``variant`` the first
+cell of the row.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `recipe` | `str` | _required_ |
+| `variant` | `str` | _required_ |
 
 ### `WholeProcess`
 

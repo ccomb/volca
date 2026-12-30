@@ -44,7 +44,8 @@ KNOWN_WIRE = 168
 claim of a supplier that was found and recorded, which ``ClaimKind.RECORDED``
 names, the ``recorded_in_several`` and ``supplier_lost`` reasons of a gap
 report, the ``lostSuppliers`` count of ``get_setup()``, and what ``relink()``
-says of the suppliers a process model recorded;
+says of the suppliers a process model recorded, and which recipe computes a
+process, which ``ActivityDetail.made_by`` reads;
 revision 167 let
 a process state every product it makes, which ``ActivityInput.products`` sends,
 and be given others, which ``set_products()`` asks; it reads a process of

@@ -5,6 +5,7 @@
 module API.Types.Recipes where
 
 import API.JsonOptions (Stripped (..), parseClosed)
+import API.Types.Activity (VariantAPI)
 import API.Types.Database (SupplierElsewhere, SupplierInSeveral)
 import Data.Aeson (FromJSON (..), ToJSON)
 import Data.JournalFile (Source)
@@ -54,14 +55,6 @@ data RecipesAPI = RecipesAPI
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RecipesAPI)
-
--- | One row of the table a recipe makes a process from.
-data VariantAPI = VariantAPI
-    { vraRecipe :: Text
-    , vraVariant :: Text
-    }
-    deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped VariantAPI)
 
 data MadeVariantAPI = MadeVariantAPI
     { mvaRecipe :: Text
