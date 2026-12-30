@@ -147,6 +147,7 @@ import Database.ExportFormulas (Exported (..), ProcessExport (..), Scaled (..), 
 import qualified Database.ExportFormulas as EF
 import Database.ExportNote (ExportNote (..), NoteLevel (..), itemized)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), Maker (..), Reader (..), Suppliers (..), boughtShared, clashing, makerOf, noDependencies)
+import Database.ExportWaste (takenInAsOutputs, wastesAsInputs)
 import EcoSpold.Common (escapeXml, escapeXmlAttr, formatDouble)
 import qualified Expr
 import ILCD.Common (CommentParts (..), commentParts, extensionNamespace, schemaPercent)
@@ -599,8 +600,8 @@ placedLine opts db = \pair i -> regionalised . located pair i
 
 {- | A line with the location the reader tells makers apart by. An input of a
 product several processes make, in the package or in a dependency, states
-where its maker is; 'checkILCDSuppliers' has made sure no two of them are at
-one place.
+where its maker is, and a waste where the one of the package treating it is;
+'checkILCDSuppliers' has made sure no two of them are at one place.
 -}
 locatedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange -> Exchange
 locatedLine opts db = placed
@@ -618,7 +619,7 @@ locatedLine opts db = placed
     atLocation loc = \case
         ex@TechnosphereExchange{} -> ex{techLocation = readExchangeLocation loc}
         ex@BiosphereExchange{} -> ex
-        ex@WasteExchange{} -> ex
+        ex@WasteExchange{} -> ex{waLocation = readExchangeLocation loc}
 
 -- | The line stating the location given.
 withLocation :: ExchangeLocation -> Exchange -> Exchange
@@ -947,8 +948,8 @@ shapedFor :: WriteOptions -> SimpleDatabase -> Either Text Shaped
 shapedFor opts source = do
     let (owned, ownNotes) = ownParameters source
     converted <- inFlowUnits (woUnits opts) owned
-    let (substituted, avoidedNotes) = avoidedAsInputs converted
-        weighed = sharesAsWritten (woUnits opts) substituted
+    let (substituted, avoidedNotes) = avoidedAsInputs (wastesAsInputs converted)
+        weighed = sharesAsWritten (woUnits opts) (takenInAsOutputs substituted)
         merged
             | any (isJust . agModel) (woAggregates opts) = withRepeatsMerged (woDependencies opts) weighed
             | otherwise = Shaped weighed (woDependencies opts) []
@@ -1205,7 +1206,8 @@ making it. A reader finds the supplier by that product and that place, in the
 package or in the databases loaded beside it. So a supplier of a dependency is
 written under its product and its place, and refused when it states no place,
 when that database makes the product at that place more than once, or when a
-process of the package makes it too, since the reader looks there first. A link
+process of the package makes it too, since the reader looks there first; a waste
+sent to a dependency is refused for that last reason alone. A link
 to a process neither the package nor a dependency holds cannot be written at
 all. Within the package, two makers of a product at one place, or one at none,
 cannot be told apart either. An export declaring an Environmental Footprint
@@ -1234,19 +1236,27 @@ checkILCDSuppliers opts db =
                     <> ", and ILCD tells them apart by location alone."
         ([], []) -> Right ()
   where
-    flowName flow = maybe "?" tfName (M.lookup flow (sdbTechFlows db))
+    flowName :: UUID -> Text
+    flowName flow = fromMaybe "?" ((tfName <$> M.lookup flow (sdbTechFlows db)) <|> (wfName <$> M.lookup flow (sdbWasteFlows db)))
     unfound =
-        [ (activityName act, flowName (techFlowId ex), why)
+        [ (activityName act, flowName (exchangeFlowId ex), why)
         | (pair, act) <- M.toList (sdbActivities db)
-        , (i, ex@TechnosphereExchange{}) <- zip [0 ..] (exchanges act)
+        , (i, ex) <- zip [0 ..] (exchanges act)
         , Just why <- [unwritable ex (maker pair (i, ex))]
         ]
     maker = makerOf (Suppliers FollowsFlows (woDependencies opts) db)
     -- The reader links an input to a process of the package making its flow, whatever place it states.
+    packageMakers, packageTakers :: M.Map UUID Activity
     packageMakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a]
+    -- It links a waste given out to one taking it in.
+    packageTakers = M.fromList [(exchangeFlowId r, a) | ((_, prod), a) <- M.toList (sdbActivities db), (_, r) <- productsMade prod a, exchangeIsInput r]
+    unwritable :: Exchange -> Maker -> Maybe Text
     unwritable ex = \case
         InDependency e
-            | Just own <- M.lookup (techFlowId ex) packageMakers ->
+            | isWasteExchange ex ->
+                (\own -> "its treatment \"" <> elActivity e <> "\" is in " <> elDatabase e <> ", while \"" <> activityName own <> "\" of the package takes in that waste, and a reader links it there")
+                    <$> M.lookup (exchangeFlowId ex) packageTakers
+            | Just own <- M.lookup (exchangeFlowId ex) packageMakers ->
                 Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " makes a product that \"" <> activityName own <> "\" of the package also makes, and a reader links it there")
             | T.null (T.strip (elLocation e)) -> Just ("its supplier \"" <> elActivity e <> "\" in " <> elDatabase e <> " states no location")
             | twin : _ <- elTwins e -> Just (elDatabase e <> " makes it at " <> elLocation e <> " in both \"" <> elActivity e <> "\" and \"" <> twin <> "\"")
