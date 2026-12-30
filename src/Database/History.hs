@@ -390,7 +390,7 @@ describeFlowLine namer = \case
     CasLine flow cas before ->
         "CAS number of " <> flowNamed namer flow <> maybe " set" (" changed from " <>) (statedCas before) <> " to " <> casText cas
     SubcompartmentLine (Refiling flow place _ moved) ->
-        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> counted moved "exchange" "exchanges"
+        flowNamed namer flow <> " filed " <> subcompartmentText place <> ", in " <> (if moved == 0 then "the process model" else counted moved "exchange" "exchanges")
 
 parameterValue :: Parameter -> Text
 parameterValue parameter = value (parameterDefinition parameter) <> maybe "" (" " <>) (parameterUnit parameter)

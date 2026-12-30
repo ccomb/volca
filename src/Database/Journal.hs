@@ -117,6 +117,7 @@ import Data.Aeson.Types (Pair, Parser)
 import Data.Bifunctor (bimap, first, second)
 import Data.Bits (xor)
 import qualified Data.ByteString.Char8 as BS
+import Data.Foldable (fold)
 import Data.Indexing (repeated)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
@@ -178,13 +179,15 @@ import Database.Rebuild (
     deleteActivitiesWith,
     insertActivities,
     processKey,
+    rebuildFromActivities,
     replaceActivities,
     resolveProcess,
  )
+import Database.RecipeFile (FlowRow (..), refiledBook)
 import Parametric (editedParameters)
 import Progress (ProgressLevel (..), reportProgress)
 import SubstanceRegistry (CASNumber, Cas (..), casText, readCas, statedCas, validCas)
-import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, FlowKind (..), Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), TechnosphereFlow (..), Unit (..), WasteFlow (..), blockKeyText, dbActivityCount, exchangeFlowIds, flowCasIn, flowKindCAS, flowKindCompartment, flowKindId, flowKindName, flowKindSynonyms, flowKindUnitId, flowSubcompartment, getActivity, locationCode, packExchanges, parseBlockKey, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
+import Types (Activity (..), AllocationProperty (..), BioDirection (..), BiosphereFlow (..), Compartment (..), Database (..), Exchange (..), ExchangeLocation, FlowKind (..), Medium (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), ProcessId, ProcessRef (..), Recipes (..), TechnosphereFlow (..), Unit (..), WasteFlow (..), blockKeyText, dbActivityCount, exchangeFlowIds, flowCasIn, flowKindCAS, flowKindCompartment, flowKindId, flowKindName, flowKindSynonyms, flowKindUnitId, flowSubcompartment, getActivity, locationCode, mediumText, packExchanges, parseBlockKey, parseProcessRef, processRefText, propertyName, readExchangeLocation, readSubcompartment, sameSubcompartment, setFlowCas)
 import qualified Types
 import UnitConversion (UnitConfig)
 
@@ -707,7 +710,7 @@ applyOne ctx = \case
         replaceActivities (acUnitConfig ctx) restatedRows withParameters
     FlowsEdited flowLines -> case filter (null . flowCasIn (acDb ctx)) (map flowLineFlow flowLines) of
         [] -> do
-            let numbered = foldl' (\db (flow, cas) -> setFlowCas flow (CasValid cas) db) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
+            numbered <- foldM (\db (flow, cas) -> withFlowRows flow (\row -> row{flCas = casText cas}) (setFlowCas flow (CasValid cas) db)) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
             refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
     ProductsSet change -> do
@@ -731,7 +734,8 @@ applyOne ctx = \case
 {- | The database with the exchanges of each flow handed to the flow its line
 names, every line checked first: each flow named once, the receiving one still
 the one 'filingTarget' gives, and as many exchanges handed over as when the
-change was made.
+change was made. The files of a model name the receiving flow from then on, so
+the processes it computes draw that one, whether a written one does or not.
 -}
 refiled :: UnitConfig -> Database -> [Refiling] -> Either Text Database
 refiled _ db [] = Right db
@@ -739,21 +743,40 @@ refiled unitConfig db moves = do
     case repeated (map rfFlow moves) of
         [] -> pure ()
         twice -> Left ("the flows " <> T.intercalate ", " (map UUID.toText twice) <> " are filed more than once in one change")
-    mapM_ stillHolds moves
+    received <- traverse stillHolds moves
     let rows = handedOver db (M.fromList [(rfFlow move, rfInto move) | move <- moves])
         counted = M.fromListWith (+) [(flow, 1 :: Int) | row <- rows, flow <- hoFlows row]
     case [rfFlow move | move <- moves, M.findWithDefault 0 (rfFlow move) counted /= rfMoved move] of
         [] -> pure ()
         drifted -> Left ("the processes exchanging " <> T.intercalate ", " (map UUID.toText drifted) <> " are not the ones they were")
-    replaceActivities unitConfig (map insertOf rows) db
+    corrected <- foldM (\held (move, into) -> withFlowRows (rfFlow move) (describedAs into) held) db (zip moves received)
+    if null rows
+        then rebuildFromActivities unitConfig corrected (writtenOf corrected)
+        else replaceActivities unitConfig (map insertOf rows) corrected
   where
-    stillHolds :: Refiling -> Either Text ()
+    stillHolds :: Refiling -> Either Text BiosphereFlow
     stillHolds (Refiling flow place target _) = first (("the filing of " <> UUID.toText flow <> " " <> subcompartmentText place <> " no longer holds: ") <>) $ do
         from <- maybe (Left "the database has no such resource any more") Right (M.lookup flow (dbBioFlows db))
         to <- filingTarget db from place
-        if bfId to == target then Right () else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
+        if bfId to == target then Right to else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
     insertOf :: HandedOver -> ResolvedInsert
     insertOf handed = ResolvedInsert{riRow = hoRow handed, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+
+-- | The database whose model says this of the flow, in each row of its files that names it.
+withFlowRows :: UUID.UUID -> (FlowRow -> FlowRow) -> Database -> Either Text Database
+withFlowRows flow said db = (\book -> db{dbRecipes = (dbRecipes db){rsBook = book}}) <$> refiledBook flow said (rsBook (dbRecipes db))
+
+-- | A row of @flows.csv@ once it names this flow, counted in the same unit and held by the database already.
+describedAs :: BiosphereFlow -> FlowRow -> FlowRow
+describedAs flow row =
+    row
+        { flName = bfName flow
+        , flCompartment = foldMap (mediumText . compartmentName) (bfCompartment flow)
+        , flSubcompartment = fold (compartmentSub =<< bfCompartment flow)
+        , flCas = foldMap casText (validCas (bfCAS flow))
+        , flId = Just (bfId flow)
+        , flNew = Nothing
+        }
 
 -- | The process a change names, as it was written.
 rowNamed :: Database -> Text -> Either Text Row

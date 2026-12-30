@@ -56,6 +56,7 @@ module Database.RecipeFile (
     RecipeBook,
     readBook,
     withRows,
+    refiledBook,
     suppliersTaken,
     judge,
     emptyBook,
@@ -840,6 +841,15 @@ withRows suppliers flows book = readBook (M.mapWithKey rewritten (bookTexts book
         | otherwise = case M.lookup name (shTables sheets) of
             Just table | tbShape table == Listed -> withNumbers (map trName (tbRows table)) csv
             _ -> csv
+
+-- | The book once every row of @flows.csv@ that names this flow says this instead. Without such a row, the book as it is.
+refiledBook :: UUID -> (FlowRow -> FlowRow) -> RecipeBook -> Either Text RecipeBook
+refiledBook flow said book
+    | M.null named = Right book
+    | otherwise = first (T.intercalate "; " . NE.toList) (withRows M.empty (M.map said named) book)
+  where
+    named :: Map FlowKey FlowRow
+    named = M.filter ((== Just flow) . flId) (shFlows (bookSheets book))
 
 -- | A list with these numbers, in the order of its lines, where it has none.
 withNumbers :: [RowKey] -> CsvText -> CsvText

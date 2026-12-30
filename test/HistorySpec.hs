@@ -127,6 +127,10 @@ spec = describe "Database.History" $ do
                            , ("Wrote the process model: growing.toml", ["Removed the file farm.toml"])
                            ]
 
+        it "is said to draw a flow filed elsewhere when no process written by hand exchanged it" $
+            told [Entry "t" Nothing Nothing (Change nothingStated (FlowsEdited [SubcompartmentLine (Refiling UUID.nil (NamedSubcompartment "river") UUID.nil 0)]))]
+                `shouldBe` [("Corrected 1 flow", [UUID.toText UUID.nil <> " filed river, in the process model"])]
+
         it "names no file when a write only made what had been waiting" $
             told [wrote [] [farm]] `shouldBe` [("Wrote the process model", ["Made 2 processes"])]
 

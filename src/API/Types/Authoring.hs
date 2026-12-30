@@ -1071,6 +1071,8 @@ data FlowsEditResponse = FlowsEditResponse
     , fosCasUnchanged :: [Text]
     , fosSubcompartmentSet :: [Text]
     , fosSubcompartmentUnchanged :: [Text]
+    , fosModelMoved :: Int
+    -- ^ The exchanges that went to the flow filed there in the processes a model computes
     , fosTransient :: Bool
     , fosWarnings :: [Text]
     }

@@ -6,7 +6,10 @@ database it gives.
 module RecipeWriteSpec (spec) where
 
 import Control.Monad (void)
+import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
+import qualified Data.ByteString.Lazy as BL
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -14,19 +17,22 @@ import Data.Maybe (isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
+import qualified Data.Vector as V
 import System.Directory (createDirectory, removeFile)
 import System.FilePath ((</>))
 import Test.Hspec
 
+import API.MCP (callTool, noRequestId)
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.JournalFile (noOrigin)
-import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ResolvedInsert (..), authoredBioFlowUUID, editingContext, validateAuthored)
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), FlowEdit (..), FlowRef (..), ResolvedInsert (..), authoredActivityUUID, authoredBioFlowUUID, authoredProductUUID, editingContext, validateAuthored)
 import Database.Block (productKey, rowProducts)
-import Database.Edit (RecipesSent (..), WriteRefusal, WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
-import Database.Journal (journalPath, nothingStated, readJournal)
+import Database.Edit (DeleteOutcome (..), DeleteRequest (..), DeleteRun (..), FlowsReport (..), RecipesSent (..), WriteRefusal, WriteVerb (..), createDatabase, deleteActivitiesInDB, editFlows, refusalMessage, writeActivities, writeRecipes)
+import Database.Journal (Refiling (..), filings, journalPath, nothingStated, readJournal)
 import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
-import Database.Loader (lostDemands)
+import Database.Loader (GapEdge (..), GapReason (..), lostDemands)
 import Database.Manager (DatabaseManager, DependencyEdit (..), addDependencyToStaged, finalizeDatabase, loadDatabase, removeDependencyFromStaged, unloadDatabase, withReservedName)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
 import Database.Recipe (Blocking (..), Uncounted (..))
@@ -34,16 +40,19 @@ import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, Su
 import Database.RecipeWrite
 import Database.UploadedDatabase (getDatabaseUploadsDir)
 import RecipeFixture
-import SubstanceRegistry (readCas)
+import Service (noExclusions)
+import SubstanceRegistry (Cas (..), readCas)
 import TestHelpers (mkActivity)
 import Types
 import UnitConversion (UnitConfig, buildFromCSV)
+import Usage (anonymous)
 
 spec :: Spec
 spec = describe "RecipeWrite" $ do
     fillBookSpec
     planRecipesSpec
     writeRecipesSpec
+    otherGesturesSpec
     describe "applyRecipes" $ do
         it "gives an empty database the processes of the model, with all they need" $ do
             db <- built (applyRecipes (judgedIn emptyDb) firstWrite)
@@ -703,17 +712,6 @@ writeRecipesSpec = describe "writeRecipes" $ do
     stillBought :: Text
     stillBought = "Cannot edit model: still required by study. Unload dependents first. study buys from the recipe ginning for IN organic."
 
-    reloaded :: DatabaseManager -> IO Database
-    reloaded manager = do
-        unloadDatabase manager "model" `shouldReturn` Right ()
-        void (loadDatabase manager "model" >>= built)
-        heldModel manager
-
-    shouldBeAs :: Database -> Database -> Expectation
-    shouldBeAs got wanted = do
-        got `shouldHoldAs` wanted
-        S.fromList (dbCrossDBLinks got) `shouldBe` S.fromList (dbCrossDBLinks wanted)
-
     suppliedBy :: Database -> S.Set Text
     suppliedBy = S.fromList . map cdlSourceDatabase . dbCrossDBLinks
 
@@ -721,9 +719,6 @@ writeRecipesSpec = describe "writeRecipes" $ do
     withoutBackground manager = do
         (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
         (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
-
-    modelHome :: IO FilePath
-    modelHome = (</> "model") <$> getDatabaseUploadsDir
 
     weaving :: Text -> ProcessRef -> AuthoredActivity
     weaving name supplier =
@@ -735,6 +730,150 @@ writeRecipesSpec = describe "writeRecipes" $ do
             , aaExchanges = [AuthoredLine (AuthoredTechInput (processRefText supplier) 1.1 Nothing Nothing Nothing) FromCall]
             , aaEntries = []
             }
+
+otherGesturesSpec :: Spec
+otherGesturesSpec = describe "another edit of the database" $ do
+    describe "that deletes a written process the model buys from" $ do
+        it "says which row of the suppliers it leaves with none, in the dry run too" $
+            withDigger $ \manager -> do
+                let deleting run = deleteActivitiesInDB manager "model" noOrigin (deletion run CutSuppliers)
+                    told = Right (1, 0, ["suppliers.csv, compost: Digger (IN) is its supplier, and nothing takes its place"])
+                fmap outcomeOf <$> deleting DryRun `shouldReturn` told
+                fmap outcomeOf <$> deleting RealRun `shouldReturn` told
+                live <- heldModel manager
+                map gapReason (lostDemands live) `shouldBe` [GapLostSupplier Here]
+                reloaded manager >>= (`shouldBeAs` live)
+
+        it "spares it when what others use is to be spared, and says so" $
+            withDigger $ \manager -> do
+                before <- heldModel manager
+                fmap outcomeOf <$> deleteActivitiesInDB manager "model" noOrigin (deletion RealRun SpareSuppliers) `shouldReturn` Right (0, 1, [])
+                heldModel manager >>= (`shouldBeAs` before)
+
+    describe "that files one of its flows at a subcompartment" $ do
+        it "corrects the row of that flow, and the processes of the model draw the one filed there" $
+            withWater $ \manager -> do
+                map (drawnBy waterId) <$> farmsOf manager `shouldReturn` [[2550 / 1700], [2550 / 3800]]
+                told <- filing manager waterId
+                (frSubcompartmentSet told, frModelMoved told) `shouldBe` ([waterId], 2)
+                map (drawnBy waterId) <$> farmsOf manager `shouldReturn` [[], []]
+                map (drawnBy riverId) <$> farmsOf manager `shouldReturn` [[2550 / 1700], [2550 / 3800]]
+                live <- heldModel manager
+                T.lines (fileOf "flows.csv" (bookTexts (rsBook (dbRecipes live))))
+                    `shouldBe` ["flows,name,compartment,subcompartment,unit,cas,id,new", "n2o,Dinitrogen monoxide,air,,kg,," <> UUID.toText n2oId <> ",", "water,Water,natural resource,river,m3,," <> UUID.toText riverId <> ","]
+                filedIn `shouldReturn` Right [0]
+                reloaded manager >>= (`shouldBeAs` live)
+
+        it "keeps in the journal the lines of the written processes alone, and adds the others to the answer" $
+            withWater $ \manager -> do
+                byHand <- writeActivities manager "model" noOrigin nothingStated CreateActivities [drawing "Washing" waterId]
+                first refusalMessage (void byHand) `shouldBe` Right ()
+                frModelMoved <$> filing manager waterId `shouldReturn` 2
+                filedIn `shouldReturn` Right [1]
+                live <- heldModel manager
+                map (drawnBy waterId . exchanges) (V.toList (dbActivities live)) `shouldSatisfy` all null
+                reloaded manager >>= (`shouldBeAs` live)
+
+        it "changes nothing when it is asked again" $
+            withWater $ \manager -> do
+                _ <- filing manager waterId
+                again <- filing manager waterId
+                (frSubcompartmentSet again, frSubcompartmentUnchanged again, frModelMoved again) `shouldBe` ([], [waterId], 0)
+                fmap length <$> filedIn `shouldReturn` Right 1
+
+        it "takes the flow again when the files bring it back" $
+            withWater $ \manager -> do
+                _ <- filing manager waterId
+                files <- bookTexts . rsBook . dbRecipes <$> heldModel manager
+                let broughtBack = changed "flows.csv" ("river,m3,," <> UUID.toText riverId) (",m3,," <> UUID.toText waterId) files
+                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just broughtBack}
+                fmap (map chKey . rtChanged) (first refusalMessage told) `shouldBe` Right [Right "water"]
+                frModelMoved <$> filing manager waterId `shouldReturn` 2
+                live <- heldModel manager
+                reloaded manager >>= (`shouldBeAs` live)
+
+        it "is refused when nothing draws it, though the files name it" $
+            withWater $ \manager -> do
+                files <- bookTexts . rsBook . dbRecipes <$> heldModel manager
+                let others = M.map (T.replace "IN organic" "IN planned" . T.replace "TR conventional" "TR planned") files
+                    undrawn = changed "chain.csv" "TR,3800" "TR," (changed "chain.csv" "IN,1700" "IN," others)
+                told <- writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just undrawn}
+                fmap (M.size . rtRemoved) (first refusalMessage told) `shouldBe` Right 3
+                refused <- editFlows manager "model" noOrigin nothingStated [SetSubcompartment waterId (NamedSubcompartment "river")]
+                void (first refusalMessage refused) `shouldBe` Left "No process of this database exchanges \"Water\": there is nothing to file."
+
+        it "is refused for an emission, as without a model" $
+            withWater $ \manager -> do
+                refused <- editFlows manager "model" noOrigin nothingStated [SetSubcompartment n2oId (NamedSubcompartment "river")]
+                void (first refusalMessage refused) `shouldBe` Left "\"Dinitrogen monoxide\" is not a resource: only a resource that states no subcompartment is filed at one."
+
+        it "is answered with how many exchanges of the model moved" $
+            withWater $ \manager -> do
+                answer <- callTool anonymous manager [] Nothing Nothing noRequestId "edit_flows" (KM.fromList [("database", String "model"), ("set_subcompartment", toJSON [object ["flow" .= UUID.toText waterId, "subcompartment" .= ("river" :: Text)]])])
+                TE.decodeUtf8 (BL.toStrict (encode answer)) `shouldSatisfy` T.isInfixOf "modelMoved\\\":2"
+
+    it "that corrects the CAS number of a flow writes it in the files" $
+        withWater $ \manager -> do
+            CasValid cas <- pure (readCas "10024-97-2")
+            told <- editFlows manager "model" noOrigin nothingStated [SetCas n2oId cas]
+            fmap frCasSet (first refusalMessage told) `shouldBe` Right [n2oId]
+            live <- heldModel manager
+            fileOf "flows.csv" (bookTexts (rsBook (dbRecipes live))) `shouldSatisfy` T.isInfixOf ("n2o,Dinitrogen monoxide,air,,kg,10024-97-2," <> UUID.toText n2oId <> ",\n")
+            reloaded manager >>= (`shouldBeAs` live)
+  where
+    withDigger :: (DatabaseManager -> IO a) -> IO a
+    withDigger act = withEmptyModel $ \manager -> do
+        let digger = (drawing "Digger" n2oId){aaProducts = OneProduct (made "compost" 1), aaExchanges = [AuthoredLine (AuthoredBio (FlowById n2oId) Emission 0.1 (Just "kg") Nothing Nothing) FromCall]}
+        _ <- built . first refusalMessage =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [digger]
+        _ <- built . first refusalMessage =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just (changed "suppliers.csv" "compost,background,compost production,IN" "compost,,Digger,IN" sentFiles)}
+        act manager
+
+    deletion :: DeleteRun -> SpareChoice -> DeleteRequest
+    deletion run choice =
+        DeleteRequest
+            { drName = Nothing
+            , drLocation = Nothing
+            , drProduct = Nothing
+            , drClassifications = []
+            , drExactName = False
+            , drKeep = []
+            , drExtra = []
+            , drIds = Just [processRefText (ProcessRef (authoredActivityUUID "Digger" "IN") (authoredProductUUID "compost" "kg"))]
+            , drExcluded = noExclusions
+            , drSpare = choice
+            , drRun = run
+            , drStated = nothingStated
+            }
+
+    outcomeOf :: DeleteOutcome -> (Int, Int, [Text])
+    outcomeOf outcome = (doRemoved outcome, doSpared outcome, doWarnings outcome)
+
+    filing :: DatabaseManager -> UUID -> IO FlowsReport
+    filing manager flow = built . first refusalMessage =<< editFlows manager "model" noOrigin nothingStated [SetSubcompartment flow (NamedSubcompartment "river")]
+
+    -- How many exchanges of written processes each filing of the journal moved.
+    filedIn :: IO (Either Text [Int])
+    filedIn = fmap (map rfMoved . filings) <$> (readJournal =<< modelHome)
+
+    farmsOf :: DatabaseManager -> IO [[Exchange]]
+    farmsOf manager = (\db -> [inputsOf (minted "farm" chain) db | chain <- ["IN organic", "TR conventional"]]) <$> heldModel manager
+
+    drawnBy :: UUID -> [Exchange] -> [Double]
+    drawnBy flow lines' = [exchangeAmount line | line <- lines', exchangeFlowId line == flow]
+
+reloaded :: DatabaseManager -> IO Database
+reloaded manager = do
+    unloadDatabase manager "model" `shouldReturn` Right ()
+    void (loadDatabase manager "model" >>= built)
+    heldModel manager
+
+shouldBeAs :: Database -> Database -> Expectation
+shouldBeAs got wanted = do
+    got `shouldHoldAs` wanted
+    S.fromList (dbCrossDBLinks got) `shouldBe` S.fromList (dbCrossDBLinks wanted)
+
+modelHome :: IO FilePath
+modelHome = (</> "model") <$> getDatabaseUploadsDir
 
 readingOf :: M.Map FileName Text -> RecipeBook
 readingOf = either (error . T.unpack . T.unlines . NE.toList) id . readBook

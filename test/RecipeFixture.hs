@@ -32,6 +32,12 @@ module RecipeFixture (
     withModel,
     withModelBeside,
     withEmptyModel,
+    withWater,
+    waterFiles,
+    waterBackground,
+    waterId,
+    riverId,
+    drawing,
     selling,
     coldStore,
     soldFrom,
@@ -66,6 +72,8 @@ module RecipeFixture (
 ) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
+import Control.Monad (void)
+import Data.Bifunctor (first)
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -81,10 +89,12 @@ import Test.Hspec (Expectation, expectationFailure, shouldBe)
 
 import Config (defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import Data.JournalFile (noOrigin)
 import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), FlowRef (..), ResolvedInsert (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, validateAuthored)
 import Database.Block (Row (..), Written (..), processesAlone, productKey, writtenOf)
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
-import Database.Edit (createDatabase)
+import Database.Edit (RecipesSent (..), WriteVerb (..), createDatabase, refusalMessage, writeActivities, writeRecipes)
+import Database.Journal (nothingStated)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
 import Database.MatrixBuild (findProducer)
@@ -242,6 +252,46 @@ withModelBeside sold holding act = withCreated sold $ \manager created -> do
 -- | An engine that holds the database the model buys from, and an empty one to write the model in.
 withEmptyModel :: (DatabaseManager -> IO a) -> IO a
 withEmptyModel act = withCreated background (const . act)
+
+-- | The same water, stated without a subcompartment and filed at a river.
+waterId, riverId :: UUID
+waterId = mkUUID 202
+riverId = mkUUID 203
+
+-- | The background database, which knows the water both ways.
+waterBackground :: SimpleDatabase
+waterBackground = background{sdbBioFlows = M.union (M.fromList [(waterId, water waterId Nothing), (riverId, water riverId (Just "river"))]) (sdbBioFlows background)}
+  where
+    water :: UUID -> Maybe Text -> BiosphereFlow
+    water flow place = BiosphereFlow{bfId = flow, bfName = "Water", bfUnitId = unitIdOf "m3", bfSynonyms = M.empty, bfCAS = CasAbsent, bfSubstanceId = Nothing, bfCompartment = Just (Compartment NaturalResource place)}
+
+-- | The model whose farms draw water too, filed nowhere.
+waterFiles :: M.Map FileName Text
+waterFiles =
+    M.adjust (<> T.unlines ["", "[[resources]]", "line   = \"water\"", "flow   = \"common.water\"", "amount = \"2550 / yield\"", "unit   = \"m3\""]) "farm.toml" $
+        M.adjust (<> "water,Water,natural resource,,m3,,,\n") "flows.csv" $
+            changed "common.csv" "lorry,lpg_heat,n2o\nlorry,lpg_heat,n2o" "lorry,lpg_heat,n2o,water\nlorry,lpg_heat,n2o,water" sentFiles
+
+{- | An engine that holds this model, beside a process written by hand that draws
+its water from a river, which has the database know that flow.
+-}
+withWater :: (DatabaseManager -> IO a) -> IO a
+withWater act = withCreated waterBackground $ \manager _ -> do
+    built . first refusalMessage . void =<< writeActivities manager "model" noOrigin nothingStated CreateActivities [drawing "River pump" riverId]
+    built . first refusalMessage . void =<< writeRecipes manager "model" noOrigin RecipesSent{stStated = nothingStated, stFiles = M.map Just waterFiles}
+    act manager
+
+-- | A process written by its author that draws this water.
+drawing :: Text -> UUID -> AuthoredActivity
+drawing name water =
+    AuthoredActivity
+        { aaName = name
+        , aaLocation = "IN"
+        , aaDescription = []
+        , aaProducts = OneProduct (made name 1)
+        , aaExchanges = [AuthoredLine AuthoredBio{abFlow = FlowById water, abDirection = Resource, abAmount = 1, abUnit = Just "m3", abComment = Nothing, abSpread = Nothing} FromCall]
+        , aaEntries = []
+        }
 
 -- | The database of the model as a person creates it, which gives it its home and its settings.
 withCreated :: SimpleDatabase -> (DatabaseManager -> LoadedDatabase -> IO a) -> IO a

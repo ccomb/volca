@@ -110,7 +110,7 @@ import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), de
 import Data.JournalFile (Origin)
 import Database (Geographies)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), absentEntry, entryText, kindName)
-import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, propertyKeyRefusals)
+import Database.Allocation (Allocating (..), describePropertyRefusal, keptWhole, producerCandidatesBy, producerKeyOf, propertyKeyRefusals)
 import Database.Arrival (Arrival (..), Asked (..), FilesFrom (..), Landed (..), Landing (..), LandsOn (..), OriginRetained (..), Retained (..), arrivalOf, writeArrival)
 import Database.Author (
     ActivityText (..),
@@ -195,7 +195,7 @@ import Database.Manager (
     withReservedName,
  )
 import Database.Rebuild (RecipesWritten, processKey, resolveProcess)
-import Database.RecipeFile (FileName, Variant)
+import Database.RecipeFile (FileName, Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
 import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesReport (..), WriteContext (..), planRecipes)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
@@ -217,7 +217,7 @@ import Types (
     ClassificationFilter,
     CrossDBLink (..),
     Database (..),
-    Exchange,
+    Exchange (..),
     FileReading (..),
     Licence (..),
     NamedSubcompartment (..),
@@ -225,12 +225,14 @@ import Types (
     ProcessId,
     ProcessRef (..),
     Reading (..),
+    Recipes (..),
     SpareChoice (..),
     SystemModel (..),
     addedNow,
     allocationKeyText,
     exchangeActivityLinkId,
     exchangeFlowId,
+    exchanges,
     findProcessIdByActivityUUID,
     flowCasIn,
     flowSubcompartment,
@@ -1700,6 +1702,8 @@ data FlowsReport = FlowsReport
     -- ^ The flows whose exchanges went to the flow filed at the subcompartment asked
     , frSubcompartmentUnchanged :: [UUID.UUID]
     -- ^ The flows already filed at the subcompartment asked
+    , frModelMoved :: Int
+    -- ^ The exchanges that moved in the processes a model computes
     , frPersisted :: Bool
     , frWarnings :: [Text]
     }
@@ -1730,7 +1734,7 @@ editFlows manager dbName origin stated edits = do
                 journalFilings (ldConfig loaded) >>= \case
                     Left why -> pure (Left (WriteFailed why))
                     Right done -> case partitionEithers (map (judged loadedDbs done (ldDatabase loaded)) edits) of
-                        ([], found) -> record found
+                        ([], found) -> record (ldDatabase loaded) found
                         (problems, _) -> pure (Left (refusalOf problems))
   where
     -- the filings the database's own journal holds, to answer a filing asked again
@@ -1766,7 +1770,7 @@ editFlows manager dbName origin stated edits = do
         | maybe False (sameSubcompartment place) (flowSubcompartment flow) = Right Nothing
         | otherwise = do
             target <- first FlowRefused (filingTarget db flow place)
-            case (moved, [rfSubcompartment earlier | earlier <- done, rfFlow earlier == bfId flow]) of
+            case (moved + length (drawnByModel db (bfId flow)), [rfSubcompartment earlier | earlier <- done, rfFlow earlier == bfId flow]) of
                 (0, earlier)
                     | any (sameSubcompartment place) earlier -> Right Nothing
                     | null earlier -> Left (FlowRefused ("No process of this database exchanges " <> quoted (bfName flow) <> ": there is nothing to file."))
@@ -1785,20 +1789,25 @@ editFlows manager dbName origin stated edits = do
             [] -> ""
             name : _ -> " (a flow of " <> name <> ", which this database depends on: correct it there)"
 
-    record :: [Either FlowEdit FlowLine] -> IO (Either WriteRefusal FlowsReport)
-    record found = case partitionEithers found of
-        (unchanged, []) -> pure (Right (report unchanged [] True []))
+    record :: Database -> [Either FlowEdit FlowLine] -> IO (Either WriteRefusal FlowsReport)
+    record before found = case partitionEithers found of
+        (unchanged, []) -> pure (Right (report before unchanged [] True []))
         (unchanged, flowLines) -> do
             outcome <- mutateUploadedDatabase manager dbName origin (pure (Change stated (FlowsEdited flowLines)))
-            pure (bimap WriteFailed (\done -> report unchanged flowLines (moPersisted done) (moWarnings done)) outcome)
+            pure (bimap WriteFailed (\done -> report before unchanged flowLines (moPersisted done) (moWarnings done)) outcome)
 
-    report :: [FlowEdit] -> [FlowLine] -> Bool -> [Text] -> FlowsReport
-    report unchanged flowLines =
+    report :: Database -> [FlowEdit] -> [FlowLine] -> Bool -> [Text] -> FlowsReport
+    report before unchanged flowLines =
         FlowsReport
             [flow | CasLine flow _ _ <- flowLines]
             [flow | SetCas flow _ <- unchanged]
             [rfFlow refiling | SubcompartmentLine refiling <- flowLines]
             [flow | SetSubcompartment flow _ <- unchanged]
+            (length [() | SubcompartmentLine refiling <- flowLines, _ <- drawnByModel before (rfFlow refiling)])
+
+    -- The lines of the processes the model computes that exchange this flow: they follow the files, not the journal's count.
+    drawnByModel :: Database -> UUID.UUID -> [Exchange]
+    drawnByModel db flow = [line | process <- madeProcesses db, line@BiosphereExchange{bioFlowId = drawn} <- exchanges (mbActivity process), drawn == flow]
 
 -- | A parameter by name, spelt in any case, as an edit names it.
 lookupParameter :: Text -> M.Map Text Parameter -> Maybe Parameter
@@ -2380,14 +2389,17 @@ deleteActivitiesInDB manager dbName origin req =
         Right [] -> pure (Right (outcome plan uploaded []))
         Right targets
             | drRun req == DryRun ->
-                fmap (outcome plan uploaded . dryRunWarnings)
+                fmap (outcome plan uploaded . (unsupplied <>) . dryRunWarnings)
                     <$> editedDatabase manager dbName loaded (pure (Deleted targets))
             | otherwise ->
-                fmap (\done -> outcome plan (moPersisted done) (moWarnings done))
+                fmap (\done -> outcome plan (moPersisted done) (unsupplied <> moWarnings done))
                     <$> mutateUploadedDatabase manager dbName origin (pure (Change (drStated req) (Deleted targets)))
       where
         uploaded :: Bool
         uploaded = dcIsUploaded (ldConfig loaded)
+
+        unsupplied :: [Text]
+        unsupplied = rowsLeftWithout (S.fromList (dpDeleted plan)) (ldDatabase loaded)
 
         -- A database with files relinks when the edit is saved; one without
         -- cannot, and the dry run says what the real call will warn.
@@ -2397,6 +2409,19 @@ deleteActivitiesInDB manager dbName origin req =
     outcome :: DeletePlan -> Bool -> [Text] -> DeleteOutcome
     outcome plan persisted warnings =
         DeleteOutcome{doRemoved = length (dpDeleted plan), doSpared = length (dpSpared plan), doPersisted = persisted, doWarnings = warnings}
+
+-- | The rows of @suppliers.csv@ that one of these processes supplies, which no other then does.
+rowsLeftWithout :: S.Set ProcessId -> Database -> [Text]
+rowsLeftWithout deleted db =
+    [ "suppliers.csv, " <> key <> ": " <> processName activity <> " is its supplier, and nothing takes its place"
+    | (SupplierKey key, Ordinary _ (Just SupplierId{siHome = Here, siActivity = made, siProduct = product'})) <- M.toList (shSuppliers (bookSheets (rsBook (dbRecipes db))))
+    , Just producer <- [producerKeyOf held (made, product')]
+    , maybe False (`S.member` deleted) (M.lookup producer (dbProcessIdLookup db))
+    , Just activity <- [M.lookup producer held]
+    ]
+  where
+    held :: M.Map (UUID.UUID, UUID.UUID) Activity
+    held = heldRows db
 
 {- | A database's changes, in its reader's words: those of the parent it is
 divided from, then its own, each oldest first. A database read only from its
