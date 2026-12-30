@@ -1,0 +1,1 @@
+- An error raised by pyvolca holds the whole refusal of the engine: it was cut after 200 characters, so a refusal that lists several faults lost the last ones.

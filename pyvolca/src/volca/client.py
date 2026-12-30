@@ -908,7 +908,8 @@ class Client:
         except requests.HTTPError:
             if r.status_code == 422 and r.text.startswith(CHAIN_REFUSED_PREFIX):
                 raise ChainRefused(r.text, status_code=r.status_code, body=r.text) from None
-            body = r.text[:200]
+            # The engine's refusals are plain sentences that name every fault; only a proxy's page is cut.
+            body = r.text[:200] if r.text.lstrip().startswith("<") else r.text
             raise VolcaError(
                 f"{r.status_code} {r.reason} for {r.request.method} {r.url}: {body}",
                 status_code=r.status_code,
