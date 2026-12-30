@@ -70,6 +70,8 @@ module Database.Loader (
     gapEdgesForLoaded,
     gapEdgesOfProcesses,
     gapReasons,
+    lostDemands,
+    lostDemandsInPreparation,
     gapReportForLoaded,
     gapReportInPreparation,
 
@@ -2703,7 +2705,8 @@ Sharing 'answeredHere' with the gap report keeps this honest with the matrix: an
 routes is not dangling, however its activity link looks. Subtracting per-site cross-DB
 coverage ('crossDBCoveredCounts') keeps it honest the other way: once the
 matching background is loaded, a UUID- or attribute-resolved input is supplied,
-not missing.
+not missing. A supplier that was recorded is no name to look for either:
+'lostDemands' says it is gone.
 -}
 collectDanglingProductNames :: Database -> M.Map T.Text Int
 collectDanglingProductNames db =
@@ -2715,6 +2718,7 @@ collectDanglingProductNames db =
         , isSupplierDemand ex
         , not (answeredHere db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         , Just name <- [demandedName (dbTechFlows db) (dbWasteFlows db) ex]
         ]
 
@@ -2776,6 +2780,7 @@ collectStagedDanglingProductNames db links =
         , isSupplierDemand ex
         , not (hasInternalProducer db ex)
         , claimsAnActivityUUID (exchangeSupplierClaim ex)
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         , Just name <- [demandedName (sdbTechFlows db) (sdbWasteFlows db) ex]
         ]
 
@@ -2940,7 +2945,7 @@ mkGapEdge db stats consumer ex = case ex of
     -- nowhere, which is what 'NoNameMatch' says.
     recordedReasons :: SupplierRequest -> Maybe (NE.NonEmpty BlockerReason)
     recordedReasons request =
-        NE.nonEmpty . map fst . reasonsOf . upBlockers =<< M.lookup request (cdlUnresolvedRequests stats)
+        NE.nonEmpty . map fst . reasonsOf . reasonCounts =<< M.lookup request (cdlUnresolvedRequests stats)
     flowNameOr nameOf flows =
         maybe (UUID.toText (exchangeFlowId ex)) nameOf (M.lookup (exchangeFlowId ex) flows)
     edge name reason =
@@ -3070,6 +3075,24 @@ gapReportForLoaded dbName db =
 loadedEdges :: Database -> SimpleDatabase -> [GapEdge]
 loadedEdges db sdb =
     gapEdgesWith (answeredHere db) sdb (dbCrossDBLinks db) (dbLinkingStats db)
+
+-- | The demands of a loaded database whose supplier was recorded and that no database holds any more, a whole process asking once.
+lostDemands :: Database -> [GapEdge]
+lostDemands db =
+    lostAmong (answeredHere db) (demandsOnce (dbBlocks db) (toSimpleDatabase db)) (dbCrossDBLinks db) (dbLinkingStats db)
+
+-- | The same of a database in preparation, against its just-computed links and stats.
+lostDemandsInPreparation :: M.Map UUID.UUID Block -> SimpleDatabase -> CrossDBLinkingStats -> [GapEdge]
+lostDemandsInPreparation blocks staged stats =
+    let sdb = demandsOnce blocks staged
+     in lostAmong (hasInternalProducer sdb) sdb (cdlLinks stats) stats
+
+lostAmong :: (Exchange -> Bool) -> SimpleDatabase -> [CrossDBLink] -> CrossDBLinkingStats -> [GapEdge]
+lostAmong hasProducer db links stats =
+    [edge | edge@GapEdge{gapReason = GapLostSupplier _} <- gapEdgesWith notRecordedOrHeld db links stats]
+  where
+    notRecordedOrHeld :: Exchange -> Bool
+    notRecordedOrHeld ex = isNothing (claimedRecord (exchangeSupplierClaim ex)) || hasProducer ex
 
 {- | Whether a loaded database answers an input itself: the matrix routes it, or
 it buys a coproduct of a block kept whole ('producerKeyOf' on the loaded
@@ -3562,7 +3585,7 @@ reportCrossDBLinkingStats db stats = do
                     "  - %s (%d activities) – %s"
                     (T.unpack (describeRequest request))
                     (upDemands unresolved)
-                    (showReasons (upBlockers unresolved))
+                    (showReasons unresolved)
         when (length missing > 20) $
             reportProgress Warning $
                 printf "  ... and %d more" (length missing - 20)
@@ -3646,8 +3669,8 @@ Several are each followed by the share of the total they refused, which is the
 whole point of keeping them apart. Same words as the page and the API, so a
 reader moving between them recognises what they read.
 -}
-showReasons :: M.Map LinkBlocker Int -> String
-showReasons blockers = case reasonsOf blockers of
+showReasons :: UnresolvedProduct -> String
+showReasons unresolved = case reasonsOf (reasonCounts unresolved) of
     [(reason, _)] -> showReason reason
     counted -> intercalate ", " [printf "%s (%d)" (showReason reason) n | (reason, n) <- counted]
   where

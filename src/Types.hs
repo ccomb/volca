@@ -4105,7 +4105,7 @@ data BlockerReason = BlockerReason
     { brReason :: !Text
     , brDetail :: !(Maybe Text)
     }
-    deriving (Show, Eq, Generic, NFData)
+    deriving (Show, Eq, Ord, Generic, NFData)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped BlockerReason)
 
 {- | The wire spelling of a 'LinkBlocker' – single source of truth shared by the
@@ -4127,6 +4127,10 @@ blockerReason blocker = case blocker of
     AliasDeclined -> BlockerReason "alias_declined" Nothing
     RecordedInSeveral databases -> BlockerReason "recorded_in_several" (Just (T.intercalate " | " (NE.toList databases)))
 
+-- | The demands a request left unsupplied, by the reason each was refused for.
+reasonCounts :: UnresolvedProduct -> M.Map BlockerReason Int
+reasonCounts = M.mapKeysWith (+) blockerReason . upBlockers
+
 {- | What a tally of refusals amounts to: one reason per wire code, each
 carrying the demands it refused, biggest first.
 
@@ -4137,15 +4141,12 @@ locations themselves are already listed by 'cdlLocationUnresolved'. A code's
 detail survives when every refusal under it states the same one, and is left
 out when they differ, no single one of them describing the group.
 -}
-reasonsOf :: M.Map LinkBlocker Int -> [(BlockerReason, Int)]
+reasonsOf :: M.Map BlockerReason Int -> [(BlockerReason, Int)]
 reasonsOf =
     sortOn (Down . snd) . map row . M.toList . M.fromListWith (M.unionWith (+)) . map coded . M.toList
   where
-    coded :: (LinkBlocker, Int) -> (Text, M.Map (Maybe Text) Int)
-    coded (blocker, n) = (brReason reason, M.singleton (brDetail reason) n)
-      where
-        reason :: BlockerReason
-        reason = blockerReason blocker
+    coded :: (BlockerReason, Int) -> (Text, M.Map (Maybe Text) Int)
+    coded (reason, n) = (brReason reason, M.singleton (brDetail reason) n)
 
     row :: (Text, M.Map (Maybe Text) Int) -> (BlockerReason, Int)
     row (code, details) = (BlockerReason code (soleDetail details), sum (M.elems details))

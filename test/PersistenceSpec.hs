@@ -120,6 +120,7 @@ import Database.Manager (
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), getDatabaseUploadsDir, metaVersion, readUploadMeta, writeUploadMeta)
+import RecipeFixture (heldModel, keysOf, withModel)
 import Service (noExclusions)
 import SharedSolver (CrossDBSolution (..), SharedSolver, computeInventoryMatrixWithDepsCached, createSharedSolver)
 import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt, withinTolerance)
@@ -1345,6 +1346,30 @@ spec = describe "persisting an edit" $ do
                 [(who, note) | (who, note, _, _) <- afterwards] `shouldBe` [(who, note) | (who, note, _, _) <- changes] <> [(Just "dora", Just "Not ours")]
                 [(summary, length details) | (_, _, summary, details) <- drop 3 afterwards] `shouldBe` [("Deleted 3 processes", 3)]
 
+    describe "a database that holds a process model" $ do
+        it "keeps it when its dependencies change on its settings page, and in its cache" $
+            withModel $ \manager -> do
+                -- A database its journal writes is never read from its cache; one read from files is.
+                readFromFiles manager "model"
+                before <- heldModel manager
+                (void <$> createDatabase manager "spare" []) `shouldReturn` Right ()
+                (void <$> addDependencyToStaged manager (DependencyEdit "model" "spare")) `shouldReturn` Right ()
+                (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+                after <- heldModel manager
+                Set.fromList (dbDependsOn after) `shouldBe` Set.fromList ["background", "spare"]
+                after `holdsModelOf` before
+                unloadDatabase manager "model" `shouldReturn` Right ()
+                fromCache <- logOf "Matrix cache loaded" (mustLoad manager "model")
+                length fromCache `shouldBe` 1
+                heldModel manager >>= (`holdsModelOf` before)
+
+        it "says on its settings page that a supplier of its model is gone, and searches none by name" $
+            withModel $ \manager -> do
+                (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+                missing <- either (fail . show) (pure . dsiMissingSuppliers) =<< getDatabaseSetupInfo manager "model"
+                Set.fromList (map (\row -> (msReason row, msDetail row, msSupplierActivity row)) missing) `shouldBe` Set.singleton ("supplier_lost", Just "background", Nothing)
+                sum [msCount row | row <- missing, msProductName row == "electricity"] `shouldBe` 1
+
     describe "a database created with no dependency" $ do
         it "keeps a process of emissions alone across a restart, and stays with none" $
             withBakeryAndMill $ \_ manager -> do
@@ -2065,7 +2090,24 @@ deleteFirst manager dbName keys = do
     r <- deleteActivitiesInDB manager dbName noOrigin (deleteIds [head' keys])
     either (fail . T.unpack) pure r
 
--- | Load a database, failing the example when it is refused.
+{- | Load a database, failing the example when it is refused.
+| The same files of the model, the same processes made of them, buying from the same suppliers.
+-}
+holdsModelOf :: Database -> Database -> Expectation
+holdsModelOf db wanted = do
+    dbRecipes db `shouldBe` dbRecipes wanted
+    keysOf db `shouldBe` keysOf wanted
+    Set.fromList (dbCrossDBLinks db) `shouldBe` Set.fromList (dbCrossDBLinks wanted)
+
+-- | Have a database be one its files are read for.
+readFromFiles :: DatabaseManager -> Text -> IO ()
+readFromFiles manager name = atomically $ do
+    modifyTVar' (dmAvailableDbs manager) (M.adjust reading name)
+    modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = reading (ldConfig loaded)}) name)
+  where
+    reading :: DatabaseConfig -> DatabaseConfig
+    reading config = config{dcReading = FromFiles ReadDeclared}
+
 mustLoad :: DatabaseManager -> Text -> IO ()
 mustLoad manager dbName = loadDatabase manager dbName >>= either (fail . T.unpack) (const (pure ()))
 

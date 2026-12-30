@@ -32,27 +32,47 @@ module RecipeFixture (
     share,
     seedCotton,
     shouldBeNear,
+    built,
+    heldModel,
+    keysOf,
+    pidsOf,
+    inputsOf,
+    linesOf,
+    supplierHeld,
+    diggerRef,
+    digging,
+    activityMaking,
+    inserted,
+    buyingHere,
+    pressing,
+    pressed,
+    made,
+    judgedIn,
 ) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
-import System.Directory (createDirectoryIfMissing)
-import System.FilePath ((</>))
+import qualified Data.Vector as V
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec (Expectation, expectationFailure)
 
-import Config (DatabaseConfig (..), defaultConfig)
+import Config (defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
-import Database.Block (Written (..), processesAlone, productKey)
+import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), FlowRef (..), ResolvedInsert (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, validateAuthored)
+import Database.Block (Row (..), Written (..), processesAlone, productKey, writtenOf)
 import Database.CrossLinking (buildIndexedDatabaseFromDB)
+import Database.Edit (createDatabase)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
-import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), initDatabaseManager, relinkDatabase)
-import Database.Rebuild (rebuildFromActivities)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
+import Database.MatrixBuild (findProducer)
+import Database.Rebuild (insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
 import Database.RecipeFile (FileName (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
@@ -187,16 +207,17 @@ withModel = withModelBeside background (modelDb chainRecipes)
 withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager -> IO a) -> IO a
 withModelBeside sold holding act =
     withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
-        let own = (dbConfigFor "model"){dcIsUploaded = True, dcPath = root </> "uploads" </> "databases" </> "model" </> "data"}
-        createDirectoryIfMissing True (dcPath own)
-        manager <- initDatabaseManager defaultConfig NoCache
+        manager <- initDatabaseManager defaultConfig UseCache
         supplying <- held (rebuildFromActivities fixtureUnits homeDb{dbDependsOn = []} (processesAlone (sdbActivities sold)))
         install manager "background" supplying
-        held holding >>= install manager "model"
         atomically $ do
-            modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = own}) "model")
-            modifyTVar' (dmAvailableDbs manager) (M.union (M.fromList [("background", dbConfigFor "background"), ("model", own)]))
+            modifyTVar' (dmAvailableDbs manager) (M.insert "background" (dbConfigFor "background"))
             modifyTVar' (dmIndexedDbs manager) (M.insert "background" (buildIndexedDatabaseFromDB "background" emptySynonymDB supplying))
+        -- Created as a person creates it, for its home and its settings; then given its content.
+        (created, _) <- held =<< createDatabase manager "model" ["background"]
+        db <- held holding
+        install manager "model" db{dbBuiltWith = dbBuiltWith (ldDatabase created)}
+        atomically $ modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = ldConfig created}) "model")
         _ <- held =<< relinkDatabase manager "model"
         act manager
   where
@@ -333,3 +354,63 @@ shouldBeNear got wanted
 
     near :: Double -> Double -> Bool
     near x y = abs (x - y) <= 1e-9 * max (abs x) (abs y)
+
+-- | The database that holds the model, as the engine has it now.
+heldModel :: DatabaseManager -> IO Database
+heldModel manager = getDatabase manager "model" >>= maybe (fail "the model is not loaded") (pure . ldDatabase)
+
+built :: Either Text a -> IO a
+built = either (fail . T.unpack) pure
+
+keysOf :: Database -> S.Set ProcessRef
+keysOf = S.fromList . map (uncurry ProcessRef) . V.toList . dbProcessIdTable
+
+pidsOf :: [ProcessRef] -> Database -> [ProcessId]
+pidsOf refs db = [pid | ref <- refs, Just pid <- [findProcessId db (prActivity ref) (prProduct ref)]]
+
+inputsOf :: ProcessRef -> Database -> [Exchange]
+inputsOf ref db = [line | pid <- pidsOf [ref] db, line <- exchanges (dbActivities db V.! fromIntegral pid), not (exchangeIsReference line)]
+
+-- | What the lines of a process buy or emit, with how much.
+linesOf :: ProcessRef -> Database -> [(UUID, Double)]
+linesOf ref db = [(maybe (exchangeFlowId line) rsActivity (claimedRecord (exchangeSupplierClaim line)), exchangeAmount line) | line <- inputsOf ref db]
+
+-- | Whether each line of the first that buys the product of the second finds its supplier in this database.
+supplierHeld :: ProcessRef -> ProcessRef -> Database -> [Bool]
+supplierHeld buyer supplier db = [isJust (findProducer (dbProcessIdLookup db) line) | line <- inputsOf buyer db, exchangeFlowId line == prProduct supplier]
+
+-- | A process written by hand beside the model, which it can buy compost from.
+diggerRef :: ProcessRef
+diggerRef = ProcessRef (mkUUID 22) (mkUUID 101)
+
+digging :: ResolvedInsert
+digging = inserted diggerRef (activityMaking "Digger" diggerRef)
+
+activityMaking :: Text -> ProcessRef -> Activity
+activityMaking name ref = mkActivity name [productLine ReferenceProduct ref (Quantity 1 (unitIdOf "kg") Nothing)]
+
+inserted :: ProcessRef -> Activity -> ResolvedInsert
+inserted ref activity = ResolvedInsert{riRow = ProcessRow ref activity, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+
+-- | The files with the compost bought from this process of the same database.
+buyingHere :: ProcessRef -> M.Map FileName Text -> M.Map FileName Text
+buyingHere ref = changed "suppliers.csv" ("compost,background,compost production,IN,compost,kg," <> processRefText compostRef) ("compost,,Digger,FR,compost,kg," <> processRefText ref)
+
+-- | A process written by its author, making compost and oil, beside the model of these files.
+pressing :: M.Map FileName Text -> IO Database
+pressing files = do
+    (rows, _) <- either (fail . show) pure (validateAuthored (judgedIn homeDb) [press])
+    db <- built (insertActivities fixtureUnits rows homeDb)
+    built (rebuildFromActivities fixtureUnits db (writtenOf db){wrRecipes = madeOf files chainMade})
+  where
+    press :: AuthoredActivity
+    press = AuthoredActivity{aaName = "Press", aaLocation = "IN", aaDescription = [], aaProducts = SharedByShares (AtLeastTwo (SharedProduct (made "compost" 2) 40) (SharedProduct (made "oil" 1) 60) []), aaExchanges = [AuthoredLine AuthoredBio{abFlow = FlowById n2oId, abDirection = Emission, abAmount = 0.1, abUnit = Just "kg", abComment = Nothing, abSpread = Nothing} FromCall], aaEntries = []}
+
+pressed :: Text -> ProcessRef
+pressed product' = ProcessRef (authoredActivityUUID "Press" "IN") (authoredProductUUID product' "kg")
+
+made :: Text -> Double -> AuthoredProduct
+made name amount = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
+
+judgedIn :: Database -> AuthorContext
+judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}

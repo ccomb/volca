@@ -20,6 +20,7 @@ import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Data.JournalFile (noOrigin)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing)
+import qualified Data.Set as S
 import Data.Store (decodeEx, encode)
 import Data.Text (Text, isInfixOf)
 import qualified Data.Text as T
@@ -40,9 +41,11 @@ import Database.Manager (
     LoadedDatabase (..),
     initDatabaseManager,
  )
+import Database.Rebuild (insertActivities)
 import Database.Scenarios (dropScenario, listScenarios, saveScenario, savedForExport)
 import qualified Database.UploadedDatabase as UploadedDB
 import Matrix (buildDemandVector)
+import RecipeFixture
 import Servant (runHandler)
 import SharedSolver (
     SharedSolver,
@@ -55,6 +58,7 @@ import TestHelpers (membersOnly, withScratchDataDir)
 import Types (
     Activity (..),
     BuildInputs (..),
+    CrossDBLink (..),
     Database (..),
     Exchange (..),
     FileReading (..),
@@ -196,6 +200,14 @@ spec = around_ withScratchDataDir $ describe "Database.Edit copy primitive" $ do
 
         -- A shared MVar would have warmed the copy too; a distinct one stays empty.
         getFactorization copySolver >>= (`shouldBe` True) . isNothing
+
+    it "takes the process model along, buying within the copy what it bought within the source" $
+        withModelBeside background (modelDb (madeOf (buyingHere diggerRef chainFiles) chainMade) >>= insertActivities fixtureUnits [digging]) $ \manager -> do
+            source <- heldModel manager
+            copied <- either (fail . T.unpack) (pure . ldDatabase) =<< copyDatabase manager "model" "model-2"
+            dbRecipes copied `shouldBe` dbRecipes source
+            supplierHeld farmRef diggerRef copied `shouldBe` [True]
+            S.fromList (map cdlSourceDatabase (dbCrossDBLinks copied)) `shouldBe` S.singleton "background"
 
     it "refuses to overwrite an existing database name" $ do
         manager <- initDatabaseManager defaultConfig NoCache

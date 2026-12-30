@@ -399,6 +399,8 @@ import Types (
     Permission (..),
     ProcessId,
     Reading (..),
+    Recipes,
+    RecordedSupplier,
     ReferenceConvention (..),
     Release (..),
     SimpleDatabase (..),
@@ -438,9 +440,11 @@ import Types (
     modelOf,
     modelTitle,
     noDocumentation,
+    noRecipes,
     nonBlankText,
     parseAllocationKey,
     readingKey,
+    reasonCounts,
     reasonsOf,
     sharedFlowSynonyms,
     statedCode,
@@ -449,7 +453,6 @@ import Types (
     toSimpleDatabase,
     unmodified,
     unresolvedCount,
-    upDemands,
  )
 import qualified Types as VT
 import qualified UnitConversion
@@ -511,6 +514,8 @@ data StagedDatabase = StagedDatabase
     {- ^ The whole processes, which 'sdSimpleDB' holds divided only. Finalizing
     puts them back, or a change of dependencies would lose them.
     -}
+    , sdRecipes :: !Recipes
+    -- ^ The process model, whose processes 'sdSimpleDB' holds computed only. Put back the same way.
     , sdConfig :: !DatabaseConfig
     -- ^ Configuration
     , sdMissingProducts :: ![MissingProduct]
@@ -547,7 +552,7 @@ data MissingSupplier = MissingSupplier
     , msLocations :: ![Text]
     -- ^ The locations the inputs refused for this reason stated, most demanded first
     , msReason :: !Text
-    -- ^ "unit_incompatible", "location_unavailable", "no_name_match", "recorded_in_several"
+    -- ^ "unit_incompatible", "location_unavailable", "no_name_match", "recorded_in_several", "supplier_lost"
     , msDetail :: !(Maybe Text)
     -- ^ e.g. "kg vs ton", "FR not available"
     }
@@ -4665,6 +4670,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
                 StagedDatabase
                     { sdSimpleDB = toSimpleDatabase cachedDb
                     , sdBlocks = dbBlocks cachedDb
+                    , sdRecipes = dbRecipes cachedDb
                     , sdConfig = config
                     , sdMissingProducts = []
                     , sdSelectedDeps = dbDependsOn cachedDb
@@ -4722,6 +4728,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
                 StagedDatabase
                     { sdSimpleDB = finalDB
                     , sdBlocks = M.empty
+                    , sdRecipes = noRecipes
                     , sdConfig = config
                     , sdMissingProducts = stagedMissingProducts M.empty finalDB finalStats
                     , sdSelectedDeps = selected
@@ -5678,29 +5685,44 @@ notReadyReason reading lc
 demands it left unsupplied. A product is the unit a list is capped by, so a
 product asked for at twelve locations cannot push every other one off it.
 -}
-newtype MissingProduct = MissingProduct (NonEmpty (SupplierRequest, UnresolvedProduct))
+newtype MissingProduct = MissingProduct (NonEmpty (SupplierRequest, Map BlockerReason Int))
+
+-- | What a database asks for and does not find, however it was looked for.
+data Unanswered = Unanswered
+    { uaRefused :: !(Map SupplierRequest UnresolvedProduct)
+    -- ^ Looked for by what the input says, with the reasons the matcher gave.
+    , uaDangling :: !(Map Text Int)
+    -- ^ Products bought from an identifier that no database holds.
+    , uaLost :: ![Loader.GapEdge]
+    -- ^ Bought from a supplier that was recorded, and is gone.
+    }
 
 {- | Rank missing products by the demands all their requests left unsupplied,
 and each product's requests by their own. Nil-link gaps carry the rich blockers
 the attribute matcher produced; dangling non-nil gaps are tagged 'NoNameMatch'
 and name neither an activity nor a location: a reference by identifier names
 no activity, and the per-triple subtraction cannot say which location is the
-covered one.
+covered one. A supplier that is gone names none either, and no name is looked
+for in its place.
 -}
-rankMissingProducts :: Map SupplierRequest UnresolvedProduct -> Map Text Int -> [MissingProduct]
-rankMissingProducts blocked dangling =
-    sortOn (Down . productDemands) (MissingProduct . NE.sortWith (Down . upDemands . snd) <$> M.elems byProduct)
+rankMissingProducts :: Unanswered -> [MissingProduct]
+rankMissingProducts unanswered =
+    sortOn (Down . productDemands) (MissingProduct . NE.sortWith (Down . sum . snd) <$> M.elems byProduct)
   where
-    requests :: Map SupplierRequest UnresolvedProduct
+    requests :: Map SupplierRequest (Map BlockerReason Int)
     requests =
-        M.unionWith
-            (<>)
-            blocked
-            (M.fromList [(SupplierRequest{srProduct = name, srActivity = Nothing, srLocation = LocationNone, srRecorded = Nothing}, UnresolvedProduct (M.singleton NoNameMatch cnt)) | (name, cnt) <- M.toList dangling])
-    byProduct :: Map Text (NonEmpty (SupplierRequest, UnresolvedProduct))
+        M.unionsWith
+            (M.unionWith (+))
+            [ reasonCounts <$> uaRefused unanswered
+            , M.fromList [(byIdentifier name Nothing, M.singleton (blockerReason NoNameMatch) count) | (name, count) <- M.toList (uaDangling unanswered)]
+            , M.fromListWith (M.unionWith (+)) [(byIdentifier (Loader.gapFlowName lost) (Loader.gapRecorded lost), M.fromList [(reason, 1) | reason <- NE.toList (Loader.gapReasons (Loader.gapReason lost))]) | lost <- uaLost unanswered]
+            ]
+    byIdentifier :: Text -> Maybe RecordedSupplier -> SupplierRequest
+    byIdentifier name recorded = SupplierRequest{srProduct = name, srActivity = Nothing, srLocation = LocationNone, srRecorded = recorded}
+    byProduct :: Map Text (NonEmpty (SupplierRequest, Map BlockerReason Int))
     byProduct = groupInOrder [(srProduct request, entry) | entry@(request, _) <- M.toList requests]
     productDemands :: MissingProduct -> Int
-    productDemands (MissingProduct entries) = sum (upDemands . snd <$> entries)
+    productDemands (MissingProduct entries) = sum (sum . snd <$> entries)
 
 {- | Project one ranked missing product onto its wire shape: one row per
 activity asked for and reason it was refused for, biggest first, so an activity
@@ -5710,12 +5732,12 @@ their own, for the reason 'reasonsOf' gives.
 -}
 missingSuppliersOf :: MissingProduct -> [MissingSupplier]
 missingSuppliersOf (MissingProduct entries) =
-    concatMap rowsOf (sortOn (Down . sum . fmap (upDemands . snd)) (M.elems byActivity))
+    concatMap rowsOf (sortOn (Down . sum . fmap (sum . snd)) (M.elems byActivity))
   where
-    byActivity :: Map (Maybe Text) (NonEmpty (SupplierRequest, UnresolvedProduct))
+    byActivity :: Map (Maybe Text) (NonEmpty (SupplierRequest, Map BlockerReason Int))
     byActivity = groupInOrder [(srActivity request, entry) | entry@(request, _) <- NE.toList entries]
 
-    rowsOf :: NonEmpty (SupplierRequest, UnresolvedProduct) -> [MissingSupplier]
+    rowsOf :: NonEmpty (SupplierRequest, Map BlockerReason Int) -> [MissingSupplier]
     rowsOf requests =
         [ MissingSupplier
             { msProductName = srProduct asked
@@ -5726,29 +5748,33 @@ missingSuppliersOf (MissingProduct entries) =
             , msReason = brReason reason
             , msDetail = brDetail reason
             }
-        | (reason, n) <- reasonsOf (M.unionsWith (+) (upBlockers . snd <$> NE.toList requests))
+        | (reason, n) <- reasonsOf (M.unionsWith (+) (snd <$> NE.toList requests))
         ]
       where
         asked :: SupplierRequest
         asked = fst (NE.head requests)
 
-    locationsRefusedFor :: Text -> NonEmpty (SupplierRequest, UnresolvedProduct) -> [Text]
+    locationsRefusedFor :: Text -> NonEmpty (SupplierRequest, Map BlockerReason Int) -> [Text]
     locationsRefusedFor code requests =
         [ loc
-        | (request, unresolved) <- NE.toList requests
-        , any ((== code) . brReason . blockerReason) (M.keys (upBlockers unresolved))
+        | (request, reasons) <- NE.toList requests
+        , any ((== code) . brReason) (M.keys reasons)
         , Just loc <- [statedCode (srLocation request)]
         ]
 
 {- | Missing-supplier list for a staged database: rich blockers from the
-linking stats plus dangling background links a partial import leaves behind
-('Loader.collectStagedDanglingProductNames'), ranked by demand.
+linking stats, dangling background links a partial import leaves behind
+('Loader.collectStagedDanglingProductNames') and recorded suppliers that are
+gone, ranked by demand.
 -}
 stagedMissingProducts :: Map UUID Block -> SimpleDatabase -> CrossDBLinkingStats -> [MissingProduct]
 stagedMissingProducts blocks sdb stats =
     rankMissingProducts
-        (cdlUnresolvedRequests stats)
-        (Loader.collectStagedDanglingProductNames (Loader.demandsOnce blocks sdb) (cdlLinks stats))
+        Unanswered
+            { uaRefused = cdlUnresolvedRequests stats
+            , uaDangling = Loader.collectStagedDanglingProductNames (Loader.demandsOnce blocks sdb) (cdlLinks stats)
+            , uaLost = Loader.lostDemandsInPreparation blocks sdb stats
+            }
 
 {- | Assemble the wire record from the shared tally, the single place the
 completeness, readiness, and linking-stats fields are filled, for both the
@@ -5859,8 +5885,11 @@ buildLoadedSetupInfo config db configs indexedDbs =
             , ssStats = dbLinkingStats db
             , ssMissing =
                 rankMissingProducts
-                    (cdlUnresolvedRequests (dbLinkingStats db))
-                    (Loader.collectDanglingProductNames db)
+                    Unanswered
+                        { uaRefused = cdlUnresolvedRequests (dbLinkingStats db)
+                        , uaDangling = Loader.collectDanglingProductNames db
+                        , uaLost = Loader.lostDemands db
+                        }
             , ssDependencies = buildDependencyChoices (dcName config) (dbDependsOn db) [] configs indexedDbs
             , ssOrigin = FromLoaded
             , ssDocumentation = dbDocumentation db
@@ -5999,6 +6028,7 @@ restageLoadedDatabase manager dbName ld = do
             StagedDatabase
                 { sdSimpleDB = toSimpleDatabase db
                 , sdBlocks = dbBlocks db
+                , sdRecipes = dbRecipes db
                 , sdConfig = ldConfig ld
                 , sdMissingProducts = stagedMissingProducts (dbBlocks db) (toSimpleDatabase db) stats
                 , sdSelectedDeps = dbDependsOn db
@@ -6237,8 +6267,8 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
                     , fbNeedsSave = True
                     }
 
-    -- The staged pin, the links recomputed under it and the whole processes win
-    -- over whatever the built or cached database carries.
+    -- The staged pin, the links recomputed under it, the whole processes and the
+    -- process model win over whatever the built or cached database carries.
     withStagedPin :: StagedDatabase -> Database -> Database
     withStagedPin staged db =
         db
@@ -6246,6 +6276,7 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
             , dbDependsOn = sdSelectedDeps staged
             , dbLinkingStats = sdLinkingStats staged
             , dbBlocks = sdBlocks staged
+            , dbRecipes = sdRecipes staged
             }
 
     readyToServe :: SynonymDB -> Database -> Database

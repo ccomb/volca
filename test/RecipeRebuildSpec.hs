@@ -25,7 +25,6 @@ import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
-import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
@@ -36,20 +35,19 @@ import App.Env (usageLookup)
 import Config (DatabaseConfig (..))
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.JournalFile (noOrigin)
-import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), FlowRef (..), NewProducts (..), ResolvedInsert (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, oneProduct, validateAuthored, withProducts)
-import Database.Block (Row (..), Written (..), processesAlone, productKey, resolveRow, writtenOf, writtenRow)
+import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), NewProducts (..), ResolvedInsert (..), authoredActivityUUID, authoredProductUUID, oneProduct, withProducts)
+import Database.Block (Written (..), processesAlone, productKey, resolveRow, writtenOf, writtenRow)
 import Database.Edit (DeleteOutcome (..), DeletePlan (..), DeleteRequest (..), DeleteRun (..), MissingRequest (..), WriteRefusal, WriteVerb (..), deleteActivitiesInDB, editActivities, editDatabaseParameters, planDeletion, refusalMessage, setProducts, supplyMissing, writeActivities)
 import Database.History (Namer (..), namerFor)
 import Database.Journal (JournalOp (..), ProductsChange (..), applyOp, nothingStated)
 import Database.Line (Quantity (..), boughtFrom, productLine, supplierLine)
 import Database.Loader (loadCachedDatabaseWithMatrices, saveCachedDatabaseWithMatrices)
-import Database.Manager (DatabaseManager (..), LoadedDatabase (..), acceptTerms, getDatabase)
-import Database.MatrixBuild (findProducer)
+import Database.Manager (DatabaseManager (..), acceptTerms)
 import Database.Rebuild (changeProducts, deleteActivitiesWith, insertActivities, rebuildFromActivities, replaceActivities)
-import Database.RecipeFile (FileName, Variant (..))
+import Database.RecipeFile (Variant (..))
 import RecipeFixture
 import Service (getActivityInfo, noExclusions)
-import TestHelpers (mkActivity, mkTechFlow, techInput)
+import TestHelpers (mkTechFlow, techInput)
 import Types
 import Usage (Lookup (..), ProcessKey (..), ProcessNaming (..), UsageLine (..), UsagePage (..), anonymous, newUsageLog, readUsage)
 import UsageSpec (callMcp, counting)
@@ -165,6 +163,7 @@ spec = describe "RecipeRebuild" $ do
                 db <- built (modelDb chainRecipes)
                 saveCachedDatabaseWithMatrices "model" dir db
                 fmap dbRecipes <$> loadCachedDatabaseWithMatrices "model" dir (dbBuiltWith db) `shouldReturn` Just chainRecipes
+
     describe "an identifier of a process the model makes" $ do
         it "is answered with that process, one of one product" $ do
             db <- built (modelDb chainRecipes)
@@ -261,10 +260,6 @@ spec = describe "RecipeRebuild" $ do
     farmIsComputed :: Text
     farmIsComputed = "seed cotton production, IN organic (IN) is computed by the recipe farm for IN organic: correct it in the files of the model"
 
--- | The database that holds the model, as the engine has it now.
-heldModel :: DatabaseManager -> IO Database
-heldModel manager = getDatabase manager "model" >>= maybe (fail "the model is not loaded") (pure . ldDatabase)
-
 accepted :: Either WriteRefusal a -> IO a
 accepted = either (fail . T.unpack . refusalMessage) pure
 
@@ -282,47 +277,18 @@ spunRef = ProcessRef (authoredActivityUUID "Spinning" "IN") (authoredProductUUID
 selecting :: DeleteRequest
 selecting = DeleteRequest{drName = Nothing, drLocation = Nothing, drProduct = Nothing, drClassifications = [], drExactName = False, drKeep = [], drExtra = [], drIds = Nothing, drExcluded = noExclusions, drSpare = CutSuppliers, drRun = RealRun, drStated = nothingStated}
 
-built :: Either Text a -> IO a
-built = either (fail . T.unpack) pure
-
-keysOf :: Database -> S.Set ProcessRef
-keysOf = S.fromList . map (uncurry ProcessRef) . V.toList . dbProcessIdTable
-
-pidsOf :: [ProcessRef] -> Database -> [ProcessId]
-pidsOf refs db = [pid | ref <- refs, Just pid <- [findProcessId db (prActivity ref) (prProduct ref)]]
-
-inputsOf :: ProcessRef -> Database -> [Exchange]
-inputsOf ref db = [line | pid <- pidsOf [ref] db, line <- exchanges (dbActivities db V.! fromIntegral pid), not (exchangeIsReference line)]
-
--- | What the lines of a process buy or emit, with how much.
-linesOf :: ProcessRef -> Database -> [(UUID, Double)]
-linesOf ref db = [(maybe (exchangeFlowId line) rsActivity (claimedRecord (exchangeSupplierClaim line)), exchangeAmount line) | line <- inputsOf ref db]
-
--- | Whether each line of the first that buys the product of the second finds its supplier in this database.
-supplierHeld :: ProcessRef -> ProcessRef -> Database -> [Bool]
-supplierHeld buyer supplier db = [isJust (findProducer (dbProcessIdLookup db) line) | line <- inputsOf buyer db, exchangeFlowId line == prProduct supplier]
-
 -- | What the matrix holds of the first process in the column of the second.
 entriesOf :: ProcessRef -> ProcessRef -> Database -> [Double]
 entriesOf supplier buyer db = [amount | [row, column] <- [pidsOf [supplier, buyer] db], SparseTriple i j amount <- VU.toList (dbTechnosphereTriples db), i == row, j == column]
 
--- | Processes written by hand beside the model: one that buys the fibre it makes, and one it can buy from.
-millRef, diggerRef, mixerRef :: ProcessRef
+-- | Processes written by hand beside the model: one that buys the fibre it makes, and one that asks for compost and names no supplier.
+millRef, mixerRef :: ProcessRef
 millRef = ProcessRef (mkUUID 21) (mkUUID 121)
-diggerRef = ProcessRef (mkUUID 22) (mkUUID 101)
 mixerRef = ProcessRef (mkUUID 23) (mkUUID 123)
 
-spinning, digging, mixing :: ResolvedInsert
+spinning, mixing :: ResolvedInsert
 spinning = (inserted millRef (activityMaking "Mill" millRef){activityLines = packExchanges [productLine ReferenceProduct millRef (Quantity 1 (unitIdOf "kg") Nothing), supplierLine (boughtFrom ginningRef) (Quantity 1.1 (unitIdOf "kg") Nothing)]}){riNewTechFlows = [(mkTechFlow (prProduct millRef) "yarn"){tfUnitId = unitIdOf "kg"}]}
-digging = inserted diggerRef (activityMaking "Digger" diggerRef)
--- It asks for compost, and names no supplier.
 mixing = (inserted mixerRef (activityMaking "Mixer" mixerRef){activityLines = packExchanges [productLine ReferenceProduct mixerRef (Quantity 1 (unitIdOf "kg") Nothing), (techInput (prProduct compostRef) 2){techUnitId = unitIdOf "kg"}]}){riNewTechFlows = [(mkTechFlow (prProduct mixerRef) "potting soil"){tfUnitId = unitIdOf "kg"}]}
-
-activityMaking :: Text -> ProcessRef -> Activity
-activityMaking name ref = mkActivity name [productLine ReferenceProduct ref (Quantity 1 (unitIdOf "kg") Nothing)]
-
-inserted :: ProcessRef -> Activity -> ResolvedInsert
-inserted ref activity = ResolvedInsert{riRow = ProcessRow ref activity, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
 writing :: ResolvedInsert -> Database -> IO Database
 writing row = built . insertActivities fixtureUnits [row]
@@ -330,34 +296,11 @@ writing row = built . insertActivities fixtureUnits [row]
 deleting :: SpareChoice -> [ProcessRef] -> Database -> IO Database
 deleting choice refs db = built (deleteActivitiesWith fixtureUnits (dpDeleted (planDeletion choice db (pidsOf refs db))) db)
 
--- | The files with the compost bought from this process of the same database.
-buyingHere :: ProcessRef -> M.Map FileName Text -> M.Map FileName Text
-buyingHere ref = changed "suppliers.csv" ("compost,background,compost production,IN,compost,kg," <> processRefText compostRef) ("compost,,Digger,FR,compost,kg," <> processRefText ref)
-
 -- | The model, and the written process its farm buys compost from.
 composted :: IO Database
 composted = built (modelDb (madeOf (buyingHere diggerRef chainFiles) chainMade)) >>= writing digging
-
--- | A process written by its author, making compost and oil, beside the model of these files.
-pressing :: M.Map FileName Text -> IO Database
-pressing files = do
-    (rows, _) <- either (fail . show) pure (validateAuthored (judgedIn homeDb) [press])
-    db <- built (insertActivities fixtureUnits rows homeDb)
-    built (rebuildFromActivities fixtureUnits db (writtenOf db){wrRecipes = madeOf files chainMade})
-  where
-    press :: AuthoredActivity
-    press = AuthoredActivity{aaName = "Press", aaLocation = "IN", aaDescription = [], aaProducts = SharedByShares (AtLeastTwo (SharedProduct (made "compost" 2) 40) (SharedProduct (made "oil" 1) 60) []), aaExchanges = [AuthoredLine AuthoredBio{abFlow = FlowById n2oId, abDirection = Emission, abAmount = 0.1, abUnit = Just "kg", abComment = Nothing, abSpread = Nothing} FromCall], aaEntries = []}
-
-pressed :: Text -> ProcessRef
-pressed product' = ProcessRef (authoredActivityUUID "Press" "IN") (authoredProductUUID product' "kg")
-
-made :: Text -> Double -> AuthoredProduct
-made name amount = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
 
 givenProducts :: AuthoredProducts -> Database -> Either [Text] NewProducts
 givenProducts products db = do
     row <- maybe (Left ["no press"]) (first pure . writtenRow) (resolveRow db (UUID.toText (prActivity (pressed "oil"))))
     withProducts (judgedIn db) Nothing row products
-
-judgedIn :: Database -> AuthorContext
-judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}

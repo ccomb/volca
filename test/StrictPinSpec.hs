@@ -83,6 +83,7 @@ import Types (
     noEdition,
     noProperties,
     noQualityRating,
+    noRecipes,
     packExchanges,
     toSimpleDatabase,
  )
@@ -204,6 +205,7 @@ spec = describe "relinkDatabase strict dependency pin" $ do
                     StagedDatabase
                         { sdSimpleDB = toSimpleDatabase consumerDb
                         , sdBlocks = M.empty
+                        , sdRecipes = noRecipes
                         , sdConfig = consumerConfig (tmp </> "consumer-data")
                         , sdMissingProducts = []
                         , sdSelectedDeps = []
@@ -246,6 +248,7 @@ spec = describe "relinkDatabase strict dependency pin" $ do
                     StagedDatabase
                         { sdSimpleDB = toSimpleDatabase consumerDb
                         , sdBlocks = M.empty
+                        , sdRecipes = noRecipes
                         , sdConfig = config
                         , sdMissingProducts = []
                         , sdSelectedDeps = ["alpha"]
