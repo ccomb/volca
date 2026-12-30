@@ -40,6 +40,7 @@ module Database.ExportFormulas (
     flowName,
     carryingDatabaseParameters,
     namedLinesAsParameters,
+    namesReadByDatabase,
     formulaWarnings,
     frozenWarnings,
     valuesOnly,

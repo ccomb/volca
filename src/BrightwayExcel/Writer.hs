@@ -246,9 +246,11 @@ Brightway also has no native waste exchange type. A waste sent to a treatment
 of a dependency is written as a @technosphere@ row naming that treatment, its
 amount times the sign of the treatment's reference: -3 kg to a treatment giving
 out -1 kg, as Brightway writes it, and +3 kg to one taking in +1 kg; either reads
-back as 3 kg treated. A waste linked to a treatment of the file itself is
-rejected here: the row would read back as a purchase of the waste, inverting
-it. An /orphan/ waste exchange (no treatment at all) never enters the matrix,
+back as 3 kg treated. A waste sent to a treatment of the file comes here as the
+same purchase ('Database.ExportWaste.wastesAsPurchases'). One still a waste
+names a treatment the file does not hold, and is rejected: nothing says which
+sign its row would have to take.
+An /orphan/ waste exchange (no treatment at all) never enters the matrix,
 so 'exchangeRow' best-efforts it as technosphere and 'wasteManifest' reports it.
 
 A biosphere exchange's 'BioDirection' is never written: the parser re-derives
@@ -267,13 +269,13 @@ share a name and a location, or a location where one is named like its product
 ('productsSpeltAlike'): a row names its maker by those alone, so the reader
 could not link each row to the maker of its unit.
 
-Databases whose exchanges all resolve, send no waste to a treatment of the file,
+Databases whose exchanges all resolve, name no treatment the file does not hold,
 give no two makers of products spelt alike in different units one name and
 location, and whose amounts all re-parse pass unchanged.
 -}
 
 -- | Where a waste exchange is treated, which decides how a workbook can write it.
-data WasteFate = TreatedInDependency | TreatedInFile | Untreated
+data WasteFate = TreatedInDependency | TreatmentNotHeld | Untreated
     deriving (Eq)
 
 -- | The names of the activities with a waste exchange of this fate.
@@ -287,7 +289,7 @@ activitiesWithWaste deps db fate =
     maker = makerOf (Suppliers FollowsFlows deps db)
     fateOf m ex
         | inDependency m = TreatedInDependency
-        | linkedWaste ex = TreatedInFile
+        | linkedWaste ex = TreatmentNotHeld
         | otherwise = Untreated
 
 {- | Best-effort export note for a database with /orphan/ waste exchanges –
@@ -295,8 +297,8 @@ waste rows that name no producer at all. Brightway has no waste
 type, so 'exchangeRow' writes each as a technosphere flow. Such an exchange never
 participates in the technosphere matrix ('Database.MatrixBuild.findProducer'
 returns 'Nothing'), so the rewrite is inventory-neutral; only the waste
-classification is lost on re-import. (A waste linked to a treatment of the file
-would invert its sign and is rejected by 'checkBrightwayExportable'.)
+classification is lost on re-import. (A waste naming a treatment the file does
+not hold is rejected by 'checkBrightwayExportable'.)
 Report which activities are affected so the loss is never silent.
 -}
 wasteManifest :: Dependencies -> SimpleDatabase -> [ExportNote]
@@ -369,8 +371,8 @@ checkBrightwayExportable units deps db =
     unitMsg consumer = cannot consumer <> "an exchange references a unit absent from the registry."
     wasteMsg consumer =
         cannot consumer
-            <> "a waste exchange links to a treatment of the file; Brightway has no waste type,"
-            <> " and rewriting it as a technosphere flow would invert its sign on re-import."
+            <> "a waste exchange names a treatment the workbook does not hold; Brightway has no waste type,"
+            <> " and nothing says which sign it would take as a technosphere flow."
     refInputMsg consumer =
         cannot consumer
             <> "a reference input (treatment process) has no Brightway encoding;"
@@ -435,7 +437,7 @@ checkBrightwayExportable units deps db =
         [activityName act | act <- M.elems (sdbActivities db), any p (exchanges act)]
     flowOffenders = activitiesWith (not . flowResolvable db)
     unitOffenders = activitiesWith (\ex -> M.notMember (exchangeUnitId ex) (sdbUnits db))
-    wasteOffenders = activitiesWithWaste deps db TreatedInFile
+    wasteOffenders = activitiesWithWaste deps db TreatmentNotHeld
     refInputOffenders = activitiesWith isReferenceInput
     roundTripOffenders =
         [ (activityName act, amt)

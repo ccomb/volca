@@ -293,12 +293,17 @@ placedAtMakers deps sdb = M.mapWithKey place (sdbActivities sdb)
   where
     maker = makerOf (Suppliers FollowsFlows deps sdb)
     place key act = act{activityLines = packExchanges (zipWith (placed key) [0 ..] (exchanges act))}
-    placed key i ex@TechnosphereExchange{} = case maker key (i, ex) of
-        SoleMaker m -> ex{techLocation = readExchangeLocation (madeAt m)}
-        OneOfMakers m -> ex{techLocation = readExchangeLocation (madeAt m)}
-        InDependency e -> ex{techLocation = readExchangeLocation (elLocation e)}
-        _ -> ex
-    placed _ _ ex = ex
+    placed key i ex = case maker key (i, ex) of
+        SoleMaker m -> at (madeAt m) ex
+        OneOfMakers m -> at (madeAt m) ex
+        InDependency e -> at (elLocation e) ex
+        Dangling _ -> ex
+        NoLink -> ex
+    at :: Text -> Exchange -> Exchange
+    at place' = \case
+        ex@TechnosphereExchange{} -> ex{techLocation = readExchangeLocation place'}
+        ex@WasteExchange{} -> ex{waLocation = readExchangeLocation place'}
+        ex@BiosphereExchange{} -> ex
 
 {- | Serialize the database's activities against the flow / unit tables that
 resolve their exchange UUIDs, one chunk per dataset between the envelope's two
@@ -622,9 +627,11 @@ emit silently wrong data:
     a reference product – a direction flip.
 
   * __Waste outputs naming a treatment.__ The format names a supplier only
-    from an input's @number@ attribute, so the link of a waste /output/ cannot
-    be written. Emitting the row anyway would re-import it as waste nothing
-    treats, silently deleting the treatment it named.
+    from an input's @number@ attribute. A waste sent to a dataset of the file
+    comes here as an input of it ('Database.ExportWaste.wastesAsInputs'); one
+    still an output names a treatment the file does not hold. Emitting the row
+    anyway would re-import it as waste nothing treats, silently deleting the
+    treatment it named.
 
   * __Waste-marker collision.__ A biosphere flow whose compartment name is
     @"Final waste flows"@ would re-import under compartment @"waste"@, because
@@ -774,9 +781,10 @@ checkEcoSpold1Exportable opts db =
                 Left $
                     "EcoSpold1 export cannot encode the treatment named by a waste output in \""
                         <> producer
-                        <> "\": the format names a supplier only from an input's number"
-                        <> " attribute, so the writer would have to drop the link and the"
-                        <> " parser would read the row back as waste nothing treats."
+                        <> "\": that treatment is not among the exported datasets, and the"
+                        <> " format names a supplier only from an input's number attribute, so"
+                        <> " the writer would have to drop the link and the parser would read"
+                        <> " the row back as waste nothing treats."
     checkFlows =
         case flowOffenders of
             [] -> Right ()
@@ -1520,8 +1528,8 @@ groupElement ex = case ex of
         Emission -> wrapOut "4"
     -- An input is the only side of the format that can name a supplier, so a
     -- waste input goes where a technosphere input goes. An output cannot name
-    -- one; the linked case is refused before it gets here, and the unlinked
-    -- case is an elementary flow.
+    -- one; the linked case is an input or is refused before it gets here, and
+    -- the unlinked case is an elementary flow.
     WasteExchange{waIsInput = isInput} ->
         if isInput then wrapIn "5" else wrapOut "4"
   where

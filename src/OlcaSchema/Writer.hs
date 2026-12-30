@@ -73,6 +73,7 @@ import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import Database.ExportDocumentation (commentParagraphs, commented, commentedNote)
 import Database.ExportNote (ExportNote, NoteLevel (..), itemized)
+import Database.ExportSupplier (suppliedSign)
 
 import qualified Data.IntMap.Strict as IM
 import Database.Allocation (Weights (..), blockWeights, isCoproduct, producerKeyOf)
@@ -116,6 +117,8 @@ data Context = Context
     -- ^ The location codes written.
     , cxFormulas :: EF.Exported
     -- ^ The parameters and formulas written, which read the lines' factors back from this context.
+    , cxTreated :: !(S.Set UUID)
+    -- ^ The wastes some line sends to a process of the package.
     , cxReference :: !(M.Map UUID WrittenUnit)
     -- ^ Each unit of the database as written, by the engine's unit.
     }
@@ -133,7 +136,7 @@ data OutFlow = OutFlow
 context :: UnitConfig -> SimpleDatabase -> Context
 context units db = cx
   where
-    cx = Context{cxDb = db, cxFlows = flows, cxShared = sharedActivityUUIDs db, cxUnits = units, cxPlaces = places, cxLocations = written, cxFormulas = EF.exportFormulas Expr.OpenLca factorOf db, cxReference = reference}
+    cx = Context{cxDb = db, cxFlows = flows, cxShared = sharedActivityUUIDs db, cxUnits = units, cxPlaces = places, cxLocations = written, cxFormulas = EF.exportFormulas Expr.OpenLca factorOf db, cxTreated = treatedWastes db, cxReference = reference}
     -- A line refused here refuses the export, so its factor is never written.
     factorOf :: (UUID, UUID) -> Exchange -> EF.Scaled
     factorOf key ex = EF.Times (either (const 1) lnFactor (maybe (Left (NoFlow "")) (\act -> lineOf cx act ex) (M.lookup key (sdbActivities db))))
@@ -190,6 +193,23 @@ wasteFlowIds db =
         TechnosphereExchange{techRole = ReferenceProduct, techAmount = a} -> a < 0
         TechnosphereExchange{} -> False
         BiosphereExchange{} -> False
+
+-- | The wastes some line sends to a process of the database.
+treatedWastes :: SimpleDatabase -> S.Set UUID
+treatedWastes db =
+    S.fromList
+        [ waste
+        | act <- M.elems (sdbActivities db)
+        , WasteExchange{waFlowId = waste, waActivityLinkId = Just treatment} <- nonPlainExchanges act
+        , isJust (suppliedSign db treatment waste)
+        ]
+
+{- | Whether a line makes a waste others send the process to have treated.
+openLCA makes no waste a process gives out: written as the waste taken in, it
+runs the process as much for each kilogram sent.
+-}
+makesTreatedWaste :: Context -> Exchange -> Bool
+makesTreatedWaste cx ex = exchangeIsProductOutput ex && exchangeAmount ex > 0 && S.member (exchangeFlowId ex) (cxTreated cx)
 
 -- | One exchange as openLCA states it.
 data Line = Line
@@ -331,10 +351,11 @@ lineOf cx act ex = do
         (TechnosphereExchange{techRole = role}, OutWaste) -> case role of
             ReferenceProduct
                 | amount < 0 -> pure (line True (-1)){lnReference = True, lnProvider = Nothing}
+                | makesTreatedWaste cx ex -> pure (line True 1){lnReference = True, lnProvider = Nothing}
                 | otherwise -> Left (PositiveWasteReference named)
             -- Read back as a reference output of the opposite amount, which turns the column's sign.
             ReferenceInput -> pure (line True 1){lnReference = True, lnProvider = Nothing}
-            Coproduct -> pure (line True (-1)){lnProvider = Nothing}
+            Coproduct -> pure (line True (if makesTreatedWaste cx ex then 1 else -1)){lnProvider = Nothing}
             Input -> sent 1
             AvoidedProduct -> sent (-1)
         (WasteExchange{waIsInput = True}, _)
@@ -359,7 +380,8 @@ lineOf cx act ex = do
 
     supplierKey = (,exchangeFlowId ex) <$> exchangeActivityLinkId ex
 
-    treatment = supplierKey >>= \k -> (,) k <$> M.lookup k activities
+    treatment :: Maybe ReferenceSign
+    treatment = supplierKey >>= uncurry (suppliedSign (cxDb cx))
 
     -- The written process of the supplier, else the identifier as the source stated it.
     provider = case supplierKey of
@@ -373,9 +395,7 @@ lineOf cx act ex = do
     the database is written in the EcoSpold 2 convention, as if its treatment's
     reference were negative. -}
     treatmentSign :: Double
-    treatmentSign = case treatment of
-        Just (k, t) -> signum (activityNormFactor t k)
-        Nothing -> -1
+    treatmentSign = maybe (-1) signFactor treatment
 
     whenLeft c r = if c then Left r else Right ()
 
@@ -414,6 +434,7 @@ warnings cx processes = splitWarnings (cxDb cx) <> commentedNote (commented hasF
     kinds =
         [ ("processes keep a product they did not allocate, and no price or share weighs it; openLCA reads it with the whole inventory:", [activityName (wrActivity w) | w <- processes, Unweighed <- [wrWeighing w]])
         , ("processes are weighed by the shares their products declare, since their prices cannot weigh them, and openLCA reads those as economic factors:", [activityName (wrActivity w) <> ": " <> why | w <- processes, ByDeclaredShare why _ <- [wrWeighing w]])
+        , ("processes make as a product a waste others send them, which openLCA has them take in, and are written so with the same inventory:", [activityName a | a <- acts, any (makesTreatedWaste cx) (nonPlainExchanges a)])
         , ("inputs name no supplier, and openLCA will link them to a producer of the package:", unlinkedProduced)
         , ("processes have a share formula, which openLCA has no place for, and are written at the share's value:", [activityName a | a <- acts, not (null (shareFormulas a))])
         , ("processes state a date without saying what it marks, which openLCA has no place for, and it is left out:", [activityName a | a <- acts, isJust (datesStated (activityDates a))])
