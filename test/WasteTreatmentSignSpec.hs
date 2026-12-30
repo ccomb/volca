@@ -8,11 +8,11 @@ conventions Volca's parsers emit:
   * ILCD: a treatment's reference is a POSITIVE 'ReferenceInput' (+1 kg of the
     waste it consumes) → 'activityNormFactor' = +1 (refInputs is abs-summed).
 
-Each convention is self-consistent on its own. Within a single database the
-convention is uniform, so the only realistic way to mix them is
-cross-database: an ecoinvent-style orphan waste OUTPUT resolved to a
-background treatment in another DB via 'findWasteTreatmentAcrossDatabases'.
-That path scores through the dep-demand solve ('accumulateDepDemandsWith'),
+Each convention is self-consistent in a file. A waste OUTPUT meets either one:
+inside its database, where a treatment written in words or copied from another
+database may be positive, and across databases, where an ecoinvent-style orphan
+is resolved to a background treatment via 'findWasteTreatmentAcrossDatabases'.
+That last path scores through the dep-demand solve ('accumulateDepDemandsWith'),
 NOT the static technosphere triples, and the dep-demand path applies no
 input/output sign, only 'cdlCoefficient'. The other way is a technosphere
 input reaching such a treatment, which each database reads in its own
@@ -25,6 +25,7 @@ module WasteTreatmentSignSpec (spec) where
 
 import API.Types (Aggregation (..), AggregationGroup (..), ExchangeWithUnit (..), SupplyChainEntry (..), SupplyChainResponse (..))
 import qualified BrightwayExcel.Writer as BE
+import Control.Monad (forM_)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (elemIndex)
@@ -445,6 +446,25 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
                     , ((tA, wW), treatment ReferenceProduct (-1.0))
                     ]
                 )
+        withinTolerance 1.0e-9 6.0 score `shouldBe` True
+
+    -- A treatment written in words is a product of +1 kg, and one copied from
+    -- an ILCD database takes in +1 kg. The waste output sent to either says
+    -- 3 kg to treat, as it does to a treatment of -1 kg.
+    forM_ [("a product of +1", ReferenceProduct), ("a reference input of +1", ReferenceInput)] $ \(written, role) -> do
+        let sending = M.fromList [((pA, yY), producer (wasteEx False (Just tA) 3.0)), ((tA, wW), treatment role 1.0)]
+
+        it ("intra-DB waste output to a treatment written as " <> T.unpack written <> " scores +6") $ do
+            score <- scoreIntra "intra-positive" sending
+            withinTolerance 1.0e-9 6.0 score `shouldBe` True
+
+        it ("reports 3 kg sent to a treatment written as " <> T.unpack written) $ do
+            quantity <- supplierQuantityOf "chain-positive" (pA, yY) sending
+            withinTolerance 1.0e-9 3.0 quantity `shouldBe` True
+
+    it "intra-DB waste output to a treatment taking in its waste, written as an openLCA package and read back, scores +6" $ do
+        back <- throughPackage (simpleDB (M.fromList [((pA, yY), producer (wasteEx False (Just tA) 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
+        score <- scoreSimple "package-taken-in" (pA, yY) back
         withinTolerance 1.0e-9 6.0 score `shouldBe` True
 
     -- The treatment asked for itself, with no producer sending it anything: one

@@ -337,14 +337,18 @@ spec = describe "WholeProcess" $ do
             byMass <- givenProducts (withoutPrices byWetMass) byPriced
             saidBy byMass `shouldBe` [notProducts before]
 
-    describe "sending a waste to a treatment written as giving out minus the waste"
+    describe "sending a waste to a treatment"
         $ forM_
-            [ ("one product", OneProduct (perKilogram sugarMade))
-            , ("several products", SharedByProperty Price (perKilogram <$> threeMade))
+            [ (many, made, written, around)
+            | (many, made) <-
+                [ ("one product", OneProduct (perKilogram sugarMade))
+                , ("several products", SharedByProperty Price (perKilogram <$> threeMade))
+                ]
+            , (written, around) <- [("giving out minus the waste", givingOutItsWaste), ("taking the waste in", neighbours)]
             ]
-        $ \(many, made) ->
-            it ("counts what the treatment emits as a burden, in a process of " <> many) $ do
-                plant <- built (kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) givingOutItsWaste)))
+        $ \(many, made, written, around) ->
+            it ("counts as a burden what a treatment written as " <> written <> " emits, in a process of " <> many) $ do
+                plant <- built (kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) around)))
                 db <- writtenIn plant (writtenFactory made){aaExchanges = [AuthoredLine AuthoredWasteOutput{awProvider = processRefText treatment, awAmount = 0.1, awUnit = Nothing, awComment = Nothing, awSpread = Nothing} FromCall]}
                 emitted <- forM (productsOf made) $ \product' -> (apAmount product' *) . sum . M.elems <$> inventoryOf (madeHere (apName product')) db
                 -- 0.1 m3, at 0.3 kg for each one treated.

@@ -804,6 +804,9 @@ History of manual bumps:
      type.
 - 127: Database gained dbBlocks, the processes of several products as they were
      written, which the process of each product is computed from.
+- 128: a waste output to a treatment of its own database whose reference is
+     positive asks it to run forward, where it ran it backwards. Nothing
+     changes type, so a cache written just before would keep the credit.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -811,7 +814,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 127
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 128
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

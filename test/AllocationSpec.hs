@@ -24,7 +24,7 @@ import API.Types (ActivitySummary (..), FunctionalUnit (..))
 import Database (buildDatabaseWithMatrices)
 import Database.Allocation
 import Database.Loader (defaultBuildInputs, loadDatabaseWithLocationAliases)
-import Database.MatrixBuild (InterningTables (..), buildInterningTables, buildSupplierRefUnits, buildTechTriples)
+import Database.MatrixBuild (InterningTables (..), buildInterningTables, buildTechTriples)
 import Database.Quality (QualityCheck (..), QualityOffender (..), QualityReport (..), qualityReport)
 import qualified Service
 import TestHelpers (unitDef)
@@ -530,8 +530,7 @@ spec = do
             let refused = activity [productRow cheeseId 1.0 ReferenceProduct Nothing M.empty, productRow wheyId 2.0 Coproduct Nothing M.empty, input 10.0]
                 consumer = (activity [productRow creamId 1.0 ReferenceProduct Nothing M.empty, (tech cheeseId 3.0 Input){techActivityLinkId = Just refusedActId}]){activityName = "consumer"}
                 tables = buildInterningTables (M.fromList [((refusedActId, cheeseId), refused), ((consumerActId, creamId), consumer)])
-                refUnits = buildSupplierRefUnits units (itActivities tables)
-            case buildTechTriples defaultUnitConfig units tables refUnits of
+            case buildTechTriples defaultUnitConfig units tables of
                 Left err -> expectationFailure (T.unpack err)
                 Right (triples, warnings) -> do
                     -- Column 0 is the refused activity: nothing in it. Column 1 is

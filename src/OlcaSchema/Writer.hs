@@ -340,7 +340,8 @@ lineOf cx act ex = do
         (WasteExchange{waIsInput = True}, _)
             | isJust treatment -> sent 1
             | otherwise -> Left (TreatmentAbsent named)
-        (WasteExchange{}, _) -> sent (-1)
+        -- Its treatment runs for this amount whichever way it is written, and openLCA reads it so.
+        (WasteExchange{}, _) -> pure (line False 1)
   where
     unitNamed u = unitName <$> M.lookup u (sdbUnits (cxDb cx))
 
@@ -366,11 +367,11 @@ lineOf cx act ex = do
         Just (l, _) -> Just l
         Nothing -> Nothing
 
-    {- Every treatment reads back normalised by a negative reference, and a
-    waste output of y puts a demand of -y on it. One the engine normalises by
-    a positive amount (an ILCD reference input) turns its sign there, so the
-    demand on it turns too. A line to no treatment of the database is written
-    in the EcoSpold 2 convention, as if its treatment's reference were negative. -}
+    {- Every treatment reads back normalised by a negative reference, and an
+    input of +y asks one normalised by a positive amount (an ILCD reference
+    input) to run for y, one of -1 to run backwards. A line to no treatment of
+    the database is written in the EcoSpold 2 convention, as if its treatment's
+    reference were negative. -}
     treatmentSign :: Double
     treatmentSign = case treatment of
         Just (k, t) -> signum (activityNormFactor t k)
