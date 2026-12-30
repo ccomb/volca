@@ -19,7 +19,7 @@ import RecipeFixture
 import Types (ProcessRef (..), processRefText)
 
 spec :: Spec
-spec = tables *> recipes
+spec = tables *> recipes *> judged
 
 tables :: Spec
 tables = describe "RecipeFile tables" $ do
@@ -221,6 +221,49 @@ recipes = describe "RecipeFile recipes" $ do
         , (sourced ["chain,IN,yield,,Survey"], "sources.csv, line 2: chain.csv has no row IN")
         , (sourced ["fertiliser_use,3,quantity,,Survey"], "sources.csv, line 2: fertiliser_use.csv has no row 3")
         , (unnumbered (sourced ["fertiliser_use,1,quantity,,Survey"]), "fertiliser_use.csv: sources.csv points into it: send it with its column row")
+        ]
+
+judged :: Spec
+judged = describe "RecipeFile judge" $ do
+    it "says nothing of a model whose every part serves, were it only a variant that lacks a value" $
+        judge' chainFiles `shouldReturn` []
+
+    it "counts a column shown in a text as read" $
+        judge' (changed "farm.toml" "production, {chain}" "production, {chain}, {altitude}" altitude) `shouldReturn` []
+
+    it "says nothing of the names of the rows, whatever reads them" $
+        judge' farmAlone `shouldReturn` []
+
+    for_ said $ \(files, words') ->
+        it ("says that " <> T.unpack (T.intercalate " and " words')) $ judge' files `shouldReturn` words'
+  where
+    judge' :: M.Map FileName Text -> IO [Text]
+    judge' = either (fail . T.unpack . T.intercalate "\n" . NE.toList) (pure . judge) . readBook
+
+    altitude :: M.Map FileName Text
+    altitude = M.insert "chain.csv" "chain,place,yield,ef_n2o,fibre,seed,price_fibre,price_seed,elec_ginning,lpg_ginning,haul_ginning,altitude\nIN organic,IN,1700,0.01,340,560,1.60,0.25,180,0,30,400\n" (changed "fertiliser_use.csv" "2,TR conventional" "2,IN organic" chainFiles)
+
+    -- The place is read by nothing but the text that shows it.
+    farmAlone :: M.Map FileName Text
+    farmAlone =
+        M.insert "chain.csv" "chain,place,yield,ef_n2o\nIN organic,IN,1700,0.01\nTR conventional,TR,3800,0.01\n"
+            . M.insert "place.csv" "place\nIN\nTR\n"
+            . M.insert "common.csv" "n2o\nn2o\n"
+            . M.adjust (T.unlines . filter (\line -> not (any (`T.isPrefixOf` line) ["grid_", "lorry", "lpg_"])) . T.lines) "suppliers.csv"
+            $ M.delete "ginning.toml" chainFiles
+
+    seedNamed :: Text -> M.Map FileName Text
+    seedNamed name = changed "chain.csv" ",seed," ("," <> name <> ",") (changed "ginning.toml" "+ seed *" ("+ " <> name <> " *") chainFiles)
+
+    said :: [(M.Map FileName Text, [Text])]
+    said =
+        [ (altitude, ["chain.csv: altitude is read by no recipe"])
+        , (M.insert "colour.csv" "colour,shade\nred,dark\n" chainFiles, ["colour.csv is read by no recipe"])
+        , (addedTo "suppliers.csv" "rail,background,rail transport,GLO,rail transport,t*km,,,\n" chainFiles, ["suppliers.csv: rail is used by no cell"])
+        , (addedTo "flows.csv" "co2,Carbon dioxide,air,,kg,,,\n" chainFiles, ["flows.csv: co2 is used by no cell"])
+        , (seedNamed "max", ["chain.csv: a column cannot be named max, which is a function"])
+        , (seedNamed "total", ["chain.csv: a column cannot be named total, which is a function"])
+        , (changed "ginning.toml" "fibre_share" "round" chainFiles, ["ginning.toml: a computed value cannot be named round, which is a function"])
         ]
 
 addedTo :: FileName -> Text -> M.Map FileName Text -> M.Map FileName Text

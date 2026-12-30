@@ -20,6 +20,7 @@ module Database.Recipe (
     -- * What keeps a variant from being a process
     Blocking (..),
     notFound,
+    failedChecks,
 
     -- * What a variant is called
     Described (..),
@@ -55,6 +56,7 @@ import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.ActivityEntry (ActivityEntry, EntryText (..), parseKind, readEntry)
 import Database.Line (Bought, ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, lookupUnit, productLine, supplierLine, treatmentLine, unitConfigOf, unitRefusal, unitRowsOf)
 import Database.RecipeFile
+import EcoSpold.Common (formatPlain)
 import Expr (CellRef (OwnColumn), Dialect (Volca), FormulaOf (..), RecipeLeaf (..), describeRefusal, evaluateFormula, fillFormula)
 import Types (Activity, BioDirection (..), BioFlowDB, BiosphereFlow (..), Exchange, ProcessRef (..), TechFlowDB, TechRole (ReferenceProduct), TechnosphereFlow (..), Unit (..), WasteFlow (..), WasteFlowDB)
 import UnitConversion (convertUnit, unitKey)
@@ -272,6 +274,29 @@ describedAs model name recipe variant =
 -- | What is said at one place of a recipe.
 saidAt :: RecipeName -> Text -> Text -> Text
 saidAt (RecipeName name) place said = name <> ".toml, " <> place <> ": " <> said
+
+{- | The variants that do not pass every check of their recipe, a check whose
+values cannot be computed included. It protects the person, so only a write asks
+for it, never a rebuild nor a replay: a check cannot stop a database that exists.
+-}
+failedChecks :: RecipeBook -> Map Variant (NonEmpty Blocking)
+failedChecks book = M.mapMaybeWithKey (\variant (recipe, row) -> refused (traverse (passes (vrRecipe variant) (scopeOf model recipe row)) (rcChecks recipe))) (ixVariants model)
+  where
+    model :: Indexed
+    model = indexed book
+
+    refused :: Known a -> Maybe (NonEmpty Blocking)
+    refused = either Just (const Nothing) . settled
+
+    passes :: RecipeName -> Scope -> Check -> Known ()
+    passes name scope check =
+        ((,) <$> value (ckLeft check) <*> value (ckRight check)) `andThen` \(left, right) ->
+            if abs (left - right) <= ckWithin check
+                then pure ()
+                else blocked (saidAt name ("check " <> ckKey check) (formatPlain left <> " where " <> formatPlain right <> " is expected, within " <> formatPlain (ckWithin check)))
+      where
+        value :: FormulaOf RecipeLeaf -> Known Double
+        value = fmap snd . sourced . valueOf model scope
 
 -- ---------------------------------------------------------------------------
 -- What a line reaches

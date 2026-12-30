@@ -232,6 +232,19 @@ spec = describe "Recipe" $ do
             made <- generated chainFiles >>= readyOf farmIn
             commentOf (prActivity compostRef) made `shouldBe` Nothing
 
+    describe "a check" $ do
+        it "fails for the variant whose two values are apart, and says both" $
+            failed (mass "fibre + seed" "60") `shouldReturn` [(farmIn, ["farm.toml, check mass: 900 where 1000 is expected, within 60"])]
+
+        it "holds up to the distance it allows" $
+            failed (mass "fibre + seed" "100") `shouldReturn` []
+
+        it "has not passed where a value is missing" $
+            failed (mass "fibre + seed + 0 * lpg_ginning" "100") `shouldReturn` [(farmTr, ["chain.csv, TR conventional: lpg_ginning is empty"])]
+
+        it "does not keep a process from being computed" $
+            generated (mass "fibre + seed" "60") >>= (`shouldBe` []) . blockedBy farmIn
+
 farmIn, farmTr, ginningIn, ginningTr :: Variant
 farmIn = Variant "farm" "IN organic"
 farmTr = Variant "farm" "TR conventional"
@@ -332,6 +345,12 @@ secondGrid row key =
     M.adjust (<> row) "suppliers.csv"
         . M.insert "lighting.csv" ("lamp\n" <> key <> "\n")
         . M.adjust (<> "\n[[inputs]]\nline = \"lighting\"\nsupplier = \"lighting.lamp\"\namount = 1\nunit = \"kWh\"\n") "ginning.toml"
+
+mass :: Text -> Text -> M.Map FileName Text
+mass left within = M.adjust (<> "\n[[checks]]\ncheck = \"mass\"\nname = \"Mass of a bale\"\nleft = \"" <> left <> "\"\nright = 1000\nwithin = " <> within <> "\n") "farm.toml" chainFiles
+
+failed :: M.Map FileName Text -> IO [(Variant, [Text])]
+failed files = map (fmap (map blockingText . NE.toList)) . M.toList . failedChecks <$> reading files
 
 sourced :: [Text] -> M.Map FileName Text
 sourced rows = M.insert "sources.csv" (T.unlines ("table,row,column,unit,source" : rows)) chainFiles

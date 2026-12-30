@@ -53,6 +53,7 @@ module Database.RecipeFile (
     -- * The model
     RecipeBook,
     readBook,
+    judge,
     emptyBook,
     bookTexts,
     bookSheets,
@@ -88,7 +89,7 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (fold)
 import Data.Functor.Contravariant (contramap)
 import Data.Graph (SCC (..), stronglyConnComp)
-import Data.List (find, mapAccumL, sort)
+import Data.List (find, mapAccumL, sort, sortOn)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
@@ -110,7 +111,7 @@ import Amount (readAmount)
 import Data.CsvText (csvHeader, csvRows, readCsv, withoutMark)
 import Data.Indexing (collisions, groupInOrder, repeated)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
-import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), describeRefusal, describeUnsettled, readRecipeFormula)
+import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), describeRefusal, describeUnsettled, functionNames, readRecipeFormula)
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
 newtype FileName = FileName Text
@@ -785,6 +786,64 @@ readBook files = described (RecipeBook texts <$> (((,) <$> checkedTables texts <
 
     recipes :: Checked (Map RecipeName Recipe)
     recipes = M.traverseWithKey checkedRecipe (M.fromList [(name, text) | (file, text) <- M.toList texts, Just (TomlFile name) <- [fileKind file]])
+
+{- | What does not serve in a model that reads: a column no recipe reads, a row no
+cell names, a name that is also the one of a function. It protects the person, so
+only a write asks for it, never a rebuild nor a replay: a rule added here cannot
+stop a database that exists.
+-}
+judge :: RecipeBook -> [Text]
+judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" AsSupplier suppliers <> unused "flows.csv" AsFlow flows <> likeFunctions))
+  where
+    sheets :: Sheets
+    sheets = bkSheets book
+
+    readings :: Set Reading
+    readings = S.fromList (svReadings (survey sheets))
+
+    readColumns :: Map TableName (Set ColumnName)
+    readColumns = M.fromListWith S.union [(rdTable one, S.singleton (rdColumn one)) | one <- S.toList readings]
+
+    -- What names a row is not a value of it: nothing has to read it.
+    unread :: TableName -> Table -> [Problem]
+    unread name@(TableName key) table = case (filter (`notElem` naming) (tbColumns table), M.lookup name readColumns) of
+        ([], _) -> []
+        (_, Nothing) -> [Problem (tableFile name) (csvName name <> " is read by no recipe")]
+        (columns, Just found) -> [inFile (tableFile name) (column <> " is read by no recipe") | ColumnName column <- columns, ColumnName column `S.notMember` found]
+      where
+        naming :: [ColumnName]
+        naming = case tbShape table of
+            Keyed -> [ColumnName key]
+            Listed -> rowColumn : [ColumnName owner | TableName owner <- map rcVariants (M.elems (shRecipes sheets))]
+            Everywhere -> []
+
+    suppliers, flows :: [Text]
+    suppliers = [key | SupplierKey key <- M.keys (shSuppliers sheets)]
+    flows = [key | FlowKey key <- M.keys (shFlows sheets)]
+
+    unused :: FileName -> Use -> [Text] -> [Problem]
+    unused file use keys = [inFile file (key <> " is used by no cell") | key <- keys, key `S.notMember` named]
+      where
+        named :: Set Text
+        named =
+            S.fromList
+                [ key
+                | Reading table column use' <- S.toList readings
+                , use' == use
+                , row <- foldMap tbRows (M.lookup table (shTables sheets))
+                , Right (Points key) <- [readCell id (cellText column (trCells row))]
+                ]
+
+    likeFunctions :: [Problem]
+    likeFunctions =
+        [inFile (tableFile name) (likeFunction "a column" column) | (name, table) <- M.toList (shTables sheets), ColumnName column <- tbColumns table, column `elem` functions]
+            <> [inFile (recipeFile name) (likeFunction "a computed value" value) | (name, recipe) <- M.toList (shRecipes sheets), value <- M.keys (rcComputed recipe), value `elem` functions]
+
+    likeFunction :: Text -> Text -> Text
+    likeFunction what name = what <> " cannot be named " <> name <> ", which is a function"
+
+    functions :: [Text]
+    functions = "total" : functionNames
 
 sheetsOf :: Tables -> Map RecipeName Recipe -> Checked Sheets
 sheetsOf tables recipes = refusing (svProblems (survey sheets) <> concatMap (sourceProblems (M.map (\table -> (table, rowNames (Just table))) (tsTables tables))) (tsSources tables)) sheets

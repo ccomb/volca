@@ -20,6 +20,7 @@ module EcoSpold.Common (
     joinParts,
     showFFloatTrim,
     formatDouble,
+    formatPlain,
     deducedPriceProperty,
     Period (..),
     statedPeriod,
@@ -296,6 +297,13 @@ showFFloatTrim d =
             let trimmed = reverse (dropWhile (== '0') (reverse fracPart))
              in intPart <> "." <> (if null trimmed then "0" else trimmed)
         (intPart, _) -> intPart <> ".0"
+
+-- | A number as a person writes it: @900@, not @900.0@.
+formatPlain :: Double -> Text
+formatPlain x = fromMaybe written (T.stripSuffix ".0" written)
+  where
+    written :: Text
+    written = T.pack (showFFloatTrim x)
 
 {- | An amount as the EcoSpold and ILCD writers put it in a file: 'showFFloatTrim',
 with a negative zero written @0.0@.
