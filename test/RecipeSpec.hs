@@ -174,6 +174,64 @@ spec = describe "Recipe" $ do
             made <- generated (farm "/ yield\"\nunit     = \"kg\"" "/ yield / 1000\"\nunit     = \"t\"")
             amountsOf farmIn made `shouldBeNear` [(prActivity compostRef, 5000 / 1700), (n2oId, 5000 * 0.015 * 0.01 * 44 / 28 / 1700)]
 
+    it "reads a computed value once, however many others read it" $ do
+        let doubled = T.unlines ["x" <> T.pack (show n) <> " = \"x" <> T.pack (show (n - 1)) <> " + x" <> T.pack (show (n - 1)) <> "\"" | n <- [1 :: Int .. 60]]
+        made <- generated (farm "[[inputs]]" ("[computed]\nx0 = \"lpg_ginning\"\n" <> doubled <> "\n[[resources]]\nline = \"uptake\"\nflow = \"common.n2o\"\namount = \"x60\"\nunit = \"kg\"\n\n[[inputs]]"))
+        blockedBy farmTr made `shouldBe` ["chain.csv, TR conventional: lpg_ginning is empty"]
+        blockedBy farmIn made `shouldBe` []
+
+    describe "lines that meet" $ do
+        it "are one line, in the unit of what they reach" $ do
+            made <- generated (compost [("2", "kg"), ("0.001", "t")])
+            amountsOf farmIn made `shouldBeNear` [(prActivity compostRef, 3), n2oOfCompost]
+
+        it "are one line when two suppliers name one process" $ do
+            made <- generated (secondGrid ("grid_bis,background,electricity supply,IN,electricity,kWh," <> processRefText gridInRef <> ",,\n") "grid_bis" chainFiles)
+            filter ((== prActivity gridInRef) . fst) (amountsOf ginningIn made) `shouldBeNear` [(prActivity gridInRef, 180 * share / 340 / 3.6 + 1)]
+
+        it "are two lines when two processes make one product" $ do
+            made <- generated (secondGrid "" "grid_tr" chainFiles)
+            filter ((`elem` [prActivity gridInRef, prActivity gridTrRef]) . fst) (amountsOf ginningIn made)
+                `shouldBeNear` [(prActivity gridInRef, 180 * share / 340 / 3.6), (prActivity gridTrRef, 1)]
+
+        it "are two lines when one emits what the other draws" $ do
+            made <- generated (farm "[[emissions]]" "[[resources]]\nline = \"uptake\"\nflow = \"common.n2o\"\namount = 1\nunit = \"kg\"\n\n[[emissions]]") >>= readyOf farmIn
+            [bioDirection line | line@BiosphereExchange{} <- exchanges (gpActivity made)] `shouldBe` [Emission, Resource]
+
+        it "are none when they cancel, and each is told" $ do
+            made <- generated (compost [("0.1", "kg"), ("0.2", "kg"), ("-0.3", "kg")])
+            amountsOf farmIn made `shouldBeNear` [n2oOfCompost]
+            [(ucLine one, ucWhy one, ucAmount one) | one <- gnUncounted made, ucVariant one == farmIn] `shouldBe` [("part 1", Cancelled, 0.1), ("part 2", Cancelled, 0.2), ("part 3", Cancelled, -0.3)]
+
+        it "are none when they cancel, so that their supplier may be one that is withheld" $ do
+            book <- reading (compost [("1", "kg"), ("-1", "kg")])
+            blockedBy farmIn (generate vocabulary book (M.map (\one -> one{vaWithheld = M.singleton "compost" (Blocking "gone")}) (asked book))) `shouldBe` []
+
+        it "are one line however little is left of them" $ do
+            made <- generated (compost [("1", "kg"), ("-0.999999999", "kg")])
+            lookup (prActivity compostRef) (amountsOf farmIn made) `shouldBe` Just (1 - 0.999999999)
+
+    describe "the comment of a line" $ do
+        it "is the sources of the cells it read, each once" $ do
+            made <- generated (sourced ["chain,IN organic,yield,kg/ha,Field survey 2025", "fertiliser_use,1,quantity,kg/ha,Field survey 2025", "fertiliser,compost,n_content,,Analysis"]) >>= readyOf farmIn
+            commentOf (prActivity compostRef) made `shouldBe` Just "Field survey 2025"
+            commentOf n2oId made `shouldBe` Just "Field survey 2025; Analysis"
+
+        it "follows a computed value" $ do
+            made <- generated (sourced ["chain,IN organic,price_fibre,,Price list"]) >>= readyOf ginningIn
+            commentOf (prActivity lorryRef) made `shouldBe` Just "Price list"
+
+        it "is the source of the column where the cell has none of its own" $ do
+            let files = sourced ["chain,,yield,kg/ha,Statistics", "chain,IN organic,yield,kg/ha,Field survey 2025"]
+            made <- generated files
+            own <- readyOf farmIn made
+            shared <- readyOf farmTr made
+            (commentOf (prActivity compostRef) own, commentOf (prActivity ureaRef) shared) `shouldBe` (Just "Field survey 2025", Just "Statistics")
+
+        it "is nothing where no source is given" $ do
+            made <- generated chainFiles >>= readyOf farmIn
+            commentOf (prActivity compostRef) made `shouldBe` Nothing
+
 farmIn, farmTr, ginningIn, ginningTr :: Variant
 farmIn = Variant "farm" "IN organic"
 farmTr = Variant "farm" "TR conventional"
@@ -257,6 +315,38 @@ buying made bought =
         , "amount = 0.1"
         , "unit = \"kg\""
         ]
+
+-- | The farm buying compost in several lines of its recipe, each with its amount and unit.
+compost :: [(Text, Text)] -> M.Map FileName Text
+compost parts = farm (one "\"fertilisers\"" "\"quantity / yield\"" "\"kg\"") (T.intercalate "\n[[inputs]]\n" [one ("\"part " <> T.pack (show n) <> "\"") amount ("\"" <> unit <> "\"") | (n, (amount, unit)) <- zip [1 :: Int ..] parts])
+  where
+    one :: Text -> Text -> Text -> Text
+    one line amount unit = "line     = " <> line <> "\nfor_each = \"fertiliser_use\"\nsupplier = \"fertiliser.supplier\"\namount   = " <> amount <> "\nunit     = " <> unit <> "\n"
+
+n2oOfCompost :: (UUID, Double)
+n2oOfCompost = (n2oId, 5000 * 0.015 * 0.01 * 44 / 28 / 1700)
+
+-- | The ginning with one more kilowatt-hour, from the supplier of this key, and one more row of suppliers.
+secondGrid :: Text -> Text -> M.Map FileName Text -> M.Map FileName Text
+secondGrid row key =
+    M.adjust (<> row) "suppliers.csv"
+        . M.insert "lighting.csv" ("lamp\n" <> key <> "\n")
+        . M.adjust (<> "\n[[inputs]]\nline = \"lighting\"\nsupplier = \"lighting.lamp\"\namount = 1\nunit = \"kWh\"\n") "ginning.toml"
+
+sourced :: [Text] -> M.Map FileName Text
+sourced rows = M.insert "sources.csv" (T.unlines ("table,row,column,unit,source" : rows)) chainFiles
+
+commentOf :: UUID -> GeneratedProcess -> Maybe Text
+commentOf reached made = firstOf [comment | line <- exchanges (gpActivity made), (to, comment) <- [about line], to == reached]
+  where
+    firstOf :: [Maybe Text] -> Maybe Text
+    firstOf = foldr const Nothing
+
+    about :: Exchange -> (UUID, Maybe Text)
+    about = \case
+        TechnosphereExchange{techActivityLinkId = link, techFlowId = flow, techComment = comment} -> (fromMaybe flow link, comment)
+        BiosphereExchange{bioFlowId = flow, bioComment = comment} -> (flow, comment)
+        WasteExchange{waActivityLinkId = link, waFlowId = flow, waComment = comment} -> (fromMaybe flow link, comment)
 
 treatment :: Text
 treatment =

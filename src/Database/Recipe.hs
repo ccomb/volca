@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE LambdaCase #-}
@@ -33,6 +34,7 @@ module Database.Recipe (
     NotCounted (..),
 ) where
 
+import Control.Applicative ((<|>))
 import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (partitionEithers)
@@ -44,6 +46,7 @@ import qualified Data.Map.Lazy as ML
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
+import qualified Data.Text as T
 import Data.UUID (UUID)
 
 import Amount (readAmount)
@@ -131,21 +134,51 @@ indexed book =
     rows :: Map TableName (Map RowKey TableRow)
     rows = M.map (\table -> M.fromList [(trName row, row) | row <- tbRows table]) (shTables sheets)
 
+-- | What was read, with the sources of the cells it was read from, in the order they were met.
+newtype Sourced a = Sourced {sourced :: Known ([Text], a)}
+    deriving stock (Functor)
+
+instance Applicative Sourced where
+    pure = Sourced . pure . pure
+    Sourced f <*> Sourced a = Sourced ((<*>) <$> f <*> a)
+
+unsourced :: Known a -> Sourced a
+unsourced = Sourced . fmap pure
+
+infixl 1 `thenRead`
+
+-- | A reading that needs what another one found, with the sources of both.
+thenRead :: Sourced a -> (a -> Sourced b) -> Sourced b
+thenRead (Sourced a) next = Sourced (a `andThen` \(met, found) -> first (met <>) <$> sourced (next found))
+
+{- | Each reason and each source said once. A computed value may be read many
+times by another one, and that one by a third.
+-}
+once :: Sourced a -> Sourced a
+once (Sourced a) = Sourced $ case a of
+    Failure reasons -> Failure (NE.nub reasons)
+    Success (met, found) -> Success (nubOrd met, found)
+
 placeOf :: Indexed -> At -> Text
 placeOf model at = rowPlace (atTable at) (maybe Keyed tbShape (M.lookup (atTable at) (shTables (ixSheets model)))) (trName (atRow at))
 
--- | What a cell holds, once something is written in it.
-filledIn :: Indexed -> ColumnName -> At -> Known Text
+{- | What a cell holds, once something is written in it. A source given for the cell
+stands in place of the one given for its whole column.
+-}
+filledIn :: Indexed -> ColumnName -> At -> Sourced Text
 filledIn model column@(ColumnName name) at = case cellText column (trCells (atRow at)) of
-    "" -> blocked (placeOf model at <> ": " <> name <> " is empty")
-    text -> pure text
+    "" -> unsourced (blocked (placeOf model at <> ": " <> name <> " is empty"))
+    text -> Sourced (pure (foldMap NE.toList (sourceOf (Just (trName (atRow at))) <|> sourceOf Nothing), text))
+  where
+    sourceOf :: Maybe RowKey -> Maybe (NonEmpty Text)
+    sourceOf row = M.lookup (SourcedCell (atTable at) row column) (shSources (ixSheets model))
 
 -- | The rows a name is looked for in, and the values the recipe computes for the variant.
 data Scope = Scope
     { scNearest :: ![At]
     -- ^ The rows of the lists being read, the innermost first.
     , scVariant :: !At
-    , scComputed :: Map Text (Known Double)
+    , scComputed :: Map Text (Sourced Double)
     -- ^ Left lazy: these values read each other, and only those a line reads are computed.
     }
 
@@ -153,7 +186,7 @@ scopeOf :: Indexed -> Recipe -> At -> Scope
 scopeOf model recipe variant = scope
   where
     scope :: Scope
-    scope = Scope{scNearest = [], scVariant = variant, scComputed = ML.map (valueOf model scope) (rcComputed recipe)}
+    scope = Scope{scNearest = [], scVariant = variant, scComputed = ML.map (once . valueOf model scope) (rcComputed recipe)}
 
 atHand :: Scope -> [At]
 atHand scope = scNearest scope <> [scVariant scope]
@@ -170,38 +203,38 @@ within model scope list =
     variant = scVariant scope
 
 -- | The text a name leads to. A row that is not there was refused when the model was read.
-textAt :: Indexed -> Scope -> Found -> Known Text
+textAt :: Indexed -> Scope -> Found -> Sourced Text
 textAt model scope = \case
-    FoundHere table column -> here table `andThen` filledIn model column
-    FoundThrough table there@(TableName key) column -> here table `andThen` filledIn model (ColumnName key) `andThen` rowNamed there `andThen` filledIn model column
-    FoundEverywhere table column -> present table (snd <$> (M.lookupMin =<< M.lookup table (ixRows model))) `andThen` filledIn model column
+    FoundHere table column -> here table `thenRead` filledIn model column
+    FoundThrough table there@(TableName key) column -> here table `thenRead` filledIn model (ColumnName key) `thenRead` rowNamed there `thenRead` filledIn model column
+    FoundEverywhere table column -> present table (snd <$> (M.lookupMin =<< M.lookup table (ixRows model))) `thenRead` filledIn model column
   where
-    here :: TableName -> Known At
+    here :: TableName -> Sourced At
     here table = present table (atRow <$> find ((== table) . atTable) (atHand scope))
 
-    rowNamed :: TableName -> Text -> Known At
+    rowNamed :: TableName -> Text -> Sourced At
     rowNamed table key = present table (M.lookup (RowKey key) =<< M.lookup table (ixRows model))
 
-    present :: TableName -> Maybe TableRow -> Known At
-    present table@(TableName name) = maybe (blocked (name <> ".csv does not hold the row that is read")) (pure . At table)
+    present :: TableName -> Maybe TableRow -> Sourced At
+    present table@(TableName name) = unsourced . maybe (blocked (name <> ".csv does not hold the row that is read")) (pure . At table)
 
 -- | The value of a formula, or every empty cell it names, in the branch it does not take too.
-valueOf :: Indexed -> Scope -> FormulaOf RecipeLeaf -> Known Double
-valueOf model scope formula = traverse leaf formula `andThen` solved
+valueOf :: Indexed -> Scope -> FormulaOf RecipeLeaf -> Sourced Double
+valueOf model scope formula = traverse leaf formula `thenRead` solved
   where
-    leaf :: RecipeLeaf -> Known Double
+    leaf :: RecipeLeaf -> Sourced Double
     leaf = \case
         Cell ref -> number scope ref
-        Total list summed -> sum <$> traverse (\row -> traverse (number row) summed `andThen` solved) (within model scope (TableName list))
+        Total list summed -> sum <$> traverse (\row -> traverse (number row) summed `thenRead` solved) (within model scope (TableName list))
 
-    number :: Scope -> CellRef -> Known Double
+    number :: Scope -> CellRef -> Sourced Double
     number at ref = case valuedBy (shTables (ixSheets model)) (scComputed at) (map atTable (atHand at)) ref of
-        Left why -> blocked why
+        Left why -> unsourced (blocked why)
         Right (Computed value) -> value
-        Right (FromTable found) -> textAt model at found `andThen` \text -> maybe (blocked (text <> " is not a number")) pure (readAmount text)
+        Right (FromTable found) -> textAt model at found `thenRead` \text -> unsourced (maybe (blocked (text <> " is not a number")) pure (readAmount text))
 
-    solved :: FormulaOf Double -> Known Double
-    solved = either (blocked . describeRefusal) pure . evaluateFormula Volca M.empty . fillFormula Literal
+    solved :: FormulaOf Double -> Sourced Double
+    solved = unsourced . either (blocked . describeRefusal) pure . evaluateFormula Volca M.empty . fillFormula Literal
 
 -- ---------------------------------------------------------------------------
 -- What a variant is called
@@ -227,7 +260,7 @@ describedAs model name recipe variant =
         <*> text (rpName (rcProduct recipe))
   where
     text :: Template -> Known Text
-    text = fillTemplate (\column -> filledIn model column variant)
+    text = fmap snd . sourced . fillTemplate (\column -> filledIn model column variant)
 
     entry :: EntryTemplate -> Known ActivityEntry
     entry stated =
@@ -267,6 +300,7 @@ data NotCounted
     deriving (Eq, Show)
 
 data Supplier = Recorded !SupplierId | OfModel !Variant
+    deriving (Eq, Ord)
 
 data Way
     = Supplied !Taken !Supplier
@@ -280,22 +314,31 @@ data Reached = Reached
     , reUnit :: !(UUID, Text)
     }
 
-reach :: Context -> Scope -> LineTarget -> Known (Either NotCounted Reached)
+-- | Two lines that reach the same are one line of the process.
+data Meeting = MeetSupplier !Taken !Supplier | MeetFlow !BioDirection !UUID
+    deriving (Eq, Ord)
+
+meeting :: Reached -> Meeting
+meeting reached = case reWay reached of
+    Supplied taken supplier -> MeetSupplier taken supplier
+    Exchanged direction flow -> MeetFlow direction (bfId flow)
+
+reach :: Context -> Scope -> LineTarget -> Sourced (Either NotCounted Reached)
 reach context scope = \case
     Emits ref -> pointed FlowKey (flow Emission) ref
     Draws ref -> pointed FlowKey (flow Resource) ref
     Buys taken (FromCell ref) -> pointed SupplierKey (supplier taken) ref
     Buys taken (FromRecipe recipe column) -> case column of
-        Nothing -> Right <$> making taken (Variant recipe (trName (atRow (scVariant scope))))
+        Nothing -> Right <$> unsourced (making taken (Variant recipe (trName (atRow (scVariant scope)))))
         Just (ColumnName which) -> pointed RowKey (making taken . Variant recipe) (OwnColumn which)
   where
     Vocabulary{vcUnits = units, vcTech = techFlows, vcBio = bioFlows, vcWaste = wasteFlows} = cxVocabulary context
     model = cxModel context
     sheets = ixSheets model
 
-    pointed :: (Text -> key) -> (key -> Known Reached) -> CellRef -> Known (Either NotCounted Reached)
+    pointed :: (Text -> key) -> (key -> Known Reached) -> CellRef -> Sourced (Either NotCounted Reached)
     pointed key found ref =
-        either blocked (textAt model scope) (whereIs (shTables sheets) (map atTable (atHand scope)) ref) `andThen` \text -> case readCell key text of
+        either (unsourced . blocked) (textAt model scope) (whereIs (shTables sheets) (map atTable (atHand scope)) ref) `thenRead` \text -> unsourced $ case readCell key text of
             Left word -> blocked (word <> " is written without its reason")
             Right (None why) -> pure (Left (WrittenNone why))
             Right (Elsewhere why) -> pure (Left (CountedElsewhere why))
@@ -344,13 +387,17 @@ data Given = Given
     , gvCounts :: !(Either NotCounted Counted)
     }
 
--- | What is reached, and the amount in the unit it is counted in there.
-data Counted = Counted !Reached !Double
+-- | What is reached, the amount in the unit it is counted in there, and where the numbers and the choice come from.
+data Counted = Counted
+    { coReached :: !Reached
+    , coAmount :: !Double
+    , coSources :: ![Text]
+    }
 
 given :: Context -> RecipeName -> RecipeLine -> Scope -> Known Given
 given context recipe line scope =
-    ((,) <$> reach context scope (rlTarget line) <*> ((,) <$> amount <*> unitNamed units said (rlUnit line))) `andThen` \(reached, (stated, (_, unit))) ->
-        Given line stated <$> traverse (counted stated unit) reached
+    ((,) <$> sourced ((,) <$> reach context scope (rlTarget line) <*> amount) <*> unitNamed units said (rlUnit line)) `andThen` \((sources, (reached, stated)), (_, unit)) ->
+        Given line stated <$> traverse (counted sources stated unit) reached
   where
     units :: UnitTable
     units = vcUnits (cxVocabulary context)
@@ -358,11 +405,13 @@ given context recipe line scope =
     said :: Text -> Text
     said = let LineName name = rlName line in saidAt recipe ("line " <> name)
 
-    amount :: Known Double
-    amount = valueOf (cxModel context) scope (rlAmount line) `andThen` \x -> if isNaN x || isInfinite x then blocked (said "the amount is not a finite number") else pure x
+    amount :: Sourced Double
+    amount = valueOf (cxModel context) scope (rlAmount line) `thenRead` \x -> unsourced (if isNaN x || isInfinite x then blocked (said "the amount is not a finite number") else pure x)
 
-    counted :: Double -> Text -> Reached -> Known Counted
-    counted stated unit reached = maybe (blocked (said (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))) (pure . Counted reached) (inUnit unit (snd (reUnit reached)) stated)
+    counted :: [Text] -> Double -> Text -> Reached -> Known Counted
+    counted sources stated unit reached = case inUnit unit (snd (reUnit reached)) stated of
+        Nothing -> blocked (said (rlUnit line <> " does not convert to " <> snd (reUnit reached) <> ", the unit of " <> reCalled reached))
+        Just amount' -> pure Counted{coReached = reached, coAmount = amount', coSources = sources}
 
     inUnit :: Text -> Text -> Double -> Maybe Double
     inUnit from to x
@@ -440,7 +489,8 @@ work context variant asked = case M.lookup variant (ixVariants model) of
         let name = vrRecipe variant
             scope = scopeOf model recipe row
             (problems, gives) = partitionEithers [toEither (given context name line at) | line <- rcLines recipe, at <- maybe [scope] (within model scope) (rlForEach line)]
-            counted = [one | Given{gvCounts = Right one@(Counted _ amount)} <- gives, amount /= 0]
+            (cancelled, kept) = M.partition cancels (groupInOrder [(meeting (coReached one), one) | Given{gvCounts = Right one} <- gives, coAmount one /= 0])
+            lines' = [joined | one <- nubOrd [meeting (coReached one) | Given{gvCounts = Right one} <- gives], Just joined <- [M.lookup one kept]]
             made = rcProduct recipe
          in Worked
                 { wkProcess =
@@ -449,9 +499,9 @@ work context variant asked = case M.lookup variant (ixVariants model) of
                         <*> describedAs model name recipe row
                         <*> unitNamed (vcUnits (cxVocabulary context)) (saidAt name "product") (rpUnit made)
                         <* refusing (concatMap NE.toList problems) ()
-                        <*> traverse exchange counted
-                , wkBuysFrom = [bought | Counted Reached{reWay = Supplied _ (OfModel bought)} _ <- counted]
-                , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = Left why} <- gives]
+                        <*> traverse exchange lines'
+                , wkBuysFrom = [bought | MeetSupplier _ (OfModel bought) <- M.keys kept]
+                , wkUncounted = [Uncounted{ucVariant = variant, ucLine = rlName line, ucWhy = why, ucAmount = stated, ucUnit = rlUnit line} | Given{gvLine = line, gvStated = stated, gvCounts = counts} <- gives, why <- leftOut cancelled counts]
                 }
   where
     model :: Indexed
@@ -460,12 +510,31 @@ work context variant asked = case M.lookup variant (ixVariants model) of
     named :: VariantAsked -> Known ProcessRef
     named = either Failure Success . vaProcess
 
-    exchange :: Counted -> Known Exchange
-    exchange (Counted reached amount) =
-        refusing [why | Just key <- [reNamedBy reached], Just why <- [M.lookup key (vaWithheld asked)]] ()
+    -- The sum of 0.1, 0.2 and -0.3 is not zero for a computer.
+    cancels :: NonEmpty Counted -> Bool
+    cancels met = abs (sum (coAmount <$> met)) <= 1e-12 * sum (abs . coAmount <$> met)
+
+    leftOut :: Map Meeting (NonEmpty Counted) -> Either NotCounted Counted -> [NotCounted]
+    leftOut cancelled = \case
+        Left why -> [why]
+        Right one -> [Cancelled | coAmount one /= 0, meeting (coReached one) `M.member` cancelled]
+
+    -- The lines that meet, as one.
+    exchange :: NonEmpty Counted -> Known Exchange
+    exchange met =
+        refusing [why | Just key <- reNamedBy . coReached <$> NE.toList met, Just why <- [M.lookup key (vaWithheld asked)]] ()
             *> case reWay reached of
-                Exchanged direction flow -> pure (flowLine flow direction amount Nothing)
-                Supplied taken supplier -> (\ref -> lineOf taken (boughtFrom ref) (Quantity amount (fst (reUnit reached)) Nothing)) <$> refOf supplier
+                Exchanged direction flow -> pure (flowLine flow direction amount comment)
+                Supplied taken supplier -> (\ref -> lineOf taken (boughtFrom ref) (Quantity amount (fst (reUnit reached)) comment)) <$> refOf supplier
+      where
+        reached :: Reached
+        reached = coReached (NE.head met)
+
+        amount :: Double
+        amount = sum (coAmount <$> met)
+
+        comment :: Maybe Text
+        comment = T.intercalate "; " . NE.toList <$> NE.nonEmpty (nubOrd (concatMap coSources met))
 
     lineOf :: Taken -> Bought -> Quantity -> Exchange
     lineOf = \case
