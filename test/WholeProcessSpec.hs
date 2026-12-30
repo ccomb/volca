@@ -26,7 +26,6 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, productsOf, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
