@@ -87,6 +87,7 @@ library
                      , Database.Manager
                      , Database.Allocation
                      , Database.ActivityEntry
+                     , Database.EntryKind
                      , Database.Author
                      , Database.Block
                      , Database.Line

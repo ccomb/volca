@@ -45,6 +45,7 @@ import qualified Data.Text as T
 import Data.Time.Calendar (Day)
 import Data.Time.Format.ISO8601 (iso8601ParseM, iso8601Show)
 
+import Database.EntryKind (EntryKind (..), kindName, parseKind)
 import QualityRating (Applicable (..), Grade, InventoryCriterion, LinkedCriterion, QualityRating, applicableText, gradeText, inventoryCriterionName, inventoryGrade, linkedCriterionName, linkedGrade, noQualityRating, rateInventory, rateLinked, readApplicable, readGrade)
 import Types (
     Activity (..),
@@ -78,22 +79,6 @@ data ActivityEntry
 
 data DateField = Created | LastRevised | Stated
     deriving (Eq, Show, Enum, Bounded)
-
--- | Which list of a process an entry belongs to.
-data EntryKind = Documentation | Classification | Dates | Editions | QualityRatings
-    deriving (Eq, Show, Enum, Bounded)
-
--- | The word a journal and an answer name the kind by.
-kindName :: EntryKind -> Text
-kindName = \case
-    Documentation -> "documentation"
-    Classification -> "classification"
-    Dates -> "date"
-    Editions -> "edition"
-    QualityRatings -> "qualityRating"
-
-parseKind :: Text -> Maybe EntryKind
-parseKind word = find ((== word) . kindName) [minBound .. maxBound]
 
 -- | An entry in words: its list, its name there, and its value, or none to erase it.
 data EntryText = EntryText

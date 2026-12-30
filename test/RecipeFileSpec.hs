@@ -80,6 +80,7 @@ tables = describe "RecipeFile tables" $ do
     refused =
         [ (M.insert "my table.csv" "a\n1\n" chainFiles, "my table.csv: a file is named with letters, digits and _, then .csv or .toml")
         , (M.insert "Place.csv" "Place\nIN\n" chainFiles, "Place.csv and place.csv differ only by case")
+        , (M.mapKeys (\file -> if file == "suppliers.csv" then "Suppliers.csv" else file) chainFiles, "Suppliers.csv: name it suppliers.csv")
         , (changed "chain.csv" ",seed," ",yield," chainFiles, "chain.csv: two columns are named yield")
         , (changed "chain.csv" ",seed," ",Yield," chainFiles, "chain.csv: yield and Yield differ only by case")
         , (changed "chain.csv" ",seed," ",seed (kg)," chainFiles, "chain.csv: a column is named with letters, digits and _, not seed (kg)")
@@ -184,6 +185,7 @@ recipes = describe "RecipeFile recipes" $ do
         , (farm "fertiliser.n_content" "soil.n_content", "farm.toml, line n2o: no table is named soil")
         , (farm "* 44/28 / yield" "* fertiliser.n_content", "farm.toml, line n2o: no column fertiliser says which row of fertiliser.csv is meant")
         , (farm "* 44/28 / yield" "* fertiliser_use.quantity", "farm.toml, line n2o: fertiliser_use.csv is a list: read it with for_each or total")
+        , (M.insert "irrigation.csv" "chain,water\nIN organic,5000\n" (farm "* 44/28 / yield" "* irrigation.water"), "farm.toml, line n2o: irrigation.csv is a list: read it with for_each or total")
         , (farm "for_each = \"fertiliser_use\"" "for_each = \"fertiliser\"", "farm.toml, line fertilisers: fertiliser.csv is not a list: its column fertiliser names its rows")
         , (changed "fertiliser_use.csv" "row,chain," "row,field," chainFiles, "farm.toml, line fertilisers: fertiliser_use.csv has no column chain, which says the variant of each row")
         , (changed "fertiliser_use.csv" "2,TR conventional" "2," chainFiles, "fertiliser_use.csv, row 2: chain is empty")

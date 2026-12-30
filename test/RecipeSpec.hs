@@ -19,12 +19,12 @@ import Test.Hspec
 
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Line (ProcessTexts (..), unitRefusal)
+import Database.Line (ProcessTexts (..), unitConfigOf, unitRefusal, unitRowsOf, unitTable)
 import Database.Recipe
 import Database.RecipeFile
 import RecipeFixture
 import SubstanceRegistry (Cas (..))
-import Types (Activity (..), BioDirection (..), Exchange (..), ProcessRef (..), WasteFlow (..), exchangeIsReference, exchanges, processRefText)
+import Types (Activity (..), BioDirection (..), Exchange (..), ProcessRef (..), Unit (..), WasteFlow (..), exchangeIsReference, exchanges, processRefText)
 
 spec :: Spec
 spec = describe "Recipe" $ do
@@ -84,6 +84,10 @@ spec = describe "Recipe" $ do
         it "is an amount that is not finite" $
             changed "chain.csv" "IN,1700" "IN,0" chainFiles
                 `blocks` (farmIn, ["farm.toml, line fertilisers: the amount is not a finite number", "farm.toml, line n2o: the amount is not a finite number"])
+
+        it "is a computed value that is not finite, whatever reads it" $
+            changed "farm.toml" "\"quantity / yield\"" "\"min(land * 10; 50)\"" (changed "chain.csv" "IN,1700" "IN,0" (farm "\n[[inputs]]" "\n[computed]\nland = \"1 / yield\"\n\n[[inputs]]"))
+                `blocks` (farmIn, ["farm.toml, land: the value is not a finite number", "farm.toml, line n2o: the amount is not a finite number"])
 
         it "is a value it states of itself that does not read" $
             farm "[[inputs]]" "[qualityRating]\n\"inventoryValues.precision\" = \"9\"\n\n[[inputs]]"
@@ -173,6 +177,11 @@ spec = describe "Recipe" $ do
         it "is counted in its own unit, whatever the unit of the line" $ do
             made <- generated (farm "/ yield\"\nunit     = \"kg\"" "/ yield / 1000\"\nunit     = \"t\"")
             amountsOf farmIn made `shouldBeNear` [(prActivity compostRef, 5000 / 1700), (n2oId, 5000 * 0.015 * 0.01 * 44 / 28 / 1700)]
+
+        it "is counted in its own unit, were the unit of the line one the database does not record" $ do
+            book <- reading (farm "/ yield\"\nunit     = \"kg\"" "/ yield / 1000\"\nunit     = \"t\"")
+            let recorded = unitTable (unitConfigOf (vcUnits vocabulary)) (M.filter ((/= "t") . unitName) (unitRowsOf (vcUnits vocabulary)))
+            amountsOf farmIn (generate vocabulary{vcUnits = recorded} book (asked book)) `shouldBeNear` [(prActivity compostRef, 5000 / 1700), (n2oId, 5000 * 0.015 * 0.01 * 44 / 28 / 1700)]
 
     it "reads a computed value once, however many others read it" $ do
         let doubled = T.unlines ["x" <> T.pack (show n) <> " = \"x" <> T.pack (show (n - 1)) <> " + x" <> T.pack (show (n - 1)) <> "\"" | n <- [1 :: Int .. 60]]

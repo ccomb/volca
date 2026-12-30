@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveFunctor #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- |
@@ -11,6 +12,7 @@ written with beside the value it reads as.
 -}
 module Data.CsvText (
     CsvText,
+    AtLine (..),
     readCsv,
     showCsv,
     csvHeader,
@@ -52,6 +54,13 @@ data Cell = Cell
     { ceWritten :: !Text
     , ceValue :: !Text
     }
+
+-- | What a text holds, with the line it starts on.
+data AtLine a = AtLine
+    { alLine :: !Int
+    , alHeld :: !a
+    }
+    deriving (Eq, Show, Functor)
 
 -- | A text as a table, or why it is not one, in words for who wrote it.
 readCsv :: Text -> Either Text CsvText
@@ -127,9 +136,9 @@ showCsv (CsvText header rows) = foldMap shownRow (header : rows)
 csvHeader :: CsvText -> [Text]
 csvHeader = values . ctHeader
 
--- | Each row that holds something, with the line it starts on.
-csvRows :: CsvText -> [(Int, [Text])]
-csvRows csv = [(rwLine row, values row) | row <- ctRows csv, not (blank row)]
+-- | Each row that holds something.
+csvRows :: CsvText -> [AtLine [Text]]
+csvRows csv = [AtLine (rwLine row) (values row) | row <- ctRows csv, not (blank row)]
 
 values :: Row -> [Text]
 values = map (T.strip . ceValue) . rwCells
@@ -145,7 +154,7 @@ setCells changes csv = csv{ctRows = map changed (ctRows csv)}
 withColumn :: Text -> Map Int Text -> CsvText -> CsvText
 withColumn name cells csv
     | name `elem` csvHeader csv = csv
-    | otherwise = CsvText{ctHeader = starting name (ctHeader csv), ctRows = [starting (M.findWithDefault "" (rwLine row) cells) row | row <- ctRows csv]}
+    | otherwise = CsvText{ctHeader = starting name (ctHeader csv), ctRows = [if blank row then row else starting (M.findWithDefault "" (rwLine row) cells) row | row <- ctRows csv]}
   where
     starting :: Text -> Row -> Row
     starting value row = row{rwCells = cellOf value : rwCells row}

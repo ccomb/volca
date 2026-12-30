@@ -108,9 +108,10 @@ import TOML (Value, renderTOMLError)
 import qualified TOML
 
 import Amount (readAmount)
-import Data.CsvText (csvHeader, csvRows, readCsv, withoutMark)
+import Data.CsvText (AtLine (..), csvHeader, csvRows, readCsv, withoutMark)
 import Data.Indexing (collisions, groupInOrder, repeated)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
+import Database.EntryKind (EntryKind, kindName)
 import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), describeRefusal, describeUnsettled, functionNames, readRecipeFormula)
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
@@ -313,11 +314,20 @@ isName name = case T.uncons name of
     letter c = isAsciiLower c || isAsciiUpper c
 
 checkedNames :: [FileName] -> Checked ()
-checkedNames files = refusing (unreadable <> alike) ()
+checkedNames files = refusing (unreadable <> alike <> respelt) ()
   where
-    unreadable, alike :: [Problem]
+    unreadable, alike, respelt :: [Problem]
     unreadable = [inFile file "a file is named with letters, digits and _, then .csv or .toml" | file <- files, Nothing <- [fileKind file]]
     alike = [Problem (FileName one) (oneSpelling one other) | (one, other) <- sameButCase [name | FileName name <- files]]
+    -- One of the tables the engine reads, which a capital would make a table like any other.
+    respelt =
+        [ inFile file ("name it " <> read')
+        | file@(FileName name) <- files
+        , FileName read' <- map tableFile (M.keys reservedColumns)
+        , name /= read'
+        , T.toCaseFold name == T.toCaseFold read'
+        , FileName read' `notElem` files
+        ]
 
 -- | Names a reader would take for one another, by twos.
 sameButCase :: [Text] -> [(Text, Text)]
@@ -326,15 +336,15 @@ sameButCase names = [(one, other) | (_, one :| other : _) <- collisions [(T.toCa
 oneSpelling :: Text -> Text -> Text
 oneSpelling one other = one <> " and " <> other <> " differ only by case"
 
--- | The columns of a table and its rows, not yet named, each with the line it starts on.
-data Sheet = Sheet ![ColumnName] ![(Int, Map ColumnName Text)]
+-- | The columns of a table and its rows, not yet named.
+data Sheet = Sheet ![ColumnName] ![AtLine (Map ColumnName Text)]
 
 checkedSheet :: TableName -> Text -> Checked Sheet
 checkedSheet name text = case readCsv text of
     Left why -> failure (inFile file why)
     Right csv ->
         let columns = map ColumnName (csvHeader csv)
-         in refusing (map (inFile file) (headerProblems name (csvHeader csv))) (Sheet columns [(line, M.fromList (zip columns cells)) | (line, cells) <- csvRows csv])
+         in refusing (map (inFile file) (headerProblems name (csvHeader csv))) (Sheet columns (map (fmap (M.fromList . zip columns)) (csvRows csv)))
   where
     file = tableFile name
 
@@ -360,8 +370,8 @@ tableOf name@(TableName own) (Sheet columns rows)
     keyed :: Checked [TableRow]
     keyed = traverse key rows `andThen` \read' -> refusing [inFile file ("two rows are named " <> twice) | RowKey twice <- repeated (map trName read')] read'
 
-    key :: (Int, Map ColumnName Text) -> Checked TableRow
-    key (line, cells) = case cellText (ColumnName own) cells of
+    key :: AtLine (Map ColumnName Text) -> Checked TableRow
+    key (AtLine line cells) = case cellText (ColumnName own) cells of
         "" -> failure (inFileAt file (onLine line) (own <> " is empty"))
         written -> pure (TableRow (RowKey written) cells)
 
@@ -370,16 +380,16 @@ rowColumn :: ColumnName
 rowColumn = "row"
 
 -- | The rows of a list, each under its number. Those that have none take the numbers after the largest.
-numbered :: FileName -> [(Int, Map ColumnName Text)] -> Checked [TableRow]
+numbered :: FileName -> [AtLine (Map ColumnName Text)] -> Checked [TableRow]
 numbered file rows = traverse given rows `andThen` \numbers -> refusing [inFile file ("two rows are numbered " <> shown twice) | twice <- repeated (catMaybes numbers)] (named numbers)
   where
-    given :: (Int, Map ColumnName Text) -> Checked (Maybe Integer)
-    given (line, cells) = case cellText rowColumn cells of
+    given :: AtLine (Map ColumnName Text) -> Checked (Maybe Integer)
+    given (AtLine line cells) = case cellText rowColumn cells of
         "" -> pure Nothing
         written -> maybe (failure (inFileAt file (onLine line) ("row is " <> written <> ", which is not a whole number"))) (pure . Just) (wholeNumber written)
 
     named :: [Maybe Integer] -> [TableRow]
-    named numbers = zipWith (\number (_, cells) -> TableRow (RowKey (shown number)) cells) (snd (mapAccumL next (foldl' max 0 (catMaybes numbers)) numbers)) rows
+    named numbers = zipWith (\number row -> TableRow (RowKey (shown number)) (alHeld row)) (snd (mapAccumL next (foldl' max 0 (catMaybes numbers)) numbers)) rows
 
     next :: Integer -> Maybe Integer -> (Integer, Integer)
     next lastOne = maybe (lastOne + 1, lastOne + 1) (lastOne,)
@@ -446,8 +456,8 @@ flowRow row
         "" -> pure Nothing
         written -> maybe (refuse "id is not the identifier of a flow") (pure . Just) (UUID.fromText written)
 
-sourceRow :: (Int, Map ColumnName Text) -> SourceRow
-sourceRow (line, cells) = SourceRow{srLine = line, srTable = cell "table", srRow = cell "row", srColumn = cell "column", srSource = cell "source"}
+sourceRow :: AtLine (Map ColumnName Text) -> SourceRow
+sourceRow (AtLine line cells) = SourceRow{srLine = line, srTable = cell "table", srRow = cell "row", srColumn = cell "column", srSource = cell "source"}
   where
     cell :: ColumnName -> Text
     cell column = cellText column cells
@@ -482,9 +492,10 @@ data Recipe = Recipe
     }
     deriving (Eq, Show)
 
--- | Something a process says of itself, under the names @Database.ActivityEntry@ reads.
+-- | Something a process says of itself, read by @Database.ActivityEntry@.
 data EntryTemplate = EntryTemplate
-    { enKind, enName :: !Text
+    { enKind :: !EntryKind
+    , enName :: !Text
     , enValue :: !Template
     }
     deriving (Eq, Show)
@@ -615,7 +626,7 @@ checkedRecipe name text = case TOML.decode text of
 recipeOf :: RecipeName -> Part -> Checked Recipe
 recipeOf name part
     | M.member "exceptions" (ptValues part) = failure (ptSays part "exceptions are not read yet")
-    | otherwise = onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks"] <> entryKinds <> map lkArray lineKinds) part *> (recipe `andThen` distinct)
+    | otherwise = onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks"] <> map kindName entryKinds <> map lkArray lineKinds) part *> (recipe `andThen` distinct)
   where
     file = recipeFile name
 
@@ -647,11 +658,11 @@ recipeOf name part
     amount :: Double -> Checked Double
     amount x = refusing [inFile file "the amount of the product is 0" | x == 0] x
 
-    entriesOf :: Text -> Checked [EntryTemplate]
+    entriesOf :: EntryKind -> Checked [EntryTemplate]
     entriesOf kind =
-        optional tableValue kind part `andThen` \entries ->
+        optional tableValue (kindName kind) part `andThen` \entries ->
             let values = fold entries
-             in M.elems <$> M.traverseWithKey (\entry -> fmap (EntryTemplate kind entry) . valueOf templateValue entry (Part (inFileAt file kind) values)) values
+             in M.elems <$> M.traverseWithKey (\entry -> fmap (EntryTemplate kind entry) . valueOf templateValue entry (Part (inFileAt file (kindName kind)) values)) values
 
     computed :: Checked (Map Text (FormulaOf RecipeLeaf))
     computed =
@@ -669,9 +680,9 @@ recipeOf name part
                 | (n, table) <- zip [1 :: Int ..] (fold values)
                 ]
 
--- | The lists a process can state of itself, by the names @Database.ActivityEntry@ gives them.
-entryKinds :: [Text]
-entryKinds = ["documentation", "classification", "date", "edition", "qualityRating"]
+-- | The lists a process can state of itself.
+entryKinds :: [EntryKind]
+entryKinds = [minBound .. maxBound]
 
 checkOf :: Part -> Checked Check
 checkOf part =
@@ -933,14 +944,20 @@ whereIs tables atHand = \case
         case tbShape table of
             Listed
                 | null (tbRows table) -> Left (csvName there <> " has no row")
-                | otherwise -> Left (csvName there <> " is a list: read it with for_each or total")
-            Everywhere -> Right (FoundEverywhere there (ColumnName column))
+                | otherwise -> Left (isAList there)
+            -- Its one row is for the row at hand that a column of it names, and for no other.
+            Everywhere
+                | any (\(TableName owner) -> ColumnName owner `elem` tbColumns table) atHand -> Left (isAList there)
+                | otherwise -> Right (FoundEverywhere there (ColumnName column))
             Keyed -> case find (`hasColumn` ColumnName name) atHand of
                 Just from -> Right (FoundThrough from there (ColumnName column))
                 Nothing -> Left ("no column " <> name <> " says which row of " <> csvName there <> " is meant")
   where
     hasColumn :: TableName -> ColumnName -> Bool
     hasColumn table column = maybe False ((column `elem`) . tbColumns) (M.lookup table tables)
+
+    isAList :: TableName -> Text
+    isAList list = csvName list <> " is a list: read it with for_each or total"
 
 -- | The same within a formula, which can also name a value its recipe computes.
 valuedBy :: Map TableName Table -> Map Text computed -> [TableName] -> CellRef -> Either Text (Valued computed)
@@ -1038,7 +1055,7 @@ surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
             <> shown "place" (rcPlace recipe)
             <> shown "product" (rpName (rcProduct recipe))
             <> foldMap (shown "description") (rcDescription recipe)
-            <> foldMap (\entry -> shown (enKind entry) (enValue entry)) (rcEntries recipe)
+            <> foldMap (\entry -> shown (kindName (enKind entry)) (enValue entry)) (rcEntries recipe)
     computed =
         foldMap (wrong . inFile file) (sharedWith (M.keys (rcComputed recipe)) variants)
             <> foldMap circular (stronglyConnComp [(value, value, [read' | OwnColumn read' <- foldMap leafCells formula]) | (value, formula) <- M.toList (rcComputed recipe)])
@@ -1161,7 +1178,12 @@ cellProblems sheets (Reading name written use) = case M.lookup name (shTables sh
     against :: Text -> Maybe Text
     against "" = case use of
         AsOwner _ -> Just (column <> " is empty")
-        _ -> Nothing
+        Shown -> Nothing
+        AsNumber -> Nothing
+        AsKeyOf _ -> Nothing
+        AsSupplier -> Nothing
+        AsFlow -> Nothing
+        AsVariantOf _ -> Nothing
     against text = case use of
         Shown -> Nothing
         AsNumber
