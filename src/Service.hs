@@ -33,7 +33,7 @@ import qualified Data.Vector.Unboxed as U
 import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentifiedBy, applyStructuredFilters, bm25DocsMatchingName, filterByName, findActivitiesByFields, findFlowsBySynonym, flowFieldsOf, flowQueryIn, flowRelevance, locationAnswers, locationIs)
 import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
-import Database.Author (lineSelector, treatsWaste)
+import Database.Author (lineSelector, treatsWaste, writtenHere)
 import Database.Block (Row (..), blockProducts, productsNamed, resolveRow)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
@@ -1435,6 +1435,7 @@ convertActivityForAPI db processId activity =
             , pfaDatabaseParameters = parametersForAPI (databaseParametersRead activity (dbParameters db))
             , pfaNativeId = activityNativeId activity
             , pfaWholeProcess = wholeProcess
+            , pfaWrittenHere = any (`writtenHere` activity) (processIdToRef db processId)
             }
 
 -- | Each criterion rated, in the words a request sets it in.

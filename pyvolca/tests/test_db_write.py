@@ -911,6 +911,11 @@ class TestSeveralProducts:
         assert whole.whole_process == WholeProcess(process_id="f", shared_by="price")
         assert ActivityDetail.from_json({"activity": read}).whole_process is None
 
+    def test_a_process_says_whether_it_was_written_here(self):
+        read = {"processId": "f_s", "activityName": "Sugar factory", "location": "FR", "unit": "kg"}
+        said = [ActivityDetail.from_json({"activity": {**read, **says}}).written_here for says in ({"writtenHere": True}, {"writtenHere": False}, {})]
+        assert said == [True, False, None]
+
     def test_a_listed_process_says_whether_it_treats_a_waste(self):
         row = {"processId": "t_w", "activityName": "landfill", "location": "FR", "productName": "waste", "productAmount": 1.0, "productUnit": "kg"}
         assert Activity.from_json({**row, "treatsWaste": True}).treats_waste is True
