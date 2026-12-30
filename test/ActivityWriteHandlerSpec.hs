@@ -874,20 +874,20 @@ productsGivenSpec = describe "giving a process other products" $ do
     it "refuses to take away a product others consume, each consumer named once" $
         withFactory $ \env -> do
             writing env (consuming "Candy" "molasses")
-            refusedWithout env writtenKey withoutMolasses `shouldReturn` Left "Molasses is used by Candy (FR): give its consumers another supplier first."
+            refusedWithout env writtenKey withoutMolasses `shouldReturn` Left "Candy (FR) still consumes molasses: give it another supplier first."
             writing env (consuming "Distillery" "molasses"){aaProducts = SharedByProperty Price (perKilogram <$> AtLeastTwo sugarMade{apName = "rum"} pulpMade{apName = "vinasse"} [])}
             refusedWithout env writtenKey sugarAlone
-                `shouldReturn` Left "Molasses is used by Candy (FR) and Distillery (FR): give its consumers another supplier first."
+                `shouldReturn` Left "Candy (FR) and Distillery (FR) still consume molasses: give them another supplier first."
 
     it "refuses to take away the treatment of a waste others hand to it" $
         withFactoryMaking (oneProduct "spent syrup" (-1) "kg") buildFixture $ \env -> do
             writing env (consuming "Candy" "spent syrup"){aaExchanges = [AuthoredLine AuthoredWasteOutput{awProvider = processRefText (madeHere "spent syrup"), awAmount = 0.1, awUnit = Nothing, awComment = Nothing, awSpread = Nothing} FromCall]}
-            refusedWithout env writtenKey byPrice `shouldReturn` Left "Spent syrup is used by Candy (FR): give its consumers another supplier first."
+            refusedWithout env writtenKey byPrice `shouldReturn` Left "Candy (FR) still consumes spent syrup: give it another supplier first."
 
     it "refuses to turn a product others consume into a waste it treats" $
         withFactory $ \env -> do
             writing env (consuming "Candy" "white sugar")
-            refusedWithout env writtenKey (oneProduct "white sugar" (-1) "kg") `shouldReturn` Left "White sugar is used by Candy (FR): give its consumers another supplier first."
+            refusedWithout env writtenKey (oneProduct "white sugar" (-1) "kg") `shouldReturn` Left "Candy (FR) still consumes white sugar: give it another supplier first."
 
     it "refuses a process one of whose lines consumes what it makes" $
         withFactoryMaking sugarAlone buildFixture $ \env -> do
