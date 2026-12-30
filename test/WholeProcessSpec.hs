@@ -31,7 +31,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, validateAuthored)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, productsOf, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, serializeDatabase)
 import Database.ExportSupplier (noDependencies)
@@ -336,6 +336,19 @@ spec = describe "WholeProcess" $ do
             saidBy byPriced `shouldBe` [notProducts before]
             byMass <- givenProducts (withoutPrices byWetMass) byPriced
             saidBy byMass `shouldBe` [notProducts before]
+
+    describe "sending a waste to a treatment written as giving out minus the waste"
+        $ forM_
+            [ ("one product", OneProduct (perKilogram sugarMade))
+            , ("several products", SharedByProperty Price (perKilogram <$> threeMade))
+            ]
+        $ \(many, made) ->
+            it ("counts what the treatment emits as a burden, in a process of " <> many) $ do
+                plant <- built (kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) givingOutItsWaste)))
+                db <- writtenIn plant (writtenFactory made){aaExchanges = [AuthoredLine AuthoredWasteOutput{awProvider = processRefText treatment, awAmount = 0.1, awUnit = Nothing, awComment = Nothing, awSpread = Nothing} FromCall]}
+                emitted <- forM (productsOf made) $ \product' -> (apAmount product' *) . sum . M.elems <$> inventoryOf (madeHere (apName product')) db
+                -- 0.1 m3, at 0.3 kg for each one treated.
+                sum emitted `shouldSatisfy` withinTolerance 1e-9 0.03
 
     describe "written in a file and read again" $ do
         let priced = sugarFactory (By Price)
