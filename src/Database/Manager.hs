@@ -4270,14 +4270,11 @@ relinkPlan RelinkInputs{..} =
                 , rresCrossDBLinks = length newLinks
                 , rresDepsLoaded = newDeps
                 , rresLinksChanged = linksChanged
-                , rresModel = modelLinks riContext holds (dbRecipes riDatabase)
+                , rresModel = modelLinks riContext (sdbActivities simple) (dbRecipes riDatabase)
                 }
         , roCacheChanged = linksChanged || depsChanged
         }
   where
-    holds :: VT.ProcessRef -> Bool
-    holds ref = isJust (VT.findProcessId riDatabase (VT.prActivity ref) (VT.prProduct ref))
-
     simple :: SimpleDatabase
     simple = toSimpleDatabase riDatabase
 
@@ -4443,11 +4440,8 @@ relinkStaged manager dbName chosen = withLogScope dbName $ runExceptT $ do
             , rresCrossDBLinks = length (Loader.cdlLinks newStats)
             , rresDepsLoaded = pinnedDeps
             , rresLinksChanged = not (sameSet (Loader.cdlLinks newStats) (sdCrossDBLinks staged))
-            , rresModel = modelLinks context holds (sdRecipes staged)
+            , rresModel = modelLinks context (sdbActivities (sdSimpleDB staged)) (sdRecipes staged)
             }
-      where
-        holds :: VT.ProcessRef -> Bool
-        holds ref = M.member (VT.prActivity ref, VT.prProduct ref) (sdbActivities (sdSimpleDB staged))
 
 {- | Shared relink core. Candidates are the database's full declared pin
 ('dbDependsOn'); relink recomputes the links within it but never grows or

@@ -110,12 +110,14 @@ import qualified Data.Text as T
 import Data.UUID (UUID)
 
 import qualified Data.Vector as V
+import Database.Allocation (producerKeyOf)
 import Database.RecipeFile (DatabaseName (..), Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey, SupplierRow (..), SupplierWords (..), bookSheets)
 import Method.Types (Location (..))
 import OlcaSchema.ProductKey (OpenLcaProduct, openLcaId)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
 import Types (
     Activity (..),
+    ActivityMap,
     Database (..),
     Exchange,
     GeographyPolicy (..),
@@ -1260,15 +1262,16 @@ data RowStanding
     deriving (Eq, Show)
 
 {- | How each row of @suppliers.csv@ that has an identifier stands, whether a
-line reads it or not, by the rule that links the lines ('whoAnswers').
+line reads it or not, by the rules that link the lines ('whoAnswers' and
+'producerKeyOf').
 -}
 standings ::
     [IndexedDatabase] ->
-    -- | Whether the database that holds the model has this process
-    (ProcessRef -> Bool) ->
+    -- | The processes of the database that holds the model
+    ActivityMap ->
     Recipes ->
     M.Map SupplierKey RowStanding
-standings databases holds recipes = M.mapMaybe row (shSuppliers (bookSheets (rsBook recipes)))
+standings databases own recipes = M.mapMaybe row (shSuppliers (bookSheets (rsBook recipes)))
   where
     row :: SupplierRow -> Maybe RowStanding
     row (Ordinary _ found) = standing <$> found
@@ -1277,7 +1280,7 @@ standings databases holds recipes = M.mapMaybe row (shSuppliers (bookSheets (rsB
     standing :: SupplierId -> RowStanding
     standing supplier = case siHome supplier of
         Here
-            | holds (supplierRef supplier) -> Stands
+            | isJust (producerKeyOf own (siActivity supplier, siProduct supplier)) -> Stands
             | otherwise -> Lost
         In home -> case whoAnswers home (map DatabaseName (M.keys (holdersOf databases (supplierRef supplier)))) of
             Answered name
@@ -1301,11 +1304,11 @@ data ModelLinks = ModelLinks
 
 modelLinks ::
     LinkingContext ->
-    -- | Whether the database that holds the model has this process
-    (ProcessRef -> Bool) ->
+    -- | The processes of the database that holds the model
+    ActivityMap ->
     Recipes ->
     ModelLinks
-modelLinks ctx holds recipes =
+modelLinks ctx own recipes =
     ModelLinks
         { mlKept = [key | (key, Stands) <- told, key `M.member` named]
         , mlElsewhere = M.fromDistinctAscList [(key, name) | (key, StandsElsewhere name) <- told]
@@ -1314,7 +1317,7 @@ modelLinks ctx holds recipes =
         }
   where
     told :: [(SupplierKey, RowStanding)]
-    told = M.toAscList (standings (lcIndexedDatabases ctx) holds recipes)
+    told = M.toAscList (standings (lcIndexedDatabases ctx) own recipes)
 
     named :: M.Map SupplierKey SupplierRow
     named = M.filter namedByMapping (shSuppliers (bookSheets (rsBook recipes)))

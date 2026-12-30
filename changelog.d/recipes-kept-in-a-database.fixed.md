@@ -1,0 +1,1 @@
+- The settings page of a database read from its cache names the products it lacks a supplier for. The list was empty there, whatever the number of unresolved inputs shown beside it.

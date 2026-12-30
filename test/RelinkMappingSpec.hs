@@ -32,6 +32,7 @@ import SubstanceRegistry (Cas (..))
 import Test.Hspec
 
 import API.DatabaseHandlers (relinkResponse)
+import CrossDBRegionalLCIAFixture (mkUUID)
 import Database.CrossLinking (
     AliasKey (..),
     AliasMap (..),
@@ -52,6 +53,7 @@ import Database.CrossLinking (
     lookupAlias,
  )
 import Database.Edit (copyDatabase)
+import Database.Line (Quantity (..), productLine)
 import Database.Loader (CrossDBLinkingStats (..), GapEntry (..), GapReason (..), GapReport (..), gapReportInPreparation, relinkSimpleDatabase)
 import Database.Manager (DatabaseManager, DependencyEdit (..), RelinkResult (..), addDependencyToStaged, finalizeDatabase, getMergedUnitConfig, relinkDatabase, relinkDatabaseWithMapping, removeDependencyFromStaged)
 import Database.Rebuild (insertActivities)
@@ -71,11 +73,13 @@ import Types (
     BlockerReason (..),
     CrossDBLink (..),
     Database (..),
+    DeclaredShare (..),
     Exchange (..),
     GeographyPolicy (..),
     LinkBlocker (..),
     LocationSource (..),
     ProcessRef (..),
+    ProductShare (..),
     ReferenceConvention (..),
     SimpleDatabase (..),
     SupplierClaim (..),
@@ -273,9 +277,19 @@ modelSpec = describe "a relink of a database that holds a process model" $ do
 
     it "looks for a supplier of the same database there, and nowhere else" $ do
         let boughtHere = modelDb (madeOf (buyingHere diggerRef chainFiles) chainMade)
-            said holding = withModelBeside background holding (\manager -> saidOf (relinkDatabase manager "model"))
-        said (boughtHere >>= insertActivities fixtureUnits [digging]) `shouldReturn` nothingSaid
-        said boughtHere `shouldReturn` nothingSaid{mlLost = ["compost"]}
+            saidIn holding = withModelBeside background holding (\manager -> saidOf (relinkDatabase manager "model"))
+        saidIn (boughtHere >>= insertActivities fixtureUnits [digging]) `shouldReturn` nothingSaid
+        saidIn boughtHere `shouldReturn` nothingSaid{mlLost = ["compost"]}
+
+    it "finds there a supplier that is the second product of a process nobody divided, open or on its settings page" $ do
+        let compost = ProcessRef (mkUUID 23) (prProduct diggerRef)
+            oil = ProcessRef (mkUUID 23) (prProduct ureaRef)
+            row role ref share = (productLine role ref (Quantity 1 (unitIdOf "kg") Nothing)){techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))}
+            press = inserted oil (mkActivity "Press" [row ReferenceProduct oil 60, row Coproduct compost 40])
+        withModelBeside background (modelDb (madeOf (buyingHere compost chainFiles) chainMade) >>= insertActivities fixtureUnits [press]) $ \manager -> do
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid
+            dependingOn manager []
+            saidOf (relinkDatabase manager "model") `shouldReturn` nothingSaid{mlLost = filter (/= "compost") everySupplier}
 
     it "names the databases that all answer for a supplier, before the database opens" $
         withModel $ \manager -> do
