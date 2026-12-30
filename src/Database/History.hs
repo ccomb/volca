@@ -23,11 +23,11 @@ module Database.History (
 import Control.Applicative ((<|>))
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
-import Data.List (find)
+import Data.List (find, mapAccumL)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -70,6 +70,8 @@ import Database.Journal (
     Stated (..),
     noteText,
  )
+import Database.Rebuild (RecipesWritten (..))
+import Database.RecipeFile (FileName (..))
 import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
@@ -155,13 +157,29 @@ namerFor = \case
     rowTitled :: ResolvedRow -> Text
     rowTitled row = titled (activityName (resolvedActivity row)) (activityLocation (resolvedActivity row))
 
+{- | Every line of a journal, said. All of it, before a reader keeps a part: what
+a write of the process model made is told from what the one before had made.
+-}
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
-describeJournal namer = map line
+describeJournal namer = snd . mapAccumL line S.empty
   where
-    line event =
+    line :: S.Set ProcessRef -> JournalEvent -> (S.Set ProcessRef, HistoryLine)
+    line madeBefore event =
         let Change (Stated note source) op = jeOp event
-            (summary, details) = describeOp namer op
-         in HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details
+            (summary, details) = describeOp namer madeBefore op
+         in (fromMaybe madeBefore (madeByModel op), HistoryLine (jeAt event) (jeBy event) (jeVia event) note source summary details)
+
+-- | The processes the process model makes once this change is done, when the change is one of the model.
+madeByModel :: JournalOp -> Maybe (S.Set ProcessRef)
+madeByModel = \case
+    RecipesChanged written -> Just (madeOnce written)
+    Created _ -> Nothing
+    Replaced _ _ -> Nothing
+    Deleted _ -> Nothing
+    Edited _ _ -> Nothing
+    ParametersEdited _ -> Nothing
+    FlowsEdited _ -> Nothing
+    ProductsSet _ -> Nothing
 
 -- | A history without who signed its changes, for these public names and any other their accounts signed with.
 unsignedBy :: S.Set Text -> [HistoryLine] -> [HistoryLine]
@@ -170,8 +188,13 @@ unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . auth
     accounts :: S.Set Text
     accounts = accountsNamed names (mapMaybe hlBy history)
 
-describeOp :: Namer -> JournalOp -> (Text, [Text])
-describeOp namer = \case
+-- | Every process the model makes once a write is done.
+madeOnce :: RecipesWritten -> S.Set ProcessRef
+madeOnce = foldMap (S.fromList . M.elems) . rwMade
+
+-- | A change in a sentence, and each line it touched, given the processes the process model made before it.
+describeOp :: Namer -> S.Set ProcessRef -> JournalOp -> (Text, [Text])
+describeOp namer madeBefore = \case
     Created processes ->
         ("Added " <> counted (length processes) "process" "processes", concatMap created processes)
     Replaced target act ->
@@ -186,7 +209,21 @@ describeOp namer = \case
         ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
     ProductsSet change ->
         ("Changed the products of " <> activityNamed namer (pcProcess change), describeProducts (pcBefore change) (pcProducts change))
+    RecipesChanged written ->
+        ( "Wrote the process model" <> naming ": " (M.keys (M.filter isJust (rwFiles written)))
+        , ["Removed the " <> (if M.size gone == 1 then "file" else "files") <> naming " " (M.keys gone) | let gone = M.filter isNothing (rwFiles written), not (M.null gone)]
+            <> tally "Made" (madeOnce written S.\\ madeBefore)
+            <> tally "Removed" (madeBefore S.\\ madeOnce written)
+        )
   where
+    naming :: Text -> [FileName] -> Text
+    naming before = \case
+        [] -> ""
+        files -> before <> T.intercalate ", " [name | FileName name <- files]
+
+    tally :: Text -> S.Set ProcessRef -> [Text]
+    tally what refs = [what <> " " <> counted (S.size refs) "process" "processes" | not (S.null refs)]
+
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
     created :: CreatedProcess -> [Text]
     created (CreatedProcess act pids) =

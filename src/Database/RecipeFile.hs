@@ -85,7 +85,7 @@ module Database.RecipeFile (
 
 import Control.DeepSeq (NFData (..))
 import Control.Monad (unless, (>=>))
-import Data.Aeson (FromJSON (..), ToJSON (..))
+import Data.Aeson (FromJSON (..), FromJSONKey, ToJSON (..), ToJSONKey)
 import Data.Bifunctor (first)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
@@ -122,11 +122,11 @@ import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), desc
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
 newtype FileName = FileName Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 -- | A recipe is named by its file, so that its title can be corrected without breaking what buys from it.
 newtype RecipeName = RecipeName Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 newtype TableName = TableName Text
     deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
@@ -136,7 +136,7 @@ newtype ColumnName = ColumnName Text
 
 -- | What names a row: its key, or its number in a list.
 newtype RowKey = RowKey Text
-    deriving newtype (Eq, Ord, Show, IsString, NFData, Store)
+    deriving newtype (Eq, Ord, Show, IsString, NFData, Store, ToJSONKey, FromJSONKey)
 
 -- | What names a line within its recipe. The process it makes does not carry it.
 newtype LineName = LineName Text

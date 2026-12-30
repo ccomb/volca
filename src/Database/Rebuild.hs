@@ -366,6 +366,7 @@ data AdoptedFlows = AdoptedFlows
     , afBio :: ![BiosphereFlow]
     , afUnits :: ![Unit]
     }
+    deriving (Eq, Show)
 
 instance Semigroup AdoptedFlows where
     a <> b = AdoptedFlows{afTech = afTech a <> afTech b, afWaste = afWaste a <> afWaste b, afBio = afBio a <> afBio b, afUnits = afUnits a <> afUnits b}
@@ -383,6 +384,7 @@ data RecipesWritten = RecipesWritten
     , rwMade :: !(M.Map RecipeName (M.Map RowKey ProcessRef))
     -- ^ Every variant made once this is written, not those it adds.
     }
+    deriving (Eq, Show)
 
 -- | Two writes as one: applying it gives what applying the first, then the second, gives.
 instance Semigroup RecipesWritten where

@@ -52,6 +52,9 @@ module RecipeFixture (
     minted,
     mintedMade,
     adopted,
+    firstWrite,
+    rewriting,
+    renamedWrite,
     shouldHoldAs,
 ) where
 
@@ -78,7 +81,7 @@ import Database.Edit (createDatabase)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
 import Database.MatrixBuild (findProducer)
-import Database.Rebuild (AdoptedFlows (..), insertActivities, rebuildFromActivities)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
@@ -475,3 +478,30 @@ shouldHoldAs got wanted = do
 
 judgedIn :: Database -> AuthorContext
 judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}
+
+-- | The model written into a database that knows nothing yet.
+firstWrite :: RecipesWritten
+firstWrite = (rewriting chainFiles){rwFlows = adopted}
+
+-- | The model written again with these files, the same variants made.
+rewriting :: M.Map FileName Text -> RecipesWritten
+rewriting files = RecipesWritten{rwFiles = M.map Just files, rwFlows = mempty, rwMade = rsMade (madeOf chainFiles mintedMade)}
+
+-- | The farm recipe under another file name, and one variant more.
+renamedWrite :: RecipesWritten
+renamedWrite =
+    RecipesWritten
+        { rwFiles =
+            M.fromList
+                [ ("farm.toml", Nothing)
+                , ("growing.toml", M.lookup "farm.toml" chainFiles)
+                , ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))
+                , ("chain.csv", M.lookup "chain.csv" (changed "chain.csv" "210,,25" "210,0,25" chainFiles))
+                ]
+        , rwFlows = mempty
+        , rwMade =
+            M.fromList
+                [ ("growing", M.fromList [(key, minted "farm" key) | key <- ["IN organic", "TR conventional"]])
+                , ("ginning", M.fromList [(key, minted "ginning" key) | key <- ["IN organic", "TR conventional"]])
+                ]
+        }

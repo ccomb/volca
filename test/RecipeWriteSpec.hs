@@ -13,7 +13,7 @@ import qualified Data.Text as T
 import Test.Hspec
 
 import Database.Rebuild (RecipesWritten (..), applyRecipes)
-import Database.RecipeFile (FileName, bookTexts)
+import Database.RecipeFile (bookTexts)
 import RecipeFixture
 import Types
 
@@ -51,29 +51,3 @@ spec = describe "RecipeWrite" $
   where
     applying :: RecipesWritten -> Either Text ()
     applying = void . applyRecipes (judgedIn emptyDb)
-
--- | The model written into a database that knows nothing yet.
-firstWrite :: RecipesWritten
-firstWrite = (rewriting chainFiles){rwFlows = adopted}
-
-rewriting :: M.Map FileName Text -> RecipesWritten
-rewriting files = RecipesWritten{rwFiles = M.map Just files, rwFlows = mempty, rwMade = rsMade (madeOf chainFiles mintedMade)}
-
--- | The farm recipe under another file name, and one variant more.
-renamedWrite :: RecipesWritten
-renamedWrite =
-    RecipesWritten
-        { rwFiles =
-            M.fromList
-                [ ("farm.toml", Nothing)
-                , ("growing.toml", M.lookup "farm.toml" chainFiles)
-                , ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))
-                , ("chain.csv", M.lookup "chain.csv" (changed "chain.csv" "210,,25" "210,0,25" chainFiles))
-                ]
-        , rwFlows = mempty
-        , rwMade =
-            M.fromList
-                [ ("growing", M.fromList [(key, minted "farm" key) | key <- ["IN organic", "TR conventional"]])
-                , ("ginning", M.fromList [(key, minted "ginning" key) | key <- ["IN organic", "TR conventional"]])
-                ]
-        }

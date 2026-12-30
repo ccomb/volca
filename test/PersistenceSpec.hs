@@ -2220,6 +2220,7 @@ opTarget = \case
     ParametersEdited _ -> Nothing
     FlowsEdited _ -> Nothing
     ProductsSet change -> Just (pcProcess change)
+    RecipesChanged _ -> Nothing
 
 deleteLineFor :: Text -> Text
 deleteLineFor target =
