@@ -601,7 +601,8 @@ placedLine opts db = \pair i -> regionalised . located pair i
 {- | A line with the location the reader tells makers apart by. An input of a
 product several processes make, in the package or in a dependency, states
 where its maker is, and a waste where the one of the package treating it is;
-'checkILCDSuppliers' has made sure no two of them are at one place.
+'checkILCDSuppliers' has made sure no two of them are at one place. A waste
+sent to a dependency states none: its treatment is found by the waste alone.
 -}
 locatedLine :: WriteOptions -> SimpleDatabase -> (UUID, UUID) -> Int -> Exchange -> Exchange
 locatedLine opts db = placed
@@ -612,10 +613,11 @@ locatedLine opts db = placed
     placed pair i ex = case maker pair (i, ex) of
         OneOfMakers m -> atLocation (activityLocation m) ex
         SoleMaker _ -> ex
-        InDependency e -> atLocation (elLocation e) ex
+        InDependency e -> if isWasteExchange ex then ex else atLocation (elLocation e) ex
         Dangling _ -> ex
         NoLink -> ex
 
+    atLocation :: Text -> Exchange -> Exchange
     atLocation loc = \case
         ex@TechnosphereExchange{} -> ex{techLocation = readExchangeLocation loc}
         ex@BiosphereExchange{} -> ex

@@ -44,6 +44,7 @@ import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencie
 import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportInPreparation, loadDatabase, loadSimaProCSV)
 import Database.MatrixBuild (withActivities)
 import Database.Upload (DatabaseFormat (..))
+import ILCD.Parser (parseILCDDirectory)
 import qualified ILCD.Writer as ILCD
 import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
@@ -56,7 +57,7 @@ import qualified SimaPro.Writer as SP
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
-import System.IO.Temp (withSystemTempFile)
+import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
 import Test.Hspec
 import TestHelpers (mkDepLookupFromMap, mkSolverFromDb, shippedGeographies, supplyChainOf, withinTolerance)
 import Types
@@ -522,6 +523,11 @@ throughSimaPro deps sdb = do
         hClose h
         either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
 
+throughILCD :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
+throughILCD deps sdb = withSystemTempDirectory "waste-sign-ilcd" $ \dir -> do
+    _ <- either (fail . T.unpack) pure =<< ILCD.writeILCDDatabase ILCD.defaultWriteOptions{ILCD.woDependencies = deps} dir sdb
+    either (fail . T.unpack) pure =<< parseILCDDirectory defaultUnitConfig ReadDeclared dir
+
 throughBrightway :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
 throughBrightway deps sdb = do
     bytes <- either (fail . T.unpack) pure (BE.renderWorkbook BE.defaultWriterConfig{BE.wcDependencies = deps} sdb)
@@ -812,6 +818,11 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
                             pid <- producerOfY back
                             moved <- either (fail . T.unpack . describeParameterRefusal) pure (instantiate back [Setting (Just pid) "load" 3.0])
                             either (fail . T.unpack) pure (withActivities defaultUnitConfig back moved) >>= producerScore >>= (`shouldSatisfy` withinTolerance 1.0e-9 14.0)
+
+    it "a waste sent to the one treatment of a dependency comes back to it through ILCD" $ do
+        let sentThere = Dependencies (M.singleton (pA, yY, 1) (Elsewhere "eco-dep" "treatment of waste W" "GLO" NegativeReference [] "" [] Nothing))
+        score <- scoreReadBack (throughILCD sentThere) (producer (wasteEx False Nothing 3.0)) (M.singleton (tA, wW) (treatment ReferenceProduct (-1.0)))
+        withinTolerance 1.0e-9 6.0 score `shouldBe` True
 
     it "refuses in ILCD a waste sent to a dependency when a process of the package takes that waste in" $
         ILCD.writeILCDArchive
