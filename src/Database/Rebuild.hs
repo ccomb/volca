@@ -28,6 +28,11 @@ module Database.Rebuild (
     replaceActivities,
     changeProducts,
 
+    -- * The process model
+    AdoptedFlows (..),
+    RecipesWritten (..),
+    applyRecipes,
+
     -- * The rebuild itself
     rebuildFromActivities,
 
@@ -36,6 +41,8 @@ module Database.Rebuild (
     resolveProcess,
 ) where
 
+import Data.Bifunctor (first)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -47,8 +54,9 @@ import BioRows (namePlaces)
 import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
-import Database.Author (ResolvedInsert (..))
-import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, refuseMade, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
+import Database.Author (AuthorContext (..), IdentityWords (..), ResolvedInsert (..), spelledBy)
+import Database.Block (Row (..), Written (..), askedFor, blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, refuseMade, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
+import Database.Line (ProcessTexts (..), lookupUnit, unitTable)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -56,6 +64,8 @@ import Database.MatrixBuild (
     buildTechTriples,
     collectBioFlowOrder,
  )
+import Database.Recipe (Blocking, Described (..), described)
+import Database.RecipeFile (FileName, RecipeName, RowKey, Variant, bookTexts, readBook)
 import Types (
     Activity (..),
     BiosphereFlow (..),
@@ -67,13 +77,16 @@ import Types (
     FlowsByName (..),
     ProcessId,
     ProcessRef (..),
+    Recipes (..),
     TechnosphereFlow (..),
     UUID,
+    Unit (..),
     WasteFlow (..),
     biosphereMatrix,
     exchanges,
     findProcessId,
     findProcessIdByActivityUUID,
+    madeVariants,
     packExchanges,
     parseProcessRef,
     processIdToRef,
@@ -339,11 +352,89 @@ putRow held row = case row of
     WholeRow activity block -> held{wrBlocks = M.insert activity block (wrBlocks held)}
 
 withVocabulary :: [ResolvedInsert] -> Database -> Database
-withVocabulary inserts db =
+withVocabulary inserts =
+    withAdopted AdoptedFlows{afTech = concatMap riNewTechFlows inserts, afWaste = concatMap riNewWasteFlows inserts, afBio = concatMap riNewBioFlows inserts, afUnits = []}
+
+-- ---------------------------------------------------------------------------
+-- The process model
+-- ---------------------------------------------------------------------------
+
+-- | The flows and the units a write brings, of those the database does not hold yet.
+data AdoptedFlows = AdoptedFlows
+    { afTech :: ![TechnosphereFlow]
+    , afWaste :: ![WasteFlow]
+    , afBio :: ![BiosphereFlow]
+    , afUnits :: ![Unit]
+    }
+
+instance Semigroup AdoptedFlows where
+    a <> b = AdoptedFlows{afTech = afTech a <> afTech b, afWaste = afWaste a <> afWaste b, afBio = afBio a <> afBio b, afUnits = afUnits a <> afUnits b}
+
+instance Monoid AdoptedFlows where
+    mempty = AdoptedFlows{afTech = [], afWaste = [], afBio = [], afUnits = []}
+
+{- | What a write of the process model resolved. It asks nothing of another
+database, so a replay applies it as the write itself did.
+-}
+data RecipesWritten = RecipesWritten
+    { rwFiles :: !(M.Map FileName (Maybe Text))
+    -- ^ The files this write changed, 'Nothing' for one it removed.
+    , rwFlows :: !AdoptedFlows
+    , rwMade :: !(M.Map RecipeName (M.Map RowKey ProcessRef))
+    -- ^ Every variant made once this is written, not those it adds.
+    }
+
+-- | Two writes as one: applying it gives what applying the first, then the second, gives.
+instance Semigroup RecipesWritten where
+    a <> b = RecipesWritten{rwFiles = M.union (rwFiles b) (rwFiles a), rwFlows = rwFlows a <> rwFlows b, rwMade = rwMade b}
+
+{- | Put a written model in the database of the context, and compute its
+processes. Refused when the files mean nothing, when a variant that is made
+cannot be computed, or when its texts do not give the identifier it is made
+under: it would be another process. What only protects the person who writes is
+not asked here ('Database.RecipeFile.judge').
+-}
+applyRecipes :: AuthorContext -> RecipesWritten -> Either Text Database
+applyRecipes ctx written = do
+    book <- first (T.intercalate "; " . NE.toList) (readBook files)
+    let recipes = Recipes{rsBook = book, rsMade = rwMade written}
+    case misnamed ctx{acDb = db} recipes of
+        [] -> rebuildFromActivities (acUnitConfig ctx) db (writtenOf (acDb ctx)){wrRecipes = recipes}
+        reasons@(_ : _) -> Left (T.intercalate "; " reasons)
+  where
+    files :: M.Map FileName Text
+    files = M.mapMaybe id (M.union (rwFiles written) (M.map Just (bookTexts (rsBook (dbRecipes (acDb ctx))))))
+
+    db :: Database
+    db = withAdopted (rwFlows written) (acDb ctx)
+
+-- | The variants whose texts give another identifier than theirs. One whose texts cannot be written is refused by the rebuild.
+misnamed :: AuthorContext -> Recipes -> [Text]
+misnamed ctx recipes =
+    [ askedFor variant <> " does not make " <> processRefText ref <> ": its name, its place, its product and its unit give another identifier"
+    | (variant, ref) <- madeVariants recipes
+    , Just (Right texts) <- [M.lookup variant called]
+    , Just named <- [identityWords ctx texts]
+    , not (spelledBy ctx named ref)
+    ]
+  where
+    called :: M.Map Variant (Either (NE.NonEmpty Blocking) Described)
+    called = described (rsBook recipes)
+
+-- | What a variant takes its identity from, when the database knows the unit of its product.
+identityWords :: AuthorContext -> Described -> Maybe IdentityWords
+identityWords ctx texts = named . snd <$> lookupUnit (unitTable (acUnitConfig ctx) (dbUnits (acDb ctx))) (dsUnit texts)
+  where
+    named :: Text -> IdentityWords
+    named unit = IdentityWords{iwProcess = ptName (dsTexts texts), iwPlace = ptPlace (dsTexts texts), iwProduct = dsProduct texts, iwUnit = unit}
+
+withAdopted :: AdoptedFlows -> Database -> Database
+withAdopted flows db =
     db
-        { dbTechFlows = M.union (indexBy tfId (concatMap riNewTechFlows inserts)) (dbTechFlows db)
-        , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
-        , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
+        { dbTechFlows = M.union (indexBy tfId (afTech flows)) (dbTechFlows db)
+        , dbBioFlows = M.union (indexBy bfId (afBio flows)) (dbBioFlows db)
+        , dbWasteFlows = M.union (indexBy wfId (afWaste flows)) (dbWasteFlows db)
+        , dbUnits = M.union (indexBy unitId (afUnits flows)) (dbUnits db)
         }
   where
     indexBy :: (a -> UUID) -> [a] -> M.Map UUID a

@@ -48,6 +48,11 @@ module RecipeFixture (
     pressed,
     made,
     judgedIn,
+    emptyDb,
+    minted,
+    mintedMade,
+    adopted,
+    shouldHoldAs,
 ) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
@@ -56,12 +61,13 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust)
 import qualified Data.Set as S
+import Data.Store (encode)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import System.IO.Temp (withSystemTempDirectory)
-import Test.Hspec (Expectation, expectationFailure)
+import Test.Hspec (Expectation, expectationFailure, shouldBe)
 
 import Config (defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
@@ -72,9 +78,9 @@ import Database.Edit (createDatabase)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), getDatabase, initDatabaseManager, relinkDatabase)
 import Database.MatrixBuild (findProducer)
-import Database.Rebuild (insertActivities, rebuildFromActivities)
+import Database.Rebuild (AdoptedFlows (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
-import Database.RecipeFile (FileName (..), Variant (..), readBook)
+import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
@@ -169,9 +175,9 @@ homeDb =
         , dbUnits = sdbUnits background
         , dbDependsOn = ["background"]
         }
-  where
-    productMade :: ProcessRef -> Text -> TechnosphereFlow
-    productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
+
+productMade :: ProcessRef -> Text -> TechnosphereFlow
+productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
 -- | The processes of the model that can be made, as ordinary written ones.
 recordedDb :: Either Text Database
@@ -411,6 +417,61 @@ pressed product' = ProcessRef (authoredActivityUUID "Press" "IN") (authoredProdu
 
 made :: Text -> Double -> AuthoredProduct
 made name amount = AuthoredProduct{apName = name, apAmount = amount, apUnit = "kg", apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
+
+-- | A database that knows no flow and no unit yet, and buys from the background one.
+emptyDb :: Database
+emptyDb = (mkDB 0 [] []){dbDependsOn = ["background"]}
+
+-- | The identifier that the texts of a variant give its process.
+minted :: RecipeName -> RowKey -> ProcessRef
+minted recipe key@(RowKey chain) = case recipe of
+    "farm" -> named "seed cotton production, " "seed cotton"
+    "ginning" -> named "cotton fibre production, ginning, " "cotton fibre"
+    _ -> error (show recipe <> " makes nothing in this model")
+  where
+    named :: Text -> Text -> ProcessRef
+    named called product' = ProcessRef (authoredActivityUUID (called <> chain) (placeOfChain key)) (authoredProductUUID product' "kg")
+
+    placeOfChain :: RowKey -> Text
+    placeOfChain (RowKey name) = T.take 2 name
+
+-- | The variants of the model that can be made, each under the identifier its texts give.
+mintedMade :: [(Variant, ProcessRef)]
+mintedMade = [(variant, minted (vrRecipe variant) (vrKey variant)) | (variant, _) <- chainMade]
+
+-- | What the model needs that an empty database does not know: the flows of its suppliers, its own products, and the units.
+adopted :: AdoptedFlows
+adopted =
+    AdoptedFlows
+        { afTech = M.elems (sdbTechFlows background) <> [productMade (minted "farm" "IN organic") "seed cotton", productMade (minted "ginning" "IN organic") "cotton fibre"]
+        , afWaste = []
+        , afBio = M.elems (sdbBioFlows background)
+        , afUnits = M.elems (sdbUnits background)
+        }
+
+-- | The same processes under the same identifiers, the same model, the same flows and units.
+shouldHoldAs :: Database -> Database -> Expectation
+shouldHoldAs got wanted = do
+    keysOf got `shouldBe` keysOf wanted
+    dbRecipes got `shouldBe` dbRecipes wanted
+    -- An activity and a flow are not compared by value: what the cache would write of them is.
+    differing `shouldBe` []
+  where
+    differing :: [Text]
+    differing =
+        [ what
+        | (what, as) <-
+            [ ("processes", encode . dbActivities)
+            , ("whole processes", encode . dbBlocks)
+            , ("products", encode . dbTechFlows)
+            , ("wastes", encode . dbWasteFlows)
+            , ("flows of nature", encode . dbBioFlows)
+            , ("units", encode . dbUnits)
+            , ("technosphere", encode . dbTechnosphereTriples)
+            , ("biosphere", encode . dbBiosphereTriples)
+            ]
+        , as got /= as wanted
+        ]
 
 judgedIn :: Database -> AuthorContext
 judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}

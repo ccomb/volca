@@ -491,6 +491,7 @@ test-suite lca-tests
                      , RecipeFileSpec
                      , RecipeSpec
                      , RecipeRebuildSpec
+                     , RecipeWriteSpec
                      , RecordedSupplierSpec
                      , ReadBackFixture
                      , OlcaSchemaPackageSpec
