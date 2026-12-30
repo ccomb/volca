@@ -1,3 +1,5 @@
+{-# LANGUAGE DeriveTraversable #-}
+{-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
@@ -28,7 +30,10 @@ module Expr (
     UnitConversions,
     Refusal (..),
     Unsettled (..),
-    Formula (..),
+    FormulaOf (..),
+    Formula,
+    CellRef (..),
+    RecipeLeaf (..),
     Unary (..),
     Binary (..),
     Variadic (..),
@@ -36,6 +41,8 @@ module Expr (
     Spelling (..),
     Reference (..),
     readFormula,
+    readRecipeFormula,
+    fillFormula,
     evaluate,
     evaluateFormula,
     translate,
@@ -68,6 +75,7 @@ import Data.Aeson (ToJSON (..), Value (String))
 import Data.Bifunctor (first)
 import Data.Char (isAlpha, isAscii, isDigit)
 import Data.Either (isRight, lefts)
+import Data.Foldable (toList)
 import Data.Function (on)
 import Data.Functor ((<&>))
 import Data.Functor.Identity (Identity (..))
@@ -199,16 +207,44 @@ describeUnsettled = \case
     Circular names -> T.intercalate ", " (NE.toList names) <> " need each other's values"
     Ambiguous formulas -> "declared with several formulas: " <> T.intercalate "; " (NE.toList formulas)
 
--- | A formula as read, before any name in it is looked up.
-data Formula
+-- | A formula as read, before anything it names is looked up. What a name can be is the leaf's to say.
+data FormulaOf leaf
     = Literal Double
-    | Name Text
-    | Unary Unary Formula
-    | Binary Binary Formula Formula
-    | Variadic Variadic (NonEmpty Formula)
+    | Name leaf
+    | Unary Unary (FormulaOf leaf)
+    | Binary Binary (FormulaOf leaf) (FormulaOf leaf)
+    | Variadic Variadic (NonEmpty (FormulaOf leaf))
     | -- | A condition and two branches; only the branch taken is resolved.
-      If Formula Formula Formula
+      If (FormulaOf leaf) (FormulaOf leaf) (FormulaOf leaf)
+    deriving (Eq, Show, Functor, Foldable, Traversable)
+
+-- | A formula of a database or of a scoring set, whose names are parameters.
+type Formula = FormulaOf Text
+
+-- | A cell a recipe's formula reads on the row it is computed for.
+data CellRef
+    = -- | One of the row's own columns: @quantity@.
+      OwnColumn !Text
+    | -- | A column of the table one of the row's columns leads to: @fertiliser.n_content@.
+      TableColumn !Text !Text
+    deriving (Eq, Ord, Show)
+
+-- | What a recipe's formula can name.
+data RecipeLeaf
+    = Cell !CellRef
+    | -- | The sum of a formula over the rows of a table: @total(fertiliser_use; quantity)@.
+      Total !Text !(FormulaOf CellRef)
     deriving (Eq, Show)
+
+-- | A formula with another in the place of each of its names.
+fillFormula :: (a -> FormulaOf b) -> FormulaOf a -> FormulaOf b
+fillFormula fill = \case
+    Literal x -> Literal x
+    Name leaf -> fill leaf
+    Unary f a -> Unary f (fillFormula fill a)
+    Binary f a b -> Binary f (fillFormula fill a) (fillFormula fill b)
+    Variadic f args -> Variadic f (fmap (fillFormula fill) args)
+    If c y n -> If (fillFormula fill c) (fillFormula fill y) (fillFormula fill n)
 
 {- | A formula as a tree a program walks without reading text: a number is a
 number, a string a name (lowered, as every dialect reads names), and an array a
@@ -508,7 +544,14 @@ constants = \case
     Ilcd -> M.empty
 
 readFormula :: Dialect -> Text -> Either Refusal Formula
-readFormula dialect = first (Unreadable . refusalReason) . parse (sc *> grammar dialect <* eof) "" . readable dialect
+readFormula dialect = readWith (grammar dialect) . readable dialect
+
+-- | A formula of a recipe: Volca's language, whose names are cells of a table, and totals over the rows of one.
+readRecipeFormula :: Text -> Either Refusal (FormulaOf RecipeLeaf)
+readRecipeFormula = readWith (pFormula recipeLanguage) . readable Volca
+
+readWith :: Parser formula -> Text -> Either Refusal formula
+readWith parser = first (Unreadable . refusalReason) . parse (sc *> parser <* eof) ""
 
 -- | The grammar a dialect is read with.
 grammar :: Dialect -> Parser Formula
@@ -717,7 +760,7 @@ writtenIn dialect text = do
     if folded back == folded formula && not reserved then Just out else Nothing
   where
     folded :: Formula -> Formula
-    folded = renamed T.toLower
+    folded = fmap T.toLower
 
 {- | A formula of Volca's language with each name it reads spelt as the map
 gives it by the name's lowercase form, any other left as it is: the names as
@@ -725,17 +768,7 @@ their definitions spell them, for a format that reads a name in its case. A
 formula that does not read is left as it is.
 -}
 respelt :: M.Map Text Text -> Text -> Text
-respelt spellings text = either (const text) (render . renamed (\name -> M.findWithDefault name (T.toLower name) spellings)) (readFormula Volca text)
-
--- | A formula with each name it reads renamed.
-renamed :: (Text -> Text) -> Formula -> Formula
-renamed f = \case
-    Name name -> Name (f name)
-    Unary g a -> Unary g (renamed f a)
-    Binary g a b -> Binary g (renamed f a) (renamed f b)
-    Variadic g args -> Variadic g (fmap (renamed f) args)
-    If c y n -> If (renamed f c) (renamed f y) (renamed f n)
-    literal@(Literal _) -> literal
+respelt spellings text = either (const text) (render . fmap (\name -> M.findWithDefault name (T.toLower name) spellings)) (readFormula Volca text)
 
 -- | How a dialect writes Volca's functions, for the dialects Volca writes formulas in.
 writingOf :: Dialect -> Maybe (Writing Maybe)
@@ -922,7 +955,7 @@ of the grammar they share, @and@ and @or@ as words where it reads them so, and
 for a function it calls by name, the first of its names that builds that
 function.
 -}
-languageWriting :: Language -> Writing Maybe
+languageWriting :: Language Text -> Writing Maybe
 languageWriting language =
     Writing
         { spelledAs = spelled
@@ -943,7 +976,7 @@ languageWriting language =
     connectiveWords = [(AnyArguments f, Infix name) | connectives language, (f, name) <- [(And, "and"), (Or, "or")]]
 
 -- | Each function a table of calls builds, called by the first of its names that builds it.
-namedBy :: [(Text, Builder)] -> [(Function, Spelling)]
+namedBy :: [(Text, Builder Text)] -> [(Function, Spelling)]
 namedBy table = [(f, Called name) | (name, build) <- table, Right formula <- map build probes, Just f <- [builtBy formula]]
   where
     probes :: [[Formula]]
@@ -986,13 +1019,7 @@ resolveEach env args = maybe (sequence resolved) (Left . sconcat) (NE.nonEmpty (
 
 -- | Every name a formula reads, in the order it reads them.
 namesIn :: Formula -> [Text]
-namesIn = \case
-    Literal _ -> []
-    Name name -> [name]
-    Unary _ a -> namesIn a
-    Binary _ a b -> namesIn a <> namesIn b
-    Variadic _ args -> foldMap namesIn args
-    If c y n -> namesIn c <> namesIn y <> namesIn n
+namesIn = toList
 
 {- | Why the parser refused a formula, on one line: what it met and what it
 expected. The position and the caret 'errorBundlePretty' draws are left out,
@@ -1040,10 +1067,10 @@ symbol :: Text -> Parser Text
 symbol = L.symbol sc
 
 -- | What a dialect's name for a function builds from its arguments, or, given the wrong number of them, how many it takes.
-type Builder = [Formula] -> Either String Formula
+type Builder leaf = [FormulaOf leaf] -> Either String (FormulaOf leaf)
 
 -- | A Volca function called with its arguments.
-builder :: Function -> Builder
+builder :: Function -> Builder leaf
 builder = \case
     OneArgument f -> \case
         [x] -> Right (Unary f x)
@@ -1059,25 +1086,53 @@ builder = \case
         _ -> Left "two or three arguments"
 
 -- | @log@, the logarithm it means when its base is left out.
-logOr :: Unary -> Builder
+logOr :: Unary -> Builder leaf
 logOr alone = \case
     [x] -> Right (Unary alone x)
     [x, base] -> Right (Binary LogBase x base)
     _ -> Left "one or two arguments"
 
 -- | What a language read by 'pFormula' adds to the arithmetic they all share.
-data Language = Language
-    { calls :: [(Text, Builder)]
+data Language leaf = Language
+    { calls :: [(Text, Builder leaf)]
     , connectives :: Bool
     , percent :: Bool
     , unitConversions :: Maybe UnitConversions
+    , leaves :: Parser leaf
+    , calledLeaves :: Parser leaf
+    -- ^ The names written as a call, read before the calls of a function.
     }
 
-volcaLanguage :: Language
-volcaLanguage = Language{calls = [(name, builder f) | f <- functions, Called name <- [spelling (reference f)]], connectives = False, percent = False, unitConversions = Nothing}
+volcaLanguage :: Language Text
+volcaLanguage = volcaCallsOver pIdentTok
+
+-- | Volca's functions and arithmetic, over names read by the parser given.
+volcaCallsOver :: Parser leaf -> Language leaf
+volcaCallsOver leaf =
+    Language
+        { calls = [(name, builder f) | f <- functions, Called name <- [spelling (reference f)]]
+        , connectives = False
+        , percent = False
+        , unitConversions = Nothing
+        , leaves = leaf
+        , calledLeaves = empty
+        }
+
+-- | The language of a recipe's formulas, and within it that of what a total adds up.
+recipeLanguage :: Language RecipeLeaf
+recipeLanguage = (volcaCallsOver (Cell <$> pCell)){calledLeaves = Total <$> (totalOpens *> pIdentTok) <*> (symbol ";" *> pFormula summed <* symbol ")")}
+  where
+    summed :: Language CellRef
+    summed = (volcaCallsOver pCell){calledLeaves = totalOpens *> fail "a total cannot be taken within a total"}
+
+    totalOpens :: Parser Text
+    totalOpens = try (lexeme (string' "total") <* symbol "(")
+
+    pCell :: Parser CellRef
+    pCell = lexeme (pIdentifier >>= \column -> (TableColumn column <$> (char '.' *> pIdentifier)) <|> pure (OwnColumn column))
 
 -- | EcoSpold 2's, from its formula language specification, with the database's unit conversions.
-ecoSpold2Language :: UnitConversions -> Language
+ecoSpold2Language :: UnitConversions -> Language Text
 ecoSpold2Language conversions =
     Language
         { calls =
@@ -1097,10 +1152,12 @@ ecoSpold2Language conversions =
         , connectives = False
         , percent = True
         , unitConversions = Just conversions
+        , leaves = pIdentTok
+        , calledLeaves = empty
         }
 
 -- | ILCD's, from the eILCD modelling requirements: only the conditions, the connectives as calls and the power.
-ilcdLanguage :: Language
+ilcdLanguage :: Language Text
 ilcdLanguage =
     Language
         { calls =
@@ -1113,9 +1170,11 @@ ilcdLanguage =
         , connectives = False
         , percent = False
         , unitConversions = Nothing
+        , leaves = pIdentTok
+        , calledLeaves = empty
         }
 
-simaProLanguage :: Language
+simaProLanguage :: Language Text
 simaProLanguage =
     Language
         { calls =
@@ -1151,19 +1210,21 @@ simaProLanguage =
         , connectives = True
         , percent = False
         , unitConversions = Nothing
+        , leaves = pIdentTok
+        , calledLeaves = empty
         }
 
-one :: Unary -> Builder
+one :: Unary -> Builder leaf
 one = builder . OneArgument
 
-two :: Binary -> Builder
+two :: Binary -> Builder leaf
 two = builder . TwoArguments
 
-several :: Variadic -> Builder
+several :: Variadic -> Builder leaf
 several = builder . AnyArguments
 
 -- | Python's @min@ and @max@, which iterate an argument given alone.
-twoOrMore :: Variadic -> Builder
+twoOrMore :: Variadic -> Builder leaf
 twoOrMore f = \case
     args@(_ : _ : _) -> several f args
     _ -> Left "two or more arguments"
@@ -1173,46 +1234,46 @@ comparisonSymbols :: [(Text, Binary)]
 comparisonSymbols = [("<=", LessOrEqual), ("<>", NotEqual), ("<", Less), (">=", GreaterOrEqual), (">", Greater), ("=", Equal)]
 
 -- | Precedence-climbing formula parser.
-pFormula :: Language -> Parser Formula
+pFormula :: Language leaf -> Parser (FormulaOf leaf)
 pFormula language
     | connectives language = joined (connective "or") Or (joined (connective "and") And (pComparison language))
     | otherwise = pComparison language
 
-joined :: Parser Text -> Variadic -> Parser Formula -> Parser Formula
+joined :: forall leaf. Parser Text -> Variadic -> Parser (FormulaOf leaf) -> Parser (FormulaOf leaf)
 joined operator f operand = operand >>= go
   where
-    go :: Formula -> Parser Formula
+    go :: FormulaOf leaf -> Parser (FormulaOf leaf)
     go acc = (operator *> operand >>= go . \x -> Variadic f (acc :| [x])) <|> pure acc
 
 -- | A word operator in any case, which a longer name merely starting with it (@order@) is not.
 connective :: Text -> Parser Text
 connective word = lexeme (try (string' word <* notFollowedBy (alphaNumChar <|> char '_')))
 
-pComparison :: Language -> Parser Formula
+pComparison :: forall leaf. Language leaf -> Parser (FormulaOf leaf)
 pComparison language = pAddSub language >>= go
   where
-    go :: Formula -> Parser Formula
+    go :: FormulaOf leaf -> Parser (FormulaOf leaf)
     go acc = choice [symbol op *> pAddSub language >>= go . Binary f acc | (op, f) <- comparisonSymbols] <|> pure acc
 
-pAddSub :: Language -> Parser Formula
+pAddSub :: forall leaf. Language leaf -> Parser (FormulaOf leaf)
 pAddSub language = pMulDiv language >>= go
   where
-    go :: Formula -> Parser Formula
+    go :: FormulaOf leaf -> Parser (FormulaOf leaf)
     go acc =
         (symbol "+" *> pMulDiv language >>= go . Binary Add acc)
             <|> (symbol "-" *> pMulDiv language >>= go . Binary Subtract acc)
             <|> pure acc
 
-pMulDiv :: Language -> Parser Formula
+pMulDiv :: forall leaf. Language leaf -> Parser (FormulaOf leaf)
 pMulDiv language = pUnary language >>= go
   where
-    go :: Formula -> Parser Formula
+    go :: FormulaOf leaf -> Parser (FormulaOf leaf)
     go acc =
         (symbol "*" *> pUnary language >>= go . Binary Multiply acc)
             <|> (symbol "/" *> pUnary language >>= go . Binary Divide acc)
             <|> pure acc
 
-pUnary :: Language -> Parser Formula
+pUnary :: Language leaf -> Parser (FormulaOf leaf)
 pUnary language =
     (symbol "-" *> (Unary Negate <$> pUnary language))
         <|> (symbol "+" *> pUnary language)
@@ -1225,25 +1286,26 @@ may carry a sign. SimaPro writes scale factors that way – @1*10^-3*50@ – and
 without it the @-@ met 'pPrimary', which knows numbers but not signs, and the
 whole expression failed.
 -}
-pPower :: Language -> Parser Formula
+pPower :: Language leaf -> Parser (FormulaOf leaf)
 pPower language = do
     base <- pPercent language
     (symbol "^" *> (Binary Power base <$> pUnary language)) <|> pure base
 
 -- | OpenFormula's postfix @%@, a hundredth, binding tighter than @^@: ecoinvent writes @0.06072*83.3%@.
-pPercent :: Language -> Parser Formula
+pPercent :: Language leaf -> Parser (FormulaOf leaf)
 pPercent language
     | percent language = foldl' (\x _ -> Binary Divide x (Literal 100)) <$> pPrimary language <*> many (symbol "%")
     | otherwise = pPrimary language
 
-pPrimary :: Language -> Parser Formula
+pPrimary :: Language leaf -> Parser (FormulaOf leaf)
 pPrimary language =
     choice
         [ between (symbol "(") (symbol ")") (pFormula language)
         , maybe empty (pUnitConversion language) (unitConversions language)
+        , Name <$> calledLeaves language
         , pCall language
         , Literal <$> pNumber
-        , Name <$> pIdentTok
+        , Name <$> leaves language
         ]
 
 {- | A function applied to its arguments, its name matched whatever its case.
@@ -1254,11 +1316,11 @@ instead, the refusal would land on the parenthesis and never say which function
 was missing. Only the name and its parenthesis are tried: past them the text is
 committed to the call, so a refusal inside the arguments is the one reported.
 -}
-pCall :: Language -> Parser Formula
+pCall :: Language leaf -> Parser (FormulaOf leaf)
 pCall language = pCallWith (calls language) (pFormula language) ";"
 
 -- | A call to one of the functions given, its arguments read by the parser given and parted by the separator.
-pCallWith :: [(Text, Builder)] -> Parser Formula -> Text -> Parser Formula
+pCallWith :: [(Text, Builder leaf)] -> Parser (FormulaOf leaf) -> Text -> Parser (FormulaOf leaf)
 pCallWith known argument separator = do
     name <- try (pIdentTok <* symbol "(")
     build <- maybe (fail ("unknown function " <> T.unpack name)) pure (lookup (T.toLower name) known)
@@ -1269,7 +1331,7 @@ pCallWith known argument separator = do
 units are names, which no other part of a formula is, so the call is settled
 here and nothing of it is left to write in Volca's language.
 -}
-pUnitConversion :: Language -> UnitConversions -> Parser Formula
+pUnitConversion :: Language leaf -> UnitConversions -> Parser (FormulaOf leaf)
 pUnitConversion language conversions = do
     _ <- try (lexeme (string' "UnitConversion") <* symbol "(")
     amount <- pFormula language
@@ -1635,7 +1697,7 @@ pythonKeywords :: [Text]
 pythonKeywords = ["if", "else", "and", "or", "not", "None", "lambda", "in", "is"]
 
 -- | Python's functions and sympy's names for them, by their lowercase name.
-pythonCalls :: [(Text, Builder)]
+pythonCalls :: [(Text, Builder Text)]
 pythonCalls =
     [ ("abs", one Abs)
     , ("sqrt", one Sqrt)
@@ -1711,7 +1773,10 @@ collectIdentifiers :: Dialect -> Text -> [Text]
 collectIdentifiers dialect = either (const []) namesIn . readFormula dialect
 
 pIdentTok :: Parser Text
-pIdentTok = lexeme (T.pack <$> ((:) <$> (letterChar <|> char '_') <*> many (alphaNumChar <|> char '_')))
+pIdentTok = lexeme pIdentifier
+
+pIdentifier :: Parser Text
+pIdentifier = T.pack <$> ((:) <$> (letterChar <|> char '_') <*> many (alphaNumChar <|> char '_'))
 
 {- | The known values with every calculated parameter given its own, in the
 order they read each other, whatever order they are listed in; those that get
