@@ -106,7 +106,6 @@ module Database.Author (
     nameAdded,
     ChosenLines (..),
     nameChosen,
-    isUsableAmount,
     lineSelector,
     treatsWaste,
     inputSelector,
@@ -140,8 +139,9 @@ import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
 import Numeric (showFFloat)
 
-import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
+import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntry)
 import Database.Block (Row (..), blockProducts, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
+import Database.Line (ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, isUsableAmount, lookupUnit, productFlowOf, productLine, recordsSpelling, sameUnit, supplierLine, treatmentLine, unitRefusal, unitTable, unitsMeant)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -201,10 +201,6 @@ import Types (
     isPlaceholderUnit,
     locationCode,
     mediumText,
-    noDates,
-    noEdition,
-    noProperties,
-    noQualityRating,
     nonBlankText,
     nonPlainExchanges,
     packExchanges,
@@ -217,7 +213,7 @@ import Types (
     withFormula,
     withSpread,
  )
-import UnitConversion (UnitConfig (ucUnits), UnitReading (..), convertUnit, isKnownUnit, readUnit, unitKey)
+import UnitConversion (UnitConfig (ucUnits), convertUnit, isKnownUnit, unitKey)
 
 -- ---------------------------------------------------------------------------
 -- Deterministic identity
@@ -488,11 +484,15 @@ editingContext cfg db deps =
 
     adopt :: UnitDB -> Unit -> UnitDB
     adopt units u
-        | any (`M.member` unitIndex cfg units) (spellings u) = units
+        | any (recordsSpelling (unitTable cfg units)) (spellings u) = units
         | otherwise = M.insert (unitId u) u units
 
     spellings :: Unit -> [Text]
-    spellings u = [unitKey cfg key | key <- [unitSymbol u, unitName u], not (T.null (T.strip key))]
+    spellings u = [key | key <- [unitSymbol u, unitName u], not (T.null (T.strip key))]
+
+-- | The units of the edited database.
+unitsHere :: AuthorContext -> UnitTable
+unitsHere ctx = unitTable (acUnitConfig ctx) (dbUnits (acDb ctx))
 
 {- | An authored activity that the database can accept, with the vocabulary it
 brings along. The caller inserts the flows and the activity together –
@@ -625,7 +625,7 @@ validateOne ctx (WithIdentity a recorded) =
 
     produced :: StatedProduct -> Maybe Produced
     produced (StatedProduct p share) = do
-        (unit, label) <- lookupUnit ctx (apUnit p)
+        (unit, label) <- lookupUnit (unitsHere ctx) (apUnit p)
         pure Produced{pdStated = p, pdShare = share, pdRef = identityOf ctx a recorded p label, pdUnit = unit, pdUnitName = label}
 
     priced :: StatedProduct -> Maybe Produced
@@ -640,7 +640,7 @@ validateOne ctx (WithIdentity a recorded) =
         Just key -> WholeRow (prActivity (pdRef p)) Block{blWhole = whole, blKey = key}
       where
         whole :: Activity
-        whole = buildActivity a (pdUnitName p) (productRows made <> inventory)
+        whole = buildActivity (textsOf a) (pdUnitName p) (productRows made <> inventory)
 
     processChecks :: [Text]
     processChecks =
@@ -657,13 +657,13 @@ validateOne ctx (WithIdentity a recorded) =
             Nothing ->
                 ["the product name is empty" | unnamed]
                     <> ["the product amount is " <> T.pack (show (apAmount p)) <> "; it must be a finite non-zero number" | not (isUsableAmount (apAmount p))]
-                    <> [unitRefusal ctx (apUnit p) <> " for the product" | unknownUnit]
+                    <> [unitRefusal (unitsHere ctx) (apUnit p) <> " for the product" | unknownUnit]
                     <> unpriced
                     <> propertyChecks
             Just _ ->
                 ["the name of " <> called <> " is empty" | unnamed]
                     <> ["the amount of " <> called <> " is " <> T.pack (show (apAmount p)) <> "; it must be above 0" | not (isUsableAmount (apAmount p) && apAmount p > 0)]
-                    <> [unitRefusal ctx (apUnit p) <> " for " <> called | unknownUnit]
+                    <> [unitRefusal (unitsHere ctx) (apUnit p) <> " for " <> called | unknownUnit]
                     <> unpriced
                     <> map ((called <> ": ") <>) propertyChecks
       where
@@ -674,7 +674,7 @@ validateOne ctx (WithIdentity a recorded) =
         called = productCalled n p
 
         unknownUnit :: Bool
-        unknownUnit = isNothing (lookupUnit ctx (apUnit p))
+        unknownUnit = isNothing (lookupUnit (unitsHere ctx) (apUnit p))
 
         unpriced :: [Text]
         unpriced = if unknownUnit then [] else fromLeft [] (first pure (pricedPerUnit cfg p))
@@ -701,7 +701,7 @@ validateOne ctx (WithIdentity a recorded) =
         guard (and [readableProperty prop value | p <- toList products, (key, value) <- propertiesStated p, key == prop])
         made <- traverse (\one -> produced one{spProduct = refusedAside (spProduct one)}) stated
         let flows = M.fromList [(prProduct (pdRef p), productFlow p) | p <- toList made]
-        pure (undividable cfg (dbUnits (acDb ctx)) flows Block{blWhole = buildActivity a "" (productRows made), blKey = By prop})
+        pure (undividable cfg (dbUnits (acDb ctx)) flows Block{blWhole = buildActivity (textsOf a) "" (productRows made), blKey = By prop})
 
     -- An amount or a price per unit already refused stands for one that reads, so nothing is said twice.
     refusedAside :: AuthoredProduct -> AuthoredProduct
@@ -740,44 +740,25 @@ productRows :: NonEmpty Produced -> [Exchange]
 productRows (p :| others) = productRow ReferenceProduct p : map (productRow Coproduct) others
 
 productRow :: TechRole -> Produced -> Exchange
-productRow role made =
-    TechnosphereExchange
-        { techFlowId = prProduct (pdRef made)
-        , techAmount = apAmount p
-        , techUnitId = pdUnit made
-        , techRole = role
-        , -- Self-link, as every loaded database records its
-          -- reference products.
-          techActivityLinkId = Just (prActivity (pdRef made))
-        , techSupplierClaim = ClaimByProduct
-        , techLocation = ""
-        , techComment = Nothing
-        , techPedigree = Nothing
-        , techFormula = Nothing
-        , techShare = (\percent -> ShareDeclared DeclaredShare{dsPercent = percent, dsFormula = Nothing, dsBy = Nothing}) <$> pdShare made
-        , techClassification = M.empty
-        , techProperties =
-            ExchangeProperties
-                { epDryMass = apDryMass p
-                , epWetMass = apWetMass p
-                , epPrice = (\price -> StatedPrice (StatedAmount (aqCurrency price) (aqAmount price))) <$> apPrice p
-                }
-        , techSpread = Nothing
-        }
+productRow role made = case productLine role (pdRef made) (Quantity (apAmount p) (pdUnit made) Nothing) of
+    line@TechnosphereExchange{} ->
+        line
+            { techShare = (\percent -> ShareDeclared DeclaredShare{dsPercent = percent, dsFormula = Nothing, dsBy = Nothing}) <$> pdShare made
+            , techProperties =
+                ExchangeProperties
+                    { epDryMass = apDryMass p
+                    , epWetMass = apWetMass p
+                    , epPrice = (\price -> StatedPrice (StatedAmount (aqCurrency price) (aqAmount price))) <$> apPrice p
+                    }
+            }
+    line@BiosphereExchange{} -> line
+    line@WasteExchange{} -> line
   where
     p :: AuthoredProduct
     p = pdStated made
 
 productFlow :: Produced -> TechnosphereFlow
-productFlow made =
-    TechnosphereFlow
-        { tfId = prProduct (pdRef made)
-        , tfName = apName (pdStated made)
-        , tfUnitId = pdUnit made
-        , tfSynonyms = M.empty
-        , tfCAS = CasAbsent
-        , tfSubstanceId = Nothing
-        }
+productFlow made = productFlowOf (pdRef made) (apName (pdStated made)) (pdUnit made)
 
 -- | The product with its price per unit of the product: 595 EUR per tonne is 0.595 EUR on a product in kilograms.
 pricedPerUnit :: UnitConfig -> AuthoredProduct -> Either Text AuthoredProduct
@@ -827,27 +808,14 @@ judgeShares shared = case outside of
 oneDecimal :: Double -> Text
 oneDecimal x = T.pack (showFFloat (Just 1) x "")
 
-buildActivity :: AuthoredActivity -> Text -> [Exchange] -> Activity
-buildActivity a unitLabel exchangeList =
-    applyEntries (aaEntries a) $
-        Activity
-            { activityName = aaName a
-            , activityDescription = aaDescription a
-            , activityDocumentation = []
-            , activitySynonyms = M.empty
-            , activityClassification = M.empty
-            , activityLocation = aaLocation a
-            , activityLocationSource = declaredLocationSource (aaLocation a)
-            , activityUnit = unitLabel
-            , activityLines = packExchanges exchangeList
-            , activityParameters = M.empty
-            , activityNativeType = Nothing
-            , activityNativeId = Nothing
-            , activityFormulaCheck = Nothing
-            , activityDates = noDates
-            , activityEdition = noEdition
-            , activityQuality = noQualityRating
-            }
+textsOf :: AuthoredActivity -> ProcessTexts
+textsOf a =
+    ProcessTexts
+        { ptName = aaName a
+        , ptPlace = aaLocation a
+        , ptDescription = aaDescription a
+        , ptEntries = aaEntries a
+        }
 
 -- ---------------------------------------------------------------------------
 -- Giving a process other products
@@ -899,7 +867,7 @@ withProducts given recorded named stated = do
     -- A product is the one the process makes when it is the same flow, whatever spelling of its unit is stated.
     heldBy :: AuthorContext -> AuthoredActivity -> Activity -> AuthoredProduct -> AuthoredProduct
     heldBy ctx authored act p = fromMaybe p $ do
-        (_, label) <- lookupUnit ctx (apUnit p)
+        (_, label) <- lookupUnit (unitsHere ctx) (apUnit p)
         line <- find ((== prProduct (identityOf ctx authored recorded p label)) . exchangeFlowId) (productLines act)
         let held = productOnLine (acDb ctx) line
         pure p{apPrice = apPrice p <|> apPrice held, apWetMass = apWetMass p <|> apWetMass held, apDryMass = apDryMass p <|> apDryMass held}
@@ -1097,13 +1065,6 @@ labelled :: Text -> Text -> Text
 labelled what unit
     | T.null unit = what
     | otherwise = what <> ", " <> unit
-
-{- | An amount that can carry information: finite, and not zero. A zero
-exchange is not a measurement of nothing, it is a line that should not have
-been written – and it would divide into a zero normalization factor.
--}
-isUsableAmount :: Double -> Bool
-isUsableAmount x = not (isNaN x) && not (isInfinite x) && x /= 0
 
 -- | The complaint an unusable amount earns, in the one wording every surface shows.
 amountCheck :: Double -> [Text]
@@ -1912,37 +1873,10 @@ resolvedLine :: AuthorContext -> AuthoredExchange -> Either [Text] ResolvedExcha
 resolvedLine ctx ex = case ex of
     AuthoredTechInput provider amount mUnit comment _ ->
         resolveLinked ctx provider amount mUnit (fmap (maybe NothingToAdopt AdoptProduct) . adoptTechFlow ctx) $ \sup unitRef ->
-            TechnosphereExchange
-                { techFlowId = prProduct (supKey sup)
-                , techAmount = amount
-                , techUnitId = unitRef
-                , techRole = Input
-                , techActivityLinkId = Just (prActivity (supKey sup))
-                , techSupplierClaim = ClaimById (prActivity (supKey sup))
-                , techLocation = ""
-                , techComment = comment
-                , techPedigree = Nothing
-                , techFormula = Nothing
-                , techShare = Nothing
-                , techClassification = M.empty
-                , techProperties = noProperties
-                , techSpread = Nothing
-                }
+            supplierLine (boughtFrom (supKey sup)) (Quantity amount unitRef comment)
     AuthoredWasteOutput provider amount mUnit comment _ ->
         resolveLinked ctx provider amount mUnit (fmap (maybe NothingToAdopt AdoptWaste) . adoptWasteFlow ctx) $ \sup unitRef ->
-            WasteExchange
-                { waFlowId = prProduct (supKey sup)
-                , waAmount = amount
-                , waUnitId = unitRef
-                , waIsInput = False
-                , waActivityLinkId = Just (prActivity (supKey sup))
-                , waSupplierClaim = ClaimById (prActivity (supKey sup))
-                , waLocation = ""
-                , waComment = comment
-                , waPedigree = Nothing
-                , waFormula = Nothing
-                , waSpread = Nothing
-                }
+            treatmentLine (boughtFrom (supKey sup)) (Quantity amount unitRef comment)
     AuthoredBio flowRef direction amount mUnit comment _ ->
         resolveBio ctx flowRef direction amount mUnit comment
 
@@ -1970,7 +1904,7 @@ resolveLinked ctx provider amount mUnit adopt build =
     resolved sup = do
         let stated = fromMaybe (defaultUnit sup) mUnit
         (unitRef, unitLabel) <-
-            maybe (Left (unitRefusal ctx stated)) Right (lookupUnit ctx stated)
+            maybe (Left (unitRefusal (unitsHere ctx) stated)) Right (lookupUnit (unitsHere ctx) stated)
         maybe (Right ()) Left (unitError ctx sup unitLabel)
         adoption <- adopt sup
         maybe (Right ()) Left (dependencyUnitError ctx sup unitLabel)
@@ -2081,8 +2015,8 @@ flowNamed ctx NewFlow{nfName = name, nfCompartment = comp, nfUnit = stated, nfCa
     statedIn :: FoundBioFlow -> Bool
     statedIn found = sameUnit (acUnitConfig ctx) stated (fbUnit found)
     introduced :: Either Text NamedFlow
-    introduced = case lookupUnit ctx stated of
-        Nothing -> Left (unitRefusal ctx stated <> " for flow \"" <> name <> "\"")
+    introduced = case lookupUnit (unitsHere ctx) stated of
+        Nothing -> Left (unitRefusal (unitsHere ctx) stated <> " for flow \"" <> name <> "\"")
         Just (unitRef, unitLabel) ->
             let flowId = authoredBioFlowUUID name comp unitLabel
              in Right (Introduced (newBioFlow flowId name comp unitRef){bfCAS = maybe CasAbsent CasValid cas})
@@ -2117,7 +2051,7 @@ remapped, which takes a row to remap it to.
 unitOfHeld :: AuthorContext -> FoundBioFlow -> Either Text UUID
 unitOfHeld ctx FoundBioFlow{fbFlow = flow, fbUnit = flowUnit, fbHome = home} = case home of
     InEditedDatabase -> Right (bfUnitId flow)
-    InDependency -> case lookupUnit ctx flowUnit of
+    InDependency -> case lookupUnit (unitsHere ctx) flowUnit of
         Just (unitRef, _) -> Right unitRef
         Nothing ->
             Left
@@ -2188,19 +2122,7 @@ resolveBio ctx flowRef direction amount mUnit comment
             InEditedDatabase -> emit flow NothingToAdopt []
             InDependency -> emit flow (AdoptBio flow) []
     emit :: BiosphereFlow -> Adoption -> [Text] -> ResolvedExchange
-    emit flow =
-        ResolvedExchange
-            BiosphereExchange
-                { bioFlowId = bfId flow
-                , bioAmount = amount
-                , bioUnitId = bfUnitId flow
-                , bioDirection = direction
-                , bioLocation = ""
-                , bioComment = comment
-                , bioPedigree = Nothing
-                , bioFormula = Nothing
-                , bioSpread = Nothing
-                }
+    emit flow = ResolvedExchange (flowLine flow direction amount comment)
 
 newBioFlow :: UUID -> Text -> Compartment -> UUID -> BiosphereFlow
 newBioFlow flowId name comp unitRef =
@@ -2385,7 +2307,7 @@ declaredHere ctx sup = case (M.lookup flowId (dbTechFlows (acDb ctx)), supHome s
     (Just local, _) -> Right local
     (Nothing, OwnDatabase) -> Left undeclaredProduct
     (Nothing, Dependency Nothing) -> Left undeclaredProduct
-    (Nothing, Dependency (Just (flow, flowUnit))) -> case lookupUnit ctx flowUnit of
+    (Nothing, Dependency (Just (flow, flowUnit))) -> case lookupUnit (unitsHere ctx) flowUnit of
         Nothing ->
             Left
                 ( "the product \""
@@ -2400,17 +2322,6 @@ declaredHere ctx sup = case (M.lookup flowId (dbTechFlows (acDb ctx)), supHome s
 
 undeclaredProduct :: Text
 undeclaredProduct = "the database declaring this supplier does not declare its product flow"
-
-{- | Whether two unit names denote the same unit, spelling aside.
-
-Two databases keep two unit tables, so one unit can be written @kg@ in one and
-@kilogram@ in the other. What decides is the factor between them, not the
-string.
--}
-sameUnit :: UnitConfig -> Text -> Text -> Bool
-sameUnit cfg stated other =
-    unitKey cfg stated == unitKey cfg other
-        || maybe False (\factor -> abs (factor - 1) < 1e-12) (convertUnit cfg stated other 1)
 
 {- | Judge the unit an exchange to a dependency's supplier is stated in.
 
@@ -2520,70 +2431,6 @@ data FlowHome = InEditedDatabase | InDependency
 foundIn :: FlowHome -> Database -> BiosphereFlow -> FoundBioFlow
 foundIn home db flow = FoundBioFlow{fbFlow = flow, fbUnit = unitNameOf (dbUnits db) (bfUnitId flow), fbHome = home}
 
-{- | Resolve a unit the author names to the identifier an exchange carries,
-plus the canonical name of that unit. Names and symbols both resolve, so
-@kilogram@ and @kg@ reach the same row; a name wins over a symbol when a
-database happens to use one string for both.
--}
-
-{- | Why the unit an author named could not be resolved, in the reader's terms.
-
-'lookupUnit' answers 'Nothing' for two different reasons, and calling both
-"unknown" hides the one that can be acted on: a spelling the unit table cannot
-settle has candidates, and naming them is the whole point of refusing it.
--}
-unitRefusal :: AuthorContext -> Text -> Text
-unitRefusal ctx stated = case readUnit (acUnitConfig ctx) stated of
-    ReadAmbiguous a b rest -> couldBe (a : b : rest)
-    ReadExact _ -> unrecorded
-    ReadRespelt _ _ -> unrecorded
-    ReadUnknown -> "unknown unit " <> quoted stated
-  where
-    -- The table knows the unit, so what is missing is a row of this database.
-    unrecorded :: Text
-    unrecorded = case map snd (unitsMeant ctx stated) of
-        names@(_ : _ : _) -> couldBe names
-        _ -> "this database records no unit " <> quoted stated <> " nor one equal to it"
-
-    couldBe :: [Text] -> Text
-    couldBe names = "unit " <> quoted stated <> " could be " <> T.intercalate " or " (map quoted names)
-
-    quoted :: Text -> Text
-    quoted u = "\"" <> u <> "\""
-
-lookupUnit :: AuthorContext -> Text -> Maybe (UUID, Text)
-lookupUnit ctx stated = case unitsMeant ctx stated of
-    [found] -> Just found
-    _ -> Nothing
-
-{- | The units of this database a spelling names: the one filed under that
-spelling, or else every one it equals at factor 1.
-
-The second half is what lets an author write @L@ against a database that
-records @l@, or @kg⋅km@ against one that records @kgkm@: the table holds each
-spelling as a row of its own, so the spellings no longer meet on a key, but
-they are one unit and nothing needs converting. Two units of the database
-answering that way are two answers, and 'unitRefusal' names them.
--}
-unitsMeant :: AuthorContext -> Text -> [(UUID, Text)]
-unitsMeant ctx stated =
-    maybe (nub [unit | (key, unit) <- M.toList index, sameUnit cfg stated key]) pure (M.lookup (unitKey cfg stated) index)
-  where
-    cfg :: UnitConfig
-    cfg = acUnitConfig ctx
-
-    index :: M.Map Text (UUID, Text)
-    index = unitIndex cfg (dbUnits (acDb ctx))
-
-unitIndex :: UnitConfig -> UnitDB -> M.Map Text (UUID, Text)
-unitIndex cfg units =
-    M.fromList
-        [ (unitKey cfg key, (unitId u, unitName u))
-        | u <- M.elems units
-        , key <- [unitSymbol u, unitName u]
-        , not (T.null (T.strip key))
-        ]
-
 {- | The context with a row for each stated unit that the unit table knows and
 the edited database records under none of its spellings.
 
@@ -2605,7 +2452,7 @@ withStatedUnits stated given = foldl' record given stated
 
     record :: AuthorContext -> Text -> AuthorContext
     record ctx unit
-        | isKnownUnit cfg unit && null (unitsMeant ctx unit) =
+        | isKnownUnit cfg unit && null (unitsMeant (unitsHere ctx) unit) =
             let minted = mintedUnit (unitKey cfg unit)
                 db = acDb ctx
              in ctx{acDb = db{dbUnits = M.insert (unitId minted) minted (dbUnits db)}}
