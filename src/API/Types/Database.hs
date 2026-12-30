@@ -577,7 +577,7 @@ data DeleteSelectionRequest = DeleteSelectionRequest
     , dsqExact :: Maybe Bool -- Exact name match (default False)
     , dsqKeep :: [Text] -- Process-id strings to spare from deletion
     , dsqExtra :: [Text] -- Process-id strings to add to deletion
-    , dsqIds :: Maybe [Text] -- Delete exactly these process ids (no filter fields allowed)
+    , dsqIds :: Maybe [Text] -- Delete exactly these process ids (no filter fields allowed); a whole process by its activity id alone
     , dsqNote :: Maybe Text -- Why, kept in the database's history
     , dsqSource :: Maybe Source -- Where its figures come from, kept beside the reason
     , dsqExcludeName :: Maybe [Text] -- Names whose processes the delete leaves out

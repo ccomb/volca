@@ -1299,6 +1299,28 @@ spec = describe "persisting an edit" $ do
                     mustLoad restarted name
                     loadedAs restarted name >>= sameProcesses without
 
+        it "is deleted by the bare identifier of the whole, as by those of its products" $
+            withWholeProcess $ \manager _ -> do
+                (void <$> copyDatabase manager "bakery" "other") `shouldReturn` Right ()
+                let deleting name request = fmap (\done -> (doRemoved done, doSpared done, doWarnings done)) <$> deleteActivitiesInDB manager name noOrigin request
+                    factoryAlone = (deleteIds []){drIds = Nothing, drName = Just "Sugar factory"}
+                    toldLast name = fmap (map (\line -> (hlSummary line, hlDetails line)) . take 1 . reverse . journalLines . carriedOwn) <$> databaseHistory manager name
+                trial <- deleting "bakery" (deleteIds [writtenKey]){drRun = DryRun}
+                deleting "bakery" factoryAlone{drKeep = [writtenKey], drRun = DryRun} `shouldReturn` Right (0, 0, [])
+                deleting "bakery" (deleteIds []){drExtra = [writtenKey], drRun = DryRun} `shouldReturn` trial
+                named <- deleting "bakery" (deleteIds (writtenKey : take 1 factoryProducts))
+                named `shouldBe` trial
+                deleting "other" (deleteIds factoryProducts) `shouldReturn` named
+                fmap (\(removed, _, _) -> removed) named `shouldBe` Right 3
+                toldLast "bakery" >>= (toldLast "other" `shouldReturn`)
+                without <- loadedAs manager "bakery"
+                M.size (dbBlocks without) `shouldBe` 0
+                loadedAs manager "other" >>= sameProcesses without
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "granary"
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses without
+
         it "tells in the history who wrote it, changed it and deleted it, each with the note they left" $
             withWholeProcess $ \manager _ -> do
                 (void <$> createDatabase manager "study" []) `shouldReturn` Right ()

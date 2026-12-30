@@ -25,7 +25,7 @@ What that has to get right is checked here:
 module DeriveSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.Aeson (Value (..), encode)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Bifunctor (first)
@@ -135,6 +135,18 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
             factoryEmissions db `shouldSatisfy` near pricedShares
             rebooted <- initDatabaseManager defaultConfig NoCache
             loadedDb rebooted "dairy-mine" >>= sameProcesses db
+
+    it "is not deleted by its bare identifier when a file brought it in as several processes" $
+        withSource farmCSV $ \manager -> do
+            _ <- loadedDb manager source
+            copied <- copyDatabase manager source "dairy-mine"
+            void copied `shouldBe` Right ()
+            db <- loadedDb manager "dairy-mine"
+            let made = M.fromListWith (+) [(activity, 1 :: Int) | (activity, _) <- V.toList (dbProcessIdTable db)]
+                several = [UUID.toText activity | (activity, count) <- M.toList made, count > 1]
+            several `shouldNotBe` []
+            forM_ several $ \activity ->
+                (void <$> deleteActivitiesInDB manager "dairy-mine" noOrigin (deleteIds [activity])) `shouldReturn` Left ("Unknown process id: " <> activity)
 
     it "names the blocks a property could not divide, and registers nothing" $
         withSource farmCSV $ \manager -> do

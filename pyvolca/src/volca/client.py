@@ -1322,7 +1322,9 @@ class Client:
 
         ``ids`` names the selection verbatim instead of filtering; the filter
         arguments (and ``exact``) and the exclusions must then stay unset: the
-        modes are exclusive, mirroring the engine.
+        modes are exclusive, mirroring the engine. A process of several
+        products written in Volca goes whole, by its activity id alone or by
+        the ids of its products together.
 
         Needs an engine speaking wire revision 114 (>= v0.19.0): an older one
         drops the ``spare`` key it does not know, so a delete meant to spare

@@ -1048,6 +1048,18 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
                 second bodyText several `shouldBe` (400, "Error in $.edits[0]." <> told)
             recorded env `shouldReturn` before
 
+    it "is deleted by the bare identifier of the whole, once when one of its products is named beside it" $
+        withFactory $ \env -> do
+            let deleting ids more = second decode <$> sent env "POST" ["authored", "delete"] (object (["classifications" .= none, "keep" .= none, "extra" .= none, "spare" .= False, "ids" .= (ids :: [Text])] <> more))
+                none = [] :: [Text]
+                counted = fmap (KM.lookup "deleted" =<<)
+            counted <$> deleting [writtenKey] ["dryRun" .= True] `shouldReturn` (200, Just (toJSON (3 :: Int)))
+            counted <$> deleting (writtenKey : take 1 three) [] `shouldReturn` (200, Just (toJSON (3 :: Int)))
+            ops <- recorded env
+            [targets | Deleted targets <- ops] `shouldSatisfy` \case
+                [targets] -> sort targets == sort three
+                _ -> False
+
     let noProduct = "no product is given: state productName, productAmount and productUnit, or products"
         bothForms = "products is given beside productName, productAmount or productUnit: state one form or the other"
         bare name = made name 1 []

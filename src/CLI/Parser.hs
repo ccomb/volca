@@ -248,7 +248,7 @@ deleteActivitiesArgsParser =
         <*> switch (long "exact" <> help "Exact (case-insensitive) name match instead of token-contains")
         <*> many (textOpt "keep" Nothing "PID" "Process id (activityUUID_productUUID) to spare from deletion (repeatable)")
         <*> many (textOpt "add" Nothing "PID" "Process id to add to deletion (repeatable)")
-        <*> many (textOpt "id" Nothing "PID" "Delete exactly this process id (repeatable, excludes the filter options)")
+        <*> many (textOpt "id" Nothing "PID" "Delete exactly this process id, or every product of the whole process named by its activity id alone (repeatable, excludes the filter options)")
         <*> many (textOpt "exclude-name" Nothing "NAME" "Leave out the processes this name finds (repeatable)")
         <*> many (textOpt "exclude-location" Nothing "GEO" "Leave out the processes at this location (repeatable)")
         <*> ( flag' SpareSuppliers (long "spare-suppliers" <> help "Keep every matched process the remaining ones still use, however far upstream")

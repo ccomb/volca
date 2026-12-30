@@ -2164,7 +2164,8 @@ filteredProcessIds geographies db req =
 selection modes: the filter fields select the whole matching set (@drIds =
 Nothing@), or @drIds@ names the set exactly: every filter field and exclusion
 must then be absent, so a request can never silently mean two things. @drKeep@
-spares and @drExtra@ adds explicit process ids in both modes. @drExcluded@
+spares and @drExtra@ adds explicit process ids in both modes. In the three, the
+bare identifier of a whole process stands for its products. @drExcluded@
 leaves processes out of the filtered set, and @drSpare@ says what happens to the
 matched processes the remaining ones use.
 -}
@@ -2209,8 +2210,8 @@ which does not know that a product was spared.
 -}
 deletionPlan :: Geographies -> Database -> DeleteRequest -> Either Text DeletePlan
 deletionPlan geographies db req = do
-    keepPids <- traverse (resolveProcess db) (drKeep req)
-    extraPids <- traverse (resolveProcess db) (drExtra req)
+    keepPids <- concat <$> traverse processesNamed (drKeep req)
+    extraPids <- concat <$> traverse processesNamed (drExtra req)
     filtered <- selection
     refuseIdle (idleExclusions geographies db (placeReading (drExactName req)) (drExcluded req))
     let plan = planDeletion (drSpare req) db (resolveDeleteSelection DeleteSelection{dsFiltered = filtered, dsKeep = keepPids, dsExtra = extraPids})
@@ -2220,6 +2221,12 @@ deletionPlan geographies db req = do
         [] -> Right plan
         refusals@(_ : _) -> Left (T.unwords (refusals <> keptFor (partlyDeleted deleted spared)))
   where
+    -- The bare identifier of a whole process names all its products, so that keeping or deleting it takes them together.
+    processesNamed :: Text -> Either Text [ProcessId]
+    processesNamed named = case resolveRow db named of
+        Just row -> traverse (resolveProcess db . processRefText) (rowProducts row)
+        Nothing -> pure <$> resolveProcess db named
+
     -- A whole process stands alone under its activity, so a product spared under a deleted activity is one of its own.
     partlyDeleted :: [ProcessRef] -> [ProcessRef] -> [Text]
     partlyDeleted deleted spared =
@@ -2243,7 +2250,7 @@ deletionPlan geographies db req = do
     selection = case drIds req of
         Just ids
             | hasFilter -> Left "ids cannot be combined with name/location/product/classification/exact filters or exclusions"
-            | otherwise -> traverse (resolveProcess db) ids
+            | otherwise -> concat <$> traverse processesNamed ids
         Nothing -> Right (filteredProcessIds geographies db req)
 
     hasFilter :: Bool
