@@ -496,6 +496,7 @@ test-suite lca-tests
                      , RecipeRebuildSpec
                      , RecipeFolderSpec
                      , RecipeHttpSpec
+                     , RecipeScoresSpec
                      , RecipeWriteSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec

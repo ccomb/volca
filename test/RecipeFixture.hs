@@ -32,6 +32,7 @@ module RecipeFixture (
     withModel,
     withModelBeside,
     withEmptyModel,
+    withCreated,
     withWater,
     waterFiles,
     waterBackground,
