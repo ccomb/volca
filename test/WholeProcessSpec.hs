@@ -12,12 +12,10 @@ module WholeProcessSpec (spec) where
 
 import API.MCP.Brief (briefProcesses)
 import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivitySummary (..), ExchangeWithUnit (..), SearchResults (..), Substitution (..), SubstitutionScope (..), WholeProcessAPI (..), toSelector)
-import Codec.Archive.Zip (ZipOption (..), extractFilesFromArchive, toArchive)
 import Control.Monad (forM, forM_, void)
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.Aeson (Value (..), parseJSON, withObject, (.:))
 import Data.Aeson.Types (parseEither)
-import qualified Data.ByteString.Lazy as BL
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing, mapMaybe, maybeToList)
@@ -25,28 +23,21 @@ import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
-import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, productsOf, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
-import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, serializeDatabase)
-import Database.ExportSupplier (noDependencies)
-import Database.FlowRenaming (RenamingTables (..))
 import Database.Journal (EditLine (..), FlowLine (..), JournalOp (..), Prior (..), Refiling (..), applyOp)
-import Database.Loader (defaultBuildInputs, findAllCrossDBLinks, loadDatabase)
+import Database.Loader (findAllCrossDBLinks)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Database.Upload (DatabaseFormat (..))
 import Matrix (Inventory, computeInventoryMatrix)
+import ReadBackFixture (databaseFormats, throughFile)
 import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), computeScalingVectorWithSubstitutionsCrossDB, getActivityInfo, noExclusions, resolveScorable, searchActivities)
-import SynonymDB (emptySynonymDB)
-import System.FilePath ((</>))
-import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
-import TestHelpers (loadSampleDatabase, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, withinTolerance)
+import TestHelpers (kgUnit, loadSampleDatabase, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, techInput, withinTolerance)
 import Types
 import UnitConversion (defaultUnitConfig)
 import WholeProcessFixture
@@ -358,13 +349,13 @@ spec = describe "WholeProcess" $ do
         let priced = sugarFactory (By Price)
             sendingNoWaste = priced{blWhole = (blWhole priced){activityLines = packExchanges (filter (not . isWasteExchange) (exchanges (blWhole priced)))}}
             allKept format db = do
-                again <- readBack format db
+                again <- throughFile kitchenUnits format db
                 forM_ ["white sugar", "molasses", "dried pulp", "candy"] $ \name -> do
                     both <- (,) <$> contentOf name again <*> contentOf name db
                     both `shouldSatisfy` uncurry sameContent
 
-        -- The waste is apart: the other formats refuse, lose or turn round the one any process sends to such a treatment.
-        forM_ [EcoSpold2, EcoSpold1, SimaProCSV, ILCDProcess, OpenLcaPackage, BrightwayExcel] $ \format ->
+        -- The waste is apart: a format may write it as the treatment bought.
+        forM_ databaseFormats $ \format ->
             it ("leaves each product its lines and its emissions, in " <> show format) $ do
                 db <- built (kitchenOf Written{wrProcesses = M.delete (prActivity treatment, prProduct treatment) neighbours, wrBlocks = M.singleton factoryId sendingNoWaste})
                 allKept format db
@@ -373,6 +364,23 @@ spec = describe "WholeProcess" $ do
             it ("leaves each product its waste sent to a treatment, in " <> show format) $ do
                 db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.singleton factoryId priced})
                 allKept format db
+
+        let suppliers = M.delete (prActivity candy, prProduct candy) neighbours
+            noPlant = M.delete (prActivity treatment, prProduct treatment) suppliers
+            -- These three write no process whose reference is an input.
+            linkingTreatments = filter (`notElem` [EcoSpold2, EcoSpold1, BrightwayExcel]) databaseFormats
+        forM_
+            [ ("giving out minus the waste", processesAlone givingOutItsWaste, databaseFormats)
+            , ("taking the waste in", processesAlone neighbours, linkingTreatments)
+            , ("one product of two", Written{wrProcesses = noPlant, wrBlocks = M.singleton (prActivity treatment) sellingItsSweets}, databaseFormats)
+            ]
+            $ \(written, around, formats) -> forM_ formats $ \format ->
+                it ("leaves each product its part of the treatment of the waste, written as " <> written <> ", in " <> show format) $ do
+                    db <- built (kitchenOf around{wrBlocks = M.insert factoryId priced (wrBlocks around)})
+                    again <- throughFile kitchenUnits format db
+                    forM_ ["white sugar", "molasses", "dried pulp"] $ \name -> do
+                        both <- (,) <$> (coEmitted <$> contentOf name again) <*> (coEmitted <$> contentOf name db)
+                        both `shouldSatisfy` uncurry (withinTolerance 1e-9)
 
     describe "read" $ do
         it "reads the whole process by its activity, with the amounts as written" $ do
@@ -478,33 +486,18 @@ givingOutItsWaste = M.adjust (\act -> act{activityLines = packExchanges (map giv
     givenOut :: Exchange -> Exchange
     givenOut ex = if exchangeIsReference ex then ex{techRole = ReferenceProduct, techAmount = -1} else ex
 
--- | A database written in this format, then read as an engine that never saw it reads the file.
-readBack :: DatabaseFormat -> Database -> IO Database
-readBack format db = withSystemTempDirectory "exported" $ \dir -> do
-    file <- bytesOf . exBytes <$> right (serializeDatabase tables (fromGregorian 2026 12 30) format M.empty (Right noDependencies) described db)
-    let alone name = dir </> name <$ BL.writeFile (dir </> name) file
-        unpacked archive = dir <$ extractFilesFromArchive [OptDestination dir] (toArchive archive)
-        notADatabase = fail (show format <> " holds no database")
-    path <- case format of
-        SimaProCSV -> alone "kitchen.csv"
-        EcoSpold1 -> alone "kitchen.xml"
-        BrightwayExcel -> alone "kitchen.xlsx"
-        EcoSpold2 -> unpacked file
-        ILCDProcess -> unpacked file
-        OpenLcaPackage -> unpacked file
-        OpenLcaImpactCategory -> notADatabase
-        ColumnarCSV -> notADatabase
-        UnknownFormat -> notADatabase
-    loadDatabase kitchenUnits path >>= right >>= buildDatabaseWithMatrices (defaultBuildInputs kitchenUnits) >>= right
+-- | The treatment as a whole process of two products: it sells the treatment of the waste, and candy, half its emissions each.
+sellingItsSweets :: Block
+sellingItsSweets = Block{blWhole = mkActivity "Wastewater plant" (half treatment ReferenceProduct : half candy Coproduct : filter (not . exchangeIsReference) (foldMap exchanges plant)), blKey = ByShares}
   where
-    described :: ExportedAs
-    described = ExportedAs "kitchen" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty
+    plant :: Maybe Activity
+    plant = M.lookup (prActivity treatment, prProduct treatment) neighbours
 
-    tables :: RenamingTables
-    tables = RenamingTables kitchenUnits mempty mempty emptySynonymDB
+    half :: ProcessRef -> TechRole -> Exchange
+    half ref role = (techInput (prProduct ref) 1){techRole = role, techUnitId = unitOf ref, techShare = Just (ShareDeclared (DeclaredShare 50 Nothing Nothing))}
 
-    right :: Either Text a -> IO a
-    right = either (fail . T.unpack) pure
+    unitOf :: ProcessRef -> UUID
+    unitOf ref = if ref == treatment then cubicMetre else kgUnit
 
 -- | A line of a process: what it brings or takes, and how much of it.
 data Line = Line

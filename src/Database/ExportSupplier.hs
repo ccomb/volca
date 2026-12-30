@@ -21,6 +21,8 @@ module Database.ExportSupplier (
     Maker (..),
     makerOf,
     producerOf,
+    suppliedSign,
+    takesIn,
     buys,
     inDependency,
     madeAt,
@@ -36,7 +38,7 @@ module Database.ExportSupplier (
 
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -153,12 +155,9 @@ data Maker
     | -- | no link: the reader is left to find a supplier by the product alone
       NoLink
 
-{- | How a format's reader finds the product a row names. ILCD and Brightway
-follow the row's flow, and place no waste row: they must not refuse a database
-over two treatments they never name. SimaPro takes the name, under the key its
-reader gives it, for the product, so two products of one name are one to it;
-and it names the treatment a waste is sent to on a row of its own, which asks
-for a maker as a bought product does.
+{- | How a format's reader finds the product a row names. EcoSpold 1, ILCD and
+Brightway follow the row's flow. SimaPro takes the name, under the key its
+reader gives it, for the product, so two products of one name are one to it.
 -}
 data Reader = FollowsFlows | ReadsNames (Text -> Text)
 
@@ -213,6 +212,25 @@ inDependency = \case
 producerOf :: SimpleDatabase -> UUID -> UUID -> Maybe Activity
 producerOf db supplier flow = producerKeyOf (sdbActivities db) (supplier, flow) >>= (`M.lookup` sdbActivities db)
 
+{- | The sign of what the process of the file a line is linked to counts this
+product in, as the matrix reads it ('Database.MatrixBuild'): the one its column
+is normalised by, or that of the product's own line in a block kept whole.
+-}
+suppliedSign :: SimpleDatabase -> UUID -> UUID -> Maybe ReferenceSign
+suppliedSign db supplier flow = do
+    key <- producerKeyOf (sdbActivities db) (supplier, flow)
+    maker <- M.lookup key (sdbActivities db)
+    if key == (supplier, flow)
+        then Just (referenceSignOf (activityNormFactor maker key))
+        else listToMaybe [referenceSignOf (exchangeAmount ex) | (made, ex) <- productsMade (snd key) maker, made == flow]
+
+-- | Whether the process of the file a line is linked to counts this flow as one it takes in, not one it gives out.
+takesIn :: SimpleDatabase -> UUID -> UUID -> Bool
+takesIn db supplier flow = isJust $ do
+    key <- producerKeyOf (sdbActivities db) (supplier, flow)
+    maker <- M.lookup key (sdbActivities db)
+    listToMaybe [() | (made, ex) <- productsMade (snd key) maker, made == flow, exchangeIsInput ex]
+
 -- | The roles that stand for a product some supplier makes.
 buys :: TechRole -> Bool
 buys = \case
@@ -258,18 +276,18 @@ namedProducts reader db = S.intersection (sharedProducts reader db) (S.union ask
     asked :: S.Set UUID
     asked =
         S.fromList $
-            [ techFlowId ex
+            [ exchangeFlowId ex
             | activity <- M.elems (sdbActivities db)
-            , ex@TechnosphereExchange{} <- nonPlainExchanges activity
-            , buys (techRole ex)
+            , ex <- nonPlainExchanges activity
+            , asks ex
             ]
-                <> case reader of
-                    FollowsFlows -> []
-                    ReadsNames _ ->
-                        [ waFlowId ex
-                        | activity <- M.elems (sdbActivities db)
-                        , ex@WasteExchange{waActivityLinkId = Just _} <- nonPlainExchanges activity
-                        ]
+
+    -- A waste asks for the treatment it is sent to as a bought product asks for its maker.
+    asks :: Exchange -> Bool
+    asks = \case
+        TechnosphereExchange{techRole = role} -> buys role
+        WasteExchange{waActivityLinkId = link} -> isJust link
+        BiosphereExchange{} -> False
 
     confused :: S.Set UUID
     confused = S.fromList [flow | (flows, _) <- keyGroups reader db, NE.length flows > 1, flow <- NE.toList flows]

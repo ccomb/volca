@@ -293,6 +293,7 @@ wastePackage =
         , processFile "eeeeeeee-0000-0000-0000-000000000004" "Generating, unit" "Unit process, single operation" [(coal, "Output", 1), (untreated, "Output", 0.3)]
         , processFile "eeeeeeee-0000-0000-0000-000000000005" "Using both" "" [(coal, "Output", 1), (wasteOut, "Input", 2), (wasteIn, "Input", 3)]
         , processFile "eeeeeeee-0000-0000-0000-000000000006" "Recycling" "LCI result" [(service, "Output", 1)]
+        , processFile "eeeeeeee-0000-0000-0000-000000000007" "Giving out both" "Unit process, single operation" [(coal, "Output", 1), (wasteOut, "Output", 2), (wasteIn, "Output", 3)]
         ]
 
 -- | The activity of that name.
@@ -470,6 +471,13 @@ spec = do
                     let incinerating = read "eeeeeeee-0000-0000-0000-000000000001"
                     [(waFlowId ex, waActivityLinkId ex) | ex@WasteExchange{waIsInput = True} <- exchanges (activityNamed "Using both" db)]
                         `shouldBe` [(read (T.unpack wasteOut), Just incinerating), (read (T.unpack wasteIn), Nothing)]
+
+            it "sends a waste given out to the process taking it in, never to one giving it out too" $
+                wastePackage $ \dir -> do
+                    Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared dir
+                    let landfilling = read "eeeeeeee-0000-0000-0000-000000000002"
+                    [(waFlowId ex, waActivityLinkId ex) | ex@WasteExchange{waIsInput = False} <- exchanges (activityNamed "Giving out both" db)]
+                        `shouldBe` [(read (T.unpack wasteOut), Nothing), (read (T.unpack wasteIn), Just landfilling)]
 
         it "parses exactly two activities" $ do
             Right db <- parseILCDDirectory defaultUnitConfig ReadDeclared "test-data/SAMPLE.ilcd"

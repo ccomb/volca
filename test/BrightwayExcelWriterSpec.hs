@@ -314,11 +314,11 @@ spec = describe "BrightwayExcel.Writer" $ do
             checkBrightwayExportable defaultUnitConfig noDependencies wasteDb `shouldBe` Right ()
             wasteManifest noDependencies wasteDb `shouldSatisfy` (not . null)
             renderWorkbook defaultWriterConfig wasteDb `shouldSatisfy` isRight
-        it "rejects a waste exchange linked to a treatment of the file, which would invert its sign on re-import" $ do
-            -- A waste exchange that resolves to a producer contributes a negative
-            -- coefficient to the matrix; written as technosphere it re-imports as a
-            -- positive Input, inverting the inventory. The guard must reject it, and
-            -- it is not best-efforted (so it never appears in the manifest).
+        it "rejects a waste exchange naming a treatment the workbook does not hold" $ do
+            -- The export writes a waste as the treatment bought when the file holds
+            -- that treatment. This one names a process that is not there, so its row
+            -- would be read back as bought from nobody. The guard must reject it,
+            -- and it is not best-efforted (so it never appears in the manifest).
             checkBrightwayExportable defaultUnitConfig noDependencies linkedWasteDb `shouldSatisfy` isLeft
             wasteManifest noDependencies linkedWasteDb `shouldBe` []
         it "rejects a non-finite amount" $
@@ -1034,10 +1034,9 @@ scrapExch =
         , waSpread = Nothing
         }
 
-{- | 'wasteDb' but the waste exchange links to a producer (a non-nil activity
-link), so it would contribute a signed coefficient to the matrix. Brightway
-cannot encode that without inverting the sign on re-import, so the guard rejects
-it rather than best-efforting it.
+{- | 'wasteDb' but the waste exchange links to a treatment the database does not
+hold, which no row of the workbook can name: the guard rejects it rather than
+best-efforting it.
 -}
 linkedWasteDb :: SimpleDatabase
 linkedWasteDb =

@@ -25,9 +25,10 @@ module WasteTreatmentSignSpec (spec) where
 
 import API.Types (Aggregation (..), AggregationGroup (..), ExchangeWithUnit (..), Substitution (..), SubstitutionScope (..), SupplyChainEntry (..), SupplyChainResponse (..))
 import qualified BrightwayExcel.Writer as BE
-import Control.Monad (forM_)
+import Control.Monad (forM_, unless, void)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
+import Data.Either (isLeft)
 import Data.List (elemIndex)
 import qualified Data.Map as M
 import qualified Data.Map.Strict as MS
@@ -41,8 +42,14 @@ import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, d
 import Database.Cutoffs (gapIndexOf)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencies)
 import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportInPreparation, loadDatabase, loadSimaProCSV)
+import Database.MatrixBuild (withActivities)
+import Database.Upload (DatabaseFormat (..))
+import ILCD.Parser (parseILCDDirectory)
+import qualified ILCD.Writer as ILCD
 import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
+import Parametric (Setting (..), describeParameterRefusal, instantiate)
+import ReadBackFixture (databaseFormats, exportedAs, readBack, throughFile)
 import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, inventoryWithSubsAndDeps, noExclusions, toExchangeWithUnit)
 import qualified Service.Aggregate as Agg
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
@@ -50,7 +57,7 @@ import qualified SimaPro.Writer as SP
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import System.IO (hClose)
-import System.IO.Temp (withSystemTempFile)
+import System.IO.Temp (withSystemTempDirectory, withSystemTempFile)
 import Test.Hspec
 import TestHelpers (mkDepLookupFromMap, mkSolverFromDb, shippedGeographies, supplyChainOf, withinTolerance)
 import Types
@@ -433,6 +440,43 @@ waysToTreat =
     , WayToTreat "a reference input of +1" ReferenceInput 1.0
     ]
 
+-- | A treatment written that way, emitting so much CO2 a kilogram treated.
+treating :: WayToTreat -> Double -> Activity
+treating way emitted = (treatment (wtRole way) (wtAmount way)){activityLines = packExchanges [techEx wW (wtAmount way) (wtRole way) Nothing, co2Emission emitted]}
+
+{- | The lines sending 3 kg of waste to a treatment written that way: a waste
+output, or an input asking the treatment to run, signed as its reference is.
+-}
+waysToSend :: WayToTreat -> [(String, UUID -> Exchange)]
+waysToSend way =
+    [ ("a waste given out", namedWaste)
+    , ("a waste taken in", \act -> (wasteEx True (Just act) asked){waSupplierClaim = ClaimById act})
+    , ("a treatment bought", \act -> (techEx wW asked Input (Just act)){techSupplierClaim = ClaimById act})
+    ]
+  where
+    asked = 3.0 * signum (wtAmount way)
+
+-- | A producer sending twice its load of waste, 3 kg, and emitting a third of what it sends.
+producerSendingLoad :: Activity
+producerSendingLoad =
+    sending
+        { activityLines = packExchanges (exchanges sending <> [(co2Emission 1.0){bioFormula = Just (ExchangeFormula Nothing "sent / 3")}])
+        , activityParameters = M.singleton "load" Parameter{parameterDefinition = InputParameter 1.5 Nothing, parameterUnit = Nothing, parameterDescription = ""}
+        }
+  where
+    sending = producer (namedWaste tA){waFormula = Just (ExchangeFormula (Just "sent") "2 * load")}
+
+-- | The producer of Y of a database read back, which a format may name after its product.
+producerOfY :: Database -> IO ProcessId
+producerOfY db = case [pid | (pid, act) <- zip [0 ..] (V.toList (dbActivities db)), activityName act == "producer of Y" || any makesY (exchanges act)] of
+    [pid] -> pure pid
+    found -> fail ("expected one producer read back, got " <> show (length found))
+  where
+    makesY ex = exchangeIsReference ex && maybe False (T.isPrefixOf "product Y" . tfName) (M.lookup (exchangeFlowId ex) (dbTechFlows db))
+
+producerScore :: Database -> IO Double
+producerScore db = producerOfY db >>= computeInventoryMatrix db >>= either (fail . T.unpack) (pure . sum)
+
 {- | The CO2 of the producer once its treatment, emitting 2 kg a kg, is swapped
 for one emitting 5 kg a kg: each of the two in the producer's database or in a
 dependency, the swap at the producer alone or at every consumer.
@@ -478,6 +522,11 @@ throughSimaPro deps sdb = do
         BS.hPut h bytes
         hClose h
         either (fail . T.unpack) pure =<< loadSimaProCSV (defaultBuildInputs defaultUnitConfig) path
+
+throughILCD :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
+throughILCD deps sdb = withSystemTempDirectory "waste-sign-ilcd" $ \dir -> do
+    _ <- either (fail . T.unpack) pure =<< ILCD.writeILCDDatabase ILCD.defaultWriteOptions{ILCD.woDependencies = deps} dir sdb
+    either (fail . T.unpack) pure =<< parseILCDDirectory defaultUnitConfig ReadDeclared dir
 
 throughBrightway :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
 throughBrightway deps sdb = do
@@ -734,6 +783,68 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
             it ("sends as much to one written as " <> T.unpack (wtWritten to) <> " as to one written as " <> T.unpack (wtWritten from)) $ do
                 scores <- swappedScores from to
                 filter (not . withinTolerance 1.0e-9 15.0 . snd) scores `shouldBe` []
+
+    describe "treated in its own database and read back from a file" $
+        forM_ [(format, way) | format <- databaseFormats, way <- waysToTreat] $ \(format, way) -> do
+            let told what = what <> ", in " <> show format <> ", by a treatment written as " <> T.unpack (wtWritten way)
+                through acts = buildDB "kept" (M.fromList acts) >>= throughFile defaultUnitConfig format
+                here = treating way 2.0
+                there = (treating way 5.0){activityName = "incineration of waste W", activityLocation = "DE"}
+            if wtRole way == ReferenceInput && format `elem` [EcoSpold1, EcoSpold2, BrightwayExcel]
+                then it (told "a treatment taking in its waste is refused") $ do
+                    db <- buildDB "kept" (M.fromList [((pA, yY), producer (namedWaste tA)), ((tA, wW), here)])
+                    void (exportedAs defaultUnitConfig format db) `shouldSatisfy` isLeft
+                else do
+                    forM_ (waysToSend way) $ \(sent, line) ->
+                        it (told (sent <> " scores +6")) $ do
+                            back <- through [((pA, yY), producer (line tA)), ((tA, wW), here)]
+                            producerScore back >>= (`shouldSatisfy` withinTolerance 1.0e-9 6.0)
+
+                    forM_ (waysToSend way) $ \(sent, line) ->
+                        it (told (sent <> " comes back to the second of two treatments")) $ do
+                            back <- through [((pA, yY), producer (line tB)), ((tA, wW), here), ((tB, wW), there)]
+                            producerScore back >>= (`shouldSatisfy` withinTolerance 1.0e-9 15.0)
+
+                    it (told "a waste sent to one of two treatments at one place comes back to it, or is refused") $ do
+                        db <- buildDB "kept" (M.fromList [((pA, yY), producer (namedWaste tB)), ((tA, wW), here), ((tB, wW), there{activityLocation = "GLO"})])
+                        case exportedAs defaultUnitConfig format db of
+                            Left why -> why `shouldSatisfy` T.isInfixOf "waste W"
+                            Right file -> readBack defaultUnitConfig format file >>= producerScore >>= (`shouldSatisfy` withinTolerance 1.0e-9 15.0)
+
+                    it (told "a waste whose amount is a formula another line reads keeps both") $ do
+                        back <- through [((pA, yY), producerSendingLoad), ((tA, wW), here)]
+                        producerScore back >>= (`shouldSatisfy` withinTolerance 1.0e-9 7.0)
+                        unless (format == EcoSpold1) $ do
+                            pid <- producerOfY back
+                            moved <- either (fail . T.unpack . describeParameterRefusal) pure (instantiate back [Setting (Just pid) "load" 3.0])
+                            either (fail . T.unpack) pure (withActivities defaultUnitConfig back moved) >>= producerScore >>= (`shouldSatisfy` withinTolerance 1.0e-9 14.0)
+
+    it "a waste sent to the one treatment of a dependency comes back to it through ILCD" $ do
+        let sentThere = Dependencies (M.singleton (pA, yY, 1) (Elsewhere "eco-dep" "treatment of waste W" "GLO" NegativeReference [] "" [] Nothing))
+        score <- scoreReadBack (throughILCD sentThere) (producer (wasteEx False Nothing 3.0)) (M.singleton (tA, wW) (treatment ReferenceProduct (-1.0)))
+        withinTolerance 1.0e-9 6.0 score `shouldBe` True
+
+    it "refuses in ILCD a waste sent to a dependency when a process of the package takes that waste in" $
+        ILCD.writeILCDArchive
+            ILCD.defaultWriteOptions{ILCD.woDependencies = Dependencies (M.singleton (pA, yY, 1) (Elsewhere "eco-dep" "incineration of waste W" "GLO" NegativeReference [] "" [] Nothing))}
+            (simpleDB (M.fromList [((pA, yY), producer (wasteEx False Nothing 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
+            `shouldSatisfy` either ("treatment of waste W" `T.isInfixOf`) (const False)
+
+    -- The database counts nothing for this waste: a reader would charge 6 kg CO2 for it.
+    forM_ [("names no treatment", Nothing), ("names a treatment found nowhere", Just tB)] $ \(told, link) ->
+        it ("refuses in ILCD a waste that " <> told <> " when a process of the package takes that waste in") $
+            ILCD.writeILCDArchive
+                ILCD.defaultWriteOptions
+                (simpleDB (M.fromList [((pA, yY), producer (wasteEx False link 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
+                `shouldSatisfy` either ("treatment of waste W" `T.isInfixOf`) (const False)
+
+    -- A reader never sends a process's waste to that process.
+    it "writes in ILCD the waste a treatment sends to one of a dependency" $ do
+        let sent = treatment ReferenceInput 1.0
+            passingOn = sent{activityLines = packExchanges (exchanges sent <> [wasteEx False Nothing 0.2])}
+            there = Dependencies (M.singleton (tA, wW, length (exchanges sent)) (Elsewhere "eco-dep" "incineration of waste W" "GLO" NegativeReference [] "" [] Nothing))
+        void (ILCD.writeILCDArchive ILCD.defaultWriteOptions{ILCD.woDependencies = there} (simpleDB (M.singleton (tA, wW) passingOn)))
+            `shouldBe` Right ()
 
     it "a database keeps how it reads a negative reference through the cache" $ do
         db <- buildDB "cached" (M.singleton (tA, wW) (treatment ReferenceProduct (-1.0)))
