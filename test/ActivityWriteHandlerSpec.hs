@@ -40,7 +40,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, packageDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
-import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct)
 
 import API.MCP (callTool, noRequestId)
 import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, getActivityInfo)
@@ -75,8 +75,8 @@ import Data.JournalFile (Author (..), journalPath, noOrigin, sourceFrom)
 import Database (buildDatabaseWithMatrices)
 import Database.Block (Written (..))
 import Database.Crate (Opened (..), openPackage, saveWork)
-import Database.Edit (EditReport (..), FlowsReport (..), MissingRequest (..), WriteVerb (..), editActivities, editFlows, refusalMessage, supplyMissing, writeActivities)
-import Database.Journal (Change (..), Entry (..), JournalOp (..), nothingStated, readJournal, replayJournal)
+import Database.Edit (EditReport (..), FlowsReport (..), MissingRequest (..), WriteVerb (..), editActivities, editFlows, refusalMessage, setProducts, supplyMissing, writeActivities)
+import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), nothingStated, readJournal, replayJournal)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, authorContext, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (DatabaseFormat (..), extractArchiveFile)
 import Method.Mapping (LongTermMode (..))
@@ -107,6 +107,8 @@ import Types (
     Medium (..),
     Modification (..),
     NamedSubcompartment (..),
+    Parameter (..),
+    ParameterDefinition (..),
     Price (..),
     ProcessRef (..),
     QualityRating (..),
@@ -135,7 +137,7 @@ import Types (
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
-import WholeProcessFixture (boiler, factoryId, kitchenOf, neighbours, perKilogram, sameProcesses, sugarFactory, threeMade, writtenFactory)
+import WholeProcessFixture (boiler, byShares, factoryId, kitchenOf, madeHere, neighbours, perKilogram, pulpMade, sameProcesses, sugarFactory, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = do
@@ -152,6 +154,7 @@ spec = do
     editingSpec
     documentingSpec
     severalProductsSpec
+    productsGivenSpec
 
 writingSpec :: Spec
 writingSpec = describe "writing activities over HTTP" $ do
@@ -808,6 +811,106 @@ gasBoiler = boiler{prActivity = mkUUID 110}
 waterId, riverWaterId :: UUID
 waterId = mkUUID 5
 riverWaterId = mkUUID 6
+
+productsGivenSpec :: Spec
+productsGivenSpec = describe "giving a process other products" $ do
+    let manager = aeDbManager
+        sugarAlone = OneProduct (perKilogram sugarMade)
+        byPrice = SharedByProperty Price (perKilogram <$> threeMade)
+        withoutMolasses = SharedByProperty Price (perKilogram <$> AtLeastTwo sugarMade pulpMade [])
+        given env target made = fmap erProducts . first refusalMessage <$> setProducts (manager env) "authored" noOrigin nothingStated target made
+        writing env activity = writeActivities (manager env) "authored" noOrigin nothingStated CreateActivities [activity] >>= either (fail . T.unpack . refusalMessage) (const (pure ()))
+        correcting env target edits = editActivities (manager env) "authored" noOrigin nothingStated (pure (target, edits)) >>= either (fail . T.unpack . refusalMessage) (const (pure ()))
+        consuming name product' = (writtenFactory (oneProduct "candy" 1 "kg")){aaName = name, aaExchanges = [AuthoredLine AuthoredTechInput{atiProvider = processRefText (madeHere product'), atiAmount = 0.1, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing} FromCall]}
+        journalOf env = do
+            config <- maybe (fail "no authored database") pure . M.lookup "authored" =<< readTVarIO (dmAvailableDbs (manager env))
+            home <- maybe (fail "no home") pure =<< editHome config
+            readJournal home >>= either (fail . T.unpack) pure
+        held env = getDatabase (manager env) "authored" >>= maybe (fail "no authored database") (pure . ldDatabase)
+        refusedWithout env target made = do
+            before <- held env
+            written <- journalOf env
+            told <- given env target made
+            journalOf env `shouldReturn` written
+            held env >>= sameProcesses before
+            pure told
+
+    it "answers the products in the order they are stated, records one line, and replays it" $
+        withFactoryMaking sugarAlone buildFixture $ \env -> do
+            given env writtenKey byPrice `shouldReturn` Right (map (processRefText . madeHere) ["white sugar", "molasses", "dried pulp"])
+            journal <- journalOf env
+            [pcProcess change | ProductsSet change <- map (changeOp . jeOp) journal] `shouldBe` [writtenKey]
+            untouched <- buildFixture
+            ctx <- authorContext (manager env) untouched
+            replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
+            held env >>= sameProcesses replayed
+            told <- either (fail . showErr) pure =<< runHandler (runApp env (databaseHistoryHandler "authored"))
+            [(dheSummary line, dheDetails line) | line <- drop 1 told]
+                `shouldBe` [("Changed the products of \"Sugar factory\" (FR)", ["shared by price", "now makes molasses", "now makes dried pulp"])]
+
+    it "takes the identifier of one of the products for the whole process" $
+        withFactory $ \env ->
+            given env (processRefText (madeHere "molasses")) sugarAlone `shouldReturn` Right [processRefText (madeHere "white sugar")]
+
+    it "asks for the prices neither the change nor the process states, and takes nothing from the former shares" $
+        withFactoryMaking (withoutPrices (byShares 70 20 10)) buildFixture $ \env ->
+            refusedWithout env writtenKey (withoutPrices byPrice)
+                `shouldReturn` Left "Sugar factory {FR}: white sugar has no price\nSugar factory {FR}: molasses has no price\nSugar factory {FR}: dried pulp has no price"
+
+    it "refuses to take away a product others consume, each consumer named once" $
+        withFactory $ \env -> do
+            writing env (consuming "Candy" "molasses")
+            refusedWithout env writtenKey withoutMolasses `shouldReturn` Left "Molasses is used by Candy (FR): give its consumers another supplier first."
+            writing env (consuming "Distillery" "molasses"){aaProducts = SharedByProperty Price (perKilogram <$> AtLeastTwo sugarMade{apName = "rum"} pulpMade{apName = "vinasse"} [])}
+            refusedWithout env writtenKey sugarAlone
+                `shouldReturn` Left "Molasses is used by Candy (FR) and Distillery (FR): give its consumers another supplier first."
+
+    it "refuses to turn a product others consume into a waste it treats" $
+        withFactory $ \env -> do
+            writing env (consuming "Candy" "white sugar")
+            refusedWithout env writtenKey (oneProduct "white sugar" (-1) "kg") `shouldReturn` Left "White sugar is used by Candy (FR): give its consumers another supplier first."
+
+    it "refuses a process one of whose lines consumes what it makes" $
+        withFactoryMaking sugarAlone buildFixture $ \env -> do
+            correcting env writtenKey [AddExchange AuthoredTechInput{atiProvider = processRefText (madeHere "white sugar"), atiAmount = 0.1, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing} FromCall]
+            refusedWithout env writtenKey byPrice `shouldReturn` Left "a line consumes white sugar, which this process makes"
+
+    it "tells a price that alone changes in the words of an edit of a price" $
+        withFactory $ \env -> do
+            let dearer p = if apName p == "molasses" then p{apPrice = Just (AuthoredPrice 200 "EUR" (Just "t"))} else p{apPrice = Nothing}
+            void (given env writtenKey (mapProducts dearer byPrice))
+            told <- either (fail . showErr) pure =<< runHandler (runApp env (databaseHistoryHandler "authored"))
+            [(dheSummary line, dheDetails line) | line <- drop 1 told] `shouldBe` [("Changed the products of \"Sugar factory\" (FR)", ["Product \"molasses\": price set to 0.2 EUR"])]
+
+    it "refuses one product given to a process of one product" $
+        withFactoryMaking sugarAlone buildFixture $ \env ->
+            refusedWithout env writtenKey (oneProduct "white sugar" 2 "kg") `shouldReturn` Left "Sugar factory makes one product, whose name, amount and unit are final."
+
+    it "refuses a process read from a file" $
+        withFactory $ \env ->
+            refusedWithout env supplierPid byPrice `shouldReturn` Left "milk production comes from a file: only a process written here can be given other products."
+
+    it "refuses one of two processes of the same name and place" $
+        withFactoryMaking sugarAlone buildFixture $ \env -> do
+            writing env (writtenFactory (oneProduct "molasses" 1 "kg"))
+            refusedWithout env (processRefText (madeHere "white sugar")) byPrice
+                `shouldReturn` Left "Sugar factory (FR) is written as 2 processes, each with its own lines: delete one before giving the other several products."
+
+    forM_ [("a formula", SetFormula (SelectInput supplierPid) (Just "2 * 3")), ("a parameter", SetParameter "yield" Parameter{parameterDefinition = InputParameter 0.8 Nothing, parameterUnit = Nothing, parameterDescription = ""})] $ \(what, added) ->
+        it ("refuses a process that has " <> what) $
+            withFactoryMaking sugarAlone buildFixture $ \env -> do
+                correcting env writtenKey [added]
+                refusedWithout env writtenKey byPrice
+                    `shouldReturn` Left "Sugar factory has formulas or parameters, which a process of several products does not take: remove them first."
+
+    it "refuses what the products themselves lack" $
+        withFactoryMaking sugarAlone buildFixture $ \env ->
+            refusedWithout env writtenKey (byShares 70 20 5) `shouldReturn` Left "Sugar factory {FR}: the shares add up to 95.0 %; they must add up to 100 %"
+
+    it "answers that a process the database does not hold is not there" $
+        withFactory $ \env -> do
+            told <- refusedWithout env (UUID.toText (mkUUID 999)) byPrice
+            told `shouldSatisfy` isLeft
 
 documentingSpec :: Spec
 documentingSpec = describe "documenting the changes made to a database" $ do

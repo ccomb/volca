@@ -26,7 +26,7 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, validateAuthored)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.Journal (EditLine (..), FlowLine (..), JournalOp (..), Prior (..), Refiling (..), applyOp)
 import Database.Loader (findAllCrossDBLinks)
@@ -251,6 +251,66 @@ spec = describe "WholeProcess" $ do
             biosphere <$> wholeOf after `shouldReturn` [filedId]
             forM_ products $ \ref -> biosphere <$> processOf ref after `shouldReturn` [filedId]
 
+    describe "given other products" $ do
+        let byPrice = SharedByProperty Price (perKilogram <$> threeMade)
+            byWetMass = SharedByProperty WetMass (perKilogram <$> threeMade)
+            sugarAlone = OneProduct (perKilogram sugarMade)
+            beetOf db names = forM names $ \name -> lineAmount "sugar beet" <$> processOf (madeHere name) db
+            three = ["white sugar", "molasses", "dried pulp"]
+
+        it "adds molasses to a process of one product, whose sugar keeps its identifier" $ do
+            alone <- usingBeet sugarAlone
+            beetOf alone ["white sugar"] >>= near [6.67]
+            both <- givenProducts (SharedByProperty Price (perKilogram <$> AtLeastTwo sugarMade molassesMade [])) alone
+            beetOf both ["white sugar", "molasses"] >>= near [6.191, 0.479]
+
+        it "gives the database that writing the three products from the start gives" $ do
+            after <- usingBeet sugarAlone >>= givenProducts byPrice
+            usingBeet byPrice >>= sameProcesses after
+
+        it "shares by mass what was shared by price, the prices kept" $ do
+            byMass <- usingBeet byPrice >>= givenProducts (withoutPrices byWetMass)
+            beetOf byMass three >>= near [4.102, 1.038, 1.530]
+            again <- givenProducts (withoutPrices byPrice) byMass
+            beetOf again three >>= near [5.737, 0.444, 0.489]
+
+        it "forgets a typed share of 0 once shared by price" $ do
+            after <- usingBeet (mapProducts perKilogram (byShares 100 0 0)) >>= givenProducts byPrice
+            beetOf after three >>= near [5.737, 0.444, 0.489]
+            [exchangeDeclaredShare ex | block <- M.elems (dbBlocks after), ex <- exchanges (blWhole block), exchangeIsProductOutput ex] `shouldBe` [Nothing, Nothing, Nothing]
+
+        it "comes back to one product, which carries everything" $ do
+            after <- usingBeet byPrice >>= givenProducts sugarAlone
+            beetOf after ["white sugar"] >>= near [6.67]
+            M.size (dbBlocks after) `shouldBe` 0
+            [ref | ref <- keysOf after, prActivity ref == prActivity (madeHere "white sugar")] `shouldBe` [madeHere "white sugar"]
+            usingBeet sugarAlone >>= sameProcesses after
+
+        it "corrects the amount of a product others consume" $ do
+            let more = SharedByProperty Price (perKilogram <$> AtLeastTwo sugarMade molassesMade{apAmount = 0.3} [pulpMade])
+            after <- usingBeet byPrice >>= consumedByCandy >>= givenProducts more
+            usingBeet more >>= consumedByCandy >>= sameProcesses after
+
+        it "moves the score of what consumes molasses with the key, and leaves its lines alone" $ do
+            before <- usingBeet byPrice >>= consumedByCandy
+            byMass <- givenProducts (withoutPrices byWetMass) before
+            commented <- corrected writtenKey [SetComment (SelectInput (processRefText beetFarm)) (Just "page 9")] before
+            let candyRow db = encode . activityLines <$> processOf writtenCandy db
+                emitted db = sum . M.elems <$> inventoryOf writtenCandy db
+            candyRow before >>= shouldReturn (candyRow byMass)
+            [first', shared, same] <- traverse emitted [before, byMass, commented]
+            -- The molasses takes 1.038 of the 6.67 kg of beet by mass, 0.444 by price.
+            shared `shouldSatisfy` withinTolerance 1e-2 (first' * 1.038 / 0.444)
+            same `shouldBe` first'
+
+        it "keeps everything the process says that is not a product" $ do
+            rated <- either (fail . T.unpack) pure (readEntry (EntryText QualityRatings "inventoryValues.precision" (Just "2.0")))
+            let texts = [SetText (ActivityDescription ["From the 2024 campaign."]), SetText (ActivityStates rated)]
+                notProducts act = (activityDescription act, activityQuality act, encode (packExchanges (filter (not . exchangeIsProductOutput) (exchanges act))))
+            described <- usingBeet byPrice >>= corrected writtenKey texts
+            after <- givenProducts (withoutPrices byWetMass) described
+            map (notProducts . blWhole) (M.elems (dbBlocks after)) `shouldBe` map (notProducts . blWhole) (M.elems (dbBlocks described))
+
     describe "read" $ do
         it "reads the whole process by its activity, with the amounts as written" $ do
             db <- opened (sugarFactory (By Price))
@@ -354,6 +414,30 @@ writtenIn db activity = do
 -- | The database once these edits of one process, each reaching one line, are replayed from its journal.
 corrected :: Text -> [ExchangeEdit] -> Database -> IO Database
 corrected target edits db = built (applyOp (kitchenContext db) (Edited target [EditLine one 1 PriorUnknown | one <- edits]))
+
+-- | The factory an author states, using the beet of the farm, in a database of its suppliers alone.
+usingBeet :: AuthoredProducts -> IO Database
+usingBeet made = do
+    fields <- built (kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) neighbours)))
+    writtenIn fields (writtenFactory made){aaExchanges = [inputOf (processRefText beetFarm) 6.67]}
+
+-- | The database with a candy an author states, made of the molasses of that factory.
+consumedByCandy :: Database -> IO Database
+consumedByCandy db =
+    writtenIn db (writtenFactory (oneProduct "candy" 1 "kg")){aaName = "Candy", aaExchanges = [inputOf (processRefText (madeHere "molasses")) 0.1]}
+
+writtenCandy :: ProcessRef
+writtenCandy = ProcessRef (authoredActivityUUID "Candy" "FR") (authoredProductUUID "candy" "kg")
+
+inputOf :: Text -> Double -> AuthoredLine
+inputOf provider amount = AuthoredLine AuthoredTechInput{atiProvider = provider, atiAmount = amount, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing} FromCall
+
+-- | The database once the line giving the factory these products is replayed from its journal.
+givenProducts :: AuthoredProducts -> Database -> IO Database
+givenProducts made db = either (fail . show) (built . applyOp (kitchenContext db)) (productsSetAs (kitchenContext db) writtenKey made)
+
+keysOf :: Database -> [ProcessRef]
+keysOf = map (uncurry ProcessRef) . V.toList . dbProcessIdTable
 
 -- | What the engine answers of the process this identifier names.
 readAs :: Text -> Database -> IO ActivityForAPI

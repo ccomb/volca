@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Tests for the edit journal ("Database.Journal").
@@ -68,6 +69,7 @@ import Database.Journal (
     JournalOp (..),
     ParameterLine (..),
     Prior (..),
+    ProductsChange (..),
     Refiling (..),
     Stated (..),
     appendEvent,
@@ -130,7 +132,7 @@ import Types (
     yearNumber,
  )
 import UnitConversion (buildFromCSV, defaultUnitConfig)
-import WholeProcessFixture (byShares, molassesMade, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory)
+import WholeProcessFixture (byShares, molassesMade, perKilogram, productsSetAs, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory, writtenKey)
 
 rightOf :: Either Text a -> Maybe a
 rightOf = either (const Nothing) Just
@@ -618,6 +620,57 @@ spec = do
             replayed bare bare >>= sameProcesses asPairs
             replayed bare cheeseKey >>= sameProcesses asPairs
 
+        describe "the products of a process given anew" $ do
+            let marketCtx = ctx{acUnitConfig = spellings}
+                alone = (writtenFactory (OneProduct sugarMade)){aaExchanges = [AuthoredLine usedOilOut FromCall]}
+                byPrice = SharedByProperty Price threeMade
+                step db op = either (fail . T.unpack) pure (applyOp marketCtx{acDb = db} op)
+                setIn db made = either (fail . show) pure (productsSetAs marketCtx{acDb = db} writtenKey made)
+                oil = SelectWaste supplierPid
+                moreOil target amount = edited target [(SetAmount oil amount FromCall KeepSpread, 1)]
+
+            it "is recorded, replayed, and replays after an old edit of the bare identifier" $ do
+                let before = [changeOp (jeOp (factoryLine alone)), moreOil writtenKey 0.3]
+                one <- foldM step fixture before
+                set <- setIn one byPrice
+                after <- foldM step one [set, moreOil writtenKey 0.4]
+                M.size (dbBlocks after) `shouldBe` 1
+                let journal = map event (before <> [set, moreOil writtenKey 0.4])
+                    reread = mapM (decodeStrict . BL.toStrict . Aeson.encode) journal
+                reread `shouldBe` Just journal
+                either (fail . T.unpack) (sameProcesses after) (replayJournal marketCtx journal)
+
+            it "drifts loudly when the products no longer mint the same" $ do
+                one <- step fixture (changeOp (jeOp (factoryLine alone)))
+                setIn one byPrice >>= \case
+                    ProductsSet change -> do
+                        let recordedAs keys = replayOutcome marketCtx [factoryLine alone, event (ProductsSet change{pcWritten = keys})]
+                        recordedAs (pcWritten change) `shouldBe` Right ()
+                        recordedAs (NE.head (pcWritten change) :| ["8f3c-not-what-this-mints"]) `shouldSatisfy` failsWith "journal event 2 (setProducts): recorded as"
+                        recordedAs (NE.head (pcWritten change) :| []) `shouldSatisfy` failsWith "now mint"
+                    _ -> expectationFailure "the change is not one of products"
+
+            it "keeps the identity of a product restated in another spelling of its unit, and once a dependency names that unit" $ do
+                -- The pulp is written in "t" when no row says "t": the change mints one. A dependency
+                -- added since brings a "tonne" row, which answers "t" when the journal is replayed.
+                let inUnit unit p = (perKilogram p){apUnit = unit}
+                    made unit = SharedByProperty Price (AtLeastTwo sugarMade (inUnit unit pulpMade) [])
+                    later = editingContext spellings fixture [dependency{dbUnits = M.insert tonneUnitId (namedUnit tonneUnitId "tonne") (dbUnits dependency)}]
+                one <- step fixture (changeOp (jeOp (factoryLine alone)))
+                first' <- setIn one (made "t")
+                both <- step one first'
+                again <- setIn both (made "tonne")
+                [pcWritten change | ProductsSet change <- [first', again]] `shouldSatisfy` \case
+                    [written, restated] -> written == restated
+                    _ -> False
+                step both again >>= sameProcesses both
+                case replayJournal later [factoryLine alone, event first'] of
+                    Left err -> expectationFailure ("replay: " <> show err)
+                    Right db -> processKeys both `S.isSubsetOf` processKeys db `shouldBe` True
+
+            it "writes the shape it documents" $
+                Just (toJSON (event (ProductsSet backToOne))) `shouldBe` (decodeStrict expectedProductsJSON :: Maybe Value)
+
         it "refuses an edit whose selectors no longer match what they matched" $
             -- The guard that makes a recorded edit safe to replay: the
             -- inventory it was made against must still be the one it named.
@@ -838,6 +891,25 @@ wheatIn location amount =
         , techSpread = Nothing
         }
 
+-- | A factory that stops making molasses.
+backToOne :: ProductsChange
+backToOne =
+    ProductsChange
+        { pcProcess = "f"
+        , pcProducts = oneProduct "white sugar" 1 "kg"
+        , pcWritten = "f_s" :| []
+        , pcBefore = SharedByProperty Price (AtLeastTwo sugarMade{apPrice = Just (AuthoredPrice 0.595 "EUR" Nothing)} molassesMade{apPrice = Just (AuthoredPrice 0.182 "EUR" Nothing)} [])
+        }
+
+expectedProductsJSON :: BS.ByteString
+expectedProductsJSON =
+    "{\"v\":1,\"at\":\"2026-08-03T09:12:41Z\",\"op\":\"setProducts\",\"target\":\"f\",\
+    \\"product\":{\"name\":\"white sugar\",\"amount\":1,\"unit\":\"kg\"},\"written\":[\"f_s\"],\
+    \\"before\":{\"products\":[\
+    \{\"name\":\"white sugar\",\"amount\":1,\"unit\":\"kg\",\"price\":{\"amount\":0.595,\"unit\":\"EUR\"}},\
+    \{\"name\":\"molasses\",\"amount\":0.253,\"unit\":\"kg\",\"price\":{\"amount\":0.182,\"unit\":\"EUR\"}}],\
+    \\"sharedBy\":\"price\"}}"
+
 richEvents :: [JournalEvent]
 richEvents =
     [ event (Created [createdAs "a_b" cheese])
@@ -857,6 +929,8 @@ richEvents =
     , event resupplied
     , event recommented
     , event respread
+    , event (ProductsSet backToOne)
+    , event (ProductsSet ProductsChange{pcProcess = "f", pcProducts = byShares 70 20 10, pcWritten = "f_s" :| ["f_m", "f_p"], pcBefore = OneProduct sugarMade})
     , Entry "2026-10-21T10:00:00Z" Nothing Nothing (Change (Stated (noteFrom "Measured on site") Nothing) rememberedEdit)
     , Entry "2026-10-21T10:05:00Z" Nothing Nothing (Change nothingStated rememberedParameters)
     ]

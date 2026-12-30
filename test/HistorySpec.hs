@@ -11,13 +11,13 @@ import Test.Hspec
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..), oneProduct)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SharedProduct (..), SpreadEdit (..), oneProduct)
 import Database.History
-import Database.Journal (Change (..), CreatedProcess (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Refiling (..), Stated (..), noteFrom, nothingStated)
+import Database.Journal (Change (..), CreatedProcess (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), ProductsChange (..), Refiling (..), Stated (..), noteFrom, nothingStated)
 import SubstanceRegistry (Cas (..), readCas, validCas)
 import TestHelpers (createdAs, modelDividingBy)
 import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
-import WholeProcessFixture (threeMade, writtenFactory)
+import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sugarMade, threeMade, writtenFactory)
 
 bread :: AuthoredActivity
 bread =
@@ -61,6 +61,36 @@ spec = describe "Database.History" $ do
         let created = CreatedProcess{cdActivity = writtenFactory (SharedByProperty Price threeMade), cdWritten = "f_s" :| ["f_m", "f_p"]}
         concatMap hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [created]))])
             `shouldBe` ["Sugar factory (FR), which makes white sugar, molasses and dried pulp, shared by price"]
+
+    describe "the products of a process given anew" $ do
+        let told before after = map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (ProductsSet ProductsChange{pcProcess = "f", pcProducts = after, pcWritten = "f_s" :| [], pcBefore = before}))])
+            sugar = perKilogram sugarMade
+            syrup = perKilogram molassesMade
+            pulp = perKilogram pulpMade
+            changed = "Changed the products of \"f\""
+
+        it "says what it is shared by now, what it makes and no longer makes, and the amounts that change" $
+            told (SharedByProperty Price (AtLeastTwo sugar{apAmount = 0.9} syrup [])) (SharedByProperty WetMass (AtLeastTwo sugar pulp []))
+                `shouldBe` [(changed, ["shared by wet mass, was by price", "now makes dried pulp", "no longer makes molasses", "white sugar: 1.0 kg, was 0.9 kg"])]
+
+        it "says from one product to three, and back" $ do
+            told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar syrup [pulp]))
+                `shouldBe` [(changed, ["shared by price", "now makes molasses", "now makes dried pulp"])]
+            told (SharedByProperty Price (AtLeastTwo sugar syrup [pulp])) (OneProduct sugar)
+                `shouldBe` [(changed, ["no longer shared by price", "no longer makes molasses", "no longer makes dried pulp"])]
+
+        it "says a price, a mass or a share that alone changes, in the words of an edit of a price" $ do
+            let dearer = sugar{apPrice = Just (AuthoredPrice 0.7 "EUR" Nothing)}
+                dried p = p{apDryMass = Just (StatedAmount "kg" 0.99)}
+                shares a b = SharedByShares (AtLeastTwo (SharedProduct sugar a) (SharedProduct syrup b) [])
+            told (SharedByProperty Price (AtLeastTwo sugar syrup [])) (SharedByProperty Price (AtLeastTwo dearer (dried syrup) []))
+                `shouldBe` [(changed, ["Product \"white sugar\": price set to 0.7 EUR", "Product \"molasses\": dry mass set to 0.99 kg"])]
+            told (shares 70 30) (shares 60 40)
+                `shouldBe` [(changed, ["Product \"white sugar\": share set to 60.0 %", "Product \"molasses\": share set to 40.0 %"])]
+
+        it "tells apart one product stated in another unit" $
+            told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar{apUnit = "t"} syrup []))
+                `shouldBe` [(changed, ["shared by price", "now makes white sugar (t)", "now makes molasses", "no longer makes white sugar (kg)"])]
 
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))

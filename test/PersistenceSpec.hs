@@ -56,6 +56,7 @@ import Database.Edit (
     DeleteRequest (..),
     DeleteRun (..),
     Derivation (..),
+    EditReport (..),
     FlowsReport (..),
     ImportRefusal,
     Imported (..),
@@ -76,11 +77,12 @@ import Database.Edit (
     importWork,
     mutateUploadedDatabase,
     refusalMessage,
+    setProducts,
     supplyMissing,
     writeActivities,
  )
 import Database.History (Original (..))
-import Database.Journal (Change (..), Entry (..), JournalOp (..), journalPath, journalStamp, nothingStated, readJournal, writeAppliedStamp)
+import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), journalPath, journalStamp, nothingStated, readJournal, writeAppliedStamp)
 import Database.Loader (matrixCacheFile)
 import Database.Manager (
     CachePolicy (..),
@@ -159,7 +161,7 @@ import Types (
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory)
+import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -1131,6 +1133,11 @@ spec = describe "persisting an edit" $ do
                 refusedFor CreateActivities severalProducts
                     `shouldReturn` "This database keeps its processes of several products whole, for its children to divide. Write this one in another database."
                 void (writtenIn manager "study" [writtenFactory (OneProduct (perKilogram sugarMade))])
+                before <- loadedAs manager "study"
+                given <- setProducts manager "study" noOrigin nothingStated writtenKey (aaProducts severalProducts)
+                first refusalMessage (void given)
+                    `shouldBe` Left "This database keeps its processes of several products whole, for its children to divide. Write this one in another database."
+                loadedAs manager "study" >>= sameProcesses before
 
         it "does not replace a process of one product" $
             withStudyRefusing $ \manager refusedFor -> do
@@ -1151,6 +1158,22 @@ spec = describe "persisting an edit" $ do
                 restarted <- initDatabaseManager defaultConfig NoCache
                 mustLoad restarted "bakery"
                 loadedAs restarted "bakery" >>= sameProcesses edited
+
+        it "keeps the products it was given after an edit of its bare identifier, and a correction made since, after a restart from the journal too" $
+            withBakeryAndMill $ \_ manager -> do
+                limed <- head' <$> writtenIn manager "bakery" [kiln]
+                sugar <- writtenIn manager "bakery" [(factoryUsing limed){aaProducts = OneProduct (perKilogram sugarMade)}]
+                let factory = UUID.toText (authoredActivityUUID "Sugar factory" "FR")
+                    limeOf amount = editActivities manager "bakery" noOrigin nothingStated (pure (factory, [SetAmount (SelectInput limed) amount FromCall KeepSpread]))
+                (first refusalMessage . void <$> limeOf 0.03) `shouldReturn` Right ()
+                given <- setProducts manager "bakery" noOrigin nothingStated factory (SharedByProperty Price (perKilogram <$> threeMade))
+                fmap (take 1 . erProducts) (first refusalMessage given) `shouldBe` Right sugar
+                (first refusalMessage . void <$> limeOf 0.04) `shouldReturn` Right ()
+                corrected <- loadedAs manager "bakery"
+                M.size (dbBlocks corrected) `shouldBe` 1
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses corrected
 
         it "leaves nothing behind when deleted with what consumes it, after a restart from the journal too" $
             withWholeProcess $ \manager whole -> do
@@ -1908,6 +1931,7 @@ opTarget = \case
     Deleted _ -> Nothing
     ParametersEdited _ -> Nothing
     FlowsEdited _ -> Nothing
+    ProductsSet change -> Just (pcProcess change)
 
 deleteLineFor :: Text -> Text
 deleteLineFor target =

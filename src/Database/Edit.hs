@@ -66,6 +66,7 @@ module Database.Edit (
     MissingRequest (..),
     supplyMissing,
     supplyEdits,
+    setProducts,
     ParametersReport (..),
     editDatabaseParameters,
     FlowsReport (..),
@@ -112,11 +113,13 @@ import Database.Author (
     AuthorContext (..),
     AuthoredActivity (..),
     AuthoredProduct (..),
+    AuthoredProducts,
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector,
     FlowEdit (..),
     Minted (..),
+    NewProducts (..),
     ResolvedInsert (..),
     RestatedLine (..),
     WithIdentity (..),
@@ -129,6 +132,7 @@ import Database.Author (
     retextsAuthoredIdentity,
     sharedBy,
     validateRecorded,
+    withProducts,
  )
 import Database.Block (Row (..), blockProducts, listed, partOfWhole, processName, productKey, productName, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf, writtenRows)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
@@ -152,6 +156,7 @@ import Database.Journal (
     journalHasEntries,
     journalPath,
     journalStamp,
+    productsSet,
     readJournal,
     writeAppliedStamp,
  )
@@ -1188,11 +1193,7 @@ judgeWrite manager dbName verb stated =
             | several -> ["A process is replaced by one of the same single product: change its products by an edit."]
             | otherwise -> []
         CreateActivities
-            | several -> case dcReading (ldConfig loaded) of
-                FromFiles ReadWhole -> ["This database keeps its processes of several products whole, for its children to divide. Write this one in another database."]
-                FromFiles ReadDeclared -> []
-                ByModel _ -> []
-                FromJournal -> []
+            | several -> keptForChildren loaded
             | otherwise -> []
 
     several :: Bool
@@ -1261,6 +1262,14 @@ judgeWrite manager dbName verb stated =
         (ReplaceActivity target, _) ->
             Left (Malformed ["a replace writes exactly one process over " <> target])
 
+-- | Why a database takes no process of several products: one its children divide is not divided itself.
+keptForChildren :: LoadedDatabase -> [Text]
+keptForChildren loaded = case dcReading (ldConfig loaded) of
+    FromFiles ReadWhole -> ["This database keeps its processes of several products whole, for its children to divide. Write this one in another database."]
+    FromFiles ReadDeclared -> []
+    ByModel _ -> []
+    FromJournal -> []
+
 -- | What an inventory edit produced, counted the way the request stated it.
 data EditReport = EditReport
     { erRemoved :: [Int]
@@ -1277,6 +1286,8 @@ data EditReport = EditReport
     , erParametersSet :: [Text]
     , erParametersRemoved :: [Text]
     , erRestated :: [RestatedLine]
+    , erProducts :: [Text]
+    -- ^ The process of each product the process now makes, in the order stated; none when its products were not given.
     , erPersisted :: Bool
     , erWarnings :: [Text]
     }
@@ -1499,11 +1510,65 @@ reportOf done (JudgedEdit _ edits _ edited) =
         , erParametersSet = [name | SetParameter name _ <- edits]
         , erParametersRemoved = [name | RemoveParameter name <- edits]
         , erRestated = eaRestated edited
+        , erProducts = []
         , erPersisted = moPersisted done
         , erWarnings = eaWarnings edited
         }
   where
     matched = eaMatched edited
+
+{- | Give a process written here the products stated, or another way to share
+it ('withProducts'). Judged, recorded and applied as an edit of its lines is,
+and refused for the same reasons in the same order.
+-}
+setProducts :: DatabaseManager -> Text -> Origin -> Stated -> Text -> AuthoredProducts -> IO (Either WriteRefusal EditReport)
+setProducts manager dbName origin stated target products =
+    getDatabase manager dbName >>= \case
+        Nothing -> pure (Left (NotLoaded dbName))
+        Just loaded
+            | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
+            | isJust (sharedBy products)
+            , refusals@(_ : _) <- keptForChildren loaded ->
+                pure (Left (Malformed refusals))
+            | otherwise -> do
+                ctx <- authorContext manager (ldDatabase loaded)
+                required <- stillRequired manager dbName
+                either (pure . Left) commit $ do
+                    row <- maybe (Left (NotPresent [target])) Right (resolveRow (acDb ctx) target)
+                    new <- first Malformed (withProducts ctx Nothing row (trimmedBeside (acDb ctx) row))
+                    required
+                    pure (row, new)
+  where
+    commit :: (Row, NewProducts) -> IO (Either WriteRefusal EditReport)
+    commit (row, new) = bimap WriteFailed (reported new) <$> mutateUploadedDatabase manager dbName origin (pure (Change stated (productsSet row new)))
+
+    -- As a write does, spaces typed around a name go, unless the process makes a product of that very name.
+    trimmedBeside :: Database -> Row -> AuthoredProducts
+    trimmedBeside db row = mapProducts (\p -> if apName p `elem` held then p else p{apName = T.strip (apName p)}) products
+      where
+        held :: [Text]
+        held = map (productName (dbTechFlows db) . prProduct) (rowProducts row)
+
+    reported :: NewProducts -> MutationOutcome -> EditReport
+    reported new done =
+        EditReport
+            { erRemoved = []
+            , erAmountsSet = []
+            , erAdded = 0
+            , erTextsSet = []
+            , erFormulasSet = []
+            , erPricesSet = []
+            , erDryMassesSet = []
+            , erWetMassesSet = []
+            , erSuppliersSet = []
+            , erCommentsSet = []
+            , erParametersSet = []
+            , erParametersRemoved = []
+            , erRestated = []
+            , erProducts = map processRefText (NE.toList (npWritten new))
+            , erPersisted = moPersisted done
+            , erWarnings = npWarnings new <> moWarnings done
+            }
 
 -- | What an edit of a database's parameters produced.
 data ParametersReport = ParametersReport

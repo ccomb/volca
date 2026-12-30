@@ -32,6 +32,7 @@ object per line:
 > {"v":1,"at":"2026-08-03T09:14:02Z","op":"replace","target":"8f3c…_a1b2…","activity":{…}}
 > {"v":1,"at":"2026-08-03T09:15:30Z","op":"delete","targets":["3e7a…_c4d5…"]}
 > {"v":1,"at":"2026-08-03T09:16:08Z","op":"flows","edits":[{"flow":"5b0e…","cas":"7446-09-5","before":"0"}]}
+> {"v":1,"at":"2026-08-03T09:17:45Z","op":"setProducts","target":"8f3c…","products":[…],"sharedBy":"price","written":["8f3c…_a1b2…","8f3c…_d3e4…"],"before":{"product":{…}}}
 
 A process of one product with neither price nor mass is written with its
 @product@ and one identifier. Any other states its @products@, what shares it
@@ -57,6 +58,8 @@ module Database.Journal (
     Change (..),
     JournalOp (..),
     CreatedProcess (..),
+    ProductsChange (..),
+    productsSet,
     EditLine (..),
     ParameterLine (..),
     FlowLine (..),
@@ -147,6 +150,7 @@ import Database.Author (
     ExchangeSelector (..),
     FlowRef (..),
     Minted (..),
+    NewProducts (..),
     ResolvedInsert (..),
     SpreadEdit (..),
     StatedProduct (..),
@@ -154,16 +158,19 @@ import Database.Author (
     applyExchangeEdits,
     authoredProducts,
     editTarget,
+    productsOf,
     sharedBy,
     statedProducts,
     unitsAdded,
     unitsStated,
     validateRecorded,
+    withProducts,
     withStatedUnits,
     writtenHere,
  )
-import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowsOf, writtenOf)
+import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowActivityId, rowsOf, writtenOf)
 import Database.Rebuild (
+    changeProducts,
     deleteActivitiesWith,
     insertActivities,
     processKey,
@@ -369,6 +376,29 @@ data CreatedProcess = CreatedProcess
     }
     deriving (Eq, Show)
 
+-- | A process given other products, or another way to share it.
+data ProductsChange = ProductsChange
+    { pcProcess :: !Text
+    -- ^ The identifier of its activity alone, which it keeps whatever it makes.
+    , pcProducts :: !AuthoredProducts
+    , pcWritten :: !(NonEmpty Text)
+    -- ^ The process id of each product, in the order stated.
+    , pcBefore :: !AuthoredProducts
+    -- ^ What it made before, for the history.
+    }
+    deriving (Eq, Show)
+
+-- | The line recording that a process was given these products.
+productsSet :: Row -> NewProducts -> JournalOp
+productsSet row new =
+    ProductsSet
+        ProductsChange
+            { pcProcess = UUID.toText (rowActivityId row)
+            , pcProducts = npStated new
+            , pcWritten = processRefText <$> npWritten new
+            , pcBefore = npBefore new
+            }
+
 {- | The ways a database changes. Each carries what the edit produced, so a
 replay can check that it still produces it: an identity for the operations
 that mint one, and the number of lines each selector matched for the one that
@@ -389,6 +419,8 @@ data JournalOp
       ParametersEdited [ParameterLine]
     | -- | Flows corrected, whatever process exchanges them.
       FlowsEdited [FlowLine]
+    | -- | The products of a process given anew.
+      ProductsSet !ProductsChange
     deriving (Eq, Show)
 
 -- ---------------------------------------------------------------------------
@@ -559,6 +591,7 @@ applyNumbered ctx = foldM applyRun (acDb ctx) . runs . NE.toList
         Deleted _ -> []
         ParametersEdited _ -> []
         FlowsEdited _ -> []
+        ProductsSet change -> map apUnit (NE.toList (productsOf (pcProducts change)))
     insertsOf :: Database -> NumberedEdit -> Either Failure [ResolvedInsert]
     insertsOf db edit =
         first (Failure (pure (eNumbered edit))) (editedInserts ctx{acDb = db} (eTarget edit) (eLines edit))
@@ -609,6 +642,7 @@ runs = \case
         Deleted _ -> Nothing
         ParametersEdited _ -> Nothing
         FlowsEdited _ -> Nothing
+        ProductsSet _ -> Nothing
     editedActivity :: NumberedEdit -> Maybe UUID.UUID
     editedActivity edit = (prActivity <$> parseProcessRef (eTarget edit)) <|> UUID.fromText (eTarget edit)
 
@@ -654,6 +688,13 @@ applyOne ctx = \case
             let numbered = foldl' (\db (flow, cas) -> setFlowCas flow (CasValid cas) db) (acDb ctx) [(flow, cas) | CasLine flow cas _ <- flowLines]
             refiled (acUnitConfig ctx) numbered [refiling | SubcompartmentLine refiling <- flowLines]
         gone -> Left ("no flow of this database is " <> T.intercalate ", " (map UUID.toText gone) <> " any more")
+    ProductsSet change -> do
+        named <- maybe (Left ("Unknown process id: " <> pcProcess change)) Right (resolveRow (acDb ctx) (pcProcess change))
+        new <- first (T.intercalate "; ") (withProducts ctx (traverse parseProcessRef (pcWritten change)) named (pcProducts change))
+        let minted = processRefText <$> npWritten new
+        if minted == pcWritten change
+            then changeProducts (acUnitConfig ctx) (npInsert new) (acDb ctx)
+            else Left (drift (NE.toList (pcWritten change)) (NE.toList minted))
   where
     keysOf :: Minted -> NonEmpty Text
     keysOf = fmap processRefText . miProducts
@@ -789,6 +830,7 @@ opName = \case
     Edited _ _ -> "edit"
     ParametersEdited _ -> "parameters"
     FlowsEdited _ -> "flows"
+    ProductsSet _ -> "setProducts"
 
 -- ---------------------------------------------------------------------------
 -- Codec
@@ -831,6 +873,9 @@ databaseOpFields = \case
         ["op" .= ("parameters" :: Text), "edits" .= map parameterLineJSON parameterLines]
     FlowsEdited flowLines ->
         ["op" .= ("flows" :: Text), "edits" .= map flowLineJSON flowLines]
+    ProductsSet change ->
+        ["op" .= ("setProducts" :: Text), "target" .= pcProcess change, "written" .= pcWritten change, "before" .= object (productsJSON (pcBefore change))]
+            <> productsJSON (pcProducts change)
 
 {- | The verb of a write, another one when a process states something about
 itself: an engine too old to keep that would drop the unknown field without a
@@ -857,6 +902,8 @@ databaseParseOp o =
             ParametersEdited <$> (o .: "edits" >>= traverse parseParameterLine)
         "flows" ->
             FlowsEdited <$> (o .: "edits" >>= traverse parseFlowLine)
+        "setProducts" ->
+            ProductsSet <$> (ProductsChange <$> o .: "target" <*> parseProducts o <*> o .: "written" <*> (o .: "before" >>= withObject "the products before" parseProducts))
         other -> fail ("unknown journal operation: " <> T.unpack other)
 
 parseCreated :: Object -> Parser JournalOp

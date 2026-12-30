@@ -34,15 +34,21 @@ module WholeProcessFixture (
     molassesMade,
     pulpMade,
     perKilogram,
+    withoutPrices,
+    writtenKey,
+    madeHere,
+    productsSetAs,
 ) where
 
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
 import qualified Data.Map.Strict as M
 import Data.Store (encode)
 import Data.Text (Text)
-import Database.Author (AtLeastTwo (..), AuthoredActivity (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), SharedProduct (..))
-import Database.Block (Written (..))
+import qualified Data.UUID as UUID
+import Database.Author (AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, mapProducts, withProducts)
+import Database.Block (Written (..), resolveRow)
 import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
+import Database.Journal (JournalOp, productsSet)
 import Database.Rebuild (rebuildFromActivities)
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
@@ -129,6 +135,24 @@ madeAt name amount price = AuthoredProduct{apName = name, apAmount = amount, apU
 -- | The product with its price per kilogram, for an engine whose units hold no tonne.
 perKilogram :: AuthoredProduct -> AuthoredProduct
 perKilogram p = p{apPrice = (\price -> price{aqAmount = aqAmount price / 1000, aqPer = Nothing}) <$> apPrice p}
+
+-- | The products restated by an author who says nothing of their prices.
+withoutPrices :: AuthoredProducts -> AuthoredProducts
+withoutPrices = mapProducts (\p -> p{apPrice = Nothing})
+
+-- | The identifier of the factory an author states, whatever it makes.
+writtenKey :: Text
+writtenKey = UUID.toText (authoredActivityUUID "Sugar factory" "FR")
+
+-- | The identifier of the product of that name it makes, in kilograms.
+madeHere :: Text -> ProcessRef
+madeHere name = ProcessRef (authoredActivityUUID "Sugar factory" "FR") (authoredProductUUID name "kg")
+
+-- | The journal line giving these products to the process this identifier names, as the live change judges it.
+productsSetAs :: AuthorContext -> Text -> AuthoredProducts -> Either [Text] JournalOp
+productsSetAs ctx target made = do
+    row <- maybe (Left ["no process " <> target]) Right (resolveRow (acDb ctx) target)
+    productsSet row <$> withProducts ctx Nothing row made
 
 -- | A line saying where it buys by its link alone, with no place of its own.
 boughtFrom :: ProcessRef -> Double -> Exchange

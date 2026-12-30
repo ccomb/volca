@@ -22,6 +22,7 @@ module Database.History (
 
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
+import Data.List (find)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -40,13 +41,17 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
     AuthoredProduct (..),
+    AuthoredProducts,
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
     SpreadEdit (..),
+    StatedProduct (..),
     productsOf,
     sharedBy,
+    statedProducts,
  )
 import Database.Block (listed, resolveRow, rowActivity)
 import Database.Journal (
@@ -59,6 +64,7 @@ import Database.Journal (
     Note,
     ParameterLine (..),
     Prior (..),
+    ProductsChange (..),
     Refiling (..),
     Stated (..),
     noteText,
@@ -66,6 +72,7 @@ import Database.Journal (
 import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
+    AllocationProperty (..),
     BiosphereFlow (..),
     Database (..),
     ExchangeLocation (..),
@@ -167,12 +174,75 @@ describeOp namer = \case
         ("Changed " <> counted (length parameterLines) "database parameter" "database parameters", map describeParameterLine parameterLines)
     FlowsEdited flowLines ->
         ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
+    ProductsSet change ->
+        ("Changed the products of " <> activityNamed namer (pcProcess change), describeProducts (pcBefore change) (pcProducts change))
   where
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
     created :: CreatedProcess -> [Text]
     created (CreatedProcess act pids) =
         whatItMakes act pids
             : [authoredTitle act <> ": " <> authoredExchange namer (alExchange line) <> typedBy (alFrom line) | line <- aaExchanges act, alFrom line == TypedByPerson]
+
+{- | What of a process's products changed: what shares it, what it makes, then
+the amount, the price, the masses and the share of what it still makes. A
+product is the same one under the same name and unit.
+-}
+describeProducts :: AuthoredProducts -> AuthoredProducts -> [Text]
+describeProducts before after =
+    sharing
+        <> ["now makes " <> named p | StatedProduct p _ <- now, not (p `among` earlier)]
+        <> ["no longer makes " <> named p | StatedProduct p _ <- earlier, not (p `among` now)]
+        <> [named p <> ": " <> number (apAmount p) <> " " <> apUnit p <> ", was " <> number (apAmount old) <> " " <> apUnit old | (StatedProduct old _, StatedProduct p _) <- kept, apAmount old /= apAmount p]
+        <> concatMap (uncurry properties) kept
+  where
+    earlier, now :: [StatedProduct]
+    earlier = NE.toList (statedProducts before)
+    now = NE.toList (statedProducts after)
+
+    kept :: [(StatedProduct, StatedProduct)]
+    kept = [(old, new) | new <- now, Just old <- [find (sameProduct (spProduct new) . spProduct) earlier]]
+
+    sharing :: [Text]
+    sharing = case (sharedBy before, sharedBy after) of
+        (Nothing, Nothing) -> []
+        (Nothing, Just key) -> ["shared by " <> blockKeyText key]
+        (Just key, Nothing) -> ["no longer shared by " <> blockKeyText key]
+        (Just old, Just key)
+            | old == key -> []
+            | otherwise -> ["shared by " <> blockKeyText key <> ", was by " <> blockKeyText old]
+
+    sameProduct :: AuthoredProduct -> AuthoredProduct -> Bool
+    sameProduct a b = apName a == apName b && apUnit a == apUnit b
+
+    among :: AuthoredProduct -> [StatedProduct] -> Bool
+    among p = any (sameProduct p . spProduct)
+
+    -- One name in two units is two products, told apart by their units.
+    named :: AuthoredProduct -> Text
+    named p
+        | any ((\other -> apName other == apName p && apUnit other /= apUnit p) . spProduct) (earlier <> now) = apName p <> " (" <> apUnit p <> ")"
+        | otherwise = apName p
+
+    properties :: StatedProduct -> StatedProduct -> [Text]
+    properties (StatedProduct old oldShare) (StatedProduct new share) =
+        [ "Product " <> quoted (apName new) <> ": " <> what <> " set to " <> value
+        | (what, was, Just value) <-
+            [ (propertyName Price, price old, price new)
+            , (propertyName WetMass, amount <$> apWetMass old, amount <$> apWetMass new)
+            , (propertyName DryMass, amount <$> apDryMass old, amount <$> apDryMass new)
+            , ("share", percent <$> oldShare, percent <$> share)
+            ]
+        , was /= Just value
+        ]
+
+    price :: AuthoredProduct -> Maybe Text
+    price p = (\stated -> number (aqAmount stated) <> " " <> aqCurrency stated <> maybe "" (" per " <>) (aqPer stated)) <$> apPrice p
+
+    amount :: StatedAmount -> Text
+    amount stated = number (saAmount stated) <> " " <> saUnit stated
+
+    percent :: Double -> Text
+    percent share = number share <> " %"
 
 describeEdit :: Namer -> EditLine -> Text
 describeEdit namer (EditLine edit _ before) = case edit of

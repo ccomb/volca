@@ -83,6 +83,10 @@ module Database.Author (
     unitsStated,
     unitsAdded,
 
+    -- * Giving a process other products
+    NewProducts (..),
+    withProducts,
+
     -- * Editing an inventory in place
     ExchangeSelector (..),
     ExchangeEdit (..),
@@ -116,7 +120,7 @@ module Database.Author (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (guard, (<=<))
+import Control.Monad (guard, unless, when, (<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.Either (fromLeft, fromRight, partitionEithers)
@@ -136,7 +140,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
-import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, undividable)
+import Database.Block (Row (..), blockProducts, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -176,8 +180,10 @@ import Types (
     blockKeyText,
     blockKeys,
     declaredLocationSource,
+    exchangeActivityLinkId,
     exchangeAmount,
     exchangeComment,
+    exchangeDeclaredShare,
     exchangeFlowId,
     exchangeFormula,
     exchangeIsInput,
@@ -820,6 +826,144 @@ buildActivity a unitLabel exchangeList =
             , activityQuality = noQualityRating
             }
 
+-- ---------------------------------------------------------------------------
+-- Giving a process other products
+-- ---------------------------------------------------------------------------
+
+-- | A process given other products, and what it made before.
+data NewProducts = NewProducts
+    { npInsert :: !ResolvedInsert
+    , npWritten :: !(NonEmpty ProcessRef)
+    -- ^ The identity of each product, in the order stated.
+    , npStated :: !AuthoredProducts
+    -- ^ What it makes now, with the prices and the masses it held where none was stated: a replay needs no other.
+    , npBefore :: !AuthoredProducts
+    , npWarnings :: ![Text]
+    }
+
+{- | Give a process written here other products, or another way to share it: its
+lines and its texts stay. A price or a mass left out stays as the process holds
+it, a share left out is refused. The identities are the ones a journal recorded
+for these products, if any. Prices come out per unit of the product.
+-}
+withProducts :: AuthorContext -> Maybe (NonEmpty ProcessRef) -> Row -> AuthoredProducts -> Either [Text] NewProducts
+withProducts given recorded named stated = do
+    row <- first pure (editTarget (acDb given) named [])
+    first pure (takesProducts (acDb given) row stated)
+    before <- first pure (productsMade (acDb given) row)
+    let act = rowActivity row
+        authored =
+            AuthoredActivity
+                { aaName = activityName act
+                , aaLocation = activityLocation act
+                , aaDescription = []
+                , aaProducts = stated
+                , aaExchanges = []
+                , aaEntries = []
+                }
+        ctx = withStatedUnits (unitsStated authored) given
+        completed = authored{aaProducts = mapProducts (heldBy ctx authored act) stated}
+    (minted, warnings) <- validateOne ctx (WithIdentity completed recorded)
+    let insert = miInsert minted
+        made = mapRow (\new -> act{activityUnit = activityUnit new, activityLines = packExchanges (productLines new <> filter (not . exchangeIsProductOutput) (exchanges act))}) (riRow insert)
+        flows = M.fromList [(tfId flow, flow) | flow <- riNewTechFlows insert]
+    case stillConsumed (acDb given) row made of
+        [] -> pure ()
+        reasons@(_ : _) -> Left reasons
+    now <- first pure (productsMade (acDb ctx){dbTechFlows = M.union flows (dbTechFlows (acDb ctx))} made)
+    pure NewProducts{npInsert = insert{riRow = made}, npWritten = miProducts minted, npStated = now, npBefore = before, npWarnings = warnings}
+  where
+    -- A product is the one the process makes when it is the same flow, whatever spelling of its unit is stated.
+    heldBy :: AuthorContext -> AuthoredActivity -> Activity -> AuthoredProduct -> AuthoredProduct
+    heldBy ctx authored act p = fromMaybe p $ do
+        (_, label) <- lookupUnit ctx (apUnit p)
+        line <- find ((== prProduct (identityOf ctx authored recorded p label)) . exchangeFlowId) (productLines act)
+        let held = productOnLine (acDb ctx) line
+        pure p{apPrice = apPrice p <|> apPrice held, apWetMass = apWetMass p <|> apWetMass held, apDryMass = apDryMass p <|> apDryMass held}
+
+-- | Whether a process can be given these products at all, whatever they are.
+takesProducts :: Database -> Row -> AuthoredProducts -> Either Text ()
+takesProducts db row stated = do
+    unless (any (`writtenHere` act) (rowProducts row)) $
+        Left (activityName act <> " comes from a file: only a process written here can be given other products.")
+    case (row, sharedBy stated) of
+        (ProcessRow _ _, Nothing) -> Left (activityName act <> " makes one product, whose name, amount and unit are final.")
+        (ProcessRow _ _, Just _) -> pure ()
+        (WholeRow _ _, _) -> pure ()
+    when (alike > 1) $
+        Left (processName act <> " is written as " <> T.pack (show alike) <> " processes, each with its own lines: " <> leavingOne)
+    when (not (M.null (activityParameters act)) || any (isJust . exchangeFormula) (exchanges act)) $
+        Left (activityName act <> " has formulas or parameters, which a process of several products does not take: remove them first.")
+    case [exchangeFlowId ex | ex <- exchanges act, consumes (rowActivityId row) ex] of
+        [] -> pure ()
+        own : _ -> Left (consumesOwn (productName (dbTechFlows db) own))
+  where
+    act :: Activity
+    act = rowActivity row
+
+    alike :: Int
+    alike = length (filter ((== rowActivityId row) . rowActivityId) (rowsOf (writtenOf db)))
+
+    leavingOne :: Text
+    leavingOne
+        | alike == 2 = "delete one before giving the other several products."
+        | otherwise = "delete all but one before giving it several products."
+
+{- | Why the products a process no longer makes cannot go: something consumes
+them. One whose amount changes sign goes too, since what a treatment took would
+become what a process supplies.
+-}
+stillConsumed :: Database -> Row -> Row -> [Text]
+stillConsumed db before after =
+    [ capitalised (productName (dbTechFlows db) gone) <> " is used by " <> listed consumers <> ": give its consumers another supplier first."
+    | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
+    , consumers@(_ : _) <- [nub (map (processName . rowActivity) (filter (any (takes gone) . exchanges . rowActivity) others))]
+    ]
+  where
+    stays :: Exchange -> Bool
+    stays line = or [exchangeFlowId new == exchangeFlowId line && signum (exchangeAmount new) == signum (exchangeAmount line) | new <- productLines (rowActivity after)]
+
+    others :: [Row]
+    others = filter ((/= rowActivityId before) . rowActivityId) (rowsOf (writtenOf db))
+
+    takes :: UUID -> Exchange -> Bool
+    takes product' ex = exchangeFlowId ex == product' && consumes (rowActivityId before) ex
+
+-- | Whether a line names this process as what supplies it, or treats it.
+consumes :: UUID -> Exchange -> Bool
+consumes activity ex = not (exchangeIsProductOutput ex) && exchangeActivityLinkId ex == Just activity
+
+-- | What a process makes and what shares it, as its author would state it, prices per unit of the product.
+productsMade :: Database -> Row -> Either Text AuthoredProducts
+productsMade db row = case row of
+    ProcessRow _ act -> authoredProducts Nothing (map unshared (productLines act))
+    WholeRow _ Block{blWhole = act, blKey = key} -> authoredProducts (Just key) $ case key of
+        ByShares -> [StatedProduct (productOnLine db line) (dsPercent <$> exchangeDeclaredShare line) | line <- productLines act]
+        By _ -> map unshared (productLines act)
+  where
+    unshared :: Exchange -> StatedProduct
+    unshared line = StatedProduct (productOnLine db line) Nothing
+
+productOnLine :: Database -> Exchange -> AuthoredProduct
+productOnLine db line =
+    AuthoredProduct
+        { apName = productName (dbTechFlows db) (exchangeFlowId line)
+        , apAmount = exchangeAmount line
+        , apUnit = getUnitNameForExchange (dbUnits db) line
+        , apPrice = case epPrice properties of
+            Just (StatedPrice (StatedAmount currency amount)) -> Just (AuthoredPrice amount currency Nothing)
+            Just (DeducedFromShare _) -> Nothing
+            Nothing -> Nothing
+        , apWetMass = epWetMass properties
+        , apDryMass = epDryMass properties
+        }
+  where
+    properties :: ExchangeProperties
+    properties = exchangeProperties line
+
+productLines :: Activity -> [Exchange]
+productLines = filter exchangeIsProductOutput . exchanges
+
 {- | How a complaint names the line it is about. What an author can act on is
 which supplier or which flow, not a position in a list – an API caller may not
 even have sent the exchanges as one list.
@@ -1145,8 +1289,8 @@ editTarget db named edits = maybe (Right named) ofWhole (M.lookup activity (dbBl
     howMany :: Block -> Text
     howMany = T.pack . show . length . blockProducts activity
 
-    capitalised :: Text -> Text
-    capitalised t = T.toUpper (T.take 1 t) <> T.drop 1 t
+capitalised :: Text -> Text
+capitalised t = T.toUpper (T.take 1 t) <> T.drop 1 t
 
 {- | An edited activity, and what it took to get there.
 

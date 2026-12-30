@@ -26,6 +26,7 @@ module Database.Rebuild (
     -- * Insert and replace
     insertActivities,
     replaceActivities,
+    changeProducts,
 
     -- * The rebuild itself
     rebuildFromActivities,
@@ -47,7 +48,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, processName, productKey, rowActivity, rowProducts, writtenOf, writtenRows)
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, processName, productKey, rowActivity, rowActivityId, rowProducts, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -298,23 +299,44 @@ applyResolved intent unitConfig inserts db
         let existing = writtenOf db
         checkKeys intent (writtenRows existing) (concatMap rowProducts rows)
         checkAlone intent db rows
-        rebuildFromActivities
-            unitConfig
-            db
-                { dbTechFlows = M.union (indexBy tfId (concatMap riNewTechFlows inserts)) (dbTechFlows db)
-                , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
-                , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
-                }
-            (foldl' written existing rows)
+        rebuildFromActivities unitConfig (withVocabulary inserts db) (foldl' putRow existing rows)
   where
     rows :: [Row]
     rows = map riRow inserts
 
-    written :: Written -> Row -> Written
-    written held row = case row of
-        ProcessRow ref act -> held{wrProcesses = M.insert (productKey ref) act (wrProcesses held)}
-        WholeRow activity block -> held{wrBlocks = M.insert activity block (wrBlocks held)}
+{- | Put a process in the place of every process of its activity: it makes other
+products, so the ones it made alone or together are not its own any more.
+Whether something still consumes them is the caller's to judge
+('Database.Author.withProducts').
+-}
+changeProducts :: UnitConfig -> ResolvedInsert -> Database -> Either Text Database
+changeProducts unitConfig insert db = rebuildFromActivities unitConfig (withVocabulary [insert] db) (putRow without row)
+  where
+    row :: Row
+    row = riRow insert
 
+    without :: Written
+    without =
+        let written = writtenOf db
+         in Written
+                { wrProcesses = M.filterWithKey (\(activity, _) _ -> activity /= rowActivityId row) (wrProcesses written)
+                , wrBlocks = M.delete (rowActivityId row) (wrBlocks written)
+                }
+
+putRow :: Written -> Row -> Written
+putRow held row = case row of
+    ProcessRow ref act -> held{wrProcesses = M.insert (productKey ref) act (wrProcesses held)}
+    WholeRow activity block -> held{wrBlocks = M.insert activity block (wrBlocks held)}
+
+withVocabulary :: [ResolvedInsert] -> Database -> Database
+withVocabulary inserts db =
+    db
+        { dbTechFlows = M.union (indexBy tfId (concatMap riNewTechFlows inserts)) (dbTechFlows db)
+        , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
+        , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
+        }
+  where
+    indexBy :: (a -> UUID) -> [a] -> M.Map UUID a
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 
 {- | Refuse a batch whose keys contradict the intent, naming every offending
