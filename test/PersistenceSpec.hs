@@ -1306,6 +1306,7 @@ spec = describe "persisting an edit" $ do
                     factoryAlone = (deleteIds []){drIds = Nothing, drName = Just "Sugar factory"}
                     toldLast name = fmap (map (\line -> (hlSummary line, hlDetails line)) . take 1 . reverse . journalLines . carriedOwn) <$> databaseHistory manager name
                 trial <- deleting "bakery" (deleteIds [writtenKey]){drRun = DryRun}
+                deleting "bakery" factoryAlone{drRun = DryRun} `shouldReturn` trial
                 deleting "bakery" factoryAlone{drKeep = [writtenKey], drRun = DryRun} `shouldReturn` Right (0, 0, [])
                 deleting "bakery" (deleteIds []){drExtra = [writtenKey], drRun = DryRun} `shouldReturn` trial
                 named <- deleting "bakery" (deleteIds (writtenKey : take 1 factoryProducts))
