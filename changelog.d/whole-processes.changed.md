@@ -3,6 +3,7 @@
 - A swap naming, in another database, an activity made of several processes answers 400 with the list to choose from, where it answered 422.
 - The assistant tools `create_activities`, `edit_exchanges` and `edit_activities` refuse an argument they do not know and say which ones they take, where they ignored it and wrote the rest.
 - When an assistant asks for an activity made of several processes, the refusal is a plain sentence, without `AmbiguousActivity` in front of it. The refusals of a score, a licence or a parameter value lost such a word too in the tools that still showed it.
-- The history of a database names a process by its name and place, followed by its identifier, when the product recorded with a change is gone but the activity still makes another. It gave the identifier alone.
+- `setPrices`, `setDryMasses` and `setWetMasses` in an edit (the assistant tools' `set_prices`, `set_dry_masses` and `set_wet_masses`) refuse a field they do not read, where they ignored it. A price given `"per": "t"` was kept as a price for one unit of the product; the refusal says that `setProducts` takes a price per another unit. An amount written beside `product`, outside `price`, took the price away.
+- The history of a database names a process by its name and place, followed by its identifier, when the product recorded with a change is gone but the activity still makes a single other product, or is a process written with several products. It gave the identifier alone.
 - The cache of each database is built again at its first load.
 - An earlier engine cannot load a database, or open a package, that holds a process of several products.

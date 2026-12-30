@@ -205,7 +205,7 @@ data ActivitySummary = ActivitySummary
     a page shows of it: a page holding the last row of a block has no other
     way to say the block goes on.
     -}
-    , prsTreatsWaste :: Maybe Bool -- Whether the process takes in a waste to treat it, where the others make a product; Nothing when the summary stands for a process this database does not hold
+    , prsTreatsWaste :: Maybe Bool -- Whether the process takes in a waste, or gives out minus the waste it takes, so that what it treats is a waste output of the process sending it; Nothing when the summary stands for a process this database does not hold
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivitySummary)

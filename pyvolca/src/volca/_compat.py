@@ -45,8 +45,8 @@ a process state every product it makes, which ``ActivityInput.products`` sends,
 and be given others, which ``set_products()`` asks; it reads a process of
 several products whole by the bare identifier of its activity, names it on the
 process of each of its products, which ``ActivityDetail.whole_process`` reads,
-and says in a list which process treats a waste, which
-``Activity.treats_waste`` reads;
+and says in a list which process takes a waste in, or gives out minus the waste
+it takes, which ``Activity.treats_waste`` reads;
 revision 166 let a
 database be created with its first processes, and lists the places the engine
 knows, neither of which this client asks for;

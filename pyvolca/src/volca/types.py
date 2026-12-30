@@ -1525,9 +1525,12 @@ class Activity(FromJson):
     the whole of it. Both are ``None`` against an engine older than wire
     revision 21.
 
-    ``treats_waste`` says that the process takes in a waste to treat it, where
-    the others make a product. It is ``None`` when the database does not hold
-    the process, and against an engine older than wire revision 167.
+    ``treats_waste`` says that the process takes in a waste, or gives out minus
+    the waste it takes: a process sending it that waste writes a
+    `WasteOutput`, not a `TechInput`. A treatment that a file states with a
+    positive amount of a product of its own answers ``False``, and its waste is
+    written as an input. It is ``None`` when the database does not hold the
+    process, and against an engine older than wire revision 167.
     """
 
     process_id: str
