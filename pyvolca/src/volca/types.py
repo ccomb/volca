@@ -1947,7 +1947,7 @@ class ClaimKind(_StrEnum):
     as EcoSpold 1 writes it.
     ``RECORDED``: the supplier that was found and recorded, by its
     identifier and the database it was found in; the line buys from that one
-    or from nothing (wire revision 168).
+    or from nothing (wire revision 169).
     """
 
     PRODUCT = "ClaimByProduct"
@@ -2612,6 +2612,10 @@ class ActivityDetail:
     whole_process: WholeProcess | None = None
     """Set on a process of several products and on the process of each of them,
     ``None`` on any other and against an engine older than wire revision 167."""
+    written_here: bool | None = None
+    """``True`` for a process written in Volca, ``False`` for one read from a file,
+    which :meth:`Client.set_products` refuses; ``None`` against an engine older
+    than wire revision 168, which does not say."""
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
@@ -2638,6 +2642,7 @@ class ActivityDetail:
             edition=Edition.from_json(pfa.get("edition")),
             quality_rating=dict(pfa.get("qualityRating") or {}),
             whole_process=WholeProcess.from_json(pfa["wholeProcess"]) if pfa.get("wholeProcess") else None,
+            written_here=pfa.get("writtenHere"),
         )
 
     @property

@@ -39,12 +39,15 @@ to it. The per-capability gates of ``Client._require_wire`` that name a lower
 revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
-KNOWN_WIRE = 168
-"""The newest wire revision this pyvolca understands (revision 168 added the
+KNOWN_WIRE = 169
+"""The newest wire revision this pyvolca understands (revision 169 added the
 claim of a supplier that was found and recorded, which ``ClaimKind.RECORDED``
 names, the ``recorded_in_several`` and ``supplier_lost`` reasons of a gap
 report, the ``lostSuppliers`` count of ``get_setup()``, and what ``relink()``
 says of the suppliers a process model recorded;
+revision 168 says of a
+process whether it was written in Volca or read from a file, which
+``ActivityDetail.written_here`` reads;
 revision 167 let
 a process state every product it makes, which ``ActivityInput.products`` sends,
 and be given others, which ``set_products()`` asks; it reads a process of

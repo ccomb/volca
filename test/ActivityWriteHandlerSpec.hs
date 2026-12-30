@@ -1005,6 +1005,11 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
                 (status, answer) <- creating env [sugarFactoryMaking makes]
                 (status, KM.lookup "written" =<< decode answer) `shouldBe` (200, Just (toJSON (byName ["white sugar"])))
 
+    it "says of a process whether it was written here, since one of a file takes no other products" $
+        withFactory $ \env -> do
+            said <- mapM (fmap (pfaWrittenHere . piActivity) . answered env . getActivityInfo "authored") (supplierPid : writtenKey : three)
+            said `shouldBe` (False : map (const True) (writtenKey : three))
+
     it "changes the key with setProducts" $
         withFactory $ \env -> do
             let dried name amount mass = made name amount ["dryMass" .= object ["amount" .= (mass :: Double), "unit" .= ("kg" :: Text)]]
