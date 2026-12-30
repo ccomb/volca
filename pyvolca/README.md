@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 168** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 169** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -479,7 +479,7 @@ revision 71).
 as EcoSpold 1 writes it.
 ``RECORDED``: the supplier that was found and recorded, by its
 identifier and the database it was found in; the line buys from that one
-or from nothing (wire revision 168).
+or from nothing (wire revision 169).
 
 ### `Client`
 
@@ -1207,7 +1207,7 @@ quality report finds filed nowhere in its medium::
 
 Every exchange of the flow goes to the flow of the same name, medium
 and unit the database files there; one must exist, and only
-one. Needs wire revision 147. From wire revision 168, ``modelMoved``
+one. Needs wire revision 147. From wire revision 169, ``modelMoved``
 counts those of the processes a process model computes, whose files
 name that flow since.
 
@@ -1609,7 +1609,7 @@ Setup status of a staged or loaded database (``DatabaseSetupInfo``).
 Key fields: ``isReady`` (can it be finalized/loaded), ``missingSuppliers``
 and ``unresolvedLinks`` (unmet cross-database links), ``lostSuppliers``
 (inputs whose supplier was recorded and is gone: they refuse a score,
-and keep no database from being ready; wire revision 168), ``dependencies``
+and keep no database from being ready; wire revision 169), ``dependencies``
 (declared deps), ``dataPath`` / ``availablePaths`` (the selected data
 file and the alternatives, see `set_data_path`), ``completeness``,
 and ``supplierAmbiguities``: the inputs several activities of one
@@ -1990,7 +1990,7 @@ database, whose lines already take their supplier's sign.
 Returns the
 ``RelinkResponse`` dict (``{"dbName", "unresolvedBefore",
 "unresolvedAfter", "crossDBLinks", "dependsOn"}``). Since wire revision
-168 it also says what became of the suppliers a process model recorded,
+169 it also says what became of the suppliers a process model recorded,
 by the key of their row: ``kept``, those the mapping names and does not
 move, being found by their identifier alone; ``elsewhere``, those found
 in another database than the one recorded
@@ -2916,6 +2916,7 @@ licence keeps the amounts to itself).
 | `edition` | `Edition` | Edition() |
 | `quality_rating` | `dict[str, str]` | dict() |
 | `whole_process` | `WholeProcess \| None` | None |
+| `written_here` | `bool \| None` | None |
 
 #### Properties
 
