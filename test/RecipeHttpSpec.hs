@@ -11,19 +11,24 @@ import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (parseMaybe)
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Map.Strict as M
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import Test.Hspec
 
+import API.MCP (callTool, noRequestId)
+import qualified API.Resources as R
 import ActivityWriteHandlerSpec (sent)
 import Database.Edit (copyDatabase)
 import Database.Manager (DatabaseManager (dmLoadedDbs))
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..))
 import FlowFactorsSpec (envOf)
+import ReadOnlySpec (isToolError, toolText)
 import RecipeFixture
 import Types (ProcessRef, processRefText)
+import Usage (anonymous)
 
 spec :: Spec
 spec = describe "a process model over HTTP" $ do
@@ -105,7 +110,45 @@ spec = describe "a process model over HTTP" $ do
             madeBy manager "background" compostRef `shouldReturn` Just Null
             _ <- built =<< copyDatabase manager "model" "copied"
             madeBy manager "copied" farm `shouldReturn` Just (variant "farm" "IN organic")
+    describe "through the tools of an assistant" $ do
+        it "makes the example of the tool's description, sent as it is" $
+            withEmptyModel $ \manager -> do
+                told <- calling manager Nothing "write_recipes" ["files" .= M.fromList R.exampleModel]
+                (KM.lookup "blocked" told, fmap variantIn <$> (KM.lookup "made" told >>= parseMaybe parseJSON)) `shouldBe` (Just (toJSON ([] :: [Value])), Just [Just ("bread", "north"), Just ("bread", "south")])
+                mapM_ ((R.description R.WriteRecipes `shouldSatisfy`) . T.isInfixOf . snd) R.exampleModel
+
+        it "gives the address of the pages of what it made, and leaves out the files it was just sent" $
+            withEmptyModel $ \manager -> do
+                told <- calling manager (Just "https://volca.example") "write_recipes" ["files" .= named sentFiles]
+                KM.lookup "files" told `shouldBe` Nothing
+                KM.lookup "made" told `shouldBe` Just (toJSON madeNow)
+                KM.lookup "process_page" told `shouldBe` Just "https://volca.example/db/model/activity/{processId}"
+                kept <- calling manager Nothing "get_recipes" []
+                KM.lookup "files" kept `shouldBe` Just (named chainFiles)
+
+        it "names in a process what computes it" $
+            withEmptyModel $ \manager -> do
+                _ <- calling manager Nothing "write_recipes" ["files" .= named sentFiles]
+                read' <- calling manager Nothing "get_activity" ["process_id" .= processRefText (minted "farm" "IN organic")]
+                (KM.lookup "activity" read' >>= parseMaybe parseJSON >>= KM.lookup "madeBy") `shouldBe` Just (variant "farm" "IN organic")
+
+        it "refuses what is not a set of files, naming the argument" $
+            withEmptyModel $ \manager -> do
+                missing <- calling manager Nothing "write_recipes" []
+                KM.lookup "error" missing `shouldBe` Just "Missing required parameter: files"
+                wrong <- calling manager Nothing "write_recipes" ["files" .= object ["place.csv" .= (3 :: Int)]]
+                (KM.lookup "error" wrong >>= parseMaybe parseJSON) `shouldSatisfy` maybe False (T.isInfixOf "place.csv")
   where
+    -- What a tool answered, or its refusal under @error@.
+    calling :: DatabaseManager -> Maybe Text -> Text -> [(KM.Key, Value)] -> IO (KM.KeyMap Value)
+    calling manager site tool args = do
+        answer <- callTool anonymous manager [] Nothing site noRequestId tool (KM.fromList ("database" .= ("model" :: Text) : args))
+        text <- maybe (fail ("no text in " <> show answer)) pure (toolText answer)
+        pure (if isToolError answer then KM.singleton "error" (String text) else fromMaybe (KM.singleton "unread" (String text)) (decode (BL.fromStrict (TE.encodeUtf8 text))))
+
+    variantIn :: KM.KeyMap Value -> Maybe (Text, Text)
+    variantIn one = (,) <$> (KM.lookup "recipe" one >>= parseMaybe parseJSON) <*> (KM.lookup "variant" one >>= parseMaybe parseJSON)
+
     -- What the page of a process says computes it.
     madeBy :: DatabaseManager -> Text -> ProcessRef -> IO (Maybe Value)
     madeBy manager name ref = do

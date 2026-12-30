@@ -1794,7 +1794,7 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.EditDatabaseParameters -> callEditDatabaseParameters dbManager origin rid args
     R.EditFlows -> callEditFlows dbManager origin rid args
     R.GetRecipes -> callGetRecipes dbManager rid args
-    R.WriteRecipes -> callWriteRecipes dbManager origin rid args
+    R.WriteRecipes -> callWriteRecipes dbManager origin mBaseUrl rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
     R.SaveScenario -> callScenarios dbManager rid args $ \dbName -> do
         scenario <- except (requireText "name" args)
@@ -3393,13 +3393,16 @@ callGetRecipes dbManager rid args = runTool rid $ do
     kept <- ExceptT (first refusalMessage <$> databaseRecipes dbManager dbName)
     return $ toolSuccessJson rid (toJSON (recipesToAPI kept))
 
-callWriteRecipes :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
-callWriteRecipes dbManager origin rid args = runTool rid $ do
+{- | The files are left out of the answer: the assistant has just sent them, and
+@get_recipes@ gives them as they are kept.
+-}
+callWriteRecipes :: DatabaseManager -> Origin -> Maybe Text -> RequestId -> KeyMap Value -> IO Value
+callWriteRecipes dbManager origin mBaseUrl rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     files <- except (maybe (Left "Missing required parameter: files") (first (("Invalid files: " <>) . T.pack) . parseEither parseJSON) (KM.lookup "files" args))
     stated <- except (statedFrom <$> optionalText "note" args <*> optionalSource args)
     told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin (recipesSent stated files))
-    return $ toolSuccessJson rid (toJSON (recipesToAPI told))
+    return $ toolSuccessJson rid (processPages mBaseUrl dbName (overObject (KM.delete "files") (toJSON (recipesToAPI told))))
 
 callDatabaseHistory :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
 callDatabaseHistory dbManager rid args = runTool rid $ do

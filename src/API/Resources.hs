@@ -29,6 +29,7 @@ module API.Resources (
     mcpName,
     fromMcpName,
     description,
+    exampleModel,
     params,
     requiredParams,
     optionalParams,
@@ -49,6 +50,35 @@ import Network.HTTP.Types.Method (StdMethod (..))
 import ReducedModel (maxProcesses)
 import Types (Permission (..))
 import Usage (UsageKind (..))
+
+-- | The shortest process model that computes, as an assistant is shown it: each file with its text.
+exampleModel :: [(Text, Text)]
+exampleModel =
+    [
+        ( "bread.toml"
+        , T.unlines
+            [ "name = \"Bread\""
+            , "variants = \"bakery\""
+            , "process = \"bread production, {bakery}\""
+            , "place = \"{place}\""
+            , "product = { name = \"bread\", amount = 1, unit = \"kg\" }"
+            , "[[inputs]]"
+            , "line = \"electricity\""
+            , "supplier = \"grid\""
+            , "amount = \"power / output\""
+            , "unit = \"kWh\""
+            ]
+        )
+    , ("bakery.csv", T.unlines ["bakery,place,grid,power,output", "north,IN,grid_in,900,3000", "south,TR,grid_tr,700,2000"])
+    ,
+        ( "suppliers.csv"
+        , T.unlines
+            [ "suppliers,database,process,place,product,unit,id,recipe,variant"
+            , "grid_in,background,electricity supply,IN,electricity,kWh,,,"
+            , "grid_tr,background,electricity supply,TR,electricity,kWh,,,"
+            ]
+        )
+    ]
 
 {- | Every operation Volca exposes through its user-facing surfaces.
 
@@ -1392,13 +1422,41 @@ description r = case r of
         \elsewhere and several (suppliers no longer where they were found), \
         \warnings. A database without a model answers no file."
     WriteRecipes ->
-        "Write files of a database's process model, then recompute the processes \
-        \it makes: one per row of a recipe's table, under an identifier that later \
-        \writes keep. All or nothing: refused with every fault, by file and line. \
-        \Answer: files as kept, suppliers and flows filled with the identifiers \
-        \found, made, removed, blocked by reason, uncounted, lost, elsewhere, \
-        \several, changed (rows that name something else than before), warnings. \
-        \Refused on databases read from the engine's configuration, as edit_exchanges."
+        T.concat
+            [ "LCA / ACV: make a family of processes from a table: one recipe, one \
+              \process per row, computed again at each change of a figure. For a few \
+              \processes unlike each other, create_activities. If the database has a \
+              \model, read it first (get_recipes): a file sent replaces the one of its \
+              \name.\n"
+            , "Example, two bakeries, their electricity bought from the database background:\n"
+            , T.concat [name <> ":\n" <> text | (name, text) <- exampleModel]
+            , "A table is NAME.csv; its column called NAME names each row. variants: the \
+              \table whose rows each give a process. amount: a formula \
+              \(get_formula_language) for the product's amount, reading the columns of \
+              \the row by name; [computed] names a value on the way (share = \"a / b\"). \
+              \A column called like another table holds one of its rows, read as \
+              \table.column. A table of a single row, without a column of its name, \
+              \holds for all: common.lorry. A table with a column row (1, 2, 3) is a \
+              \list: total(list; formula) sums it, for_each = \"list\" repeats a line \
+              \over it, both on the rows of the process.\n\
+              \Lines: [[inputs]] (supplier, or recipe = \"other\" for the same row of \
+              \another recipe), [[wastes]] (supplier: its treatment), [[emissions]] and \
+              \[[resources]] (flow). supplier and flow name the column holding a row of \
+              \suppliers.csv or flows.csv, never the row itself.\n\
+              \suppliers.csv: these nine columns; give database and id (process_id of \
+              \search_activities), or process, place, product and unit as the database \
+              \writes them. flows.csv: \
+              \flows,name,compartment,subcompartment,unit,cas,id,new; new holds the \
+              \reason to create a flow, only when none has that name.\n\
+              \A figure you do not know: leave the cell empty, never invent it. It blocks \
+              \only the rows that read it: blocked says what is missing, and is no \
+              \failure. A line left out on purpose: none: reason, in its supplier's cell.\n\
+              \All or nothing: refused with every fault, by file and row. Answer: made \
+              \(process ids), removed, blocked, uncounted (lines that give nothing), \
+              \lost, elsewhere, several, changed (rows that name something else than \
+              \before), warnings. Refused on databases read from the engine's \
+              \configuration, as edit_exchanges."
+            ]
     ListScenarios ->
         "A database's scenarios: name and parameter values, as {process?, name, \
         \value}. To score one, send its values as a scoring request's parameters. \
