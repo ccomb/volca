@@ -627,7 +627,7 @@ gapReportToAPI mLimit r =
                 }
     consumerToAPI c =
         GapConsumerAPI
-            { gcaProcessId = processRefText (ProcessRef (Loader.gcActUUID c) (Loader.gcProdUUID c))
+            { gcaProcessId = Loader.gcProcessId c
             , gcaActivityName = Loader.gcActivityName c
             , gcaProductName = Loader.gcProductName c
             , gcaLocation = Loader.gcLocation c

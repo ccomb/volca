@@ -237,7 +237,9 @@ data RelinkRequest = RelinkRequest
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped RelinkRequest)
 
--- | One consuming process of a supplier-gap entry.
+{- | One consuming process of a supplier-gap entry. A process of several products
+is one consumer: its bare identifier, and its products separated by commas.
+-}
 data GapConsumerAPI = GapConsumerAPI
     { gcaProcessId :: Text
     , gcaActivityName :: Text

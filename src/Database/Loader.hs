@@ -46,12 +46,14 @@ module Database.Loader (
     fixActivityLinksWithCrossDB,
     relinkSimpleDatabase,
     findAllCrossDBLinks,
+    findLinksOf,
     CrossDBLinkingStats (..),
     crossDBLinksCount,
     unresolvedCount,
     crossDBBySource,
 
     -- * Database Analysis
+    demandsOnce,
     countAnsweredDemands,
     countTotalTechInputs,
     countUnlinkedExchanges,
@@ -70,6 +72,7 @@ module Database.Loader (
     gapReasons,
     gapReportForLoaded,
     gapReportForStaged,
+    gapReportInPreparation,
 
     -- * Internal Linking
     linkWithinDatabaseByName,
@@ -2447,6 +2450,52 @@ re-enables it expects the link to be there.
 isSupplierDemand :: Exchange -> Bool
 isSupplierDemand ex = (namesASupplier ex || namesATreatment ex) && exchangeAmount ex /= 0
 
+{- | The database as its demands are counted and listed, those of a whole
+process once ('askingOnce'). Without a whole process, the very database given.
+-}
+demandsOnce :: M.Map UUID.UUID Block -> SimpleDatabase -> SimpleDatabase
+demandsOnce blocks db
+    | M.null blocks = db
+    | otherwise = db{sdbActivities = M.union (askingOnce (`M.lookup` sdbActivities db) blocks) (sdbActivities db)}
+
+-- | The processes of a loaded database, those of a whole process as 'askingOnce' gives them.
+processesAskingOnce :: Database -> [((UUID.UUID, UUID.UUID), Activity)]
+processesAskingOnce db = [(key, M.findWithDefault act key once) | (key, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))]
+  where
+    once :: ActivityMap
+    once = askingOnce (getActivity db <=< (`M.lookup` dbProcessIdLookup db)) (dbBlocks db)
+
+{- | The products of each whole process, the lines asking for a supplier held by
+one of them only, with the amounts of the whole: such a line is one demand,
+however many products share it. The first product that takes a share holds
+them, since the lines of the others may all be 0. A product keeps its other
+lines, so what consumes it stays supplied.
+
+To count and to list, never to score: the amounts of the whole stand there
+beside those of a product.
+-}
+askingOnce :: ((UUID.UUID, UUID.UUID) -> Maybe Activity) -> M.Map UUID.UUID Block -> ActivityMap
+askingOnce processAt = M.foldMapWithKey ofWhole
+  where
+    ofWhole :: UUID.UUID -> Block -> ActivityMap
+    ofWhole activity Block{blWhole = whole} = case break (takesAShare . snd) products of
+        (before, (key, holder) : after) ->
+            M.insert key (asking (demandsOf whole) holder) (foldMap (\(other, act) -> M.singleton other (asking [] act)) (before <> after))
+        (_, []) -> M.empty
+      where
+        products :: [((UUID.UUID, UUID.UUID), Activity)]
+        products = [(key, act) | ex <- nonPlainExchanges whole, exchangeIsProductOutput ex, let key = (activity, exchangeFlowId ex), Just act <- [processAt key]]
+
+    -- The share the division applied, whatever share was typed on the whole.
+    takesAShare :: Activity -> Bool
+    takesAShare = maybe False ((> 0) . dsPercent) . activityReferenceShare
+
+    demandsOf :: Activity -> [Exchange]
+    demandsOf = filter isSupplierDemand . nonPlainExchanges
+
+    asking :: [Exchange] -> Activity -> Activity
+    asking demands act = act{activityLines = packExchanges (filter (not . isSupplierDemand) (exchanges act) <> demands)}
+
 {- | A waste output naming the treatment meant to take it. That treatment
 answers it as a supplier answers an input, so one loaded nowhere is a gap like
 a missing supplier, and the completeness report names it beside them.
@@ -2649,7 +2698,7 @@ collectDanglingProductNames db =
     tallyDangling
         (crossDBCoveredCounts (dbCrossDBLinks db))
         [ (exchangeDemandSite (uncurry ProcessRef key) ex, name)
-        | (key, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
+        | (key, act) <- processesAskingOnce db
         , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
@@ -2663,7 +2712,8 @@ that nothing answers. They are read from what the table is built from, so a
 row's lines are its own. A line naming its supplier by identity is answered
 when a cross-DB link at its site goes to that very activity. A line naming it
 otherwise is unsupplied when the linker recorded a refusal for its request and
-the cross-DB links do not cover its site entirely.
+the cross-DB links do not cover its site entirely. A line of a whole process is
+given once, as the whole states it, under one of its products.
 
 shortcut: a request carries no unit and a link names no line, so where one
 line of a request was linked and another refused at the same site, both are
@@ -2679,7 +2729,7 @@ unsuppliedDemands db wanted named =
     demands :: [(DemandSite, Exchange)]
     demands =
         [ (exchangeDemandSite (uncurry ProcessRef key) ex, ex)
-        | (key, act) <- zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db))
+        | (key, act) <- processesAskingOnce db
         , ex <- nonPlainExchanges act
         , isSupplierDemand ex
         , not (answeredHere db ex)
@@ -2758,8 +2808,8 @@ data GapEdge = GapEdge
 
 -- | One consuming process of a gap entry, with how many of its edges hit it.
 data GapConsumer = GapConsumer
-    { gcActUUID :: !UUID.UUID
-    , gcProdUUID :: !UUID.UUID
+    { gcProcessId :: !T.Text
+    -- ^ What names it to the engine: a whole process by the identifier of its activity alone
     , gcActivityName :: !T.Text
     , gcProductName :: !T.Text
     , gcLocation :: !T.Text
@@ -2879,10 +2929,11 @@ topConsumerCap = 20
 {- | Group gap edges by (flow name, supplier activity, location, unit), sorted by edge count
 descending. Within a group the reason with the richest diagnostic wins
 ('GapBlocked' over 'GapDanglingIdentity' over 'GapWasteInput'). Consumer
-processes are named from the database, most-demanding first.
+processes are named from the database, most-demanding first, and the product of
+a whole process by the whole.
 -}
-gapEntries :: SimpleDatabase -> [GapEdge] -> [GapEntry]
-gapEntries db edges =
+gapEntries :: M.Map UUID.UUID Block -> SimpleDatabase -> [GapEdge] -> [GapEntry]
+gapEntries blocks db edges =
     sortOn (Down . geEdges) (map entry (M.toList byKey))
   where
     byKey = NE.toList <$> groupInOrder [((gapFlowName e, gapSupplierActivity e, gapLocation e, gapUnit e), e) | e <- edges]
@@ -2909,15 +2960,22 @@ gapEntries db edges =
                     ]
                 }
     consumerOf :: ProcessRef -> Int -> GapConsumer
-    consumerOf (ProcessRef a p) n =
+    consumerOf consumer@(ProcessRef a p) n =
         GapConsumer
-            { gcActUUID = a
-            , gcProdUUID = p
-            , gcActivityName = maybe (UUID.toText a) activityName (M.lookup (a, p) (sdbActivities db))
-            , gcProductName = maybe (UUID.toText p) tfName (M.lookup p (sdbTechFlows db))
-            , gcLocation = maybe "" activityLocation (M.lookup (a, p) (sdbActivities db))
+            { gcProcessId = maybe (processRefText consumer) (const (UUID.toText a)) whole
+            , gcActivityName = maybe (UUID.toText a) activityName named
+            , gcProductName = T.intercalate ", " (map productNamed (maybe [p] productsOf whole))
+            , gcLocation = maybe "" activityLocation named
             , gcEdges = n
             }
+      where
+        whole, named :: Maybe Activity
+        whole = blWhole <$> M.lookup a blocks
+        named = whole <|> M.lookup (a, p) (sdbActivities db)
+    productsOf :: Activity -> [UUID.UUID]
+    productsOf act = [exchangeFlowId ex | ex <- nonPlainExchanges act, exchangeIsProductOutput ex]
+    productNamed :: UUID.UUID -> T.Text
+    productNamed p = maybe (UUID.toText p) tfName (M.lookup p (sdbTechFlows db))
 
 {- | Assemble the report. Header counts reuse the setup-page predicates
 ('countTotalTechInputs' / 'countUnlinkedExchanges'), and 'grUnresolvedEdges' is
@@ -2925,21 +2983,21 @@ the per-site count the setup page now reads too ('countAnsweredDemands'), so
 the two agree. 'grCrossDBLinks' stays a count of links: this report is about
 the edges themselves.
 -}
-buildGapReport :: T.Text -> SimpleDatabase -> Int -> [GapEdge] -> GapReport
-buildGapReport dbName db nLinks edges =
+buildGapReport :: T.Text -> SimpleDatabase -> Int -> [GapEntry] -> GapReport
+buildGapReport dbName db nLinks entries =
     let total = countTotalTechInputs db
         unlinked = countUnlinkedExchanges db
-        entries = gapEntries db edges
+        unresolved = sum (map geEdges entries)
      in GapReport
             { grDbName = dbName
             , grTotalInputs = total
             , grInternalLinks = max 0 (total - unlinked)
             , grCrossDBLinks = nLinks
-            , grUnresolvedEdges = length edges
+            , grUnresolvedEdges = unresolved
             , grUnresolvedProducts = length entries
             , grCompleteness =
                 if total > 0
-                    then 100 * fromIntegral (total - length edges) / fromIntegral total
+                    then 100 * fromIntegral (total - unresolved) / fromIntegral total
                     else 100
             , grGaps = entries
             }
@@ -2955,8 +3013,8 @@ gapEdgesOfProcesses db pids = loadedEdges db (simpleDatabaseOf db pids)
 -- | Supplier-gap report of a loaded database.
 gapReportForLoaded :: T.Text -> Database -> GapReport
 gapReportForLoaded dbName db =
-    let sdb = toSimpleDatabase db
-     in buildGapReport dbName sdb (length (dbCrossDBLinks db)) (loadedEdges db sdb)
+    let sdb = demandsOnce (dbBlocks db) (toSimpleDatabase db)
+     in buildGapReport dbName sdb (length (dbCrossDBLinks db)) (gapEntries (dbBlocks db) sdb (loadedEdges db sdb))
 
 -- | The scan both of the above run, on the simple view the caller already holds.
 loadedEdges :: Database -> SimpleDatabase -> [GapEdge]
@@ -2981,11 +3039,16 @@ gapReasons gr = case gr of
     GapWasteInput -> NE.singleton (BlockerReason "unlinked_waste_input" Nothing)
 
 {- | Staged-path counterpart of 'gapReportForLoaded', against the staged
-database's just-computed links and stats.
+database's just-computed links and stats, and its whole processes.
 -}
+gapReportInPreparation :: T.Text -> M.Map UUID.UUID Block -> SimpleDatabase -> CrossDBLinkingStats -> GapReport
+gapReportInPreparation dbName blocks staged stats =
+    let sdb = demandsOnce blocks staged
+     in buildGapReport dbName sdb (crossDBLinksCount stats) (gapEntries blocks sdb (gapEdgesWith (hasInternalProducer sdb) sdb (cdlLinks stats) stats))
+
+-- | 'gapReportInPreparation' of a database holding no whole process.
 gapReportForStaged :: T.Text -> SimpleDatabase -> CrossDBLinkingStats -> GapReport
-gapReportForStaged dbName sdb stats =
-    buildGapReport dbName sdb (crossDBLinksCount stats) (gapEdgesWith (hasInternalProducer sdb) sdb (cdlLinks stats) stats)
+gapReportForStaged dbName = gapReportInPreparation dbName M.empty
 
 {- | Per-run linking environment: the cross-DB context, the consumer database's
 own activity-key set (for the internal-resolution gate), and its flow tables.
@@ -3009,13 +3072,21 @@ data LinkScan = LinkScan
 Returns statistics including the CrossDBLinks for chained solving, and the
 inputs asking a supplier ('cdlTotalInputs', as 'countTotalTechInputs' counts
 them), found on the same walk over the lines.
+
+Every product of a whole process is scored, so each has its own links; what
+they ask and what they are refused is counted once ('askingOnce').
 -}
-findAllCrossDBLinks :: LinkingContext -> SimpleDatabase -> CrossDBLinkingStats
-findAllCrossDBLinks ctx db =
+findLinksOf :: M.Map UUID.UUID Block -> LinkingContext -> SimpleDatabase -> CrossDBLinkingStats
+findLinksOf blocks ctx db =
     let activities = sdbActivities db
         !scan = LinkScan ctx (sdbReferenceConvention db) activities (sdbTechFlows db) (sdbWasteFlows db) (sdbUnits db)
-        results = M.mapWithKey (findActivityCrossDBLinks scan . uncurry ProcessRef) activities
-     in mconcat (M.elems results)
+        found = M.mapWithKey (findActivityCrossDBLinks scan . uncurry ProcessRef)
+        counted = found (askingOnce (`M.lookup` activities) blocks)
+     in mconcat (M.elems (M.unionWith (\once each -> once{cdlLinks = cdlLinks each}) counted (found activities)))
+
+-- | 'findLinksOf' in a database holding no whole process.
+findAllCrossDBLinks :: LinkingContext -> SimpleDatabase -> CrossDBLinkingStats
+findAllCrossDBLinks = findLinksOf M.empty
 
 -- | Find cross-database links for one activity's exchanges
 findActivityCrossDBLinks ::

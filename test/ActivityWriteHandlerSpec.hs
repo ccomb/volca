@@ -73,8 +73,9 @@ import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Data.JournalFile (Author (..), journalPath, noOrigin, sourceFrom)
 import Database (buildDatabaseWithMatrices)
+import Database.Block (Written (..))
 import Database.Crate (Opened (..), openPackage, saveWork)
-import Database.Edit (FlowsReport (..), WriteVerb (..), editActivities, editFlows, refusalMessage, writeActivities)
+import Database.Edit (EditReport (..), FlowsReport (..), MissingRequest (..), WriteVerb (..), editActivities, editFlows, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (Change (..), Entry (..), JournalOp (..), nothingStated, readJournal, replayJournal)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, authorContext, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (DatabaseFormat (..), extractArchiveFile)
@@ -90,6 +91,7 @@ import Types (
     BioDirection (..),
     BiosphereFlow (..),
     Block (..),
+    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     Database (..),
@@ -106,6 +108,7 @@ import Types (
     Modification (..),
     NamedSubcompartment (..),
     Price (..),
+    ProcessRef (..),
     QualityRating (..),
     Reading (..),
     ReferenceConvention (..),
@@ -127,11 +130,12 @@ import Types (
     noProperties,
     noQualityRating,
     packExchanges,
+    processRefText,
     yearNumber,
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
-import WholeProcessFixture (perKilogram, sameProcesses, threeMade, writtenFactory)
+import WholeProcessFixture (boiler, factoryId, kitchenOf, neighbours, perKilogram, sameProcesses, sugarFactory, threeMade, writtenFactory)
 
 spec :: Spec
 spec = do
@@ -674,6 +678,22 @@ severalProductsSpec = describe "correcting a process of several products" $ do
             replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
             sameProcesses replayed after
 
+    it "gives it a supplier on the whole process" $
+        withDb otherwiseHeated uploadedConfig $ \env -> do
+            outcome <- supplyMissing (aeDbManager env) "authored" noOrigin nothingStated (MissingRequest "heat" Nothing (processRefText gasBoiler))
+            fmap (map erSuppliersSet . toList . fst) (first refusalMessage outcome) `shouldBe` Right [[1]]
+            after <- held env
+            let heatOf act = [(techActivityLinkId ex, techAmount ex) | ex@TechnosphereExchange{} <- exchanges act, techFlowId ex == prProduct gasBoiler]
+            map (heatOf . blWhole) (M.elems (dbBlocks after)) `shouldBe` [[(Just (prActivity gasBoiler), 4.65)]]
+            made <- filter ((== "Sugar factory") . activityName) <$> activitiesOf env "authored"
+            map (map fst . heatOf) made `shouldBe` replicate 3 [Just (prActivity gasBoiler)]
+            journal <- recorded env
+            [target | Edited target _ <- map (changeOp . jeOp) journal] `shouldBe` [UUID.toText factoryId]
+            untouched <- otherwiseHeated
+            ctx <- authorContext (aeDbManager env) untouched
+            replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
+            sameProcesses replayed after
+
     it "tells the line and the process in the history, as of any process" $
         withFactory $ \env -> do
             correcting env factoryKey [moreMilk] `shouldReturn` Right ()
@@ -772,6 +792,18 @@ riverFixture = knowing <$> buildFixture
 
     water :: UUID -> Maybe Text -> BiosphereFlow
     water flowId place = co2Flow{bfId = flowId, bfName = "Water", bfCAS = CasAbsent, bfCompartment = Just (Compartment NaturalResource place)}
+
+-- | A sugar factory whose heat comes from a boiler the database does not hold, beside one it holds.
+otherwiseHeated :: IO Database
+otherwiseHeated = either (fail . T.unpack) pure (kitchenOf Written{wrProcesses = M.mapKeys replaced neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+  where
+    replaced :: (UUID, UUID) -> (UUID, UUID)
+    replaced key
+        | key == (prActivity boiler, prProduct boiler) = (prActivity gasBoiler, prProduct gasBoiler)
+        | otherwise = key
+
+gasBoiler :: ProcessRef
+gasBoiler = boiler{prActivity = mkUUID 110}
 
 waterId, riverWaterId :: UUID
 waterId = mkUUID 5

@@ -28,13 +28,11 @@ import qualified Data.Vector.Unboxed as U
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
-import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Journal (EditLine (..), FlowLine (..), JournalOp (..), Prior (..), Refiling (..), applyOp)
 import Database.Loader (findAllCrossDBLinks)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
 import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), computeScalingVectorWithSubstitutionsCrossDB, getActivityInfo, noExclusions, resolveScorable, searchActivities)
-import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import TestHelpers (loadSampleDatabase, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, withinTolerance)
 import Types
@@ -365,19 +363,6 @@ readAs processId db = either (fail . show) (either fail (pure . piActivity) . pa
 farm :: (UUID, UUID)
 farm = (prActivity beetFarm, prProduct beetFarm)
 
--- | What links a database to the suppliers of this one, called @farms@.
-suppliedBy :: Database -> LinkingContext
-suppliedBy db =
-    LinkingContext
-        { lcIndexedDatabases = [buildIndexedDatabaseFromDB "farms" emptySynonymDB db]
-        , lcSynonymDB = emptySynonymDB
-        , lcUnitConfig = defaultUnitConfig
-        , lcThreshold = defaultLinkingThreshold
-        , lcLocationHierarchy = M.empty
-        , lcGeographyPolicy = GeoGlobal
-        , lcSupplierAliases = emptyAliasMap
-        }
-
 -- | What a refusal says of an identifier that names several processes.
 ambiguity :: Either ServiceError a -> Maybe Text
 ambiguity = \case
@@ -437,16 +422,6 @@ undivided =
 
 withoutPrice :: Exchange -> Exchange
 withoutPrice ex = ex{techProperties = noProperties}
-
--- | The factory with typed shares, in the order of its products.
-sharedAt :: [Double] -> Block
-sharedAt shares = foldr (\(ref, share) -> withProduct ref (\ex -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))})) (sugarFactory ByShares) (zip products shares)
-
-withProduct :: ProcessRef -> (Exchange -> Exchange) -> Block -> Block
-withProduct ref change block = block{blWhole = whole{activityLines = packExchanges [if exchangeFlowId ex == prProduct ref then change ex else ex | ex <- exchanges whole]}}
-  where
-    whole :: Activity
-    whole = blWhole block
 
 makingOnly :: [ProcessRef] -> Block
 makingOnly kept = block{blWhole = whole{activityLines = packExchanges [ex | ex <- exchanges whole, not (exchangeIsProductOutput ex) || exchangeFlowId ex `elem` map prProduct kept]}}

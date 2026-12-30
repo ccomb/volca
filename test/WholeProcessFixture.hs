@@ -11,10 +11,15 @@ module WholeProcessFixture (
     driedPulp,
     candy,
     beetFarm,
+    boiler,
     treatment,
     sugarFactory,
+    sharedAt,
+    withProduct,
     kitchen,
+    kitchenLacking,
     kitchenOf,
+    suppliedBy,
     neighbours,
     lineAmount,
     sameProcesses,
@@ -36,12 +41,14 @@ import Data.Store (encode)
 import Data.Text (Text)
 import Database.Author (AtLeastTwo (..), AuthoredActivity (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), SharedProduct (..))
 import Database.Block (Written (..))
+import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Rebuild (rebuildFromActivities)
 import SubstanceRegistry (Cas (..))
+import SynonymDB (emptySynonymDB)
 import Test.Hspec
 import TestHelpers (kgUnit, mkActivity, mkTechFlow, reference, techInput, unitDef, units, wasteInput)
 import Types
-import UnitConversion (UnitConfig, defaultDimensionOrder, mkUnitConfig)
+import UnitConversion (UnitConfig, defaultDimensionOrder, defaultUnitConfig, mkUnitConfig)
 
 factoryId :: UUID
 factoryId = mkUUID 100
@@ -89,6 +96,16 @@ sugarFactory key =
             { techRole = Coproduct
             , techProperties = noProperties{epPrice = Just (StatedPrice (StatedAmount "EUR" price))}
             }
+
+-- | The factory with typed shares, in the order of its products.
+sharedAt :: [Double] -> Block
+sharedAt shares = foldr (\(ref, share) -> withProduct ref (\ex -> ex{techShare = Just (ShareDeclared (DeclaredShare share Nothing Nothing))})) (sugarFactory ByShares) (zip [whiteSugar, molasses, driedPulp] shares)
+
+withProduct :: ProcessRef -> (Exchange -> Exchange) -> Block -> Block
+withProduct ref change block = block{blWhole = whole{activityLines = packExchanges [if exchangeFlowId ex == prProduct ref then change ex else ex | ex <- exchanges whole]}}
+  where
+    whole :: Activity
+    whole = blWhole block
 
 writtenFactory :: AuthoredProducts -> AuthoredActivity
 writtenFactory products = AuthoredActivity{aaName = "Sugar factory", aaLocation = "FR", aaDescription = [], aaProducts = products, aaExchanges = [], aaEntries = []}
@@ -146,6 +163,10 @@ neighbours =
 kitchen :: Block -> Either Text Database
 kitchen block = kitchenOf Written{wrProcesses = neighbours, wrBlocks = M.singleton factoryId block}
 
+-- | The kitchen without the process supplying a line of the factory.
+kitchenLacking :: ProcessRef -> Block -> Either Text Database
+kitchenLacking supplier block = kitchenOf Written{wrProcesses = M.delete (prActivity supplier, prProduct supplier) neighbours, wrBlocks = M.singleton factoryId block}
+
 -- | The same tables of flows and units, holding these processes.
 kitchenOf :: Written -> Either Text Database
 kitchenOf =
@@ -160,6 +181,19 @@ kitchenOf =
   where
     unitConfig :: UnitConfig
     unitConfig = mkUnitConfig defaultDimensionOrder (M.fromList [("kg", unitDef "mass" 1), ("MJ", unitDef "energy" 1), ("m3", unitDef "volume" 1), ("L", unitDef "volume" 0.001)])
+
+-- | What links a database to the suppliers of this one, called @farms@.
+suppliedBy :: Database -> LinkingContext
+suppliedBy db =
+    LinkingContext
+        { lcIndexedDatabases = [buildIndexedDatabaseFromDB "farms" emptySynonymDB db]
+        , lcSynonymDB = emptySynonymDB
+        , lcUnitConfig = defaultUnitConfig
+        , lcThreshold = defaultLinkingThreshold
+        , lcLocationHierarchy = M.empty
+        , lcGeographyPolicy = GeoGlobal
+        , lcSupplierAliases = emptyAliasMap
+        }
 
 technosphere :: [(ProcessRef, Text)]
 technosphere =

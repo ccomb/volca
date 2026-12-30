@@ -1436,14 +1436,14 @@ data MissingRequest = MissingRequest
     , mrProvider :: !Text
     }
 
-{- | The edits 'supplyMissing' makes, one per activity holding such a line,
-and how many waste outputs of that name it leaves: a waste names its treatment
+{- | The edits 'supplyMissing' makes, one per process holding such a line, a
+whole process once for its products, and how many waste outputs of that name it leaves: a waste names its treatment
 rather than a supplier, so only inputs move.
 -}
 supplyEdits :: Database -> MissingRequest -> Either Text (NonEmpty (Text, [ExchangeEdit]), Int)
 supplyEdits db (MissingRequest wanted named provider) =
     case NE.nonEmpty (M.toList byActivity) of
-        Just activities -> Right (fmap (\(key, selectors) -> (processRefText key, [SetSupplier sel provider | sel <- nub (NE.toList selectors)])) activities, length wastes)
+        Just activities -> Right (fmap (\(key, selectors) -> (edited key, [SetSupplier sel provider | sel <- nub (NE.toList selectors)])) activities, length wastes)
         Nothing
             | null demands -> Left ("No input of this database asks for " <> wanted <> asked <> " without a supplier.")
             | otherwise -> Left (wanted <> " is a waste: a waste names the treatment that takes it, not a supplier.")
@@ -1454,6 +1454,10 @@ supplyEdits db (MissingRequest wanted named provider) =
     (inputs, wastes) = partition (isRight . inputSelector . snd) [(key, sel) | (key, ex) <- demands, Just sel <- [lineSelector ex]]
     byActivity :: M.Map ProcessRef (NonEmpty ExchangeSelector)
     byActivity = groupInOrder inputs
+    edited :: ProcessRef -> Text
+    edited key
+        | M.member (prActivity key) (dbBlocks db) = UUID.toText (prActivity key)
+        | otherwise = processRefText key
     asked :: Text
     asked = maybe "" (" from " <>) named
 
