@@ -30,6 +30,7 @@ module Database.RecipeFile (
     DatabaseName (..),
     Variant (..),
     byRecipe,
+    byVariant,
 
     -- * Tables
     Tables (..),
@@ -167,6 +168,9 @@ data Variant = Variant
 -- | What each variant has, under its recipe then its row.
 byRecipe :: Map Variant a -> Map RecipeName (Map RowKey a)
 byRecipe held = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) one) | (variant, one) <- M.toList held]
+
+byVariant :: Map RecipeName (Map RowKey a) -> Map Variant a
+byVariant held = M.fromList [(Variant recipe row, one) | (recipe, rows) <- M.toList held, (row, one) <- M.toList rows]
 
 -- | Why something is left out, or added: a text its author wrote, and never a blank one.
 newtype CellReason = CellReason Text

@@ -394,6 +394,7 @@ data RecipesWritten = RecipesWritten
 changesFrom :: (Ord k, Eq v) => M.Map k v -> M.Map k v -> M.Map k (Maybe v)
 changesFrom before after = M.union (M.map Just (M.differenceWith unlessSame after before)) (Nothing <$ M.difference before after)
   where
+    unlessSame :: (Eq a) => a -> a -> Maybe a
     unlessSame new old = if new == old then Nothing else Just new
 
 withChanges :: (Ord k) => M.Map k (Maybe v) -> M.Map k v -> M.Map k v

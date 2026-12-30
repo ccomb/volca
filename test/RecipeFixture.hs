@@ -100,7 +100,7 @@ import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase 
 import Database.MatrixBuild (findProducer)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
-import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), readBook)
+import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), byRecipe, readBook)
 import Database.RecipeWrite (Background (..), WriteContext (..))
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
@@ -226,7 +226,7 @@ madeOf :: M.Map FileName Text -> [(Variant, ProcessRef)] -> Recipes
 madeOf files made =
     Recipes
         { rsBook = either (error . T.unpack . T.unlines . NE.toList) id (readBook files)
-        , rsMade = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- made]
+        , rsMade = byRecipe (M.fromList made)
         }
 
 chainRecipes :: Recipes

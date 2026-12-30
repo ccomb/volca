@@ -1191,9 +1191,9 @@ data RecipesSent = RecipesSent
     }
 
 {- | Write files of a process model into a database, and compute its processes
-again. The database is read once its name is reserved: the write records every
-process the model makes, and would forget those that another write adds
-meanwhile. A write that changes nothing leaves the journal as it is.
+again. The database is read once its name is reserved: the write is judged,
+and records what it changes, against the model held then, which another write
+would have moved. A write that changes nothing leaves the journal as it is.
 -}
 writeRecipes :: DatabaseManager -> Text -> Origin -> RecipesSent -> IO (Either WriteRefusal RecipesReport)
 writeRecipes manager dbName origin sent =
