@@ -1,5 +1,6 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
 
@@ -34,6 +35,35 @@ module Database.RecipeFile (
     TableRow (..),
     SourceRow (..),
     readTables,
+    rowPlace,
+    cellText,
+
+    -- * Recipes
+    Recipe (..),
+    RecipeProduct (..),
+    RecipeLine (..),
+    LineTarget (..),
+    Taken (..),
+    Provider (..),
+    Check (..),
+    EntryTemplate (..),
+    Template,
+    fillTemplate,
+
+    -- * The model
+    RecipeBook,
+    readBook,
+    emptyBook,
+    bookTexts,
+    bookSheets,
+    Sheets (..),
+    SourcedCell (..),
+
+    -- * What the names of a recipe reach
+    Found (..),
+    whereIs,
+    Cell (..),
+    readCell,
 
     -- * Suppliers and flows
     SupplierHome (..),
@@ -48,26 +78,37 @@ module Database.RecipeFile (
     cellReasonText,
 ) where
 
-import Control.DeepSeq (NFData)
+import Control.DeepSeq (NFData (..))
+import Control.Monad (unless, (>=>))
+import Data.Bifunctor (first)
 import Data.Char (isAsciiLower, isAsciiUpper, isDigit)
 import Data.Containers.ListUtils (nubOrd)
-import Data.List (mapAccumL)
+import Data.Foldable (fold)
+import Data.Functor.Contravariant (contramap)
+import Data.Graph (SCC (..), stronglyConnComp)
+import Data.List (find, mapAccumL, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import Data.Map.Strict (Map)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes)
-import Data.Store (Store)
+import Data.Set (Set)
+import qualified Data.Set as S
+import Data.Store (Store (..))
 import Data.String (IsString)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Read as TR
 import Data.UUID (UUID)
 import qualified Data.UUID as UUID
+import TOML (Value, renderTOMLError)
+import qualified TOML
 
-import Data.CsvText (csvHeader, csvRows, readCsv)
-import Data.Indexing (collisions, repeated)
+import Amount (readAmount)
+import Data.CsvText (csvHeader, csvRows, readCsv, withoutMark)
+import Data.Indexing (collisions, groupInOrder, repeated)
 import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
+import Expr (CellRef (..), FormulaOf (..), RecipeLeaf (..), Unsettled (..), describeRefusal, describeUnsettled, readRecipeFormula)
 
 -- | A file of the model, @chain.csv@ or @farm.toml@.
 newtype FileName = FileName Text
@@ -209,7 +250,7 @@ inFileAt :: FileName -> Text -> Text -> Problem
 inFileAt file@(FileName name) place said = Problem file (name <> ", " <> place <> ": " <> said)
 
 described :: Checked a -> Either (NonEmpty Text) a
-described = either (Left . fmap pbSaid . NE.sortWith pbFile) Right . toEither
+described = either (Left . NE.nub . fmap pbSaid . NE.sortWith pbFile) Right . toEither
 
 readTables :: Map FileName Text -> Either (NonEmpty Text) Tables
 readTables = described . checkedTables
@@ -335,7 +376,7 @@ numbered file rows = traverse given rows `andThen` \numbers -> refusing [inFile 
         written -> maybe (failure (inFileAt file (onLine line) ("row is " <> written <> ", which is not a whole number"))) (pure . Just) (wholeNumber written)
 
     named :: [Maybe Integer] -> [TableRow]
-    named numbers = zipWith (\number (_, cells) -> TableRow (RowKey (shown number)) cells) (snd (mapAccumL next (maximum (0 : catMaybes numbers)) numbers)) rows
+    named numbers = zipWith (\number (_, cells) -> TableRow (RowKey (shown number)) cells) (snd (mapAccumL next (foldl' max 0 (catMaybes numbers)) numbers)) rows
 
     next :: Integer -> Maybe Integer -> (Integer, Integer)
     next lastOne = maybe (lastOne + 1, lastOne + 1) (lastOne,)
@@ -363,7 +404,7 @@ supplierRow row = case (cell "recipe", cell "variant") of
         | T.null (cell "id") && T.null (cell "process") -> refuse "names no process"
         | otherwise -> Ordinary supplier <$> identifier
     (recipe, variant)
-        | any (not . T.null . cell) ["database", "process", "place", "product", "unit", "id"] -> refuse "names both a process and a variant"
+        | not (all (T.null . cell) ["database", "process", "place", "product", "unit", "id"]) -> refuse "names both a process and a variant"
         | T.null variant -> refuse "names a recipe without its variant"
         | T.null recipe -> refuse "names a variant without its recipe"
         | otherwise -> pure (Made (Variant (RecipeName recipe) (RowKey variant)))
@@ -407,3 +448,700 @@ sourceRow (line, cells) = SourceRow{srLine = line, srTable = cell "table", srRow
   where
     cell :: ColumnName -> Text
     cell column = cellText column cells
+
+{- | A text with holes, @seed cotton production, {chain}@. A hole shows a cell
+of the variant as it is written, and never a computed value: the rounding would
+have to be said too.
+-}
+newtype Template = Template [Piece]
+    deriving (Eq, Show)
+
+data Piece = Plain !Text | Hole !ColumnName
+    deriving (Eq, Show)
+
+fillTemplate :: (Applicative f) => (ColumnName -> f Text) -> Template -> f Text
+fillTemplate shown (Template pieces) = T.concat <$> traverse (\case Plain text -> pure text; Hole column -> shown column) pieces
+
+holes :: Template -> [ColumnName]
+holes (Template pieces) = [column | Hole column <- pieces]
+
+-- | How a process is written once for all the rows of a table.
+data Recipe = Recipe
+    { rcTitle :: !Text
+    , rcVariants :: !TableName
+    , rcProcess, rcPlace :: !Template
+    , rcProduct :: !RecipeProduct
+    , rcDescription :: ![Template]
+    , rcEntries :: ![EntryTemplate]
+    , rcComputed :: !(Map Text (FormulaOf RecipeLeaf))
+    , rcLines :: ![RecipeLine]
+    , rcChecks :: ![Check]
+    }
+    deriving (Eq, Show)
+
+-- | Something a process says of itself, under the names @Database.ActivityEntry@ reads.
+data EntryTemplate = EntryTemplate
+    { enKind, enName :: !Text
+    , enValue :: !Template
+    }
+    deriving (Eq, Show)
+
+data RecipeProduct = RecipeProduct
+    { rpName :: !Template
+    , rpAmount :: !Double
+    -- ^ Never zero, and negative when the process treats what its consumers hand over.
+    , rpUnit :: !Text
+    }
+    deriving (Eq, Show)
+
+data RecipeLine = RecipeLine
+    { rlName :: !LineName
+    , rlForEach :: !(Maybe TableName)
+    , rlTarget :: !LineTarget
+    , rlAmount :: !(FormulaOf RecipeLeaf)
+    , rlUnit :: !Text
+    }
+    deriving (Eq, Show)
+
+data LineTarget
+    = Buys !Taken !Provider
+    | Emits !CellRef
+    | Draws !CellRef
+    deriving (Eq, Show)
+
+-- | What is bought, or a waste handed to its treatment.
+data Taken = AsInput | AsWaste
+    deriving (Eq, Show)
+
+data Provider
+    = -- | The supplier a cell names.
+      FromCell !CellRef
+    | -- | A process of this model: of the same variant, or of the one a column names.
+      FromRecipe !RecipeName !(Maybe ColumnName)
+    deriving (Eq, Show)
+
+-- | Two values that must agree for a variant to be made.
+data Check = Check
+    { ckKey, ckTitle :: !Text
+    , ckLeft, ckRight :: !(FormulaOf RecipeLeaf)
+    , ckWithin :: !Double
+    }
+    deriving (Eq, Show)
+
+-- | A part of a TOML file, with how what is wrong in it is said.
+data Part = Part
+    { ptSays :: Text -> Problem
+    , ptValues :: !TOML.Table
+    }
+
+-- | A value of a part, or why it is not one: the words that follow its key.
+type Reader a = Value -> Either Text a
+
+needed :: Reader a -> Text -> Part -> Checked a
+needed reader key part = optional reader key part `andThen` maybe (failure (ptSays part (key <> " is missing"))) pure
+
+optional :: Reader a -> Text -> Part -> Checked (Maybe a)
+optional reader key part = traverse (valueOf reader key part) (M.lookup key (ptValues part))
+
+valueOf :: Reader a -> Text -> Part -> Value -> Checked a
+valueOf reader key part = either (failure . ptSays part . (key <>)) pure . reader
+
+onlyKeys :: [Text] -> Part -> Checked ()
+onlyKeys keys part = refusing [ptSays part ("unknown key " <> key) | key <- M.keys (ptValues part), key `notElem` keys] ()
+
+textValue :: Reader Text
+textValue = \case
+    TOML.String text
+        | T.null (T.strip text) -> Left " is empty"
+        | otherwise -> Right (T.strip text)
+    _ -> Left " is not a text"
+
+numberValue :: Reader Double
+numberValue = \case
+    TOML.Integer n -> Right (fromInteger n)
+    TOML.Float x | not (isNaN x || isInfinite x) -> Right x
+    _ -> Left " is not a number"
+
+tableValue :: Reader TOML.Table
+tableValue = \case
+    TOML.Table table -> Right table
+    _ -> Left " is not a table"
+
+listValue :: Reader a -> Reader [a]
+listValue reader = \case
+    TOML.Array values -> traverse reader values
+    _ -> Left " is not a list"
+
+templateValue :: Reader Template
+templateValue = textValue >=> fmap Template . pieces
+  where
+    pieces :: Text -> Either Text [Piece]
+    pieces text = case T.breakOn "{" text of
+        (before, "") -> (plain before <>) <$> closing before
+        (before, opened) -> do
+            _ <- closing before
+            let (name, rest) = T.breakOn "}" (T.drop 1 opened)
+            if T.null rest || T.any (== '{') name
+                then Left " has a brace that is not closed"
+                else (\after -> plain before <> [Hole (ColumnName (T.strip name))] <> after) <$> pieces (T.drop 1 rest)
+
+    closing :: Text -> Either Text [Piece]
+    closing text = if T.any (== '}') text then Left " closes a brace that is not open" else Right []
+
+    plain :: Text -> [Piece]
+    plain text = [Plain text | not (T.null text)]
+
+-- | A formula, or a number written as one.
+formulaValue :: Reader (FormulaOf RecipeLeaf)
+formulaValue = \case
+    TOML.String text -> first ((" does not read: " <>) . describeRefusal) (readRecipeFormula text)
+    number -> either (const (Left " is not a formula")) (Right . Literal) (numberValue number)
+
+cellValue :: Reader CellRef
+cellValue =
+    textValue >=> \text -> case T.splitOn "." text of
+        [column] | isName column -> Right (OwnColumn column)
+        [table, column] | isName table, isName column -> Right (TableColumn table column)
+        _ -> Left " names no cell: write a column, or table.column"
+
+checkedRecipe :: RecipeName -> Text -> Checked Recipe
+checkedRecipe name text = case TOML.decode text of
+    Left err -> failure (inFile (recipeFile name) (T.strip (renderTOMLError err)))
+    Right values -> recipeOf name (Part (inFile (recipeFile name)) values)
+
+recipeOf :: RecipeName -> Part -> Checked Recipe
+recipeOf name part
+    | M.member "exceptions" (ptValues part) = failure (ptSays part "exceptions are not read yet")
+    | otherwise = onlyKeys (["name", "variants", "process", "place", "product", "description", "computed", "checks"] <> entryKinds <> map lkArray lineKinds) part *> (recipe `andThen` distinct)
+  where
+    file = recipeFile name
+
+    recipe :: Checked Recipe
+    recipe =
+        Recipe
+            <$> needed textValue "name" part
+            <*> (TableName <$> needed textValue "variants" part)
+            <*> needed templateValue "process" part
+            <*> needed templateValue "place" part
+            <*> (needed tableValue "product" part `andThen` productOf . Part (inFileAt file "product"))
+            <*> (fold <$> optional (listValue templateValue) "description" part)
+            <*> (concat <$> traverse entriesOf entryKinds)
+            <*> computed
+            <*> (concat <$> traverse (\kind -> partsOf "line" (lkArray kind) (lineOf kind)) lineKinds)
+            <*> partsOf "check" "checks" checkOf
+
+    distinct :: Recipe -> Checked Recipe
+    distinct made = refusing (named "lines" [line | LineName line <- map rlName (rcLines made)] <> named "checks" (map ckKey (rcChecks made))) made
+
+    named :: Text -> [Text] -> [Problem]
+    named what names = [inFile file ("two " <> what <> " are named " <> twice) | twice <- repeated names]
+
+    productOf :: Part -> Checked RecipeProduct
+    productOf made =
+        onlyKeys ["name", "amount", "unit"] made
+            *> (RecipeProduct <$> needed templateValue "name" made <*> (needed numberValue "amount" made `andThen` amount) <*> needed textValue "unit" made)
+
+    amount :: Double -> Checked Double
+    amount x = refusing [inFile file "the amount of the product is 0" | x == 0] x
+
+    entriesOf :: Text -> Checked [EntryTemplate]
+    entriesOf kind =
+        optional tableValue kind part `andThen` \entries ->
+            let values = fold entries
+             in M.elems <$> M.traverseWithKey (\entry -> fmap (EntryTemplate kind entry) . valueOf templateValue entry (Part (inFileAt file kind) values)) values
+
+    computed :: Checked (Map Text (FormulaOf RecipeLeaf))
+    computed =
+        optional tableValue "computed" part `andThen` \values ->
+            refusing [inFile file ("a computed value is named with letters, digits and _, not " <> value) | value <- M.keys (fold values), not (isName value)] ()
+                *> refusing [inFile file (oneSpelling one other) | (one, other) <- sameButCase (M.keys (fold values))] ()
+                *> M.traverseWithKey (\value -> valueOf formulaValue value part) (fold values)
+
+    -- The tables of an array, each said by its name once it has one.
+    partsOf :: Text -> Text -> (Part -> Checked a) -> Checked [a]
+    partsOf naming key reading =
+        optional (listValue tableValue) key part `andThen` \values ->
+            sequenceA
+                [ reading (Part (inFileAt file (either (const (key <> " " <> T.pack (show n))) ((naming <> " ") <>) (maybe (Left "") textValue (M.lookup naming table)))) table)
+                | (n, table) <- zip [1 :: Int ..] (fold values)
+                ]
+
+-- | The lists a process can state of itself, by the names @Database.ActivityEntry@ gives them.
+entryKinds :: [Text]
+entryKinds = ["documentation", "classification", "date", "edition", "qualityRating"]
+
+checkOf :: Part -> Checked Check
+checkOf part =
+    onlyKeys ["check", "name", "left", "right", "within"] part
+        *> (Check <$> needed textValue "check" part <*> needed textValue "name" part <*> needed formulaValue "left" part <*> needed formulaValue "right" part <*> (needed numberValue "within" part `andThen` within))
+  where
+    within :: Double -> Checked Double
+    within x = refusing [ptSays part "within is below 0" | x < 0] x
+
+-- | A kind of line: the array that holds it, the keys it alone has, and what they say it reaches.
+data LineKind = LineKind
+    { lkArray :: !Text
+    , lkKeys :: ![Text]
+    , lkTarget :: Part -> Checked LineTarget
+    }
+
+lineKinds :: [LineKind]
+lineKinds =
+    [ LineKind "inputs" ["supplier", "recipe", "variant"] (fmap (Buys AsInput) . providerOf)
+    , LineKind "wastes" ["supplier", "recipe", "variant"] (fmap (Buys AsWaste) . providerOf)
+    , LineKind "emissions" ["flow"] (fmap Emits . needed cellValue "flow")
+    , LineKind "resources" ["flow"] (fmap Draws . needed cellValue "flow")
+    ]
+
+lineOf :: LineKind -> Part -> Checked RecipeLine
+lineOf kind part =
+    onlyKeys (["line", "for_each", "amount", "unit"] <> lkKeys kind) part
+        *> ( RecipeLine
+                <$> (LineName <$> needed textValue "line" part)
+                <*> (fmap TableName <$> optional textValue "for_each" part)
+                <*> lkTarget kind part
+                <*> needed formulaValue "amount" part
+                <*> needed textValue "unit" part
+           )
+
+providerOf :: Part -> Checked Provider
+providerOf part = case (has "supplier", has "recipe") of
+    (True, True) -> refuse "names both a supplier and a recipe"
+    (False, False) -> refuse "names neither a supplier nor a recipe"
+    (True, False)
+        | has "variant" -> refuse "names a variant without its recipe"
+        | otherwise -> FromCell <$> needed cellValue "supplier" part
+    (False, True) -> FromRecipe . RecipeName <$> needed textValue "recipe" part <*> (fmap ColumnName <$> optional textValue "variant" part)
+  where
+    has :: Text -> Bool
+    has key = M.member key (ptValues part)
+
+    refuse :: Text -> Checked a
+    refuse = failure . ptSays part
+
+-- | A cell of a table, or its whole column, whose source a person wrote.
+data SourcedCell = SourcedCell
+    { scTable :: !TableName
+    , scRow :: !(Maybe RowKey)
+    , scColumn :: !ColumnName
+    }
+    deriving (Eq, Ord, Show)
+
+-- | What the files of a model say, every name in them known to lead somewhere.
+data Sheets = Sheets
+    { shRecipes :: !(Map RecipeName Recipe)
+    , shTables :: !(Map TableName Table)
+    , shSuppliers :: !(Map SupplierKey SupplierRow)
+    , shFlows :: !(Map FlowKey FlowRow)
+    , shSources :: !(Map SourcedCell (NonEmpty Text))
+    }
+    deriving (Eq, Show)
+
+{- | The recipes and tables of a database. The texts are the truth: they are
+what is kept and what a person gets back, and the sheets are only ever read from
+them, by 'readBook'.
+-}
+data RecipeBook = RecipeBook
+    { bkTexts :: !(Map FileName Text)
+    , bkSheets :: !Sheets
+    }
+
+instance Eq RecipeBook where
+    one == other = bkTexts one == bkTexts other
+
+instance Show RecipeBook where
+    showsPrec d = showsPrec d . bkTexts
+
+instance NFData RecipeBook where
+    rnf = rnf . bkTexts
+
+-- | A text that no longer reads makes what holds it unreadable, rather than a model with a file missing.
+instance Store RecipeBook where
+    size = contramap bkTexts size
+    poke = poke . bkTexts
+    peek = peek >>= either (fail . T.unpack . T.intercalate "; " . NE.toList) pure . readBook
+
+emptyBook :: RecipeBook
+emptyBook = RecipeBook M.empty (Sheets M.empty M.empty M.empty M.empty M.empty)
+
+bookTexts :: RecipeBook -> Map FileName Text
+bookTexts = bkTexts
+
+bookSheets :: RecipeBook -> Sheets
+bookSheets = bkSheets
+
+{- | What the files mean together, or everything that keeps them from meaning
+anything, by file. It refuses only that: a rebuild and a replay read the files
+with it, and a rule that merely protects the person would stop a database that
+exists the day it is added.
+-}
+readBook :: Map FileName Text -> Either (NonEmpty Text) RecipeBook
+readBook files = described (RecipeBook texts <$> (((,) <$> checkedTables texts <*> recipes) `andThen` uncurry sheetsOf))
+  where
+    texts :: Map FileName Text
+    texts = M.map withoutMark files
+
+    recipes :: Checked (Map RecipeName Recipe)
+    recipes = M.traverseWithKey checkedRecipe (M.fromList [(name, text) | (file, text) <- M.toList texts, Just (TomlFile name) <- [fileKind file]])
+
+sheetsOf :: Tables -> Map RecipeName Recipe -> Checked Sheets
+sheetsOf tables recipes = refusing (svProblems (survey sheets) <> concatMap (sourceProblems (M.map (\table -> (table, rowNames (Just table))) (tsTables tables))) (tsSources tables)) sheets
+  where
+    sheets :: Sheets
+    sheets =
+        Sheets
+            { shRecipes = recipes
+            , shTables = tsTables tables
+            , shSuppliers = tsSuppliers tables
+            , shFlows = tsFlows tables
+            , shSources = groupInOrder [(SourcedCell (TableName (srTable row)) (RowKey <$> filled (srRow row)) (ColumnName (srColumn row)), srSource row) | row <- tsSources tables, Just _ <- [filled (srSource row)]]
+            }
+
+filled :: Text -> Maybe Text
+filled text = if T.null text then Nothing else Just text
+
+-- | What keeps a row of @sources.csv@ from naming a cell or a column.
+sourceProblems :: Map TableName (Table, Set RowKey) -> SourceRow -> [Problem]
+sourceProblems tables row = case M.lookup name tables of
+    Nothing -> [here (noTable name)]
+    Just (table, rows) ->
+        [here (noColumn name column) | column `notElem` tbColumns table]
+            <> case filled (srRow row) of
+                Nothing -> []
+                Just key
+                    -- Numbered again by position, a row put in the middle would move every source to its neighbour.
+                    | tbShape table == Listed, rowColumn `notElem` tbColumns table -> [inFile (tableFile name) "sources.csv points into it: send it with its column row"]
+                    | RowKey key `S.member` rows -> []
+                    | otherwise -> [here (csvName name <> " has no row " <> key)]
+  where
+    name = TableName (srTable row)
+    column = ColumnName (srColumn row)
+
+    here :: Text -> Problem
+    here = inFileAt "sources.csv" (onLine (srLine row))
+
+recipeFile :: RecipeName -> FileName
+recipeFile (RecipeName name) = FileName (name <> ".toml")
+
+csvName :: TableName -> Text
+csvName name = let FileName file = tableFile name in file
+
+noTable :: TableName -> Text
+noTable (TableName name) = "no table is named " <> name
+
+noColumn :: TableName -> ColumnName -> Text
+noColumn table (ColumnName column) = csvName table <> " has no column " <> column
+
+noRecipe :: RecipeName -> Text
+noRecipe (RecipeName name) = "no recipe is named " <> name
+
+-- | A row as a message names it: its file, then its key or its number when it is not alone.
+rowPlace :: TableName -> Shape -> RowKey -> Text
+rowPlace table shape (RowKey key) = case shape of
+    Keyed -> csvName table <> ", " <> key
+    Listed -> csvName table <> ", row " <> key
+    Everywhere -> csvName table
+
+-- | Where a name written in a recipe leads.
+data Found
+    = -- | A column of a row at hand: the one of the variant, or the one of a list.
+      FoundHere !TableName !ColumnName
+    | -- | A column of the row of the second table that a row at hand, of the first, names.
+      FoundThrough !TableName !TableName !ColumnName
+    | -- | A column of a table of one row.
+      FoundEverywhere !TableName !ColumnName
+    | FoundComputed !Text
+    deriving (Eq, Show)
+
+{- | Where a name leads from the tables whose rows are at hand, the nearest
+first, or why it leads nowhere. Reading a recipe and computing it both ask this,
+so that what was accepted is what is computed.
+-}
+whereIs :: Map TableName Table -> (Text -> Bool) -> [TableName] -> CellRef -> Either Text Found
+whereIs tables isComputed atHand = \case
+    OwnColumn name
+        | Just table <- find (`hasColumn` ColumnName name) atHand -> Right (FoundHere table (ColumnName name))
+        | isComputed name -> Right (FoundComputed name)
+        | otherwise -> Left ("no column and no computed value is named " <> name)
+    TableColumn name column -> do
+        let there = TableName name
+        table <- maybe (Left (noTable there)) Right (M.lookup there tables)
+        unless (ColumnName column `elem` tbColumns table) (Left (noColumn there (ColumnName column)))
+        case tbShape table of
+            Listed
+                | null (tbRows table) -> Left (csvName there <> " has no row")
+                | otherwise -> Left (csvName there <> " is a list: read it with for_each or total")
+            Everywhere -> Right (FoundEverywhere there (ColumnName column))
+            Keyed -> case find (`hasColumn` ColumnName name) atHand of
+                Just from -> Right (FoundThrough from there (ColumnName column))
+                Nothing -> Left ("no column " <> name <> " says which row of " <> csvName there <> " is meant")
+  where
+    hasColumn :: TableName -> ColumnName -> Bool
+    hasColumn table column = maybe False ((column `elem`) . tbColumns) (M.lookup table tables)
+
+-- | What a cell holds where a supplier or a flow is named.
+data Cell key = Points !key | None !CellReason | Elsewhere !CellReason
+    deriving (Eq, Show)
+
+{- | A cell that names a row, or says why there is nothing to name: « none » when
+nothing stands for it, « elsewhere » when another line counts it. The word alone
+is given back when its reason is missing.
+-}
+readCell :: (Text -> key) -> Text -> Either Text (Cell key)
+readCell key text = case T.toCaseFold (T.strip word) of
+    "none" -> because None "none"
+    "elsewhere" -> because Elsewhere "elsewhere"
+    _ -> Right (Points (key text))
+  where
+    (word, rest) = T.breakOn ":" text
+
+    because :: (CellReason -> Cell key) -> Text -> Either Text (Cell key)
+    because made said = maybe (Left said) (Right . made) (cellReason (T.drop 1 rest))
+
+-- | One column as one line of a recipe reads it.
+data Reading = Reading
+    { rdTable :: !TableName
+    , rdColumn :: !ColumnName
+    , rdUse :: !Use
+    }
+    deriving (Eq, Ord)
+
+data Use
+    = AsSupplier
+    | AsFlow
+    | AsNumber
+    | -- | It names a row of this table.
+      AsKeyOf !TableName
+    | -- | It names the variant each row of a list is for.
+      AsOwner !TableName
+    | -- | It names the variant of this recipe that is bought.
+      AsVariantOf !RecipeName
+    | -- | It is shown in a text, whatever else reads it.
+      Shown
+    deriving (Eq, Ord)
+
+-- | Every column the recipes read, and what stands against reading it.
+data Survey = Survey
+    { svProblems :: ![Problem]
+    , svReadings :: ![Reading]
+    }
+
+instance Semigroup Survey where
+    Survey problems readings <> Survey problems' readings' = Survey (problems <> problems') (readings <> readings')
+
+instance Monoid Survey where
+    mempty = Survey [] []
+
+reads' :: TableName -> ColumnName -> Use -> Survey
+reads' table column use = Survey [] [Reading table column use]
+
+wrong :: Problem -> Survey
+wrong problem = Survey [problem] []
+
+survey :: Sheets -> Survey
+survey sheets = recipes <> Survey (conflicts used <> concatMap (cellProblems sheets) used <> madeProblems sheets) []
+  where
+    recipes :: Survey
+    recipes = M.foldMapWithKey (surveyRecipe sheets) (shRecipes sheets)
+
+    used :: [Reading]
+    used = nubOrd (svReadings recipes)
+
+surveyRecipe :: Sheets -> RecipeName -> Recipe -> Survey
+surveyRecipe sheets name recipe = case M.lookup variants (shTables sheets) of
+    Nothing -> wrong (inFile file (noTable variants))
+    Just table
+        | tbShape table /= Keyed -> wrong (inFile file (noColumn variants own <> ", which names each variant"))
+        | otherwise -> texts <> computed <> foldMap line (rcLines recipe) <> foldMap check (rcChecks recipe)
+  where
+    file = recipeFile name
+    tables = shTables sheets
+    variants@(TableName ownName) = rcVariants recipe
+    own = ColumnName ownName
+
+    columnsOf :: TableName -> [ColumnName]
+    columnsOf table = foldMap tbColumns (M.lookup table tables)
+
+    texts, computed :: Survey
+    texts =
+        shown "process" (rcProcess recipe)
+            <> shown "place" (rcPlace recipe)
+            <> shown "product" (rpName (rcProduct recipe))
+            <> foldMap (shown "description") (rcDescription recipe)
+            <> foldMap (\entry -> shown (enKind entry) (enValue entry)) (rcEntries recipe)
+    computed =
+        foldMap (wrong . inFile file) (sharedWith (M.keys (rcComputed recipe)) variants)
+            <> foldMap circular (stronglyConnComp [(value, value, [read' | OwnColumn read' <- foldMap leafCells formula]) | (value, formula) <- M.toList (rcComputed recipe)])
+            <> M.foldMapWithKey (\value -> formulaOver (inFileAt file value) [variants]) (rcComputed recipe)
+
+    circular :: SCC Text -> Survey
+    circular = \case
+        AcyclicSCC _ -> mempty
+        CyclicSCC values -> foldMap (wrong . inFile file . describeUnsettled . Circular) (NE.nonEmpty values)
+
+    shown :: Text -> Template -> Survey
+    shown place = foldMap (\column -> if column `elem` columnsOf variants then reads' variants column Shown else wrong (inFileAt file place (noColumn variants column))) . holes
+
+    check :: Check -> Survey
+    check one = foldMap (formulaOver (inFileAt file ("check " <> ckKey one)) [variants]) [ckLeft one, ckRight one]
+
+    line :: RecipeLine -> Survey
+    line one = case rlForEach one of
+        Nothing -> over [variants]
+        Just list -> entering says [variants] list over
+      where
+        says = inFileAt file ("line " <> lineText (rlName one))
+
+        over :: [TableName] -> Survey
+        over atHand = formulaOver says atHand (rlAmount one) <> target says atHand (rlTarget one)
+
+    target :: (Text -> Problem) -> [TableName] -> LineTarget -> Survey
+    target says atHand = \case
+        Emits ref -> named says atHand AsFlow ref
+        Draws ref -> named says atHand AsFlow ref
+        Buys _ (FromCell ref) -> named says atHand AsSupplier ref
+        Buys _ (FromRecipe bought column) -> case (M.lookup bought (shRecipes sheets), column) of
+            (Nothing, _) -> wrong (says (noRecipe bought))
+            (Just _, Just (ColumnName which)) -> named says atHand (AsVariantOf bought) (OwnColumn which)
+            (Just other, Nothing)
+                | rcVariants other == variants -> mempty
+                | RecipeName boughtName <- bought -> wrong (says ("the variants of " <> boughtName <> " are in " <> csvName (rcVariants other) <> ": name in variant the column that says which one"))
+
+    -- A cell that names something, which a computed value cannot do.
+    named :: (Text -> Problem) -> [TableName] -> Use -> CellRef -> Survey
+    named says atHand use ref = case (whereIs tables (const False) atHand ref, ref) of
+        (Left _, OwnColumn column) -> wrong (says ("no column is named " <> column))
+        (Left why, TableColumn _ _) -> wrong (says why)
+        (Right found, _) -> reading use found
+
+    formulaOver :: (Text -> Problem) -> [TableName] -> FormulaOf RecipeLeaf -> Survey
+    formulaOver says atHand = foldMap leaf
+      where
+        leaf :: RecipeLeaf -> Survey
+        leaf = \case
+            Cell ref -> number atHand ref
+            Total list summed -> entering says atHand (TableName list) (\within -> foldMap (number within) summed)
+
+        number :: [TableName] -> CellRef -> Survey
+        number within = either (wrong . says) (reading AsNumber) . whereIs tables (`M.member` rcComputed recipe) within
+
+    reading :: Use -> Found -> Survey
+    reading use = \case
+        FoundHere table column -> reads' table column use
+        FoundThrough from there column -> reads' from (let TableName key = there in ColumnName key) (AsKeyOf there) <> reads' there column use
+        FoundEverywhere table column -> reads' table column use
+        FoundComputed _ -> mempty
+
+    -- What is read once the rows of a list are at hand too, unless one of its columns could be taken for another.
+    entering :: (Text -> Problem) -> [TableName] -> TableName -> ([TableName] -> Survey) -> Survey
+    entering says atHand list within = case M.lookup list tables of
+        Nothing -> wrong (says (noTable list))
+        Just table
+            | tbShape table == Keyed, TableName key <- list -> wrong (says (csvName list <> " is not a list: its column " <> key <> " names its rows"))
+            | own `notElem` tbColumns table -> wrong (says (noColumn list own <> ", which says the variant of each row"))
+            | otherwise -> case concatMap (`bothIn` list) atHand <> sharedWith (M.keys (rcComputed recipe)) list of
+                [] -> reads' list own (AsOwner variants) <> within (list : atHand)
+                problems -> foldMap (wrong . says) problems
+
+    -- The column that says the variant of a row is the key of that variant: the same value under the same name.
+    bothIn :: TableName -> TableName -> [Text]
+    bothIn outer list = [column <> " is in " <> csvName outer <> " and in " <> csvName list | ColumnName column <- columnsOf outer, ColumnName column `notElem` [own, rowColumn], T.toCaseFold column `elem` foldedColumns list]
+
+    sharedWith :: [Text] -> TableName -> [Text]
+    sharedWith values table = [value <> " is a computed value and a column of " <> csvName table | value <- values, T.toCaseFold value `elem` foldedColumns table]
+
+    foldedColumns :: TableName -> [Text]
+    foldedColumns table = [T.toCaseFold column | ColumnName column <- columnsOf table]
+
+lineText :: LineName -> Text
+lineText (LineName name) = name
+
+leafCells :: RecipeLeaf -> [CellRef]
+leafCells = \case
+    Cell ref -> [ref]
+    Total _ summed -> foldMap pure summed
+
+-- | A column read as two different things.
+conflicts :: [Reading] -> [Problem]
+conflicts readings =
+    [ inFile (tableFile table) (column <> " is read as " <> T.intercalate " and as " kinds)
+    | ((table, ColumnName column), found) <- M.toList (groupInOrder [((rdTable r, rdColumn r), kind) | r <- sort readings, Just kind <- [kindOf (rdUse r)]])
+    , let kinds = nubOrd (NE.toList found)
+    , length kinds > 1
+    ]
+  where
+    kindOf :: Use -> Maybe Text
+    kindOf = \case
+        AsSupplier -> Just "a supplier"
+        AsFlow -> Just "a flow"
+        AsNumber -> Just "a number"
+        AsKeyOf _ -> Just "a key"
+        AsOwner _ -> Just "a key"
+        AsVariantOf _ -> Just "a key"
+        Shown -> Nothing
+
+-- | The cells of a column that cannot be read as it is. An empty one can: it blocks the variants that need it, and those alone.
+cellProblems :: Sheets -> Reading -> [Problem]
+cellProblems sheets (Reading name written use) = case M.lookup name (shTables sheets) of
+    Nothing -> []
+    Just table -> [Problem (tableFile name) (rowPlace name (tbShape table) (trName row) <> ": " <> why) | row <- tbRows table, Just why <- [against (cellText written (trCells row))]]
+  where
+    ColumnName column = written
+
+    against :: Text -> Maybe Text
+    against "" = case use of
+        AsOwner _ -> Just (column <> " is empty")
+        _ -> Nothing
+    against text = case use of
+        Shown -> Nothing
+        AsNumber
+            | Just _ <- readAmount text -> Nothing
+            | Just _ <- readAmount (T.replace "," "." text) -> says (text <> ": write " <> T.replace "," "." text)
+            | otherwise -> says (text <> ", which is not a number")
+        AsKeyOf table -> inTable table text
+        AsOwner table -> inTable table text
+        AsSupplier -> pointing text (\key -> if M.member (SupplierKey key) (shSuppliers sheets) then Nothing else Just "which suppliers.csv does not hold")
+        AsFlow -> pointing text (\key -> if M.member (FlowKey key) (shFlows sheets) then Nothing else Just "which flows.csv does not hold")
+        AsVariantOf recipe -> pointing text (\key -> if RowKey key `S.member` known then Nothing else Just (let RecipeName bought = recipe in "and " <> bought <> " has no such variant"))
+
+    says :: Text -> Maybe Text
+    says = Just . ((column <> " is ") <>)
+
+    inTable :: TableName -> Text -> Maybe Text
+    inTable table text
+        | RowKey text `S.member` known = Nothing
+        | otherwise = says (text <> ", which " <> csvName table <> " does not hold")
+
+    -- The rows the column names one of, gathered once for all its cells.
+    known :: Set RowKey
+    known = case use of
+        AsKeyOf table -> rowNames (M.lookup table (shTables sheets))
+        AsOwner table -> rowNames (M.lookup table (shTables sheets))
+        AsVariantOf recipe -> variantsOf sheets recipe
+        AsSupplier -> S.empty
+        AsFlow -> S.empty
+        AsNumber -> S.empty
+        Shown -> S.empty
+
+    pointing :: Text -> (Text -> Maybe Text) -> Maybe Text
+    pointing text missing = case readCell id text of
+        Left word -> says (word <> " without its reason: write " <> word <> ": and why")
+        Right (Points key) -> says . ((key <> ", ") <>) =<< missing key
+        Right (None _) -> Nothing
+        Right (Elsewhere _) -> Nothing
+
+rowNames :: Maybe Table -> Set RowKey
+rowNames = S.fromList . foldMap (map trName . tbRows)
+
+variantsOf :: Sheets -> RecipeName -> Set RowKey
+variantsOf sheets recipe = rowNames (M.lookup recipe (shRecipes sheets) >>= (`M.lookup` shTables sheets) . rcVariants)
+
+-- | The rows of @suppliers.csv@ that name a variant this model does not have.
+madeProblems :: Sheets -> [Problem]
+madeProblems sheets = [inFileAt "suppliers.csv" key why | (SupplierKey key, Made variant) <- M.toList (shSuppliers sheets), Just why <- [missing variant]]
+  where
+    missing :: Variant -> Maybe Text
+    missing (Variant recipe key)
+        | M.notMember recipe (shRecipes sheets) = Just (noRecipe recipe)
+        | key `S.member` variantsOf sheets recipe = Nothing
+        | otherwise = Just (let RecipeName name = recipe in name <> " has no variant " <> rowText key)

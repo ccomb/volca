@@ -57,6 +57,8 @@ failure = Failure . NE.singleton
 refusing :: [e] -> a -> Validation (NonEmpty e) a
 refusing problems a = maybe (Success a) Failure (NE.nonEmpty problems)
 
+infixl 1 `andThen`
+
 {- | A second check that needs what the first one found. It runs on a success
 only, so what it would have refused is not said beside the first failure: that
 is why it has a name of its own rather than being '>>='.

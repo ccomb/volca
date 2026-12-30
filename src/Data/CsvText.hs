@@ -17,6 +17,7 @@ module Data.CsvText (
     csvRows,
     setCells,
     withColumn,
+    withoutMark,
 ) where
 
 import Control.Monad (void)
@@ -55,16 +56,12 @@ data Cell = Cell
 -- | A text as a table, or why it is not one, in words for who wrote it.
 readCsv :: Text -> Either Text CsvText
 readCsv text = do
-    rows <- first refusal (parse (manyTill pRow eof) "" (dropMark text))
+    rows <- first refusal (parse (manyTill pRow eof) "" (withoutMark text))
     case rows of
         header : body
             | not (blank header) -> table header body
         _ -> Left "the file is empty"
   where
-    -- What a spreadsheet puts first to say the text is in UTF-8. It would read as part of the first column.
-    dropMark :: Text -> Text
-    dropMark t = fromMaybe t (T.stripPrefix "\xFEFF" t)
-
     refusal :: ParseErrorBundle Text Void -> Text
     refusal = T.strip . T.pack . parseErrorTextPretty . NE.head . bundleErrors
 
@@ -81,6 +78,10 @@ readCsv text = do
     cells :: Int -> Text
     cells 1 = "1 cell"
     cells n = shown n <> " cells"
+
+-- | A text without the mark a spreadsheet puts first to say it is in UTF-8, which would read as part of the first column.
+withoutMark :: Text -> Text
+withoutMark text = fromMaybe text (T.stripPrefix "\xFEFF" text)
 
 shown :: Int -> Text
 shown = T.pack . show
