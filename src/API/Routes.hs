@@ -2377,7 +2377,9 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 167: a process of several products, kept as its author wrote it, read
+(revision 168: the @writtenHere@ of a process, false when it was read from a
+file: @setProducts@ refuses such a process;
+revision 167: a process of several products, kept as its author wrote it, read
 whole by the bare identifier of its activity, the @wholeProcess@ of a process,
 which names the one it comes from and what it is shared by, the
 @treatsWaste@ of a process in a list, the @products@ and the @sharedBy@ of a
@@ -2797,7 +2799,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 167
+currentWireVersion = 168
 
 getVersion :: AppM Value
 getVersion = do
