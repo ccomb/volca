@@ -775,9 +775,31 @@ severalProductsTools = describe "a process of several products" $ do
     it "refuses set_products beside another change, before any form" $
         withFactory $ \env -> do
             let given = ("set_products", object (sharing (take 2 three) "price"))
-            refusedAs (`editing` [given, ("set_name", String "Refinery")]) env "setProducts goes alone"
-            refusedAs (\e -> toolAsking (InForm mempty) e "edit_exchanges" [("process_id", String writtenKey), given, ("add_inputs", toJSON [object ["provider" .= supplierPid]])]) env "setProducts goes alone"
-            refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "set_products" .= snd given]])]) env (writtenKey <> ": setProducts goes alone")
+            refusedAs (`editing` [given, ("set_name", String "Refinery")]) env "set_products goes alone"
+            refusedAs (\e -> toolAsking (InForm mempty) e "edit_exchanges" [("process_id", String writtenKey), given, ("add_inputs", toJSON [object ["provider" .= supplierPid]])]) env "set_products goes alone"
+            refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "set_products" .= snd given]])]) env (writtenKey <> ": set_products goes alone, in a call of edit_exchanges")
+
+    it "refuses one product shared, naming the argument as the tool spells it" $
+        withFactory $ \env -> do
+            let shared = sharing (take 1 three) "price"
+                said = "shared_by is for two products or more"
+            refusedAs (`creating` factory shared) env ("Sugar factory {FR}: " <> said)
+            refusedAs (`creating` factoryUsing (object ["provider" .= supplierPid]) shared) env ("Sugar factory {FR}: " <> said)
+            refusedAs (`editing` [("set_products", object shared)]) env said
+
+    it "refuses a mass per something else than the unit of its product" $
+        withWritableDb $ \empty -> withFactory $ \env ->
+            forM_ ["dry_mass", "wet_mass"] $ \field -> do
+                let perTonne = field .= object ["amount" .= (750 :: Double), "unit" .= ("kg" :: Text), "per" .= ("t" :: Text)]
+                    shared = sharing [made "white sugar" 1 (perTonne : sold 0.595), made "molasses" 0.253 (sold 0.182)] "price"
+                    said = "Error in $." <> toText field <> ": parsing Types.StatedAmount(StatedAmount) failed, unknown fields: [\"per\"]"
+                refusedAs (`creating` factory shared) empty said
+                refusedAs (`editing` [("set_products", object shared)]) env said
+
+    it "refuses a database named in an element of edits, which nobody would read" $
+        withFactory $ \env -> do
+            let seven = [object ["select" .= object ["kind" .= ("input" :: Text), "provider" .= supplierPid], "amount" .= (7 :: Double)]]
+            refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "database" .= ("another" :: Text), "set_amounts" .= seven]])]) env "unknown field database in an element of \"edits\""
 
     it "refuses a share under another key, in the words of the HTTP endpoint" $
         withWritableDb $ \env ->
@@ -806,6 +828,13 @@ severalProductsTools = describe "a process of several products" $ do
         withWritableDb $ \env -> do
             asked <- toolAsking (InForm mempty) env "create_activities" [("activities", toJSON [factoryUsing (object ["provider" .= supplierPid]) (sharing three "price")])]
             show asked `shouldContain` "Sugar factory (FR), making white sugar, molasses, dried pulp, shared by price"
+
+    it "is told to be read and corrected by its bare identifier, where the tools take it" $ do
+        let processIdOf name = [text | Just tool' <- [toolByName name], Just (String text) <- [field "inputSchema" tool' >>= field "properties" >>= field "process_id" >>= field "description"]]
+            bare = "Process ID (activityUUID_productUUID format, or the bare activityUUID of a process of several products)"
+        map processIdOf ["get_activity", "edit_exchanges", "get_impacts"] `shouldBe` [[bare], [bare], ["Process ID (activityUUID_productUUID format)"]]
+        instructions <- instructionsOf <$> handleInitialize Nothing initRequest
+        instructions `shouldSatisfy` maybe False ("or to read and correct a process of several products whole" `T.isInfixOf`)
 
     it "is described where it is created and where it is edited" $ do
         let schemaOf name = [schema | Just (Object o) <- [toolByName name], Just (Object schema) <- [KM.lookup "inputSchema" o]]

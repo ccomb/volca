@@ -597,7 +597,7 @@ aboutLines =
 
 workflowLines :: [Text]
 workflowLines =
-    [ "Workflow: list_databases → search_activities → get_activity, then get_impacts / get_inventory / get_contributing_flows / get_contributing_activities / aggregate. Process tools take a 'database' parameter and a 'process_id' (preferred format: activityUUID_productUUID; a bare activityUUID is accepted when the activity has a unique reference product)."
+    [ "Workflow: list_databases → search_activities → get_activity, then get_impacts / get_inventory / get_contributing_flows / get_contributing_activities / aggregate. Process tools take a 'database' parameter and a 'process_id' (preferred format: activityUUID_productUUID; a bare activityUUID is accepted when the activity has a unique reference product, or to read and correct a process of several products whole)."
     , "Use list_methods for the impact categories of the loaded method collections."
     , "When showing processes, scores, or contributions to a human, render the 'web_url' field as a clickable markdown link whenever it is present. If 'web_url' is absent (backend-only deployment), show the activity and product names and 'process_id' as plain text instead -- never invent a link."
     ]
@@ -1549,15 +1549,15 @@ missingOf dbManager shape args places = runExceptT $ do
         OneEdit -> do
             process <- requireText "process_id" ones
             request <- exchangeEditRequestOf ones
-            edits <- first (T.intercalate "\n") (toExchangeEdits request)
+            edits <- first toldByTool (toExchangeEdits request)
             pure ([CallElement Nothing (`processNamed` process) (editLines process request)], fmap fst <$> judgeActivities dbManager dbName ((process, edits) NE.:| []))
         ManyEdits -> do
             request <- activitiesRequestOf ones
-            edits <- first (T.intercalate "\n") (toActivityEdits request)
+            edits <- first toldByTool (toActivityEdits request)
             pure (zipWith (\n e -> CallElement (Just n) (`processNamed` aeProcessId e) (editLines (aeProcessId e) (aeEdit e))) [0 ..] (aqEdits request), fmap fst <$> judgeActivities dbManager dbName edits)
         NewProcesses -> do
             request <- activityWriteRequestOf ones
-            authored <- first (T.intercalate "\n") (toAuthoredActivities (awrActivities request))
+            authored <- first toldByTool (toAuthoredActivities (awrActivities request))
             pure (zipWith (\n ai -> CallElement (Just n) (const (newTitle ai)) (newLines ai)) [0 ..] (awrActivities request), fmap jwContext <$> judgeWrite dbManager dbName CreateActivities authored)
     newTitle :: ActivityInput -> Text
     newTitle ai = aiName ai <> " (" <> aiLocation ai <> ")" <> madeTitle (aiMakes ai)
@@ -3167,7 +3167,7 @@ callCreateActivities :: DatabaseManager -> Origin -> (Place -> AmountFrom) -> Re
 callCreateActivities dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     request <- except (activityWriteRequestOf args)
-    authored <- except (first (T.intercalate "\n") (toAuthoredActivitiesTyped (\n list i -> amountFrom (Place (Just n) (Added list) i)) (awrActivities request)))
+    authored <- except (first toldByTool (toAuthoredActivitiesTyped (\n list i -> amountFrom (Place (Just n) (Added list) i)) (awrActivities request)))
     report <- ExceptT (first refusalMessage <$> writeActivities dbManager dbName origin (statedFrom (awrNote request) (awrSource request)) CreateActivities authored)
     return $ toolSuccessJson rid (toJSON (writeReportToAPI report))
 
@@ -3190,6 +3190,14 @@ onlyKnown place known fields = case filter (`notElem` known) (map toText (KM.key
 
 argumentsOf :: Resource -> [Text]
 argumentsOf = map paramName . R.params
+
+-- | What the HTTP endpoint would refuse a writing call for, its fields named as the tools spell them.
+toldByTool :: [Text] -> Text
+toldByTool = spelt [("set_products", "setProducts"), ("shared_by", "sharedBy")] . T.intercalate "\n"
+
+-- | A refusal naming each argument by its snake-case name, where it named the field of the HTTP request.
+spelt :: [(Key, Key)] -> Text -> Text
+spelt names said = foldl' (\text (snake, camel) -> T.replace (toText camel) (toText snake) text) said names
 
 -- | One element of @activities@; the note and the source are the whole change's.
 activityInputOf :: KeyMap Value -> Either Text ActivityInput
@@ -3260,7 +3268,7 @@ callEditExchanges dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     processId <- except (requireText "process_id" args)
     request <- except (exchangeEditRequestOf args)
-    change <- except (first (T.intercalate "\n") (toProcessChangeTyped (\list i -> amountFrom (Place Nothing list i)) request))
+    change <- except (first toldByTool (toProcessChangeTyped (\list i -> amountFrom (Place Nothing list i)) request))
     let stated = statedFrom (eerNote request) (eerSource request)
     report <- ExceptT . fmap (first refusalMessage) $ case change of
         GivenProducts products -> setProducts dbManager dbName origin stated processId products
@@ -3275,7 +3283,7 @@ callEditActivities :: DatabaseManager -> Origin -> (Place -> AmountFrom) -> Requ
 callEditActivities dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     request <- except (activitiesRequestOf args)
-    edits <- except (first (T.intercalate "\n") (toActivityEditsTyped (\n list i -> amountFrom (Place (Just n) list i)) request))
+    edits <- except (first toldByTool (toActivityEditsTyped (\n list i -> amountFrom (Place (Just n) list i)) request))
     report <- ExceptT (first refusalMessage <$> editActivities dbManager dbName origin (statedFrom (aqNote request) (aqSource request)) edits)
     return $ toolSuccessJson rid (toJSON (activitiesReportToAPI report))
 
@@ -3291,7 +3299,11 @@ activityEdit :: KeyMap Value -> Either Text ActivityEditAPI
 activityEdit element
     | KM.member "note" element = Left "a note is given once, beside \"edits\", for the whole change"
     | KM.member "source" element = Left "a source is given once, beside \"edits\", for the whole change"
-    | otherwise = ActivityEditAPI <$> requireText "process_id" element <*> exchangeEditRequestOf element
+    | otherwise = do
+        processId <- requireText "process_id" element
+        when (KM.member "set_products" element) $ Left (processId <> ": set_products goes alone, in a call of edit_exchanges")
+        onlyKnown "an element of \"edits\"" (argumentsOf R.EditExchanges L.\\ ["database", "set_products", "note", "source"]) element
+        ActivityEditAPI processId <$> exchangeEditRequestOf element
 
 -- | A missing product given a supplier wherever the database asks for it.
 callSupplyMissing :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
@@ -3454,9 +3466,9 @@ editArguments names args = do
     request <- renamed names args
     pure (collection, request)
 
--- | Read these snake-case fields as the camel-case ones the HTTP endpoints read.
+-- | Read these snake-case fields as the camel-case ones the HTTP endpoints read, a refusal naming them as the call does.
 renamed :: (FromJSON r) => [(Key, Key)] -> KeyMap Value -> Either Text r
-renamed names args = first T.pack (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
+renamed names args = first (spelt names . T.pack) (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
 
 callUndoMethodEdit :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
 callUndoMethodEdit dbManager origin rid args = runTool rid $ do

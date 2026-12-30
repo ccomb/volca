@@ -1490,6 +1490,10 @@ pProcessId =
         Required
         "Process ID (activityUUID_productUUID format)"
 
+-- | 'pProcessId', for a tool that reads or corrects a process of several products whole.
+pProcessIdOrWhole :: Param
+pProcessIdOrWhole = pProcessId{paramDesc = "Process ID (activityUUID_productUUID format, or the bare activityUUID of a process of several products)"}
+
 pMethodId :: Param
 pMethodId = Param "method_id" "string" Required "Impact category UUID; over MCP its name or short key ('cch') too, as list_methods gives them"
 
@@ -1733,7 +1737,7 @@ params r = case r of
         ]
     GetActivity ->
         [ pDatabase
-        , pProcessId
+        , pProcessIdOrWhole
         , Param "exchange_type" "string" Optional "\"technosphere\" (products, inputs), \"biosphere\" (emissions, resources), \"waste\" (residuals sent to treatment) or \"all\" (default)"
         , Param "is_input" "boolean" Optional "True: inputs only; false: outputs only; omitted: both. Combines with exchange_type."
         , Param "flow" "string" Optional "Flow name or synonym, read as search_flows does: every word, case-blind, any order, punctuation optional"
@@ -2083,7 +2087,7 @@ params r = case r of
         ]
     EditExchanges ->
         [ pDatabase
-        , pProcessId
+        , pProcessIdOrWhole
         , Param "remove" "array" Optional "Lines to drop, each by the selector get_activity gives with verbose: {kind, provider|flow, location?}; kind \"input\" or \"waste\" with the supplier's process_id (or flow id and location for a line naming no supplier), or \"biosphere\" with the flow id."
         , Param "set_amounts" "array" Optional "Lines to restate: {select: {kind, provider|flow, location?}, amount, spread?, removeSpread?}. spread replaces the line's distribution, removeSpread: true drops it, neither keeps it scaled to the new amount. amount left out (or null) when you do not know it: the user is asked for it."
         , Param "add_inputs" "array" Optional "Consumed products to add: {provider, amount, unit?, comment?, spread?}, provider being the supplier process; the flow follows from it. amount left out (or null) when you do not know it: the user is asked for it."
@@ -2119,7 +2123,7 @@ params r = case r of
         ]
     EditActivities ->
         [ pDatabase
-        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, set_comments, remove_parameters), each as edit_exchanges reads it."
+        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, set_comments, remove_parameters), each as edit_exchanges reads it, process_id included."
         , Param "note" "string" Optional "Why, in a sentence, for every process edited. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

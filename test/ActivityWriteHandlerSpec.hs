@@ -1029,6 +1029,7 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
 
     let oneForm = "state productName, productAmount and productUnit, or products"
         bare name = made name 1 []
+        perTonne = object ["amount" .= (750 :: Double), "unit" .= ("kg" :: Text), "per" .= ("t" :: Text)]
         refusals =
             [ ("neither one product nor several", [], "Error in $.activities[0]: " <> oneForm)
             , ("what it is shared by, and no product", ["sharedBy" .= ("price" :: Text)], "Error in $.activities[0]: " <> oneForm)
@@ -1047,6 +1048,8 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
             , ("an amount that is no number", sharing [sugar, object ["name" .= ("molasses" :: Text), "amount" .= ("much" :: Text), "unit" .= ("kg" :: Text)]] "price", "Error in $.activities[0].products[1].amount: ")
             , ("a price with no unit", sharing [sugar, made "molasses" 0.253 ["price" .= object ["amount" .= (0.182 :: Double)]]] "price", "Error in $.activities[0].products[1].price: ")
             , ("a mass under a name nobody reads", sharing [sugar, made "molasses" 0.253 ["mass" .= object ["amount" .= (1 :: Double), "unit" .= ("kg" :: Text)]]] "price", "Error in $.activities[0].products[1]: ")
+            , ("a dry mass per something else than the unit of its product", sharing [sugar, made "molasses" 0.253 ["price" .= sold 0.182, "dryMass" .= perTonne]] "price", "Error in $.activities[0].products[1].dryMass: ")
+            , ("a wet mass per something else than the unit of its product", sharing [sugar, made "molasses" 0.253 ["price" .= sold 0.182, "wetMass" .= perTonne]] "price", "Error in $.activities[0].products[1].wetMass: ")
             , ("a key nobody knows", sharing [sugar, molasses] "energy", "Error in $.activities[0].sharedBy: ")
             ]
     forM_ refusals $ \(what, makes, told) ->

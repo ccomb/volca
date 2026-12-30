@@ -12,9 +12,10 @@ import Control.Lens ((%~), (&), (.~), (?~), (^.))
 import Control.Monad (when)
 import Data.Aeson
 import qualified Data.Aeson.KeyMap as KM
-import Data.Aeson.Types (Parser)
+import Data.Aeson.Types (Parser, explicitParseFieldMaybe)
 import Data.Bifunctor (bimap, first)
 import Data.Either (fromLeft, partitionEithers)
+import Data.Foldable (traverse_)
 import qualified Data.HashMap.Strict.InsOrd as InsOrdHashMap
 import Data.Indexing (repeated)
 import Data.JournalFile (Source)
@@ -163,8 +164,12 @@ data ProductInput = ProductInput
     deriving (Generic)
     deriving (ToJSON) via (Stripped ProductInput)
 
+-- | A mass is read closed too, here alone: one stated per tonne would count as per unit of the product.
 instance FromJSON ProductInput where
-    parseJSON = parseClosed
+    parseJSON value = parseClosed value <* withObject "a product" (\o -> traverse_ (mass o) ["wetMass", "dryMass"]) value
+      where
+        mass :: Object -> Key -> Parser (Maybe StatedAmount)
+        mass = explicitParseFieldMaybe parseClosed
 
 instance ToSchema ProductInput where
     declareNamedSchema _ =
