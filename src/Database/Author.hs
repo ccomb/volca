@@ -117,6 +117,9 @@ module Database.Author (
     authoredProductUUID,
     authoredBioFlowUUID,
     isAuthoredBioFlow,
+    IdentityWords (..),
+    identityOf,
+    spelledBy,
 ) where
 
 import Control.Applicative ((<|>))
@@ -627,7 +630,7 @@ validateOne ctx (WithIdentity a recorded) =
     produced :: StatedProduct -> Maybe Produced
     produced (StatedProduct p share) = do
         (unit, label) <- lookupUnit (unitsHere ctx) (apUnit p)
-        pure Produced{pdStated = p, pdShare = share, pdRef = identityOf ctx a recorded p label, pdUnit = unit, pdUnitName = label}
+        pure Produced{pdStated = p, pdShare = share, pdRef = identityOf ctx (wordsOf a p label) recorded, pdUnit = unit, pdUnitName = label}
 
     priced :: StatedProduct -> Maybe Produced
     priced one = either (const Nothing) (\perUnit -> produced one{spProduct = perUnit}) (pricedPerUnit cfg (spProduct one))
@@ -869,7 +872,7 @@ withProducts given recorded named stated = do
     heldBy :: AuthorContext -> AuthoredActivity -> Activity -> AuthoredProduct -> AuthoredProduct
     heldBy ctx authored act p = fromMaybe p $ do
         (_, label) <- lookupUnit (unitsHere ctx) (apUnit p)
-        line <- find ((== prProduct (identityOf ctx authored recorded p label)) . exchangeFlowId) (productLines act)
+        line <- find ((== prProduct (identityOf ctx (wordsOf authored p label) recorded)) . exchangeFlowId) (productLines act)
         let held = productOnLine (acDb ctx) line
         pure p{apPrice = apPrice p <|> apPrice held, apWetMass = apWetMass p <|> apWetMass held, apDryMass = apDryMass p <|> apDryMass held}
 
@@ -2460,33 +2463,56 @@ withStatedUnits stated given = foldl' record given stated
              in ctx{acDb = db{dbUnits = M.insert (unitId minted) minted (dbUnits db)}}
         | otherwise = ctx
 
-{- | The identity of a product of an authored activity, its unit resolved to the
-row named @label@.
-
-Each spelling of that unit, in the table or among the database's rows, mints
-an identity the product may already have: a recorded one when it is among
-them, else one the database already holds, so a process restated under
-another spelling of its unit is the process already there, else the one the
-row's own name mints.
+{- | The words a process takes its identity from: its name, its place and its
+product, with the name of the unit row the product's unit resolves to
+('lookupUnit'), not the unit as it was typed.
 -}
-identityOf :: AuthorContext -> AuthoredActivity -> Maybe (NonEmpty ProcessRef) -> AuthoredProduct -> Text -> ProcessRef
-identityOf ctx a recorded p label =
-    fromMaybe (keyFor label) (find (`elem` possible) (maybe [] toList recorded) <|> find held possible)
+data IdentityWords = IdentityWords
+    { iwProcess :: !Text
+    , iwPlace :: !Text
+    , iwProduct :: !Text
+    , iwUnit :: !Text
+    }
+    deriving (Eq, Show)
+
+{- | The identity a process has by its words.
+
+Each spelling of its unit, in the table or among the database's rows, mints
+an identity it may already have: a recorded one when it is among them, else one
+the database already holds, so a process restated under another spelling of its
+unit is the process already there, else the one the row's own name mints.
+-}
+identityOf :: AuthorContext -> IdentityWords -> Maybe (NonEmpty ProcessRef) -> ProcessRef
+identityOf ctx named recorded =
+    fromMaybe own (find (`elem` possible) (maybe [] toList recorded) <|> find held possible)
+  where
+    possible :: NonEmpty ProcessRef
+    possible@(own :| _) = everySpelling ctx named
+
+    held :: ProcessRef -> Bool
+    held key = M.member (productKey key) (dbProcessIdLookup (acDb ctx))
+
+-- | Whether some spelling of its unit gives a process this identity.
+spelledBy :: AuthorContext -> IdentityWords -> ProcessRef -> Bool
+spelledBy ctx named ref = ref `elem` everySpelling ctx named
+
+-- | What a process mints under each spelling of its unit, the unit row's own name first.
+everySpelling :: AuthorContext -> IdentityWords -> NonEmpty ProcessRef
+everySpelling ctx named =
+    keyFor <$> iwUnit named :| nub (filter (\unit -> unit /= iwUnit named && sameUnit cfg (iwUnit named) unit) spellings)
   where
     cfg :: UnitConfig
     cfg = acUnitConfig ctx
 
     keyFor :: Text -> ProcessRef
-    keyFor unit = ProcessRef (authoredActivityUUID (aaName a) (aaLocation a)) (authoredProductUUID (apName p) unit)
-
-    possible :: [ProcessRef]
-    possible = map keyFor (nub (label : filter (sameUnit cfg label) spellings))
+    keyFor unit = ProcessRef (authoredActivityUUID (iwProcess named) (iwPlace named)) (authoredProductUUID (iwProduct named) unit)
 
     spellings :: [Text]
     spellings = M.keys (ucUnits cfg) <> [key | u <- M.elems (dbUnits (acDb ctx)), key <- [unitName u, unitSymbol u], not (T.null (T.strip key))]
 
-    held :: ProcessRef -> Bool
-    held key = M.member (productKey key) (dbProcessIdLookup (acDb ctx))
+-- | The words of one product of an activity an author stated, its unit resolved to the row named @label@.
+wordsOf :: AuthoredActivity -> AuthoredProduct -> Text -> IdentityWords
+wordsOf a p label = IdentityWords{iwProcess = aaName a, iwPlace = aaLocation a, iwProduct = apName p, iwUnit = label}
 
 -- | A unit row an author's statement brings in, keyed on the table's spelling of it.
 mintedUnit :: Text -> Unit
