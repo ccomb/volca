@@ -624,7 +624,9 @@ data DatabaseSetupInfo = DatabaseSetupInfo
     , dsiCrossDBLinks :: !Int
     -- ^ Links resolved via dependencies
     , dsiUnresolvedLinks :: !Int
-    -- ^ Still unresolved
+    -- ^ Still unresolved, which keeps the database from being finalized
+    , dsiLostSuppliers :: !Int
+    -- ^ Bought from a supplier that was recorded and is gone, which refuses the scores that need it and nothing else
     , dsiMissingSuppliers :: ![MissingSupplier]
     -- ^ Top missing suppliers
     , dsiDependencies :: ![DependencyChoice]
@@ -4672,7 +4674,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
                     , sdBlocks = dbBlocks cachedDb
                     , sdRecipes = dbRecipes cachedDb
                     , sdConfig = config
-                    , sdMissingProducts = []
+                    , sdMissingProducts = stagedMissingProducts (dbBlocks cachedDb) (toSimpleDatabase cachedDb) (dbLinkingStats cachedDb)
                     , sdSelectedDeps = dbDependsOn cachedDb
                     , sdCrossDBLinks = dbCrossDBLinks cachedDb
                     , sdLinkingStats = dbLinkingStats cachedDb
@@ -5602,18 +5604,23 @@ data LinkCounts = LinkCounts
     {- ^ Demands a dependency answered, never the links made
     ('Loader.countAnsweredDemands').
     -}
+    , lcLostSuppliers :: !Int
+    {- ^ Demands whose supplier was recorded and that no database holds any more
+    ('Loader.lostDemands'). Writing the recipes again repairs them, which takes
+    an open database: they keep none from opening, and refuse the scores.
+    -}
     }
 
 -- | Inputs resolved inside the database itself.
 lcInternalLinks :: LinkCounts -> Int
 lcInternalLinks lc = max 0 (lcTotalInputs lc - lcUnlinked lc)
 
-{- | Inputs no link, internal or cross-DB, resolves. The subtraction needs no
-floor: 'Loader.countAnsweredDemands' answers demands, and it reads the same
-inputs 'Loader.countUnlinkedExchanges' counts, so it can never exceed them.
+{- | Inputs no link, internal or cross-DB, resolves, a supplier that is gone
+apart. Links are counted by site, so one of a waste sent from the site of a
+lost supplier can count as its answer: hence the floor.
 -}
 lcUnresolvedLinks :: LinkCounts -> Int
-lcUnresolvedLinks lc = lcUnlinked lc - lcCrossDBLinks lc
+lcUnresolvedLinks lc = max 0 (lcUnlinked lc - lcCrossDBLinks lc - lcLostSuppliers lc)
 
 {- | A staged database's config on the dependencies it was linked within,
 which finalizing keeps: settled or not, those are the ones it needs.
@@ -5629,6 +5636,7 @@ stagedLinkCounts staged =
         , lcTotalInputs = Loader.countTotalTechInputs sdb
         , lcUnlinked = Loader.countUnlinkedExchanges sdb
         , lcCrossDBLinks = Loader.countAnsweredDemands sdb (Loader.cdlLinks (sdLinkingStats staged))
+        , lcLostSuppliers = length (Loader.lostDemandsInPreparation (sdBlocks staged) (sdSimpleDB staged) (sdLinkingStats staged))
         }
   where
     sdb :: SimpleDatabase
@@ -5650,6 +5658,7 @@ loadedLinkCounts db =
         , lcTotalInputs = Loader.countTotalTechInputs sdb
         , lcUnlinked = Loader.countUnlinkedExchanges sdb
         , lcCrossDBLinks = Loader.countAnsweredDemands sdb (dbCrossDBLinks db)
+        , lcLostSuppliers = length (Loader.lostDemands db)
         }
   where
     sdb :: SimpleDatabase
@@ -5810,6 +5819,7 @@ setupInfoFrom SetupSource{..} =
         , dsiInternalLinks = lcInternalLinks ssCounts
         , dsiCrossDBLinks = lcCrossDBLinks ssCounts
         , dsiUnresolvedLinks = lcUnresolvedLinks ssCounts
+        , dsiLostSuppliers = lcLostSuppliers ssCounts
         , -- The ten worst products, every activity and reason each was refused
           -- for: capping the rows instead would drop the later activities of the
           -- last product, which is the collapse this list exists to avoid.

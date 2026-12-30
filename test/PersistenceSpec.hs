@@ -48,8 +48,9 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
-import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
+import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), ResolvedInsert, SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 import Database.Crate (CarriedOriginal (..), Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), WorkOrigin (..), openPackage, packageWork, saveCarried, saveWork, workCarries)
+import Database.Cutoffs (ChainRefusal (..))
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
     DeleteOutcome (..),
@@ -84,6 +85,7 @@ import Database.Edit (
  )
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..))
 import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), Stated (..), journalPath, journalStamp, noteFrom, noteText, nothingStated, readJournal, writeAppliedStamp)
+import Database.Line (Quantity (..), productLine)
 import Database.Loader (matrixCacheFile)
 import Database.Manager (
     CachePolicy (..),
@@ -117,13 +119,15 @@ import Database.Manager (
     unloadDatabase,
     workPackage,
  )
+import Database.Rebuild (insertActivities)
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), getDatabaseUploadsDir, metaVersion, readUploadMeta, writeUploadMeta)
-import RecipeFixture (heldModel, keysOf, withModel)
+import Impact (checkSolution)
+import RecipeFixture (background, chainRecipes, farmRef, fixtureUnits, heatRef, heldModel, inserted, keysOf, modelDb, unitIdOf, withModel, withModelBeside)
 import Service (noExclusions)
 import SharedSolver (CrossDBSolution (..), SharedSolver, computeInventoryMatrixWithDepsCached, createSharedSolver)
-import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt, withinTolerance)
+import TestHelpers (casNumber, heldOpen, logOf, mkActivity, modelDividingBy, techInput, withDataDirAt, withinTolerance)
 import Types (
     Activity (..),
     AllocationProperty (..),
@@ -144,6 +148,7 @@ import Types (
     Medium (..),
     Modification (..),
     NamedSubcompartment (..),
+    Permission (..),
     ProcessRef (..),
     Reading (..),
     ReferenceConvention (..),
@@ -156,6 +161,7 @@ import Types (
     Unit (..),
     dbActivityCount,
     exchanges,
+    findProcessId,
     flowCasIn,
     noDates,
     noDocumentation,
@@ -1365,10 +1371,47 @@ spec = describe "persisting an edit" $ do
 
         it "says on its settings page that a supplier of its model is gone, and searches none by name" $
             withModel $ \manager -> do
-                (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
-                missing <- either (fail . show) (pure . dsiMissingSuppliers) =<< getDatabaseSetupInfo manager "model"
+                withoutBackground manager
+                missing <- dsiMissingSuppliers <$> setupOf manager "model"
                 Set.fromList (map (\row -> (msReason row, msDetail row, msSupplierActivity row)) missing) `shouldBe` Set.singleton ("supplier_lost", Just "background", Nothing)
                 sum [msCount row | row <- missing, msProductName row == "electricity"] `shouldBe` 1
+
+        -- Four lines buy from the background: the heat of the ginning is at zero, and asks for nothing.
+        describe "once a supplier of the model is gone" $ do
+            it "opens, says how many it lost, and refuses the score of what bought from them" $
+                withModel $ \manager -> do
+                    withoutBackground manager
+                    (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+                    info <- setupOf manager "model"
+                    (dsiIsLoaded info, dsiIsReady info, dsiLostSuppliers info, dsiUnresolvedLinks info) `shouldBe` (True, True, 4, 0)
+                    refusalOf manager "model" farmRef `shouldReturn` Just (ReachesCutoffs 1 ["compost"])
+
+            it "still names them on its settings page, opened from its cache" $
+                withModel $ \manager -> do
+                    readFromFiles manager "model"
+                    withoutBackground manager
+                    (void <$> finalizeDatabase manager "model") `shouldReturn` Right ()
+                    unloadDatabase manager "model" `shouldReturn` Right ()
+                    info <- setupOf manager "model"
+                    (dsiIsLoaded info, dsiIsReady info, dsiLostSuppliers info) `shouldBe` (False, True, 4)
+                    [msCount row | row <- dsiMissingSuppliers info, msReason row == "supplier_lost"] `shouldBe` [1, 1, 1, 1]
+
+            it "stays closed for an input written by hand that nothing supplies" $
+                withModelBeside background (modelDb chainRecipes >>= insertActivities fixtureUnits [dryer]) $ \manager -> do
+                    withoutBackground manager
+                    info <- setupOf manager "model"
+                    (dsiIsReady info, dsiLostSuppliers info, dsiUnresolvedLinks info) `shouldBe` (False, 4, 1)
+                    (void <$> finalizeDatabase manager "model") `shouldReturn` Left "Cannot finalize: 1 unresolved inputs. Add dependencies to resolve them first."
+
+            it "stays closed while several databases answer for the supplier it recorded" $
+                withModel $ \manager -> do
+                    forM_ ["release-1", "release-2"] $ \release -> do
+                        (void <$> copyDatabase manager "background" release) `shouldReturn` Right ()
+                        (void <$> addDependencyToStaged manager (DependencyEdit "model" release)) `shouldReturn` Right ()
+                    withoutBackground manager
+                    info <- setupOf manager "model"
+                    (dsiLostSuppliers info, dsiUnresolvedLinks info) `shouldBe` (0, 4)
+                    (void <$> finalizeDatabase manager "model") `shouldReturn` Left "Cannot finalize: 4 unresolved inputs. Add dependencies to resolve them first."
 
     describe "a database created with no dependency" $ do
         it "keeps a process of emissions alone across a restart, and stays with none" $
@@ -2098,6 +2141,29 @@ holdsModelOf db wanted = do
     dbRecipes db `shouldBe` dbRecipes wanted
     keysOf db `shouldBe` keysOf wanted
     Set.fromList (dbCrossDBLinks db) `shouldBe` Set.fromList (dbCrossDBLinks wanted)
+
+-- | Take the database the model buys from out of its dependencies, on its settings page.
+withoutBackground :: DatabaseManager -> Expectation
+withoutBackground manager = (void <$> removeDependencyFromStaged manager (DependencyEdit "model" "background")) `shouldReturn` Right ()
+
+setupOf :: DatabaseManager -> Text -> IO DatabaseSetupInfo
+setupOf manager name = getDatabaseSetupInfo manager name >>= either (fail . show) pure
+
+-- | Why the score of a process is refused, when it is.
+refusalOf :: DatabaseManager -> Text -> ProcessRef -> IO (Maybe ChainRefusal)
+refusalOf manager name ref = do
+    loaded <- readTVarIO (dmLoadedDbs manager) >>= maybe (fail (T.unpack name <> " is not loaded")) pure . M.lookup name
+    units <- getMergedUnitConfig manager
+    pid <- maybe (fail "no such process") pure (findProcessId (ldDatabase loaded) (prActivity ref) (prProduct ref))
+    solution <- computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) (ldDatabase loaded) name (ldSharedSolver loaded) pid >>= either (fail . T.unpack) pure
+    either Just (const Nothing) <$> checkSolution manager SeeDetailedScores solution
+
+-- | A process its author wrote, burning a heat that the background sells and naming no supplier for it.
+dryer :: ResolvedInsert
+dryer = inserted ref (mkActivity "Dryer" [productLine ReferenceProduct ref (Quantity 1 (unitIdOf "kg") Nothing), techInput (prProduct heatRef) 1])
+  where
+    ref :: ProcessRef
+    ref = ProcessRef (UUID.fromWords64 25 0) (UUID.fromWords64 125 0)
 
 -- | Have a database be one its files are read for.
 readFromFiles :: DatabaseManager -> Text -> IO ()

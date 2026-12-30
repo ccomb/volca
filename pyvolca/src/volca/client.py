@@ -2767,7 +2767,9 @@ class Client:
         """Setup status of a staged or loaded database (``DatabaseSetupInfo``).
 
         Key fields: ``isReady`` (can it be finalized/loaded), ``missingSuppliers``
-        and ``unresolvedLinks`` (unmet cross-database links), ``dependencies``
+        and ``unresolvedLinks`` (unmet cross-database links), ``lostSuppliers``
+        (inputs whose supplier was recorded and is gone: they refuse a score,
+        and keep no database from being ready; wire revision 168), ``dependencies``
         (declared deps), ``dataPath`` / ``availablePaths`` (the selected data
         file and the alternatives, see :meth:`set_data_path`), ``completeness``,
         and ``supplierAmbiguities``: the inputs several activities of one
