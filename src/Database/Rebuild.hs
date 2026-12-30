@@ -31,6 +31,8 @@ module Database.Rebuild (
     -- * The process model
     AdoptedFlows (..),
     RecipesWritten (..),
+    changesFrom,
+    withChanges,
     applyRecipes,
     withAdopted,
     identityWords,
@@ -67,7 +69,7 @@ import Database.MatrixBuild (
     collectBioFlowOrder,
  )
 import Database.Recipe (Blocking, Described (..), described)
-import Database.RecipeFile (FileName, RecipeName, RowKey, Variant, bookTexts, readBook)
+import Database.RecipeFile (FileName, Variant, bookTexts, byRecipe, readBook)
 import Types (
     Activity (..),
     BiosphereFlow (..),
@@ -383,14 +385,23 @@ data RecipesWritten = RecipesWritten
     { rwFiles :: !(M.Map FileName (Maybe Text))
     -- ^ The files this write changed, 'Nothing' for one it removed.
     , rwFlows :: !AdoptedFlows
-    , rwMade :: !(M.Map RecipeName (M.Map RowKey ProcessRef))
-    -- ^ Every variant made once this is written, not those it adds.
+    , rwMade :: !(M.Map Variant (Maybe ProcessRef))
+    -- ^ The variants this write made, or gave another process, 'Nothing' for one it no longer makes. The others stay.
     }
     deriving (Eq, Show)
 
+-- | What has to be written to go from one to the other, 'Nothing' for what leaves.
+changesFrom :: (Ord k, Eq v) => M.Map k v -> M.Map k v -> M.Map k (Maybe v)
+changesFrom before after = M.union (M.map Just (M.differenceWith unlessSame after before)) (Nothing <$ M.difference before after)
+  where
+    unlessSame new old = if new == old then Nothing else Just new
+
+withChanges :: (Ord k) => M.Map k (Maybe v) -> M.Map k v -> M.Map k v
+withChanges changes before = M.mapMaybe id (M.union changes (M.map Just before))
+
 -- | Two writes as one: applying it gives what applying the first, then the second, gives.
 instance Semigroup RecipesWritten where
-    a <> b = RecipesWritten{rwFiles = M.union (rwFiles b) (rwFiles a), rwFlows = rwFlows a <> rwFlows b, rwMade = rwMade b}
+    a <> b = RecipesWritten{rwFiles = M.union (rwFiles b) (rwFiles a), rwFlows = rwFlows a <> rwFlows b, rwMade = M.union (rwMade b) (rwMade a)}
 
 {- | Put a written model in the database of the context, and compute its
 processes. Refused when the files mean nothing, when a variant that is made
@@ -400,14 +411,14 @@ not asked here ('Database.RecipeFile.judge').
 -}
 applyRecipes :: AuthorContext -> RecipesWritten -> Either Text Database
 applyRecipes ctx written = do
-    book <- first (T.intercalate "; " . NE.toList) (readBook files)
-    let recipes = Recipes{rsBook = book, rsMade = rwMade written}
+    book <- first (T.intercalate "; " . NE.toList) (readBook (withChanges (rwFiles written) (bookTexts (rsBook held))))
+    let recipes = Recipes{rsBook = book, rsMade = byRecipe (withChanges (rwMade written) (M.fromList (madeVariants held)))}
     case misnamed ctx{acDb = db} recipes of
         [] -> rebuildFromActivities (acUnitConfig ctx) db (writtenOf (acDb ctx)){wrRecipes = recipes}
         reasons@(_ : _) -> Left (T.intercalate "; " reasons)
   where
-    files :: M.Map FileName Text
-    files = M.mapMaybe id (M.union (rwFiles written) (M.map Just (bookTexts (rsBook (dbRecipes (acDb ctx))))))
+    held :: Recipes
+    held = dbRecipes (acDb ctx)
 
     db :: Database
     db = withAdopted (rwFlows written) (acDb ctx)

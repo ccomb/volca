@@ -46,7 +46,7 @@ import Database.Author
 import Database.Block (askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
 import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
-import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), identityWords, withAdopted)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), changesFrom, identityWords, withAdopted)
 import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import qualified Search.BM25 as BM25
@@ -269,7 +269,7 @@ weighing given filled =
         { weRefusals = judge book <> confused <> undone <> stillBought
         , wePlan =
             RecipePlan
-                { plWritten = if M.null filesChanged && madeAfter == rsMade kept then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeAfter}
+                { plWritten = if M.null filesChanged && M.null madeChanged then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeChanged}
                 , plReport =
                     RecipesReport
                         { rtFiles = bookTexts book
@@ -297,11 +297,7 @@ weighing given filled =
     book = fiBook filled
 
     filesChanged :: Map FileName (Maybe Text)
-    filesChanged = M.union (M.map Just (M.filterWithKey (\name text -> M.lookup name before /= Just text) after)) (Nothing <$ M.difference before after)
-      where
-        before, after :: Map FileName Text
-        before = bookTexts (rsBook kept)
-        after = bookTexts book
+    filesChanged = changesFrom (bookTexts (rsBook kept)) (bookTexts book)
 
     named :: Map Variant (Either (NonEmpty Blocking) Named)
     named = namesOf (contextOf given book) kept book
@@ -349,8 +345,8 @@ weighing given filled =
     ready :: Map Variant ProcessRef
     ready = M.map gpProcess (gnReady generated)
 
-    madeAfter :: Map RecipeName (Map RowKey ProcessRef)
-    madeAfter = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- M.toList ready]
+    madeChanged :: Map Variant (Maybe ProcessRef)
+    madeChanged = changesFrom keptVariants ready
 
     productsMade :: [TechnosphereFlow]
     productsMade = [naProduct one | Right one <- M.elems (M.intersection named ready), tfId (naProduct one) `M.notMember` dbTechFlows db]

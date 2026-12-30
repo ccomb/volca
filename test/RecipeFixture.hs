@@ -73,7 +73,7 @@ module RecipeFixture (
 
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Monad (void)
-import Data.Bifunctor (first)
+import Data.Bifunctor (first, second)
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
@@ -595,11 +595,11 @@ judgedIn db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = fixtureUnits}
 
 -- | The model written into a database that knows nothing yet.
 firstWrite :: RecipesWritten
-firstWrite = (rewriting chainFiles){rwFlows = adopted}
+firstWrite = (rewriting chainFiles){rwFlows = adopted, rwMade = M.fromList (map (second Just) mintedMade)}
 
--- | The model written again with these files, the same variants made.
+-- | The model written again with these files, which makes and removes nothing.
 rewriting :: M.Map FileName Text -> RecipesWritten
-rewriting files = RecipesWritten{rwFiles = M.map Just files, rwFlows = mempty, rwMade = rsMade (madeOf chainFiles mintedMade)}
+rewriting files = RecipesWritten{rwFiles = M.map Just files, rwFlows = mempty, rwMade = M.empty}
 
 -- | The farm recipe under another file name, and one variant more.
 renamedWrite :: RecipesWritten
@@ -615,7 +615,7 @@ renamedWrite =
         , rwFlows = mempty
         , rwMade =
             M.fromList
-                [ ("growing", M.fromList [(key, minted "farm" key) | key <- ["IN organic", "TR conventional"]])
-                , ("ginning", M.fromList [(key, minted "ginning" key) | key <- ["IN organic", "TR conventional"]])
-                ]
+                ( (Variant "ginning" "TR conventional", Just (minted "ginning" "TR conventional"))
+                    : concat [[(Variant "farm" key, Nothing), (Variant "growing" key, Just (minted "farm" key))] | key <- ["IN organic", "TR conventional"]]
+                )
         }
