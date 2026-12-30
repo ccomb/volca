@@ -2552,8 +2552,8 @@ class WholeProcess(FromJson):
 @dataclass
 class RecipeVariant(FromJson):
     """One row of the table a recipe of a process model computes a process from:
-    ``recipe`` is the name of its file without ``.toml``, ``variant`` the first
-    cell of the row."""
+    ``recipe`` is the name of its file without ``.toml``, ``variant`` the cell
+    of the row in the column called like its table."""
 
     recipe: str
     variant: str

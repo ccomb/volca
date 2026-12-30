@@ -43,6 +43,7 @@ module API.Resources (
 import Data.List (find)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Database.RecipeFile (reservedHeader)
 import Groups (maxGroups)
 import Impact.Substances (substancesNamed)
 import MonteCarlo (largestExactInteger, maxIterations)
@@ -1443,10 +1444,11 @@ description r = case r of
               \another recipe), [[wastes]] (supplier: its treatment), [[emissions]] and \
               \[[resources]] (flow). supplier and flow name the column holding a row of \
               \suppliers.csv or flows.csv, never the row itself.\n\
-              \suppliers.csv: these nine columns; give database and id (process_id of \
+              \suppliers.csv: every column above; give database and id (process_id of \
               \search_activities), or process, place, product and unit as the database \
-              \writes them. flows.csv: \
-              \flows,name,compartment,subcompartment,unit,cas,id,new; new holds the \
+              \writes them. flows.csv: "
+            , reservedHeader "flows"
+            , "; new holds the \
               \reason to create a flow, only when none has that name.\n\
               \A figure you do not know: leave the cell empty, never invent it. It blocks \
               \only the rows that read it: blocked says what is missing, and is no \

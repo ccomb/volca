@@ -4179,7 +4179,9 @@ class Client:
             model["blocked"]  # [{"reason": "bakery.csv, south: power is empty", "variants": [...]}]
 
         The other keys are those of :meth:`write_recipes`, for a write of
-        these same files now. A database without a model answers no file.
+        these same files now, but ``made`` is empty: ``ready`` names what a
+        write would make, by recipe and variant. A database without a model
+        answers no file.
         Needs wire revision 169.
         """
         self._require_wire(169, "get_recipes", engine_hint="0.22.0")

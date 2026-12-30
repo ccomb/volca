@@ -23,7 +23,7 @@ import qualified API.Resources as R
 import ActivityWriteHandlerSpec (sent)
 import Database.Edit (copyDatabase)
 import Database.Manager (DatabaseManager (dmLoadedDbs))
-import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..))
+import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), reservedHeader)
 import FlowFactorsSpec (envOf)
 import ReadOnlySpec (isToolError, toolText)
 import RecipeFixture
@@ -116,6 +116,7 @@ spec = describe "a process model over HTTP" $ do
                 told <- calling manager Nothing "write_recipes" ["files" .= M.fromList R.exampleModel]
                 (KM.lookup "blocked" told, fmap variantIn <$> (KM.lookup "made" told >>= parseMaybe parseJSON)) `shouldBe` (Just (toJSON ([] :: [Value])), Just [Just ("bread", "north"), Just ("bread", "south")])
                 mapM_ ((R.description R.WriteRecipes `shouldSatisfy`) . T.isInfixOf . snd) R.exampleModel
+                mapM_ ((R.description R.WriteRecipes `shouldSatisfy`) . T.isInfixOf . reservedHeader) ["suppliers", "flows"]
 
         it "gives the address of the pages of what it made, and leaves out the files it was just sent" $
             withEmptyModel $ \manager -> do

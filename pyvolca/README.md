@@ -1593,7 +1593,9 @@ a family of processes from::
     model["blocked"]  # [{"reason": "bakery.csv, south: power is empty", "variants": [...]}]
 
 The other keys are those of `write_recipes`, for a write of
-these same files now. A database without a model answers no file.
+these same files now, but ``made`` is empty: ``ready`` names what a
+write would make, by recipe and variant. A database without a model
+answers no file.
 Needs wire revision 169.
 
 ##### `Client.get_score_contributing_activities(process_id: str, collection: str, scoring_set: str, score: str, *, limit: int | None = None) -> ContributingActivities`
@@ -5210,8 +5212,8 @@ A method a response scores: its ``id``, ``name`` and ``unit``.
 ### `RecipeVariant`
 
 One row of the table a recipe of a process model computes a process from:
-``recipe`` is the name of its file without ``.toml``, ``variant`` the first
-cell of the row.
+``recipe`` is the name of its file without ``.toml``, ``variant`` the cell
+of the row in the column called like its table.
 
 | Field | Type | Default |
 |-------|------|---------|
