@@ -195,13 +195,13 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                 (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args) ++ "/exchanges")
                 (daFile args)
         Database (DbRecipesGet at differing) -> do
-            requireEngineWire mgr rc 168 "recipes get"
+            requireEngineWire mgr rc 169 "recipes get"
             kept <- apiGet mgr rc (recipesPath at) >>= orStop . (>>= modelFiles)
             when (M.null kept) $ orStop (Left (T.unpack (dfDb at) ++ " has no process model"))
             fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
             output fmt jp (Right (object ["database" .= dfDb at, "folder" .= dfFolder at, "files" .= [name | FileName name <- M.keys kept]]))
         Database (DbRecipesWrite at note) -> do
-            requireEngineWire mgr rc 168 "recipes write"
+            requireEngineWire mgr rc 169 "recipes write"
             files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
             answer <- apiPost mgr rc (recipesPath at) (object ["files" .= files, "note" .= note]) >>= orStop
             kept <- orStop (modelFiles answer)

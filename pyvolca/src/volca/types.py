@@ -1947,7 +1947,7 @@ class ClaimKind(_StrEnum):
     as EcoSpold 1 writes it.
     ``RECORDED``: the supplier that was found and recorded, by its
     identifier and the database it was found in; the line buys from that one
-    or from nothing (wire revision 168).
+    or from nothing (wire revision 169).
     """
 
     PRODUCT = "ClaimByProduct"
@@ -2625,7 +2625,7 @@ class ActivityDetail:
     made_by: RecipeVariant | None = None
     """What the database's process model computes the process from: it is
     corrected in the files of the model. ``None`` on a process written or read
-    from files, and against an engine older than wire revision 168."""
+    from files, and against an engine older than wire revision 169."""
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
