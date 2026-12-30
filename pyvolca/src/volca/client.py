@@ -2172,7 +2172,7 @@ class Client:
         Returns the
         ``RelinkResponse`` dict (``{"dbName", "unresolvedBefore",
         "unresolvedAfter", "crossDBLinks", "dependsOn"}``). Since wire revision
-        168 it also says what became of the suppliers a process model recorded,
+        169 it also says what became of the suppliers a process model recorded,
         by the key of their row: ``kept``, those the mapping names and does not
         move, being found by their identifier alone; ``elsewhere``, those found
         in another database than the one recorded
@@ -2777,7 +2777,7 @@ class Client:
         Key fields: ``isReady`` (can it be finalized/loaded), ``missingSuppliers``
         and ``unresolvedLinks`` (unmet cross-database links), ``lostSuppliers``
         (inputs whose supplier was recorded and is gone: they refuse a score,
-        and keep no database from being ready; wire revision 168), ``dependencies``
+        and keep no database from being ready; wire revision 169), ``dependencies``
         (declared deps), ``dataPath`` / ``availablePaths`` (the selected data
         file and the alternatives, see :meth:`set_data_path`), ``completeness``,
         and ``supplierAmbiguities``: the inputs several activities of one
@@ -4154,7 +4154,7 @@ class Client:
 
         Every exchange of the flow goes to the flow of the same name, medium
         and unit the database files there; one must exist, and only
-        one. Needs wire revision 147. From wire revision 168, ``modelMoved``
+        one. Needs wire revision 147. From wire revision 169, ``modelMoved``
         counts those of the processes a process model computes, whose files
         name that flow since.
 

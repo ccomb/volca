@@ -1947,7 +1947,7 @@ class ClaimKind(_StrEnum):
     as EcoSpold 1 writes it.
     ``RECORDED``: the supplier that was found and recorded, by its
     identifier and the database it was found in; the line buys from that one
-    or from nothing (wire revision 168).
+    or from nothing (wire revision 169).
     """
 
     PRODUCT = "ClaimByProduct"
