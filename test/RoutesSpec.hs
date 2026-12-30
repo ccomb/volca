@@ -15,6 +15,7 @@ module RoutesSpec (spec) where
 import Control.Concurrent (threadDelay)
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Control.Exception (SomeException, bracket, try)
+import Control.Monad ((>=>))
 import Data.Aeson (Value (..), decode, object, toJSON, (.=))
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KM
@@ -272,7 +273,7 @@ wholeProcessSpec = describe "a process of several products" $ do
     refusedBy manager tool args = do
         answer <- callTool anonymous manager [] Nothing Nothing noRequestId tool (KM.fromList (("database", String "kitchen") : args))
         pure $ case (at ["result", "isError"] answer, at ["result", "content"] answer) of
-            (Just (Bool True), Just (Array said)) -> T.concat <$> traverse (\part -> at ["text"] part >>= textOf) (toList said)
+            (Just (Bool True), Just (Array said)) -> T.concat <$> traverse (at ["text"] >=> textOf) (toList said)
             _ -> Nothing
 
     textOf :: Value -> Maybe T.Text

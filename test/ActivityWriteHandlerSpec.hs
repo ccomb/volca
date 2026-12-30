@@ -40,7 +40,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, packageDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
-import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
+import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 
 import API.MCP (callTool, noRequestId)
 import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, getActivityInfo)
@@ -74,7 +74,7 @@ import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Data.JournalFile (Author (..), journalPath, noOrigin, sourceFrom)
 import Database (buildDatabaseWithMatrices)
 import Database.Crate (Opened (..), openPackage, saveWork)
-import Database.Edit (WriteVerb (..), editActivities, refusalMessage, writeActivities)
+import Database.Edit (FlowsReport (..), WriteVerb (..), editActivities, editFlows, refusalMessage, writeActivities)
 import Database.Journal (Change (..), Entry (..), JournalOp (..), nothingStated, readJournal, replayJournal)
 import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, authorContext, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (DatabaseFormat (..), extractArchiveFile)
@@ -89,6 +89,7 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
+    Block (..),
     BuildInputs (..),
     Compartment (..),
     Database (..),
@@ -103,6 +104,7 @@ import Types (
     LocationSource (..),
     Medium (..),
     Modification (..),
+    NamedSubcompartment (..),
     Price (..),
     QualityRating (..),
     Reading (..),
@@ -658,6 +660,20 @@ severalProductsSpec = describe "correcting a process of several products" $ do
             replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
             held env >>= sameProcesses replayed
 
+    it "files elsewhere a flow of the whole process, and replays it" $
+        withFactoryIn riverFixture $ \env -> do
+            correcting env factoryKey [AddExchange AuthoredBio{abFlow = FlowById waterId, abDirection = Resource, abAmount = 0.5, abUnit = Nothing, abComment = Nothing, abSpread = Nothing} FromCall] `shouldReturn` Right ()
+            filed <- editFlows (aeDbManager env) "authored" noOrigin nothingStated [SetSubcompartment waterId (NamedSubcompartment "in river")]
+            fmap frSubcompartmentSet (first refusalMessage filed) `shouldBe` Right [waterId]
+            after <- held env
+            let flowsOf act = [(bioFlowId ex, bioAmount ex) | ex@BiosphereExchange{} <- exchanges act]
+            map (flowsOf . blWhole) (M.elems (dbBlocks after)) `shouldBe` [[(co2Id, 0.0679), (riverWaterId, 0.5)]]
+            journal <- recorded env
+            untouched <- riverFixture
+            ctx <- authorContext (aeDbManager env) untouched
+            replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
+            sameProcesses replayed after
+
     it "tells the line and the process in the history, as of any process" $
         withFactory $ \env -> do
             correcting env factoryKey [moreMilk] `shouldReturn` Right ()
@@ -682,6 +698,7 @@ severalProductsSpec = describe "correcting a process of several products" $ do
     forM_
         [ ("an amount of one product", sugar, [moreMilk], ofSugar)
         , ("a price of one product", molasses, [priced "molasses" (Just (StatedAmount "EUR" 0.2))], ofMolasses)
+        , ("a comment of one product", sugar, [SetComment milk (Just "page 9")], ofSugar)
         , ("a text sent with a line of one product", sugar, [description, moreMilk], ofSugar)
         , ("a formula", factoryKey, [SetFormula milk (Just "2 * 3")], noFormula)
         , ("a formula sent to one product", sugar, [SetFormula milk (Just "2 * 3")], noFormula)
@@ -696,6 +713,11 @@ severalProductsSpec = describe "correcting a process of several products" $ do
             it ("refuses " <> what <> ", and writes nothing") $
                 withFactory $
                     \env -> refusedFor env (correcting env target edits) `shouldReturn` Left why
+
+    it "refuses a mass taken away from a process shared by mass, and writes nothing" $
+        withFactoryMaking (SharedByProperty DryMass ((\p -> p{apDryMass = Just (StatedAmount "kg" (apAmount p))}) . perKilogram <$> threeMade)) buildFixture $ \env ->
+            refusedFor env (correcting env factoryKey [SetProperty DryMass (authoredProductUUID "molasses" "kg") Nothing])
+                `shouldReturn` Left "molasses has no dry mass"
 
     it "answers 400 to an edit of the lines of one product" $
         withFactory $ \env -> do
@@ -727,13 +749,33 @@ severalMade = writtenFactory (SharedByProperty Price (perKilogram <$> threeMade)
 
 -- | The writable database, with a factory of three products that uses milk.
 withFactory :: (AppEnv -> IO ()) -> IO ()
-withFactory act = withWritableDb $ \env -> do
+withFactory = withFactoryIn buildFixture
+
+withFactoryIn :: IO Database -> (AppEnv -> IO ()) -> IO ()
+withFactoryIn = withFactoryMaking (SharedByProperty Price (perKilogram <$> threeMade))
+
+withFactoryMaking :: AuthoredProducts -> IO Database -> (AppEnv -> IO ()) -> IO ()
+withFactoryMaking products build act = withDb build uploadedConfig $ \env -> do
     let using =
             [ AuthoredTechInput{atiProvider = supplierPid, atiAmount = 6.67, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing}
             , AuthoredBio{abFlow = FlowById co2Id, abDirection = Emission, abAmount = 0.0679, abUnit = Nothing, abComment = Nothing, abSpread = Nothing}
             ]
-    written <- writeActivities (aeDbManager env) "authored" noOrigin nothingStated CreateActivities [severalMade{aaExchanges = map (`AuthoredLine` FromCall) using}]
+    written <- writeActivities (aeDbManager env) "authored" noOrigin nothingStated CreateActivities [(writtenFactory products){aaExchanges = map (`AuthoredLine` FromCall) using}]
     either (fail . T.unpack . refusalMessage) (const (act env)) written
+
+-- | The database, knowing water drawn from nowhere said and water drawn from a river.
+riverFixture :: IO Database
+riverFixture = knowing <$> buildFixture
+  where
+    knowing :: Database -> Database
+    knowing db = db{dbBioFlows = M.union (M.fromList [(waterId, water waterId Nothing), (riverWaterId, water riverWaterId (Just "in river"))]) (dbBioFlows db)}
+
+    water :: UUID -> Maybe Text -> BiosphereFlow
+    water flowId place = co2Flow{bfId = flowId, bfName = "Water", bfCAS = CasAbsent, bfCompartment = Just (Compartment NaturalResource place)}
+
+waterId, riverWaterId :: UUID
+waterId = mkUUID 5
+riverWaterId = mkUUID 6
 
 documentingSpec :: Spec
 documentingSpec = describe "documenting the changes made to a database" $ do
