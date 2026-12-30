@@ -40,10 +40,13 @@ revision only matter to a client that opted out of that check with
 ``VOLCA_SKIP_COMPAT_CHECK``; they stay for that case."""
 
 KNOWN_WIRE = 167
-"""The newest wire revision this pyvolca understands (revision 167 reads
-a process of several products whole by the bare identifier of its activity,
-names it on the process of each of its products, and says in a list which
-process treats a waste, in fields this client does not read yet;
+"""The newest wire revision this pyvolca understands (revision 167 let
+a process state every product it makes, which ``ActivityInput.products`` sends,
+and be given others, which ``set_products()`` asks; it reads a process of
+several products whole by the bare identifier of its activity, names it on the
+process of each of its products, which ``ActivityDetail.whole_process`` reads,
+and says in a list which process treats a waste, which
+``Activity.treats_waste`` reads;
 revision 166 let a
 database be created with its first processes, and lists the places the engine
 knows, neither of which this client asks for;

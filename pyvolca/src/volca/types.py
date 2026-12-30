@@ -1524,6 +1524,10 @@ class Activity(FromJson):
     showing fewer rows than that knows it is showing part of a block and not
     the whole of it. Both are ``None`` against an engine older than wire
     revision 21.
+
+    ``treats_waste`` says that the process takes in a waste to treat it, where
+    the others make a product. It is ``None`` when the database does not hold
+    the process, and against an engine older than wire revision 167.
     """
 
     process_id: str
@@ -1537,6 +1541,7 @@ class Activity(FromJson):
     mass_allocation_percent: float | None = None
     block: str | None = None
     block_products: int | None = None
+    treats_waste: bool | None = None
 
 
 @dataclass
@@ -2516,6 +2521,22 @@ class Parameter:
 
 
 @dataclass
+class WholeProcess(FromJson):
+    """The process of several products, kept as it was written, that a process
+    comes from or is itself.
+
+    ``process_id`` reads it with :meth:`Client.get_activity`, its amounts for
+    all its products together, and :meth:`Client.edit_exchanges` corrects its
+    lines there; a score is asked of the process of one of its products.
+    ``shared_by`` is what its amounts are shared by between them: ``"price"``,
+    ``"wet mass"``, ``"dry mass"`` or ``"shares"``.
+    """
+
+    process_id: str
+    shared_by: str
+
+
+@dataclass
 class ActivityDetail:
     """Typed wrapper around the JSON returned by GET /activity/{pid}.
 
@@ -2575,6 +2596,9 @@ class ActivityDetail:
     (``"inventoryValues.precision"``), each ``"2.5"`` or ``"not applicable"``;
     a criterion not rated is absent. Empty against an engine older than wire
     revision 153."""
+    whole_process: WholeProcess | None = None
+    """Set on a process of several products and on the process of each of them,
+    ``None`` on any other and against an engine older than wire revision 167."""
 
     @classmethod
     def from_json(cls, d: dict) -> "ActivityDetail":
@@ -2600,6 +2624,7 @@ class ActivityDetail:
             documentation=[DocSection.from_json(x) for x in pfa.get("documentation", [])],
             edition=Edition.from_json(pfa.get("edition")),
             quality_rating=dict(pfa.get("qualityRating") or {}),
+            whole_process=WholeProcess.from_json(pfa["wholeProcess"]) if pfa.get("wholeProcess") else None,
         )
 
     @property
@@ -4013,6 +4038,55 @@ class WasteOutput:
 
 
 @dataclass(frozen=True)
+class Price:
+    """The price of a product: ``amount`` in the currency ``unit`` (``"EUR"``),
+    for one ``per`` of the product, or for one of the unit it is counted in."""
+
+    amount: float
+    unit: str
+    per: str | None = None
+
+    def to_wire(self) -> dict:
+        return _drop_none({"amount": self.amount, "unit": self.unit, "per": self.per})
+
+
+@dataclass(frozen=True)
+class Product:
+    """One product of a process of several: the ``amount`` the whole inventory
+    makes of it, and what the process can be shared by.
+
+    ``wet_mass`` and ``dry_mass`` are those of one unit of the product, as
+    ``(0.59, "kg")``. ``share`` is a percentage, and counts only in a process
+    shared by ``"shares"``.
+    """
+
+    name: str
+    amount: float
+    unit: str
+    price: Price | None = None
+    wet_mass: tuple[float, str] | None = None
+    dry_mass: tuple[float, str] | None = None
+    share: float | None = None
+
+    def to_wire(self) -> dict:
+        return _drop_none(
+            {
+                "name": self.name,
+                "amount": self.amount,
+                "unit": self.unit,
+                "price": self.price.to_wire() if self.price else None,
+                "wetMass": _measured(self.wet_mass),
+                "dryMass": _measured(self.dry_mass),
+                "share": self.share,
+            }
+        )
+
+
+def _measured(quantity: tuple[float, str] | None) -> dict | None:
+    return None if quantity is None else {"amount": quantity[0], "unit": quantity[1]}
+
+
+@dataclass(frozen=True)
 class ActivityInput:
     """An activity as you write it: the body of :meth:`Client.create_activities`.
 
@@ -4020,17 +4094,21 @@ class ActivityInput:
     something on a supplier link cannot be sent on an emission.
 
     You do not choose the ``process_id``. The engine mints it from the name,
-    the location, and the product name and unit, which is what makes writing
-    the same activity twice a correction of one row rather than two. One
-    reference product per activity: coproducts and allocation are not supported
-    yet, and this type does not pretend they are.
+    the location, and the name and unit of each product, which is what makes
+    writing the same activity twice a correction of one row rather than two.
+
+    What it makes is stated in one form or the other: ``product_name``,
+    ``product_amount`` and ``product_unit`` for one product, or ``products``
+    for all of them, with the lines for the whole process, never divided, and
+    ``shared_by`` naming what the engine shares them by. Both forms, or
+    neither, raise ``ValueError``.
     """
 
     name: str
     location: str
-    product_name: str
-    product_amount: float
-    product_unit: str
+    product_name: str | None = None
+    product_amount: float | None = None
+    product_unit: str | None = None
     description: list[str] = field(default_factory=list)
     inputs: list[TechInput] = field(default_factory=list)
     biosphere: list[BioExchange] = field(default_factory=list)
@@ -4052,8 +4130,26 @@ class ActivityInput:
     ``dataConnections.representativeness``, each rated ``"1.0"`` to ``"4.0"``
     by halves or ``"5.0"``, the last three ``"not applicable"`` too. Needs
     wire revision 153."""
+    products: Sequence[Product] = ()
+    """Every product it makes, in place of the three fields of one product.
+    Needs wire revision 167."""
+    shared_by: str | None = None
+    """What a process of several products is shared by between them:
+    ``"price"``, ``"wet mass"``, ``"dry mass"`` or ``"shares"``."""
+
+    def __post_init__(self) -> None:
+        one = [value is not None for value in (self.product_name, self.product_amount, self.product_unit)]
+        if any(one) if self.products else not all(one):
+            raise ValueError(
+                f"ActivityInput({self.name!r}): state product_name, product_amount and product_unit, or products, one form and not both"
+            )
 
     def to_wire(self) -> dict:
+        makes = (
+            {"products": [p.to_wire() for p in self.products]}
+            if self.products
+            else {"productName": self.product_name, "productAmount": self.product_amount, "productUnit": self.product_unit}
+        )
         entries = {
             "documentation": _entries(self.documentation),
             "classifications": _entries(self.classifications),
@@ -4066,9 +4162,8 @@ class ActivityInput:
             "name": self.name,
             "location": self.location,
             "description": list(self.description),
-            "productName": self.product_name,
-            "productAmount": self.product_amount,
-            "productUnit": self.product_unit,
+            **makes,
+            **({} if self.shared_by is None else {"sharedBy": self.shared_by}),
             "inputs": [i.to_wire() for i in self.inputs],
             "biosphere": [b.to_wire() for b in self.biosphere],
             "wasteOutputs": [w.to_wire() for w in self.waste_outputs],

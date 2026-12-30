@@ -203,7 +203,7 @@ parseMade :: Object -> Parser MadeInput
 parseMade o
     | stated "products" == alone = fail "state productName, productAmount and productUnit, or products"
     | not alone = Makes <$> (ProductsInput <$> o .: "products" <*> o .:? "sharedBy")
-    | otherwise = made <$> o .: "productName" <*> o .: "productAmount" <*> o .: "productUnit" <*> o .:? "sharedBy"
+    | otherwise = madeOne <$> o .: "productName" <*> o .: "productAmount" <*> o .: "productUnit" <*> o .:? "sharedBy"
   where
     stated :: Key -> Bool
     stated field = maybe False (/= Null) (KM.lookup field o)
@@ -211,9 +211,9 @@ parseMade o
     alone :: Bool
     alone = any stated ["productName", "productAmount", "productUnit"]
 
-    -- One product and a key to share it by: kept together, for the refusal that says why they are not.
-    made :: Text -> Double -> Text -> Maybe BlockKey -> MadeInput
-    made name amount unit = maybe (MakesOne name amount unit) (Makes . ProductsInput [ProductInput name amount unit Nothing Nothing Nothing Nothing] . Just)
+-- | One product by its name, amount and unit. With a key to share it by, both are kept, for the refusal that says why they do not go together.
+madeOne :: Text -> Double -> Text -> Maybe BlockKey -> MadeInput
+madeOne name amount unit = maybe (MakesOne name amount unit) (Makes . ProductsInput [ProductInput name amount unit Nothing Nothing Nothing Nothing] . Just)
 
 -- | Nameless, so that its fields are read where they are written: in the process.
 instance ToSchema MadeInput where
@@ -814,8 +814,12 @@ toExchangeEdits = toExchangeEditsTyped (\_ _ -> FromCall)
 data ProcessChange = GivenProducts AuthoredProducts | ChangedLines [ExchangeEdit]
 
 toProcessChange :: ExchangeEditRequest -> Either [Text] ProcessChange
-toProcessChange req = case eerSetProducts req of
-    Nothing -> ChangedLines <$> toExchangeEdits req
+toProcessChange = toProcessChangeTyped (\_ _ -> FromCall)
+
+-- | 'toProcessChange', told who gave each amount, as 'toExchangeEditsTyped' is.
+toProcessChangeTyped :: (AmountList -> Int -> AmountFrom) -> ExchangeEditRequest -> Either [Text] ProcessChange
+toProcessChangeTyped amountFrom req = case eerSetProducts req of
+    Nothing -> ChangedLines <$> toExchangeEditsTyped amountFrom req
     Just made -> case toExchangeEdits req{eerSetProducts = Nothing} of
         Right [] -> GivenProducts <$> toAuthoredProducts made
         Right (_ : _) -> Left [productsAlone]

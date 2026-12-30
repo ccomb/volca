@@ -131,6 +131,7 @@ knownDivergences =
     , ("edit_exchanges", "set_name")
     , ("edit_exchanges", "set_parameters")
     , ("edit_exchanges", "set_prices")
+    , ("edit_exchanges", "set_products")
     , ("edit_exchanges", "set_dry_masses")
     , ("edit_exchanges", "set_wet_masses")
     , ("edit_exchanges", "set_documentation")

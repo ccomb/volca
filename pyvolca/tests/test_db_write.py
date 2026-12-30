@@ -17,11 +17,15 @@ import pytest
 
 from volca.client import Client, VolcaError
 from volca.types import (
+    Activity,
+    ActivityDetail,
     ActivityEdit,
     ActivityInput,
     BioDirection,
     BioExchange,
     ExchangeSelector,
+    Price,
+    Product,
     SetAmount,
     SetComment,
     SetFormula,
@@ -31,6 +35,7 @@ from volca.types import (
     SetPrice,
     TechInput,
     Uncertainty,
+    WholeProcess,
 )
 
 # The tests that name a wire speak to an engine at the wire their feature needs,
@@ -761,6 +766,146 @@ class TestReplaceActivity:
         with pytest.raises(VolcaError, match="wire revision >= 140"):
             client.replace_activity("a_b", _cheese(inputs=[TechInput(provider="act_prod", amount=8.0, spread=lognormal)]))
         session.put.assert_not_called()
+
+
+def _factory(**overrides) -> ActivityInput:
+    """A sugar factory: its three products and what it takes in, for the whole."""
+    fields = {
+        "name": "Sugar factory",
+        "location": "FR",
+        "products": [
+            Product("white sugar", 1.0, "kg", price=Price(0.595, "EUR", per="kg"), wet_mass=(1.0, "kg")),
+            Product("molasses", 0.253, "kg", price=Price(0.182, "EUR"), dry_mass=(0.75, "kg")),
+            Product("dried pulp", 0.373, "kg", price=Price(0.136, "EUR")),
+        ],
+        "shared_by": "price",
+        "inputs": [TechInput(provider="act_prod", amount=6.67)],
+    }
+    fields.update(overrides)
+    return ActivityInput(**fields)
+
+
+class TestSeveralProducts:
+    def test_a_process_is_written_with_its_products_and_what_shares_it(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=167)
+        answer = {
+            "written": ["f_s", "f_m", "f_p"],
+            "wholeProcesses": [{"processId": "f", "products": ["f_s", "f_m", "f_p"]}],
+            "transient": False,
+            "warnings": [],
+        }
+        _ok(session, answer)
+        assert client.create_activities(_factory()) == answer
+        [sent] = session.post.call_args[1]["json"]["activities"]
+        assert sent == {
+            "name": "Sugar factory",
+            "location": "FR",
+            "description": [],
+            "products": [
+                {
+                    "name": "white sugar",
+                    "amount": 1.0,
+                    "unit": "kg",
+                    "price": {"amount": 0.595, "unit": "EUR", "per": "kg"},
+                    "wetMass": {"amount": 1.0, "unit": "kg"},
+                },
+                {
+                    "name": "molasses",
+                    "amount": 0.253,
+                    "unit": "kg",
+                    "price": {"amount": 0.182, "unit": "EUR"},
+                    "dryMass": {"amount": 0.75, "unit": "kg"},
+                },
+                {"name": "dried pulp", "amount": 0.373, "unit": "kg", "price": {"amount": 0.136, "unit": "EUR"}},
+            ],
+            "sharedBy": "price",
+            "inputs": [{"provider": "act_prod", "amount": 6.67}],
+            "biosphere": [],
+            "wasteOutputs": [],
+        }
+
+    def test_a_process_of_one_product_sends_what_it_always_did(self):
+        assert _cheese().to_wire() == {
+            "name": "cheese, at dairy",
+            "location": "FR",
+            "description": [],
+            "productName": "cheese",
+            "productAmount": 1.0,
+            "productUnit": "kg",
+            "inputs": [{"provider": "act_prod", "amount": 8.0}],
+            "biosphere": [],
+            "wasteOutputs": [],
+        }
+
+    @pytest.mark.parametrize(
+        "made",
+        [
+            {"products": [Product("cheese", 1.0, "kg")]},
+            {"product_name": None, "product_amount": None, "product_unit": None},
+            {"product_unit": None},
+        ],
+    )
+    def test_what_a_process_makes_is_stated_in_one_form(self, made):
+        with pytest.raises(ValueError, match="product_name, product_amount and product_unit, or products"):
+            _cheese(**made)
+
+    def test_a_key_beside_one_product_is_sent_for_the_engine_to_refuse(self):
+        assert _cheese(shared_by="price").to_wire()["sharedBy"] == "price"
+
+    def test_products_are_given_to_a_process_already_there(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=167)
+        answer = {"products": ["f_s", "f_m"], "added": 0, "transient": False, "warnings": []}
+        _ok(session, answer)
+        products = [Product("white sugar", 1.0, "kg", share=80.0), Product("molasses", 0.253, "kg", share=20.0)]
+        assert client.set_products("f", products, "shares", note="As the report shares it") == answer
+        assert session.post.call_args[0][0].endswith("/api/v1/db/testdb/activity/f/exchanges")
+        assert session.post.call_args[1]["json"] == {
+            "setProducts": {
+                "products": [
+                    {"name": "white sugar", "amount": 1.0, "unit": "kg", "share": 80.0},
+                    {"name": "molasses", "amount": 0.253, "unit": "kg", "share": 20.0},
+                ],
+                "sharedBy": "shares",
+            },
+            "note": "As the report shares it",
+        }
+
+    def test_one_product_left_names_no_key(self, mocked_client):
+        client, session = mocked_client
+        _version_ok(session, wire=167)
+        _ok(session, {"products": ["f_s"]})
+        client.set_products("f", [Product("white sugar", 1.0, "kg")])
+        assert session.post.call_args[1]["json"] == {"setProducts": {"products": [{"name": "white sugar", "amount": 1.0, "unit": "kg"}]}}
+
+    @pytest.mark.parametrize(
+        "ask",
+        [
+            lambda client: client.create_activities(_factory()),
+            lambda client: client.create_activities(_cheese(shared_by="price")),
+            lambda client: client.replace_activity("f", _factory()),
+            lambda client: client.set_products("f", [Product("white sugar", 1.0, "kg")]),
+        ],
+    )
+    def test_products_never_sent_to_an_engine_that_ignores_them(self, mocked_client, ask):
+        client, session = mocked_client
+        _version_ok(session, wire=166)
+        with pytest.raises(VolcaError, match=r"wire revision >= 167.*0\.22\.0"):
+            ask(client)
+        session.post.assert_not_called()
+        session.put.assert_not_called()
+
+    def test_a_process_says_which_whole_it_comes_from(self):
+        read = {"processId": "f_s", "activityName": "Sugar factory", "location": "FR", "unit": "kg"}
+        whole = ActivityDetail.from_json({"activity": {**read, "wholeProcess": {"processId": "f", "sharedBy": "price"}}})
+        assert whole.whole_process == WholeProcess(process_id="f", shared_by="price")
+        assert ActivityDetail.from_json({"activity": read}).whole_process is None
+
+    def test_a_listed_process_says_whether_it_treats_a_waste(self):
+        row = {"processId": "t_w", "activityName": "landfill", "location": "FR", "productName": "waste", "productAmount": 1.0, "productUnit": "kg"}
+        assert Activity.from_json({**row, "treatsWaste": True}).treats_waste is True
+        assert Activity.from_json(row).treats_waste is None
 
 
 class TestAuthoringInputTypes:

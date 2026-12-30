@@ -758,8 +758,8 @@ Args:
 Write new activities into a database that can hold them.
 
 Each activity's ``process_id`` is minted by the engine from its name,
-its location, and its product name and unit (you do not choose it),
-and comes back in ``written``. Writing the same activity twice is therefore
+its location, and the name and unit of its product (you do not choose
+it), and comes back in ``written``. Writing the same activity twice is therefore
 a conflict, not a second row; use `replace_activity` to correct
 one that is already there.
 
@@ -771,7 +771,12 @@ A batch is judged as a whole. If anything is wrong the engine reports
 every complaint at once and writes nothing, so a ten-line inventory is
 fixed in one round trip.
 
-Returns ``{"written": [process_id], "transient": bool, "warnings": [...]}``.
+Returns ``{"written": [process_id], "wholeProcesses": [...],
+"transient": bool, "warnings": [...]}``. A process of several products
+is kept whole and read as one process per product: ``written`` lists
+each of them, and ``wholeProcesses`` says which come together, as
+``{"processId": ..., "products": [process_id]}`` whose ``processId``
+is what reads and corrects the whole (wire revision 167).
 ``transient`` is true when the edit lives in memory only; ``warnings``
 carries what the engine wants you to know but would not refuse over
 (a brand-new biosphere flow no method characterizes yet, for one).
@@ -1052,9 +1057,14 @@ carry back its classification, synonyms, parameters, pedigree or
 coproducts anyway. Here you name only the lines that change, and
 everything else stays as it was.
 
+The lines of a process of several products are corrected on the whole,
+named by its bare identifier, as `ActivityDetail.whole_process`
+gives it.
+
 Only the inventory side is addressable. The reference product and any
 coproduct carry the activity's identity and its allocation, so no
-selector reaches them. Their price alone can change: ``set_prices``
+selector reaches them: `set_products` changes what a process
+makes. Their price alone can change here: ``set_prices``
 names each product by its flow id, and ``pricesSet`` counts the
 products priced. A price is what the ``"price"`` allocation key of
 `derive_database` divides a process of several products by.
@@ -2288,6 +2298,30 @@ recording the change, and the factor's value before and after.
 
 Set to ``value`` every factor ``match`` reaches, refused as `scale_method_factors` is.
 
+##### `Client.set_products(process_id: str, products: Sequence[Product], shared_by: str | None = None, *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+
+Give a process every product it makes from now on, or another way to
+share it between them.
+
+``process_id`` is the process of any of its products, or the bare
+identifier of a process of several. ``products`` replaces those it
+makes: one left out is no longer made, and a price or a mass left out
+of one it already made stays as it was. ``shared_by`` is ``"price"``,
+``"wet mass"``, ``"dry mass"`` or ``"shares"``, for two products or
+more::
+
+    client.set_products(
+        "a",
+        [Product("white sugar", 1.0, "kg", share=86), Product("molasses", 0.25, "kg", share=14)],
+        "shares",
+    )
+
+Answers as `edit_exchanges` does, ``products`` naming the
+process of each product, in the order given. Needs wire revision 167.
+
+``note`` says why and ``source`` where the figures come from, as in
+`edit_exchanges`.
+
 ##### `Client.set_release(release: dict | None, db_name: str | None = None) -> dict | None`
 
 Declare which published database an uploaded database is.
@@ -2715,6 +2749,10 @@ showing fewer rows than that knows it is showing part of a block and not
 the whole of it. Both are ``None`` against an engine older than wire
 revision 21.
 
+``treats_waste`` says that the process takes in a waste to treat it, where
+the others make a product. It is ``None`` when the database does not hold
+the process, and against an engine older than wire revision 167.
+
 | Field | Type | Default |
 |-------|------|---------|
 | `process_id` | `str` | _required_ |
@@ -2728,6 +2766,7 @@ revision 21.
 | `mass_allocation_percent` | `float \| None` | None |
 | `block` | `str \| None` | None |
 | `block_products` | `int \| None` | None |
+| `treats_waste` | `bool \| None` | None |
 
 ### `ActivityComparison`
 
@@ -2823,6 +2862,7 @@ licence keeps the amounts to itself).
 | `documentation` | `list[DocSection]` | list() |
 | `edition` | `Edition` | Edition() |
 | `quality_rating` | `dict[str, str]` | dict() |
+| `whole_process` | `WholeProcess \| None` | None |
 
 #### Properties
 
@@ -3187,18 +3227,22 @@ The inventory is three lists rather than one, so a field that means
 something on a supplier link cannot be sent on an emission.
 
 You do not choose the ``process_id``. The engine mints it from the name,
-the location, and the product name and unit, which is what makes writing
-the same activity twice a correction of one row rather than two. One
-reference product per activity: coproducts and allocation are not supported
-yet, and this type does not pretend they are.
+the location, and the name and unit of each product, which is what makes
+writing the same activity twice a correction of one row rather than two.
+
+What it makes is stated in one form or the other: ``product_name``,
+``product_amount`` and ``product_unit`` for one product, or ``products``
+for all of them, with the lines for the whole process, never divided, and
+``shared_by`` naming what the engine shares them by. Both forms, or
+neither, raise ``ValueError``.
 
 | Field | Type | Default |
 |-------|------|---------|
 | `name` | `str` | _required_ |
 | `location` | `str` | _required_ |
-| `product_name` | `str` | _required_ |
-| `product_amount` | `float` | _required_ |
-| `product_unit` | `str` | _required_ |
+| `product_name` | `str \| None` | None |
+| `product_amount` | `float \| None` | None |
+| `product_unit` | `str \| None` | None |
 | `description` | `list[str]` | list() |
 | `inputs` | `list[TechInput]` | list() |
 | `biosphere` | `list[BioExchange]` | list() |
@@ -3208,6 +3252,8 @@ yet, and this type does not pretend they are.
 | `dates` | `Mapping[str, date \| str \| None]` | dict() |
 | `edition` | `Mapping[str, str \| int \| None]` | dict() |
 | `quality_rating` | `Mapping[str, str \| float \| None]` | dict() |
+| `products` | `collections.abc.Sequence[Product]` | () |
+| `shared_by` | `str \| None` | None |
 
 ### `ActivityDiffRow`
 
@@ -4762,6 +4808,36 @@ One filter triple inside a `Preset`.
 | `value` | `str` | _required_ |
 | `mode` | `MatchMode` | <MatchMode.CONTAINS: 'contains'> |
 
+### `Price`
+
+The price of a product: ``amount`` in the currency ``unit`` (``"EUR"``),
+for one ``per`` of the product, or for one of the unit it is counted in.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `amount` | `float` | _required_ |
+| `unit` | `str` | _required_ |
+| `per` | `str \| None` | None |
+
+### `Product`
+
+One product of a process of several: the ``amount`` the whole inventory
+makes of it, and what the process can be shared by.
+
+``wet_mass`` and ``dry_mass`` are those of one unit of the product, as
+``(0.59, "kg")``. ``share`` is a percentage, and counts only in a process
+shared by ``"shares"``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+| `amount` | `float` | _required_ |
+| `unit` | `str` | _required_ |
+| `price` | `Price \| None` | None |
+| `wet_mass` | `tuple[float, str] \| None` | None |
+| `dry_mass` | `tuple[float, str] \| None` | None |
+| `share` | `float \| None` | None |
+
 ### `Quantity`
 
 The lines of one flow in one unit, as one side writes them, summed.
@@ -5039,6 +5115,22 @@ A method a response scores: its ``id``, ``name`` and ``unit``.
 | `id` | `str` | _required_ |
 | `name` | `str` | _required_ |
 | `unit` | `str` | _required_ |
+
+### `WholeProcess`
+
+The process of several products, kept as it was written, that a process
+comes from or is itself.
+
+``process_id`` reads it with `Client.get_activity`, its amounts for
+all its products together, and `Client.edit_exchanges` corrects its
+lines there; a score is asked of the process of one of its products.
+``shared_by`` is what its amounts are shared by between them: ``"price"``,
+``"wet mass"``, ``"dry mass"`` or ``"shares"``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `process_id` | `str` | _required_ |
+| `shared_by` | `str` | _required_ |
 
 ### `WithheldScores`
 
