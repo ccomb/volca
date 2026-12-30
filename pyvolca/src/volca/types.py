@@ -4366,7 +4366,7 @@ class SetWetMass:
     """The wet mass of one unit of a product output, named by its flow id:
     ``amount`` in ``unit``, a unit of mass. On a product in litres or cubic
     metres it is the product's density (a litre of wine at 0.92 is
-    ``SetWetMass(flow, 0.92)``), and the wet mass key weighs it before the
+    ``SetWetMass(flow, 0.92)``), and sharing by wet mass weighs it before the
     line's own amount. An ``amount`` of ``None`` removes it."""
 
     product: str

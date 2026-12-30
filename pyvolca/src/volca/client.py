@@ -1540,15 +1540,15 @@ class Client:
         selector reaches them: :meth:`set_products` changes what a process
         makes. Their price alone can change here: ``set_prices``
         names each product by its flow id, and ``pricesSet`` counts the
-        products priced. A price is what the ``"price"`` allocation key of
-        :meth:`derive_database` divides a process of several products by.
-        Needs wire revision 84. Their dry mass too: ``set_dry_masses`` states
-        it per unit of each product, and ``dryMassesSet`` counts the products
-        reached; it is what a ``"dry mass"`` exception of a system model
-        divides by. Needs wire revision 87. Their wet mass too:
+        products priced. A price is what a process is shared by when its author
+        or :meth:`derive_database` shares it by ``"price"``. Needs wire
+        revision 84. Their dry mass too: ``set_dry_masses`` states it per unit
+        of each product, and ``dryMassesSet`` counts the products reached; it is
+        what a process is shared by when its author or a system model shares it
+        by ``"dry mass"``. Needs wire revision 87. Their wet mass too:
         ``set_wet_masses`` states it per unit of each product, which on a
         product in litres or cubic metres is its density, and ``wetMassesSet``
-        counts the products reached; the ``"wet mass"`` key weighs it before
+        counts the products reached; sharing by ``"wet mass"`` weighs it before
         the line's own amount. Needs wire revision 89.
 
         A selector that names nothing is refused rather than treated as done.

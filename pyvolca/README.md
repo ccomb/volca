@@ -1101,15 +1101,15 @@ coproduct carry the activity's identity and its allocation, so no
 selector reaches them: `set_products` changes what a process
 makes. Their price alone can change here: ``set_prices``
 names each product by its flow id, and ``pricesSet`` counts the
-products priced. A price is what the ``"price"`` allocation key of
-`derive_database` divides a process of several products by.
-Needs wire revision 84. Their dry mass too: ``set_dry_masses`` states
-it per unit of each product, and ``dryMassesSet`` counts the products
-reached; it is what a ``"dry mass"`` exception of a system model
-divides by. Needs wire revision 87. Their wet mass too:
+products priced. A price is what a process is shared by when its author
+or `derive_database` shares it by ``"price"``. Needs wire
+revision 84. Their dry mass too: ``set_dry_masses`` states it per unit
+of each product, and ``dryMassesSet`` counts the products reached; it is
+what a process is shared by when its author or a system model shares it
+by ``"dry mass"``. Needs wire revision 87. Their wet mass too:
 ``set_wet_masses`` states it per unit of each product, which on a
 product in litres or cubic metres is its density, and ``wetMassesSet``
-counts the products reached; the ``"wet mass"`` key weighs it before
+counts the products reached; sharing by ``"wet mass"`` weighs it before
 the line's own amount. Needs wire revision 89.
 
 A selector that names nothing is refused rather than treated as done.
@@ -5567,7 +5567,7 @@ to take it away. Refused when the lines have different comments.
 The wet mass of one unit of a product output, named by its flow id:
 ``amount`` in ``unit``, a unit of mass. On a product in litres or cubic
 metres it is the product's density (a litre of wine at 0.92 is
-``SetWetMass(flow, 0.92)``), and the wet mass key weighs it before the
+``SetWetMass(flow, 0.92)``), and sharing by wet mass weighs it before the
 line's own amount. An ``amount`` of ``None`` removes it.
 
 | Field | Type | Default |
