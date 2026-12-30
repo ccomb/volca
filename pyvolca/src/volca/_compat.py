@@ -42,7 +42,7 @@ revision only matter to a client that opted out of that check with
 KNOWN_WIRE = 168
 """The newest wire revision this pyvolca understands (revision 168 added the
 claim of a supplier that was found and recorded, which ``ClaimKind.RECORDED``
-names;
+names, and the ``recorded_in_several`` reason of a gap report;
 revision 167 let
 a process state every product it makes, which ``ActivityInput.products`` sends,
 and be given others, which ``set_products()`` asks; it reads a process of

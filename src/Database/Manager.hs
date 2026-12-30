@@ -547,7 +547,7 @@ data MissingSupplier = MissingSupplier
     , msLocations :: ![Text]
     -- ^ The locations the inputs refused for this reason stated, most demanded first
     , msReason :: !Text
-    -- ^ "unit_incompatible", "location_unavailable", "no_name_match"
+    -- ^ "unit_incompatible", "location_unavailable", "no_name_match", "recorded_in_several"
     , msDetail :: !(Maybe Text)
     -- ^ e.g. "kg vs ton", "FR not available"
     }

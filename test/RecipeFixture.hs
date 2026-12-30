@@ -19,6 +19,7 @@ module RecipeFixture (
     n2oId,
     vocabulary,
     fixtureUnits,
+    unitIdOf,
     background,
     homeDb,
     recordedDb,

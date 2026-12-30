@@ -3103,6 +3103,10 @@ data LinkBlocker
       AliasConflict ![Text]
     | -- | A relink-mapping row named this demand and no supplier: the curator declined its link.
       AliasDeclined
+    | {- | The databases that hold the identifier of a recorded supplier, where the
+      one it was recorded in does not: linking to one of them would be a guess.
+      -}
+      RecordedInSeveral !(NonEmpty Text)
     deriving (Show, Eq, Ord, Generic, NFData, Store)
 
 {- | A property of a product, which shares can be divided on.
@@ -4093,6 +4097,7 @@ blockerReason blocker = case blocker of
     AliasConflict targets ->
         BlockerReason "alias_conflict" (Just (T.intercalate " | " targets))
     AliasDeclined -> BlockerReason "alias_declined" Nothing
+    RecordedInSeveral databases -> BlockerReason "recorded_in_several" (Just (T.intercalate " | " (NE.toList databases)))
 
 {- | What a tally of refusals amounts to: one reason per wire code, each
 carrying the demands it refused, biggest first.

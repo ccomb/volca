@@ -66,6 +66,9 @@ module Database.CrossLinking (
     -- * Main Functions
     findSupplierInIndexedDBs,
     findSupplierByActivityProduct,
+    findRecordedSupplier,
+    Answer (..),
+    whoAnswers,
     findWasteTreatmentAcrossDatabases,
     findWasteTreatmentByActivity,
     WasteTreatmentMatch (..),
@@ -102,6 +105,7 @@ import qualified Data.Text as T
 import Data.UUID (UUID)
 
 import qualified Data.Vector as V
+import Database.RecipeFile (DatabaseName (..), SupplierHome (..))
 import Method.Types (Location (..))
 import OlcaSchema.ProductKey (OpenLcaProduct, openLcaId)
 import SynonymDB (SynonymDB, lookupSynonymGroup, normalizeName)
@@ -113,6 +117,7 @@ import Types (
     LinkBlocker (..),
     LocationKind (..),
     ProcessRef (..),
+    RecordedSupplier (..),
     ReferenceConvention (..),
     ReferenceSign,
     SimpleDatabase (..),
@@ -803,20 +808,27 @@ findWasteTreatmentByActivity ::
     UUID ->
     WasteTreatmentMatch
 findWasteTreatmentByActivity LinkingContext{lcIndexedDatabases} actUUID flowUUID =
-    -- One database filing the flow both ways answers once, by its waste entry.
-    case M.toList (M.fromListWith (\_ kept -> kept) (asWaste <> asProduct)) of
+    case M.toList (holdersOf lcIndexedDatabases (ProcessRef actUUID flowUUID)) of
         [(dbN, entry)] -> WasteMatched entry dbN
         [] -> WasteNoMatch
         matches -> WasteAmbiguous (map fst matches)
+
+{- | The databases that hold a process under this very identifier, each with its
+entry, whether it files the flow as a waste it treats or as a product. One
+filing it both ways answers once, by its waste entry.
+-}
+holdersOf :: [IndexedDatabase] -> ProcessRef -> M.Map Text SupplierEntry
+holdersOf databases ref = M.fromListWith (\_ kept -> kept) (asWaste <> asProduct)
   where
+    asWaste, asProduct :: [(Text, SupplierEntry)]
     asWaste =
         [ (idbName idb, entry)
-        | idb <- lcIndexedDatabases
-        , Just entries <- [M.lookup flowUUID (idbWasteTreatmentByFlowUUID idb)]
+        | idb <- databases
+        , Just entries <- [M.lookup (prProduct ref) (idbWasteTreatmentByFlowUUID idb)]
         , entry <- entries
-        , seActivityUUID entry == actUUID
+        , seActivityUUID entry == prActivity ref
         ]
-    asProduct = [(dbN, entry) | (entry, dbN) <- findSupplierByActivityProduct lcIndexedDatabases (ProcessRef actUUID flowUUID)]
+    asProduct = [(dbN, entry) | (entry, dbN) <- findSupplierByActivityProduct databases ref]
 
 {- | Find a supplier across all loaded databases (using pre-built indexes)
 This is the fast O(1) lookup version.
@@ -1192,6 +1204,45 @@ findSupplierByActivityProduct idbs ref =
     | idb <- idbs
     , Just entry <- [M.lookup ref (idbByActivityProduct idb)]
     ]
+
+-- | Which database answers a line whose supplier was recorded with its identifier.
+data Answer
+    = Answered !DatabaseName
+    | AnsweredNowhere
+    | -- | Several hold the identifier, and none is the one recorded: nothing tells them apart.
+      AnsweredBySeveral !(NonEmpty DatabaseName)
+    deriving (Show, Eq)
+
+{- | The database recorded, as long as it holds the identifier; otherwise the
+only one that does, a database being renamed or replaced by a later release.
+-}
+whoAnswers ::
+    -- | The database recorded with the supplier
+    DatabaseName ->
+    -- | The databases that hold its identifier
+    [DatabaseName] ->
+    Answer
+whoAnswers home holders
+    | home `elem` holders = Answered home
+    | otherwise = case holders of
+        [] -> AnsweredNowhere
+        [only] -> Answered only
+        one : others -> AnsweredBySeveral (one :| others)
+
+{- | The supplier recorded for a line that takes this flow, in the database that
+answers it, or why none is linked: 'Nothing' when no database holds it any
+more. One recorded in the database of the line itself is asked of no other.
+-}
+findRecordedSupplier :: LinkingContext -> RecordedSupplier -> UUID -> Either (Maybe LinkBlocker) (SupplierEntry, Text)
+findRecordedSupplier LinkingContext{lcIndexedDatabases} supplier flow = case rsDatabase supplier of
+    Here -> Left Nothing
+    In home -> case whoAnswers home (map DatabaseName (M.keys holders)) of
+        Answered (DatabaseName name) -> maybe (Left Nothing) (\entry -> Right (entry, name)) (M.lookup name holders)
+        AnsweredNowhere -> Left Nothing
+        AnsweredBySeveral several -> Left (Just (RecordedInSeveral (NE.map (\(DatabaseName name) -> name) several)))
+  where
+    holders :: M.Map Text SupplierEntry
+    holders = holdersOf lcIndexedDatabases (ProcessRef (rsActivity supplier) flow)
 
 {- | Match locations with hierarchy fallback
 
