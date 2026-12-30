@@ -363,22 +363,27 @@ spec = describe "BrightwayExcel.Writer" $ do
             checkBrightwayExportable energyConfig noDependencies (spelledTwiceDb "kWh" "DE") `shouldBe` Right ()
         it "refuses a line bought from a coproduct in a unit that does not convert to the coproduct's" $
             checkBrightwayExportable energyConfig noDependencies (inUnit "kg" (energyDb Coproduct)) `shouldSatisfy` isLeft
-        it "reads back one name made in MJ and in kg as two products, each line bought from the maker of its unit, ids aside" $
-            withWrittenBy energyCfg (spelledTwiceDb "kg" "DE") $
-                loadDatabase energyConfig >=> \case
-                    Left err -> expectationFailure (T.unpack err)
-                    Right db -> do
-                        let acts = sdbActivities db
-                            unitOf ex = maybe "?" unitName (M.lookup (techUnitId ex) (sdbUnits db))
-                            makerAt link = [activityLocation a | ((uuid, _), a) <- M.toList acts, uuid == link]
-                        [unitOf ex <> " from " <> T.concat (makerAt link) | a <- M.elems acts, activityName a == "Heating", ex@TechnosphereExchange{techRole = Input, techActivityLinkId = Just link} <- exchanges a]
-                            `shouldMatchList` ["MJ from FI", "kg from DE"]
+        let boughtBack label written =
+                withWrittenBy energyCfg written $
+                    loadDatabase energyConfig >=> \case
+                        Left err -> fail (T.unpack err)
+                        Right db -> do
+                            let acts = sdbActivities db
+                                unitOf ex = maybe "?" unitName (M.lookup (techUnitId ex) (sdbUnits db))
+                                makers link = [label a | ((uuid, _), a) <- M.toList acts, uuid == link]
+                            pure [unitOf ex <> " from " <> T.concat (makers link) | a <- M.elems acts, activityName a == "Heating", ex@TechnosphereExchange{techRole = Input, techActivityLinkId = Just link} <- exchanges a]
+        it "reads back one name made in MJ and in kg as two products, each line bought from the maker of its unit, ids aside" $ do
+            bought <- boughtBack activityLocation (spelledTwiceDb "kg" "DE")
+            bought `shouldMatchList` ["MJ from FI", "kg from DE"]
         it "refuses one name made in MJ and in kg by two makers of one name and location" $
             checkBrightwayExportable energyConfig noDependencies (spelledTwiceDb "kg" "FI") `shouldSatisfy` isLeft
         it "lets two makers of one location through when their names tell them apart" $
             checkBrightwayExportable energyConfig noDependencies (renamingTheKgMaker "Gas boiler" (spelledTwiceDb "kg" "FI")) `shouldBe` Right ()
-        it "refuses two makers of one location when one is named like its product, which names no maker on its rows" $
-            checkBrightwayExportable energyConfig noDependencies (renamingTheKgMaker "electricity, gas" (spelledTwiceDb "kg" "FI")) `shouldSatisfy` isLeft
+        it "reads back two makers of one location, one of them named like its product" $ do
+            let named = renamingTheKgMaker "electricity, gas" (spelledTwiceDb "kg" "FI")
+            checkBrightwayExportable energyConfig noDependencies named `shouldBe` Right ()
+            bought <- boughtBack activityName named
+            bought `shouldMatchList` ["MJ from Gas power plant", "kg from electricity, gas"]
 
     describe "ReferenceInput regression" $
         it "rejects a reference input rather than round-tripping it to a duplicated row" $ do

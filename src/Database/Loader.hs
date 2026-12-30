@@ -809,6 +809,9 @@ History of manual bumps:
      changes type, so a cache written just before would keep the credit.
 - 129: a waste an ILCD process gives out is linked to the process of its
      package taking that waste in. Nothing changes type.
+- 130: a Brightway line repeating its product in its name column buys from the
+     activity of that name, where the first maker of the product took it.
+     Nothing changes type.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -816,7 +819,7 @@ If it doesn't match, the cache is automatically invalidated and rebuilt.
 schemaSignature :: Word64
 schemaSignature =
     let Fingerprint hi lo = typeRepFingerprint (typeRep (Proxy :: Proxy Database))
-     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 129
+     in hi `xor` lo `xor` shippedPlacesFingerprint `xor` 130
 
 {- |
 Helper function to parse UUID from Text with deterministic UUID generation fallback.

@@ -328,6 +328,23 @@ spec = describe "BrightwayExcel.Parser" $ do
                         exchangeFlowId boughtElsewhere `shouldNotBe` exchangeFlowId cokeProduct
                         inputLink boughtElsewhere `shouldBe` Nothing
 
+        let supplierOf consumer path =
+                loadDatabase defaultUnitConfig path >>= \case
+                    Left err -> fail (T.unpack err)
+                    Right db -> do
+                        buyer <- requireActivity (M.elems (sdbActivities db)) consumer
+                        pure [activityName act | Just link <- map inputLink (inputExchanges buyer), ((made, _), act) <- M.toList (sdbActivities db), made == link]
+
+        it "buys from the activity a line names, also where it is named as its product" $ do
+            withWorkbook (buildWorkbook [("sand", sandSheet "fg" "sand" True)]) (supplierOf "market for sand") >>= (`shouldBe` ["sand"])
+            withWorkbook (buildWorkbook [("sand", sandSheet "fg" "sand" False)]) (supplierOf "market for sand") >>= (`shouldBe` ["sand"])
+
+        it "buys a product from its maker where a line repeats it as a name no activity has" $
+            withWorkbook (buildWorkbook [("sand", sandSheet "fg" "sand quarrying" True)]) (supplierOf "market for sand") >>= (`shouldBe` ["market for sand"])
+
+        it "leaves to a dependency a line naming its database, and as its supplier an activity the workbook has not" $
+            withWorkbook (buildWorkbook [("sand", sandSheet "background" "sand quarrying" True)]) (supplierOf "market for sand") >>= (`shouldBe` [])
+
         it "exports the two products and reads them back apart" $
             withWorkbook (buildWorkbook [("iron", madeElsewhereSheet)]) $ \path -> do
                 loadDatabase defaultUnitConfig path >>= \case
@@ -576,6 +593,34 @@ exportedSheet =
     , [CT "market for wheat grain", CN 1.2, CT "GLO", CT "kilogram", CT "technosphere"]
     , [CT "wheat flour", CN 0.1, CT "GLO", CT "kilogram", CT "technosphere"]
     ]
+
+{- | Two activities making sand in one place: a market, and the quarry under the
+name given. The market buys a line named "sand" from the database given, with
+its product in a column of its own or with no such column.
+-}
+sandSheet :: Text -> Text -> Bool -> [[Cell]]
+sandSheet boughtIn quarry productColumn =
+    [ [CT "Database", CT "fg"]
+    , []
+    ]
+        ++ block "market for sand" [["sand", boughtIn, "technosphere"]]
+        ++ [[]]
+        ++ block quarry []
+  where
+    block :: Text -> [[Text]] -> [[Cell]]
+    block name bought =
+        [ [CT "Activity", CT name]
+        , [CT "location", CT "GLO"]
+        , [CT "reference product", CT "sand"]
+        , [CT "unit", CT "kilogram"]
+        , [CT "Exchanges"]
+        , [CT "name", CT "amount", CT "location", CT "unit", CT "database", CT "type"] ++ [CT "reference product" | productColumn]
+        ]
+            ++ map line ([name, "fg", "production"] : bought)
+    line :: [Text] -> [Cell]
+    line cells = case map CT cells of
+        name : rest -> [name, CN 1, CT "GLO", CT "kilogram"] ++ rest ++ [CT "sand" | productColumn]
+        [] -> []
 
 -- | A block with these metadata rows beside the usual ones.
 statingSheet :: [(Text, Cell)] -> [[Cell]]

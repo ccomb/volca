@@ -198,7 +198,7 @@ data WorkbookParameters = WorkbookParameters
 readRows :: UC.UnitConfig -> [[Row]] -> WorkbookRows
 readRows cfg sheets =
     WorkbookRows
-        { wrResults = map (rawToActivity cfg (Own (ownDatabases sheets blocks) madeHere) parameters) blocks
+        { wrResults = map (rawToActivity cfg (Own (ownDatabases sheets blocks) madeHere (namesakes blocks)) parameters) blocks
         , wrBlocks = blocks
         , wrParameters = parameters
         , wrWarnings = globalWarnings ++ groupWarnings ++ globalValueless ++ groupValueless ++ madeHereClashes
@@ -606,6 +606,19 @@ madeHereNames blocks = (M.mapMaybe theOne named, M.foldMapWithKey clash named)
             ["'" <> name <> "' names " <> T.intercalate ", " (map (\p -> "'" <> p <> "'") (S.toList made)) <> " in this workbook: a row naming it alone is read as bought from another database"]
         | otherwise = []
 
+{- | The activities named exactly as a product they make. A row repeating such a
+name beside its product names its supplier: another activity, a market for one,
+may make the product too.
+-}
+namesakes :: [RawActivity] -> S.Set Text
+namesakes blocks =
+    S.fromList
+        [ raName ra
+        | ra <- blocks
+        , (isRef, f) <- zip (True : repeat False) (productionFields ra)
+        , productName (metaOf ra) isRef f == raName ra
+        ]
+
 {- | An activity's production rows. With none, Brightway counts one unit of the
 product its fields name, which the empty row stands for.
 -}
@@ -628,10 +641,11 @@ own. A row naming no database is made here, as every row was read before.
 -}
 data MadeIn = MadeHere | MadeIn !Text
 
-{- | What the workbook makes: the databases it writes into, and the names a
-row may give one of its products ('madeHereNames').
+{- | What the workbook makes: the databases it writes into, the names a row may
+give one of its products ('madeHereNames'), and its activities named as a
+product they make ('namesakes').
 -}
-data Own = Own !OwnDatabases !(M.Map Text Text)
+data Own = Own !OwnDatabases !(M.Map Text Text) !(S.Set Text)
 
 madeIn :: OwnDatabases -> M.Map Text CellValue -> MadeIn
 madeIn (OwnDatabases own) f = maybe MadeHere MadeIn (mfilter (`S.notMember` own) (fieldText f "database"))
@@ -865,7 +879,7 @@ voltage@ from the 26 other activities of a released background database whose
 reference product is also @electricity, medium voltage@ in GLO.
 -}
 technosphereRowOut :: RowContext -> TechRole -> M.Map Text CellValue -> RowOut
-technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere, rcActivity = actName} role f
+technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere namedAsProduct, rcActivity = actName} role f
     | T.null name = emptyRowOut{roWarn = ["activity '" <> actName <> "': skipped technosphere row with no name"]}
     | isNothing (arValue reading) =
         emptyRowOut{roWarn = arWarnings reading ++ ["activity '" <> actName <> "', row '" <> name <> "': skipped, its amount cell holds no number"]}
@@ -900,17 +914,21 @@ technosphereRowOut ctx@RowContext{rcUnits = cfg, rcOwn = Own own madeHere, rcAct
     flow = TechnosphereFlow flowUUID name unitUUID M.empty CasAbsent Nothing
     unit = Unit unitUUID unitName' unitName' ""
 
-    {- The supplier this row names, kept only where it says something the product
-    name does not. With no @reference product@ column the @name@ cell keys a
-    product made here, or the activity making it, and is the supplier activity
-    of a product bought elsewhere, as Brightway means it; a row that repeats the
-    product in both columns has nothing to add. -}
+    {- The supplier this row names. With no @reference product@ column the
+    @name@ cell keys a product made here, or the activity making it, and is the
+    supplier activity of a product bought elsewhere, as Brightway means it. A
+    cell repeating the product names a supplier too, unless the product is made
+    here and no activity is called so: it was typed for the product then. -}
     supplierClaim :: SupplierClaim
     supplierClaim = case fieldText f "name" of
         Just rowName
             | boughtElsewhere && isNothing (fieldText f "reference product") -> ClaimByNameAlone rowName
-            | rowName /= name -> ClaimByName rowName
+            | rowName /= name || namesSupplier rowName -> ClaimByName rowName
         _ -> ClaimByProduct
+    namesSupplier :: Text -> Bool
+    namesSupplier rowName = case madeIn own f of
+        MadeIn _ -> True
+        MadeHere -> S.member rowName namedAsProduct
     boughtElsewhere :: Bool
     boughtElsewhere = case madeIn own f of
         MadeIn _ -> True
