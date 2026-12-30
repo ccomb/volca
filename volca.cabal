@@ -171,6 +171,7 @@ library
                      , CLI.Parser
                      , CLI.Command
                      , CLI.Client
+                     , CLI.Recipes
                      , CLI.Render
                      , CLI.Repl
                      , EcoSpold.Common
@@ -493,6 +494,7 @@ test-suite lca-tests
                      , RecipeFileSpec
                      , RecipeSpec
                      , RecipeRebuildSpec
+                     , RecipeFolderSpec
                      , RecipeHttpSpec
                      , RecipeWriteSpec
                      , RecipeJournalSpec

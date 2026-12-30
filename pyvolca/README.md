@@ -1582,6 +1582,19 @@ root) local_step_ratio. The quantities are for one unit of the root's
 reference product, the ``functional_unit`` of the result, whatever
 amount the root declares.
 
+##### `Client.get_recipes(*, db_name: str | None = None) -> dict`
+
+The process model of the database: the recipes and tables it makes
+a family of processes from::
+
+    model = client.get_recipes()
+    model["files"]    # {"bread.toml": "name = ...", "bakery.csv": "bakery,place\n..."}
+    model["blocked"]  # [{"reason": "bakery.csv, south: power is empty", "variants": [...]}]
+
+The other keys are those of `write_recipes`, for a write of
+these same files now. A database without a model answers no file.
+Needs wire revision 168.
+
 ##### `Client.get_score_contributing_activities(process_id: str, collection: str, scoring_set: str, score: str, *, limit: int | None = None) -> ContributingActivities`
 
 Which upstream activities drive one score of a scoring set.
@@ -2570,6 +2583,29 @@ Shares the underlying HTTP session, dispatch table, and any other
 Client-level state with the original; only ``db`` is overridden.
 New fields added to `Client.__init__` propagate automatically
 (no manual mirror to keep in sync).
+
+##### `Client.write_recipes(files: Mapping[str, str | None], *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+
+Write files of the process model of the database, by name, and
+compute its processes again::
+
+    told = client.write_recipes({"bakery.csv": "bakery,place,power\nnorth,IN,900\n", "old.toml": None})
+    [one["processId"] for one in told["made"]]
+
+A file sent replaces the one of its name, ``None`` removes it, and a
+file not named stays. All or nothing: a refusal lists every fault, by
+file and row.
+
+A row that lacks a value is no failure: its process is not made, and
+``blocked`` says what is missing. The other keys: ``made`` and
+``removed`` (the processes this write added and took out),
+``uncounted`` (the lines that give nothing), ``lost``, ``elsewhere``
+and ``several`` (the suppliers no longer where they were found),
+``changed`` (the rows that name something else than before),
+``warnings``, and ``files``, with the identifiers the engine found.
+
+``note`` and ``source`` are those of `edit_exchanges`. Needs
+wire revision 168.
 
 ### `DatabaseStatus`
 

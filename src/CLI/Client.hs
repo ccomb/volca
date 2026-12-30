@@ -25,15 +25,18 @@ module CLI.Client (
     FullReport (..),
     ExportAsk (..),
     exportAsk,
+    formatApiError,
 ) where
 
 import API.Auth (headerPassword)
 import API.Types.Database (DatabaseExportRequest (..), FlowsLikeTargets (..))
+import CLI.Recipes (SinceSent (..), fillModelFolder, readModelFolder, sinceSent)
 import CLI.Render (renderResult)
 import CLI.Types
 import Config (Config (..), ServerConfig (..), clientHost)
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, displayException, try)
+import Control.Monad (when)
 import Data.Aeson (FromJSON (..), Value (..), decode, decodeStrict, eitherDecode, encode, object, toJSON, (.:), (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser, parseEither, parseMaybe, withObject)
@@ -45,12 +48,14 @@ import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Containers.ListUtils (nubOrd)
 import Data.List (dropWhileEnd)
 import qualified Data.List.NonEmpty as NE
+import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as T
 import qualified Data.Text.IO as TIO
 import Database.ExportNote (ExportNote (..), ExportReport (..), noteLines, reportPointer)
+import Database.RecipeFile (FileName (..))
 import Network.HTTP.Client (
     HttpException (..),
     HttpExceptionContent (..),
@@ -189,6 +194,19 @@ executeRemoteCommand mgr rc globalOpts cmd = do
                 jp
                 (dbPath (daDb args) ++ "/activity/" ++ segment (daProcessId args) ++ "/exchanges")
                 (daFile args)
+        Database (DbRecipesGet at differing) -> do
+            requireEngineWire mgr rc 168 "recipes get"
+            kept <- apiGet mgr rc (recipesPath at) >>= orStop . (>>= modelFiles)
+            when (M.null kept) $ orStop (Left (T.unpack (dfDb at) ++ " has no process model"))
+            fillModelFolder differing (dfFolder at) kept >>= orStop . first T.unpack
+            output fmt jp (Right (object ["database" .= dfDb at, "folder" .= dfFolder at, "files" .= [name | FileName name <- M.keys kept]]))
+        Database (DbRecipesWrite at note) -> do
+            requireEngineWire mgr rc 168 "recipes write"
+            files <- readModelFolder (dfFolder at) >>= orStop . first T.unpack
+            answer <- apiPost mgr rc (recipesPath at) (object ["files" .= files, "note" .= note]) >>= orStop
+            kept <- orStop (modelFiles answer)
+            mapM_ (reportProgress Warning . T.unpack) (sinceSentLines at (sinceSent files kept))
+            output fmt jp (withoutFiles answer)
         Method McList ->
             apiGet mgr rc "/api/v1/method-collections" >>= output fmt jp
         Method (McUpload args) ->
@@ -293,6 +311,31 @@ executeRemoteCommand mgr rc globalOpts cmd = do
         -- REPL, where the line is simply not one of its commands. Saying so
         -- and carrying on, rather than ending the session over it.
         Dump _ -> reportError "A dump command writes to stdout; run it outside the REPL."
+
+recipesPath :: DbFolder -> String
+recipesPath at = dbPath (dfDb at) ++ "/recipes"
+
+-- | The files of a process model, from the engine's answer.
+modelFiles :: Value -> Either String (M.Map FileName Text)
+modelFiles = parseEither (withObject "process model" (.: "files"))
+
+-- | The answer to a write says what changed: the files are in the folder already.
+withoutFiles :: Value -> Either String Value
+withoutFiles = parseEither (withObject "process model" (pure . Object . KM.delete "files"))
+
+sinceSentLines :: DbFolder -> SinceSent -> [Text]
+sinceSentLines at since =
+    ["Not in the folder, and left as they are in the model: " <> listed (ssLeftAlone since) | not (null (ssLeftAlone since))]
+        <> [ "Completed by the engine: " <> listed (ssCompleted since) <> ". To bring them back: volca database recipes get " <> dfDb at <> " " <> T.pack (dfFolder at) <> " --force"
+           | not (null (ssCompleted since))
+           ]
+  where
+    listed :: [FileName] -> Text
+    listed files = T.intercalate ", " [name | FileName name <- files]
+
+-- | Say what is wrong and end the command there.
+orStop :: Either String a -> IO a
+orStop = either (\err -> reportError err >> exitFailure) pure
 
 -- | One loaded method, as the method list names it.
 data MethodRow = MethodRow
@@ -843,9 +886,13 @@ formatHttpError _ (HttpExceptionRequest _ content) =
 formatHttpError _ (InvalidUrlException url reason) =
     "Invalid URL '" ++ url ++ "': " ++ reason
 
--- | Format API error responses
+{- | Format API error responses. A refused request says every fault there is to
+correct, so it is given whole; the others may come from what stands before the
+engine, as a page.
+-}
 formatApiError :: Int -> BL.ByteString -> String
 formatApiError 401 _ = "Authentication failed. Check --password or VOLCA_PASSWORD"
+formatApiError 400 body = "Refused" ++ (if BL.null body then "" else ": " ++ T.unpack (T.decodeUtf8Lenient (BL.toStrict body)))
 formatApiError 404 body = "Not found" ++ bodyDetail body
 formatApiError status body = "Server error (HTTP " ++ show status ++ ")" ++ bodyDetail body
 

@@ -108,6 +108,24 @@ data DatabaseAction
       @--process-id pid@, @--from file@.
       -}
       DbEditExchanges DbActivityArgs
+    | -- | Write the files of a database's process model in a folder.
+      DbRecipesGet DbFolder Differing
+    | -- | Send the files of a folder as a database's process model, with why (@--note@).
+      DbRecipesWrite DbFolder (Maybe Text)
+    deriving (Eq, Show, Generic)
+
+-- | A database, and the folder that holds the files of its process model.
+data DbFolder = DbFolder
+    { dfDb :: Text
+    , dfFolder :: FilePath
+    }
+    deriving (Eq, Show, Generic)
+
+-- | What becomes of a file already there that says something else.
+data Differing
+    = KeepDiffering
+    | -- | @--force@
+      ReplaceDiffering
     deriving (Eq, Show, Generic)
 
 -- | Arguments for @database export@.

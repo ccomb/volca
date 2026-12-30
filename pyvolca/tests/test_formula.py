@@ -106,6 +106,37 @@ def test_edit_flows_needs_revision_145(mocked_client):
     session.post.assert_not_called()
 
 
+def test_write_recipes_sends_texts_and_what_to_remove(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 168
+    session.post.return_value = make_response({"made": [], "files": {"plant.csv": "plant\nnorth\n"}})
+    answer = client.write_recipes({"plant.csv": "plant\nnorth\n", "old.toml": None}, note="survey 2026")
+    assert session.post.call_args[0][0] == "http://test.local/api/v1/db/testdb/recipes"
+    assert session.post.call_args[1]["json"] == {"files": {"plant.csv": "plant\nnorth\n", "old.toml": None}, "note": "survey 2026"}
+    assert answer["files"] == {"plant.csv": "plant\nnorth\n"}
+
+
+def test_get_recipes_dispatch(mocked_client, make_response):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 168
+    session.get.return_value = make_response({"files": {}, "made": []})
+    assert client.get_recipes(db_name="other") == {"files": {}, "made": []}
+    assert session.get.call_args[0][0] == "http://test.local/api/v1/db/other/recipes"
+
+
+def test_recipes_need_revision_168(mocked_client):
+    client, session = mocked_client
+    client._checked = True
+    client._server_wire = 167
+    with pytest.raises(VolcaError, match="wire revision >= 168"):
+        client.write_recipes({"plant.csv": "plant\nnorth\n"})
+    with pytest.raises(VolcaError, match="wire revision >= 168"):
+        client.get_recipes()
+    session.post.assert_not_called()
+
+
 def test_edit_flows_subcompartment_dispatch_and_revision(mocked_client, make_response):
     client, session = mocked_client
     client._checked = True
