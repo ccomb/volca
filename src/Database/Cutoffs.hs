@@ -242,7 +242,7 @@ noCutoffs :: Cutoffs
 noCutoffs = Cutoffs{cutoffShown = [], cutoffWithheld = [], cutoffUnallocated = []}
 
 {- | What one cut-off input is grouped by: the same product asked for the same
-way, of the same named supplier, as the gap report groups its entries.
+way, of the same supplier named or recorded, as the gap report groups its entries.
 -}
 data CutoffKey = CutoffKey
     { ckDatabase :: Text

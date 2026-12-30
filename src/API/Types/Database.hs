@@ -278,8 +278,10 @@ data GapConsumerAPI = GapConsumerAPI
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped GapConsumerAPI)
 
 {- | One supplier gap, aggregated per (product name, supplier activity,
-location, unit) so @demandSum@ never mixes units. @supplierActivity@ is the
-activity the demands named, @null@ where they named none by name.
+location, unit) so @demandSum@ never mixes units, and per supplier where one was
+recorded: two suppliers of one product make two gaps, which nothing here tells
+apart but their consumers. @supplierActivity@ is the activity the demands
+named, @null@ where they named none by name.
 @reasons@ carries every stable blocker code the request was refused under ('Types.blockerReason'), plus
 @dangling_source_identity@ for inputs whose named source activity no dependency
 ships, @supplier_lost@ for a supplier that was found once and that no database

@@ -277,7 +277,8 @@ data CutoffInput = CutoffInput
     , ciSupplier :: Maybe Text
     {- ^ The supplier activity the input names, when it names one by name: the
     same product named from two absent suppliers is two entries, as in the gap
-    report.
+    report. So is the same product of two suppliers that were recorded, with no
+    name here.
     -}
     , ciLocation :: Text
     -- ^ The location the input asks for, empty when it names none

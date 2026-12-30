@@ -609,11 +609,13 @@ claimedName = \case
     ClaimByDatasetNumber _ -> Nothing
     ClaimRecorded _ -> Nothing
 
--- | The supplier activity a claim names, when it names one by identifier.
+{- | The supplier activity a claim names, when it names one by its identifier
+alone. A supplier that was recorded is one of a database: 'claimedRecord'.
+-}
 claimedId :: SupplierClaim -> Maybe UUID
 claimedId = \case
     ClaimById actId -> Just actId
-    ClaimRecorded supplier -> Just (rsActivity supplier)
+    ClaimRecorded _ -> Nothing
     ClaimByProduct -> Nothing
     ClaimByName _ -> Nothing
     ClaimByNameAlone _ -> Nothing

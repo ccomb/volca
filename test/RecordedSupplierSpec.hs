@@ -30,7 +30,7 @@ import Database.Export (Exported (..), bytesOf)
 import Database.ExportNote (noteLines)
 import Database.ExportSupplier (dependenciesOf)
 import Database.Line (Bought (..), Quantity (..), productFlowOf, productLine, recorded, supplierLine, treatmentLine)
-import Database.Loader (GapEdge (..), GapEntry (..), GapReport (..), gapEdgesForLoaded, gapReasons, gapReportForLoaded, linkWithinDatabaseByName, relinkSimpleDatabase)
+import Database.Loader (GapEdge (..), GapEntry (..), GapReport (..), countAnsweredDemands, gapEdgesForLoaded, gapReasons, gapReportForLoaded, linkWithinDatabaseByName, lostDemands, relinkSimpleDatabase)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Database.RecipeFile (SupplierHome (..))
 import Database.Upload (DatabaseFormat (..))
@@ -62,8 +62,8 @@ claims = describe "claim" $ do
         toJSON here `shouldBe` onWire Null farmRef
         toJSON elsewhere `shouldBe` onWire (String "background") compostRef
 
-    it "names an activity by its identifier, and none by name" $ do
-        map claimedId [here, elsewhere] `shouldBe` [Just (prActivity farmRef), Just (prActivity compostRef)]
+    it "names no activity by its identifier alone, and none by name" $ do
+        map claimedId [here, elsewhere] `shouldBe` [Nothing, Nothing]
         map claimedName [here, elsewhere] `shouldBe` [Nothing, Nothing]
 
     it "is drawn as a line that states the same identifier" $
@@ -265,6 +265,11 @@ lost = describe "lost" $ do
         gapsOf [holding "release-1" [compostTwin], holding "release-2" [compostTwin]] [asking 2 $ bought (In "background") compostRef, asking 3 $ bought (In "background") compostTwin]
             `shouldReturn` [(2, [lostFrom "background"]), (3, [BlockerReason "recorded_in_several" (Just "release-1 | release-2")])]
 
+    it "is not answered by the link of another line of the same waste, which names no treatment" $ do
+        db <- besides [holding "background" [sludgeRef]] (farmStating [treated (In "release-1") sludgeTwin, namingNone (treated (In "background") sludgeRef)])
+        length (dbCrossDBLinks db) `shouldBe` 1
+        (countAnsweredDemands (toSimpleDatabase db) (dbCrossDBLinks db), length (lostDemands db)) `shouldBe` (0, 1)
+
     it "is one entry of the gap report by supplier, with the processes that buy from it" $
         do
             db <- buildFromSimple (stating farmTrRef [bought (In "background") gridInRef] (farmStating (map (bought (In "background")) [gridInRef, gridTrRef])))
@@ -327,6 +332,11 @@ files = describe "file" $ do
             it ("names the supplier of the other database in " <> show format) $ do
                 back <- exported format >>= either (fail . T.unpack) (readBack fixtureUnits format)
                 [exchangeActivityLinkId ex | act <- V.toList (dbActivities back), activityName act == "seed cotton production", ex <- exchanges act, exchangeIsInput ex] `shouldBe` [Nothing]
+        for_ [("EcoSpold 2", EcoSpold2), ("openLCA", OpenLcaPackage)] $ \(words', format) ->
+            it ("is refused by " <> words' <> ", which names a supplier by its identifier alone") $ do
+                refused <- exported format
+                either T.unpack (const "written") refused
+                    `shouldBe` words' <> " export cannot name the supplier of \"compost\" bought by \"seed cotton production\": it was found in \"background\", and \"compost production, copied\" of this database has the same identifier, which is all the format names a supplier by."
         it "is refused by ILCD, which could name the one of the file alone" $ do
             refused <- exported ILCDProcess
             either (const True) (const False) refused `shouldBe` True
@@ -336,9 +346,11 @@ files = describe "file" $ do
 
     byHand :: Exchange -> Exchange
     byHand ex = case ex of
-        TechnosphereExchange{} -> ex{techActivityLinkId = claimedId (techSupplierClaim ex), techSupplierClaim = maybe ClaimByProduct ClaimById (claimedId (techSupplierClaim ex))}
-        WasteExchange{} -> ex{waActivityLinkId = claimedId (waSupplierClaim ex), waSupplierClaim = maybe ClaimByProduct ClaimById (claimedId (waSupplierClaim ex))}
+        TechnosphereExchange{} -> ex{techActivityLinkId = found, techSupplierClaim = maybe ClaimByProduct ClaimById found}
+        WasteExchange{} -> ex{waActivityLinkId = found, waSupplierClaim = maybe ClaimByProduct ClaimById found}
         BiosphereExchange{} -> ex
+      where
+        found = rsActivity <$> claimedRecord (exchangeSupplierClaim ex)
 
 -- | A database built, and linked to these others.
 besides :: [IndexedDatabase] -> SimpleDatabase -> IO Database
