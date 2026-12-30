@@ -204,7 +204,7 @@ fillBookSpec = describe "fillBook" $ do
         it "whose process was renamed since it was recorded is said, not refused" $ do
             let renamed = background{sdbActivities = M.adjust (\act -> act{activityName = "composting"}) (productKey compostRef) (sdbActivities background)}
             found <- fillingIn (buyingFrom [("background", renamed)] homeDb) (madeOf chainFiles chainMade) chainFiles
-            fiWarnings found `shouldBe` ["suppliers.csv, compost: process is compost production, and this process is composting"]
+            fiContrary found `shouldBe` M.singleton "compost" (Blocking "suppliers.csv, compost: process is compost production, and this process is composting" :| [])
             bookTexts (fiBook found) `shouldBe` chainFiles
 
         it "that a line hands a waste to brings that waste, as a waste alone" $ do
@@ -264,6 +264,10 @@ fillBookSpec = describe "fillBook" $ do
             bookTexts (fiBook found) `shouldBe` chainFiles
             refused (changed "flows.csv" "Dinitrogen monoxide,air,,kg" "Methane,water,,t" chainFiles)
                 `shouldBe` ["flows.csv, n2o: name is Methane, and this flow is Dinitrogen monoxide", "flows.csv, n2o: compartment is water, and this flow is in air", "flows.csv, n2o: unit is t, and this flow is counted in kg"]
+
+        it "is refused under another name even when its unit is unknown" $
+            refusedBeside background{sdbBioFlows = M.map (\one -> one{bfUnitId = mkUUID 997}) (sdbBioFlows background)} (changed "flows.csv" "Dinitrogen monoxide,air,,kg" "Methane,air,," chainFiles)
+                `shouldBe` ["flows.csv, n2o: name is Methane, and this flow is Dinitrogen monoxide"]
 
         it "with no compartment, or no unit when it must be created, waits for it" $ do
             nowhere <- filling (changed "flows.csv" "monoxide,air" "monoxide," sentFiles)
@@ -420,6 +424,30 @@ planRecipesSpec = do
             M.lookup (Blocking ("suppliers.csv, compost: no process has the identifier " <> strange <> "; nearest: compost production (IN), which makes compost; urea production (GLO), which makes urea")) (rtBlocked told)
                 `shouldBe` Just (farmIn :| [ginningIn])
 
+        it "keeps waiting under an identifier written before its database was there, once it names another process" $ do
+            let misnamed = changed "suppliers.csv" (processRefText compostRef) (processRefText ureaRef) chainFiles
+            (db, _) <- writing (buyingFrom [] emptyDb) misnamed
+            (_, told) <- writing (beside db) M.empty
+            rtMade told `shouldBe` M.singleton farmTr (minted "farm" "TR conventional")
+            M.lookup (Blocking "suppliers.csv, compost: process is compost production, and this process is urea production") (rtBlocked told)
+                `shouldBe` Just (farmIn :| [ginningIn])
+            rtWarnings told `shouldBe` ["suppliers.csv, compost: place is IN, and this process is in GLO", "suppliers.csv, compost: product is compost, and this process makes urea"]
+
+        it "keeps waiting under the identifier of a flow written before its database was there, once it names another flow" $ do
+            (db, _) <- writing (buyingFrom [] emptyDb) (changed "flows.csv" "Dinitrogen monoxide" "Methane" chainFiles)
+            (_, told) <- writing (beside db) M.empty
+            rtMade told `shouldBe` M.empty
+            M.lookup (Blocking "flows.csv, n2o: name is Methane, and this flow is Dinitrogen monoxide") (rtBlocked told)
+                `shouldBe` Just (farmIn :| [farmTr, ginningIn, ginningTr])
+
+        it "keeps a process already made when its supplier is renamed, and makes no new one from it" $ do
+            db <- held
+            let renaming = background{sdbActivities = M.adjust (\act -> act{activityName = "ginning heat"}) (productKey heatRef) (sdbActivities background)}
+            (_, told) <- writing (buyingFrom [("background", renaming)] db) (changed "chain.csv" "210,,25" "210,5,25" chainFiles)
+            (rtMade told, rtRemoved told) `shouldBe` (M.empty, M.empty)
+            rtBlocked told
+                `shouldBe` M.singleton (Blocking "suppliers.csv, lpg_heat: process is heat from liquefied gas, and this process is ginning heat") (ginningTr :| [])
+
         it "says that a supplier is not found though no amount needs it" $ do
             let strange = processRefText (ProcessRef (mkUUID 998) (prProduct compostRef))
             db <- held
@@ -457,7 +485,7 @@ planRecipesSpec = do
             db <- held
             (after, told) <- writing (buyingFrom [] db) oneMore
             keysOf after `shouldBe` keysOf db
-            M.lookup (Blocking "suppliers.csv, compost: no loaded database holds this process any more") (rtBlocked told)
+            M.lookup (Blocking "suppliers.csv, compost: no loaded database holds this process") (rtBlocked told)
                 `shouldBe` Just (Variant "farm" "IN modern" :| [Variant "ginning" "IN modern"])
             bookTexts (rsBook (dbRecipes after)) `shouldBe` oneMore
 

@@ -80,6 +80,8 @@ data Filled = Filled
     , fiElsewhere :: !(Map SupplierKey DatabaseName)
     , fiSeveral :: !(Map SupplierKey (NonEmpty DatabaseName))
     , fiChanged :: ![Changed]
+    , fiContrary :: !(Map SupplierKey (NonEmpty Blocking))
+    -- ^ The rows kept whose identifier names a process of other words.
     , fiWarnings :: ![Text]
     }
 
@@ -100,6 +102,8 @@ data Settled row standing = Settled
     { seRow :: !row
     , seStanding :: !(Either Blocking standing)
     , seFlows :: !AdoptedFlows
+    , seContrary :: ![Text]
+    -- ^ Where a row that is kept and what its identifier names say otherwise.
     , seWarnings :: ![Text]
     }
 
@@ -128,7 +132,8 @@ fillBook given kept sent = do
             , fiElsewhere = M.fromDistinctAscList [(key, name) | (key, StandsElsewhere name) <- M.toAscList standing]
             , fiSeveral = M.fromDistinctAscList [(key, names) | (key, InSeveral names) <- M.toAscList standing]
             , fiChanged = changedRows (bookSheets (rsBook kept)) (bookSheets book)
-            , fiWarnings = foldMap seWarnings suppliers <> foldMap seWarnings flows
+            , fiContrary = M.map (NE.map Blocking) (M.mapMaybe (NE.nonEmpty . seContrary) suppliers)
+            , fiWarnings = foldMap seWarnings suppliers <> foldMap seContrary flows <> foldMap seWarnings flows
             }
   where
     sheets, before :: Sheets
@@ -277,7 +282,7 @@ weighing given filled =
                         , rtElsewhere = fiElsewhere filled
                         , rtSeveral = fiSeveral filled
                         , rtChanged = fiChanged filled
-                        , rtWarnings = fiWarnings filled <> [blockingText why | why <- M.elems notFoundWhy, why `M.notMember` blocked]
+                        , rtWarnings = fiWarnings filled <> [blockingText why | why <- foldMap toList (fiContrary filled) <> M.elems notFoundWhy, why `M.notMember` blocked]
                         }
                 }
         }
@@ -321,11 +326,12 @@ weighing given filled =
     notFoundWhy :: Map (Either SupplierKey FlowKey) Blocking
     notFoundWhy = M.union (M.mapKeysMonotonic Left (fiMissingSuppliers filled)) (M.mapKeysMonotonic Right (fiMissingFlows filled))
 
-    -- A process already made keeps a supplier that is lost: a new one would never have had it.
+    -- A process already made keeps a supplier that is lost, or that has changed its words: a new one would never have had it.
     lost :: Map SupplierKey Blocking
     lost =
-        M.fromList [(key, Blocking (supplierPlace key "no loaded database holds this process any more")) | key <- fiLost filled]
+        M.fromList [(key, Blocking (supplierPlace key "no loaded database holds this process")) | key <- fiLost filled]
             <> M.mapWithKey (\key names -> Blocking (supplierPlace key (listed (map databaseText (toList names)) <> " hold this process, and the database it was found in does not any more"))) (fiSeveral filled)
+            <> M.map NE.head (fiContrary filled)
 
     failed :: Map Variant (NonEmpty Blocking)
     failed = failedChecks book
@@ -572,13 +578,13 @@ settleSupplier market asking row = case row of
         | In name <- swDatabase said, name `notElem` mkBought market, asSaid asking == Afresh -> refuse ("this database does not buy from " <> databaseText name)
         | otherwise -> case answered market asking said found of
             Nowhere standing -> pure (untouched row standing)
-            Offered standing offer -> suppliedBy market asking said standing offer
+            Offered offered -> suppliedBy market asking said offered
   where
     refuse :: Text -> Checked a
     refuse = failure . supplierPlace (asKey asking)
 
 untouched :: row -> Either Blocking standing -> Settled row standing
-untouched row standing = Settled{seRow = row, seStanding = standing, seFlows = mempty, seWarnings = []}
+untouched row standing = Settled{seRow = row, seStanding = standing, seFlows = mempty, seContrary = [], seWarnings = []}
 
 supplierPlace :: SupplierKey -> Text -> Text
 supplierPlace (SupplierKey key) = (("suppliers.csv, " <> key <> ": ") <>)
@@ -589,7 +595,13 @@ databaseText (DatabaseName name) = name
 -- | What the databases answer to a row.
 data Answered
     = Nowhere !(Either Blocking RowStanding)
-    | Offered !RowStanding !Offer
+    | Offered !Answering
+
+-- | The process that answers, and whether it is where the row says.
+data Answering = Answering
+    { anStanding :: !RowStanding
+    , anOffer :: !Offer
+    }
 
 answered :: Market -> Asking -> SupplierWords -> Maybe SupplierId -> Answered
 answered market asking said found = case refOf <$> found of
@@ -615,7 +627,7 @@ answered market asking said found = case refOf <$> found of
         (In name, []) -> lacking (databaseText name <> " is not loaded")
         (home, _) -> case [one | home == Here, one <- mkVariants market, soughtIn (ofWords one) == sought] <> concatMap (`offersIn` sought) sellers of
             [] -> lacking ("no process" <> ofHome home <> " has this name, this place and this product" <> nearest sellers said)
-            [only] -> Offered Stands only
+            [only] -> Offered (Answering Stands only)
             several -> lacking ("several processes have this name, this place and this product: write in id the one that is meant, " <> listedWith "or" [processRefText (ofRef one) <> " (" <> whereabouts one <> ")" | one <- several])
 
     sought :: Sought
@@ -628,8 +640,8 @@ answered market asking said found = case refOf <$> found of
 
     here :: ProcessRef -> Answered
     here ref
-        | Just made <- find ((== ref) . ofRef) (mkVariants market) = Offered Stands made
-        | slSells (mkOwn market) ref, Just own <- offerAt Here (slDatabase (mkOwn market)) ref = Offered Stands own
+        | Just made <- find ((== ref) . ofRef) (mkVariants market) = Offered (Answering Stands made)
+        | slSells (mkOwn market) ref, Just own <- offerAt Here (slDatabase (mkOwn market)) ref = Offered (Answering Stands own)
         | otherwise = unlessKept Lost $ case M.keys (holdersOf (mkIndexes market) ref) of
             [] -> unknown ref
             [name] -> at (DatabaseName name) Stands ref
@@ -644,7 +656,7 @@ answered market asking said found = case refOf <$> found of
         Nothing -> unlessKept Lost (absent name ref)
 
     at :: DatabaseName -> RowStanding -> ProcessRef -> Answered
-    at name standing ref = maybe (unlessKept Lost (unknown ref)) (Offered standing) $ do
+    at name standing ref = maybe (unlessKept Lost (unknown ref)) (Offered . Answering standing) $ do
         seller <- M.lookup name (mkBackgrounds market)
         offerAt (slHome seller) (slDatabase seller) ref
 
@@ -692,8 +704,8 @@ nearest sellers said = case take 5 (concat (transpose (map (take 5 . searched) s
         (_, In name) -> " of " <> databaseText name
 
 -- | A row whose supplier was found: the words it lacks filled in, those it has compared.
-suppliedBy :: Market -> Asking -> SupplierWords -> RowStanding -> Offer -> Checked (Settled SupplierRow RowStanding)
-suppliedBy market asking said standing offer = case asSaid asking of
+suppliedBy :: Market -> Asking -> SupplierWords -> Answering -> Checked (Settled SupplierRow RowStanding)
+suppliedBy market asking said Answering{anStanding = standing, anOffer = offer} = case asSaid asking of
     Afresh -> refusing contrary (settled [])
     AsKept -> pure (settled contrary)
   where
@@ -704,8 +716,8 @@ suppliedBy market asking said standing offer = case asSaid asking of
         Right supplier ->
             let row = Ordinary words' (Just SupplierId{siHome = swDatabase words', siActivity = prActivity (ofRef offer), siProduct = prProduct (ofRef offer)})
              in case brought supplier of
-                    Left why -> (untouched row (Left (Blocking (place why)))){seWarnings = told}
-                    Right flows -> Settled{seRow = row, seStanding = Right standing, seFlows = flows, seWarnings = told}
+                    Left why -> (untouched row (Left (Blocking (place why)))){seContrary = told}
+                    Right flows -> (untouched row (Right standing)){seFlows = flows, seContrary = told}
 
     place :: Text -> Text
     place = supplierPlace (asKey asking)
@@ -745,7 +757,12 @@ suppliedBy market asking said standing offer = case asSaid asking of
         TreatedIn unit
             | not (sameUnit (acUnitConfig (mkContext market)) unit (swUnit offered)) ->
                 Left ("this supplier is counted in \"" <> unit <> "\", and what it treats in \"" <> swUnit offered <> "\": an amount handed to it cannot be converted")
-        _ -> do
+            | otherwise -> adopted
+        ProducedIn _ -> adopted
+        NoReferenceUnit -> adopted
+      where
+        adopted :: Either Text AdoptedFlows
+        adopted = do
             products <- if AsInput `S.member` asTaken asking then adoptTechFlow (mkContext market) supplier else Right Nothing
             wastes <- if AsWaste `S.member` asTaken asking then adoptWasteFlow (mkContext market) supplier else Right Nothing
             pure mempty{afTech = toList products, afWaste = toList wastes}
@@ -754,8 +771,13 @@ suppliedBy market asking said standing offer = case asSaid asking of
 withTheirUnits :: Market -> [Recipe] -> AdoptedFlows -> AdoptedFlows
 withTheirUnits market recipes flows = AdoptedFlows{afTech = tech, afWaste = waste, afBio = bio, afUnits = M.elems (M.restrictKeys (M.withoutKeys units (M.keysSet (mkUnitsHeld market))) needed)}
   where
+    tech :: [TechnosphereFlow]
     tech = once tfId (afTech flows)
+
+    waste :: [WasteFlow]
     waste = once wfId (afWaste flows)
+
+    bio :: [BiosphereFlow]
     bio = once bfId (afBio flows)
 
     units :: UnitDB
@@ -826,15 +848,21 @@ settleFlow context since (FlowKey key) row = ((,) <$> medium <*> number) `andThe
                             { seRow = row{flId = Just (bfId flow)}
                             , seStanding = Right ()
                             , seFlows = mempty{afBio = [flow]}
+                            , seContrary = []
                             , seWarnings = [place ("this flow is created, and may count in no score: " <> cellReasonText why)]
                             }
 
     held :: Maybe Medium -> Maybe CASNumber -> FoundBioFlow -> Checked (Settled FlowRow ())
-    held stated cas found = case (since, unitOfHeld context found) of
-        (_, Left refusal) -> lacking refusal
-        (Afresh, Right unit) -> refusing contrary (settled unit [])
-        (AsKept, Right unit) -> pure (settled unit contrary)
+    held stated cas found = case since of
+        Afresh -> refusing contrary () *> inUnit []
+        AsKept -> case (fbHome found, contrary) of
+            -- A flow that a write found is held here since: this one was never found.
+            (InDependency, why : _) -> pure (untouched row (Left (Blocking why)))
+            _ -> inUnit contrary
       where
+        inUnit :: [Text] -> Checked (Settled FlowRow ())
+        inUnit told = either lacking (pure . (`settled` told)) (unitOfHeld context found)
+
         flow :: BiosphereFlow
         flow = fbFlow found
 
@@ -846,7 +874,8 @@ settleFlow context since (FlowKey key) row = ((,) <$> medium <*> number) `andThe
                 , seFlows = case fbHome found of
                     InEditedDatabase -> mempty
                     InDependency -> mempty{afBio = [flow{bfUnitId = unit}]}
-                , seWarnings = told <> [place "this flow exists, and is not created" | since == Afresh, not (isAuthoredBioFlow (dbUnits (acDb context)) flow), Just _ <- [flNew row]]
+                , seContrary = told
+                , seWarnings = [place "this flow exists, and is not created" | since == Afresh, not (isAuthoredBioFlow (dbUnits (acDb context)) flow), Just _ <- [flNew row]]
                 }
 
         filledRow :: FlowRow

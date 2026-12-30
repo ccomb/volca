@@ -4154,8 +4154,9 @@ class Client:
 
         Every exchange of the flow goes to the flow of the same name, medium
         and unit the database files there; one must exist, and only
-        one. ``modelMoved`` counts those of the processes a process model
-        computes, whose files name that flow since. Needs wire revision 147.
+        one. Needs wire revision 147. From wire revision 168, ``modelMoved``
+        counts those of the processes a process model computes, whose files
+        name that flow since.
 
         ``note`` and ``source`` are those of :meth:`edit_exchanges`. Needs
         wire revision 145.

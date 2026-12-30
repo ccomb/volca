@@ -917,7 +917,7 @@ only a write asks for it, never a rebuild nor a replay: a rule added here cannot
 stop a database that exists.
 -}
 judge :: RecipeBook -> [Text]
-judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" (\case AsSupplier _ -> True; _ -> False) suppliers <> unused "flows.csv" (== AsFlow) flows <> likeFunctions))
+judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (shTables sheets)) <> unused "suppliers.csv" (S.map supplierText (M.keysSet (suppliersTaken sheets))) suppliers <> unused "flows.csv" (S.fromList (concatMap (keysNamed sheets) (filter ((== AsFlow) . rdUse) (S.toList readings)))) flows <> likeFunctions))
   where
     sheets :: Sheets
     sheets = bkSheets book
@@ -945,11 +945,11 @@ judge book = map pbSaid (sortOn pbFile (concatMap (uncurry unread) (M.toList (sh
     suppliers = [key | SupplierKey key <- M.keys (shSuppliers sheets)]
     flows = [key | FlowKey key <- M.keys (shFlows sheets)]
 
-    unused :: FileName -> (Use -> Bool) -> [Text] -> [Problem]
-    unused file use keys = [inFile file (key <> " is used by no cell") | key <- keys, key `S.notMember` named]
-      where
-        named :: Set Text
-        named = S.fromList (concatMap (keysNamed sheets) (filter (use . rdUse) (S.toList readings)))
+    unused :: FileName -> Set Text -> [Text] -> [Problem]
+    unused file named keys = [inFile file (key <> " is used by no cell") | key <- keys, key `S.notMember` named]
+
+    supplierText :: SupplierKey -> Text
+    supplierText (SupplierKey key) = key
 
     likeFunctions :: [Problem]
     likeFunctions =
