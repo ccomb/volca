@@ -1,6 +1,7 @@
 {-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE TupleSections #-}
 
 {- |
 Module      : Database.Author
@@ -72,7 +73,21 @@ module Database.Author (
     NewFlow (..),
     NamedFlow (..),
     FoundBioFlow (..),
+    FlowHome (..),
     flowNamed,
+    findBioFlow,
+    findBioFlowsByName,
+    foldName,
+    unitOfHeld,
+
+    -- * The supplier a line names
+    Supplier (..),
+    SupplierUnit (..),
+    supplierHere,
+    supplierElsewhere,
+    adoptTechFlow,
+    adoptWasteFlow,
+    conversionError,
 
     -- * What the database can take
     ResolvedInsert (..),
@@ -126,6 +141,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (guard, unless, when, (<=<))
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
+import Data.Containers.ListUtils (nubOrdOn)
 import Data.Either (fromLeft, fromRight, lefts, partitionEithers)
 import Data.Foldable (toList)
 import Data.Indexing (collisions, repeated)
@@ -2215,33 +2231,28 @@ data ProviderHome
 
 resolveSupplier :: AuthorContext -> Text -> Either Text Supplier
 resolveSupplier ctx provider =
-    case mapMaybe inDatabase (zip (OwnDatabase : repeat foreign') (acDb ctx : acDeps ctx)) of
+    case mapMaybe (\(supplying, db) -> supplying db =<< resolveProcess db provider) ((supplierHere, acDb ctx) : map (supplierElsewhere,) (acDeps ctx)) of
         [] -> Left (fromMaybe ("unknown supplier \"" <> provider <> "\"") (wholeSupplier ctx provider))
         (sup : _) -> Right sup
+
+-- | A process of the database being written, as a supplier.
+supplierHere :: Database -> ProcessId -> Maybe Supplier
+supplierHere = supplierIn (const OwnDatabase)
+
+-- | A process of a dependency, which obliges the database being written to copy its flow in.
+supplierElsewhere :: Database -> ProcessId -> Maybe Supplier
+supplierElsewhere db = supplierIn declared db
   where
-    -- The first database in the list is the one being written, and the rest
-    -- are its dependencies; only those oblige a flow to be copied in.
-    foreign' :: ProviderHome
-    foreign' = Dependency Nothing
-
-    inDatabase :: (ProviderHome, Database) -> Maybe Supplier
-    inDatabase (home, db) = do
-        pid <- resolveProcess db provider
-        key <- dbProcessIdTable db V.!? fromIntegral pid
-        act <- dbActivities db V.!? fromIntegral pid
-        pure
-            Supplier
-                { supKey = uncurry ProcessRef key
-                , supUnit = supplierUnitOf db act
-                , supHome = case home of
-                    OwnDatabase -> OwnDatabase
-                    Dependency _ -> Dependency (declaredFlow db (snd key))
-                }
-
-    declaredFlow :: Database -> UUID -> Maybe (TechnosphereFlow, Text)
-    declaredFlow db flowId = do
+    declared :: UUID -> ProviderHome
+    declared flowId = Dependency $ do
         flow <- M.lookup flowId (dbTechFlows db)
         pure (flow, unitNameOf (dbUnits db) (tfUnitId flow))
+
+supplierIn :: (UUID -> ProviderHome) -> Database -> ProcessId -> Maybe Supplier
+supplierIn homeOf db pid = do
+    key <- dbProcessIdTable db V.!? fromIntegral pid
+    act <- dbActivities db V.!? fromIntegral pid
+    pure Supplier{supKey = uncurry ProcessRef key, supUnit = supplierUnitOf db act, supHome = homeOf (snd key)}
 
 -- | Why an identifier naming a whole process supplies nothing: a line consumes one of its products.
 wholeSupplier :: AuthorContext -> Text -> Maybe Text
@@ -2387,7 +2398,8 @@ than the write that recorded it did.
 -}
 findBioFlowsByName :: AuthorContext -> Text -> Compartment -> [FoundBioFlow]
 findBioFlowsByName ctx name comp = case matchesIn InEditedDatabase (acDb ctx) of
-    [] -> concatMap (matchesIn InDependency) (acDeps ctx)
+    -- Two releases of one database hold the same flow, which is one answer.
+    [] -> nubOrdOn (bfId . fbFlow) (concatMap (matchesIn InDependency) (acDeps ctx))
     found -> found
   where
     wantedName = foldName name

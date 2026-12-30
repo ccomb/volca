@@ -32,6 +32,7 @@ module Database.Rebuild (
     AdoptedFlows (..),
     RecipesWritten (..),
     applyRecipes,
+    identityWords,
 
     -- * The rebuild itself
     rebuildFromActivities,

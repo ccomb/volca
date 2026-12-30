@@ -29,6 +29,8 @@ module RecipeFixture (
     modelDb,
     withModel,
     withModelBeside,
+    soldFrom,
+    buyingFrom,
     share,
     seedCotton,
     shouldBeNear,
@@ -84,6 +86,7 @@ import Database.MatrixBuild (findProducer)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), insertActivities, rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
 import Database.RecipeFile (FileName (..), RecipeName (..), RowKey (..), Variant (..), readBook)
+import Database.RecipeWrite (Background (..), WriteContext (..))
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
 import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
@@ -217,7 +220,7 @@ withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager ->
 withModelBeside sold holding act =
     withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
         manager <- initDatabaseManager defaultConfig UseCache
-        supplying <- held (rebuildFromActivities fixtureUnits homeDb{dbDependsOn = []} (processesAlone (sdbActivities sold)))
+        supplying <- held (soldFrom sold)
         install manager "background" supplying
         atomically $ do
             modifyTVar' (dmAvailableDbs manager) (M.insert "background" (dbConfigFor "background"))
@@ -232,6 +235,19 @@ withModelBeside sold holding act =
   where
     held :: Either Text a -> IO a
     held = either (fail . T.unpack) pure
+
+-- | These processes as the engine holds them, in a database that buys from no other.
+soldFrom :: SimpleDatabase -> Either Text Database
+soldFrom sold = rebuildFromActivities fixtureUnits homeDb{dbTechFlows = sdbTechFlows sold, dbBioFlows = sdbBioFlows sold, dbWasteFlows = sdbWasteFlows sold, dbUnits = sdbUnits sold, dbDependsOn = []} (processesAlone (sdbActivities sold))
+
+-- | What a model written in this database can buy from: itself, and these, each under its name.
+buyingFrom :: [(Text, SimpleDatabase)] -> Database -> WriteContext
+buyingFrom sellers db = WriteContext{wcDatabase = db, wcBackgrounds = map offered sellers, wcUnits = fixtureUnits}
+  where
+    offered :: (Text, SimpleDatabase) -> Background
+    offered (name, sold) =
+        let held = either (error . T.unpack) id (soldFrom sold)
+         in Background{bgIndex = buildIndexedDatabaseFromDB name emptySynonymDB held, bgDatabase = held}
 
 -- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
 share, seedCotton :: Double

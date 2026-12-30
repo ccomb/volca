@@ -104,6 +104,7 @@ library
                      , Database.RelinkMapping
                      , Database.Recipe
                      , Database.RecipeFile
+                     , Database.RecipeWrite
                      , Database.MatrixBuild
                      , Database.Patch
                      , Database.Quality
