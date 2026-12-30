@@ -839,15 +839,24 @@ class TestSeveralProducts:
         }
 
     @pytest.mark.parametrize(
-        "made",
+        ("made", "told"),
         [
-            {"products": [Product("cheese", 1.0, "kg")]},
-            {"product_name": None, "product_amount": None, "product_unit": None},
-            {"product_unit": None},
+            (
+                {"products": [Product("cheese", 1.0, "kg")]},
+                "products is given beside product_name, product_amount or product_unit: state one form or the other",
+            ),
+            (
+                {"product_name": None, "product_amount": None, "product_unit": None},
+                "no product is given in full: state product_name, product_amount and product_unit, or products",
+            ),
+            (
+                {"product_unit": None},
+                "no product is given in full: state product_name, product_amount and product_unit, or products",
+            ),
         ],
     )
-    def test_what_a_process_makes_is_stated_in_one_form(self, made):
-        with pytest.raises(ValueError, match="product_name, product_amount and product_unit, or products"):
+    def test_what_a_process_makes_is_stated_in_one_form(self, made, told):
+        with pytest.raises(ValueError, match=told):
             _cheese(**made)
 
     def test_a_key_beside_one_product_is_sent_for_the_engine_to_refuse(self):

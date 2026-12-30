@@ -4142,9 +4142,13 @@ class ActivityInput:
 
     def __post_init__(self) -> None:
         one = [value is not None for value in (self.product_name, self.product_amount, self.product_unit)]
-        if any(one) if self.products else not all(one):
+        if self.products and any(one):
             raise ValueError(
-                f"ActivityInput({self.name!r}): state product_name, product_amount and product_unit, or products, one form and not both"
+                f"ActivityInput({self.name!r}): products is given beside product_name, product_amount or product_unit: state one form or the other"
+            )
+        if not self.products and not all(one):
+            raise ValueError(
+                f"ActivityInput({self.name!r}): no product is given in full: state product_name, product_amount and product_unit, or products"
             )
 
     def to_wire(self) -> dict:
