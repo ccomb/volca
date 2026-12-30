@@ -208,6 +208,23 @@ spec = do
                 CrossDBLinked{cdlrScore = score} -> score `shouldSatisfy` (>= defaultLinkingThreshold)
                 CrossDBNotLinked reason -> expectationFailure $ "Expected link but got: " ++ show reason
 
+        it "links to the activity a designation states, also when the source gives the designation as the activity's name" $ do
+            let designation = "electricity, medium voltage {GLO}| " <> fst landfillActivity <> " | Cut-off, U"
+                ctx =
+                    LinkingContext
+                        { lcIndexedDatabases = [buildIndexedDatabase "background" emptySynonymDB twoProducerDB]
+                        , lcSynonymDB = emptySynonymDB
+                        , lcUnitConfig = defaultUnitConfig
+                        , lcThreshold = defaultLinkingThreshold
+                        , lcLocationHierarchy = shippedHierarchy
+                        , lcGeographyPolicy = GeoGlobal
+                        , lcSupplierAliases = emptyAliasMap
+                        }
+            forM_ [NamedWithProduct designation, NamedAlone designation] $ \named ->
+                case findSupplierInIndexedDBs ctx (query designation "GLO" "kWh"){sqSupplierActivity = Just named} of
+                    CrossDBLinked{cdlrActivityUUID = linked} -> linked `shouldBe` snd landfillActivity
+                    CrossDBNotLinked reason -> expectationFailure $ "Expected link but got: " ++ show reason
+
         it "returns NoNameMatch for an unknown product" $ do
             idb <- loadMin3IndexedDB
             let ctx =
