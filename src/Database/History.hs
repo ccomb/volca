@@ -46,10 +46,9 @@ import Database.Author (
     FlowRef (..),
     SpreadEdit (..),
     productsOf,
-    resolveProcess,
     sharedBy,
  )
-import Database.Block (listed)
+import Database.Block (listed, resolveRow, rowActivity)
 import Database.Journal (
     Change (..),
     CreatedProcess (..),
@@ -82,7 +81,6 @@ import Types (
     TechnosphereFlow (..),
     WasteFlow (..),
     blockKeyText,
-    getActivity,
     locationCode,
     propertyName,
  )
@@ -130,7 +128,7 @@ namerFor = \case
     Nothing -> Namer quoted UUID.toText
     Just db ->
         Namer
-            { activityNamed = \pid -> maybe (quoted pid) (\act -> titled (activityName act) (activityLocation act)) (resolveProcess db pid >>= getActivity db)
+            { activityNamed = \pid -> maybe (quoted pid) ((\act -> titled (activityName act) (activityLocation act)) . rowActivity) (resolveRow db pid)
             , flowNamed = \flowId ->
                 maybe (UUID.toText flowId) quoted $
                     asum

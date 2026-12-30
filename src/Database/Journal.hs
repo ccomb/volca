@@ -153,6 +153,7 @@ import Database.Author (
     WithIdentity (..),
     applyExchangeEdits,
     authoredProducts,
+    editTarget,
     sharedBy,
     statedProducts,
     unitsAdded,
@@ -161,7 +162,7 @@ import Database.Author (
     withStatedUnits,
     writtenHere,
  )
-import Database.Block (Row (..), mapRow)
+import Database.Block (Row (..), mapRow, productKey, resolveRow, rowActivity, rowsOf, writtenOf)
 import Database.Rebuild (
     deleteActivitiesWith,
     insertActivities,
@@ -278,23 +279,24 @@ flowLineFlow = \case
     CasLine flow _ _ -> flow
     SubcompartmentLine refiling -> rfFlow refiling
 
--- | A process whose exchanges were handed over: its activity rewritten, and the flow of each exchange handed over.
+-- | A process whose exchanges were handed over: its row rewritten, and the flow of each exchange handed over.
 data HandedOver = HandedOver
-    { hoProcess :: !ProcessId
-    , hoActivity :: !Activity
+    { hoRow :: !Row
     , hoFlows :: ![UUID.UUID]
     }
 
 {- | Every biosphere exchange of the given flows handed to the flow each is
-mapped to, in each process that has one: the process, its activity
-rewritten, and the flow of every exchange handed over. One row per process,
-whatever number of flows it exchanges, because a rewrite of the same process
-written twice keeps only the last ('replaceActivities').
+mapped to, in each process that has one: the process rewritten, and the flow of
+every exchange handed over. One row per process, whatever number of flows it
+exchanges, because a rewrite of the same process written twice keeps only the
+last ('replaceActivities'). An exchange of a whole process counts once, not once
+per product.
 -}
 handedOver :: Database -> M.Map UUID.UUID UUID.UUID -> [HandedOver]
 handedOver db targets =
-    [ HandedOver pid act{activityLines = packExchanges (map fst lines')} [flow | (_, Just flow) <- lines']
-    | (pid, act) <- zip [0 ..] (V.toList (dbActivities db))
+    [ HandedOver (mapRow (const act{activityLines = packExchanges (map fst lines')}) row) [flow | (_, Just flow) <- lines']
+    | row <- rowsOf (writtenOf db)
+    , let act = rowActivity row
     , -- the packed flow ids first: unpacking every line of every process is the costly part
     any (`M.member` targets) (exchangeFlowIds act)
     , let lines' = map handOver (Types.exchanges act)
@@ -577,8 +579,8 @@ data Run
 
 {- | Cut changes into runs. A run of edits stops before an edit of an activity
 it already holds, siblings included: that edit has to see the run's result.
-A target that names no process pair is a run of its own, since its activity
-cannot be told from the text alone.
+A target that is neither a process pair nor a bare activity identifier is a run
+of its own, since its activity cannot be told from the text alone.
 -}
 runs :: [(Int, JournalOp)] -> [Run]
 runs = \case
@@ -608,7 +610,7 @@ runs = \case
         ParametersEdited _ -> Nothing
         FlowsEdited _ -> Nothing
     editedActivity :: NumberedEdit -> Maybe UUID.UUID
-    editedActivity = fmap prActivity . parseProcessRef . eTarget
+    editedActivity edit = (prActivity <$> parseProcessRef (eTarget edit)) <|> UUID.fromText (eTarget edit)
 
 applyOne :: AuthorContext -> JournalOp -> Either Text Database
 applyOne ctx = \case
@@ -679,18 +681,15 @@ refiled unitConfig db moves = do
     case [rfFlow move | move <- moves, M.findWithDefault 0 (rfFlow move) counted /= rfMoved move] of
         [] -> pure ()
         drifted -> Left ("the processes exchanging " <> T.intercalate ", " (map UUID.toText drifted) <> " are not the ones they were")
-    inserts <- traverse insertOf rows
-    replaceActivities unitConfig inserts db
+    replaceActivities unitConfig (map insertOf rows) db
   where
     stillHolds :: Refiling -> Either Text ()
     stillHolds (Refiling flow place target _) = first (("the filing of " <> UUID.toText flow <> " " <> subcompartmentText place <> " no longer holds: ") <>) $ do
         from <- maybe (Left "the database has no such resource any more") Right (M.lookup flow (dbBioFlows db))
         to <- filingTarget db from place
         if bfId to == target then Right () else Left ("its exchanges would go to " <> UUID.toText (bfId to) <> ", not to " <> UUID.toText target)
-    insertOf :: HandedOver -> Either Text ResolvedInsert
-    insertOf (HandedOver pid act _) = do
-        key <- processKey db pid
-        pure ResolvedInsert{riRow = ProcessRow key act, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
+    insertOf :: HandedOver -> ResolvedInsert
+    insertOf handed = ResolvedInsert{riRow = hoRow handed, riNewTechFlows = [], riNewWasteFlows = [], riNewBioFlows = []}
 
 {- | The rows an edit writes: the edited activity, and its siblings when the
 edit changes what belongs to the activity rather than to one product.
@@ -702,17 +701,16 @@ that could disagree.
 editedInserts :: AuthorContext -> Text -> [EditLine] -> Either Text [ResolvedInsert]
 editedInserts ctx target editLines = do
     let edits = [(elEdit line, elMatched line) | line <- editLines]
-    pid <- resolveProcess (acDb ctx) target
-    key <- processKey (acDb ctx) pid
-    act <- maybe (Left ("Unknown process id: " <> target)) Right (getActivity (acDb ctx) pid)
-    edited <- first (T.intercalate "; ") (applyExchangeEdits ctx (map fst edits) act)
+    named <- maybe (Left ("Unknown process id: " <> target)) Right (resolveRow (acDb ctx) target)
+    row <- editTarget (acDb ctx) named (map fst edits)
+    edited <- first (T.intercalate "; ") (applyExchangeEdits ctx (map fst edits) (rowActivity row))
     let shared = filter ofTheActivity (map fst edits)
-    siblings <- if null shared then pure [] else traverse (alongside shared) (siblingsOf pid (prActivity key))
+    siblings <- if null shared then pure [] else traverse (alongside shared) (siblingsOf row)
     if eaMatched edited == map snd edits
         then
             Right
                 ( ResolvedInsert
-                    { riRow = ProcessRow key (eaActivity edited)
+                    { riRow = mapRow (const (eaActivity edited)) row
                     , riNewTechFlows = eaNewTechFlows edited
                     , riNewWasteFlows = eaNewWasteFlows edited
                     , riNewBioFlows = eaNewBioFlows edited
@@ -735,11 +733,15 @@ editedInserts ctx target editLines = do
         SetSupplier _ _ -> False
         SetComment _ _ -> False
         SetProperty{} -> False
-    siblingsOf pid activityUUID =
-        [ other
-        | other <- maybe [] NE.toList (M.lookup activityUUID (dbActivityUUIDIndex (acDb ctx)))
-        , other /= pid
-        ]
+    -- The products of a whole process follow it by the rebuild alone.
+    siblingsOf :: Row -> [ProcessId]
+    siblingsOf = \case
+        WholeRow _ _ -> []
+        ProcessRow key _ ->
+            [ other
+            | other <- maybe [] NE.toList (M.lookup (prActivity key) (dbActivityUUIDIndex (acDb ctx)))
+            , Just other /= M.lookup (productKey key) (dbProcessIdLookup (acDb ctx))
+            ]
     alongside shared other = do
         key <- processKey (acDb ctx) other
         act <- maybe (Left ("ProcessId out of range: " <> T.pack (show other))) Right (getActivity (acDb ctx) other)

@@ -47,8 +47,8 @@ import Data.Bifunctor (bimap, first)
 import Data.Either (lefts, partitionEithers)
 import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
-import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
-import Database.Block (resolveRow)
+import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen)
+import Database.Block (resolveRow, rowActivity)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
 import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
@@ -1558,7 +1558,7 @@ missingOf dbManager shape args places = runExceptT $ do
         -- Judging refuses a selector that chooses nothing before any of this is shown.
         _ -> ShownLine (either (const "") describeSelector selector) (Chosen (ChosenLines "" [] False))
     activityOf :: AuthorContext -> Text -> Maybe Activity
-    activityOf ctx process = resolveProcess (acDb ctx) process >>= \pid -> dbActivities (acDb ctx) V.!? fromIntegral pid
+    activityOf ctx process = rowActivity <$> resolveRow (acDb ctx) process
     processNamed :: AuthorContext -> Text -> Text
     processNamed ctx process = maybe process (\act -> activityName act <> " (" <> activityLocation act <> ")") (activityOf ctx process)
 

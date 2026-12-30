@@ -11,9 +11,12 @@ takes a 'Written', and has to say what it does of the whole processes.
 module Database.Block (
     Written (..),
     writtenOf,
+    rowsOf,
     Row (..),
     rowProducts,
     rowActivity,
+    rowActivityId,
+    rowText,
     mapRow,
     resolveRow,
     processesAlone,
@@ -83,6 +86,23 @@ rowActivity :: Row -> Activity
 rowActivity row = case row of
     ProcessRow _ act -> act
     WholeRow _ block -> blWhole block
+
+rowActivityId :: Row -> UUID
+rowActivityId row = case row of
+    ProcessRow ref _ -> prActivity ref
+    WholeRow activity _ -> activity
+
+-- | The identifier a journal records: the bare one of its activity for a whole process.
+rowText :: Row -> Text
+rowText row = case row of
+    ProcessRow ref _ -> processRefText ref
+    WholeRow activity _ -> UUID.toText activity
+
+-- | Every process as written, a whole process once and none of its products.
+rowsOf :: Written -> [Row]
+rowsOf written =
+    [ProcessRow ProcessRef{prActivity = activity, prProduct = product'} act | ((activity, product'), act) <- M.toList (wrProcesses written)]
+        <> map (uncurry WholeRow) (M.toList (wrBlocks written))
 
 mapRow :: (Activity -> Activity) -> Row -> Row
 mapRow change row = case row of

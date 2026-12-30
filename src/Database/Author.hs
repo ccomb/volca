@@ -79,7 +79,6 @@ module Database.Author (
     validateRecorded,
     WithIdentity (..),
     Minted (..),
-    resolveProcess,
     withStatedUnits,
     unitsStated,
     unitsAdded,
@@ -96,6 +95,7 @@ module Database.Author (
     applyExchangeEdits,
     amountsBeforeEach,
     retextsAuthoredIdentity,
+    editTarget,
     writtenHere,
     describeSelector,
     nameAdded,
@@ -136,7 +136,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
-import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productsNamed, resolveRow, rowActivity, undividable)
+import Database.Block (Row (..), blockProducts, listedWith, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, undividable)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -172,6 +172,7 @@ import Types (
     Unit (..),
     UnitDB,
     WasteFlow (..),
+    activityReferenceShare,
     blockKeyText,
     blockKeys,
     declaredLocationSource,
@@ -691,7 +692,11 @@ validateOne ctx (WithIdentity a recorded) =
         _ <- sharedBy (aaProducts a)
         ref <- parseProcessRef provider
         p <- find ((== ref) . pdRef) own
-        pure ("a line consumes " <> apName (pdStated p) <> ", which this process makes")
+        pure (consumesOwn (apName (pdStated p)))
+
+-- | Why a line cannot take this product of the process it belongs to.
+consumesOwn :: Text -> Text
+consumesOwn product' = "a line consumes " <> product' <> ", which this process makes"
 
 providerOf :: AuthoredExchange -> Maybe Text
 providerOf = \case
@@ -790,8 +795,8 @@ judgeShares shared = case outside of
     total :: Text
     total = "the shares add up to " <> oneDecimal (sum (fmap shPercent shared)) <> " %"
 
-    oneDecimal :: Double -> Text
-    oneDecimal x = T.pack (showFFloat (Just 1) x "")
+oneDecimal :: Double -> Text
+oneDecimal x = T.pack (showFFloat (Just 1) x "")
 
 buildActivity :: AuthoredActivity -> Text -> [Exchange] -> Activity
 buildActivity a unitLabel exchangeList =
@@ -1064,6 +1069,84 @@ retextsAuthoredIdentity key act edits
         SetText (ActivityName _) -> True
         SetText (ActivityLocation _) -> True
         _ -> False
+
+-- | What of a process an edit corrects, as a process of several products tells them apart.
+data Corrects
+    = -- | A line or a product, with the supplier the edit names.
+      ItsLines (Maybe Text)
+    | ItsFormulas
+    | ItsIdentity
+    | ItsTexts
+
+corrects :: ExchangeEdit -> Corrects
+corrects = \case
+    RemoveExchange _ -> ItsLines Nothing
+    SetAmount{} -> ItsLines Nothing
+    AddExchange line _ -> ItsLines (providerOf line)
+    SetProperty{} -> ItsLines Nothing
+    SetSupplier _ provider -> ItsLines (Just provider)
+    SetComment _ _ -> ItsLines Nothing
+    SetFormula _ _ -> ItsFormulas
+    SetParameter _ _ -> ItsFormulas
+    RemoveParameter _ -> ItsFormulas
+    SetText (ActivityName _) -> ItsIdentity
+    SetText (ActivityLocation _) -> ItsIdentity
+    SetText (ActivityDescription _) -> ItsTexts
+    SetText (ActivityStates _) -> ItsTexts
+
+{- | The process these edits act on, or why they cannot be made. The processes
+of the products are divided from the whole process, so only the whole is
+corrected: a text sent to one product is a text of the whole, an amount sent to
+one is refused. The live edit and its replay both ask this, so they cannot
+disagree.
+-}
+editTarget :: Database -> Row -> [ExchangeEdit] -> Either Text Row
+editTarget db named edits = maybe (Right named) ofWhole (M.lookup activity (dbBlocks db))
+  where
+    activity :: UUID
+    activity = rowActivityId named
+
+    ofWhole :: Block -> Either Text Row
+    ofWhole block = maybe (Right (WholeRow activity block)) Left (oneProductOf block <|> formulaIn block <|> renamed block <|> ownSupplier block)
+
+    oneProductOf :: Block -> Maybe Text
+    oneProductOf block = case named of
+        WholeRow _ _ -> Nothing
+        ProcessRow ref divided -> listToMaybe [onlyWhole block ref divided | ItsLines _ <- map corrects edits]
+
+    onlyWhole :: Block -> ProcessRef -> Activity -> Text
+    onlyWhole block ref divided =
+        capitalised (productName (dbTechFlows db) (prProduct ref))
+            <> " is one of the "
+            <> howMany block
+            <> " products of "
+            <> activityName (blWhole block)
+            <> ". Its amounts are "
+            <> maybe "a part" (\share -> oneDecimal (dsPercent share) <> " %") (activityReferenceShare divided)
+            <> " of the whole process: correct the whole process, "
+            <> UUID.toText activity
+            <> "."
+
+    formulaIn, renamed, ownSupplier :: Block -> Maybe Text
+    formulaIn block =
+        listToMaybe
+            [ activityName (blWhole block) <> " makes " <> howMany block <> " products: a process of several products takes no formula and no parameter, write its amounts."
+            | ItsFormulas <- map corrects edits
+            ]
+    renamed block = listToMaybe ["The name and the place of " <> activityName (blWhole block) <> " are final: they make its identity." | ItsIdentity <- map corrects edits]
+    ownSupplier block =
+        listToMaybe
+            [ consumesOwn (productName (dbTechFlows db) (prProduct ref))
+            | ItsLines (Just provider) <- map corrects edits
+            , Just ref <- [parseProcessRef provider]
+            , ref `elem` blockProducts activity block
+            ]
+
+    howMany :: Block -> Text
+    howMany = T.pack . show . length . blockProducts activity
+
+    capitalised :: Text -> Text
+    capitalised t = T.toUpper (T.take 1 t) <> T.drop 1 t
 
 {- | An edited activity, and what it took to get there.
 

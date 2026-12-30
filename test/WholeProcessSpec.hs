@@ -25,9 +25,11 @@ import qualified Data.Text as T
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
-import Database.Author (AuthorContext (..), EditedActivity (..), ExchangeEdit (..), ResolvedInsert (..), applyExchangeEdits)
+import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
 import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
+import Database.Journal (EditLine (..), FlowLine (..), JournalOp (..), Prior (..), Refiling (..), applyOp)
 import Database.Loader (findAllCrossDBLinks)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
 import Matrix (Inventory, computeInventoryMatrix)
@@ -198,6 +200,59 @@ spec = describe "WholeProcess" $ do
             making (makingOnly [whiteSugar, molasses]) `shouldBe` ["Sugar factory makes white sugar and molasses: delete both, or change its products."]
             making five `shouldBe` ["Sugar factory makes candy, sugar beet, white sugar, molasses and dried pulp: delete the 5, or change its products."]
 
+    describe "corrected" $ do
+        it "gives the database that writing it so from the start gives" $ do
+            let otherFarm = ProcessRef (mkUUID 106) (prProduct beetFarm)
+                suppliers = M.insert (prActivity otherFarm, prProduct otherFarm) (mkActivity "Other beet farm" [reference (prProduct otherFarm)]) (M.delete (prActivity candy, prProduct candy) neighbours)
+                beetFrom farm' amount comment = AuthoredTechInput{atiProvider = processRefText farm', atiAmount = amount, atiUnit = Just "kg", atiComment = comment, atiSpread = Nothing}
+                soldAt price made = made{apPrice = Just (AuthoredPrice price "EUR" Nothing)}
+                factory molassesPrice lines' =
+                    (writtenFactory (SharedByProperty Price (AtLeastTwo (soldAt 0.595 sugarMade) (soldAt molassesPrice molassesMade) [soldAt 0.136 pulpMade])))
+                        { aaExchanges = map (`AuthoredLine` FromCall) lines'
+                        }
+            fields <- built (kitchenOf (processesAlone suppliers))
+            emitted <- maybe (fail "no emission") pure (S.lookupMin (M.keysSet (dbBioFlows fields)))
+            let carbonDioxide amount = AuthoredBio{abFlow = FlowById emitted, abDirection = Emission, abAmount = amount, abUnit = Nothing, abComment = Nothing, abSpread = Nothing}
+                beet = SelectInput . processRefText
+            before <- writtenIn fields (factory 0.182 [beetFrom beetFarm 6.67 Nothing, carbonDioxide 0.0679])
+            after <-
+                corrected
+                    (UUID.toText (authoredActivityUUID "Sugar factory" "FR"))
+                    [ SetAmount (beet beetFarm) 6.8 FromCall KeepSpread
+                    , SetComment (beet beetFarm) (Just "page 9")
+                    , SetSupplier (beet beetFarm) (processRefText otherFarm)
+                    , RemoveExchange (SelectBiosphere emitted)
+                    , AddExchange (carbonDioxide 0.07) FromCall
+                    , SetProperty Price (authoredProductUUID "molasses" "kg") (Just (StatedAmount "EUR" 0.2))
+                    ]
+                    before
+            writtenIn fields (factory 0.2 [beetFrom otherFarm 6.8 (Just "page 9"), carbonDioxide 0.07]) >>= sameProcesses after
+
+        it "reaches the whole process with a text sent to one product" $ do
+            db <- opened (sugarFactory (By Price))
+            rated <- either (fail . T.unpack) pure (readEntry (EntryText QualityRatings "inventoryValues.precision" (Just "2.0")))
+            let texts = [SetText (ActivityDescription ["From the 2024 campaign."]), SetText (ActivityStates rated)]
+                stated act = (activityDescription act, activityQuality act)
+            after <- corrected (processRefText molasses) texts db
+            whole <- wholeOf after
+            activityDescription whole `shouldBe` ["From the 2024 campaign."]
+            activityQuality whole `shouldNotBe` noQualityRating
+            forM_ products $ \ref -> stated <$> processOf ref after `shouldReturn` stated whole
+            corrected (UUID.toText factoryId) texts db >>= sameProcesses after
+
+        it "files a flow of the whole process once" $ do
+            db <- opened (sugarFactory (By Price))
+            (flow, water) <- maybe (fail "no emission") pure (M.lookupMin (dbBioFlows db))
+            let filedId = mkUUID 209
+                resource sub = water{bfCompartment = Just (Compartment NaturalResource sub)}
+                unfiled = db{dbBioFlows = M.fromList [(flow, resource Nothing), (filedId, (resource (Just "in river")){bfId = filedId})]}
+                -- The factory, and each of its three suppliers.
+                filing = FlowsEdited [SubcompartmentLine (Refiling flow (NamedSubcompartment "in river") filedId 4)]
+                biosphere act = [bioFlowId ex | ex@BiosphereExchange{} <- exchanges act]
+            after <- built (applyOp (kitchenContext unfiled) filing)
+            biosphere <$> wholeOf after `shouldReturn` [filedId]
+            forM_ products $ \ref -> biosphere <$> processOf ref after `shouldReturn` [filedId]
+
     describe "read" $ do
         it "reads the whole process by its activity, with the amounts as written" $ do
             db <- opened (sugarFactory (By Price))
@@ -288,6 +343,19 @@ spec = describe "WholeProcess" $ do
             -- A short answer says it of a treatment alone.
             brief <- either fail pure (parseEither (withObject "answer" (.: "results")) (briefProcesses "results" answer))
             [(M.lookup "processId" row, said) | row <- brief :: [M.Map Text Value], Just said <- [M.lookup "treatsWaste" row]] `shouldBe` [(Just (String (processRefText treatment)), Bool True)]
+
+-- | The context a write or an edit of this database is judged in.
+kitchenContext :: Database -> AuthorContext
+kitchenContext db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = defaultUnitConfig}
+
+writtenIn :: Database -> AuthoredActivity -> IO Database
+writtenIn db activity = do
+    (inserts, _) <- either (fail . show) pure (validateAuthored (kitchenContext db) [activity])
+    built (insertActivities defaultUnitConfig inserts db)
+
+-- | The database once these edits of one process, each reaching one line, are replayed from its journal.
+corrected :: Text -> [ExchangeEdit] -> Database -> IO Database
+corrected target edits db = built (applyOp (kitchenContext db) (Edited target [EditLine one 1 PriorUnknown | one <- edits]))
 
 -- | What the engine answers of the process this identifier names.
 readAs :: Text -> Database -> IO ActivityForAPI

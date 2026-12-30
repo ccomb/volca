@@ -123,6 +123,7 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
+    Block (..),
     BuildInputs (..),
     Compartment (..),
     CrossDBLink (..),
@@ -1136,6 +1137,20 @@ spec = describe "persisting an edit" $ do
                 key <- head' <$> writtenIn manager "study" [alone "white sugar"]
                 refusedFor (ReplaceActivity key) severalProducts
                     `shouldReturn` "A process is replaced by one of the same single product: change its products by an edit."
+
+        it "keeps a correction made on the whole, after a restart from the journal too" $
+            withWholeProcess $ \manager whole -> do
+                let limes = [processRefText key | (key, act) <- zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable whole))) (V.toList (dbActivities whole)), activityName act == aaName kiln]
+                    limeOf db = [techAmount ex | block <- M.elems (dbBlocks db), ex@TechnosphereExchange{techRole = Input} <- exchanges (blWhole block)]
+                factory <- maybe (fail "no whole process") (pure . UUID.toText) (listToMaybe (M.keys (dbBlocks whole)))
+                limeOf whole `shouldBe` [0.02]
+                outcome <- editActivities manager "bakery" noOrigin nothingStated (pure (factory, [SetAmount (SelectInput lime) 0.03 FromCall KeepSpread | lime <- limes]))
+                void (first refusalMessage outcome) `shouldBe` Right ()
+                edited <- loadedAs manager "bakery"
+                limeOf edited `shouldBe` [0.03]
+                restarted <- initDatabaseManager defaultConfig NoCache
+                mustLoad restarted "bakery"
+                loadedAs restarted "bakery" >>= sameProcesses edited
 
         it "leaves nothing behind when deleted with what consumes it, after a restart from the journal too" $
             withWholeProcess $ \manager whole -> do

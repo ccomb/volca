@@ -13,16 +13,18 @@ every complaint at once, writing over a row that exists is a 409, addressing
 one that does not is a 404, and a database the engine only reads is refused
 outright. The validation itself is "AuthorSpec"'s subject, not this file's.
 -}
-module ActivityWriteHandlerSpec (spec, withWritableDb, withDb, buildFixture, uploadedConfig, create, cheese, keyOf, supplierPid, activitiesOf) where
+module ActivityWriteHandlerSpec (spec, withWritableDb, withFactory, withDb, buildFixture, uploadedConfig, create, cheese, keyOf, supplierPid, factoryKey, activitiesOf) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (forM_, void)
 import Data.Aeson (Value (..), decode, eitherDecode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
 import Data.Foldable (toList)
 import Data.List (find, isInfixOf, sort)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isNothing)
 import Data.Text (Text)
@@ -38,7 +40,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (createActivitiesHandler, databaseHistoryHandler, editExchangesHandler, exportDatabaseHandler, packageDatabaseHandler, replaceActivityHandler)
 import Codec.Archive.Zip (filesInArchive, findEntryByPath, fromEntry, toArchive)
-import Database.Author (ExchangeEdit (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID)
+import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 
 import API.MCP (callTool, noRequestId)
 import API.Routes (PanelAsk (..), ScoreLines (..), activityLCIABatchH, getActivityInfo)
@@ -69,10 +71,12 @@ import API.Types (
  )
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
-import Data.JournalFile (Author (..), journalPath, sourceFrom)
+import Data.JournalFile (Author (..), journalPath, noOrigin, sourceFrom)
 import Database (buildDatabaseWithMatrices)
 import Database.Crate (Opened (..), openPackage, saveWork)
-import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
+import Database.Edit (WriteVerb (..), editActivities, refusalMessage, writeActivities)
+import Database.Journal (Change (..), Entry (..), JournalOp (..), nothingStated, readJournal, replayJournal)
+import Database.Manager (CachePolicy (..), CollectionName (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, authorContext, databaseModification, editHome, getDatabase, initDatabaseManager, loadDatabase)
 import Database.Upload (DatabaseFormat (..), extractArchiveFile)
 import Method.Mapping (LongTermMode (..))
 import Method.Types (Method (..), MethodCF (..), MethodCollection (..), noFlowUnits, noPackageFlows)
@@ -82,6 +86,7 @@ import SharedSolver (createSharedSolver)
 import TestHelpers (drained, withDataDirAt)
 import Types (
     Activity (..),
+    AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
     BuildInputs (..),
@@ -124,6 +129,7 @@ import Types (
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
+import WholeProcessFixture (perKilogram, sameProcesses, threeMade, writtenFactory)
 
 spec :: Spec
 spec = do
@@ -139,6 +145,7 @@ spec = do
     writingSpec
     editingSpec
     documentingSpec
+    severalProductsSpec
 
 writingSpec :: Spec
 writingSpec = describe "writing activities over HTTP" $ do
@@ -610,6 +617,123 @@ bioSelector flowId =
 
 refusedWith :: String -> Either ServerError () -> Bool
 refusedWith needle = either ((needle `isInfixOf`) . bodyOf) (const False)
+
+severalProductsSpec :: Spec
+severalProductsSpec = describe "correcting a process of several products" $ do
+    let sugar = madeHere "white sugar"
+        molasses = madeHere "molasses"
+        madeHere product' = factoryKey <> "_" <> UUID.toText (authoredProductUUID product' "kg")
+        milk = SelectInput supplierPid
+        moreMilk = SetAmount milk 6.8 FromCall KeepSpread
+        description = SetText (ActivityDescription ["From the 2024 campaign."])
+        priced product' = SetProperty Price (authoredProductUUID product' "kg")
+        noFormula = "Sugar factory makes 3 products: a process of several products takes no formula and no parameter, write its amounts."
+        final = "The name and the place of Sugar factory are final: they make its identity."
+        ofSugar = "White sugar is one of the 3 products of Sugar factory. Its amounts are 86.0 % of the whole process: correct the whole process, " <> factoryKey <> "."
+        ofMolasses = "Molasses is one of the 3 products of Sugar factory. Its amounts are 6.7 % of the whole process: correct the whole process, " <> factoryKey <> "."
+        correcting env target edits = first refusalMessage . void <$> editActivities (aeDbManager env) "authored" noOrigin nothingStated (pure (target, edits))
+        recorded env = do
+            config <- maybe (fail "no authored database") pure . M.lookup "authored" =<< readTVarIO (dmAvailableDbs (aeDbManager env))
+            home <- maybe (fail "no home") pure =<< editHome config
+            readJournal home >>= either (fail . T.unpack) pure
+        held env = getDatabase (aeDbManager env) "authored" >>= maybe (fail "no authored database") (pure . ldDatabase)
+        -- The refusal, once nothing is found changed.
+        refusedFor env act = do
+            before <- held env
+            written <- recorded env
+            told <- act
+            recorded env `shouldReturn` written
+            held env >>= sameProcesses before
+            pure told
+
+    it "records the edit under the whole process, and replays it" $
+        withFactory $ \env -> do
+            res <- edit env "authored" factoryKey noEdits{eerSetAmounts = [SetAmountAPI{saSelect = milkSelector, saAmount = 6.8, saSpread = Nothing, saRemoveSpread = Nothing}]}
+            fmap eepAmountsSet res `shouldSatisfy` either (const False) (== [1])
+            correcting env factoryKey [priced "molasses" (Just (StatedAmount "EUR" 0.2))] `shouldReturn` Right ()
+            journal <- recorded env
+            [target | Edited target _ <- map (changeOp . jeOp) journal] `shouldBe` [factoryKey, factoryKey]
+            untouched <- buildFixture
+            ctx <- authorContext (aeDbManager env) untouched
+            replayed <- either (fail . T.unpack) pure (replayJournal ctx journal)
+            held env >>= sameProcesses replayed
+
+    it "tells the line and the process in the history, as of any process" $
+        withFactory $ \env -> do
+            correcting env factoryKey [moreMilk] `shouldReturn` Right ()
+            told <- either (fail . showErr) pure =<< runHandler (runApp env (databaseHistoryHandler "authored"))
+            [(dheSummary line, dheDetails line) | line <- drop 1 told]
+                `shouldBe` [("Edited \"Sugar factory\" (FR)", ["Input from \"milk production\" (FR): amount from 6.67 set to 6.8"])]
+
+    it "records a text sent to one product under the whole process" $
+        withFactory $ \env -> do
+            correcting env molasses [description] `shouldReturn` Right ()
+            journal <- recorded env
+            [target | Edited target _ <- map (changeOp . jeOp) journal] `shouldBe` [factoryKey]
+            described <- filter ((== "Sugar factory") . activityName) <$> activitiesOf env "authored"
+            map activityDescription described `shouldBe` replicate 3 ["From the 2024 campaign."]
+
+    it "records the bare identifier of a process of one product under its product, as before" $
+        withWritableDb $ \env -> do
+            correcting env (UUID.toText supplierActId) [SetAmount (SelectBiosphere co2Id) 3 FromCall KeepSpread] `shouldReturn` Right ()
+            journal <- recorded env
+            [target | Edited target _ <- map (changeOp . jeOp) journal] `shouldBe` [supplierPid]
+
+    forM_
+        [ ("an amount of one product", sugar, [moreMilk], ofSugar)
+        , ("a price of one product", molasses, [priced "molasses" (Just (StatedAmount "EUR" 0.2))], ofMolasses)
+        , ("a text sent with a line of one product", sugar, [description, moreMilk], ofSugar)
+        , ("a formula", factoryKey, [SetFormula milk (Just "2 * 3")], noFormula)
+        , ("a formula sent to one product", sugar, [SetFormula milk (Just "2 * 3")], noFormula)
+        , ("a parameter taken away from one product", sugar, [RemoveParameter "yield"], noFormula)
+        , ("a name", factoryKey, [SetText (ActivityName "Refinery")], final)
+        , ("a place sent to one product", sugar, [SetText (ActivityLocation "DE")], final)
+        , ("a line consuming one of its own products", factoryKey, [AddExchange AuthoredTechInput{atiProvider = sugar, atiAmount = 0.1, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing} FromCall], "a line consumes white sugar, which this process makes")
+        , ("a line given one of its own products as its supplier", factoryKey, [SetSupplier milk molasses], "a line consumes molasses, which this process makes")
+        , ("a price taken away from a process shared by price", factoryKey, [priced "molasses" Nothing], "molasses has no price")
+        ]
+        $ \(what, target, edits, why) ->
+            it ("refuses " <> what <> ", and writes nothing") $
+                withFactory $
+                    \env -> refusedFor env (correcting env target edits) `shouldReturn` Left why
+
+    it "answers 400 to an edit of the lines of one product" $
+        withFactory $ \env -> do
+            res <- edit env "authored" sugar noEdits{eerRemove = [milkSelector]}
+            either errHTTPCode (const 200) res `shouldBe` 400
+            void res `shouldSatisfy` refusedWith (T.unpack ofSugar)
+
+    it "refuses the process and one of its products edited in one request" $
+        withFactory $ \env -> do
+            twice <- refusedFor env (first refusalMessage . void <$> editActivities (aeDbManager env) "authored" noOrigin nothingStated ((factoryKey, [moreMilk]) :| [(molasses, [description])]))
+            twice `shouldBe` Left ("The activity " <> factoryKey <> " is named more than once; edit each activity once per request.")
+
+    it "refuses to be replaced" $
+        withFactory $ \env ->
+            forM_ [factoryKey, sugar] $ \target ->
+                forM_ [writtenFactory (oneProduct "white sugar" 1 "kg"), severalMade] $ \body ->
+                    refusedFor env (first refusalMessage . void <$> writeActivities (aeDbManager env) "authored" noOrigin nothingStated (ReplaceActivity target) [body])
+                        `shouldReturn` Left ("Sugar factory makes 3 products: edit " <> factoryKey <> ", its lines or its products, instead of replacing it.")
+  where
+    milkSelector :: ExchangeSelectorAPI
+    milkSelector = ExchangeSelectorAPI{esKind = "input", esProvider = Just supplierPid, esFlow = Nothing, esLocation = Nothing}
+
+-- | The bare identifier of the factory 'withFactory' writes.
+factoryKey :: Text
+factoryKey = UUID.toText (authoredActivityUUID "Sugar factory" "FR")
+
+severalMade :: AuthoredActivity
+severalMade = writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))
+
+-- | The writable database, with a factory of three products that uses milk.
+withFactory :: (AppEnv -> IO ()) -> IO ()
+withFactory act = withWritableDb $ \env -> do
+    let using =
+            [ AuthoredTechInput{atiProvider = supplierPid, atiAmount = 6.67, atiUnit = Nothing, atiComment = Nothing, atiSpread = Nothing}
+            , AuthoredBio{abFlow = FlowById co2Id, abDirection = Emission, abAmount = 0.0679, abUnit = Nothing, abComment = Nothing, abSpread = Nothing}
+            ]
+    written <- writeActivities (aeDbManager env) "authored" noOrigin nothingStated CreateActivities [severalMade{aaExchanges = map (`AuthoredLine` FromCall) using}]
+    either (fail . T.unpack . refusalMessage) (const (act env)) written
 
 documentingSpec :: Spec
 documentingSpec = describe "documenting the changes made to a database" $ do

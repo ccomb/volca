@@ -609,6 +609,15 @@ spec = do
             (decodeStrict "{\"v\":1,\"at\":\"now\",\"op\":\"edit\",\"target\":\"a_b\",\"edits\":[{\"matched\":1,\"edit\":\"edition\",\"name\":\"referenceYear\",\"value\":\"20255\"}]}" :: Maybe JournalEvent)
                 `shouldBe` Nothing
 
+        it "replays an edit recorded under the bare identifier of a process of one product as one recorded under both" $ do
+            let bare = T.takeWhile (/= '_') cheeseKey
+                lessCo2 target amount matched = event (edited target [(SetAmount (SelectBiosphere co2Id) amount FromCall KeepSpread, matched)])
+                described target = event (edited target [(SetText (ActivityDescription ["Measured on site."]), 1)])
+                replayed first' second' = either (fail . T.unpack) pure (replayJournal ctx [event (Created [createdAs cheeseKey cheese]), lessCo2 first' 0.4 1, described second', lessCo2 first' 0.3 1])
+            asPairs <- replayed cheeseKey cheeseKey
+            replayed bare bare >>= sameProcesses asPairs
+            replayed bare cheeseKey >>= sameProcesses asPairs
+
         it "refuses an edit whose selectors no longer match what they matched" $
             -- The guard that makes a recorded edit safe to replay: the
             -- inventory it was made against must still be the one it named.
