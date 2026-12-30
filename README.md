@@ -43,8 +43,9 @@ and through MCP for AI assistants.
   factor is written in data files you can read and change, with coverage
   statistics and an `explain-cf` that says why a flow has, or lacks, a factor.
 - **Edits databases**: start an empty database of your own and write processes
-  into it, from a document if you like, change a process, delete a set of
-  processes, copy a database, or divide multi-output processes by price or by
+  into it, of one product or of several shared by price, by mass or by the
+  shares you give, from a document if you like, change a process, delete a set
+  of processes, copy a database, or divide multi-output processes by price or by
   mass. Every change is kept in a journal and replayed at the next load.
 - **Checks quality**: what is malformed in a database, what it computes against
   its own norms, and what is left without a supplier after linking.

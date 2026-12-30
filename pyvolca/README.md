@@ -357,6 +357,39 @@ score = c.get_impacts(pid, method_id="Climate change", parameters=values)
 
 The amounts whose formulas read those values are computed again for this call only. Works on `get_supply_chain`, `get_inventory`, `get_impacts` and `get_impacts_batch`, together with substitutions, which are then made on the database at those values. A value the engine cannot use (an unknown name, a calculated parameter, a formula that divides by zero) is refused with its name.
 
+## Write a process that makes several products
+
+> *A factory makes sugar, molasses and pulp from the same beets. How do I write it once, and get the footprint of each?*
+
+```python
+from volca import ActivityInput, BioDirection, BioExchange, Price, Product
+
+factory = ActivityInput(
+    name="Sugar factory",
+    location="FR",
+    products=[
+        Product("white sugar", 1.0, "kg", price=Price(595, "EUR", per="t")),
+        Product("molasses", 0.253, "kg", price=Price(182, "EUR", per="t")),
+        Product("dried pulp", 0.373, "kg", price=Price(136, "EUR", per="t")),
+    ],
+    shared_by="price",      # or "wet mass", "dry mass", "shares"
+    biosphere=[BioExchange.from_name("Carbon dioxide, fossil", "air", BioDirection.EMISSION, 0.4, "kg")],
+)
+study = c.use("my-study")     # a database of your own, made with c.create_database
+written = study.create_activities(factory)
+
+whole = written["wholeProcesses"][0]["processId"]     # the factory, as written
+sugar = written["written"][0]                         # the process of its first product
+
+for product in study.get_activity(whole).all_products:
+    print(f"  {product.product_name}: {product.allocation_percent} % of the factory")
+
+# Share it another way, here by the kilograms made of each product.
+study.set_products(whole, factory.products, "wet mass")
+```
+
+State the amounts for the whole factory, never divided: the engine shares them between the products. `whole` reads the factory as you wrote it, and `edit_exchanges(whole, ...)` corrects one of its lines once for every product. Ask a score of the process of a product, such as `sugar`.
+
 ## Handle errors
 
 > *The activity doesn't exist, the engine is down, or the request is malformed: what do I catch?*

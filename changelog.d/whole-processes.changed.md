@@ -1,0 +1,8 @@
+- The identifier of an activity alone now reads a process written with several products. Asked for a score, it is refused with the list of the products, each with the identifier that has a score. An activity that a file brought in as several processes is refused as before.
+- Writing a process of the same name and place as one already there, for another product, is still done, and now comes with a warning: the two are separate processes, each with its own lines, where one process of two products may have been meant.
+- A swap naming, in another database, an activity made of several processes answers 400 with the list to choose from, where it answered 422.
+- The assistant tools `create_activities`, `edit_exchanges` and `edit_activities` refuse an argument they do not know and say which ones they take, where they ignored it and wrote the rest.
+- When an assistant asks for an activity made of several processes, the refusal is a plain sentence, without `AmbiguousActivity` in front of it. The refusals of a score, a licence or a parameter value lost such a word too in the tools that still showed it.
+- The history of a database names a process by its name and place, followed by its identifier, when the product recorded with a change is gone but the activity still makes another. It gave the identifier alone.
+- The cache of each database is built again at its first load.
+- An earlier engine cannot load a database, or open a package, that holds a process of several products.
