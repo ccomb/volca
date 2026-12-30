@@ -3,10 +3,11 @@
 {- | The processes of a database as they were written.
 
 A whole process of several products is kept with the amounts of all its
-products together. The process of each product is computed from it by
-'dividedProcesses' and by nothing else, so that an amount corrected on the
-whole cannot stay as it was on one of its products. What rebuilds a database
-takes a 'Written', and has to say what it does of the whole processes.
+products together, and a process model as its files. The process of each product
+and of each variant is computed from them by 'dividedProcesses' and by nothing
+else, so that an amount corrected on the whole, or in the files, cannot stay as
+it was on one of its processes. What rebuilds a database takes a 'Written', and
+has to say what it does of the whole processes and of the model.
 -}
 module Database.Block (
     Written (..),
@@ -21,7 +22,8 @@ module Database.Block (
     resolveRow,
     processesAlone,
     blockProducts,
-    writtenRows,
+    heldRows,
+    vocabularyOf,
     undividable,
     dividedProcesses,
     partOfWhole,
@@ -48,29 +50,38 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 
 import Database.Allocation (Allocating (..), allocate, describePropertyRefusal, piecesByKey, productProperty, propertyKeyRefusals)
+import Database.Line (unitConfigOf, unitRowsOf, unitTable)
 import Database.Loader (getReferenceProductUUID)
+import Database.Recipe (Blocking (..), Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
+import Database.RecipeFile (RecipeName (..), RowKey (..), Variant (..))
 import Types
 import UnitConversion (UnitConfig, convertUnit)
 
 -- | What a database is rebuilt from.
 data Written = Written
     { wrProcesses :: !(M.Map (UUID, UUID) Activity)
-    -- ^ The processes no whole process makes.
+    -- ^ The processes that neither a whole process nor the model makes.
     , wrBlocks :: !(M.Map UUID Block)
+    , wrRecipes :: !Recipes
     }
 
 writtenOf :: Database -> Written
 writtenOf db =
     Written
-        { wrProcesses = M.filterWithKey (\(activity, _) _ -> M.notMember activity (dbBlocks db)) rows
+        { wrProcesses = M.filterWithKey (\(activity, _) _ -> M.notMember activity (dbBlocks db)) (M.withoutKeys (processRows db) generated)
         , wrBlocks = dbBlocks db
+        , wrRecipes = dbRecipes db
         }
   where
-    rows :: M.Map (UUID, UUID) Activity
-    rows = M.fromList (zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db)))
+    generated :: S.Set (UUID, UUID)
+    generated = S.fromList (map (productKey . snd) (madeVariants (dbRecipes db)))
+
+-- | Every process the database computes with.
+processRows :: Database -> M.Map (UUID, UUID) Activity
+processRows db = M.fromList (zip (V.toList (dbProcessIdTable db)) (V.toList (dbActivities db)))
 
 processesAlone :: M.Map (UUID, UUID) Activity -> Written
-processesAlone processes = Written{wrProcesses = processes, wrBlocks = M.empty}
+processesAlone processes = Written{wrProcesses = processes, wrBlocks = M.empty, wrRecipes = noRecipes}
 
 -- | What one statement writes, and what one identifier names: the process of one product, or a whole process.
 data Row
@@ -132,17 +143,19 @@ blockProducts activity block = [ProcessRef{prActivity = activity, prProduct = ex
 productRows :: Block -> [Exchange]
 productRows = filter exchangeIsProductOutput . nonPlainExchanges . blWhole
 
-{- | Every key the rebuilt database holds, a product of a whole process
-standing for the whole: what a link is checked against before the division.
+{- | Every process the database holds, those of its model included, a product of
+a whole process standing for the whole. It answers whether a process is there,
+and what still buys it; what is rewritten is read from 'writtenOf'.
 -}
-writtenRows :: Written -> M.Map (UUID, UUID) Activity
-writtenRows written =
-    M.union (wrProcesses written) $
-        M.fromList
-            [ (productKey ref, blWhole block)
-            | (activity, block) <- M.toList (wrBlocks written)
-            , ref <- blockProducts activity block
-            ]
+heldRows :: Database -> M.Map (UUID, UUID) Activity
+heldRows db = M.union wholes (processRows db)
+  where
+    wholes :: M.Map (UUID, UUID) Activity
+    wholes = M.fromList [(productKey ref, blWhole block) | (activity, block) <- M.toList (dbBlocks db), ref <- blockProducts activity block]
+
+-- | The units and the flows its model is computed with.
+vocabularyOf :: UnitConfig -> Database -> Vocabulary
+vocabularyOf unitConfig db = Vocabulary{vcUnits = unitTable unitConfig (dbUnits db), vcTech = dbTechFlows db, vcBio = dbBioFlows db, vcWaste = dbWasteFlows db}
 
 {- | Every reason a whole process cannot be shared between its products, none
 when it can. How many products it has is 'dividedProcesses' to check.
@@ -236,25 +249,60 @@ sharedBy unitConfig unitDB block = Allocating{alKey = key, alUnitConfig = unitCo
         ByShares -> Declared
         By prop -> ByProperty prop
 
-{- | The processes a database computes with: those written alone, and one per
-product of each whole process. Refused, with every reason at once, when a whole
-process cannot be divided or does not stand alone under its activity.
+{- | The processes a database computes with: those written alone, one per
+product of each whole process, and one per variant of its model that is made.
+Refused, with every reason at once, when a variant cannot be computed or shares
+its identifier, or when a whole process cannot be divided or does not stand
+alone under its activity.
 -}
-dividedProcesses :: UnitConfig -> UnitDB -> TechFlowDB -> Written -> Either Text (M.Map (UUID, UUID) Activity)
-dividedProcesses unitConfig unitDB flows written = case beside <> refused of
-    [] -> M.union (wrProcesses written) <$> piecesByKey (concat pieces)
+dividedProcesses :: Vocabulary -> Written -> Either Text (M.Map (UUID, UUID) Activity)
+dividedProcesses vocabulary written = case unmade <> confused <> beside <> refused of
+    [] -> M.union alone <$> piecesByKey (concat pieces)
     reasons@(_ : _) -> Left (T.intercalate "; " reasons)
   where
+    unitConfig :: UnitConfig
+    unitConfig = unitConfigOf (vcUnits vocabulary)
+
+    unitDB :: UnitDB
+    unitDB = unitRowsOf (vcUnits vocabulary)
+
+    flows :: TechFlowDB
+    flows = vcTech vocabulary
+
+    computed :: Generated
+    computed = generate vocabulary (rsBook (wrRecipes written)) (M.fromList [(variant, VariantAsked{vaProcess = Right ref, vaWithheld = M.empty}) | (variant, ref) <- madeVariants (wrRecipes written)])
+
+    unmade :: [Text]
+    unmade = nubOrd (concatMap (map blockingText . NE.toList) (gnBlocked computed))
+
+    generated :: M.Map (UUID, UUID) (NonEmpty (Variant, Activity))
+    generated = groupInOrder [(productKey (gpProcess one), (variant, gpActivity one)) | (variant, one) <- M.toList (gnReady computed)]
+
+    -- Two processes under one identifier: the database would keep one, and say nothing of the other.
+    confused :: [Text]
+    confused =
+        [ listed names <> " have one identifier"
+        | (key, made) <- M.toList generated
+        , let names = [processName act | Just act <- [M.lookup key (wrProcesses written)]] <> map (askedFor . fst) (NE.toList made)
+        , length names > 1
+        ]
+
+    askedFor :: Variant -> Text
+    askedFor (Variant (RecipeName recipe) (RowKey row)) = "the recipe " <> recipe <> " for " <> row
+
+    alone :: M.Map (UUID, UUID) Activity
+    alone = M.union (wrProcesses written) (M.map (snd . NE.head) generated)
+
     refused :: [Text]
     pieces :: [[((UUID, UUID), Activity)]]
     (refused, pieces) = partitionEithers (map piecesOf (M.toList (wrBlocks written)))
 
     beside :: [Text]
-    beside = M.elems (M.intersectionWith besideOne (wrBlocks written) (groupInOrder (M.keys (wrProcesses written))))
+    beside = M.elems (M.intersectionWith besideOne (wrBlocks written) (groupInOrder (M.keys alone)))
 
     besideOne :: Block -> NonEmpty UUID -> Text
-    besideOne block alone =
-        wholeProcessName block <> " is a whole process: " <> listed (map (productName flows) (NE.toList alone)) <> case alone of
+    besideOne block products =
+        wholeProcessName block <> " is a whole process: " <> listed (map (productName flows) (NE.toList products)) <> case products of
             _ :| [] -> " cannot have a process of its own beside it"
             _ :| _ : _ -> " cannot have a process of their own beside it"
 

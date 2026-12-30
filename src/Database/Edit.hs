@@ -135,7 +135,7 @@ import Database.Author (
     validateRecorded,
     withProducts,
  )
-import Database.Block (Row (..), blockProducts, listed, partOfWhole, processName, productKey, productName, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf, writtenRows)
+import Database.Block (Row (..), blockProducts, heldRows, listed, partOfWhole, processName, productKey, productName, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
@@ -2098,7 +2098,7 @@ planDeletion choice db matched = case choice of
     remaining = filter (`IS.notMember` matchedSet) [0 .. V.length (dbActivities db) - 1]
 
     used :: IS.IntSet
-    used = reachable (linkedSuppliers db (writtenRows (writtenOf db))) remaining
+    used = reachable (linkedSuppliers db (heldRows db)) remaining
 
     pids :: IS.IntSet -> [ProcessId]
     pids = map fromIntegral . IS.toList

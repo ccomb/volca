@@ -50,7 +50,7 @@ import Data.UUID (UUID)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
-import Database.RecipeFile (SupplierHome (..))
+import Database.RecipeFile (RecipeBook, RecipeName, RowKey, SupplierHome (..), Variant (..), emptyBook)
 import GHC.Generics (Generic, Rep)
 import Matrix.Biosphere
 import Matrix.Triples
@@ -2471,6 +2471,22 @@ data Block = Block
     }
     deriving (Generic, NFData, Store)
 
+{- | The process model of a database, and the variants of it that are made, each
+with the process it was given. A variant is made because someone asked: one
+whose cells are all filled is not, until then.
+-}
+data Recipes = Recipes
+    { rsBook :: !RecipeBook
+    , rsMade :: !(M.Map RecipeName (M.Map RowKey ProcessRef))
+    }
+    deriving (Eq, Show, Generic, NFData, Store)
+
+noRecipes :: Recipes
+noRecipes = Recipes{rsBook = emptyBook, rsMade = M.empty}
+
+madeVariants :: Recipes -> [(Variant, ProcessRef)]
+madeVariants recipes = [(Variant recipe row, ref) | (recipe, made) <- M.toList (rsMade recipes), (row, ref) <- M.toList made]
+
 -- | Complete database with indexes for efficient searches
 data Database = Database
     { -- UUID interning tables for ProcessId ↔ (UUID, UUID) conversion
@@ -2500,6 +2516,7 @@ data Database = Database
     , dbProductSystems :: ![ProductSystem] -- The product systems the source ships, with their parameter sets
     , dbReferenceConvention :: !ReferenceConvention -- How its inputs read a supplier whose reference is negative
     , dbBlocks :: !(M.Map UUID Block) -- Its whole processes, by activity: 'dbActivities' holds the process of each of their products
+    , dbRecipes :: !Recipes -- Its process model: 'dbActivities' holds the process of each variant made
     , -- Runtime-only fields (not serialized to cache)
       dbSynonymDB :: !(Maybe SynonymDB) -- Embedded synonym database for flow matching
     , dbFlowsByName :: !FlowsByName -- Biosphere flow name index for LCIA matching
@@ -2541,6 +2558,7 @@ instance Store Database where
             + getSize (dbProductSystems db)
             + getSize (dbReferenceConvention db)
             + getSize (dbBlocks db)
+            + getSize (dbRecipes db)
 
     poke db = do
         poke (dbProcessIdTable db)
@@ -2569,6 +2587,7 @@ instance Store Database where
         poke (dbProductSystems db)
         poke (dbReferenceConvention db)
         poke (dbBlocks db)
+        poke (dbRecipes db)
 
     -- Runtime-only fields are NOT serialized
 
@@ -2598,6 +2617,7 @@ instance Store Database where
         productSystems <- peek
         referenceConvention <- peek
         blocks <- peek
+        recipes <- peek
         when (fromIntegral biosphereCount /= V.length biosphereOrder) $ fail "the biosphere matrix does not have as many rows as the database says"
         bioMatrix <- either (fail . T.unpack) pure (biosphereMatrix biosphereOrder activityCount bioTriples)
         return
@@ -2625,6 +2645,7 @@ instance Store Database where
                 , dbProductSystems = productSystems
                 , dbReferenceConvention = referenceConvention
                 , dbBlocks = blocks
+                , dbRecipes = recipes
                 , -- Runtime-only fields set to defaults
                   dbSynonymDB = Nothing
                 , dbFlowsByName = FlowsByName M.empty

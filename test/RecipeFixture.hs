@@ -23,6 +23,10 @@ module RecipeFixture (
     background,
     homeDb,
     recordedDb,
+    madeOf,
+    chainMade,
+    chainRecipes,
+    modelDb,
     shouldBeNear,
 ) where
 
@@ -35,7 +39,7 @@ import qualified Data.UUID as UUID
 import Test.Hspec (Expectation, expectationFailure)
 
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
-import Database.Block (processesAlone, productKey)
+import Database.Block (Written (..), processesAlone, productKey)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
 import Database.Rebuild (rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
@@ -123,23 +127,45 @@ background =
     emitted :: [Exchange]
     emitted = [flowLine flow Emission 0.1 Nothing | flow <- M.elems (vcBio vocabulary)]
 
--- | The database that holds the model, before any process: it knows what the background one does.
+-- | The database that holds the model, before any process: it knows what the background one does, and what the model makes.
 homeDb :: Database
 homeDb =
     (mkDB 0 [] [])
-        { dbTechFlows = sdbTechFlows background
+        { dbTechFlows = M.union (M.fromList [(prProduct ref, productMade ref name) | (ref, name) <- [(farmRef, "seed cotton"), (ginningRef, "cotton fibre")]]) (sdbTechFlows background)
         , dbBioFlows = sdbBioFlows background
         , dbWasteFlows = sdbWasteFlows background
         , dbUnits = sdbUnits background
         , dbDependsOn = ["background"]
         }
+  where
+    productMade :: ProcessRef -> Text -> TechnosphereFlow
+    productMade ref name = TechnosphereFlow{tfId = prProduct ref, tfName = name, tfUnitId = unitIdOf "kg", tfSynonyms = M.empty, tfCAS = CasAbsent, tfSubstanceId = Nothing}
 
 -- | The processes of the model that can be made, as ordinary written ones.
 recordedDb :: Either Text Database
 recordedDb = do
     book <- either (Left . T.unlines . NE.toList) Right (readBook chainFiles)
-    let made = generate vocabulary book (M.fromList [(variant, VariantAsked (Right ref) M.empty) | (variant, ref) <- [(Variant "farm" "IN organic", farmRef), (Variant "farm" "TR conventional", farmTrRef), (Variant "ginning" "IN organic", ginningRef)]])
+    let made = generate vocabulary book (M.fromList [(variant, VariantAsked (Right ref) M.empty) | (variant, ref) <- chainMade])
     rebuildFromActivities fixtureUnits homeDb (processesAlone (M.fromList [(productKey (gpProcess one), gpActivity one) | one <- M.elems (gnReady made)]))
+
+-- | The variants of the model that are made, each with its process.
+chainMade :: [(Variant, ProcessRef)]
+chainMade = [(Variant "farm" "IN organic", farmRef), (Variant "farm" "TR conventional", farmTrRef), (Variant "ginning" "IN organic", ginningRef)]
+
+-- | A model of these files, these variants of it being made.
+madeOf :: M.Map FileName Text -> [(Variant, ProcessRef)] -> Recipes
+madeOf files made =
+    Recipes
+        { rsBook = either (error . T.unpack . T.unlines . NE.toList) id (readBook files)
+        , rsMade = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- made]
+        }
+
+chainRecipes :: Recipes
+chainRecipes = madeOf chainFiles chainMade
+
+-- | A database that holds this model, and no written process.
+modelDb :: Recipes -> Either Text Database
+modelDb recipes = rebuildFromActivities fixtureUnits homeDb (processesAlone M.empty){wrRecipes = recipes}
 
 -- | The model as a person sends it, no supplier and no flow looked for yet.
 sentFiles :: M.Map FileName Text

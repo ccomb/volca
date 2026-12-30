@@ -155,6 +155,7 @@ mkDB locsAndEmissions =
             , dbProductSystems = []
             , dbReferenceConvention = SignedReferences
             , dbBlocks = M.empty
+            , dbRecipes = VT.noRecipes
             }
 
 -- Build a method mapping with one regional CF per (location, value), all on

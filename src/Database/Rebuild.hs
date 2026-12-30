@@ -48,7 +48,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, processName, productKey, rowActivity, rowActivityId, rowProducts, writtenOf, writtenRows)
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -126,7 +126,7 @@ deleteActivitiesWith unitConfig pids db = do
     -- The two halves come from one split, because the survivors are unlinked
     -- against what the other half says: where each deleted activity supplied
     -- from, which after the delete nothing else records.
-    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (writtenRows written)
+    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (heldRows db)
         unlink = unlinkActivity survivors (M.map suppliedFrom removed)
         stays :: UUID -> Block -> Bool
         stays activity block = all ((`M.member` survivors) . productKey) (blockProducts activity block)
@@ -136,6 +136,7 @@ deleteActivitiesWith unitConfig pids db = do
         Written
             { wrProcesses = M.map unlink (M.withoutKeys (wrProcesses written) deletedKeys)
             , wrBlocks = M.map (\block -> block{blWhole = unlink (blWhole block)}) (M.filterWithKey stays (wrBlocks written))
+            , wrRecipes = wrRecipes written
             }
 
 {- | Resolve each requested 'ProcessId' to its @(activityUUID, productUUID)@ key.
@@ -204,7 +205,8 @@ keptLocation stated _ = stated
 
 {- | Rebuild a 'Database' from its processes as written, reusing the exact pure
 builders that back a freshly-loaded database. The whole processes are divided
-here, and the database keeps those handed over, not the ones it held. Flow /
+here and those of the model computed, and the database keeps the whole processes
+and the model handed over, not the ones it held. Flow /
 unit tables are carried over unchanged: deletion removes activities, never the
 flow or unit vocabulary, so a relink can still resolve the surviving links.
 Runtime fields (synonym, flow-name, BM25 indexes) are reset to their unloaded
@@ -212,7 +214,7 @@ state; the effectful caller re-attaches them with the merged synonym DB.
 -}
 rebuildFromActivities :: UnitConfig -> Database -> Written -> Either Text Database
 rebuildFromActivities unitConfig db written = do
-    activities <- dividedProcesses unitConfig (dbUnits db) (dbTechFlows db) written
+    activities <- dividedProcesses (vocabularyOf unitConfig db) written
     let tables = buildInterningTables activities
         indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
         named = namePlaces (dbBioFlows db)
@@ -231,6 +233,7 @@ rebuildFromActivities unitConfig db written = do
                     , dbActivities = itActivities tables
                     , dbIndexes = indexes
                     , dbBlocks = wrBlocks written
+                    , dbRecipes = wrRecipes written
                     , dbTechnosphereTriples = techTriples
                     , dbBiosphere = biosphere
                     , dbActivityIndex = V.generate (fromIntegral (itActivityCount tables)) fromIntegral
@@ -294,10 +297,9 @@ applyResolved :: WriteIntent -> UnitConfig -> [ResolvedInsert] -> Database -> Ei
 applyResolved intent unitConfig inserts db
     | null inserts = Right db
     | otherwise = do
-        let existing = writtenOf db
-        checkKeys intent (writtenRows existing) (concatMap rowProducts rows)
+        checkKeys intent (heldRows db) (concatMap rowProducts rows)
         checkAlone intent db rows
-        rebuildFromActivities unitConfig (withVocabulary inserts db) (foldl' putRow existing rows)
+        rebuildFromActivities unitConfig (withVocabulary inserts db) (foldl' putRow (writtenOf db) rows)
   where
     rows :: [Row]
     rows = map riRow inserts
@@ -319,6 +321,7 @@ changeProducts unitConfig insert db = rebuildFromActivities unitConfig (withVoca
          in Written
                 { wrProcesses = M.filterWithKey (\(activity, _) _ -> activity /= rowActivityId row) (wrProcesses written)
                 , wrBlocks = M.delete (rowActivityId row) (wrBlocks written)
+                , wrRecipes = wrRecipes written
                 }
 
 putRow :: Written -> Row -> Written

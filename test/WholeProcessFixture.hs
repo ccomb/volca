@@ -188,11 +188,11 @@ neighbours =
     keyOf ref = (prActivity ref, prProduct ref)
 
 kitchen :: Block -> Either Text Database
-kitchen block = kitchenOf Written{wrProcesses = neighbours, wrBlocks = M.singleton factoryId block}
+kitchen block = kitchenOf Written{wrProcesses = neighbours, wrBlocks = M.singleton factoryId block, wrRecipes = noRecipes}
 
 -- | The kitchen without the process supplying a line of the factory.
 kitchenLacking :: ProcessRef -> Block -> Either Text Database
-kitchenLacking supplier block = kitchenOf Written{wrProcesses = M.delete (prActivity supplier, prProduct supplier) neighbours, wrBlocks = M.singleton factoryId block}
+kitchenLacking supplier block = kitchenOf Written{wrProcesses = M.delete (prActivity supplier, prProduct supplier) neighbours, wrBlocks = M.singleton factoryId block, wrRecipes = noRecipes}
 
 -- | The same tables of flows and units, holding these processes.
 kitchenOf :: Written -> Either Text Database

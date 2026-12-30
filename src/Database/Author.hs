@@ -140,7 +140,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntry)
-import Database.Block (Row (..), blockProducts, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
+import Database.Block (Row (..), blockProducts, heldRows, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
 import Database.Line (ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, isUsableAmount, lookupUnit, productFlowOf, productLine, recordsSpelling, sameUnit, supplierLine, treatmentLine, unitRefusal, unitTable, unitsMeant)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
@@ -909,14 +909,14 @@ stillConsumed :: Database -> Row -> Row -> [Text]
 stillConsumed db before after =
     [ told one more (productName (dbTechFlows db) gone)
     | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
-    , one : more <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
+    , one : more <- [nub (map processName (filter (any (takes gone) . nonPlainExchanges) others))]
     ]
   where
     stays :: Exchange -> Bool
     stays line = or [exchangeFlowId new == exchangeFlowId line && signum (exchangeAmount new) == signum (exchangeAmount line) | new <- productLines (rowActivity after)]
 
-    others :: [Row]
-    others = filter ((/= rowActivityId before) . rowActivityId) (rowsOf (writtenOf db))
+    others :: [Activity]
+    others = [act | ((activity, _), act) <- M.toList (heldRows db), activity /= rowActivityId before]
 
     takes :: UUID -> Exchange -> Bool
     takes product' ex = exchangeFlowId ex == product' && consumes (rowActivityId before) ex

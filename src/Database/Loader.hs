@@ -813,7 +813,8 @@ History of manual bumps:
      package taking that waste in. Nothing changes type.
 - 130: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
      with and the database it was found in, LinkBlocker RecordedInSeveral, and
-     SupplierRequest the supplier recorded.
+     SupplierRequest the supplier recorded. Database gained dbRecipes, its
+     process model and the variants of it that are made.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.

@@ -23,7 +23,7 @@ import Test.Hspec
 import Database.Block (Written (..), processesAlone)
 import Database.SystemModel (Resolution (..), Substituted (..), Traced (..), parseSystemModel, resolveModel, takenProcesses, traceOf)
 import TestHelpers (mkActivity, reference, techInput)
-import Types (Activity (..), AllocationProperty (..), BlockKey (..), DeclaredShare (..), Exchange (..), ModelParameter (..), ModelSubstitution (..), ProcessRef (..), ProductShare (..), SystemModel (..), TechRole (..), exchangeIsReference, exchanges, packExchanges, ratioValue)
+import Types (Activity (..), AllocationProperty (..), BlockKey (..), DeclaredShare (..), Exchange (..), ModelParameter (..), ModelSubstitution (..), ProcessRef (..), ProductShare (..), SystemModel (..), TechRole (..), exchangeIsReference, exchanges, noRecipes, packExchanges, ratioValue)
 import WholeProcessFixture (beetFarm, candy, kitchenOf, neighbours, sugarFactory, whiteSugar)
 
 spec :: Spec
@@ -141,7 +141,7 @@ spec = do
                 around = M.adjust (\act -> act{activityLines = packExchanges (map ofBeet (exchanges act))}) farm neighbours
             traced <- either (fail . T.unpack) pure $ do
                 above <- kitchenOf (processesAlone (M.delete (prActivity candy, prProduct candy) around))
-                child <- kitchenOf Written{wrProcesses = around, wrBlocks = M.singleton (prActivity whiteSugar) (sugarFactory (By Price))}
+                child <- kitchenOf Written{wrProcesses = around, wrBlocks = M.singleton (prActivity whiteSugar) (sugarFactory (By Price)), wrRecipes = noRecipes}
                 chosen <- parseSystemModel (model ["default = \"price\""])
                 onParent <- first (T.intercalate "; " . NE.toList) (takenProcesses chosen above)
                 pure (traceOf onParent above child)

@@ -103,13 +103,13 @@ spec = describe "WholeProcess" $ do
 
         it "refuses a whole process beside a process of the same activity" $ do
             let pulpAlone = M.insert (factoryId, prProduct driedPulp) (blWhole (sugarFactory (By Price))) neighbours
-            void (kitchenOf Written{wrProcesses = pulpAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            void (kitchenOf Written{wrProcesses = pulpAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price)), wrRecipes = noRecipes})
                 `shouldBe` Left "Sugar factory (FR) is a whole process: dried pulp cannot have a process of its own beside it"
 
         it "names in one sentence every process standing beside a whole process" $ do
             let whole = blWhole (sugarFactory (By Price))
                 twoAlone = M.union neighbours (M.fromList [((factoryId, prProduct product'), whole) | product' <- [molasses, driedPulp]])
-            void (kitchenOf Written{wrProcesses = twoAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            void (kitchenOf Written{wrProcesses = twoAlone, wrBlocks = M.singleton factoryId (sugarFactory (By Price)), wrRecipes = noRecipes})
                 `shouldBe` Left "Sugar factory (FR) is a whole process: molasses and dried pulp cannot have a process of their own beside it"
 
         it "refuses a whole process of one product" $
@@ -176,7 +176,7 @@ spec = describe "WholeProcess" $ do
         it "deletes the whole process with its three products" $ do
             let others = M.delete (prActivity candy, prProduct candy) neighbours
             before <- built (kitchenOf (processesAlone others))
-            db <- built (kitchenOf Written{wrProcesses = others, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            db <- built (kitchenOf Written{wrProcesses = others, wrBlocks = M.singleton factoryId (sugarFactory (By Price)), wrRecipes = noRecipes})
             pids <- forM products (`pidOf` db)
             after <- built (deleteActivities pids db)
             M.keys (dbBlocks after) `shouldBe` []
@@ -196,7 +196,7 @@ spec = describe "WholeProcess" $ do
 
         it "says how many products to delete" $ do
             db <- opened (sugarFactory (By Price))
-            let making made = partOfWhole (dbTechFlows db) Written{wrProcesses = M.empty, wrBlocks = M.singleton factoryId made} (S.singleton (factoryId, prProduct whiteSugar))
+            let making made = partOfWhole (dbTechFlows db) Written{wrProcesses = M.empty, wrBlocks = M.singleton factoryId made, wrRecipes = noRecipes} (S.singleton (factoryId, prProduct whiteSugar))
                 five = foldr alsoMaking (sugarFactory (By Price)) [candy, beetFarm]
             making (makingOnly [whiteSugar, molasses]) `shouldBe` ["Sugar factory makes white sugar and molasses: delete both, or change its products."]
             making five `shouldBe` ["Sugar factory makes candy, sugar beet, white sugar, molasses and dried pulp: delete the 5, or change its products."]
@@ -357,12 +357,12 @@ spec = describe "WholeProcess" $ do
         -- The waste is apart: a format may write it as the treatment bought.
         forM_ databaseFormats $ \format ->
             it ("leaves each product its lines and its emissions, in " <> show format) $ do
-                db <- built (kitchenOf Written{wrProcesses = M.delete (prActivity treatment, prProduct treatment) neighbours, wrBlocks = M.singleton factoryId sendingNoWaste})
+                db <- built (kitchenOf Written{wrProcesses = M.delete (prActivity treatment, prProduct treatment) neighbours, wrBlocks = M.singleton factoryId sendingNoWaste, wrRecipes = noRecipes})
                 allKept format db
 
         forM_ [EcoSpold2, OpenLcaPackage] $ \format ->
             it ("leaves each product its waste sent to a treatment, in " <> show format) $ do
-                db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.singleton factoryId priced})
+                db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.singleton factoryId priced, wrRecipes = noRecipes})
                 allKept format db
 
         let suppliers = M.delete (prActivity candy, prProduct candy) neighbours
@@ -372,7 +372,7 @@ spec = describe "WholeProcess" $ do
         forM_
             [ ("giving out minus the waste", processesAlone givingOutItsWaste, databaseFormats)
             , ("taking the waste in", processesAlone neighbours, linkingTreatments)
-            , ("one product of two", Written{wrProcesses = noPlant, wrBlocks = M.singleton (prActivity treatment) sellingItsSweets}, databaseFormats)
+            , ("one product of two", Written{wrProcesses = noPlant, wrBlocks = M.singleton (prActivity treatment) sellingItsSweets, wrRecipes = noRecipes}, databaseFormats)
             ]
             $ \(written, around, formats) -> forM_ formats $ \format ->
                 it ("leaves each product its part of the treatment of the waste, written as " <> written <> ", in " <> show format) $ do
@@ -446,7 +446,7 @@ spec = describe "WholeProcess" $ do
 
         it "names the supplier another database gives a line, as one product does" $ do
             farms <- built (kitchenOf (processesAlone (M.singleton farm (mkActivity "Beet farm" [(reference (prProduct beetFarm)){techLocation = "DE"}]){activityLocation = "DE"})))
-            alone <- built (kitchenOf Written{wrProcesses = M.delete farm neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price))})
+            alone <- built (kitchenOf Written{wrProcesses = M.delete farm neighbours, wrBlocks = M.singleton factoryId (sugarFactory (By Price)), wrRecipes = noRecipes})
             let links = cdlLinks (findAllCrossDBLinks (suppliedBy farms) (toSimpleDatabase alone))
                 linked = alone{dbCrossDBLinks = links, dbDependsOn = ["farms"]}
                 supplier processId = do
@@ -474,7 +474,7 @@ spec = describe "WholeProcess" $ do
             [(M.lookup "processId" row, said) | row <- brief :: [M.Map Text Value], Just said <- [M.lookup "treatsWaste" row]] `shouldBe` [(Just (String (processRefText treatment)), Bool True)]
 
         it "says it of a treatment written as giving out minus the waste it takes" $ do
-            db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.empty})
+            db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.empty, wrRecipes = noRecipes})
             answer <- searchActivities shippedGeographies db everyProcess >>= either (fail . show) pure
             found <- either fail pure (parseEither parseJSON answer)
             [prsProcessId row | row <- srResults found, prsTreatsWaste row == Just True] `shouldBe` [processRefText treatment]
