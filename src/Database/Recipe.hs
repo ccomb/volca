@@ -35,6 +35,7 @@ module Database.Recipe (
     GeneratedProcess (..),
     Uncounted (..),
     NotCounted (..),
+    notCountedText,
 ) where
 
 import Control.Applicative ((<|>))
@@ -334,6 +335,13 @@ data NotCounted
     | -- | The other lines of the same supplier, or of the same flow, take it back.
       Cancelled
     deriving (Eq, Show)
+
+-- | As its cell says it, and in words for what no cell says.
+notCountedText :: NotCounted -> Text
+notCountedText = \case
+    WrittenNone why -> "none: " <> cellReasonText why
+    CountedElsewhere why -> "elsewhere: " <> cellReasonText why
+    Cancelled -> "the other lines of the same supplier or flow take it back"
 
 data Supplier = Recorded !SupplierId | OfModel !Variant
     deriving (Eq, Ord)

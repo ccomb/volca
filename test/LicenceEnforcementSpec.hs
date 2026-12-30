@@ -14,6 +14,7 @@ import Data.Aeson (Object, Value (..), toJSON)
 import Data.Aeson.Key (Key)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Foldable (toList)
+import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
@@ -21,10 +22,10 @@ import qualified Data.Text as T
 import Servant (errHTTPCode, runHandler)
 import Test.Hspec
 
-import API.DatabaseHandlers (gapReportHandler, qualityReportHandler)
+import API.DatabaseHandlers (gapReportHandler, qualityReportHandler, readRecipesHandler, writeRecipesHandler)
 import API.MCP (callTool, noRequestId)
 import API.Routes (getActivityComparison, getActivityInventory, getActivityTree, getDatabaseComparison, getDatabaseParameters, postFormulaCheck)
-import API.Types (FormulaCheckRequest (..))
+import API.Types (FormulaCheckRequest (..), RecipesWriteRequest (..))
 import App.Env (AppEnv (..), AppM, runApp)
 import Config (DatabaseConfig (..))
 import Database.Manager (DatabaseManager, addDatabase)
@@ -137,6 +138,11 @@ spec = do
             reply <- callOn manager "get_supply_chain" []
             errorText reply `shouldBe` Just "The licence of sample keeps the amounts of its exchanges to itself."
 
+        it "refuses to read or write the process model, both giving its files" $ do
+            manager <- managerUnder inventoryKept
+            replies <- sequence [callOn manager "get_recipes" [], callOn manager "write_recipes" [("files", Object mempty)]]
+            map errorText replies `shouldBe` replicate 2 (Just "The licence of sample keeps the amounts of its exchanges to itself.")
+
         it "answers the contributing flows" $ do
             manager <- managerUnder inventoryKept
             reply <- callOn manager "get_contributing_flows" []
@@ -186,6 +192,11 @@ spec = do
             statusOf manager (postFormulaCheck "sample" (FormulaCheckRequest "1" Nothing Nothing)) `shouldReturn` Just 403
             statusOf manager (getDatabaseParameters "sample") `shouldReturn` Just 403
 
+        it "refuses the files of a process model, which hold its amounts, to a write that would answer them too" $ do
+            manager <- managerUnder inventoryKept
+            statusOf manager (readRecipesHandler "sample") `shouldReturn` Just 403
+            statusOf manager (writeRecipesHandler "sample" (RecipesWriteRequest M.empty Nothing Nothing)) `shouldReturn` Just 403
+
         it "refuses a comparison whose other database keeps its inventory" $ do
             manager <- managerUnder LicenceUnstated
             addDatabase manager sampleConfig{dcName = "kept", dcLicence = inventoryKept}
@@ -197,3 +208,4 @@ spec = do
             statusOf manager (getActivityTree "sample" productD) `shouldReturn` Nothing
             statusOf manager (postFormulaCheck "sample" (FormulaCheckRequest "1" Nothing Nothing)) `shouldReturn` Nothing
             statusOf manager (getDatabaseParameters "sample") `shouldReturn` Nothing
+            statusOf manager (readRecipesHandler "sample") `shouldReturn` Nothing

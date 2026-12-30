@@ -153,6 +153,7 @@ library
                      , API.Types.ScoreDifference
                      , API.Types.MethodComparison
                      , API.Types.MethodEdit
+                     , API.Types.Recipes
                      , API.JsonOptions
                      , API.DatabaseHandlers
                      , API.Auth
@@ -492,6 +493,7 @@ test-suite lca-tests
                      , RecipeFileSpec
                      , RecipeSpec
                      , RecipeRebuildSpec
+                     , RecipeHttpSpec
                      , RecipeWriteSpec
                      , RecipeJournalSpec
                      , RecordedSupplierSpec

@@ -79,7 +79,12 @@ test names rather than one nobody counts.
 -}
 knownDivergences :: [Divergence]
 knownDivergences =
-    [ ("aggregate", "database")
+    [ ("get_recipes", "database")
+    , ("write_recipes", "database")
+    , ("write_recipes", "files")
+    , ("write_recipes", "note")
+    , ("write_recipes", "source")
+    , ("aggregate", "database")
     , ("aggregate", "process_id")
     , ("check_formula", "database")
     , ("check_formula", "exchange")

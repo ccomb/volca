@@ -18,6 +18,7 @@ module ReadOnlySpec (spec) where
 import Data.Aeson (Value (..))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Foldable (toList)
+import qualified Data.Map.Strict as M
 import Data.Maybe (listToMaybe)
 import Data.Text (Text)
 import Test.Hspec
@@ -54,6 +55,7 @@ import API.DatabaseHandlers (
     uploadDatabaseHandler,
     uploadMethodHandler,
     uploadRefData,
+    writeRecipesHandler,
  )
 import API.MCP (callTool, noRequestId, toolDefinitions)
 import API.MethodEditHandlers (copyMethodCollectionHandler, createMethodCollectionHandler, editMethodCategoriesHandler, editMethodFactorsHandler, editScoringSetsHandler, methodHistoryHandler, undoMethodEditHandler)
@@ -74,6 +76,7 @@ import API.Types (
     MadeInput (..),
     NewFlowsRequest (..),
     ParametersEditRequest (..),
+    RecipesWriteRequest (..),
     RelinkRequest (..),
     ScenarioSaveRequest (..),
     ScoringEditOp (..),
@@ -151,6 +154,7 @@ refusedHandlers =
     , ("supply-missing", run (supplyMissingHandler "nope" (SupplyMissingRequest "barley" Nothing "a_b" Nothing Nothing)))
     , ("edit-database-parameters", run (editDatabaseParametersHandler "nope" (ParametersEditRequest [] [] Nothing Nothing)))
     , ("edit-flows", run (editFlowsHandler "nope" (FlowsEditRequest [] [] Nothing Nothing)))
+    , ("write-recipes", run (writeRecipesHandler "nope" (RecipesWriteRequest M.empty Nothing Nothing)))
     , ("new-flow-factors", run (newFlowFactorsHandler "nope" (NewFlowsRequest [] Nothing Nothing)))
     , ("save-scenario", run (saveScenarioHandler "nope" "high salt" (ScenarioSaveRequest [])))
     , ("drop-scenario", run (dropScenarioHandler "nope" "high salt"))
@@ -270,7 +274,7 @@ spec = do
 
     describe "Resource registry" $
         it "counts exactly the operations that change shared state as mutations" $
-            filter resourceMutates allResources `shouldBe` [LoadDatabase, UnloadDatabase, DeriveDatabase, CreateDatabase, CreateActivities, EditExchanges, EditActivities, SupplyMissing, EditDatabaseParameters, EditFlows, SaveScenario, DropScenario, LoadMethodCollection, CopyMethodCollection, CreateMethodCollection, EditMethodFactors, EditMethodCategories, EditMethodScoringSets, UndoMethodEdit]
+            filter resourceMutates allResources `shouldBe` [LoadDatabase, UnloadDatabase, DeriveDatabase, CreateDatabase, CreateActivities, EditExchanges, EditActivities, SupplyMissing, EditDatabaseParameters, EditFlows, WriteRecipes, SaveScenario, DropScenario, LoadMethodCollection, CopyMethodCollection, CreateMethodCollection, EditMethodFactors, EditMethodCategories, EditMethodScoringSets, UndoMethodEdit]
 
     describe "REST handlers under read_only" $ do
         it "refuse every change, and the one question, with 403" $

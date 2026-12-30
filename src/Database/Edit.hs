@@ -78,6 +78,7 @@ module Database.Edit (
     authorContext,
     refusalMessage,
     databaseHistory,
+    databaseRecipes,
     databaseProvenance,
 ) where
 
@@ -196,7 +197,7 @@ import Database.Manager (
  )
 import Database.Rebuild (RecipesWritten, processKey, resolveProcess)
 import Database.RecipeFile (FileName, Sheets (..), SupplierHome (..), SupplierId (..), SupplierKey (..), SupplierRow (..), Variant, bookSheets)
-import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesReport (..), WriteContext (..), planRecipes)
+import Database.RecipeWrite (Background (..), RecipePlan (..), RecipesReport (..), WriteContext (..), planRecipes, readRecipes)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -1214,6 +1215,11 @@ writeRecipes manager dbName origin sent =
 
     told :: RecipesReport -> [Text] -> RecipesReport
     told report warnings = report{rtWarnings = rtWarnings report <> warnings}
+
+-- | The process model a database keeps, and what a write of the same files would do now. A database without one keeps no file.
+databaseRecipes :: DatabaseManager -> Text -> IO (Either WriteRefusal RecipesReport)
+databaseRecipes manager dbName =
+    getDatabase manager dbName >>= maybe (pure (Left (NotLoaded dbName))) (fmap (Right . readRecipes) . writeContext manager . ldDatabase)
 
 -- | What a model written in this database can buy from: itself, and those of the loaded databases it draws suppliers from.
 writeContext :: DatabaseManager -> Database -> IO WriteContext

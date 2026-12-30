@@ -50,7 +50,7 @@ import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQ
 import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, nameAdded, nameChosen)
 import Database.Block (resolveRow, resolvedActivity)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, setProducts, supplyMissing, writeActivities)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, databaseRecipes, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, setProducts, supplyMissing, writeActivities, writeRecipes)
 import Database.Journal (statedFrom)
 import Database.Line (isUsableAmount)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
@@ -63,7 +63,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, writeReportToAPI)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, recipesSent, recipesToAPI, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses)
 import API.MCP.CategoryName (categoryNamed)
@@ -1793,6 +1793,8 @@ dispatchTool Caller{callerReader = reader, callerAuthor = by, callerAsking = ask
     R.DatabaseParameters -> withDb dbManager rid args $ \(db, _) -> pure (toolSuccessJson rid (toJSON (Service.parametersForAPI (dbParameters db))))
     R.EditDatabaseParameters -> callEditDatabaseParameters dbManager origin rid args
     R.EditFlows -> callEditFlows dbManager origin rid args
+    R.GetRecipes -> callGetRecipes dbManager rid args
+    R.WriteRecipes -> callWriteRecipes dbManager origin rid args
     R.ListScenarios -> callScenarios dbManager rid args (\_ -> pure ())
     R.SaveScenario -> callScenarios dbManager rid args $ \dbName -> do
         scenario <- except (requireText "name" args)
@@ -3384,6 +3386,20 @@ callEditFlows dbManager origin rid args = runTool rid $ do
     edits <- except (first (T.intercalate "\n") (toFlowEdits request))
     report <- ExceptT (first refusalMessage <$> editFlows dbManager dbName origin (statedFrom (fqNote request) (fqSource request)) edits)
     return $ toolSuccessJson rid (toJSON (flowsReportToAPI report))
+
+callGetRecipes :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
+callGetRecipes dbManager rid args = runTool rid $ do
+    dbName <- except (requireText "database" args)
+    kept <- ExceptT (first refusalMessage <$> databaseRecipes dbManager dbName)
+    return $ toolSuccessJson rid (toJSON (recipesToAPI kept))
+
+callWriteRecipes :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
+callWriteRecipes dbManager origin rid args = runTool rid $ do
+    dbName <- except (requireText "database" args)
+    files <- except (maybe (Left "Missing required parameter: files") (first (("Invalid files: " <>) . T.pack) . parseEither parseJSON) (KM.lookup "files" args))
+    stated <- except (statedFrom <$> optionalText "note" args <*> optionalSource args)
+    told <- ExceptT (first refusalMessage <$> writeRecipes dbManager dbName origin (recipesSent stated files))
+    return $ toolSuccessJson rid (toJSON (recipesToAPI told))
 
 callDatabaseHistory :: DatabaseManager -> RequestId -> KeyMap Value -> IO Value
 callDatabaseHistory dbManager rid args = runTool rid $ do
