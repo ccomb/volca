@@ -748,7 +748,8 @@ description r = case r of
         \name, location, exchanges, reference \
         \product, metadata, parameters its formulas read (own and database's), \
         \and, with verbose, each line's selector, formula and uncertainty, which an \
-        \edit needs. Amounts are as the process declares them, where \
+        \edit needs. The bare identifier of a process of several products reads it \
+        \as written; a score is asked of one of its products. Amounts are as the process declares them, where \
         \computed tools are for 1 unit, the functional unit of their answer. \
         \exchange_type / is_input / flow filter exchanges. \
         \Metadata (description, documentation, source) comes with every filter; \
@@ -1285,9 +1286,13 @@ description r = case r of
         \name, location, reference product (name, amount, unit) and what it \
         \consumes and emits: inputs by their supplier's process_id, emission \
         \and resource lines by flow id or by name, compartment and unit, waste \
-        \outputs by treatment process_id. A process the database already holds \
+        \outputs by treatment process_id. A process of several products states \
+        \them all in products, with the amounts of the whole, and what it is \
+        \shared by in shared_by. A process the database already holds \
         \(same name, location, product and its unit) is refused: edit_exchanges changes it. \
-        \Answer: the process_id of each process written, in order. Refused on \
+        \Answer: 'written', the process_id of each process, in order, and \
+        \'wholeProcesses', the processId of each process of several products with \
+        \those of its products. Refused on \
         \databases read from the engine's configuration (shared background): \
         \create_database gives one of your own. 'transient': in memory only, an \
         \unload undoes it."
@@ -1300,11 +1305,12 @@ description r = case r of
         \study: drop an out-of-scope substance, \
         \fix an amount, add a missing supplier, fix name or location, give a line \
         \a formula, set or remove a process parameter. Unnamed parts stay \
-        \(synonyms, pedigree, coproducts). Inventory side only: \
+        \(synonyms, pedigree, coproducts). Inventory side: \
         \input by its supplier's process_id, waste output by \
         \treatment process_id, emission or resource line by flow \
-        \id (get_activity with verbose); reference product and coproducts \
-        \unreachable (they make the process what it is). Selector \
+        \id (get_activity with verbose). A process of several products is \
+        \corrected on the whole, by its bare identifier; set_products changes \
+        \what a process makes. Selector \
         \matching nothing: refused; matching several lines: all edited, count \
         \given (a comment: refused when theirs differ). Formulas in the engine's language (get_formula_language; \
         \check_formula tries one). After all changes, a line whose formula no \
@@ -1483,6 +1489,10 @@ pProcessId =
         "string"
         Required
         "Process ID (activityUUID_productUUID format)"
+
+-- | 'pProcessId', for a tool that reads or corrects a process of several products whole.
+pProcessIdOrWhole :: Param
+pProcessIdOrWhole = pProcessId{paramDesc = "Process ID (activityUUID_productUUID format, or the bare activityUUID of a process of several products)"}
 
 pMethodId :: Param
 pMethodId = Param "method_id" "string" Required "Impact category UUID; over MCP its name or short key ('cch') too, as list_methods gives them"
@@ -1727,7 +1737,7 @@ params r = case r of
         ]
     GetActivity ->
         [ pDatabase
-        , pProcessId
+        , pProcessIdOrWhole
         , Param "exchange_type" "string" Optional "\"technosphere\" (products, inputs), \"biosphere\" (emissions, resources), \"waste\" (residuals sent to treatment) or \"all\" (default)"
         , Param "is_input" "boolean" Optional "True: inputs only; false: outputs only; omitted: both. Combines with exchange_type."
         , Param "flow" "string" Optional "Flow name or synonym, read as search_flows does: every word, case-blind, any order, punctuation optional"
@@ -2071,13 +2081,13 @@ params r = case r of
         ]
     CreateActivities ->
         [ pDatabase
-        , Param "activities" "array" Required "One element per process to create: {name, location, product_name, product_amount, product_unit, description?, documentation?, classifications?, dates?, edition?, quality_rating?, inputs?, biosphere?, waste_outputs?}."
+        , Param "activities" "array" Required "One element per process to create: {name, location, product_name, product_amount, product_unit (or products and shared_by, for several products), description?, documentation?, classifications?, dates?, edition?, quality_rating?, inputs?, biosphere?, waste_outputs?}."
         , Param "note" "string" Optional "Why, in a sentence. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]
     EditExchanges ->
         [ pDatabase
-        , pProcessId
+        , pProcessIdOrWhole
         , Param "remove" "array" Optional "Lines to drop, each by the selector get_activity gives with verbose: {kind, provider|flow, location?}; kind \"input\" or \"waste\" with the supplier's process_id (or flow id and location for a line naming no supplier), or \"biosphere\" with the flow id."
         , Param "set_amounts" "array" Optional "Lines to restate: {select: {kind, provider|flow, location?}, amount, spread?, removeSpread?}. spread replaces the line's distribution, removeSpread: true drops it, neither keeps it scaled to the new amount. amount left out (or null) when you do not know it: the user is asked for it."
         , Param "add_inputs" "array" Optional "Consumed products to add: {provider, amount, unit?, comment?, spread?}, provider being the supplier process; the flow follows from it. amount left out (or null) when you do not know it: the user is asked for it."
@@ -2093,9 +2103,10 @@ params r = case r of
         , Param "set_quality_rating" "array" Optional "Criteria of the process's data quality rating to set, an expert's judgement: {name, value}, name inventoryValues.precision, inventoryValues.representativeness, includedDatasets.precision, includedDatasets.representativeness or dataConnections.representativeness, value a rating from \"1.0\" to \"4.0\" by halves or \"5.0\", \"not applicable\" for the last three, or null to erase."
         , Param "set_parameters" "array" Optional "Process parameters to add, or replace whole under the same spelling (unit, description or uncertainty left out is dropped): {name} plus value (uncertainty?) or formula, unit?, description?."
         , Param "set_formulas" "array" Optional "Lines to give a formula: {select: {kind, provider|flow, location?}, formula}; null drops the formula, keeping the amount."
-        , Param "set_prices" "array" Optional "Product prices, for the price allocation key: {product, price}, product the flow id of the reference product or a coproduct, price {amount, unit} with the currency as unit, or null to remove."
-        , Param "set_dry_masses" "array" Optional "Product dry masses, for the dry mass key: {product, dryMass}, product as in set_prices, dryMass {amount, unit} per unit of product in a mass unit, or null to remove."
-        , Param "set_wet_masses" "array" Optional "Product wet masses, for the wet mass key: {product, wetMass}, as set_dry_masses. On a product in litres or cubic metres it is the density, multiplied by the line's amount, which alone cannot be weighed."
+        , Param "set_prices" "array" Optional "Product prices, for a process that its author or a database shares by price: {product, price}, product the flow id of the reference product or a coproduct, price {amount, unit} for one unit of the product with the currency as unit, or null to remove. set_products takes a price per another unit."
+        , Param "set_dry_masses" "array" Optional "Product dry masses, for a process that its author or a database shares by dry mass: {product, dryMass}, product as in set_prices, dryMass {amount, unit} for one unit of the product in a mass unit, or null to remove."
+        , Param "set_wet_masses" "array" Optional "Product wet masses, for a process that its author or a database shares by wet mass: {product, wetMass}, for one unit of the product, as set_dry_masses. On a product in litres or cubic metres it is the density, multiplied by the line's amount, which alone cannot be weighed."
+        , Param "set_products" "object" Optional "Every product the process makes from now on and what it is shared by: {products, shared_by}, with no other change in the call. A product left out is no longer made; a price or a mass left out of one already made stays."
         , Param "set_suppliers" "array" Optional "Inputs to move to another supplier, linked or not: {select: {kind: \"input\", provider|flow, location?}, provider}, provider the new supplier's process_id here or in a dependency. The line keeps amount, unit, formula, comment, pedigree."
         , Param "set_comments" "array" Optional "Comments to write on lines already there, e.g. where a figure comes from: {select: {kind, provider|flow, location?}, comment}; null takes the comment away. Refused when the selector names lines whose comments differ."
         , Param "remove_parameters" "array" Optional "Process parameters to remove, once the formulas set here no longer read them. Refused while a formula reads one the database does not define."
@@ -2112,7 +2123,7 @@ params r = case r of
         ]
     EditActivities ->
         [ pDatabase
-        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, set_comments, remove_parameters), each as edit_exchanges reads it."
+        , Param "edits" "array" Required "One element per process: {process_id} plus the arguments of edit_exchanges (remove, set_amounts, add_inputs, add_biosphere, add_waste_outputs, set_name, set_location, set_description, set_documentation, set_classifications, set_dates, set_edition, set_quality_rating, set_parameters, set_formulas, set_prices, set_dry_masses, set_wet_masses, set_suppliers, set_comments, remove_parameters), each as edit_exchanges reads it, process_id included."
         , Param "note" "string" Optional "Why, in a sentence, for every process edited. Kept in the history (get_database_history) and the export's changes report."
         , pSource
         ]

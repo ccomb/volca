@@ -376,6 +376,7 @@ import Types (
     BioFlowDB,
     BioRow,
     BiosphereFlow (..),
+    Block,
     BlockerReason (..),
     BuildInputs (..),
     CountedRelease (..),
@@ -461,7 +462,7 @@ import Data.JournalFile (Entry (..), readEntries)
 import Data.VisibleFiles (visibleEntries)
 import Database.Arrival (Arrival, arrivalFile, readArrival)
 import Database.Author (AuthorContext (..), FoundBioFlow (..), NamedFlow (..), NewFlow (..), editingContext, flowNamed, isAuthoredBioFlow, withStatedUnits)
-import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, keyedAsOpenLca)
+import Database.CrossLinking (IndexedDatabase (..), LinkingContext (..), buildIndexedDatabaseFromDB, keyedAsOpenLca, linkingContext)
 import Database.DependencyChoices (overriddenDeclarations, readKept, settleWith, standingKept, writeKept)
 import Database.History (Carried (..))
 import qualified Database.Journal as Journal
@@ -506,6 +507,10 @@ This is the intermediate state before building matrices
 data StagedDatabase = StagedDatabase
     { sdSimpleDB :: !SimpleDatabase
     -- ^ Parsed data (activities, flows, units)
+    , sdBlocks :: !(M.Map UUID Block)
+    {- ^ The whole processes, which 'sdSimpleDB' holds divided only. Finalizing
+    puts them back, or a change of dependencies would lose them.
+    -}
     , sdConfig :: !DatabaseConfig
     -- ^ Configuration
     , sdMissingProducts :: ![MissingProduct]
@@ -3192,7 +3197,7 @@ loadDatabaseRawWithCrossDB RawLoad{..} = do
     sources. -}
     case mCachedDb of
         Just db -> do
-            Loader.reportCrossDBLinkingStats (toSimpleDatabase db) (dbLinkingStats db)
+            Loader.reportCrossDBLinkingStats (Loader.demandsOnce (dbBlocks db) (toSimpleDatabase db)) (dbLinkingStats db)
             return $ Right (db, FromCache)
         Nothing -> rebuildFromSource
   where
@@ -4266,7 +4271,7 @@ relinkPlan RelinkInputs{..} =
 
     -- The units a parse could not read are found only by the parse: kept.
     linked :: CrossDBLinkingStats
-    linked = (Loader.findAllCrossDBLinks riContext simple){cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
+    linked = (Loader.findLinksOf (dbBlocks riDatabase) riContext simple){cdlUnknownUnits = cdlUnknownUnits (dbLinkingStats riDatabase)}
 
     newLinks :: [CrossDBLink]
     newLinks = cdlLinks newStats
@@ -4383,9 +4388,8 @@ relinkDatabaseWithMapping manager dbName depDb mapping = withLogScope dbName $ d
                 else ld{ldDatabase = db{dbDependsOn = dep : dbDependsOn db}}
 
 {- | Relink a *staged* (parsed-but-not-finalized) database, mirroring
-'relinkDatabaseWith' on the staged 'SimpleDatabase' via the shared
-'Loader.relinkSimpleDatabase'. This lets the relink endpoint work from the setup
-page before a database is finalized. A mapping relink names the dependency it
+'relinkDatabaseWith' on the staged 'SimpleDatabase'. This lets the relink
+endpoint work from the setup page before a database is finalized. A mapping relink names the dependency it
 retargets and the mapping, which replaces the staged one; a plain relink
 applies the mapping the staged database already holds.
 -}
@@ -4402,18 +4406,8 @@ relinkStaged manager dbName chosen = withLogScope dbName $ runExceptT $ do
             throwE ("Dependency database not loaded: " <> dep <> " (load it first)")
         except (admission configs (sdConfig staged) dep)
         ExceptT (refuseLoop manager (DependencyEdit dbName dep))
-    synonymDB <- liftIO $ getMergedSynonymDB manager
-    unitConfig <- liftIO $ getMergedUnitConfig manager
     let pinnedDeps = withChosenDep (sdSelectedDeps staged)
-        newStats =
-            Loader.relinkSimpleDatabase
-                [idx | (n, idx) <- M.toList indexedDbs, n `elem` pinnedDeps]
-                synonymDB
-                unitConfig
-                (dmLocationHierarchy manager)
-                (dcGeographyPolicy (sdConfig staged))
-                (mappingAliases mapping)
-                (sdSimpleDB staged)
+    newStats <- liftIO $ stagedLinks manager mapping StagedRelink{srStaged = staged, srIndexedDbs = indexedDbs, srNewDeps = pinnedDeps}
     liftIO $
         atomically $
             modifyTVar'
@@ -4518,13 +4512,8 @@ relinkWithin manager dbName indexes persistedDeps reach = withLogScope dbName $ 
             { riDbName = dbName
             , riDatabase = ldDatabase loaded
             , riContext =
-                LinkingContext
+                (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (ldConfig loaded)))
                     { lcIndexedDatabases = otherIndexes
-                    , lcSynonymDB = synonymDB
-                    , lcUnitConfig = unitConfig
-                    , lcThreshold = defaultLinkingThreshold
-                    , lcLocationHierarchy = dmLocationHierarchy manager
-                    , lcGeographyPolicy = dcGeographyPolicy (ldConfig loaded)
                     , lcSupplierAliases = mappingAliases (ldSupplierMapping loaded)
                     }
             , riPersistedDeps = persistedDeps
@@ -4675,6 +4664,7 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
         let cached =
                 StagedDatabase
                     { sdSimpleDB = toSimpleDatabase cachedDb
+                    , sdBlocks = dbBlocks cachedDb
                     , sdConfig = config
                     , sdMissingProducts = []
                     , sdSelectedDeps = dbDependsOn cachedDb
@@ -4731,8 +4721,9 @@ stageUploadedDatabase manager dbConfig = withLogScope dbName $ runExceptT $ do
             stage "  [OK] Staged: " $
                 StagedDatabase
                     { sdSimpleDB = finalDB
+                    , sdBlocks = M.empty
                     , sdConfig = config
-                    , sdMissingProducts = stagedMissingProducts finalDB finalStats
+                    , sdMissingProducts = stagedMissingProducts M.empty finalDB finalStats
                     , sdSelectedDeps = selected
                     , sdCrossDBLinks = Loader.cdlLinks finalStats
                     , sdLinkingStats = finalStats
@@ -5146,7 +5137,7 @@ databaseGapReport :: DatabaseManager -> Text -> IO (Either Text Loader.GapReport
 databaseGapReport manager dbName =
     loadedOrStaged
         (Loader.gapReportForLoaded dbName . ldDatabase)
-        (\staged -> Loader.gapReportForStaged dbName (sdSimpleDB staged) (sdLinkingStats staged))
+        (\staged -> Loader.gapReportInPreparation dbName (sdBlocks staged) (sdSimpleDB staged) (sdLinkingStats staged))
         manager
         dbName
 
@@ -5627,14 +5618,14 @@ stagedPin staged = (sdConfig staged){dcDepends = Settled Found (sdSelectedDeps s
 stagedLinkCounts :: StagedDatabase -> LinkCounts
 stagedLinkCounts staged =
     LinkCounts
-        { lcActivityCount = M.size (sdbActivities sdb)
+        { lcActivityCount = M.size (sdbActivities (sdSimpleDB staged))
         , lcTotalInputs = Loader.countTotalTechInputs sdb
         , lcUnlinked = Loader.countUnlinkedExchanges sdb
         , lcCrossDBLinks = Loader.countAnsweredDemands sdb (Loader.cdlLinks (sdLinkingStats staged))
         }
   where
     sdb :: SimpleDatabase
-    sdb = sdSimpleDB staged
+    sdb = Loader.demandsOnce (sdBlocks staged) (sdSimpleDB staged)
 
 {- | Tally for a loaded database. Counts are recomputed from the activity set
 via the same predicate as the staged path ('Loader.countUnlinkedExchanges'),
@@ -5654,7 +5645,8 @@ loadedLinkCounts db =
         , lcCrossDBLinks = Loader.countAnsweredDemands sdb (dbCrossDBLinks db)
         }
   where
-    sdb = toSimpleDatabase db
+    sdb :: SimpleDatabase
+    sdb = Loader.demandsOnce (dbBlocks db) (toSimpleDatabase db)
 
 {- | Percentage of resolved inputs (0-100); an inputless database is complete.
 No ceiling is needed: every count here is a count of inputs, and the two
@@ -5752,11 +5744,11 @@ missingSuppliersOf (MissingProduct entries) =
 linking stats plus dangling background links a partial import leaves behind
 ('Loader.collectStagedDanglingProductNames'), ranked by demand.
 -}
-stagedMissingProducts :: SimpleDatabase -> CrossDBLinkingStats -> [MissingProduct]
-stagedMissingProducts sdb stats =
+stagedMissingProducts :: Map UUID Block -> SimpleDatabase -> CrossDBLinkingStats -> [MissingProduct]
+stagedMissingProducts blocks sdb stats =
     rankMissingProducts
         (cdlUnresolvedRequests stats)
-        (Loader.collectStagedDanglingProductNames sdb (cdlLinks stats))
+        (Loader.collectStagedDanglingProductNames (Loader.demandsOnce blocks sdb) (cdlLinks stats))
 
 {- | Assemble the wire record from the shared tally, the single place the
 completeness, readiness, and linking-stats fields are filled, for both the
@@ -5826,7 +5818,7 @@ withRelinkedDeps newDeps mapping newStats staged =
         , sdSupplierMapping = mapping
         , sdCrossDBLinks = Loader.cdlLinks newStats
         , sdLinkingStats = newStats
-        , sdMissingProducts = stagedMissingProducts (sdSimpleDB staged) newStats
+        , sdMissingProducts = stagedMissingProducts (sdBlocks staged) (sdSimpleDB staged) newStats
         }
 
 -- | Build setup info from a staged database
@@ -6006,8 +5998,9 @@ restageLoadedDatabase manager dbName ld = do
         staged =
             StagedDatabase
                 { sdSimpleDB = toSimpleDatabase db
+                , sdBlocks = dbBlocks db
                 , sdConfig = ldConfig ld
-                , sdMissingProducts = stagedMissingProducts (toSimpleDatabase db) stats
+                , sdMissingProducts = stagedMissingProducts (dbBlocks db) (toSimpleDatabase db) stats
                 , sdSelectedDeps = dbDependsOn db
                 , sdCrossDBLinks = dbCrossDBLinks db
                 , sdLinkingStats = stats
@@ -6162,21 +6155,23 @@ applyStagedDeps manager dbName relink = do
 
 -- | A staged database relinked within a new dependency pin.
 stagedWithin :: DatabaseManager -> StagedRelink -> IO StagedDatabase
-stagedWithin manager StagedRelink{..} = do
-    synonymDB <- getMergedSynonymDB manager
-    unitConfig <- getMergedUnitConfig manager
+stagedWithin manager relink@StagedRelink{..} = do
     -- The mapping a relink applied stays in force when the dependencies change.
     let mapping = sdSupplierMapping srStaged
-        newStats =
-            Loader.relinkSimpleDatabase
-                [idx | (name, idx) <- M.toList srIndexedDbs, name `elem` srNewDeps]
-                synonymDB
-                unitConfig
-                (dmLocationHierarchy manager)
-                (dcGeographyPolicy (sdConfig srStaged))
-                (mappingAliases mapping)
-                (sdSimpleDB srStaged)
+    newStats <- stagedLinks manager mapping relink
     pure (withRelinkedDeps srNewDeps mapping newStats srStaged)
+
+-- | What links a staged database to the dependencies of a relink, under this mapping.
+stagedLinks :: DatabaseManager -> Maybe SupplierMapping -> StagedRelink -> IO CrossDBLinkingStats
+stagedLinks manager mapping StagedRelink{..} = do
+    synonymDB <- getMergedSynonymDB manager
+    unitConfig <- getMergedUnitConfig manager
+    let context =
+            (linkingContext synonymDB unitConfig (dmLocationHierarchy manager) (dcGeographyPolicy (sdConfig srStaged)))
+                { lcIndexedDatabases = [idx | (name, idx) <- M.toList srIndexedDbs, name `elem` srNewDeps]
+                , lcSupplierAliases = mappingAliases mapping
+                }
+    pure (Loader.findLinksOf (sdBlocks srStaged) context (sdSimpleDB srStaged))
 
 {- | A database ready to be made live, and whether this finalize introduced
 something the matrix cache on disk does not hold yet.
@@ -6242,14 +6237,15 @@ finalizeDatabase manager dbName = withLogScope dbName $ do
                     , fbNeedsSave = True
                     }
 
-    -- The staged pin and the links recomputed under it win over whatever the
-    -- built or cached database carries.
+    -- The staged pin, the links recomputed under it and the whole processes win
+    -- over whatever the built or cached database carries.
     withStagedPin :: StagedDatabase -> Database -> Database
     withStagedPin staged db =
         db
             { dbCrossDBLinks = sdCrossDBLinks staged
             , dbDependsOn = sdSelectedDeps staged
             , dbLinkingStats = sdLinkingStats staged
+            , dbBlocks = sdBlocks staged
             }
 
     readyToServe :: SynonymDB -> Database -> Database

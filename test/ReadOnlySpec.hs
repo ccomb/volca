@@ -71,6 +71,7 @@ import API.Types (
     FactorEditOp (..),
     FactorEditRequest (..),
     FlowsEditRequest (..),
+    MadeInput (..),
     NewFlowsRequest (..),
     ParametersEditRequest (..),
     RelinkRequest (..),
@@ -195,6 +196,7 @@ refusedHandlers =
             , eerSetSuppliers = []
             , eerSetComments = []
             , eerRemoveParameters = []
+            , eerSetProducts = Nothing
             , eerNote = Nothing
             , eerSource = Nothing
             }
@@ -208,9 +210,7 @@ refusedHandlers =
             , aiDates = Nothing
             , aiEdition = Nothing
             , aiQualityRating = Nothing
-            , aiProductName = ""
-            , aiProductAmount = 0
-            , aiProductUnit = ""
+            , aiMakes = MakesOne "" 0 ""
             , aiInputs = []
             , aiBiosphere = []
             , aiWasteOutputs = []

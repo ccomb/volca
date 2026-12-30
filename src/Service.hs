@@ -4,7 +4,7 @@
 
 module Service where
 
-import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivityLinks (..), ActivityMetadata (..), ActivityStats (..), ActivitySummary (..), ApiFlow (..), ChainConsumer (..), ChainConsumers (..), ClassificationSystem (..), ConsumerResult (..), ConsumersResponse (..), CutoffWasteFlow (..), EdgeType (..), EditionAPI (..), ExchangeDetail (..), ExchangeName (..), ExchangeWithUnit (..), ExportNode (..), FlowDetail (..), FlowInfo (..), FlowRole (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest (..), FormulaCheckResponse (..), FunctionalUnit (..), GraphEdge (..), GraphExport (..), GraphNode (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), InventoryStatistics (..), LCIABatchResult (..), LCIAResult (..), NodeType (..), ParameterAPI (..), ParameterValue (..), Perturbation (..), ProbableMissEntry (..), ProbableMisses (..), ProducerFilter (..), RootDb (..), SearchResults (..), Substitution (..), SubstitutionScope (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..), ThisDb (..), TreeEdge (..), TreeExport (..), TreeMetadata (..), Unexplained (..), WithheldExchanges (..), WithheldInput (..), WithheldProcesses (..), WithheldShare (..), apiFlowOfKind, parseSubRef, selectorAPI, subAnchorRef, unresolvedFlowName)
+import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivityLinks (..), ActivityMetadata (..), ActivityStats (..), ActivitySummary (..), ApiFlow (..), ChainConsumer (..), ChainConsumers (..), ClassificationSystem (..), ConsumerResult (..), ConsumersResponse (..), CutoffWasteFlow (..), EdgeType (..), EditionAPI (..), ExchangeDetail (..), ExchangeName (..), ExchangeWithUnit (..), ExportNode (..), FlowDetail (..), FlowInfo (..), FlowRole (..), FlowSearchResult (..), FlowSummary (..), FormulaCheckRequest (..), FormulaCheckResponse (..), FunctionalUnit (..), GraphEdge (..), GraphExport (..), GraphNode (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), InventoryStatistics (..), LCIABatchResult (..), LCIAResult (..), NodeType (..), ParameterAPI (..), ParameterValue (..), Perturbation (..), ProbableMissEntry (..), ProbableMisses (..), ProducerFilter (..), RootDb (..), SearchResults (..), Substitution (..), SubstitutionScope (..), SupplyChainEdge (..), SupplyChainEntry (..), SupplyChainResponse (..), ThisDb (..), TreeEdge (..), TreeExport (..), TreeMetadata (..), Unexplained (..), WholeProcessAPI (..), WithheldExchanges (..), WithheldInput (..), WithheldProcesses (..), WithheldShare (..), apiFlowOfKind, parseSubRef, selectorAPI, subAnchorRef, unresolvedFlowName)
 import CLI.Types (DebugMatricesOptions (..))
 import Control.Applicative ((<|>))
 import Control.Concurrent.Async (mapConcurrently)
@@ -20,7 +20,7 @@ import qualified Data.IntSet as IS
 import qualified Data.List as L
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Sequence (Seq (..), (|>))
 import qualified Data.Set as S
@@ -33,7 +33,8 @@ import qualified Data.Vector.Unboxed as U
 import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentifiedBy, applyStructuredFilters, bm25DocsMatchingName, filterByName, findActivitiesByFields, findFlowsBySynonym, flowFieldsOf, flowQueryIn, flowRelevance, locationAnswers, locationIs)
 import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
-import Database.Author (lineSelector)
+import Database.Author (lineSelector, treatsWaste)
+import Database.Block (Row (..), blockProducts, productsNamed, resolveRow)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
@@ -256,11 +257,13 @@ findActivityByProcessId db processId =
         then Just $ dbActivities db V.! fromIntegral processId
         else Nothing
 
-{- | A refusal to score and a licence's refusal are sentences written for the
-caller and travel as is; every other error renders as before.
+{- | A refusal to score, a licence's refusal and the list of an activity's
+processes are sentences written for the caller and travel as is; every other
+error renders with its constructor.
 -}
 serviceMessage :: ServiceError -> Text
 serviceMessage = \case
+    AmbiguousActivity msg -> msg
     NotScorable msg -> msg
     Withheld msg -> msg
     ParameterRefused msg -> msg
@@ -268,7 +271,6 @@ serviceMessage = \case
     ChainRefused msg -> msg
     e@(InvalidUUID _) -> T.pack (show e)
     e@(InvalidProcessId _) -> T.pack (show e)
-    e@(AmbiguousActivity _) -> T.pack (show e)
     e@(ActivityNotFound _) -> T.pack (show e)
     e@(FlowNotFound _) -> T.pack (show e)
     e@(MatrixError _) -> T.pack (show e)
@@ -315,7 +317,7 @@ resolveActivityAndProcessId db queryText =
         -- Bare activity UUID fallback (EcoInvent compatibility).
         | Just uuid <- UUID.fromText queryText = case M.lookup uuid (dbActivityUUIDIndex db) of
             Just (pid NE.:| []) -> Right pid
-            Just rows -> Left (AmbiguousActivity (ambiguous rows))
+            Just rows -> Left (AmbiguousActivity (maybe (ambiguous rows) (scoredApart uuid) (M.lookup uuid (dbBlocks db))))
             Nothing -> Left notFound
         | otherwise =
             Left $ InvalidProcessId $ "Query must be a ProcessId (activityUUID_productUUID) or a valid UUID: " <> queryText
@@ -326,6 +328,15 @@ resolveActivityAndProcessId db queryText =
             <> " names an activity written as "
             <> T.pack (show (NE.length rows))
             <> " processes, one per product it makes. Name one of them as activityUUID_productUUID."
+    scoredApart :: UUID -> Block -> T.Text
+    scoredApart activity block =
+        let products = blockProducts activity block
+         in activityName (blWhole block)
+                <> " makes "
+                <> T.pack (show (length products))
+                <> " products, and each has its own score: "
+                <> productsNamed (dbTechFlows db) products
+                <> "."
 
 {- | Validate that a ProcessId exists in the matrix activity index
 This check ensures we fail fast with clear error messages before expensive matrix operations
@@ -361,16 +372,21 @@ supplyFor db solver demand = first (MatrixError . SharedSolver.refusal db solver
 suppliesFor :: Database -> SharedSolver -> Solve
 suppliesFor db solver = fmap (first (SharedSolver.refusal db solver)) . solveMultiWithSharedSolver solver . map Demand
 
--- | Rich activity info (returns same format as API)
+{- | Rich activity info (returns same format as API). The bare identifier of a
+whole process gives it with the amounts of all its products together, as written.
+-}
 getActivityInfo :: Database -> Text -> Either ServiceError Value
 getActivityInfo db queryText = do
-    (processId, activity) <- resolveActivityAndProcessId db queryText
-    let activityForAPI = convertActivityForAPI db processId activity
-        metadata = calculateActivityMetadata db activity
+    (activityForAPI, activity) <- case resolveRow db queryText of
+        Just (WholeRow named block) -> do
+            -- The process of any product has the links of the whole to other databases.
+            processId <- maybe (Left (ActivityNotFound queryText)) Right (listToMaybe (productProcesses db named block))
+            Right ((convertActivityForAPI db processId (blWhole block)){pfaProcessId = UUID.toText named}, blWhole block)
+        Just (ProcessRow _ _) -> alone
+        Nothing -> alone
+    let metadata = calculateActivityMetadata db activity
         stats = calculateActivityStats activity
-        -- Use ProcessId (which encodes both activityUUID and productUUID) for links
-        activityIdForLinks = processIdToText db processId
-        links = generateActivityLinks activityIdForLinks
+        links = generateActivityLinks (pfaProcessId activityForAPI)
         activityInfo =
             ActivityInfo
                 { piActivity = activityForAPI
@@ -379,6 +395,13 @@ getActivityInfo db queryText = do
                 , piLinks = links
                 }
      in Right $ toJSON activityInfo
+  where
+    alone :: Either ServiceError (ActivityForAPI, Activity)
+    alone = (\(processId, activity) -> (convertActivityForAPI db processId activity, activity)) <$> resolveActivityAndProcessId db queryText
+
+-- | The process of each product of a whole process, in the order written.
+productProcesses :: Database -> UUID -> Block -> [ProcessId]
+productProcesses db activity block = mapMaybe (\ref -> findProcessId db (prActivity ref) (prProduct ref)) (blockProducts activity block)
 
 {- | The flows of an inventory whose name answers @query@, read the way
 search_flows reads it, synonyms included, with only its closest match kept.
@@ -458,6 +481,7 @@ convertToInventoryExport db bioFlowDB unitDB processId rootActivity cutoffs inve
                         , prsNativeType = activityNativeType rootActivity
                         , prsBlock = sbName rootBlock
                         , prsBlockProducts = sbProducts rootBlock
+                        , prsTreatsWaste = Just (treatsWaste db rootActivity)
                         }
                 , imTotalFlows = length flowDetails
                 , imMatchedFlows = length flowDetails
@@ -1379,9 +1403,12 @@ Note: This function requires the ProcessId to get the activity UUID
 -}
 convertActivityForAPI :: Database -> ProcessId -> Activity -> ActivityForAPI
 convertActivityForAPI db processId activity =
-    let allProducts = case processIdToRef db processId of
-            Just ref -> getAllProductsForActivity db (prActivity ref)
-            Nothing -> []
+    let activityId = prActivity <$> processIdToRef db processId
+        allProducts = foldMap (getAllProductsForActivity db) activityId
+        wholeProcess = do
+            whole <- activityId
+            block <- M.lookup whole (dbBlocks db)
+            pure WholeProcessAPI{wpaProcessId = UUID.toText whole, wpaSharedBy = blKey block}
         -- A reference whose flow is unknown has no name, and is reported as absent.
         namedProduct = mfilter (not . T.null . rpName) (referenceProductOf (dbTechFlows db) (dbUnits db) activity)
         linkMap = buildCrossDBLinkMap db processId
@@ -1407,6 +1434,7 @@ convertActivityForAPI db processId activity =
             , pfaParameters = parametersForAPI (activityParameters activity)
             , pfaDatabaseParameters = parametersForAPI (databaseParametersRead activity (dbParameters db))
             , pfaNativeId = activityNativeId activity
+            , pfaWholeProcess = wholeProcess
             }
 
 -- | Each criterion rated, in the words a request sets it in.
@@ -1840,6 +1868,7 @@ mkActivitySummary db processId activity =
             , prsNativeType = activityNativeType activity
             , prsBlock = sbName block
             , prsBlockProducts = sbProducts block
+            , prsTreatsWaste = Just (treatsWaste db activity)
             }
 
 {- | The summary of the process a supply chain starts from, its product and unit
@@ -1872,18 +1901,22 @@ unknownActivitySummary db pid =
         , prsNativeType = Nothing
         , prsBlock = processIdToText db pid
         , prsBlockProducts = 1
+        , prsTreatsWaste = Nothing
         }
 
 {- | The coproducts of one source dataset block, as 'ActivitySummary'. Keyed on
-the activity, which is what a block is: its rows differ by their product.
+the activity, which is what a block is: its rows differ by their product. A
+whole process lists them in the order its author wrote.
 -}
 getAllProductsForActivity :: Database -> UUID -> [ActivitySummary]
 getAllProductsForActivity db actUUID =
-    case M.lookup actUUID (dbActivityUUIDIndex db) of
-        Nothing -> []
-        Just processIds ->
-            withMassAllocationPercent (biUnitConfig (dbBuiltWith db)) (dbUnits db) (map described (NE.toList processIds))
+    withMassAllocationPercent (biUnitConfig (dbBuiltWith db)) (dbUnits db) (map described processIds)
   where
+    processIds :: [ProcessId]
+    processIds = case M.lookup actUUID (dbBlocks db) of
+        Just block -> productProcesses db actUUID block
+        Nothing -> foldMap NE.toList (M.lookup actUUID (dbActivityUUIDIndex db))
+
     {- Each product with the row it was split from, because what a mass key
     would give this block is read from that row: the property it states if it
     states one, its amount if the amount is already a mass. Reading the amount
@@ -2045,6 +2078,7 @@ crossDBLinkToSummary link =
         , prsNativeType = Nothing
         , prsBlock = supplierRefText link
         , prsBlockProducts = 1
+        , prsTreatsWaste = Nothing
         }
 
 {- | Resolve an exchange's target as 'ActivitySummary', falling back to the
@@ -3896,6 +3930,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
                         MatrixError $
                             "swap references unloaded database: " <> refDb
                 Just (depDb, _) -> case resolveScorable depDb pidText of
+                    Left told@(AmbiguousActivity _) -> Left told
                     Left _ ->
                         Left $
                             MatrixError $

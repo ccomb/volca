@@ -3,6 +3,8 @@
 module SetupInfoSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
+import Control.Monad (forM_)
+import Data.Bifunctor (first)
 import Data.List (nub)
 import qualified Data.Map.Strict as M
 import Data.String (fromString)
@@ -14,21 +16,30 @@ import Test.Hspec
 
 import Config (DatabaseConfig (..), Dependencies (..), defaultConfig)
 import Database (buildDatabaseWithMatrices)
+import Database.Loader (GapEntry (..), GapReport (..))
 import Database.Manager (
     CachePolicy (..),
     DatabaseManager (..),
     DatabaseSetupInfo (..),
+    DependencyEdit (..),
     LoadedDatabase (..),
     MissingSupplier (..),
+    RelinkResult (..),
     SetupError (..),
     buildLoadedSetupInfo,
+    databaseGapReport,
     finalizeDatabase,
     getDatabaseSetupInfo,
     initDatabaseManager,
+    relinkDatabase,
+    removeDependencyFromStaged,
  )
 import SharedSolver (createSharedSolver)
+import System.IO.Temp (withSystemTempDirectory)
+import TestHelpers (withDataDirAt)
 import Types
 import UnitConversion (defaultUnitConfig)
+import WholeProcessFixture (boiler, kitchenLacking, sugarFactory, withProduct)
 
 -- ---------------------------------------------------------------------------
 -- Minimal fixtures
@@ -482,3 +493,22 @@ spec = do
             case result of
                 Left (SetupNotLoaded name) -> name `shouldBe` "cfg"
                 other -> expectationFailure ("expected SetupNotLoaded, got: " <> show (fmap dsiName other))
+
+    -- What nothing supplies asks once, however many products share it, whether
+    -- its line names its supplier by identity or by the product alone.
+    describe "a process of several products" $
+        forM_ [("by its identity", id), ("by its product alone", withProduct boiler (\ex -> ex{techActivityLinkId = Nothing, techSupplierClaim = ClaimByProduct}))] $ \(named, heated) ->
+            it ("counts it once on the setup page, loaded and in preparation, its supplier named " <> named) $
+                withSystemTempDirectory "volca-setup" $ \dir -> withDataDirAt dir $ do
+                    manager <- managerWithLoaded =<< either (fail . T.unpack) pure (kitchenLacking boiler (heated (sugarFactory (By Price))))
+                    relinked <- relinkDatabase manager "test"
+                    fmap rresUnresolvedAfter relinked `shouldBe` Right (if named == "by its identity" then 0 else 1)
+                    loaded <- getDatabaseSetupInfo manager "test"
+                    -- Editing the dependencies of a loaded database puts it back in preparation.
+                    staged <- removeDependencyFromStaged manager DependencyEdit{deDatabase = "test", deDependency = "nowhere"}
+                    fmap dsiIsLoaded staged `shouldBe` Right False
+                    let counted info = ((dsiActivityCount info, dsiInputCount info, dsiInternalLinks info, dsiUnresolvedLinks info), [(msProductName s, msCount s) | s <- dsiMissingSuppliers info])
+                    first (const ()) (counted <$> loaded) `shouldBe` Right ((6, 4, 3, 1), [("heat", 1)])
+                    first (const ()) (counted <$> staged) `shouldBe` Right ((6, 4, 3, 1), [("heat", 1)])
+                    report <- databaseGapReport manager "test"
+                    fmap (\r -> (grTotalInputs r, [(geFlowName e, geEdges e, geDemandSum e) | e <- grGaps r])) report `shouldBe` Right (4, [("heat", 1, 4.65)])

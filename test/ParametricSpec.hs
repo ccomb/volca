@@ -43,6 +43,7 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
 import Database.Allocation (Allocating (..), allocate)
 import Database.Author (AmountFrom (..), AuthorContext (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), RestatedLine (..), SpreadEdit (..), applyExchangeEdits)
+import Database.Block (processesAlone)
 import Database.Cutoffs (gapIndexOf)
 import Database.Journal (EditLine (..), JournalOp (..), ParameterLine (..), Prior (..), applyOp)
 import Database.Manager (CollectionName (..), DatabaseManager (..), getGapIndex, getMergedUnitConfig, refusingDatabases, withSettings)
@@ -126,7 +127,7 @@ spec = describe "a database at other values of its parameters" $ do
         M.keys changed `shouldMatchList` [bread, flour bakery]
         fast <- either (fail . T.unpack) pure (withActivities bakeryUnits bakery changed)
         let byKey = M.fromList (zip (V.toList (dbProcessIdTable bakery)) (V.toList (dbActivities fast)))
-        slow <- either (fail . T.unpack) pure (rebuildFromActivities bakeryUnits bakery byKey)
+        slow <- either (fail . T.unpack) pure (rebuildFromActivities bakeryUnits bakery (processesAlone byKey))
         triples (dbTechnosphereTriples fast) `shouldBe` triples (dbTechnosphereTriples slow)
         triples (dbBiosphereTriples fast) `shouldBe` triples (dbBiosphereTriples slow)
 

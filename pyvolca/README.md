@@ -24,7 +24,7 @@ The other direction is a promise about pyvolca's own names. A name this client p
 
 _Generated from `volca._compat`: run `python scripts/gen_api_md.py` to regenerate._
 
-This build of **pyvolca 0.17.0** speaks wire formats **113 to 166** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
+This build of **pyvolca 0.17.0** speaks wire formats **113 to 167** and requires a Volca engine **≥ v0.19.0**; a capability gated on a newer wire than the engine speaks refuses to run with a clear error. A name this build has retired keeps working until pyvolca **1.0**.
 
 <!-- END: compatibility -->
 
@@ -356,6 +356,39 @@ score = c.get_impacts(pid, method_id="Climate change", parameters=values)
 ```
 
 The amounts whose formulas read those values are computed again for this call only. Works on `get_supply_chain`, `get_inventory`, `get_impacts` and `get_impacts_batch`, together with substitutions, which are then made on the database at those values. A value the engine cannot use (an unknown name, a calculated parameter, a formula that divides by zero) is refused with its name.
+
+## Write a process that makes several products
+
+> *A factory makes sugar, molasses and pulp from the same beets. How do I write it once, and get the footprint of each?*
+
+```python
+from volca import ActivityInput, BioDirection, BioExchange, Price, Product
+
+factory = ActivityInput(
+    name="Sugar factory",
+    location="FR",
+    products=[
+        Product("white sugar", 1.0, "kg", price=Price(595, "EUR", per="t")),
+        Product("molasses", 0.253, "kg", price=Price(182, "EUR", per="t")),
+        Product("dried pulp", 0.373, "kg", price=Price(136, "EUR", per="t")),
+    ],
+    shared_by="price",      # or "wet mass", "dry mass", "shares"
+    biosphere=[BioExchange.from_name("Carbon dioxide, fossil", "air", BioDirection.EMISSION, 0.4, "kg")],
+)
+study = c.use("my-study")     # a database of your own, made with c.create_database
+written = study.create_activities(factory)
+
+whole = written["wholeProcesses"][0]["processId"]     # the factory, as written
+sugar = written["written"][0]                         # the process of its first product
+
+for product in study.get_activity(whole).all_products:
+    print(f"  {product.product_name}: {product.allocation_percent} % of the factory")
+
+# Share it another way, here by the kilograms made of each product.
+study.set_products(whole, factory.products, "wet mass")
+```
+
+State the amounts for the whole factory, never divided: the engine shares them between the products. `whole` reads the factory as you wrote it, and `edit_exchanges(whole, ...)` corrects one of its lines once for every product. Ask a score of the process of a product, such as `sugar`.
 
 ## Handle errors
 
@@ -758,8 +791,8 @@ Args:
 Write new activities into a database that can hold them.
 
 Each activity's ``process_id`` is minted by the engine from its name,
-its location, and its product name and unit (you do not choose it),
-and comes back in ``written``. Writing the same activity twice is therefore
+its location, and the name and unit of its product (you do not choose
+it), and comes back in ``written``. Writing the same activity twice is therefore
 a conflict, not a second row; use `replace_activity` to correct
 one that is already there.
 
@@ -771,7 +804,12 @@ A batch is judged as a whole. If anything is wrong the engine reports
 every complaint at once and writes nothing, so a ten-line inventory is
 fixed in one round trip.
 
-Returns ``{"written": [process_id], "transient": bool, "warnings": [...]}``.
+Returns ``{"written": [process_id], "wholeProcesses": [...],
+"transient": bool, "warnings": [...]}``. A process of several products
+is kept whole and read as one process per product: ``written`` lists
+each of them, and ``wholeProcesses`` says which come together, as
+``{"processId": ..., "products": [process_id]}`` whose ``processId``
+is what reads and corrects the whole (wire revision 167).
 ``transient`` is true when the edit lives in memory only; ``warnings``
 carries what the engine wants you to know but would not refuse over
 (a brand-new biosphere flow no method characterizes yet, for one).
@@ -888,7 +926,9 @@ the same counts, the same refusals.
 
 ``ids`` names the selection verbatim instead of filtering; the filter
 arguments (and ``exact``) and the exclusions must then stay unset: the
-modes are exclusive, mirroring the engine.
+modes are exclusive, mirroring the engine. A process of several
+products written in Volca goes whole, by its activity id alone or by
+the ids of its products together.
 
 Needs an engine speaking wire revision 114 (>= v0.19.0): an older one
 drops the ``spare`` key it does not know, so a delete meant to spare
@@ -1052,19 +1092,24 @@ carry back its classification, synonyms, parameters, pedigree or
 coproducts anyway. Here you name only the lines that change, and
 everything else stays as it was.
 
+The lines of a process of several products are corrected on the whole,
+named by its bare identifier, as `ActivityDetail.whole_process`
+gives it.
+
 Only the inventory side is addressable. The reference product and any
 coproduct carry the activity's identity and its allocation, so no
-selector reaches them. Their price alone can change: ``set_prices``
+selector reaches them: `set_products` changes what a process
+makes. Their price alone can change here: ``set_prices``
 names each product by its flow id, and ``pricesSet`` counts the
-products priced. A price is what the ``"price"`` allocation key of
-`derive_database` divides a process of several products by.
-Needs wire revision 84. Their dry mass too: ``set_dry_masses`` states
-it per unit of each product, and ``dryMassesSet`` counts the products
-reached; it is what a ``"dry mass"`` exception of a system model
-divides by. Needs wire revision 87. Their wet mass too:
+products priced. A price is what a process is shared by when its author
+or `derive_database` shares it by ``"price"``. Needs wire
+revision 84. Their dry mass too: ``set_dry_masses`` states it per unit
+of each product, and ``dryMassesSet`` counts the products reached; it is
+what a process is shared by when its author or a system model shares it
+by ``"dry mass"``. Needs wire revision 87. Their wet mass too:
 ``set_wet_masses`` states it per unit of each product, which on a
 product in litres or cubic metres is its density, and ``wetMassesSet``
-counts the products reached; the ``"wet mass"`` key weighs it before
+counts the products reached; sharing by ``"wet mass"`` weighs it before
 the line's own amount. Needs wire revision 89.
 
 A selector that names nothing is refused rather than treated as done.
@@ -2288,6 +2333,30 @@ recording the change, and the factor's value before and after.
 
 Set to ``value`` every factor ``match`` reaches, refused as `scale_method_factors` is.
 
+##### `Client.set_products(process_id: str, products: Sequence[Product], shared_by: str | None = None, *, note: str | None = None, source: dict | None = None, db_name: str | None = None) -> dict`
+
+Give a process every product it makes from now on, or another way to
+share it between them.
+
+``process_id`` is the process of any of its products, or the bare
+identifier of a process of several. ``products`` replaces those it
+makes: one left out is no longer made, and a price or a mass left out
+of one it already made stays as it was. ``shared_by`` is ``"price"``,
+``"wet mass"``, ``"dry mass"`` or ``"shares"``, for two products or
+more::
+
+    client.set_products(
+        "a",
+        [Product("white sugar", 1.0, "kg", share=86), Product("molasses", 0.25, "kg", share=14)],
+        "shares",
+    )
+
+Answers as `edit_exchanges` does, ``products`` naming the
+process of each product, in the order given. Needs wire revision 167.
+
+``note`` says why and ``source`` where the figures come from, as in
+`edit_exchanges`.
+
 ##### `Client.set_release(release: dict | None, db_name: str | None = None) -> dict | None`
 
 Declare which published database an uploaded database is.
@@ -2715,6 +2784,13 @@ showing fewer rows than that knows it is showing part of a block and not
 the whole of it. Both are ``None`` against an engine older than wire
 revision 21.
 
+``treats_waste`` says that the process takes in a waste, or gives out minus
+the waste it takes: a process sending it that waste writes a
+`WasteOutput`, not a `TechInput`. A treatment that a file states with a
+positive amount of a product of its own answers ``False``, and its waste is
+written as an input. It is ``None`` when the database does not hold the
+process, and against an engine older than wire revision 167.
+
 | Field | Type | Default |
 |-------|------|---------|
 | `process_id` | `str` | _required_ |
@@ -2728,6 +2804,7 @@ revision 21.
 | `mass_allocation_percent` | `float \| None` | None |
 | `block` | `str \| None` | None |
 | `block_products` | `int \| None` | None |
+| `treats_waste` | `bool \| None` | None |
 
 ### `ActivityComparison`
 
@@ -2823,6 +2900,7 @@ licence keeps the amounts to itself).
 | `documentation` | `list[DocSection]` | list() |
 | `edition` | `Edition` | Edition() |
 | `quality_rating` | `dict[str, str]` | dict() |
+| `whole_process` | `WholeProcess \| None` | None |
 
 #### Properties
 
@@ -3187,18 +3265,22 @@ The inventory is three lists rather than one, so a field that means
 something on a supplier link cannot be sent on an emission.
 
 You do not choose the ``process_id``. The engine mints it from the name,
-the location, and the product name and unit, which is what makes writing
-the same activity twice a correction of one row rather than two. One
-reference product per activity: coproducts and allocation are not supported
-yet, and this type does not pretend they are.
+the location, and the name and unit of each product, which is what makes
+writing the same activity twice a correction of one row rather than two.
+
+What it makes is stated in one form or the other: ``product_name``,
+``product_amount`` and ``product_unit`` for one product, or ``products``
+for all of them, with the lines for the whole process, never divided, and
+``shared_by`` naming what the engine shares them by. Both forms, or
+neither, raise ``ValueError``.
 
 | Field | Type | Default |
 |-------|------|---------|
 | `name` | `str` | _required_ |
 | `location` | `str` | _required_ |
-| `product_name` | `str` | _required_ |
-| `product_amount` | `float` | _required_ |
-| `product_unit` | `str` | _required_ |
+| `product_name` | `str \| None` | None |
+| `product_amount` | `float \| None` | None |
+| `product_unit` | `str \| None` | None |
 | `description` | `list[str]` | list() |
 | `inputs` | `list[TechInput]` | list() |
 | `biosphere` | `list[BioExchange]` | list() |
@@ -3208,6 +3290,8 @@ yet, and this type does not pretend they are.
 | `dates` | `Mapping[str, date \| str \| None]` | dict() |
 | `edition` | `Mapping[str, str \| int \| None]` | dict() |
 | `quality_rating` | `Mapping[str, str \| float \| None]` | dict() |
+| `products` | `collections.abc.Sequence[Product]` | () |
+| `shared_by` | `str \| None` | None |
 
 ### `ActivityDiffRow`
 
@@ -4762,6 +4846,36 @@ One filter triple inside a `Preset`.
 | `value` | `str` | _required_ |
 | `mode` | `MatchMode` | <MatchMode.CONTAINS: 'contains'> |
 
+### `Price`
+
+The price of a product: ``amount`` in the currency ``unit`` (``"EUR"``),
+for one ``per`` of the product, or for one of the unit it is counted in.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `amount` | `float` | _required_ |
+| `unit` | `str` | _required_ |
+| `per` | `str \| None` | None |
+
+### `Product`
+
+One product of a process of several: the ``amount`` the whole inventory
+makes of it, and what the process can be shared by.
+
+``wet_mass`` and ``dry_mass`` are those of one unit of the product, as
+``(0.59, "kg")``. ``share`` is a percentage, and counts only in a process
+shared by ``"shares"``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `name` | `str` | _required_ |
+| `amount` | `float` | _required_ |
+| `unit` | `str` | _required_ |
+| `price` | `Price \| None` | None |
+| `wet_mass` | `tuple[float, str] \| None` | None |
+| `dry_mass` | `tuple[float, str] \| None` | None |
+| `share` | `float \| None` | None |
+
 ### `Quantity`
 
 The lines of one flow in one unit, as one side writes them, summed.
@@ -5039,6 +5153,22 @@ A method a response scores: its ``id``, ``name`` and ``unit``.
 | `id` | `str` | _required_ |
 | `name` | `str` | _required_ |
 | `unit` | `str` | _required_ |
+
+### `WholeProcess`
+
+The process of several products, kept as it was written, that a process
+comes from or is itself.
+
+``process_id`` reads it with `Client.get_activity`, its amounts for
+all its products together, and `Client.edit_exchanges` corrects its
+lines there; a score is asked of the process of one of its products.
+``shared_by`` is what its amounts are shared by between them: ``"price"``,
+``"wet mass"``, ``"dry mass"`` or ``"shares"``.
+
+| Field | Type | Default |
+|-------|------|---------|
+| `process_id` | `str` | _required_ |
+| `shared_by` | `str` | _required_ |
 
 ### `WithheldScores`
 
@@ -5437,7 +5567,7 @@ to take it away. Refused when the lines have different comments.
 The wet mass of one unit of a product output, named by its flow id:
 ``amount`` in ``unit``, a unit of mass. On a product in litres or cubic
 metres it is the product's density (a litre of wine at 0.92 is
-``SetWetMass(flow, 0.92)``), and the wet mass key weighs it before the
+``SetWetMass(flow, 0.92)``), and sharing by wet mass weighs it before the
 line's own amount. An ``amount`` of ``None`` removes it.
 
 | Field | Type | Default |

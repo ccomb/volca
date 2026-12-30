@@ -54,6 +54,7 @@ module Database.CrossLinking (
 
     -- * Configuration
     defaultLinkingThreshold,
+    linkingContext,
 
     -- * Index Building
     buildIndexedDatabase,
@@ -255,6 +256,19 @@ data LinkingContext = LinkingContext
     'emptyAliasMap' disables the feature (the common case).
     -}
     }
+
+-- | How a database is linked, at the usual threshold: its caller adds the databases to search and any supplier mapping.
+linkingContext :: SynonymDB -> UC.UnitConfig -> M.Map Location [Location] -> GeographyPolicy -> LinkingContext
+linkingContext synonymDB unitConfig hierarchy policy =
+    LinkingContext
+        { lcIndexedDatabases = []
+        , lcSynonymDB = synonymDB
+        , lcUnitConfig = unitConfig
+        , lcThreshold = defaultLinkingThreshold
+        , lcLocationHierarchy = hierarchy
+        , lcGeographyPolicy = policy
+        , lcSupplierAliases = emptyAliasMap
+        }
 
 {- | Alias source key: consumer flow name plus optional consumer location.
 A row with a location applies only to demands at that exact location code

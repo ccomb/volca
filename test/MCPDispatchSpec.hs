@@ -24,15 +24,20 @@ import Test.Hspec
 import API.MCP (RequestId (..), RpcRequest (..), callTool, handleInitialize, mcpCountsAsActivity, noRequestId, toolDefinitions, webUrlBase)
 import API.Resources (allResources, mcpName)
 import API.Routes (collectionNotLoadedMessage)
-import ActivityWriteHandlerSpec (cheese, create, keyOf, supplierPid, withWritableDb)
+import ActivityWriteHandlerSpec (cheese, create, keyOf, supplierPid, withFactory, withWritableDb)
 import App.Env (AppEnv (..))
 import Config (ClassificationEntry (..), ClassificationPreset (..), DatabaseConfig (..), Dependencies (..), ReadOnly (..), ServerName (..), defaultConfig)
+import Data.JournalFile (noOrigin)
 import qualified Data.UUID as UUID
-import Database.Manager (CachePolicy (..), DatabaseManager (..), addDatabase, getMethodCollection, initDatabaseManager, loadDatabase)
+import Database.Author (AuthoredProduct (..), AuthoredProducts (..))
+import Database.Edit (setProducts)
+import Database.Journal (nothingStated)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, getDatabase, getMethodCollection, initDatabaseManager, loadDatabase)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..))
 import TestHelpers (withScratchDataDir)
-import Types (ClassificationMatch (..), FileReading (..), GeographyPolicy (..), Licence (..), Reading (..))
-import Usage (anonymous)
+import Types (AllocationProperty (..), ClassificationMatch (..), Database, FileReading (..), GeographyPolicy (..), Licence (..), ProcessRef (..), Reading (..), StatedAmount (..), processRefText)
+import Usage (Asking (..), Caller (..), anonymous)
+import WholeProcessFixture (madeHere, sameProcesses, threeMade, writtenKey)
 
 -- | One impact category of two factors, as the method CSV an import reads.
 climateCsv :: Text
@@ -273,6 +278,12 @@ spec = describe "MCP database load/unload tools" $ do
                         resultText after `shouldBe` resultText history
                     found -> expectationFailure ("expected one Methane, fossil factor, found " <> show (length found))
 
+        it "name a field missing from a factor as the factor spells it" $ do
+            manager <- initDatabaseManager defaultConfig NoCache
+            resp <- callTool anonymous manager [] Nothing Nothing noRequestId "edit_method_factors" (KM.fromList [("collection", String "any"), ("op", String "add"), ("factor", object ["name" .= ("Methane" :: Text)])])
+            isError resp `shouldBe` True
+            resultText resp `shouldSatisfy` maybe False ("key \"flowId\" not found" `T.isInfixOf`)
+
         it "list a method held by two collections once in each, named with its collection" $
             withScratchDataDir $ do
                 manager <- initDatabaseManager defaultConfig NoCache
@@ -399,7 +410,9 @@ spec = describe "MCP database load/unload tools" $ do
         it "describes each list of a new process, nested ones included, as holding what it holds" $ do
             itemTypesOf "create_activities" `shouldBe` [("activities", "object")]
             nestedItemTypesOf "create_activities" "activities"
-                `shouldBe` [("biosphere", "object"), ("classifications", "object"), ("dates", "object"), ("description", "string"), ("documentation", "object"), ("edition", "object"), ("inputs", "object"), ("quality_rating", "object"), ("waste_outputs", "object")]
+                `shouldBe` [("biosphere", "object"), ("classifications", "object"), ("dates", "object"), ("description", "string"), ("documentation", "object"), ("edition", "object"), ("inputs", "object"), ("products", "object"), ("quality_rating", "object"), ("waste_outputs", "object")]
+
+    severalProductsTools
 
     describe "quality-report tool" $ do
         it "is advertised with a required 'database' parameter" $
@@ -707,3 +720,159 @@ instructionsOf v = case field "result" v >>= field "instructions" of
 field :: Text -> Value -> Maybe Value
 field k (Object o) = KM.lookup (fromText k) o
 field _ _ = Nothing
+
+severalProductsTools :: Spec
+severalProductsTools = describe "a process of several products" $ do
+    let toolAsking asking env name args = callTool anonymous{callerAsking = asking} (aeDbManager env) [] Nothing Nothing noRequestId name (KM.fromList (("database", String "authored") : args))
+        tool = toolAsking InChat
+        held :: AppEnv -> IO Database
+        held env = getDatabase (aeDbManager env) "authored" >>= maybe (fail "no authored database") (pure . ldDatabase)
+        made name amount more = object (["name" .= (name :: Text), "amount" .= (amount :: Double), "unit" .= ("kg" :: Text)] <> more)
+        sold amount = ["price" .= object ["amount" .= (amount :: Double), "unit" .= ("EUR" :: Text)]]
+        weighed amount = ["dry_mass" .= object ["amount" .= (amount :: Double), "unit" .= ("kg" :: Text)]]
+        share amount = ["share" .= (amount :: Double)]
+        three = [made "white sugar" 1 (sold 0.595), made "molasses" 0.253 (sold 0.182), made "dried pulp" 0.373 (sold 0.136)]
+        sharing products key = ["products" .= (products :: [Value]), "shared_by" .= (key :: Text)]
+        milk = object ["provider" .= supplierPid, "amount" .= (6.67 :: Double)]
+        carbonDioxide = object ["flow" .= ("00000000-0000-0003-0000-000000000000" :: Text), "direction" .= ("emission" :: Text), "amount" .= (0.0679 :: Double)]
+        factoryUsing input makes = object (["name" .= ("Sugar factory" :: Text), "location" .= ("FR" :: Text), "inputs" .= [input], "biosphere" .= [carbonDioxide]] <> makes)
+        factory = factoryUsing milk
+        creating env process = tool env "create_activities" [("activities", toJSON [process])]
+        editing env args = tool env "edit_exchanges" (("process_id", String writtenKey) : args)
+        names = toJSON . map (processRefText . madeHere)
+        refusedAs call' env said = do
+            before <- held env
+            answer <- call' env
+            (isError answer, resultText answer) `shouldSatisfy` \(refused, text) -> refused && maybe False (said `T.isInfixOf`) text
+            held env >>= sameProcesses before
+
+    it "is created from its products, the answer naming the whole and each product" $
+        withFactory $ \written ->
+            withWritableDb $ \env -> do
+                answer <- creating env (factory (sharing three "price"))
+                jsonField "written" answer `shouldBe` Just (names ["white sugar", "molasses", "dried pulp"])
+                jsonField "wholeProcesses" answer `shouldBe` Just (toJSON [object ["processId" .= writtenKey, "products" .= names ["white sugar", "molasses", "dried pulp"]]])
+                held written >>= \expected -> held env >>= sameProcesses expected
+
+    it "is given other products by set_products, whether or not its client shows forms" $
+        forM_ [InChat, InForm mempty] $ \asking ->
+            withFactory $ \expected -> withFactory $ \env -> do
+                let dried = SharedByProperty DryMass ((\p -> p{apPrice = Nothing, apDryMass = Just (StatedAmount "kg" 0.9)}) <$> threeMade)
+                _ <- setProducts (aeDbManager expected) "authored" noOrigin nothingStated writtenKey dried
+                answer <- toolAsking asking env "edit_exchanges" [("process_id", String writtenKey), ("set_products", object (sharing [made "white sugar" 1 (weighed 0.9), made "molasses" 0.253 (weighed 0.9), made "dried pulp" 0.373 (weighed 0.9)] "dry mass"))]
+                jsonField "products" answer `shouldBe` Just (names ["white sugar", "molasses", "dried pulp"])
+                held expected >>= \other -> held env >>= sameProcesses other
+
+    it "has its lines corrected on the whole, the amount a call leaves out asked for beside the one it holds" $
+        withFactory $ \env -> do
+            let select = object ["kind" .= ("input" :: Text), "provider" .= supplierPid]
+                asksBeside now = refusedAs (`editing` [("set_amounts", toJSON [object ["select" .= select]])]) env ("in Sugar factory (FR), now " <> now)
+            asksBeside "6.67"
+            answer <- editing env [("set_amounts", toJSON [object ["select" .= select, "amount" .= (7 :: Double)]])]
+            jsonField "amountsSet" answer `shouldBe` Just (toJSON [1 :: Int])
+            asksBeside "7.0"
+            refusedAs (`editing` [("add_inputs", toJSON [object ["provider" .= supplierPid]])]) env "added to Sugar factory (FR)"
+
+    it "is read as written by its bare identifier" $
+        withFactory $ \env -> do
+            shown <- tool env "get_activity" [("process_id", String writtenKey)]
+            resultText shown `shouldSatisfy` maybe False ("6.67" `T.isInfixOf`)
+
+    it "refuses set_products beside another change, before any form" $
+        withFactory $ \env -> do
+            let given = ("set_products", object (sharing (take 2 three) "price"))
+            refusedAs (`editing` [given, ("set_name", String "Refinery")]) env "set_products goes alone"
+            refusedAs (\e -> toolAsking (InForm mempty) e "edit_exchanges" [("process_id", String writtenKey), given, ("add_inputs", toJSON [object ["provider" .= supplierPid]])]) env "set_products goes alone"
+            refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "set_products" .= snd given]])]) env (writtenKey <> ": set_products goes alone, in a call of edit_exchanges")
+
+    it "takes set_products left null as not given, in an edit of one process or of several" $
+        withFactory $ \env -> do
+            let restating amount = [("set_products", Null), ("set_amounts", toJSON [object ["select" .= object ["kind" .= ("input" :: Text), "provider" .= supplierPid], "amount" .= (amount :: Double)]])]
+            one <- editing env (restating 7)
+            (isError one, jsonField "amountsSet" one) `shouldBe` (False, Just (toJSON [1 :: Int]))
+            several <- tool env "edit_activities" [("edits", toJSON [Object (KM.fromList (("process_id", String writtenKey) : restating 8))])]
+            (isError several, resultText several) `shouldSatisfy` \(refused, text) -> not refused && maybe False ("\"amountsSet\":[1]" `T.isInfixOf`) text
+
+    it "refuses one product shared, naming the argument as the tool spells it" $
+        withFactory $ \env -> do
+            let shared = sharing (take 1 three) "price"
+                said = "shared_by is for two products or more"
+            refusedAs (`creating` factory shared) env ("Sugar factory {FR}: " <> said)
+            refusedAs (`creating` factoryUsing (object ["provider" .= supplierPid]) shared) env ("Sugar factory {FR}: " <> said)
+            refusedAs (`editing` [("set_products", object shared)]) env said
+
+    it "refuses a mass per something else than the unit of its product" $
+        withWritableDb $ \empty -> withFactory $ \env ->
+            forM_ ["dry_mass", "wet_mass"] $ \field -> do
+                let perTonne = field .= object ["amount" .= (750 :: Double), "unit" .= ("kg" :: Text), "per" .= ("t" :: Text)]
+                    shared = sharing [made "white sugar" 1 (perTonne : sold 0.595), made "molasses" 0.253 (sold 0.182)] "price"
+                    said = "Error in $." <> toText field <> ": parsing Types.StatedAmount(StatedAmount) failed, unknown fields: [\"per\"]"
+                refusedAs (`creating` factory shared) empty said
+                refusedAs (`editing` [("set_products", object shared)]) env said
+
+    it "refuses a price or a mass set per something else, or beside its object" $
+        withFactory $ \env -> do
+            let perTonne unit = object ["amount" .= (600 :: Double), "unit" .= (unit :: Text), "per" .= ("t" :: Text)]
+                ofSugar value = toJSON [object ["product" .= UUID.toText (prProduct (madeHere "white sugar")), value]]
+                misread =
+                    [ ("set_prices", ofSugar ("price" .= perTonne "EUR"), "a price set here is for one unit of the product, as its line counts it: to give a price per another unit, edit this process alone, with set_products of edit_exchanges")
+                    , ("set_dry_masses", ofSugar ("dryMass" .= perTonne "kg"), "a dry mass set here is for one unit of the product")
+                    , ("set_wet_masses", ofSugar ("wetMass" .= perTonne "kg"), "a wet mass set here is for one unit of the product")
+                    , ("set_prices", ofSugar ("amount" .= (600 :: Double)), "unknown fields: [\"amount\"]")
+                    , ("set_dry_masses", ofSugar ("dry_mass" .= perTonne "kg"), "unknown fields: [\"dry_mass\"]")
+                    ]
+            forM_ misread $ \(argument, value, said) -> do
+                refusedAs (`editing` [(argument, value)]) env said
+                refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, argument .= value]])]) env said
+
+    it "refuses a database named in an element of edits, which nobody would read" $
+        withFactory $ \env -> do
+            let seven = [object ["select" .= object ["kind" .= ("input" :: Text), "provider" .= supplierPid], "amount" .= (7 :: Double)]]
+            refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "database" .= ("another" :: Text), "set_amounts" .= seven]])]) env "unknown field database in an element of \"edits\""
+
+    it "refuses a share under another key, in the words of the HTTP endpoint" $
+        withWritableDb $ \env ->
+            refusedAs (`creating` factory (sharing [made "white sugar" 1 (share 80), made "molasses" 0.253 (share 20)] "price")) env "Sugar factory {FR}: white sugar has a share, which counts only when the process is shared by shares"
+
+    it "refuses both forms of what a process makes, and neither" $
+        withWritableDb $ \env -> do
+            let one = ["product_name" .= ("white sugar" :: Text), "product_amount" .= (1 :: Double), "product_unit" .= ("kg" :: Text)]
+            forM_ [([], "no product is given: state product_name, product_amount and product_unit, or products"), (one <> ["products" .= three], "products is given beside product_name, product_amount or product_unit: state one form or the other")] $ \(makes, said) ->
+                refusedAs (`creating` factory makes) env said
+
+    it "refuses a field misspelt, naming it, rather than leave out what it asks for" $
+        withFactory $ \env -> do
+            let given = object (sharing three "price")
+                seven = toJSON [object ["select" .= object ["kind" .= ("input" :: Text), "provider" .= supplierPid], "amount" .= (7 :: Double)]]
+                misspelt = object ["products" .= three, "sharedBy" .= ("price" :: Text)]
+            forM_ ["setProducts", "products", "shared_by", "sharedBy"] $ \field -> do
+                refusedAs (`editing` [("set_amounts", seven), (field, given)]) env ("unknown field " <> toText field)
+                refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "set_amounts" .= seven, field .= given]])]) env ("unknown field " <> toText field)
+            refusedAs (`editing` [("set_products", misspelt)]) env "unknown field sharedBy in set_products"
+            refusedAs (`creating` factory ["products" .= three, "sharedBy" .= ("price" :: Text)]) env "unknown field sharedBy"
+            refusedAs (`creating` factory (sharing [made "white sugar" 1 ["dryMass" .= object ["amount" .= (1 :: Double), "unit" .= ("kg" :: Text)]]] "dry mass")) env "unknown field dryMass in a product"
+            refusedAs (\e -> tool e "create_activities" [("activities", toJSON [toJSON cheese]), ("products", toJSON three)]) env "unknown field products"
+
+    it "names its products and what shares them to the person asked for an amount" $
+        withWritableDb $ \env -> do
+            asked <- toolAsking (InForm mempty) env "create_activities" [("activities", toJSON [factoryUsing (object ["provider" .= supplierPid]) (sharing three "price")])]
+            show asked `shouldContain` "Sugar factory (FR), making white sugar, molasses, dried pulp, shared by price"
+
+    it "is told to be read and corrected by its bare identifier, where the tools take it" $ do
+        let processIdOf name = [text | Just tool' <- [toolByName name], Just (String text) <- [field "inputSchema" tool' >>= field "properties" >>= field "process_id" >>= field "description"]]
+            bare = "Process ID (activityUUID_productUUID format, or the bare activityUUID of a process of several products)"
+        map processIdOf ["get_activity", "edit_exchanges", "get_impacts"] `shouldBe` [[bare], [bare], ["Process ID (activityUUID_productUUID format)"]]
+        instructions <- instructionsOf <$> handleInitialize Nothing initRequest
+        instructions `shouldSatisfy` maybe False ("or to read and correct a process of several products whole" `T.isInfixOf`)
+
+    it "is described where it is created and where it is edited" $ do
+        let schemaOf name = [schema | Just (Object o) <- [toolByName name], Just (Object schema) <- [KM.lookup "inputSchema" o]]
+            under key fields = [inner | Object o <- fields, Just inner <- [KM.lookup key o]]
+            words' = [toJSON (["price", "wet mass", "dry mass", "shares"] :: [Text])]
+            process = under "items" (under "activities" (under "properties" (map Object (schemaOf "create_activities"))))
+            given = under "set_products" (under "properties" (map Object (schemaOf "edit_exchanges")))
+        under "required" process `shouldBe` [toJSON (["name", "location"] :: [Text])]
+        forM_ [process, given] $ \holder ->
+            under "enum" (under "shared_by" (under "properties" holder)) `shouldBe` words'
+        [sort (map toText (KM.keys fields)) | holder <- [process, given], Object fields <- under "properties" (under "items" (under "products" (under "properties" holder)))]
+            `shouldBe` replicate 2 ["amount", "dry_mass", "name", "price", "share", "unit", "wet_mass"]

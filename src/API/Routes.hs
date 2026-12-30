@@ -2377,7 +2377,15 @@ appears that a client must know about /before/ calling it. Adding a route
 does not exempt a change from the bump: an absent route answers 404, and so
 does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
-(revision 166: the @write@ of a create, the first processes of the database,
+(revision 167: a process of several products, kept as its author wrote it, read
+whole by the bare identifier of its activity, the @wholeProcess@ of a process,
+which names the one it comes from and what it is shared by, the
+@treatsWaste@ of a process in a list, the @products@ and the @sharedBy@ of a
+process written, in place of its @productName@, @productAmount@ and
+@productUnit@, the @setProducts@ of an edit, which an older engine ignores,
+refusing an edit that asks for no other change, and in the answers the
+@wholeProcesses@ of a write and the @products@ of an edit;
+revision 166: the @write@ of a create, the first processes of the database,
 and of its answer, which an older engine ignores, leaving an empty database;
 and the geographies route, the places the engine knows;
 revision 165: the @flowUnit@ each row of a collection's flows carries, the
@@ -2789,7 +2797,7 @@ the whole filtered set).
 Clients compare it to decide compatibility and to gate such capabilities.
 -}
 currentWireVersion :: Int
-currentWireVersion = 166
+currentWireVersion = 167
 
 getVersion :: AppM Value
 getVersion = do

@@ -20,10 +20,14 @@ module Database.History (
     changesReport,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
+import Data.List (find)
+import Data.List.NonEmpty (NonEmpty)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -38,14 +42,22 @@ import Database.Author (
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
+    AuthoredProduct (..),
+    AuthoredProducts,
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowRef (..),
     SpreadEdit (..),
-    resolveProcess,
+    StatedProduct (..),
+    productsOf,
+    sharedBy,
+    statedProducts,
  )
+import Database.Block (Row, listed, resolveRow, rowActivity)
 import Database.Journal (
     Change (..),
+    CreatedProcess (..),
     EditLine (..),
     FlowLine (..),
     JournalEvent,
@@ -53,6 +65,7 @@ import Database.Journal (
     Note,
     ParameterLine (..),
     Prior (..),
+    ProductsChange (..),
     Refiling (..),
     Stated (..),
     noteText,
@@ -60,6 +73,7 @@ import Database.Journal (
 import SubstanceRegistry (casText, statedCas)
 import Types (
     Activity (..),
+    AllocationProperty (..),
     BiosphereFlow (..),
     Database (..),
     ExchangeLocation (..),
@@ -68,14 +82,16 @@ import Types (
     NamedSubcompartment (..),
     Parameter (..),
     ParameterDefinition (..),
+    ProcessRef (..),
     Reading (..),
     Release (..),
     StatedAmount (..),
     SystemModel (..),
     TechnosphereFlow (..),
     WasteFlow (..),
-    getActivity,
+    blockKeyText,
     locationCode,
+    parseProcessRef,
     propertyName,
  )
 
@@ -109,8 +125,8 @@ data Journal a = Journal
     deriving (Eq, Show, Functor)
 
 {- | How the history names what a change points at: by name where the database
-still holds it, by identifier where it does not, as for an activity deleted
-since.
+still holds it, by name and identifier where only another product of its
+activity is left, by identifier alone where nothing is.
 -}
 data Namer = Namer
     { activityNamed :: Text -> Text
@@ -122,7 +138,11 @@ namerFor = \case
     Nothing -> Namer quoted UUID.toText
     Just db ->
         Namer
-            { activityNamed = \pid -> maybe (quoted pid) (\act -> titled (activityName act) (activityLocation act)) (resolveProcess db pid >>= getActivity db)
+            { activityNamed = \pid ->
+                fromMaybe (quoted pid) $
+                    (rowTitled <$> resolveRow db pid)
+                        -- The name is then of what is left of the activity: the identifier says which process was changed.
+                        <|> ((\row -> rowTitled row <> ", " <> pid) <$> (resolveRow db . UUID.toText . prActivity =<< parseProcessRef pid))
             , flowNamed = \flowId ->
                 maybe (UUID.toText flowId) quoted $
                     asum
@@ -131,6 +151,9 @@ namerFor = \case
                         , wfName <$> M.lookup flowId (dbWasteFlows db)
                         ]
             }
+  where
+    rowTitled :: Row -> Text
+    rowTitled row = titled (activityName (rowActivity row)) (activityLocation (rowActivity row))
 
 describeJournal :: Namer -> [JournalEvent] -> [HistoryLine]
 describeJournal namer = map line
@@ -149,8 +172,8 @@ unsignedBy names history = [line{hlBy = mfilter ((`S.notMember` accounts) . auth
 
 describeOp :: Namer -> JournalOp -> (Text, [Text])
 describeOp namer = \case
-    Created activities pids ->
-        ("Added " <> counted (length activities) "process" "processes", concat (zipWith created activities pids))
+    Created processes ->
+        ("Added " <> counted (length processes) "process" "processes", concatMap created processes)
     Replaced target act ->
         ("Rewrote " <> activityNamed namer target, ["Now " <> authoredTitle act <> ", with " <> counted (length (aaExchanges act)) "exchange" "exchanges"] <> map (describeEntry . entryText) (aaEntries act))
     Deleted pids ->
@@ -161,11 +184,77 @@ describeOp namer = \case
         ("Changed " <> counted (length parameterLines) "database parameter" "database parameters", map describeParameterLine parameterLines)
     FlowsEdited flowLines ->
         ("Corrected " <> counted (length flowLines) "flow" "flows", map (describeFlowLine namer) flowLines)
+    ProductsSet change ->
+        ("Changed the products of " <> activityNamed namer (pcProcess change), describeProducts (pcBefore change) (pcProducts change))
   where
     -- A created process, then each of its lines whose amount the person typed: the others are the call's, as an edit's are.
-    created act pid =
-        (authoredTitle act <> ", " <> pid)
+    created :: CreatedProcess -> [Text]
+    created (CreatedProcess act pids) =
+        whatItMakes act pids
             : [authoredTitle act <> ": " <> authoredExchange namer (alExchange line) <> typedBy (alFrom line) | line <- aaExchanges act, alFrom line == TypedByPerson]
+
+{- | What of a process's products changed: what shares it, what it makes, then
+the amount, the price, the masses and the share of what it still makes, and
+the order when what it still makes changed places. A product is the same one
+under the same name and unit.
+-}
+describeProducts :: AuthoredProducts -> AuthoredProducts -> [Text]
+describeProducts before after =
+    sharing
+        <> ["now makes " <> named p | StatedProduct p _ <- now, not (p `among` earlier)]
+        <> ["no longer makes " <> named p | StatedProduct p _ <- earlier, not (p `among` now)]
+        <> [named p <> ": " <> number (apAmount p) <> " " <> apUnit p <> ", was " <> number (apAmount old) <> " " <> apUnit old | (StatedProduct old _, StatedProduct p _) <- kept, apAmount old /= apAmount p]
+        <> concatMap (uncurry properties) kept
+        <> ["products now in the order " <> T.intercalate ", " (map (named . spProduct) now) | map fst kept /= [p | p <- earlier, spProduct p `among` now]]
+  where
+    earlier, now :: [StatedProduct]
+    earlier = NE.toList (statedProducts before)
+    now = NE.toList (statedProducts after)
+
+    kept :: [(StatedProduct, StatedProduct)]
+    kept = [(old, new) | new <- now, Just old <- [find (sameProduct (spProduct new) . spProduct) earlier]]
+
+    sharing :: [Text]
+    sharing = case (sharedBy before, sharedBy after) of
+        (Nothing, Nothing) -> []
+        (Nothing, Just key) -> ["shared by " <> blockKeyText key]
+        (Just key, Nothing) -> ["no longer shared by " <> blockKeyText key]
+        (Just old, Just key)
+            | old == key -> []
+            | otherwise -> ["shared by " <> blockKeyText key <> ", was by " <> blockKeyText old]
+
+    sameProduct :: AuthoredProduct -> AuthoredProduct -> Bool
+    sameProduct a b = apName a == apName b && apUnit a == apUnit b
+
+    among :: AuthoredProduct -> [StatedProduct] -> Bool
+    among p = any (sameProduct p . spProduct)
+
+    -- One name in two units is two products, told apart by their units.
+    named :: AuthoredProduct -> Text
+    named p
+        | any ((\other -> apName other == apName p && apUnit other /= apUnit p) . spProduct) (earlier <> now) = apName p <> " (" <> apUnit p <> ")"
+        | otherwise = apName p
+
+    properties :: StatedProduct -> StatedProduct -> [Text]
+    properties (StatedProduct old oldShare) (StatedProduct new share) =
+        [ "Product " <> quoted (apName new) <> ": " <> what <> " set to " <> value
+        | (what, was, Just value) <-
+            [ (propertyName Price, price old, price new)
+            , (propertyName WetMass, amount <$> apWetMass old, amount <$> apWetMass new)
+            , (propertyName DryMass, amount <$> apDryMass old, amount <$> apDryMass new)
+            , ("share", percent <$> oldShare, percent <$> share)
+            ]
+        , was /= Just value
+        ]
+
+    price :: AuthoredProduct -> Maybe Text
+    price p = (\stated -> number (aqAmount stated) <> " " <> aqCurrency stated <> maybe "" (" per " <>) (aqPer stated)) <$> apPrice p
+
+    amount :: StatedAmount -> Text
+    amount stated = number (saAmount stated) <> " " <> saUnit stated
+
+    percent :: Double -> Text
+    percent share = number share <> " %"
 
 describeEdit :: Namer -> EditLine -> Text
 describeEdit namer (EditLine edit _ before) = case edit of
@@ -335,11 +424,20 @@ changesReport provenance carried =
             <> (if null (hlDetails line) then [] else "" : map ("- " <>) (hlDetails line))
     releaseTitle release = T.unwords ([releaseName release, releaseVersion release] <> maybe [] pure (releaseSystemModel release))
 
+-- | A created process with its identifier, or one of several products with what it makes and how it is shared.
+whatItMakes :: AuthoredActivity -> NonEmpty Text -> Text
+whatItMakes act pids = case sharedBy (aaProducts act) of
+    Nothing -> T.intercalate ", " (authoredTitle act : NE.toList pids)
+    Just key -> placed (aaName act) (aaLocation act) <> ", which makes " <> listed (map apName (NE.toList (productsOf (aaProducts act)))) <> ", shared by " <> blockKeyText key
+
 authoredTitle :: AuthoredActivity -> Text
 authoredTitle act = titled (aaName act) (aaLocation act)
 
 titled :: Text -> Text -> Text
-titled name location = quoted name <> if T.null location then "" else " (" <> location <> ")"
+titled = placed . quoted
+
+placed :: Text -> Text -> Text
+placed what location = what <> if T.null location then "" else " (" <> location <> ")"
 
 quoted :: Text -> Text
 quoted text = "\"" <> text <> "\""

@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Tests for authoring activities into an editable database
@@ -12,7 +13,10 @@ key), and writing then deleting leaves the activity set it started from.
 -}
 module AuthorSpec (spec) where
 
+import Control.Monad (forM_, void)
+import Data.Bifunctor (first)
 import Data.Either (fromLeft)
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Text (Text, isInfixOf)
@@ -22,36 +26,49 @@ import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as VU
 import SubstanceRegistry (Cas (..), readCas)
 import Test.Hspec
+import TestHelpers (insertActivity, insertKey)
 
 import API.Types (ActivityForAPI (..), ExchangeWithUnit (..))
 import API.Types.Authoring (FlowsEditRequest (..), SetCasAPI (..), SetSubcompartmentAPI (..), toFlowEdits)
 import Database (buildDatabaseWithMatrices)
 import Database.Author (
     AmountFrom (..),
+    AtLeastTwo (..),
     AuthorContext (..),
     AuthoredActivity (..),
     AuthoredExchange (..),
     AuthoredLine (..),
+    AuthoredPrice (..),
+    AuthoredProduct (..),
+    AuthoredProducts (..),
     ChosenLines (..),
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector (..),
     FlowEdit (..),
     FlowRef (..),
+    Minted (..),
     ResolvedInsert (..),
+    SharedProduct (..),
     SpreadEdit (..),
+    StatedProduct (..),
+    WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
     authoredActivityUUID,
     authoredProductUUID,
+    authoredProducts,
     describeSelector,
     editingContext,
     lineSelector,
     nameAdded,
     nameChosen,
+    oneProduct,
     validateAuthored,
+    validateRecorded,
     withStatedUnits,
  )
+import Database.Block (Row (..), rowActivity)
 import Database.Rebuild (deleteActivities, insertActivities, replaceActivities)
 import EcoSpold.Writer2 (checkEcoSpold2Exportable)
 import Service (convertActivityForAPI)
@@ -60,6 +77,8 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
+    Block (..),
+    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     Database (..),
@@ -93,6 +112,7 @@ import Types (
     dbActivityCount,
     exchangeAmount,
     exchangeComment,
+    exchangeDeclaredShare,
     exchangeSpread,
     exchanges,
     findProcessId,
@@ -105,10 +125,12 @@ import Types (
     noQualityRating,
     packExchanges,
     processIdToText,
+    processRefText,
     spreadAt,
     toSimpleDatabase,
  )
 import UnitConversion (UnitConfig, buildFromCSV, defaultUnitConfig)
+import WholeProcessFixture (byShares, driedPulp, factoryId, kitchen, molasses, molassesMade, perKilogram, pulpMade, sugarFactory, sugarMade, threeMade, whiteSugar, writtenFactory)
 
 spec :: Spec
 spec = do
@@ -133,18 +155,18 @@ spec = do
                 failsWith "the activity name is empty" (baseActivity{aaName = "  "})
 
             it "refuses an empty product name" $
-                failsWith "the product name is empty" (baseActivity{aaProductName = ""})
+                failsWith "the product name is empty" (baseActivity{aaProducts = oneProduct "" 1 "kg"})
 
             it "refuses a zero product amount" $
                 -- Zero output would divide the whole column by a zero normalization
                 -- factor; it is a line that should not have been written.
-                failsWith "finite non-zero" (baseActivity{aaProductAmount = 0})
+                failsWith "finite non-zero" (baseActivity{aaProducts = oneProduct "cheese" 0 "kg"})
 
             it "refuses a non-finite product amount" $
-                failsWith "finite non-zero" (baseActivity{aaProductAmount = 0 / 0})
+                failsWith "finite non-zero" (baseActivity{aaProducts = oneProduct "cheese" (0 / 0) "kg"})
 
             it "refuses a product unit the database does not know" $
-                failsWith "unknown unit \"furlong\"" (baseActivity{aaProductUnit = "furlong"})
+                failsWith "unknown unit \"furlong\"" (baseActivity{aaProducts = oneProduct "cheese" 1 "furlong"})
 
             it "refuses a supplier that resolves to nothing" $
                 -- The loader warns and drops this case; authoring will not, because
@@ -183,7 +205,7 @@ spec = do
                     (baseActivity{aaExchanges = fromCall [bioOf (FlowById co2Id) 1 (Just "m")]})
 
             it "reports a bad product unit and a bad exchange together" $
-                case validateAuthored (contextOf fixtureDb) [baseActivity{aaProductUnit = "furlong", aaExchanges = fromCall [techInput "nope" 1 Nothing]}] of
+                case validateAuthored (contextOf fixtureDb) [baseActivity{aaProducts = oneProduct "cheese" 1 "furlong", aaExchanges = fromCall [techInput "nope" 1 Nothing]}] of
                     Right _ -> expectationFailure "expected both defects to be refused"
                     Left errs -> do
                         length errs `shouldBe` 2
@@ -196,7 +218,7 @@ spec = do
                             { aaName = "two-problems"
                             , aaExchanges = fromCall [techInput "nope" 1 Nothing, bioOf (FlowById (mkUUID 998)) 1 Nothing]
                             }
-                case validateAuthored (contextOf fixtureDb) [bad, baseActivity{aaProductUnit = "furlong"}] of
+                case validateAuthored (contextOf fixtureDb) [bad, baseActivity{aaProducts = oneProduct "cheese" 1 "furlong"}] of
                     Right _ -> expectationFailure "expected the batch to be refused"
                     Left errs -> do
                         length errs `shouldBe` 3
@@ -214,20 +236,150 @@ spec = do
                                             <> "): same name, location, product and unit."
                                        ]
 
+        describe "validateAuthored (several products)" $ do
+            market <- runIO (either (fail . T.unpack) pure (buildFromCSV "name,dimension,factor\nkg,mass,1.0\nt,mass,1000\nMJ,energy,1.0\n"))
+            factoryDb <- runIO (either (fail . T.unpack) pure (kitchen (sugarFactory (By Price))))
+            let marketCtx = (contextOf fixtureDb){acUnitConfig = market}
+                judged = first (const ()) . validateAuthored marketCtx . pure
+                refusals ctx = fromLeft [] . validateAuthored ctx . pure
+                refused = refusals marketCtx
+                warned = either (map ("refused: " <>)) snd . validateAuthored marketCtx . pure . writtenFactory
+                ofFactory = map ("Sugar factory {FR}: " <>)
+                byPrice = writtenFactory . SharedByProperty Price
+                withMolasses change = byPrice (AtLeastTwo sugarMade (change molassesMade) [pulpMade])
+                ownKey name = processRefText (ProcessRef (authoredActivityUUID "Sugar factory" "FR") (authoredProductUUID name "kg"))
+
+            it "makes one whole process of them, the first its reference and the others beside it" $
+                case fmap (map riRow . fst) (judged (byPrice threeMade)) of
+                    Right [WholeRow activity block] -> do
+                        activity `shouldBe` authoredActivityUUID "Sugar factory" "FR"
+                        blKey block `shouldBe` By Price
+                        activityUnit (blWhole block) `shouldBe` "kg"
+                        [(techFlowId ex, techAmount ex, techRole ex, techActivityLinkId ex) | ex@TechnosphereExchange{} <- exchanges (blWhole block)]
+                            `shouldBe` [ (authoredProductUUID name "kg", amount, role, Just activity)
+                                       | (name, amount, role) <- [("white sugar", 1, ReferenceProduct), ("molasses", 0.253, Coproduct), ("dried pulp", 0.373, Coproduct)]
+                                       ]
+                    _ -> expectationFailure "expected one whole process"
+
+            it "keeps the shares typed on its products" $
+                fmap (map (sharesOf . riRow) . fst) (judged (writtenFactory (byShares 70 20 10))) `shouldBe` Right [[70, 20, 10]]
+
+            it "keeps a price per unit of the product" $
+                fmap (map (pricesOf . riRow) . fst) (judged (writtenFactory (OneProduct sugarMade)))
+                    `shouldBe` Right [[StatedPrice (StatedAmount "EUR" 0.595)]]
+
+            it "mints the sugar the same alone or with molasses" $ do
+                let sugarOf products = fmap (map (NE.head . miProducts) . fst) (validateRecorded marketCtx [WithIdentity (writtenFactory products) Nothing])
+                sugarOf (SharedByProperty Price threeMade) `shouldBe` sugarOf (oneProduct "white sugar" 1 "kg")
+                sugarOf (SharedByProperty Price threeMade) `shouldBe` Right [ProcessRef (authoredActivityUUID "Sugar factory" "FR") (authoredProductUUID "white sugar" "kg")]
+
+            it "refuses two products of the same name and unit" $
+                refused (byPrice (AtLeastTwo sugarMade molassesMade [molassesMade{apAmount = 2}])) `shouldBe` ofFactory ["two products are named molasses (kg)"]
+
+            it "refuses an amount that is not above 0" $
+                refused (withMolasses (\p -> p{apAmount = -1})) `shouldBe` ofFactory ["the amount of molasses is -1.0; it must be above 0"]
+
+            it "still takes a process of one product whose amount is below 0" $
+                refused baseActivity{aaProducts = oneProduct "cheese" (-1) "kg"} `shouldBe` []
+
+            it "refuses a unit nothing knows, naming the product" $
+                refused (withMolasses (\p -> p{apUnit = "furlong"})) `shouldSatisfy` \case
+                    [only] -> "unknown unit \"furlong\"" `isInfixOf` only && " for molasses" `T.isSuffixOf` only
+                    _ -> False
+
+            it "refuses a price per a unit the product does not convert to" $
+                refused (withMolasses (\p -> p{apPrice = Just (AuthoredPrice 182 "EUR" (Just "MJ"))}))
+                    `shouldBe` ofFactory ["the price of molasses is per MJ, which does not convert to kg"]
+
+            it "refuses a share out of range" $
+                refused (writtenFactory (byShares (-20) 120 0))
+                    `shouldBe` ofFactory ["the share of white sugar is -20.0 %; it must be between 0 and 100", "the share of molasses is 120.0 %; it must be between 0 and 100"]
+
+            it "refuses shares that do not add up" $ do
+                refused (writtenFactory (byShares 70 20 8)) `shouldBe` ofFactory ["the shares add up to 98.0 %; they must add up to 100 %"]
+                map (length . refused . writtenFactory . byShares 70 20) [9.4, 9.5, 10.5, 10.6] `shouldBe` [1, 0, 0, 1]
+
+            it "refuses products that lack what they are shared by" $ do
+                refused (withMolasses (\p -> p{apPrice = Nothing})) `shouldBe` ofFactory ["molasses has no price"]
+                refused (writtenFactory (SharedByProperty DryMass threeMade)) `shouldBe` ofFactory (map (<> " has no dry mass") ["white sugar", "molasses", "dried pulp"])
+
+            it "refuses a price that reads as nothing once, beside what else is wrong" $
+                refused (withMolasses (\p -> p{apPrice = Just (AuthoredPrice 182 " " Nothing)})) `shouldBe` ofFactory ["molasses: a price names its currency"]
+
+            it "refuses a mass that is no mass, though the process is shared by price" $
+                refused (withMolasses (\p -> p{apWetMass = Just (StatedAmount "MJ" 1)})) `shouldBe` ofFactory ["molasses: a wet mass is a mass, and MJ is not one"]
+
+            it "refuses a whole process as a supplier, naming its products" $ do
+                let supplier = UUID.toText factoryId
+                    consuming = baseActivity{aaExchanges = fromCall [techInput supplier 1 Nothing]}
+                    said =
+                        supplier
+                            <> " is Sugar factory, which makes 3 products: name one as the supplier: "
+                            <> T.intercalate ", " [name <> " (" <> processRefText ref <> ")" | (name, ref) <- [("white sugar", whiteSugar), ("molasses", molasses), ("dried pulp", driedPulp)]]
+                refusals (contextOf factoryDb) consuming `shouldBe` ["cheese, at dairy {FR}: " <> said]
+                refusals (contextOf fixtureDb){acDeps = [factoryDb]} consuming `shouldBe` ["cheese, at dairy {FR}: " <> said]
+                refusals (contextOf factoryDb) baseActivity{aaExchanges = fromCall [techInput (processRefText molasses) 1 Nothing]} `shouldBe` []
+
+            it "says the same of an edit adding it" $
+                case applyExchangeEdits (contextOf factoryDb) [AddExchange (techInput (UUID.toText factoryId) 1 Nothing) FromCall] importedActivity of
+                    Right _ -> expectationFailure "expected the edit to be refused"
+                    Left errs -> errs `shouldSatisfy` any (isInfixOf "is Sugar factory, which makes 3 products: name one as the supplier: white sugar (")
+
+            it "refuses a line consuming a product of its own process" $ do
+                refused (byPrice threeMade){aaExchanges = fromCall [techInput (ownKey "white sugar") 1 Nothing]}
+                    `shouldBe` ofFactory ["a line consumes white sugar, which this process makes"]
+                refused (writtenFactory (oneProduct "white sugar" 1 "kg")){aaExchanges = fromCall [techInput (ownKey "white sugar") 1 Nothing]}
+                    `shouldSatisfy` any (isInfixOf "unknown supplier")
+
+            it "gives every defect at once" $
+                refused (withMolasses (\p -> p{apAmount = -1, apPrice = Just (AuthoredPrice 182 "EUR" (Just "MJ"))})){aaExchanges = fromCall [techInput "nope" 1 Nothing]}
+                    `shouldBe` ofFactory ["the amount of molasses is -1.0; it must be above 0", "the price of molasses is per MJ, which does not convert to kg", "input from \"nope\": unknown supplier \"nope\""]
+
+            it "takes a price of 0, and says so" $ do
+                let free p = p{apPrice = Just (AuthoredPrice 0 "EUR" Nothing)}
+                warned (SharedByProperty Price (AtLeastTwo sugarMade (free molassesMade) [pulpMade])) `shouldBe` ofFactory ["molasses has a price of 0: it carries nothing of the process"]
+                warned (SharedByShares (AtLeastTwo (SharedProduct sugarMade 60) (SharedProduct (free molassesMade) 40) [])) `shouldBe` []
+
+            it "takes shares of 99.9 % as typed, and says so" $ do
+                warned (byShares 70 20 9.9) `shouldBe` ofFactory ["the shares add up to 99.9 %: 0.1 % of the process goes to no product"]
+                warned (byShares 70 20 10.3) `shouldBe` ofFactory ["the shares add up to 100.3 %: 0.3 % of the process is counted twice"]
+                warned (byShares 70 20 10) `shouldBe` []
+                fmap (map (sharesOf . riRow) . fst) (judged (writtenFactory (byShares 70 20 9.9))) `shouldBe` Right [[70, 20, 9.9]]
+
+            it "refuses a batch writing one name and place twice when it makes several products" $
+                fromLeft [] (validateAuthored marketCtx [byPrice threeMade, writtenFactory (oneProduct "syrup" 1 "kg")])
+                    `shouldBe` ["Sugar factory (FR) is in this batch more than once, and makes several products: write it once, with all of them"]
+
+        describe "authoredProducts" $ do
+            let refusedOf key = fromLeft "taken" . authoredProducts key
+                bare = map (`StatedProduct` Nothing)
+            it "takes one product, shares with each product's own, or a property alone" $ do
+                authoredProducts Nothing (bare [sugarMade]) `shouldBe` Right (OneProduct sugarMade)
+                authoredProducts (Just ByShares) [StatedProduct sugarMade (Just 70), StatedProduct molassesMade (Just 20), StatedProduct pulpMade (Just 10)] `shouldBe` Right (byShares 70 20 10)
+                authoredProducts (Just (By Price)) (bare [sugarMade, molassesMade, pulpMade]) `shouldBe` Right (SharedByProperty Price threeMade)
+
+            it "refuses what it would have to leave out or guess" $ do
+                refusedOf Nothing [] `shouldBe` "a process makes at least one product"
+                refusedOf (Just (By Price)) (bare [sugarMade]) `shouldBe` "sharedBy is for two products or more"
+                refusedOf Nothing [StatedProduct sugarMade (Just 100)] `shouldBe` "white sugar has a share, which counts only when the process is shared by shares"
+                refusedOf Nothing (bare [sugarMade, molassesMade]) `shouldBe` "say how the process is shared between its products: price, wet mass, dry mass or shares"
+                refusedOf (Just ByShares) [StatedProduct sugarMade (Just 100), StatedProduct molassesMade Nothing] `shouldBe` "molasses has no share"
+                refusedOf (Just (By Price)) [StatedProduct sugarMade Nothing, StatedProduct molassesMade (Just 20)] `shouldBe` "molasses has a share, which counts only when the process is shared by shares"
+
         describe "validateAuthored (resolution)" $ do
             it "mints the same identity for the same description, twice" $ do
                 a <- resolveOrFail fixtureDb baseActivity
                 b <- resolveOrFail fixtureDb baseActivity
-                riKey a `shouldBe` riKey b
-                riKey a
+                insertKey a `shouldBe` insertKey b
+                insertKey a
                     `shouldBe` ProcessRef
                         (authoredActivityUUID "cheese, at dairy" "FR")
                         (authoredProductUUID "cheese" "kg")
 
             it "gives the same product two units two identities" $ do
                 a <- resolveOrFail fixtureDb baseActivity
-                b <- resolveOrFail fixtureDb baseActivity{aaProductUnit = "item"}
-                prProduct (riKey a) `shouldNotBe` prProduct (riKey b)
+                b <- resolveOrFail fixtureDb baseActivity{aaProducts = oneProduct "cheese" 1 "item"}
+                prProduct (insertKey a) `shouldNotBe` prProduct (insertKey b)
 
             -- The unit table holds `L` and `l` as two rows, so the two spellings
             -- no longer meet on a key: what makes them one unit is the factor of
@@ -236,22 +388,22 @@ spec = do
             it "takes a unit the database records under another spelling of it" $
                 withSpellings $ \cfg -> do
                     let ctx = (contextOf fixtureDb){acUnitConfig = cfg}
-                    case validateAuthored ctx [baseActivity{aaProductUnit = "kilogram", aaExchanges = fromCall [bioOf (FlowById co2Id) 1 (Just "kilogram")]}] of
+                    case validateAuthored ctx [baseActivity{aaProducts = oneProduct "cheese" 1 "kilogram", aaExchanges = fromCall [bioOf (FlowById co2Id) 1 (Just "kilogram")]}] of
                         Left errs -> expectationFailure ("expected acceptance, got " <> show errs)
                         Right ([r], _) -> do
-                            activityUnit (riActivity r) `shouldBe` "kg"
-                            prProduct (riKey r) `shouldBe` authoredProductUUID "cheese" "kg"
+                            activityUnit (insertActivity r) `shouldBe` "kg"
+                            prProduct (insertKey r) `shouldBe` authoredProductUUID "cheese" "kg"
                         Right (rs, _) -> expectationFailure ("expected one insert, got " <> show (length rs))
 
             -- The fixture records kilograms, not tonnes; the unit table knows
             -- both, so the tonne is a row the write brings, not a refusal.
             it "takes a product unit the table knows and the database does not record" $
                 withTonnes $ \cfg ->
-                    case validateAuthored (contextOf fixtureDb){acUnitConfig = cfg} [baseActivity{aaProductUnit = "t"}] of
+                    case validateAuthored (contextOf fixtureDb){acUnitConfig = cfg} [baseActivity{aaProducts = oneProduct "cheese" 1 "t"}] of
                         Left errs -> expectationFailure ("expected acceptance, got " <> show errs)
                         Right ([r], _) -> do
-                            activityUnit (riActivity r) `shouldBe` "t"
-                            prProduct (riKey r) `shouldBe` authoredProductUUID "cheese" "t"
+                            activityUnit (insertActivity r) `shouldBe` "t"
+                            prProduct (insertKey r) `shouldBe` authoredProductUUID "cheese" "t"
                         Right (rs, _) -> expectationFailure ("expected one insert, got " <> show (length rs))
 
             it "adds one row for a unit stated under several spellings, and none for one it records" $
@@ -265,7 +417,7 @@ spec = do
                     let kilogramId = mkUUID 13
                         twoKilos = fixtureDb{dbUnits = M.insert kilogramId Unit{unitId = kilogramId, unitName = "kilogram", unitSymbol = "kilogram", unitComment = ""} (dbUnits fixtureDb)}
                         ctx = (contextOf twoKilos){acUnitConfig = cfg}
-                    case validateAuthored ctx [baseActivity{aaProductUnit = "kilo"}] of
+                    case validateAuthored ctx [baseActivity{aaProducts = oneProduct "cheese" 1 "kilo"}] of
                         Right _ -> expectationFailure "expected a refusal naming both units"
                         Left errs -> errs `shouldSatisfy` any (isInfixOf "unit \"kilo\" could be \"kg\" or \"kilogram\"")
 
@@ -273,7 +425,7 @@ spec = do
                 -- Process ids renumber on every rebuild; an embedded one would
                 -- silently point at whichever row inherits the number.
                 r <- resolveOrFail fixtureDb baseActivity{aaExchanges = fromCall [techInput supplierPid 2 Nothing]}
-                case [ex | ex <- exchanges (riActivity r), isTechnosphereExchange ex, exchangeAmount ex == 2] of
+                case [ex | ex <- exchanges (insertActivity r), isTechnosphereExchange ex, exchangeAmount ex == 2] of
                     [TechnosphereExchange{techActivityLinkId = Just link}] -> link `shouldBe` supplierActId
                     other -> expectationFailure ("expected one resolved input, got " <> show (length other))
 
@@ -281,7 +433,7 @@ spec = do
                 -- A treatment has no produced unit to borrow; the omitted unit
                 -- falls back to its reference input's.
                 r <- resolveOrFail fixtureDb baseActivity{aaExchanges = fromCall [wasteOut treatPid 1 Nothing]}
-                case [ex | ex@WasteExchange{} <- exchanges (riActivity r)] of
+                case [ex | ex@WasteExchange{} <- exchanges (insertActivity r)] of
                     [WasteExchange{waActivityLinkId = Just link, waUnitId = unit}] -> do
                         link `shouldBe` treatActId
                         unit `shouldBe` kgUnitId
@@ -296,7 +448,7 @@ spec = do
 
                 it "defaults an input to the produced unit, not a reference input listed before it" $ do
                     r <- resolveOrFail inputFirst baseActivity{aaExchanges = fromCall [techInput supplierPid 2 Nothing]}
-                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (riActivity r), exchangeAmount ex == 2]
+                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (insertActivity r), exchangeAmount ex == 2]
                         `shouldBe` [kgUnitId]
 
                 it "converts into the produced unit, not a reference input listed before it" $
@@ -313,7 +465,7 @@ spec = do
 
                 it "takes any stated unit for a supplier with no reference" $ do
                     r <- resolveOrFail noReference baseActivity{aaExchanges = fromCall [techInput supplierPid 2 (Just "m")]}
-                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (riActivity r), exchangeAmount ex == 2]
+                    [techUnitId ex | ex@TechnosphereExchange{} <- exchanges (insertActivity r), exchangeAmount ex == 2]
                         `shouldBe` [metreUnitId]
 
                 it "labels an added line with the supplier's default unit" $ do
@@ -331,7 +483,7 @@ spec = do
                 case validateAuthored ctx{acDb = emptyOf fixtureDb} [authored] of
                     Left errs -> expectationFailure ("expected resolution, got " <> show errs)
                     Right ([r], _) ->
-                        case [ex | ex <- exchanges (riActivity r), exchangeAmount ex == 3] of
+                        case [ex | ex <- exchanges (insertActivity r), exchangeAmount ex == 3] of
                             [TechnosphereExchange{techActivityLinkId = Just link}] -> link `shouldBe` supplierActId
                             other -> expectationFailure ("expected one dependency input, got " <> show (length other))
                     Right (rs, _) -> expectationFailure ("expected one insert, got " <> show (length rs))
@@ -384,7 +536,7 @@ spec = do
                     Left errs -> expectationFailure ("expected acceptance, got " <> show errs)
                     Right ([r], _) -> do
                         map bfName (riNewBioFlows r) `shouldBe` ["Nitrous oxide", "Methane"]
-                        map tfName (riNewTechFlows r) `shouldBe` [aaProductName baseActivity, "milk"]
+                        map tfName (riNewTechFlows r) `shouldBe` ["cheese", "milk"]
                         map wfName (riNewWasteFlows r) `shouldBe` ["used oil"]
                     Right (rs, _) -> expectationFailure ("expected one insert, got " <> show (length rs))
 
@@ -614,9 +766,9 @@ spec = do
                     Left err -> expectationFailure ("insertActivities: " <> show err)
                     Right db' -> do
                         dbActivityCount db' `shouldBe` dbActivityCount fixtureDb + 1
-                        M.member (prProduct (riKey r)) (dbTechFlows db') `shouldBe` True
+                        M.member (prProduct (insertKey r)) (dbTechFlows db') `shouldBe` True
                         map bfName (M.elems (dbBioFlows db')) `shouldSatisfy` elem "Nitrous oxide"
-                        findProcessId db' (prActivity (riKey r)) (prProduct (riKey r)) `shouldSatisfy` (/= Nothing)
+                        findProcessId db' (prActivity (insertKey r)) (prProduct (insertKey r)) `shouldSatisfy` (/= Nothing)
 
             it "names the treatment a waste output was linked to" $ do
                 -- A waste output with no target is what a final waste flow looks
@@ -648,6 +800,18 @@ spec = do
                     Left err -> err `shouldBe` ("Refusing to write: " <> authoredKeyText <> " already exists in this database")
                     Right _ -> expectationFailure "expected the second insert to be refused"
 
+            -- Each row is judged against the database before the other is written, as two writes at once are.
+            it "refuses a whole process beside another process of its name and place, whichever came first" $ do
+                let several one other = writtenFactory (SharedByProperty Price (perKilogram <$> AtLeastTwo one other []))
+                    sugarAndMolasses = several sugarMade molassesMade
+                    pulpAndLime = several pulpMade molassesMade{apName = "lime"}
+                    syrup = writtenFactory (oneProduct "syrup" 1 "kg")
+                forM_ [(sugarAndMolasses, pulpAndLime), (sugarAndMolasses, syrup), (syrup, sugarAndMolasses)] $ \(held, added) -> do
+                    before <- resolveOrFail fixtureDb held
+                    after <- resolveOrFail fixtureDb added
+                    void (insertActivities defaultUnitConfig [before] fixtureDb >>= insertActivities defaultUnitConfig [after])
+                        `shouldBe` Left "Refusing to write: already in this database, where a whole process is the only one of its name and place: Sugar factory (FR)"
+
             it "leaves the database untouched on an empty batch" $
                 -- A rebuild would clear cross-database links; "nothing to write"
                 -- must not silently unlink the database.
@@ -662,11 +826,11 @@ spec = do
                 highDb <- buildFixtureAt highActId highProdId
                 let pidText = UUID.toText highActId <> "_" <> UUID.toText highProdId
                 r <- resolveOrFail highDb baseActivity{aaExchanges = fromCall [techInput pidText 2 Nothing]}
-                riKey r < ProcessRef highActId highProdId `shouldBe` True
+                insertKey r < ProcessRef highActId highProdId `shouldBe` True
                 case insertActivities defaultUnitConfig [r] highDb of
                     Left err -> expectationFailure ("insertActivities: " <> show err)
                     Right db' ->
-                        case (findProcessId db' (prActivity (riKey r)) (prProduct (riKey r)), findProcessId db' highActId highProdId) of
+                        case (findProcessId db' (prActivity (insertKey r)) (prProduct (insertKey r)), findProcessId db' highActId highProdId) of
                             (Just col, Just row) ->
                                 [ v
                                 | SparseTriple i j v <- VU.toList (dbTechnosphereTriples db')
@@ -680,7 +844,7 @@ spec = do
                 r <- resolveOrFail fixtureDb baseActivity
                 case insertActivities defaultUnitConfig [r] fixtureDb of
                     Left err -> expectationFailure ("insertActivities: " <> show err)
-                    Right db' -> case findProcessId db' (prActivity (riKey r)) (prProduct (riKey r)) of
+                    Right db' -> case findProcessId db' (prActivity (insertKey r)) (prProduct (insertKey r)) of
                         Nothing -> expectationFailure "the inserted activity has no process id"
                         Just pid -> case deleteActivities [pid] db' of
                             Left err -> expectationFailure ("deleteActivities: " <> show err)
@@ -701,12 +865,12 @@ spec = do
                     Left err -> expectationFailure ("insertActivities: " <> show err)
                     Right db' -> do
                         second <- resolveOrFail db' baseActivity{aaExchanges = fromCall [techInput supplierPid 7 Nothing]}
-                        riKey second `shouldBe` riKey first
+                        insertKey second `shouldBe` insertKey first
                         case replaceActivities defaultUnitConfig [second] db' of
                             Left err -> expectationFailure ("replaceActivities: " <> show err)
                             Right db'' -> do
                                 dbActivityCount db'' `shouldBe` dbActivityCount db'
-                                inputAmounts db'' (prActivity (riKey second)) `shouldBe` [7]
+                                inputAmounts db'' (prActivity (insertKey second)) `shouldBe` [7]
 
         -- Editing an imported activity is the operation authoring cannot do:
         -- the row keeps its identity and everything a description would drop.
@@ -1038,6 +1202,13 @@ spec = do
 -- Helpers
 -- ---------------------------------------------------------------------------
 
+-- | The shares and the prices stated on the products of a row, in order.
+sharesOf :: Row -> [Double]
+sharesOf row = [dsPercent share | ex <- exchanges (rowActivity row), Just share <- [exchangeDeclaredShare ex]]
+
+pricesOf :: Row -> [Price]
+pricesOf row = [price | TechnosphereExchange{techProperties = stated} <- exchanges (rowActivity row), Just price <- [epPrice stated]]
+
 -- | "Authoring this against that database is refused, and says why."
 refusalOf :: Database -> Text -> AuthoredActivity -> Expectation
 refusalOf db needle authored =
@@ -1130,9 +1301,7 @@ baseActivity =
         { aaName = "cheese, at dairy"
         , aaLocation = "FR"
         , aaDescription = ["An authored activity."]
-        , aaProductName = "cheese"
-        , aaProductAmount = 1.0
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "cheese" 1 "kg"
         , aaExchanges = fromCall []
         , aaEntries = []
         }
@@ -1170,7 +1339,7 @@ the activity view describes it, next to the process id its treatment sits at.
 insertedWasteOutput :: Database -> ResolvedInsert -> Either Text (ExchangeWithUnit, Text)
 insertedWasteOutput db r = do
     db' <- insertActivities defaultUnitConfig [r] db
-    pid <- note "the authored activity has no process id" (findProcessId db' (prActivity (riKey r)) (prProduct (riKey r)))
+    pid <- note "the authored activity has no process id" (findProcessId db' (prActivity (insertKey r)) (prProduct (insertKey r)))
     act <- note "the inserted activity is not in the database" (getActivity db' pid)
     treatment <- note "the treatment has no process id" (findProcessId db' treatActId usedOilId)
     case [ewu | ewu <- pfaExchanges (convertActivityForAPI db' pid act), WasteExchange{waIsInput = False} <- [ewuExchange ewu]] of
@@ -1182,7 +1351,7 @@ insertedWasteOutput db r = do
 
 -- | The biosphere flows one resolved activity points at, in exchange order.
 bioFlowIds :: ResolvedInsert -> [UUID]
-bioFlowIds r = [flowId | BiosphereExchange{bioFlowId = flowId} <- exchanges (riActivity r)]
+bioFlowIds r = [flowId | BiosphereExchange{bioFlowId = flowId} <- exchanges (insertActivity r)]
 
 -- | The same database with a second "Carbon dioxide" in air, recorded in another unit.
 withTwinFlow :: Database -> Database

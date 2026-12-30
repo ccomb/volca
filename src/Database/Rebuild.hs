@@ -26,12 +26,12 @@ module Database.Rebuild (
     -- * Insert and replace
     insertActivities,
     replaceActivities,
+    changeProducts,
 
     -- * The rebuild itself
     rebuildFromActivities,
 
     -- * Identity
-    activityMap,
     processKey,
     resolveProcess,
 ) where
@@ -48,6 +48,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, partOfWhole, processName, productKey, rowActivity, rowActivityId, rowProducts, writtenOf, writtenRows)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -59,6 +60,7 @@ import Database.MatrixBuild (
 import Types (
     Activity (..),
     BiosphereFlow (..),
+    Block (..),
     Database (..),
     Exchange (..),
     ExchangeLocation (..),
@@ -110,20 +112,32 @@ Steps, all pure:
 
 Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
 construction reports an inconsistency (e.g. an unknown unit conversion under
-the given config). A result with no process is a database like any other:
-whether a delete may empty one is the caller's to decide
-('Database.Journal.applyOp').
+the given config), or when the request takes some of the products of a whole
+process and leaves the others: all of them together take the whole process. A
+result with no process is a database like any other: whether a delete may empty
+one is the caller's to decide ('Database.Journal.applyOp').
 -}
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do
     deletedKeys <- resolveDeleteKeys db pids
+    let written = writtenOf db
+    case partOfWhole (dbTechFlows db) written deletedKeys of
+        [] -> Right ()
+        refusals@(_ : _) -> Left (T.unwords refusals)
     -- The two halves come from one split, because the survivors are unlinked
     -- against what the other half says: where each deleted activity supplied
     -- from, which after the delete nothing else records.
-    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (activityMap db)
+    let (removed, survivors) = M.partitionWithKey (\key _ -> S.member key deletedKeys) (writtenRows written)
         unlink = unlinkActivity survivors (M.map suppliedFrom removed)
-        unlinkedMap = M.map unlink survivors
-    rebuildFromActivities unitConfig db unlinkedMap
+        stays :: UUID -> Block -> Bool
+        stays activity block = all ((`M.member` survivors) . productKey) (blockProducts activity block)
+    rebuildFromActivities
+        unitConfig
+        db
+        Written
+            { wrProcesses = M.map unlink (M.withoutKeys (wrProcesses written) deletedKeys)
+            , wrBlocks = M.map (\block -> block{blWhole = unlink (blWhole block)}) (M.filterWithKey stays (wrBlocks written))
+            }
 
 {- | Resolve each requested 'ProcessId' to its @(activityUUID, productUUID)@ key.
 Every id must be in range – an out-of-range id is a caller error, surfaced as
@@ -131,19 +145,7 @@ Every id must be in range – an out-of-range id is a caller error, surfaced as
 during unlinking are @O(log n)@.
 -}
 resolveDeleteKeys :: Database -> [ProcessId] -> Either Text (S.Set (UUID, UUID))
-resolveDeleteKeys db = fmap S.fromList . traverse (fmap mapKey . processKey db)
-
--- | The database's activities, keyed the way a rebuild takes them.
-activityMap :: Database -> M.Map (UUID, UUID) Activity
-activityMap db =
-    M.fromList
-        [ (dbProcessIdTable db V.! i, dbActivities db V.! i)
-        | i <- [0 .. V.length (dbActivities db) - 1]
-        ]
-
--- | A process's key in 'activityMap', which the loaders' builders share.
-mapKey :: ProcessRef -> (UUID, UUID)
-mapKey ref = (prActivity ref, prProduct ref)
+resolveDeleteKeys db = fmap S.fromList . traverse (fmap productKey . processKey db)
 
 -- | Where an activity supplied from, as an exchange buying from it would state it.
 suppliedFrom :: Activity -> ExchangeLocation
@@ -201,15 +203,17 @@ keptLocation :: ExchangeLocation -> Maybe ExchangeLocation -> ExchangeLocation
 keptLocation LocationNone (Just gone) = gone
 keptLocation stated _ = stated
 
-{- | Rebuild a 'Database' from a surviving activity map, reusing the exact pure
-builders that back a freshly-loaded database. Flow / unit tables are carried
-over unchanged: deletion removes activities, never the flow or unit
-vocabulary, so a relink can still resolve the surviving links. Runtime fields
-(synonym, flow-name, BM25 indexes) are reset to their unloaded state; the
-effectful caller re-attaches them with the merged synonym DB.
+{- | Rebuild a 'Database' from its processes as written, reusing the exact pure
+builders that back a freshly-loaded database. The whole processes are divided
+here, and the database keeps those handed over, not the ones it held. Flow /
+unit tables are carried over unchanged: deletion removes activities, never the
+flow or unit vocabulary, so a relink can still resolve the surviving links.
+Runtime fields (synonym, flow-name, BM25 indexes) are reset to their unloaded
+state; the effectful caller re-attaches them with the merged synonym DB.
 -}
-rebuildFromActivities :: UnitConfig -> Database -> M.Map (UUID, UUID) Activity -> Either Text Database
-rebuildFromActivities unitConfig db activities =
+rebuildFromActivities :: UnitConfig -> Database -> Written -> Either Text Database
+rebuildFromActivities unitConfig db written = do
+    activities <- dividedProcesses unitConfig (dbUnits db) (dbTechFlows db) written
     let tables = buildInterningTables activities
         supplierRefUnits = buildSupplierRefUnits (dbUnits db) (itActivities tables)
         indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
@@ -228,6 +232,7 @@ rebuildFromActivities unitConfig db activities =
                     , dbProductIndex = productIndex
                     , dbActivities = itActivities tables
                     , dbIndexes = indexes
+                    , dbBlocks = wrBlocks written
                     , dbTechnosphereTriples = techTriples
                     , dbBiosphere = biosphere
                     , dbActivityIndex = V.generate (fromIntegral (itActivityCount tables)) fromIntegral
@@ -291,17 +296,47 @@ applyResolved :: WriteIntent -> UnitConfig -> [ResolvedInsert] -> Database -> Ei
 applyResolved intent unitConfig inserts db
     | null inserts = Right db
     | otherwise = do
-        let existing = activityMap db
-        checkKeys intent existing (map riKey inserts)
-        rebuildFromActivities
-            unitConfig
-            db
-                { dbTechFlows = M.union (indexBy tfId (concatMap riNewTechFlows inserts)) (dbTechFlows db)
-                , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
-                , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
-                }
-            (M.union (M.fromList [(mapKey (riKey i), riActivity i) | i <- inserts]) existing)
+        let existing = writtenOf db
+        checkKeys intent (writtenRows existing) (concatMap rowProducts rows)
+        checkAlone intent db rows
+        rebuildFromActivities unitConfig (withVocabulary inserts db) (foldl' putRow existing rows)
   where
+    rows :: [Row]
+    rows = map riRow inserts
+
+{- | Put a process in the place of every process of its activity: it makes other
+products, so the ones it made alone or together are not its own any more.
+Whether something still consumes them is the caller's to judge
+('Database.Author.withProducts').
+-}
+changeProducts :: UnitConfig -> ResolvedInsert -> Database -> Either Text Database
+changeProducts unitConfig insert db = rebuildFromActivities unitConfig (withVocabulary [insert] db) (putRow without row)
+  where
+    row :: Row
+    row = riRow insert
+
+    without :: Written
+    without =
+        let written = writtenOf db
+         in Written
+                { wrProcesses = M.filterWithKey (\(activity, _) _ -> activity /= rowActivityId row) (wrProcesses written)
+                , wrBlocks = M.delete (rowActivityId row) (wrBlocks written)
+                }
+
+putRow :: Written -> Row -> Written
+putRow held row = case row of
+    ProcessRow ref act -> held{wrProcesses = M.insert (productKey ref) act (wrProcesses held)}
+    WholeRow activity block -> held{wrBlocks = M.insert activity block (wrBlocks held)}
+
+withVocabulary :: [ResolvedInsert] -> Database -> Database
+withVocabulary inserts db =
+    db
+        { dbTechFlows = M.union (indexBy tfId (concatMap riNewTechFlows inserts)) (dbTechFlows db)
+        , dbBioFlows = M.union (indexBy bfId (concatMap riNewBioFlows inserts)) (dbBioFlows db)
+        , dbWasteFlows = M.union (indexBy wfId (concatMap riNewWasteFlows inserts)) (dbWasteFlows db)
+        }
+  where
+    indexBy :: (a -> UUID) -> [a] -> M.Map UUID a
     indexBy key xs = M.fromList [(key x, x) | x <- xs]
 
 {- | Refuse a batch whose keys contradict the intent, naming every offending
@@ -313,7 +348,7 @@ checkKeys intent existing keys = case intent of
     Replace -> refuse "does not exist" (filter (not . held) keys)
   where
     held :: ProcessRef -> Bool
-    held key = M.member (mapKey key) existing
+    held key = M.member (productKey key) existing
     refuse _ [] = Right ()
     refuse what offenders =
         Left $
@@ -322,6 +357,25 @@ checkKeys intent existing keys = case intent of
                 <> " "
                 <> what
                 <> " in this database"
+
+{- | Refuse a whole process beside another process of its name and place, either
+one already there. The write was judged on a database another write may have
+changed since, and a whole process written over another would replace it unsaid.
+-}
+checkAlone :: WriteIntent -> Database -> [Row] -> Either Text ()
+checkAlone intent db rows = case intent of
+    Replace -> Right ()
+    Insert -> case filter crowded rows of
+        [] -> Right ()
+        offenders@(_ : _) ->
+            Left $
+                "Refusing to write: already in this database, where a whole process is the only one of its name and place: "
+                    <> T.intercalate ", " (map (processName . rowActivity) offenders)
+  where
+    crowded :: Row -> Bool
+    crowded row = case row of
+        ProcessRow ref _ -> M.member (prActivity ref) (dbBlocks db)
+        WholeRow activity _ -> M.member activity (dbActivityUUIDIndex db)
 
 {- | The identity a 'ProcessId' currently stands for. Out of range is a caller
 error and says so, rather than resolving to whichever row is at that index

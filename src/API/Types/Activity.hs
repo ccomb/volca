@@ -22,6 +22,7 @@ import qualified Data.Text as T
 import GHC.Generics
 import Types (
     BiosphereFlow (..),
+    BlockKey,
     Compartment (..),
     DatasetDates (..),
     DocSection (..),
@@ -640,9 +641,17 @@ data EditionAPI = EditionAPI
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped EditionAPI)
 
+-- | The process of several products, kept as it was written, that a process comes from or is itself.
+data WholeProcessAPI = WholeProcessAPI
+    { wpaProcessId :: Text -- What reads it: the bare identifier of its activity
+    , wpaSharedBy :: BlockKey -- What its amounts are shared by between its products
+    }
+    deriving (Generic)
+    deriving (ToJSON, FromJSON, ToSchema) via (Stripped WholeProcessAPI)
+
 -- | Activity information optimized for API responses
 data ActivityForAPI = ActivityForAPI
-    { pfaProcessId :: Text -- ProcessId format: "activityUUID_productUUID"
+    { pfaProcessId :: Text -- ProcessId format: "activityUUID_productUUID", or the bare activityUUID of a whole process
     , pfaActivityName :: Text
     , pfaDescription :: [Text] -- Description par paragraphes
     , pfaDocumentation :: [DocSection] -- Provenance the dataset states about itself (source, technology, review); empty when the format records none
@@ -663,6 +672,7 @@ data ActivityForAPI = ActivityForAPI
     , pfaParameters :: [ParameterAPI] -- The names its formulas read that the process defines itself
     , pfaDatabaseParameters :: [ParameterAPI] -- The names its formulas read from its database, those the process does not define
     , pfaNativeId :: Maybe NativeProcessId -- The identifier the source gave the dataset block this came out of (SimaPro's "Process identifier", EcoSpold 1's dataset number); Nothing when the format has none, and when the format's identifier is the activity UUID the process id already spells
+    , pfaWholeProcess :: Maybe WholeProcessAPI -- Set on a whole process and on the process of each of its products; Nothing on any other
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivityForAPI)

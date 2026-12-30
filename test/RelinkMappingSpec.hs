@@ -44,7 +44,7 @@ import Database.CrossLinking (
     findSupplierInIndexedDBs,
     lookupAlias,
  )
-import Database.Loader (CrossDBLinkingStats (..), GapEntry (..), GapReason (..), GapReport (..), gapReportForStaged, relinkSimpleDatabase)
+import Database.Loader (CrossDBLinkingStats (..), GapEntry (..), GapReason (..), GapReport (..), gapReportInPreparation, relinkSimpleDatabase)
 import Database.RelinkMapping (
     AliasRow (..),
     buildAliasMap,
@@ -564,7 +564,7 @@ spec = do
             M.elems (M.map (M.keys . upBlockers) (cdlUnresolvedRequests (relinkCar refused (ClaimById oldCarAct))))
                 `shouldSatisfy` any (any isUnitIncompatible)
             -- The gap report gives that refusal, not a dangling identity.
-            map geReason (grGaps (gapReportForStaged "consumer" (carConsumer (ClaimById oldCarAct)) (relinkCar refused (ClaimById oldCarAct))))
+            map geReason (grGaps (gapReportInPreparation "consumer" M.empty (carConsumer (ClaimById oldCarAct)) (relinkCar refused (ClaimById oldCarAct))))
                 `shouldBe` [GapBlocked (BlockerReason "unit_incompatible" (Just "kg vs p") :| [])]
 
         it "lets a row keyed on the process an input names speak before that process" $ do
@@ -599,7 +599,7 @@ spec = do
             let declined = buildAliasMap [AliasRow Nothing Nothing (Just (ProcessRef actFR wheatFlow)) (AliasTarget NoSupplier Nothing Same)]
                 stats = relinkInput [twinIndexed] (wheatConsumer actFR) declined
             cdlLinks stats `shouldBe` []
-            map geReason (grGaps (gapReportForStaged "consumer" (wheatConsumer actFR) stats))
+            map geReason (grGaps (gapReportInPreparation "consumer" M.empty (wheatConsumer actFR) stats))
                 `shouldBe` [GapBlocked (BlockerReason "alias_declined" Nothing :| [])]
   where
     describe' result = case result of

@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveTraversable #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
@@ -30,9 +31,10 @@ producers of the same product does; @milk@ in @kg@ and @milk@ in @l@ are two
 flows, because they are. That makes "one flow UUID carrying two different
 units" unrepresentable rather than merely unlikely.
 
-Scope: one reference product per authored activity. Coproducts and allocation
-are a later phase, and the types here do not pretend to support them – an
-'AuthoredActivity' has exactly one product field group, not a list.
+Scope: an authored activity makes one product, or several together with what
+shares it between them ('AuthoredProducts'). Several products are written as one
+whole process, which the rebuild alone divides ("Database.Block"): what is
+refused here is what it could not divide.
 
 Editing an imported activity is the other half ('applyExchangeEdits'). A row
 that came in from a database file cannot be re-authored: its identity was
@@ -47,6 +49,19 @@ none of them enters.
 module Database.Author (
     -- * What an author writes
     AuthoredActivity (..),
+    AuthoredProducts (..),
+    AuthoredProduct (..),
+    AuthoredPrice (..),
+    SharedProduct (..),
+    StatedProduct (..),
+    AtLeastTwo (..),
+    oneProduct,
+    authoredProducts,
+    readProducts,
+    productsOf,
+    statedProducts,
+    mapProducts,
+    sharedBy,
     AuthoredLine (..),
     AuthoredExchange (..),
     FlowRef (..),
@@ -64,10 +79,14 @@ module Database.Author (
     validateAuthored,
     validateRecorded,
     WithIdentity (..),
-    resolveProcess,
+    Minted (..),
     withStatedUnits,
     unitsStated,
     unitsAdded,
+
+    -- * Giving a process other products
+    NewProducts (..),
+    withProducts,
 
     -- * Editing an inventory in place
     ExchangeSelector (..),
@@ -81,6 +100,7 @@ module Database.Author (
     applyExchangeEdits,
     amountsBeforeEach,
     retextsAuthoredIdentity,
+    editTarget,
     writtenHere,
     describeSelector,
     nameAdded,
@@ -88,6 +108,7 @@ module Database.Author (
     nameChosen,
     isUsableAmount,
     lineSelector,
+    treatsWaste,
     inputSelector,
     selectorPredicate,
 
@@ -100,21 +121,27 @@ module Database.Author (
 ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (mfilter, (<=<))
+import Control.Monad (guard, unless, when, (<=<))
+import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
-import Data.Either (partitionEithers)
-import Data.Indexing (repeated)
+import Data.Either (fromLeft, fromRight, lefts, partitionEithers)
+import Data.Foldable (toList)
+import Data.Indexing (collisions, repeated)
 import Data.List (find, nub)
+import Data.List.NonEmpty (NonEmpty (..))
+import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe, maybeToList)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.UUID.V5 as UUID5
 import qualified Data.Vector as V
+import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntries, applyEntry)
+import Database.Block (Row (..), blockProducts, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
 import SubstanceRegistry (CASNumber, Cas (..))
@@ -123,8 +150,11 @@ import Types (
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
+    Block (..),
+    BlockKey (..),
     Compartment (..),
     Database (..),
+    DeclaredShare (..),
     Exchange (..),
     ExchangeFormula (..),
     ExchangeLocation (..),
@@ -136,6 +166,8 @@ import Types (
     Price (..),
     ProcessId,
     ProcessRef (..),
+    ProductShare (..),
+    ReferenceSign (..),
     Spread,
     StatedAmount (..),
     SupplierClaim (..),
@@ -146,9 +178,14 @@ import Types (
     Unit (..),
     UnitDB,
     WasteFlow (..),
+    activityReferenceShare,
+    blockKeyText,
+    blockKeys,
     declaredLocationSource,
+    exchangeActivityLinkId,
     exchangeAmount,
     exchangeComment,
+    exchangeDeclaredShare,
     exchangeFlowId,
     exchangeFormula,
     exchangeIsInput,
@@ -169,10 +206,12 @@ import Types (
     noProperties,
     noQualityRating,
     nonBlankText,
+    nonPlainExchanges,
     packExchanges,
     parseProcessRef,
     processRefText,
     propertyName,
+    referenceSignOf,
     spreadAround,
     withAmount,
     withFormula,
@@ -209,7 +248,7 @@ authoredActivityUUID name location = mintAuthored ["activity", name, location]
 module header on why @milk@ in @kg@ and @milk@ in @l@ are two flows.
 -}
 authoredProductUUID :: Text -> Text -> UUID
-authoredProductUUID productName unit = mintAuthored ["product", productName, unit]
+authoredProductUUID name unit = mintAuthored ["product", name, unit]
 
 {- | Identity of a biosphere flow an author introduces: name, compartment and
 unit, so re-declaring the same flow in a second activity reuses the first one
@@ -294,14 +333,121 @@ data AuthoredActivity = AuthoredActivity
     { aaName :: Text
     , aaLocation :: Text
     , aaDescription :: [Text]
-    , aaProductName :: Text
-    , aaProductAmount :: Double
-    , aaProductUnit :: Text
+    , aaProducts :: AuthoredProducts
     , aaExchanges :: [AuthoredLine]
     , aaEntries :: [ActivityEntry]
     -- ^ What it states about itself, which its inventory does not need.
     }
     deriving (Eq, Show)
+
+-- | At least two of them: what a process has to be shared between.
+data AtLeastTwo a = AtLeastTwo !a !a ![a]
+    deriving (Eq, Show, Functor, Foldable, Traversable)
+
+-- | A price as an author reads it: per tonne on a product counted in kilograms, or per unit of the product when it says nothing.
+data AuthoredPrice = AuthoredPrice
+    { aqAmount :: !Double
+    , aqCurrency :: !Text
+    , aqPer :: !(Maybe Text)
+    }
+    deriving (Eq, Show)
+
+-- | A product as an author states it, its masses per unit of the product as 'ExchangeProperties' holds them.
+data AuthoredProduct = AuthoredProduct
+    { apName :: !Text
+    , apAmount :: !Double
+    , apUnit :: !Text
+    , apPrice :: !(Maybe AuthoredPrice)
+    , apWetMass :: !(Maybe StatedAmount)
+    , apDryMass :: !(Maybe StatedAmount)
+    }
+    deriving (Eq, Show)
+
+-- | A product, and the part of the whole process it takes, in percent.
+data SharedProduct = SharedProduct
+    { shProduct :: !AuthoredProduct
+    , shPercent :: !Double
+    }
+    deriving (Eq, Show)
+
+{- | What a process makes: one product, or several with what shares the process
+between them. A share exists only where the shares decide.
+-}
+data AuthoredProducts
+    = OneProduct !AuthoredProduct
+    | SharedByShares !(AtLeastTwo SharedProduct)
+    | SharedByProperty !AllocationProperty !(AtLeastTwo AuthoredProduct)
+    deriving (Eq, Show)
+
+-- | A product and the share stated for it, if any, before what the process is shared by says whether a share counts.
+data StatedProduct = StatedProduct
+    { spProduct :: !AuthoredProduct
+    , spShare :: !(Maybe Double)
+    }
+    deriving (Eq, Show)
+
+-- | One product, its name, amount and unit, with neither price nor mass.
+oneProduct :: Text -> Double -> Text -> AuthoredProducts
+oneProduct name amount unit =
+    OneProduct AuthoredProduct{apName = name, apAmount = amount, apUnit = unit, apPrice = Nothing, apWetMass = Nothing, apDryMass = Nothing}
+
+{- | The products of a process from a list of them, each with the share stated
+for it, and what the process is shared by. Whatever would have to be left out or
+guessed is refused.
+-}
+authoredProducts :: Maybe BlockKey -> [StatedProduct] -> Either Text AuthoredProducts
+authoredProducts key = first (T.intercalate "; ") . readProducts key
+
+-- | 'authoredProducts', each product that lacks something in its own sentence.
+readProducts :: Maybe BlockKey -> [StatedProduct] -> Either [Text] AuthoredProducts
+readProducts key stated = case (zip [1 ..] stated, key) of
+    ([], _) -> Left ["a process makes at least one product"]
+    ([only], Nothing) -> first pure (OneProduct <$> unshared only)
+    ([_], Just _) -> Left ["sharedBy is for two products or more"]
+    (_ : _ : _, Nothing) -> Left ["say how the process is shared between its products: " <> listedWith "or" (map blockKeyText blockKeys)]
+    (a : b : rest, Just ByShares) -> SharedByShares <$> every shared (AtLeastTwo a b rest)
+    (a : b : rest, Just (By prop)) -> SharedByProperty prop <$> every unshared (AtLeastTwo a b rest)
+  where
+    shared :: (Int, StatedProduct) -> Either Text SharedProduct
+    shared (n, StatedProduct product' share) = maybe (Left (productCalled n product' <> " has no share")) (Right . SharedProduct product') share
+
+    unshared :: (Int, StatedProduct) -> Either Text AuthoredProduct
+    unshared (n, StatedProduct product' share) = maybe (Right product') (const (Left (idleShare n product'))) share
+
+    idleShare :: Int -> AuthoredProduct -> Text
+    idleShare n product' = productCalled n product' <> " has a share, which counts only when the process is shared by shares"
+
+    every :: (Traversable t) => (a -> Either Text b) -> t a -> Either [Text] (t b)
+    every judge products = first (const (lefts (map judge (toList products)))) (traverse judge products)
+
+-- | A product by its name, or by its place in the list when it has none.
+productCalled :: Int -> AuthoredProduct -> Text
+productCalled n product'
+    | T.null (T.strip (apName product')) = "product " <> T.pack (show n)
+    | otherwise = apName product'
+
+productsOf :: AuthoredProducts -> NonEmpty AuthoredProduct
+productsOf = fmap spProduct . statedProducts
+
+-- | Every product, in the order stated, with the share typed for it where the shares decide.
+statedProducts :: AuthoredProducts -> NonEmpty StatedProduct
+statedProducts = \case
+    OneProduct only -> StatedProduct only Nothing :| []
+    SharedByShares (AtLeastTwo a b rest) -> (\shared -> StatedProduct (shProduct shared) (Just (shPercent shared))) <$> a :| b : rest
+    SharedByProperty _ (AtLeastTwo a b rest) -> (`StatedProduct` Nothing) <$> a :| b : rest
+
+mapProducts :: (AuthoredProduct -> AuthoredProduct) -> AuthoredProducts -> AuthoredProducts
+mapProducts change = \case
+    OneProduct only -> OneProduct (change only)
+    SharedByShares products -> SharedByShares ((\shared -> shared{shProduct = change (shProduct shared)}) <$> products)
+    SharedByProperty prop products -> SharedByProperty prop (change <$> products)
+
+-- | What a process of several products is shared by, nothing for a process of one.
+sharedBy :: AuthoredProducts -> Maybe BlockKey
+sharedBy = \case
+    OneProduct _ -> Nothing
+    SharedByShares _ -> Just ByShares
+    SharedByProperty prop _ -> Just (By prop)
 
 -- | A line of a stated activity, with who gave its amount: a created line is an added line.
 data AuthoredLine = AuthoredLine
@@ -354,8 +500,7 @@ brings along. The caller inserts the flows and the activity together –
 to a flow nothing declares.
 -}
 data ResolvedInsert = ResolvedInsert
-    { riKey :: ProcessRef
-    , riActivity :: Activity
+    { riRow :: Row
     , riNewTechFlows :: [TechnosphereFlow]
     , riNewWasteFlows :: [WasteFlow]
     , riNewBioFlows :: [BiosphereFlow]
@@ -371,9 +516,10 @@ Errors accumulate across the whole batch and across every exchange of every
 activity: an author fixing a ten-line inventory sees ten complaints once, not
 one complaint ten times. Each message names the activity it belongs to.
 
-Warnings ('snd' of the success case) never block. Today the only one is a
-biosphere flow new to the database: a misspelt name makes one too, so it is
-said, and a flow nobody listed is a fair thing to write, so it is not refused.
+Warnings ('snd' of the success case) never block. One is a biosphere flow new
+to the database: a misspelt name makes one too, so it is said, and a flow nobody
+listed is a fair thing to write, so it is not refused. The others are a price of
+0 and shares that do not quite add up, taken as typed.
 
 Whether the key may already exist is not decided here: this function does not
 know if the caller means to insert or to replace.
@@ -382,13 +528,19 @@ that check, each in the direction it means. What *is* checked here is that the
 batch does not mint one key twice, since no intent makes that coherent.
 -}
 validateAuthored :: AuthorContext -> [AuthoredActivity] -> Either [Text] ([ResolvedInsert], [Text])
-validateAuthored given = validateRecorded given . map (`WithIdentity` Nothing)
+validateAuthored given = fmap (first (map miInsert)) . validateRecorded given . map (`WithIdentity` Nothing)
 
 -- | An authored activity, and the identity it already has, if any.
 data WithIdentity = WithIdentity
     { wiActivity :: AuthoredActivity
-    , wiIdentity :: Maybe ProcessRef
-    -- ^ The one a journal recorded when it wrote the activity, or the process a replace addresses.
+    , wiIdentity :: Maybe (NonEmpty ProcessRef)
+    -- ^ The one a journal recorded for each product when it wrote the activity, or the process a replace addresses.
+    }
+
+-- | A validated activity: the identity of each of its products, in the order stated, and what the database takes.
+data Minted = Minted
+    { miProducts :: NonEmpty ProcessRef
+    , miInsert :: ResolvedInsert
     }
 
 {- | 'validateAuthored' for activities that may already have an identity: the
@@ -402,18 +554,29 @@ identity is kept whenever a spelling of the same unit mints it, so the process
 keeps its identity, and a replay still stops on an identity no spelling mints,
 which only a change in minting itself produces.
 -}
-validateRecorded :: AuthorContext -> [WithIdentity] -> Either [Text] ([ResolvedInsert], [Text])
+validateRecorded :: AuthorContext -> [WithIdentity] -> Either [Text] ([Minted], [Text])
 validateRecorded given activities =
-    case partitionEithers [validateOne ctx (wiActivity a) (wiIdentity a) | a <- activities] of
-        ([], oks) ->
-            let inserts = map fst oks
-             in case repeated (map riKey inserts) of
-                    [] -> Right (inserts, concatMap snd oks)
-                    dups -> Left (map duplicateMessage dups)
+    case partitionEithers (map (validateOne ctx) activities) of
+        ([], oks) -> case writtenTwice (map fst oks) of
+            [] -> Right (map fst oks, concatMap snd oks)
+            twice -> Left twice
         (errs, _) -> Left (concat errs)
   where
     ctx :: AuthorContext
     ctx = withStatedUnits (concatMap (unitsStated . wiActivity) activities) given
+
+    writtenTwice :: [Minted] -> [Text]
+    writtenTwice minted =
+        map duplicateMessage (repeated (mapMaybe (soleProduct . riRow . miInsert) minted))
+            <> [ processName (rowActivity row) <> " is in this batch more than once, and makes several products: write it once, with all of them"
+               | (_, rows) <- collisions [(prActivity (NE.head (miProducts m)), riRow (miInsert m)) | m <- minted]
+               , Just row <- [find (isNothing . soleProduct) rows]
+               ]
+
+    soleProduct :: Row -> Maybe ProcessRef
+    soleProduct = \case
+        ProcessRow ref _ -> Just ref
+        WholeRow _ _ -> Nothing
 
     duplicateMessage :: ProcessRef -> Text
     duplicateMessage key =
@@ -421,67 +584,248 @@ validateRecorded given activities =
             <> processRefText key
             <> "): same name, location, product and unit."
 
-validateOne :: AuthorContext -> AuthoredActivity -> Maybe ProcessRef -> Either [Text] (ResolvedInsert, [Text])
-validateOne ctx a recorded =
-    case (productChecks, partitionEithers (map (resolveExchange . alExchange) (aaExchanges a)), mProductUnit) of
-        ([], ([], resolved), Just (unitRef, unitLabel)) ->
-            let key = identityOf ctx a recorded unitLabel
-                productExchange =
-                    TechnosphereExchange
-                        { techFlowId = prProduct key
-                        , techAmount = aaProductAmount a
-                        , techUnitId = unitRef
-                        , techRole = ReferenceProduct
-                        , -- Self-link, as every loaded database records its
-                          -- reference products.
-                          techActivityLinkId = Just (prActivity key)
-                        , techSupplierClaim = ClaimByProduct
-                        , techLocation = ""
-                        , techComment = Nothing
-                        , techPedigree = Nothing
-                        , techFormula = Nothing
-                        , techShare = Nothing
-                        , techClassification = M.empty
-                        , techProperties = noProperties
-                        , techSpread = Nothing
-                        }
-                productFlow =
-                    TechnosphereFlow
-                        { tfId = prProduct key
-                        , tfName = aaProductName a
-                        , tfUnitId = unitRef
-                        , tfSynonyms = M.empty
-                        , tfCAS = CasAbsent
-                        , tfSubstanceId = Nothing
-                        }
-             in Right
-                    ( ResolvedInsert
-                        { riKey = key
-                        , riActivity = buildActivity a unitLabel (productExchange : map reExchange resolved)
-                        , riNewTechFlows =
-                            [productFlow | not (M.member (prProduct key) (dbTechFlows (acDb ctx)))]
-                                <> mapMaybe (adoptedProduct . reAdoption) resolved
-                        , riNewWasteFlows = mapMaybe (adoptedWaste . reAdoption) resolved
-                        , riNewBioFlows = mapMaybe (adoptedBio . reAdoption) resolved
-                        }
-                    , map here (concatMap reWarnings resolved)
-                    )
-        (perActivityErrs, (exchangeErrs, _), _) -> Left (map here (perActivityErrs <> concat exchangeErrs))
+-- | A product whose unit is a row of the database, and the identity it has there.
+data Produced = Produced
+    { pdStated :: AuthoredProduct
+    , pdShare :: Maybe Double
+    , pdRef :: ProcessRef
+    , pdUnit :: UUID
+    , pdUnitName :: Text
+    }
+
+validateOne :: AuthorContext -> WithIdentity -> Either [Text] (Minted, [Text])
+validateOne ctx (WithIdentity a recorded) =
+    case (processChecks, sharing, partitionEithers (map (resolveExchange . alExchange) (aaExchanges a)), traverse priced stated) of
+        ([], Right notes, ([], resolved), Just made) ->
+            Right
+                ( Minted
+                    { miProducts = pdRef <$> made
+                    , miInsert =
+                        ResolvedInsert
+                            { riRow = rowOf made (map reExchange resolved)
+                            , riNewTechFlows =
+                                filter (\flow -> M.notMember (tfId flow) (dbTechFlows (acDb ctx))) (map productFlow (toList made))
+                                    <> mapMaybe (adoptedProduct . reAdoption) resolved
+                            , riNewWasteFlows = mapMaybe (adoptedWaste . reAdoption) resolved
+                            , riNewBioFlows = mapMaybe (adoptedBio . reAdoption) resolved
+                            }
+                    }
+                , map here (notes <> concatMap reWarnings resolved)
+                )
+        (errs, shared, (exchangeErrs, _), _) -> Left (map here (errs <> fromLeft [] shared <> concat exchangeErrs))
   where
+    here :: Text -> Text
     here msg = aaName a <> " {" <> aaLocation a <> "}: " <> msg
-    resolveExchange ex = mapLeft (map ((describeExchange ex <> ": ") <>)) (resolveOne ctx ex)
-    mProductUnit = lookupUnit ctx (aaProductUnit a)
-    productChecks =
-        concat
-            [ ["the activity name is empty" | T.null (T.strip (aaName a))]
-            , ["the product name is empty" | T.null (T.strip (aaProductName a))]
-            , [ "the product amount is " <> T.pack (show (aaProductAmount a)) <> "; it must be a finite non-zero number"
-              | not (isUsableAmount (aaProductAmount a))
-              ]
-            , [ unitRefusal ctx (aaProductUnit a) <> " for the product"
-              | Nothing <- [mProductUnit]
-              ]
-            ]
+
+    cfg :: UnitConfig
+    cfg = acUnitConfig ctx
+
+    stated :: NonEmpty StatedProduct
+    stated = statedProducts (aaProducts a)
+
+    produced :: StatedProduct -> Maybe Produced
+    produced (StatedProduct p share) = do
+        (unit, label) <- lookupUnit ctx (apUnit p)
+        pure Produced{pdStated = p, pdShare = share, pdRef = identityOf ctx a recorded p label, pdUnit = unit, pdUnitName = label}
+
+    priced :: StatedProduct -> Maybe Produced
+    priced one = either (const Nothing) (\perUnit -> produced one{spProduct = perUnit}) (pricedPerUnit cfg (spProduct one))
+
+    own :: [Produced]
+    own = catMaybes (toList (produced <$> stated))
+
+    rowOf :: NonEmpty Produced -> [Exchange] -> Row
+    rowOf made@(p :| _) inventory = case sharedBy (aaProducts a) of
+        Nothing -> ProcessRow (pdRef p) whole
+        Just key -> WholeRow (prActivity (pdRef p)) Block{blWhole = whole, blKey = key}
+      where
+        whole :: Activity
+        whole = buildActivity a (pdUnitName p) (productRows made <> inventory)
+
+    processChecks :: [Text]
+    processChecks =
+        ["the activity name is empty" | T.null (T.strip (aaName a))]
+            <> concat (zipWith productChecks [1 ..] (toList (productsOf (aaProducts a))))
+            <> [ "two products are named " <> apName p <> " (" <> apUnit p <> ")"
+               | (_, Produced{pdStated = p} :| _) <- collisions [(prProduct (pdRef made), made) | made <- own]
+               , not (T.null (T.strip (apName p)))
+               ]
+
+    productChecks :: Int -> AuthoredProduct -> [Text]
+    productChecks n p =
+        case sharedBy (aaProducts a) of
+            Nothing ->
+                ["the product name is empty" | unnamed]
+                    <> ["the product amount is " <> T.pack (show (apAmount p)) <> "; it must be a finite non-zero number" | not (isUsableAmount (apAmount p))]
+                    <> [unitRefusal ctx (apUnit p) <> " for the product" | unknownUnit]
+                    <> unpriced
+                    <> propertyChecks
+            Just _ ->
+                ["the name of " <> called <> " is empty" | unnamed]
+                    <> ["the amount of " <> called <> " is " <> T.pack (show (apAmount p)) <> "; it must be above 0" | not (isUsableAmount (apAmount p) && apAmount p > 0)]
+                    <> [unitRefusal ctx (apUnit p) <> " for " <> called | unknownUnit]
+                    <> unpriced
+                    <> map ((called <> ": ") <>) propertyChecks
+      where
+        unnamed :: Bool
+        unnamed = T.null (T.strip (apName p))
+
+        called :: Text
+        called = productCalled n p
+
+        unknownUnit :: Bool
+        unknownUnit = isNothing (lookupUnit ctx (apUnit p))
+
+        unpriced :: [Text]
+        unpriced = if unknownUnit then [] else fromLeft [] (first pure (pricedPerUnit cfg p))
+
+        -- What the process is shared by is judged with every product at once, unless nothing can be read of it.
+        propertyChecks :: [Text]
+        propertyChecks =
+            concat
+                [ propertyCheck cfg prop value
+                | (prop, value) <- propertiesStated p
+                , sharedBy (aaProducts a) /= Just (By prop) || not (readableProperty prop value)
+                ]
+
+    sharing :: Either [Text] [Text]
+    sharing = case aaProducts a of
+        OneProduct _ -> Right []
+        SharedByShares shared -> judgeShares shared
+        SharedByProperty prop products -> case lackingFor prop products of
+            [] -> Right [apName p <> " has a price of 0: it carries nothing of the process" | prop == Price, p <- toList products, Just price <- [apPrice p], aqAmount price == 0]
+            reasons@(_ : _) -> Left reasons
+
+    lackingFor :: AllocationProperty -> AtLeastTwo AuthoredProduct -> [Text]
+    lackingFor prop products = fromMaybe [] $ do
+        guard (and [readableProperty prop value | p <- toList products, (key, value) <- propertiesStated p, key == prop])
+        made <- traverse (\one -> produced one{spProduct = refusedAside (spProduct one)}) stated
+        let flows = M.fromList [(prProduct (pdRef p), productFlow p) | p <- toList made]
+        pure (undividable cfg (dbUnits (acDb ctx)) flows Block{blWhole = buildActivity a "" (productRows made), blKey = By prop})
+
+    -- An amount or a price per unit already refused stands for one that reads, so nothing is said twice.
+    refusedAside :: AuthoredProduct -> AuthoredProduct
+    refusedAside p = (fromRight p (pricedPerUnit cfg p)){apAmount = if isUsableAmount (apAmount p) && apAmount p > 0 then apAmount p else 1}
+
+    resolveExchange :: AuthoredExchange -> Either [Text] ResolvedExchange
+    resolveExchange ex = case misnamedSupplier =<< providerOf ex of
+        Just why -> Left [why]
+        Nothing -> mapLeft (map ((describeExchange ex <> ": ") <>)) (resolveOne ctx ex)
+
+    misnamedSupplier :: Text -> Maybe Text
+    misnamedSupplier provider = ownProduct provider <|> wholeSupplier ctx provider
+
+    -- The process is not in the database yet, so its own products would only be unknown suppliers.
+    ownProduct :: Text -> Maybe Text
+    ownProduct provider = do
+        _ <- sharedBy (aaProducts a)
+        ref <- parseProcessRef provider
+        p <- find ((== ref) . pdRef) own
+        pure (consumesOwn (apName (pdStated p)))
+
+-- | Why a line cannot take this product of the process it belongs to.
+consumesOwn :: Text -> Text
+consumesOwn product' = "a line consumes " <> product' <> ", which this process makes"
+
+providerOf :: AuthoredExchange -> Maybe Text
+providerOf = \case
+    AuthoredTechInput{atiProvider = provider} -> Just provider
+    AuthoredWasteOutput{awProvider = provider} -> Just provider
+    AuthoredBio{} -> Nothing
+
+{- | The lines of what a process makes: the first product is its reference, and
+the price of each is per unit of the product already.
+-}
+productRows :: NonEmpty Produced -> [Exchange]
+productRows (p :| others) = productRow ReferenceProduct p : map (productRow Coproduct) others
+
+productRow :: TechRole -> Produced -> Exchange
+productRow role made =
+    TechnosphereExchange
+        { techFlowId = prProduct (pdRef made)
+        , techAmount = apAmount p
+        , techUnitId = pdUnit made
+        , techRole = role
+        , -- Self-link, as every loaded database records its
+          -- reference products.
+          techActivityLinkId = Just (prActivity (pdRef made))
+        , techSupplierClaim = ClaimByProduct
+        , techLocation = ""
+        , techComment = Nothing
+        , techPedigree = Nothing
+        , techFormula = Nothing
+        , techShare = (\percent -> ShareDeclared DeclaredShare{dsPercent = percent, dsFormula = Nothing, dsBy = Nothing}) <$> pdShare made
+        , techClassification = M.empty
+        , techProperties =
+            ExchangeProperties
+                { epDryMass = apDryMass p
+                , epWetMass = apWetMass p
+                , epPrice = (\price -> StatedPrice (StatedAmount (aqCurrency price) (aqAmount price))) <$> apPrice p
+                }
+        , techSpread = Nothing
+        }
+  where
+    p :: AuthoredProduct
+    p = pdStated made
+
+productFlow :: Produced -> TechnosphereFlow
+productFlow made =
+    TechnosphereFlow
+        { tfId = prProduct (pdRef made)
+        , tfName = apName (pdStated made)
+        , tfUnitId = pdUnit made
+        , tfSynonyms = M.empty
+        , tfCAS = CasAbsent
+        , tfSubstanceId = Nothing
+        }
+
+-- | The product with its price per unit of the product: 595 EUR per tonne is 0.595 EUR on a product in kilograms.
+pricedPerUnit :: UnitConfig -> AuthoredProduct -> Either Text AuthoredProduct
+pricedPerUnit cfg p = case apPrice p of
+    Nothing -> Right p
+    Just price -> case aqPer price of
+        Nothing -> Right p
+        Just per
+            | sameUnit cfg per (apUnit p) -> Right p{apPrice = Just price{aqPer = Nothing}}
+            | otherwise -> case convertUnit cfg per (apUnit p) 1 of
+                Just units -> Right p{apPrice = Just price{aqAmount = aqAmount price / units, aqPer = Nothing}}
+                Nothing -> Left ("the price of " <> apName p <> " is per " <> per <> ", which does not convert to " <> apUnit p)
+
+propertiesStated :: AuthoredProduct -> [(AllocationProperty, StatedAmount)]
+propertiesStated p =
+    [(Price, StatedAmount (aqCurrency price) (aqAmount price)) | Just price <- [apPrice p]]
+        <> [(WetMass, mass) | Just mass <- [apWetMass p]]
+        <> [(DryMass, mass) | Just mass <- [apDryMass p]]
+
+-- | Whether a stated property can be compared with another at all: a number, and for a price a currency.
+readableProperty :: AllocationProperty -> StatedAmount -> Bool
+readableProperty prop (StatedAmount unit amount) = not (isNaN amount || isInfinite amount) && (prop /= Price || not (T.null (T.strip unit)))
+
+-- | The shares typed for the products: why they cannot be taken, or else what to know of them as typed.
+judgeShares :: AtLeastTwo SharedProduct -> Either [Text] [Text]
+judgeShares shared = case outside of
+    _ : _ -> Left outside
+    []
+        | abs gap > 0.5 + 1e-9 -> Left [total <> "; they must add up to 100 %"]
+        | oneDecimal (abs gap) == "0.0" -> Right []
+        | gap > 0 -> Right [total <> ": " <> oneDecimal gap <> " % of the process goes to no product"]
+        | otherwise -> Right [total <> ": " <> oneDecimal (abs gap) <> " % of the process is counted twice"]
+  where
+    outside :: [Text]
+    outside =
+        [ "the share of " <> apName (shProduct s) <> " is " <> T.pack (show (shPercent s)) <> " %; it must be between 0 and 100"
+        | s <- toList shared
+        , not (shPercent s >= 0 && shPercent s <= 100)
+        ]
+
+    gap :: Double
+    gap = 100 - sum (fmap shPercent shared)
+
+    total :: Text
+    total = "the shares add up to " <> oneDecimal (sum (fmap shPercent shared)) <> " %"
+
+oneDecimal :: Double -> Text
+oneDecimal x = T.pack (showFFloat (Just 1) x "")
 
 buildActivity :: AuthoredActivity -> Text -> [Exchange] -> Activity
 buildActivity a unitLabel exchangeList =
@@ -504,6 +848,149 @@ buildActivity a unitLabel exchangeList =
             , activityEdition = noEdition
             , activityQuality = noQualityRating
             }
+
+-- ---------------------------------------------------------------------------
+-- Giving a process other products
+-- ---------------------------------------------------------------------------
+
+-- | A process given other products, and what it made before.
+data NewProducts = NewProducts
+    { npInsert :: !ResolvedInsert
+    , npWritten :: !(NonEmpty ProcessRef)
+    -- ^ The identity of each product, in the order stated.
+    , npStated :: !AuthoredProducts
+    -- ^ What it makes now, with the prices and the masses it held where none was stated: a replay needs no other.
+    , npBefore :: !AuthoredProducts
+    , npWarnings :: ![Text]
+    }
+
+{- | Give a process written here other products, or another way to share it: its
+lines and its texts stay. A price or a mass left out stays as the process holds
+it, a share left out is refused. The identities are the ones a journal recorded
+for these products, if any. Prices come out per unit of the product.
+-}
+withProducts :: AuthorContext -> Maybe (NonEmpty ProcessRef) -> Row -> AuthoredProducts -> Either [Text] NewProducts
+withProducts given recorded named stated = do
+    row <- first pure (editTarget (acDb given) named [])
+    first pure (takesProducts (acDb given) row stated)
+    before <- first pure (productsMade (acDb given) row)
+    let act = rowActivity row
+        authored =
+            AuthoredActivity
+                { aaName = activityName act
+                , aaLocation = activityLocation act
+                , aaDescription = []
+                , aaProducts = stated
+                , aaExchanges = []
+                , aaEntries = []
+                }
+        ctx = withStatedUnits (unitsStated authored) given
+        completed = authored{aaProducts = mapProducts (heldBy ctx authored act) stated}
+    (minted, warnings) <- validateOne ctx (WithIdentity completed recorded)
+    let insert = miInsert minted
+        made = mapRow (\new -> act{activityUnit = activityUnit new, activityLines = packExchanges (productLines new <> filter (not . exchangeIsProductOutput) (exchanges act))}) (riRow insert)
+        flows = M.fromList [(tfId flow, flow) | flow <- riNewTechFlows insert]
+    case stillConsumed (acDb given) row made of
+        [] -> pure ()
+        reasons@(_ : _) -> Left reasons
+    now <- first pure (productsMade (acDb ctx){dbTechFlows = M.union flows (dbTechFlows (acDb ctx))} made)
+    pure NewProducts{npInsert = insert{riRow = made}, npWritten = miProducts minted, npStated = now, npBefore = before, npWarnings = warnings}
+  where
+    -- A product is the one the process makes when it is the same flow, whatever spelling of its unit is stated.
+    heldBy :: AuthorContext -> AuthoredActivity -> Activity -> AuthoredProduct -> AuthoredProduct
+    heldBy ctx authored act p = fromMaybe p $ do
+        (_, label) <- lookupUnit ctx (apUnit p)
+        line <- find ((== prProduct (identityOf ctx authored recorded p label)) . exchangeFlowId) (productLines act)
+        let held = productOnLine (acDb ctx) line
+        pure p{apPrice = apPrice p <|> apPrice held, apWetMass = apWetMass p <|> apWetMass held, apDryMass = apDryMass p <|> apDryMass held}
+
+-- | Whether a process can be given these products at all, whatever they are.
+takesProducts :: Database -> Row -> AuthoredProducts -> Either Text ()
+takesProducts db row stated = do
+    unless (any (`writtenHere` act) (rowProducts row)) $
+        Left (activityName act <> " comes from a file: only a process written here can be given other products.")
+    case (row, sharedBy stated) of
+        (ProcessRow _ _, Nothing) -> Left (activityName act <> " makes one product, whose name, amount and unit are final.")
+        (ProcessRow _ _, Just _) -> pure ()
+        (WholeRow _ _, _) -> pure ()
+    when (alike > 1) $
+        Left (processName act <> " is written as " <> T.pack (show alike) <> " processes, each with its own lines: " <> leavingOne)
+    when (not (M.null (activityParameters act)) || any (isJust . exchangeFormula) (nonPlainExchanges act)) $
+        Left (activityName act <> " has formulas or parameters, which a process of several products does not take: remove them first.")
+    case [exchangeFlowId ex | ex <- nonPlainExchanges act, consumes (rowActivityId row) ex] of
+        [] -> pure ()
+        own : _ -> Left (consumesOwn (productName (dbTechFlows db) own))
+  where
+    act :: Activity
+    act = rowActivity row
+
+    alike :: Int
+    alike = length (filter ((== rowActivityId row) . rowActivityId) (rowsOf (writtenOf db)))
+
+    leavingOne :: Text
+    leavingOne
+        | alike == 2 = "delete one before giving the other several products."
+        | otherwise = "delete all but one before giving it several products."
+
+{- | Why the products a process no longer makes cannot go: something consumes
+them. One whose amount changes sign goes too, since what a treatment took would
+become what a process supplies.
+-}
+stillConsumed :: Database -> Row -> Row -> [Text]
+stillConsumed db before after =
+    [ told one more (productName (dbTechFlows db) gone)
+    | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
+    , one : more <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
+    ]
+  where
+    stays :: Exchange -> Bool
+    stays line = or [exchangeFlowId new == exchangeFlowId line && signum (exchangeAmount new) == signum (exchangeAmount line) | new <- productLines (rowActivity after)]
+
+    others :: [Row]
+    others = filter ((/= rowActivityId before) . rowActivityId) (rowsOf (writtenOf db))
+
+    takes :: UUID -> Exchange -> Bool
+    takes product' ex = exchangeFlowId ex == product' && consumes (rowActivityId before) ex
+
+    told :: Text -> [Text] -> Text -> Text
+    told one more product' = case more of
+        [] -> one <> " still consumes " <> product' <> ": give it another supplier first."
+        _ : _ -> listed (one : more) <> " still consume " <> product' <> ": give them another supplier first."
+
+-- | Whether a line names this process as what supplies it, or treats it.
+consumes :: UUID -> Exchange -> Bool
+consumes activity ex = not (exchangeIsProductOutput ex) && exchangeActivityLinkId ex == Just activity
+
+-- | What a process makes and what shares it, as its author would state it, prices per unit of the product.
+productsMade :: Database -> Row -> Either Text AuthoredProducts
+productsMade db row = case row of
+    ProcessRow _ act -> authoredProducts Nothing (map unshared (productLines act))
+    WholeRow _ Block{blWhole = act, blKey = key} -> authoredProducts (Just key) $ case key of
+        ByShares -> [StatedProduct (productOnLine db line) (dsPercent <$> exchangeDeclaredShare line) | line <- productLines act]
+        By _ -> map unshared (productLines act)
+  where
+    unshared :: Exchange -> StatedProduct
+    unshared line = StatedProduct (productOnLine db line) Nothing
+
+productOnLine :: Database -> Exchange -> AuthoredProduct
+productOnLine db line =
+    AuthoredProduct
+        { apName = productName (dbTechFlows db) (exchangeFlowId line)
+        , apAmount = exchangeAmount line
+        , apUnit = getUnitNameForExchange (dbUnits db) line
+        , apPrice = case epPrice properties of
+            Just (StatedPrice (StatedAmount currency amount)) -> Just (AuthoredPrice amount currency Nothing)
+            Just (DeducedFromShare _) -> Nothing
+            Nothing -> Nothing
+        , apWetMass = epWetMass properties
+        , apDryMass = epDryMass properties
+        }
+  where
+    properties :: ExchangeProperties
+    properties = exchangeProperties line
+
+productLines :: Activity -> [Exchange]
+productLines = filter exchangeIsProductOutput . nonPlainExchanges
 
 {- | How a complaint names the line it is about. What an author can act on is
 which supplier or which flow, not a position in a list – an API caller may not
@@ -731,6 +1218,11 @@ data ActivityText
 file or divided from a parent: its activity half is the one its name and
 location mint ('authoredActivityUUID'). An authored activity cannot be renamed
 in place ('retextsAuthoredIdentity'), so the two never drift apart.
+
+Two processes pass for written here without being so, since both keep an
+identifier minted here: one written in a parent, which its child inherits, and
+one read back from a file that kept its identifiers. Changing either leaves the
+parent or the file as it is.
 -}
 writtenHere :: ProcessRef -> Activity -> Bool
 writtenHere key act = prActivity key == authoredActivityUUID (activityName act) (activityLocation act)
@@ -754,6 +1246,84 @@ retextsAuthoredIdentity key act edits
         SetText (ActivityName _) -> True
         SetText (ActivityLocation _) -> True
         _ -> False
+
+-- | What of a process an edit corrects, as a process of several products tells them apart.
+data Corrects
+    = -- | A line or a product, with the supplier the edit names.
+      ItsLines (Maybe Text)
+    | ItsFormulas
+    | ItsIdentity
+    | ItsTexts
+
+corrects :: ExchangeEdit -> Corrects
+corrects = \case
+    RemoveExchange _ -> ItsLines Nothing
+    SetAmount{} -> ItsLines Nothing
+    AddExchange line _ -> ItsLines (providerOf line)
+    SetProperty{} -> ItsLines Nothing
+    SetSupplier _ provider -> ItsLines (Just provider)
+    SetComment _ _ -> ItsLines Nothing
+    SetFormula _ _ -> ItsFormulas
+    SetParameter _ _ -> ItsFormulas
+    RemoveParameter _ -> ItsFormulas
+    SetText (ActivityName _) -> ItsIdentity
+    SetText (ActivityLocation _) -> ItsIdentity
+    SetText (ActivityDescription _) -> ItsTexts
+    SetText (ActivityStates _) -> ItsTexts
+
+{- | The process these edits act on, or why they cannot be made. The processes
+of the products are divided from the whole process, so only the whole is
+corrected: a text sent to one product is a text of the whole, an amount sent to
+one is refused. The live edit and its replay both ask this, so they cannot
+disagree.
+-}
+editTarget :: Database -> Row -> [ExchangeEdit] -> Either Text Row
+editTarget db named edits = maybe (Right named) ofWhole (M.lookup activity (dbBlocks db))
+  where
+    activity :: UUID
+    activity = rowActivityId named
+
+    ofWhole :: Block -> Either Text Row
+    ofWhole block = maybe (Right (WholeRow activity block)) Left (oneProductOf block <|> formulaIn block <|> renamed block <|> ownSupplier block)
+
+    oneProductOf :: Block -> Maybe Text
+    oneProductOf block = case named of
+        WholeRow _ _ -> Nothing
+        ProcessRow ref divided -> listToMaybe [onlyWhole block ref divided | ItsLines _ <- map corrects edits]
+
+    onlyWhole :: Block -> ProcessRef -> Activity -> Text
+    onlyWhole block ref divided =
+        capitalised (productName (dbTechFlows db) (prProduct ref))
+            <> " is one of the "
+            <> howMany block
+            <> " products of "
+            <> activityName (blWhole block)
+            <> ". Its amounts are "
+            <> maybe "a part" (\share -> oneDecimal (dsPercent share) <> " %") (activityReferenceShare divided)
+            <> " of the whole process: correct the whole process, "
+            <> UUID.toText activity
+            <> "."
+
+    formulaIn, renamed, ownSupplier :: Block -> Maybe Text
+    formulaIn block =
+        listToMaybe
+            [ activityName (blWhole block) <> " makes " <> howMany block <> " products: a process of several products takes no formula and no parameter, write its amounts."
+            | ItsFormulas <- map corrects edits
+            ]
+    renamed block = listToMaybe ["The name and the place of " <> activityName (blWhole block) <> " are final: they make its identity." | ItsIdentity <- map corrects edits]
+    ownSupplier block =
+        listToMaybe
+            [ consumesOwn (productName (dbTechFlows db) (prProduct ref))
+            | ItsLines (Just provider) <- map corrects edits
+            , Just ref <- [parseProcessRef provider]
+            , ref `elem` blockProducts activity block
+            ]
+
+    howMany :: Block -> Text
+    howMany = T.pack . show . length . blockProducts activity
+
+capitalised :: Text -> Text
+capitalised t = T.toUpper (T.take 1 t) <> T.drop 1 t
 
 {- | An edited activity, and what it took to get there.
 
@@ -1692,6 +2262,18 @@ supplierUnitOf db act
     produced = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
     anyRef = refUnitOf db act exchangeIsReference
 
+{- | Whether a line naming this process as its supplier hands it a waste to
+treat: it takes the waste in, or is written as giving out minus the waste.
+-}
+treatsWaste :: Database -> Activity -> Bool
+treatsWaste db act = case supplierUnitOf db act of
+    TreatedIn _ -> True
+    ProducedIn _ -> any givenOutNegative (nonPlainExchanges act)
+    NoReferenceUnit -> False
+  where
+    givenOutNegative :: Exchange -> Bool
+    givenOutNegative ex = exchangeIsReference ex && not (exchangeIsInput ex) && referenceSignOf (exchangeAmount ex) == NegativeReference
+
 {- | Where a resolved provider lives, and what a foreign one obliges the edited
 database to adopt.
 
@@ -1708,7 +2290,7 @@ data SupplierHome
 resolveSupplier :: AuthorContext -> Text -> Either Text Supplier
 resolveSupplier ctx provider =
     case mapMaybe inDatabase (zip (OwnDatabase : repeat foreign') (acDb ctx : acDeps ctx)) of
-        [] -> Left ("unknown supplier \"" <> provider <> "\"")
+        [] -> Left (fromMaybe ("unknown supplier \"" <> provider <> "\"") (wholeSupplier ctx provider))
         (sup : _) -> Right sup
   where
     -- The first database in the list is the one being written, and the rest
@@ -1734,6 +2316,22 @@ resolveSupplier ctx provider =
     declaredFlow db flowId = do
         flow <- M.lookup flowId (dbTechFlows db)
         pure (flow, unitNameOf (dbUnits db) (tfUnitId flow))
+
+-- | Why an identifier naming a whole process supplies nothing: a line consumes one of its products.
+wholeSupplier :: AuthorContext -> Text -> Maybe Text
+wholeSupplier ctx provider = case listToMaybe [(db, row) | db <- contextDbs ctx, Just row <- [resolveRow db provider]] of
+    Nothing -> Nothing
+    Just (_, ProcessRow _ _) -> Nothing
+    Just (db, WholeRow activity block) ->
+        let products = blockProducts activity block
+         in Just $
+                provider
+                    <> " is "
+                    <> activityName (blWhole block)
+                    <> ", which makes "
+                    <> T.pack (show (length products))
+                    <> " products: name one as the supplier: "
+                    <> productsNamed (dbTechFlows db) products
 
 {- | The product flow the edited database has to gain before this exchange can
 be linked, if any.
@@ -1853,7 +2451,7 @@ resolveProcess db queryText = case parseProcessRef queryText of
     Nothing -> UUID.fromText queryText >>= findProcessIdByActivityUUID db
 
 refUnitOf :: Database -> Activity -> (Exchange -> Bool) -> Text
-refUnitOf db act keep = case filter keep (exchanges act) of
+refUnitOf db act keep = case filter keep (nonPlainExchanges act) of
     (ex : _) -> getUnitNameForExchange (dbUnits db) ex
     [] -> ""
 
@@ -2013,24 +2611,24 @@ withStatedUnits stated given = foldl' record given stated
              in ctx{acDb = db{dbUnits = M.insert (unitId minted) minted (dbUnits db)}}
         | otherwise = ctx
 
-{- | The identity of an authored activity whose product unit resolved to the row
-named @label@.
+{- | The identity of a product of an authored activity, its unit resolved to the
+row named @label@.
 
 Each spelling of that unit, in the table or among the database's rows, mints
-an identity the activity may already have: the recorded one when it is among
+an identity the product may already have: a recorded one when it is among
 them, else one the database already holds, so a process restated under
 another spelling of its unit is the process already there, else the one the
 row's own name mints.
 -}
-identityOf :: AuthorContext -> AuthoredActivity -> Maybe ProcessRef -> Text -> ProcessRef
-identityOf ctx a recorded label =
-    fromMaybe (keyFor label) (mfilter (`elem` possible) recorded <|> find held possible)
+identityOf :: AuthorContext -> AuthoredActivity -> Maybe (NonEmpty ProcessRef) -> AuthoredProduct -> Text -> ProcessRef
+identityOf ctx a recorded p label =
+    fromMaybe (keyFor label) (find (`elem` possible) (maybe [] toList recorded) <|> find held possible)
   where
     cfg :: UnitConfig
     cfg = acUnitConfig ctx
 
     keyFor :: Text -> ProcessRef
-    keyFor unit = ProcessRef (authoredActivityUUID (aaName a) (aaLocation a)) (authoredProductUUID (aaProductName a) unit)
+    keyFor unit = ProcessRef (authoredActivityUUID (aaName a) (aaLocation a)) (authoredProductUUID (apName p) unit)
 
     possible :: [ProcessRef]
     possible = map keyFor (nub (label : filter (sameUnit cfg label) spellings))
@@ -2039,16 +2637,16 @@ identityOf ctx a recorded label =
     spellings = M.keys (ucUnits cfg) <> [key | u <- M.elems (dbUnits (acDb ctx)), key <- [unitName u, unitSymbol u], not (T.null (T.strip key))]
 
     held :: ProcessRef -> Bool
-    held key = M.member (prActivity key, prProduct key) (dbProcessIdLookup (acDb ctx))
+    held key = M.member (productKey key) (dbProcessIdLookup (acDb ctx))
 
 -- | A unit row an author's statement brings in, keyed on the table's spelling of it.
 mintedUnit :: Text -> Unit
 mintedUnit spelling =
     Unit{unitId = mintAuthored ["unit", spelling], unitName = spelling, unitSymbol = spelling, unitComment = ""}
 
--- | Every unit a stated activity names: its product's, then its lines'.
+-- | Every unit a stated activity names: its products', then its lines'.
 unitsStated :: AuthoredActivity -> [Text]
-unitsStated a = aaProductUnit a : mapMaybe (unitOfLine . alExchange) (aaExchanges a)
+unitsStated a = map apUnit (toList (productsOf (aaProducts a))) <> mapMaybe (unitOfLine . alExchange) (aaExchanges a)
 
 -- | Every unit the lines a batch of edits adds name, in order.
 unitsAdded :: [ExchangeEdit] -> [Text]

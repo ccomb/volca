@@ -110,6 +110,7 @@ buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdb
                         , dbParameters = parameters
                         , dbProductSystems = productSystems
                         , dbReferenceConvention = referenceConvention
+                        , dbBlocks = M.empty
                         , dbSynonymDB = Nothing
                         , dbFlowsByName = FlowsByName M.empty
                         , dbFlowsByCAS = FlowsByCAS M.empty

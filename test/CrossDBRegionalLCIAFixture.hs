@@ -165,6 +165,7 @@ mkDB offset locs bioTriples =
             , dbBM25Index = Nothing
             , dbProductSystems = []
             , dbReferenceConvention = SignedReferences
+            , dbBlocks = M.empty
             }
 
 {- | Add a 'CrossDBLink' from the first activity of @consumerDb@ to the

@@ -25,9 +25,10 @@ What that has to get right is checked here:
 module DeriveSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Control.Monad (void)
+import Control.Monad (forM_, void)
 import Data.Aeson (Value (..), encode)
 import qualified Data.Aeson.KeyMap as KM
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (fromLeft, isRight)
@@ -48,9 +49,9 @@ import Test.Hspec
 import API.MCP (callTool, noRequestId)
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), defaultConfig)
 import Data.Foldable (toList)
-import Database.Author (ExchangeEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), FlowRef (..))
 import Database.Child (childOf)
-import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), SpareChoice (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges)
+import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), EditReport (..), SpareChoice (..), WriteVerb (..), copyDatabase, databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges, refusalMessage, setProducts, writeActivities)
 import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
@@ -75,12 +76,15 @@ import TestHelpers (heldOpen, modelDividingBy, withScratchDataDir, withinToleran
 import Types (
     Activity (..),
     AllocationProperty (..),
+    BioDirection (..),
+    Compartment (..),
     Database (..),
     Exchange (..),
     ExchangeFormula (..),
     FileReading (..),
     GeographyPolicy (..),
     Licence (..),
+    Medium (..),
     Modification (..),
     Parameter (..),
     ParameterDefinition (..),
@@ -95,6 +99,8 @@ import Types (
     exchangeIsProductOutput,
     exchangeIsReference,
     exchanges,
+    findProcessId,
+    getActivity,
     packExchanges,
     processRefText,
     toSimpleDatabase,
@@ -102,6 +108,7 @@ import Types (
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
+import WholeProcessFixture (madeHere, perKilogram, sameProcesses, sugarMade, threeMade, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
@@ -115,6 +122,31 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
             -- the cheese. 1 kg of cheese beside 3 kg of whey is 25 / 75, and
             -- the whole inventory follows the property that divided the block.
             milkAmounts db `shouldSatisfy` near [2.5, 7.5]
+
+    it "is written over files that state their shares, and is there after a restart" $
+        withSource farmCSV $ \manager -> do
+            _ <- loadedDb manager source
+            copied <- copyDatabase manager source "dairy-mine"
+            void copied `shouldBe` Right ()
+            writeEmittingFactory manager "dairy-mine"
+            db <- loadedDb manager "dairy-mine"
+            -- The file's 51 and 49 of the milk, beside the prices of the factory.
+            inputOf "Cow milk" db `shouldSatisfy` near [5.1, 4.9]
+            factoryEmissions db `shouldSatisfy` near pricedShares
+            rebooted <- initDatabaseManager defaultConfig NoCache
+            loadedDb rebooted "dairy-mine" >>= sameProcesses db
+
+    it "is not deleted by its bare identifier when a file brought it in as several processes" $
+        withSource farmCSV $ \manager -> do
+            _ <- loadedDb manager source
+            copied <- copyDatabase manager source "dairy-mine"
+            void copied `shouldBe` Right ()
+            db <- loadedDb manager "dairy-mine"
+            let made = M.fromListWith (+) [(activity, 1 :: Int) | (activity, _) <- V.toList (dbProcessIdTable db)]
+                several = [UUID.toText activity | (activity, count) <- M.toList made, count > 1]
+            several `shouldNotBe` []
+            forM_ several $ \activity ->
+                (void <$> deleteActivitiesInDB manager "dairy-mine" noOrigin (deleteIds [activity])) `shouldReturn` Left ("Unknown process id: " <> activity)
 
     it "names the blocks a property could not divide, and registers nothing" $
         withSource farmCSV $ \manager -> do
@@ -328,6 +360,36 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 -- The child would keep the old shares until loaded again.
                 edited <- editExchanges manager parentName noOrigin nothingStated (dairyActivity parent) [SetProperty Price cheese (Just (StatedAmount "EUR" 4))]
                 isRight edited `shouldBe` False
+
+        it "gives other products to a process its parent wrote, the parent untouched, and still does after a restart" $
+            withParent $ \manager -> do
+                written <- writeActivities manager parentName noOrigin nothingStated CreateActivities [writtenFactory (OneProduct (perKilogram sugarMade))]
+                first refusalMessage (void written) `shouldBe` Right ()
+                parent <- loadedDb manager parentName
+                _ <- deriveChild manager
+                given <- setProducts manager childName noOrigin nothingStated writtenKey (SharedByProperty Price (perKilogram <$> threeMade))
+                erProducts <$> first refusalMessage given `shouldBe` Right (map (processRefText . madeHere) ["white sugar", "molasses", "dried pulp"])
+                loadedDb manager parentName >>= sameProcesses parent
+                child <- loadedDb manager childName
+                rebooted <- initDatabaseManager defaultConfig NoCache
+                loadedDb rebooted childName >>= sameProcesses child
+                loadedDb rebooted parentName >>= sameProcesses parent
+
+        it "is written in a child divided by a system model, under its own key" $
+            withParent $ \manager -> do
+                parent <- loadedDb manager parentName
+                let (cheese, whey) = dairyProducts parent
+                    dried flow amount = SetProperty DryMass flow (Just (StatedAmount "kg" amount))
+                edited <- editExchanges manager parentName noOrigin nothingStated (dairyActivity parent) [dried cheese 0.6, dried whey 0.065]
+                isRight edited `shouldBe` True
+                _ <- either (fail . show) pure =<< deriveDatabase manager parentName childName (AsChild (modelDividingBy DryMass))
+                writeEmittingFactory manager childName
+                child <- loadedDb manager childName
+                -- 1 kg at 0.6 kg dry beside 3 kg at 0.065, where the factory's products state no dry mass.
+                inputOf "Cow milk" child `shouldSatisfy` near [6 / 0.795, 1.95 / 0.795]
+                factoryEmissions child `shouldSatisfy` near pricedShares
+                rebooted <- initDatabaseManager defaultConfig NoCache
+                loadedDb rebooted childName >>= sameProcesses child
 
         it "follows a price edited on the parent, and still does after a restart" $
             withParent $ \manager -> do
@@ -575,6 +637,31 @@ withParent k = withSource farmCSV $ \manager -> do
 
 deriveChild :: DatabaseManager -> IO Database
 deriveChild manager = either (fail . show) (pure . ldDatabase . fst) =<< deriveDatabase manager parentName childName (AsChild (modelDividingBy Price))
+
+-- | Write the factory in this database, shared by price and emitting 1 kg.
+writeEmittingFactory :: DatabaseManager -> Text -> IO ()
+writeEmittingFactory manager name = do
+    written <- writeActivities manager name noOrigin nothingStated CreateActivities [(writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))){aaExchanges = [emitted]}]
+    first refusalMessage (void written) `shouldBe` Right ()
+  where
+    emitted :: AuthoredLine
+    emitted = AuthoredLine (AuthoredBio (FlowByName "Carbon dioxide, fossil" (Compartment Air Nothing) "kg") Emission 1 Nothing Nothing Nothing) FromCall
+
+-- | What the processes of the sugar, the molasses and the pulp of the factory emit, in this order.
+factoryEmissions :: Database -> [Double]
+factoryEmissions db =
+    [ exchangeAmount ex
+    | ProcessRef activity product' <- map madeHere ["white sugar", "molasses", "dried pulp"]
+    , Just act <- [getActivity db =<< findProcessId db activity product']
+    , ex@BiosphereExchange{} <- exchanges act
+    ]
+
+-- | 86.01, 6.66 and 7.33 %: each amount at its price, over the three together.
+pricedShares :: [Double]
+pricedShares = map (/ sum values) values
+  where
+    values :: [Double]
+    values = [1 * 595, 0.253 * 182, 0.373 * 136]
 
 -- | The child divided by the model the text of a file describes.
 deriveWith :: DatabaseManager -> Text -> IO Database

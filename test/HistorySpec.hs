@@ -2,6 +2,7 @@
 
 module HistorySpec (spec) where
 
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -10,12 +11,13 @@ import Test.Hspec
 
 import Data.JournalFile (Author (..), Channel (..), Entry (..), sourceFrom)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
-import Database.Author (ActivityText (..), AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), ExchangeEdit (..), ExchangeSelector (..), SpreadEdit (..))
+import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), SharedProduct (..), SpreadEdit (..), oneProduct)
 import Database.History
-import Database.Journal (Change (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), Refiling (..), Stated (..), noteFrom, nothingStated)
+import Database.Journal (Change (..), CreatedProcess (..), EditLine (..), FlowLine (..), JournalEvent, JournalOp (..), ParameterLine (..), Prior (..), ProductsChange (..), Refiling (..), Stated (..), noteFrom, nothingStated)
 import SubstanceRegistry (Cas (..), readCas, validCas)
-import TestHelpers (modelDividingBy)
+import TestHelpers (createdAs, modelDividingBy)
 import Types (AllocationProperty (..), NamedSubcompartment (..), Parameter (..), ParameterDefinition (..), Reading (..), Release (..), StatedAmount (..), Uncertainty (..))
+import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sugarMade, threeMade, writtenFactory)
 
 bread :: AuthoredActivity
 bread =
@@ -23,9 +25,7 @@ bread =
         { aaName = "bread"
         , aaLocation = "FR"
         , aaDescription = []
-        , aaProductName = "bread"
-        , aaProductAmount = 1
-        , aaProductUnit = "kg"
+        , aaProducts = oneProduct "bread" 1 "kg"
         , aaExchanges = []
         , aaEntries = []
         }
@@ -40,7 +40,7 @@ history :: [HistoryLine]
 history =
     describeJournal
         (namerFor Nothing)
-        [ Entry "2026-10-01" Nothing Nothing (Change nothingStated (Created [bread] ["a_b"]))
+        [ Entry "2026-10-01" Nothing Nothing (Change nothingStated (Created [createdAs "a_b" bread]))
         , Entry "2026-10-02" (Just (Author "acc-1" "ana")) Nothing (Change (Stated (noteFrom "Measured on site") Nothing) (Edited "a_b" [EditLine (SetAmount (SelectBiosphere flowId) 3 FromCall KeepSpread) 1 (Prior [1.2]), EditLine (RemoveExchange (SelectInput "c_d")) 1 PriorUnknown, EditLine (SetProperty Price flowId (Just (StatedAmount "EUR2005" 0.42))) 1 (Prior []), EditLine (SetProperty Price flowId Nothing) 1 (Prior [])]))
         , Entry "2026-10-03" Nothing Nothing (Change nothingStated (ParametersEdited [ParameterLine "distance" (Just (value 90)) (Prior (Just (value 120))), ParameterLine "new" (Just (value 1)) (Prior Nothing)]))
         , Entry "2026-10-04" Nothing Nothing (Change nothingStated (Deleted ["a_b"]))
@@ -57,6 +57,51 @@ reportOf events =
 
 spec :: Spec
 spec = describe "Database.History" $ do
+    it "says what it makes and how it is shared" $ do
+        let created = CreatedProcess{cdActivity = writtenFactory (SharedByProperty Price threeMade), cdWritten = "f_s" :| ["f_m", "f_p"]}
+        concatMap hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [created]))])
+            `shouldBe` ["Sugar factory (FR), which makes white sugar, molasses and dried pulp, shared by price"]
+
+    describe "the products of a process given anew" $ do
+        let told before after = map (\line -> (hlSummary line, hlDetails line)) (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (ProductsSet ProductsChange{pcProcess = "f", pcProducts = after, pcWritten = "f_s" :| [], pcBefore = before}))])
+            sugar = perKilogram sugarMade
+            syrup = perKilogram molassesMade
+            pulp = perKilogram pulpMade
+            changed = "Changed the products of \"f\""
+
+        it "says what it is shared by now, what it makes and no longer makes, and the amounts that change" $
+            told (SharedByProperty Price (AtLeastTwo sugar{apAmount = 0.9} syrup [])) (SharedByProperty WetMass (AtLeastTwo sugar pulp []))
+                `shouldBe` [(changed, ["shared by wet mass, was by price", "now makes dried pulp", "no longer makes molasses", "white sugar: 1.0 kg, was 0.9 kg"])]
+
+        it "says from one product to three, and back" $ do
+            told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar syrup [pulp]))
+                `shouldBe` [(changed, ["shared by price", "now makes molasses", "now makes dried pulp"])]
+            told (SharedByProperty Price (AtLeastTwo sugar syrup [pulp])) (OneProduct sugar)
+                `shouldBe` [(changed, ["no longer shared by price", "no longer makes molasses", "no longer makes dried pulp"])]
+
+        it "says a price, a mass or a share that alone changes, in the words of an edit of a price" $ do
+            let dearer = sugar{apPrice = Just (AuthoredPrice 0.7 "EUR" Nothing)}
+                dried p = p{apDryMass = Just (StatedAmount "kg" 0.99)}
+                shares a b = SharedByShares (AtLeastTwo (SharedProduct sugar a) (SharedProduct syrup b) [])
+            told (SharedByProperty Price (AtLeastTwo sugar syrup [])) (SharedByProperty Price (AtLeastTwo dearer (dried syrup) []))
+                `shouldBe` [(changed, ["Product \"white sugar\": price set to 0.7 EUR", "Product \"molasses\": dry mass set to 0.99 kg"])]
+            told (shares 70 30) (shares 60 40)
+                `shouldBe` [(changed, ["Product \"white sugar\": share set to 60.0 %", "Product \"molasses\": share set to 40.0 %"])]
+
+        it "says the new order last, when the products kept are not in the order they were in" $ do
+            let dearer = pulp{apPrice = Just (AuthoredPrice 0.2 "EUR" Nothing)}
+                byPrice a b others = SharedByProperty Price (AtLeastTwo a b others)
+            told (byPrice sugar syrup [pulp]) (byPrice syrup sugar [pulp])
+                `shouldBe` [(changed, ["products now in the order molasses, white sugar, dried pulp"])]
+            told (byPrice sugar syrup [pulp]) (byPrice syrup sugar [dearer])
+                `shouldBe` [(changed, ["Product \"dried pulp\": price set to 0.2 EUR", "products now in the order molasses, white sugar, dried pulp"])]
+            told (byPrice sugar syrup []) (byPrice pulp sugar [syrup])
+                `shouldBe` [(changed, ["now makes dried pulp"])]
+
+        it "tells apart one product stated in another unit" $
+            told (OneProduct sugar) (SharedByProperty Price (AtLeastTwo sugar{apUnit = "t"} syrup []))
+                `shouldBe` [(changed, ["shared by price", "now makes white sugar (t)", "now makes molasses", "no longer makes white sugar (kg)"])]
+
     it "says a database written from an empty one modifies no original" $ do
         let report = changesReport Provenance{pvDatabase = "duvet", pvOriginal = Nothing, pvReallocated = Nothing} (Carried Nothing (Journal "duvet" []))
         take 3 (T.lines report) `shouldBe` ["# Changes to duvet", "", "Written in Volca from an empty database, change by change."]
@@ -131,7 +176,7 @@ spec = describe "Database.History" $ do
     it "lists the lines of a created process whose amount the person typed, and only those" $ do
         let flour = AuthoredLine (AuthoredTechInput "c_d" 0.42 Nothing Nothing Nothing) TypedByPerson
             water = AuthoredLine (AuthoredTechInput "e_f" 0.6 Nothing Nothing Nothing) FromCall
-        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [bread{aaExchanges = [flour, water]}] ["a_b"]))])
+        map hlDetails (describeJournal (namerFor Nothing) [Entry "t" Nothing Nothing (Change nothingStated (Created [createdAs "a_b" bread{aaExchanges = [flour, water]}]))])
             `shouldBe` [["\"bread\" (FR), a_b", "\"bread\" (FR): input from \"c_d\", 0.42 (typed by the user)"]]
 
     it "reports each change with who made it when known, and its reason or that it was given none" $ do

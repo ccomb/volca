@@ -115,6 +115,7 @@ from .types import (
     FormulaLanguage,
     ParameterValue,
     PathResult,
+    Product,
     Preset,
     PrimaryProfile,
     ReducedModel,
@@ -1321,7 +1322,9 @@ class Client:
 
         ``ids`` names the selection verbatim instead of filtering; the filter
         arguments (and ``exact``) and the exclusions must then stay unset: the
-        modes are exclusive, mirroring the engine.
+        modes are exclusive, mirroring the engine. A process of several
+        products written in Volca goes whole, by its activity id alone or by
+        the ids of its products together.
 
         Needs an engine speaking wire revision 114 (>= v0.19.0): an older one
         drops the ``spare`` key it does not know, so a delete meant to spare
@@ -1402,8 +1405,8 @@ class Client:
         """Write new activities into a database that can hold them.
 
         Each activity's ``process_id`` is minted by the engine from its name,
-        its location, and its product name and unit (you do not choose it),
-        and comes back in ``written``. Writing the same activity twice is therefore
+        its location, and the name and unit of its product (you do not choose
+        it), and comes back in ``written``. Writing the same activity twice is therefore
         a conflict, not a second row; use :meth:`replace_activity` to correct
         one that is already there.
 
@@ -1415,7 +1418,12 @@ class Client:
         every complaint at once and writes nothing, so a ten-line inventory is
         fixed in one round trip.
 
-        Returns ``{"written": [process_id], "transient": bool, "warnings": [...]}``.
+        Returns ``{"written": [process_id], "wholeProcesses": [...],
+        "transient": bool, "warnings": [...]}``. A process of several products
+        is kept whole and read as one process per product: ``written`` lists
+        each of them, and ``wholeProcesses`` says which come together, as
+        ``{"processId": ..., "products": [process_id]}`` whose ``processId``
+        is what reads and corrects the whole (wire revision 167).
         ``transient`` is true when the edit lives in memory only; ``warnings``
         carries what the engine wants you to know but would not refuse over
         (a brand-new biosphere flow no method characterizes yet, for one).
@@ -1523,19 +1531,24 @@ class Client:
         coproducts anyway. Here you name only the lines that change, and
         everything else stays as it was.
 
+        The lines of a process of several products are corrected on the whole,
+        named by its bare identifier, as :attr:`ActivityDetail.whole_process`
+        gives it.
+
         Only the inventory side is addressable. The reference product and any
         coproduct carry the activity's identity and its allocation, so no
-        selector reaches them. Their price alone can change: ``set_prices``
+        selector reaches them: :meth:`set_products` changes what a process
+        makes. Their price alone can change here: ``set_prices``
         names each product by its flow id, and ``pricesSet`` counts the
-        products priced. A price is what the ``"price"`` allocation key of
-        :meth:`derive_database` divides a process of several products by.
-        Needs wire revision 84. Their dry mass too: ``set_dry_masses`` states
-        it per unit of each product, and ``dryMassesSet`` counts the products
-        reached; it is what a ``"dry mass"`` exception of a system model
-        divides by. Needs wire revision 87. Their wet mass too:
+        products priced. A price is what a process is shared by when its author
+        or :meth:`derive_database` shares it by ``"price"``. Needs wire
+        revision 84. Their dry mass too: ``set_dry_masses`` states it per unit
+        of each product, and ``dryMassesSet`` counts the products reached; it is
+        what a process is shared by when its author or a system model shares it
+        by ``"dry mass"``. Needs wire revision 87. Their wet mass too:
         ``set_wet_masses`` states it per unit of each product, which on a
         product in litres or cubic metres is its density, and ``wetMassesSet``
-        counts the products reached; the ``"wet mass"`` key weighs it before
+        counts the products reached; sharing by ``"wet mass"`` weighs it before
         the line's own amount. Needs wire revision 89.
 
         A selector that names nothing is refused rather than treated as done.
@@ -1642,6 +1655,48 @@ class Client:
             )
         )
 
+    def set_products(
+        self,
+        process_id: str,
+        products: Sequence[Product],
+        shared_by: str | None = None,
+        *,
+        note: str | None = None,
+        source: dict | None = None,
+        db_name: str | None = None,
+    ) -> dict:
+        """Give a process every product it makes from now on, or another way to
+        share it between them.
+
+        ``process_id`` is the process of any of its products, or the bare
+        identifier of a process of several. ``products`` replaces those it
+        makes: one left out is no longer made, and a price or a mass left out
+        of one it already made stays as it was. ``shared_by`` is ``"price"``,
+        ``"wet mass"``, ``"dry mass"`` or ``"shares"``, for two products or
+        more::
+
+            client.set_products(
+                "a",
+                [Product("white sugar", 1.0, "kg", share=86), Product("molasses", 0.25, "kg", share=14)],
+                "shares",
+            )
+
+        Answers as :meth:`edit_exchanges` does, ``products`` naming the
+        process of each product, in the order given. Needs wire revision 167.
+
+        ``note`` says why and ``source`` where the figures come from, as in
+        :meth:`edit_exchanges`.
+        """
+        self._require_wire(167, "set_products", engine_hint="0.22.0")
+        target = self._db(db_name)
+        made = _drop_none({"products": [p.to_wire() for p in products], "sharedBy": shared_by})
+        return self._json(
+            self._session.post(
+                f"{self.base_url}/api/v1/db/{target}/activity/{process_id}/exchanges",
+                json={"setProducts": made, **self._stated(note, source, "set_products")},
+            )
+        )
+
     def edit_activities(
         self,
         edits: Sequence[ActivityEdit],
@@ -1742,6 +1797,8 @@ class Client:
             self._require_wire(143, f"{method}(documentation=, classifications=, dates=, edition=)", engine_hint="0.21.0")
         if any(a.quality_rating for a in activities):
             self._require_wire(153, f"{method}(quality_rating=)", engine_hint="0.21.0")
+        if any(a.products or a.shared_by is not None for a in activities):
+            self._require_wire(167, f"{method}(products=, shared_by=)", engine_hint="0.22.0")
 
     def _require_edit_wire(self, edit: ActivityEdit, feature: str) -> None:
         """Refuse, before sending it, an edit the engine is too old to make."""

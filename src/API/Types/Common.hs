@@ -191,7 +191,7 @@ data ActivitySummary = ActivitySummary
     , prsProductUnit :: Text -- Reference product unit name
     , prsAllocationPercent :: Maybe Double -- SimaPro coproduct allocation (%, 0..100); Nothing for non-allocated bases
     , prsAllocationFormula :: Maybe Text -- Raw SimaPro allocation formula; Nothing if purely numeric
-    , prsAllocationBy :: Maybe AllocationProperty -- The property a child's system model divided this block by; Nothing when the share is the one its source declared
+    , prsAllocationBy :: Maybe AllocationProperty -- The property this block was divided by, in a child's system model or as its author shares it; Nothing when the share is the one its source declared
     , prsMassAllocationPercent :: Maybe Double -- What the share would be if the key were the product's mass (%, 0..100), to be read beside the declared one; Nothing outside a block's own product list, on a block of one product or one whose source declares no share, and when its products are not all stated in a mass
     , prsNativeType :: Maybe NativeActivityType -- Source-native activity type (ecospold @activityType, SimaPro Type, ILCD typeOfDataSet); Nothing when source lacks the field
     , prsBlock :: Text
@@ -205,6 +205,7 @@ data ActivitySummary = ActivitySummary
     a page shows of it: a page holding the last row of a block has no other
     way to say the block goes on.
     -}
+    , prsTreatsWaste :: Maybe Bool -- Whether the process takes in a waste, or gives out minus the waste it takes, so that what it treats is a waste output of the process sending it; Nothing when the summary stands for a process this database does not hold
     }
     deriving (Generic)
     deriving (ToJSON, FromJSON, ToSchema) via (Stripped ActivitySummary)

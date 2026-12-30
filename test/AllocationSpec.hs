@@ -64,6 +64,7 @@ product_ unitName amount declared = (summary, Just row)
             , prsNativeType = Nothing
             , prsBlock = ""
             , prsBlockProducts = 2
+            , prsTreatsWaste = Nothing
             }
 
     row :: Exchange

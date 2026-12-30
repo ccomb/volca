@@ -133,6 +133,7 @@ a small amount of **mutable runtime state** (`Database.Manager` + `SharedSolver`
  │                                                                          │
  │  ┌──────────────  Database  (immutable · serialised to cache)  ────────┐ │
  │  │  DOMAIN        dbActivities : Vector Activity                       │ │
+ │  │                dbBlocks : whole processes, as their authors wrote   │ │
  │  │                dbBioFlows · dbTechFlows · dbUnits                   │ │
  │  │  INTERNING     dbProcessIdTable : ProcessId ↔ (activityUUID,        │ │
  │  │                productUUID)   – Int32 keys for matrix indexing      │ │
@@ -158,6 +159,32 @@ a small amount of **mutable runtime state** (`Database.Manager` + `SharedSolver`
 Only the `Database` fields above the dashed line are serialised by the `Data.Store`
 cache. Runtime-only fields (factorisation, synonym DB, name/CAS indexes, BM25 index)
 are rebuilt on load – cheap compared to parsing.
+
+### Processes of several products
+
+A process an author writes with several products is kept whole in `dbBlocks`,
+by activity: its lines for all the products together, and what they are shared
+by. The solver only knows processes of one product, so `Database.Rebuild`
+divides each whole process, through `Database.Block`, whenever it builds the
+database, and `dbActivities` holds the process of each product beside the others.
+
+The process of a product is therefore computed, never written. A correction, a
+change of products or a deletion acts on the whole process, and the rebuild
+divides it again: no write has shares to keep up to date. Reading and correcting
+a process go through `Database.Block.resolveRow`, which answers with the whole
+process for a bare activity identifier.
+
+- The matrix cache holds `dbBlocks`, and the journal the process as written, so a
+  restart, a copy and a package keep it whole.
+- What a database asks of its suppliers is counted on the whole process, once
+  (`Database.Loader.demandsOnce`), not once for each product.
+- An export writes the process of each product: no format says what an author
+  shared a process by.
+
+A database read with `allocation = "none"` is another case. Its files' blocks stay
+undivided in `dbActivities`, for the system model of a child to divide, and it
+refuses a process of several products from an author. A child takes one: its
+model divides what came from the parent, and the process keeps its own key.
 
 ### Computation pipeline
 
@@ -271,6 +298,8 @@ Scoring sets are what `list_scoring_sets` / `score_activity` /
 | `Database/CrossLinking.hs`  | Cross-database supplier resolution, topological order               |
 | `Database/Upload.hs`        | Database upload via the API                                         |
 | `Database/MatrixBuild.hs`   | Sparse A / B matrix construction, normalisation (all numerical work) |
+| `Database/Block.hs`         | Whole processes: their products, their division, finding one by its identifier |
+| `Database/Rebuild.hs`       | A database built again after a write, whole processes divided        |
 | `Database.hs`               | Composes the matrix builders, adds progress reporting               |
 | `Types.hs`                  | Domain model (Activity, Flow, Exchange, Database) – sum types        |
 | `Matrix.hs`                 | Matrix LCA computations: demand, inventory, sensitivity             |

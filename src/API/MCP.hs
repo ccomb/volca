@@ -47,9 +47,10 @@ import Data.Bifunctor (bimap, first)
 import Data.Either (lefts, partitionEithers)
 import Data.Functor ((<&>))
 import Database (FlowFields (..), Geographies, filterByName, flowFieldsOf, flowQueryIn)
-import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen, resolveProcess)
+import Database.Author (AmountFrom (..), AuthorContext (..), ChosenLines (..), ExchangeSelector, describeSelector, isUsableAmount, nameAdded, nameChosen)
+import Database.Block (resolveRow, rowActivity)
 import Database.Cutoffs (CheckedSolution, Cutoffs (..), chainRefusalSentence, checkedCutoffs, checkedSolution)
-import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteReport (..), WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, supplyMissing, writeActivities)
+import Database.Edit (JudgedWrite (..), MissingRequest (..), WriteRefusal, WriteVerb (..), createDatabase, databaseHistory, derivationOf, deriveDatabase, editActivities, editDatabaseParameters, editExchanges, editFlows, judgeActivities, judgeWrite, refusalMessage, setProducts, supplyMissing, writeActivities)
 import Database.Journal (statedFrom)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase)
 import qualified Database.Manager as DM
@@ -61,7 +62,7 @@ import qualified Impact.Score as Score
 import Impact.Substances (SubstanceContribution (..), bySubstance, substanceCompartments, substanceFlowIds)
 
 import qualified API.BatchImpacts as BI
-import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn)
+import API.DatabaseHandlers (activitiesReportToAPI, copyQuotaRefusal, coverageReportToAPI, databaseHistoryToAPI, editReportToAPI, explainCFToAPI, flowsReportToAPI, gapReportOn, loadQuotaRefusal, parametersReportToAPI, qualityReportOn, writeReportToAPI)
 import API.JsonOptions (parseClosed)
 import API.MCP.Brief (Comments (..), briefActivity, briefCategories, briefPanel, briefProcesses)
 import API.MCP.CategoryName (categoryNamed)
@@ -70,7 +71,7 @@ import API.MCP.Enrich (activityPath, addWebUrlMaybe, allScores, attachMarketHint
 import API.MethodEditHandlers (collectionFlows, historyToAPI, outcomeToAPI, scoringSetAPI)
 import API.Routes (CollectionAsk (..), DifferenceAsk (..), GroupFailure (..), GroupMembers (..), GroupRoot (..), MethodComparisonAsk (..), MethodComparisonFailure (..), OpenAsk (..), PanelAsk (..), chooseCollection, collectionNotLoadedMessage, databaseNotLoadedMessage, defaultMissing, flowFactorsToAPI, groupCandidatesOf, groupContributionsOf, groupFlowsOf, groupMembersOf, groupSetsOf, groupSubstancesOf, methodRefusalMessage, methodSummary, namesScoringTotal, rawScoreMapByName, runMethodComparison, runMethodProfile, scoreDifferenceH, scoreLinesFrom, selectMethod)
 import API.Terms (referencedDatabases)
-import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), ActivityWriteResponse (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toExchangeEditsTyped, toFactorEdit, toFlowEdits, toParameterEdits, toScoringEdit)
+import API.Types (ActivitiesEditRequest (..), ActivityEditAPI (..), ActivityForAPI (..), ActivityInfo (..), ActivityInput (..), ActivityWriteRequest (..), AddedList (..), Aggregation (..), AmountList (..), ClassificationSystem (..), ExchangeContribution (..), ExchangeEditRequest (..), ExchangeWithUnit (..), FlowsEditRequest (..), FormulaCheckRequest (..), FunctionalUnit, GroupCandidatesRequest (..), GroupMembersRequest (..), GroupSpec (..), GroupsRequest (..), InventoryExport (..), InventoryFlowDetail (..), InventoryMetadata (..), LCIABatchResult (..), LCIAResult (..), MadeInput (..), ParameterName, ParameterValue (..), ParametersEditRequest (..), Perturbation (..), ProbableMisses, ProcessChange (..), ProductInput (..), ProductsInput (..), ScoreAPI (..), ScoreBasis, ScoringSetAPI (..), Substitution (..), SubstitutionRequest (..), SupplyChainResponse (..), WithheldShare, addedLines, formulaLanguage, madeOne, parseProducerFilter, setAmountLines, statedLines, toActivityEdits, toActivityEditsTyped, toAuthoredActivities, toAuthoredActivitiesTyped, toCategoryEdit, toExchangeEdits, toFactorEdit, toFlowEdits, toParameterEdits, toProcessChangeTyped, toScoringEdit)
 import API.Types.MonteCarlo (MonteCarloRequest (..))
 import Control.Monad (forM, forM_, join, mfilter, void, when, (>=>))
 import Data.Containers.ListUtils (nubOrd)
@@ -96,7 +97,7 @@ import SharedSolver (SharedSolver, computeInventoryMatrixWithDepsCached)
 import qualified SharedSolver
 import Skill (Skill, skillContents, skillEntry, skillName, skillResource, skillUri)
 import SubstanceRegistry (Cas (..))
-import Types (Activity (..), BiosphereFlow (..), ClassificationFilter (..), ClassificationFilters (..), ClassificationMatch (..), ClassificationMode (..), Compartment (..), Database (..), Indexes (..), KindFilter (..), Licence (..), ModedFilter (..), Permission (..), ProcessId, Terms (..), UnitDB, activityLocation, activityName, allocationKeyText, bfCompartmentName, bfCompartmentSub, disclosureSentence, exchangeIsInput, exchangeKindChoices, exchangeKindOf, exchanges, flowKindId, flowKindName, getUnitNameForBioFlow, granted, kindOfFlow, lookupExchangeFlow, lookupFlow, matchWord, mediumText, missingTerms, modelOf, modelTitle, parseExchangeKind, parseKindNames, processIdToText, qualifyRef, readClassificationMode, readSystemValue, readingKey, splitByMode, withheldSentence)
+import Types (Activity (..), BiosphereFlow (..), BlockKey, ClassificationFilter (..), ClassificationFilters (..), ClassificationMatch (..), ClassificationMode (..), Compartment (..), Database (..), Indexes (..), KindFilter (..), Licence (..), ModedFilter (..), Permission (..), ProcessId, Terms (..), UnitDB, activityLocation, activityName, allocationKeyText, bfCompartmentName, bfCompartmentSub, blockKeyText, blockKeys, disclosureSentence, exchangeIsInput, exchangeKindChoices, exchangeKindOf, exchanges, flowKindId, flowKindName, getUnitNameForBioFlow, granted, kindOfFlow, lookupExchangeFlow, lookupFlow, matchWord, mediumText, missingTerms, modelOf, modelTitle, parseExchangeKind, parseKindNames, processIdToText, qualifyRef, readClassificationMode, readSystemValue, readingKey, splitByMode, withheldSentence)
 import Usage (Asking (..), Caller (..), ProcessKey (..), UsageKind (..), UsageLog, Use (..), callerOf, readerOf, recordUse)
 
 -- ---------------------------------------------------------------------------
@@ -596,7 +597,7 @@ aboutLines =
 
 workflowLines :: [Text]
 workflowLines =
-    [ "Workflow: list_databases → search_activities → get_activity, then get_impacts / get_inventory / get_contributing_flows / get_contributing_activities / aggregate. Process tools take a 'database' parameter and a 'process_id' (preferred format: activityUUID_productUUID; a bare activityUUID is accepted when the activity has a unique reference product)."
+    [ "Workflow: list_databases → search_activities → get_activity, then get_impacts / get_inventory / get_contributing_flows / get_contributing_activities / aggregate. Process tools take a 'database' parameter and a 'process_id' (preferred format: activityUUID_productUUID; a bare activityUUID is accepted when the activity has a unique reference product, or to read and correct a process of several products whole)."
     , "Use list_methods for the impact categories of the loaded method collections."
     , "When showing processes, scores, or contributions to a human, render the 'web_url' field as a clickable markdown link whenever it is present. If 'web_url' is absent (backend-only deployment), show the activity and product names and 'process_id' as plain text instead -- never invent a link."
     ]
@@ -661,6 +662,7 @@ paramsToSchema ps =
     -- here rather than by extending the 'Param' record, which would mean
     -- touching every call site.
     arrayItemsFor p
+        | paramName p == "set_products" = ["properties" .= object ["products" .= arrayOf productSchema, "shared_by" .= sharedBySchema], "required" .= (["products"] :: [Text])]
         | paramType p /= "array" = []
         | otherwise = ["items" .= objectItems (paramName p)]
 
@@ -856,7 +858,7 @@ paramsToSchema ps =
                     , "price"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the price of one unit of the product, and its currency as written (e.g. EUR2005); null removes the price" :: Text)
+                            , "description" .= ("{amount, unit}: the price for one unit of the product, with its currency as written for the unit (e.g. EUR2005); null removes the price. set_products of edit_exchanges takes a price per another unit" :: Text)
                             ]
                     ]
             , "required" .= (["product", "price"] :: [Text])
@@ -890,7 +892,7 @@ paramsToSchema ps =
                     , "dryMass"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the dry mass of one unit of the product, in a unit of mass (e.g. 0.59 kg for a kilogram of cheese at 59 % dry matter); null removes it" :: Text)
+                            , "description" .= ("{amount, unit}: the dry mass for one unit of the product, in a unit of mass (e.g. 0.59 kg for a kilogram of cheese at 59 % dry matter); null removes it" :: Text)
                             ]
                     ]
             , "required" .= (["product", "dryMass"] :: [Text])
@@ -905,7 +907,7 @@ paramsToSchema ps =
                     , "wetMass"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the wet mass of one unit of the product, in a unit of mass; for a product in litres or cubic metres this is its density (e.g. 0.92 kg for a litre of wine); null removes it" :: Text)
+                            , "description" .= ("{amount, unit}: the wet mass for one unit of the product, in a unit of mass; for a product in litres or cubic metres this is its density (e.g. 0.92 kg for a litre of wine); null removes it" :: Text)
                             ]
                     ]
             , "required" .= (["product", "wetMass"] :: [Text])
@@ -972,15 +974,40 @@ paramsToSchema ps =
                     , "dates" .= arrayOf dateItemSchema
                     , "edition" .= arrayOf editionItemSchema
                     , "quality_rating" .= arrayOf qualityRatingItemSchema
-                    , "product_name" .= stringField "Name of the reference product"
+                    , "product_name" .= stringField "Name of the reference product, when it makes a single one"
                     , "product_amount" .= numberField "Amount of the reference product the lines are stated for, usually 1"
                     , "product_unit" .= stringField "Unit of the reference product, e.g. kg"
+                    , "products" .= arrayOf productSchema
+                    , "shared_by" .= sharedBySchema
                     , "inputs" .= arrayOf (providerLineSchema "Supplier of what is consumed: its process_id, here or in a dependency")
                     , "biosphere" .= arrayOf bioLineSchema
                     , "waste_outputs" .= arrayOf (providerLineSchema "Treatment the waste is handed to: its process_id")
                     ]
-            , "required" .= (["name", "location", "product_name", "product_amount", "product_unit"] :: [Text])
+            , "required" .= (["name", "location"] :: [Text])
             ]
+
+    sharedBySchema :: Value
+    sharedBySchema = object ["type" .= ("string" :: Text), "enum" .= blockKeys, "description" .= ("What the process is shared by between its products, when it makes two or more" :: Text)]
+
+    productSchema :: Value
+    productSchema =
+        object
+            [ "type" .= ("object" :: Text)
+            , "properties"
+                .= object
+                    [ "name" .= stringField "Name of the product"
+                    , "amount" .= numberField "Amount the whole process makes of it"
+                    , "unit" .= stringField "Its unit, e.g. kg"
+                    , "price" .= measured "Its price, as {amount, unit, per}: 595, EUR, t. Without per, that of one unit of the product."
+                    , "wet_mass" .= measured "Wet mass of one unit of the product, as {amount, unit}"
+                    , "dry_mass" .= measured "Dry mass of one unit of the product, as {amount, unit}"
+                    , "share" .= numberField "Its percentage of the process, when shared_by is shares"
+                    ]
+            , "required" .= (["name", "amount", "unit"] :: [Text])
+            ]
+
+    measured :: Text -> Value
+    measured desc = object ["type" .= ("object" :: Text), "description" .= desc]
     arrayOf items = object ["type" .= ("array" :: Text), "items" .= items]
 
     stringField desc = object ["type" .= ("string" :: Text), "description" .= (desc :: Text)]
@@ -1020,7 +1047,7 @@ noteToolCall dbManager note rpcReq resp
     heldIn :: Use -> Database -> Bool
     heldIn Use{useKind = kind, useProcess = ProcessKey pid} db = case kind of
         Scoring -> either (const False) (const True) (Service.resolveScorable db pid)
-        Reading -> resolves
+        Reading -> isJust (resolveRow db pid)
         Inventorying -> resolves
         Contributing -> resolves
         Comparing -> resolves
@@ -1522,16 +1549,22 @@ missingOf dbManager shape args places = runExceptT $ do
         OneEdit -> do
             process <- requireText "process_id" ones
             request <- exchangeEditRequestOf ones
-            edits <- first (T.intercalate "\n") (toExchangeEdits request)
+            edits <- first toldByTool (toExchangeEdits request)
             pure ([CallElement Nothing (`processNamed` process) (editLines process request)], fmap fst <$> judgeActivities dbManager dbName ((process, edits) NE.:| []))
         ManyEdits -> do
             request <- activitiesRequestOf ones
-            edits <- first (T.intercalate "\n") (toActivityEdits request)
+            edits <- first toldByTool (toActivityEdits request)
             pure (zipWith (\n e -> CallElement (Just n) (`processNamed` aeProcessId e) (editLines (aeProcessId e) (aeEdit e))) [0 ..] (aqEdits request), fmap fst <$> judgeActivities dbManager dbName edits)
         NewProcesses -> do
             request <- activityWriteRequestOf ones
-            authored <- first (T.intercalate "\n") (toAuthoredActivities (awrActivities request))
-            pure (zipWith (\n ai -> CallElement (Just n) (const (aiName ai <> " (" <> aiLocation ai <> ")")) (newLines ai)) [0 ..] (awrActivities request), fmap jwContext <$> judgeWrite dbManager dbName CreateActivities authored)
+            authored <- first toldByTool (toAuthoredActivities (awrActivities request))
+            pure (zipWith (\n ai -> CallElement (Just n) (const (newTitle ai)) (newLines ai)) [0 ..] (awrActivities request), fmap jwContext <$> judgeWrite dbManager dbName CreateActivities authored)
+    newTitle :: ActivityInput -> Text
+    newTitle ai = aiName ai <> " (" <> aiLocation ai <> ")" <> madeTitle (aiMakes ai)
+    madeTitle :: MadeInput -> Text
+    madeTitle = \case
+        MakesOne{} -> ""
+        Makes made -> ", making " <> T.intercalate ", " (map pdName (piProducts made)) <> foldMap ((", shared by " <>) . blockKeyText) (piSharedBy made)
     named :: AuthorContext -> [CallElement] -> Place -> Missing
     named ctx elements place@(Place n list i) =
         Missing
@@ -1557,7 +1590,7 @@ missingOf dbManager shape args places = runExceptT $ do
         -- Judging refuses a selector that chooses nothing before any of this is shown.
         _ -> ShownLine (either (const "") describeSelector selector) (Chosen (ChosenLines "" [] False))
     activityOf :: AuthorContext -> Text -> Maybe Activity
-    activityOf ctx process = resolveProcess (acDb ctx) process >>= \pid -> dbActivities (acDb ctx) V.!? fromIntegral pid
+    activityOf ctx process = rowActivity <$> resolveRow (acDb ctx) process
     processNamed :: AuthorContext -> Text -> Text
     processNamed ctx process = maybe process (\act -> activityName act <> " (" <> activityLocation act <> ")") (activityOf ctx process)
 
@@ -1824,10 +1857,6 @@ requireCollection :: DatabaseManager -> Text -> ExceptT Text IO MethodCollection
 requireCollection dbManager collName = do
     loaded <- liftIO $ readTVarIO (dmLoadedMethods dbManager)
     maybe (throwE (collectionNotLoadedMessage collName (M.keys loaded))) pure (M.lookup collName loaded)
-
--- | Lift an 'Either' whose error only has a 'Show' instance into the handler monad.
-liftShow :: (Show e) => Either e a -> ExceptT Text IO a
-liftShow = either (throwE . T.pack . show) pure
 
 {- | Run with the database at the parameter values the @parameters@ argument
 states, and a solver for it; the loaded ones when it states none.
@@ -2188,7 +2217,7 @@ callSearchActivities geographies presets mBaseUrl rid args (db, _) = runTool rid
     processes <- except (parseArrayArg "process" Nothing args)
     val <-
         if null processes
-            then liftIO (Service.searchActivities geographies db sf) >>= liftShow
+            then liftIO (Service.searchActivities geographies db sf) >>= liftService
             else toJSON <$> liftService (Service.searchNamed geographies db sf processes)
     pure . toolSuccessJson rid $ if brief then processPages mBaseUrl dbName (briefProcesses "results" val) else val
 
@@ -2286,7 +2315,7 @@ callGetActivity licence chemicals mBaseUrl rid args (db, _) = runTool rid $ do
     dbName <- except (requireText "database" args)
     pid <- except (requireText "process_id" args)
     _ <- except validatedExchangeType
-    val <- liftShow (Service.getActivityInfo db pid)
+    val <- liftService (Service.getActivityInfo db pid)
     pure $ case fromJSON val of
         -- 'val' was built from an 'ActivityInfo' upstream, so a decode
         -- failure is genuinely defensive -- pass it through unchanged,
@@ -2382,13 +2411,13 @@ callGetSupplyChain dbManager presets rid args = runTool rid $ do
         chain <-
             if null subs
                 then -- Plain cross-DB supply chain.
-                    liftIO (Service.getSupplyChain unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName solver pid scf) >>= liftShow
+                    liftIO (Service.getSupplyChain unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName solver pid scf) >>= liftService
                 else do
                     -- Substitution-aware: re-solve the root scaling, then build from it.
                     (processId, _) <- liftService (Service.resolveScorable db pid)
                     root <-
-                        liftIO (Service.computeScalingVectorWithSubstitutionsCrossDB unitCfg depLookup db dbName solver processId subs) >>= liftShow
-                    liftIO (Service.buildSupplyChainFromScalingVectorCrossDB unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName processId root scf) >>= liftShow
+                        liftIO (Service.computeScalingVectorWithSubstitutionsCrossDB unitCfg depLookup db dbName solver processId subs) >>= liftService
+                    liftIO (Service.buildSupplyChainFromScalingVectorCrossDB unitCfg (DM.managerGeographies dbManager) depLookup (DM.getGapIndex dbManager) db dbName processId root scf) >>= liftService
         pure $ toolSuccessJson rid (withCutoffNotice (Cutoffs (scrCutoffInputs chain) (scrWithheldCutoffs chain) []) (toJSON chain))
 
 {- | Generic SQL-group-by aggregation. One small primitive for "how much X is
@@ -2483,7 +2512,7 @@ callGetPathTo dbManager rid args = runTool rid $ do
                     subs
                     (Service.TargetNamed (Service.NamePattern target))
                 )
-                >>= liftShow
+                >>= liftService
         pure (toolSuccessJson rid val)
 
 callGetConsumers :: Geographies -> [ClassificationPreset] -> RequestId -> KeyMap Value -> (Database, SharedSolver) -> IO Value
@@ -2508,7 +2537,7 @@ callGetConsumers geographies presets rid args (db, _) = runTool rid $ do
                 , Service.cnfMaxDepth = intArg "max_depth" args
                 , Service.cnfEdges = if fromMaybe False (boolArg "include_edges" args) then Service.WithEdges else Service.EntriesOnly
                 }
-    results <- liftShow (Service.getConsumers geographies db dbName pid cnf)
+    results <- liftService (Service.getConsumers geographies db dbName pid cnf)
     pure (toolSuccessJson rid (toJSON results))
 
 {- | MCP get_inventory: route through the cross-DB back-substitution path
@@ -2534,7 +2563,7 @@ callGetInventory dbManager rid args =
                     if null subs
                         then computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver processId
                         else
-                            first (T.pack . show)
+                            first Service.serviceMessage
                                 <$> Service.inventoryWithSubsAndDeps
                                     unitCfg
                                     (DM.mkDepSolverLookup dbManager)
@@ -2656,7 +2685,7 @@ runImpactsRequest dbManager args req = withParameters dbManager (lrDbName req) a
             if null subs
                 then computeInventoryMatrixWithDepsCached unitCfg (DM.mkDepSolverLookup dbManager) db dbName solver (raPid ra)
                 else
-                    first (T.pack . show)
+                    first Service.serviceMessage
                         <$> Service.inventoryWithSubsAndDeps
                             unitCfg
                             (DM.mkDepSolverLookup dbManager)
@@ -2857,7 +2886,7 @@ callComputeSensitivity dbManager mBaseUrl rid args =
         eRes <-
             liftIO $
                 Service.computeSensitivities db (ldSharedSolver ld) (raPid ra) perts
-        (baselineX, perResults) <- liftShow eRes
+        (baselineX, perResults) <- liftService eRes
         -- This tool takes no long-term policy: it compares a baseline with
         -- perturbations of it, and both sides count the same flows.
         let what = activityName (raActivity ra)
@@ -3138,26 +3167,44 @@ callCreateActivities :: DatabaseManager -> Origin -> (Place -> AmountFrom) -> Re
 callCreateActivities dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     request <- except (activityWriteRequestOf args)
-    authored <- except (first (T.intercalate "\n") (toAuthoredActivitiesTyped (\n list i -> amountFrom (Place (Just n) (Added list) i)) (awrActivities request)))
+    authored <- except (first toldByTool (toAuthoredActivitiesTyped (\n list i -> amountFrom (Place (Just n) (Added list) i)) (awrActivities request)))
     report <- ExceptT (first refusalMessage <$> writeActivities dbManager dbName origin (statedFrom (awrNote request) (awrSource request)) CreateActivities authored)
-    return $ toolSuccessJson rid (toJSON (ActivityWriteResponse (wrWritten report) (not (wrPersisted report)) (wrWarnings report)))
+    return $ toolSuccessJson rid (toJSON (writeReportToAPI report))
 
 -- | The call read into the request the HTTP endpoint reads: the activities, the note and the source.
 activityWriteRequestOf :: KeyMap Value -> Either Text ActivityWriteRequest
-activityWriteRequestOf args =
+activityWriteRequestOf args = do
+    onlyKnown "create_activities" (argumentsOf R.CreateActivities) args
     ActivityWriteRequest
         <$> (parseArrayArg "activities" (Just "Missing required parameter: activities") args >>= traverse activityInputOf)
         <*> optionalText "note" args
         <*> optionalSource args
+
+{- | Refuse a field that is not one of these, naming it and those it could be:
+left out in silence, it would leave out what it asks for.
+-}
+onlyKnown :: Text -> [Text] -> KeyMap Value -> Either Text ()
+onlyKnown place known fields = case filter (`notElem` known) (map toText (KM.keys fields)) of
+    [] -> Right ()
+    unknown -> Left ("unknown field " <> T.intercalate ", " unknown <> " in " <> place <> ": it takes " <> T.intercalate ", " known)
+
+argumentsOf :: Resource -> [Text]
+argumentsOf = map paramName . R.params
+
+-- | What the HTTP endpoint would refuse a writing call for, its fields named as the tools spell them.
+toldByTool :: [Text] -> Text
+toldByTool = spelt [("set_products", "setProducts"), ("shared_by", "sharedBy")] . T.intercalate "\n"
+
+-- | A refusal naming each argument by its snake-case name, where it named the field of the HTTP request.
+spelt :: [(Key, Key)] -> Text -> Text
+spelt names said = foldl' (\text (snake, camel) -> T.replace (toText camel) (toText snake) text) said names
 
 -- | One element of @activities@; the note and the source are the whole change's.
 activityInputOf :: KeyMap Value -> Either Text ActivityInput
 activityInputOf element
     | KM.member "note" element = Left "a note is given once, beside \"activities\", for the whole change"
     | KM.member "source" element = Left "a source is given once, beside \"activities\", for the whole change"
-    -- Every list defaults to empty, so a list under another name would leave the process without its lines.
-    | unknown@(_ : _) <- filter (`notElem` activityFields) (map toText (KM.keys element)) =
-        Left ("unknown field " <> T.intercalate ", " unknown <> " in a process to create: its lines go in inputs, biosphere and waste_outputs")
+    | Left unknown <- onlyKnown "a process to create" activityFields element = Left unknown
     | otherwise =
         ActivityInput
             <$> requireText "name" element
@@ -3168,15 +3215,46 @@ activityInputOf element
             <*> (Just <$> parseArrayArg "dates" Nothing element)
             <*> (Just <$> parseArrayArg "edition" Nothing element)
             <*> (Just <$> parseArrayArg "quality_rating" Nothing element)
-            <*> requireText "product_name" element
-            <*> requireNumber "product_amount" element
-            <*> requireText "product_unit" element
+            <*> madeOf element
             <*> parseArrayArg "inputs" Nothing element
             <*> parseArrayArg "biosphere" Nothing element
             <*> parseArrayArg "waste_outputs" Nothing element
   where
     activityFields :: [Text]
-    activityFields = ["name", "location", "description", "documentation", "classifications", "dates", "edition", "quality_rating", "product_name", "product_amount", "product_unit", "inputs", "biosphere", "waste_outputs"]
+    activityFields = ["name", "location", "description", "documentation", "classifications", "dates", "edition", "quality_rating", "product_name", "product_amount", "product_unit", "products", "shared_by", "inputs", "biosphere", "waste_outputs"]
+
+-- | What a process to create makes, in one of the two forms the HTTP endpoint reads.
+madeOf :: KeyMap Value -> Either Text MadeInput
+madeOf element
+    | alone && stated "products" = Left "products is given beside product_name, product_amount or product_unit: state one form or the other"
+    | not (alone || stated "products") = Left "no product is given: state product_name, product_amount and product_unit, or products"
+    | alone = madeOne <$> requireText "product_name" element <*> requireNumber "product_amount" element <*> requireText "product_unit" element <*> sharedByOf element
+    | otherwise = Makes <$> productsOf element
+  where
+    stated :: Key -> Bool
+    stated field = maybe False (/= Null) (KM.lookup field element)
+
+    alone :: Bool
+    alone = any stated ["product_name", "product_amount", "product_unit"]
+
+-- | The fields @products@ and @shared_by@, wherever a call gives them.
+productsOf :: KeyMap Value -> Either Text ProductsInput
+productsOf fields =
+    ProductsInput
+        <$> (parseArrayArg "products" (Just "Missing required parameter: products") fields >>= traverse productOf)
+        <*> sharedByOf fields
+
+productOf :: KeyMap Value -> Either Text ProductInput
+productOf fields = onlyKnown "a product" (map (toText . fst) names) fields *> first (spelt names) (renamed names fields)
+  where
+    names :: [(Key, Key)]
+    names = [("name", "name"), ("amount", "amount"), ("unit", "unit"), ("price", "price"), ("wet_mass", "wetMass"), ("dry_mass", "dryMass"), ("share", "share")]
+
+sharedByOf :: KeyMap Value -> Either Text (Maybe BlockKey)
+sharedByOf fields = case KM.lookup "shared_by" fields of
+    Nothing -> Right Nothing
+    Just Null -> Right Nothing
+    Just value -> bimap (("Invalid shared_by: " <>) . T.pack) Just (parseEither parseJSON value)
 
 {- | The tool that changes a process's data. It assembles the same request the
 HTTP endpoint reads and goes through the same domain call, so what an assistant
@@ -3191,8 +3269,11 @@ callEditExchanges dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     processId <- except (requireText "process_id" args)
     request <- except (exchangeEditRequestOf args)
-    edits <- except (first (T.intercalate "\n") (toExchangeEditsTyped (\list i -> amountFrom (Place Nothing list i)) request))
-    report <- ExceptT (first refusalMessage <$> editExchanges dbManager dbName origin (statedFrom (eerNote request) (eerSource request)) processId edits)
+    change <- except (first toldByTool (toProcessChangeTyped (\list i -> amountFrom (Place Nothing list i)) request))
+    let stated = statedFrom (eerNote request) (eerSource request)
+    report <- ExceptT . fmap (first refusalMessage) $ case change of
+        GivenProducts products -> setProducts dbManager dbName origin stated processId products
+        ChangedLines edits -> editExchanges dbManager dbName origin stated processId edits
     return $ toolSuccessJson rid (toJSON (editReportToAPI report))
 
 {- | The edit of several activities: each element of @edits@ carries
@@ -3203,13 +3284,14 @@ callEditActivities :: DatabaseManager -> Origin -> (Place -> AmountFrom) -> Requ
 callEditActivities dbManager origin amountFrom rid args = runTool rid $ do
     dbName <- except (requireText "database" args)
     request <- except (activitiesRequestOf args)
-    edits <- except (first (T.intercalate "\n") (toActivityEditsTyped (\n list i -> amountFrom (Place (Just n) list i)) request))
+    edits <- except (first toldByTool (toActivityEditsTyped (\n list i -> amountFrom (Place (Just n) list i)) request))
     report <- ExceptT (first refusalMessage <$> editActivities dbManager dbName origin (statedFrom (aqNote request) (aqSource request)) edits)
     return $ toolSuccessJson rid (toJSON (activitiesReportToAPI report))
 
 -- | The arguments of edit_activities, read into the request the HTTP endpoint reads.
 activitiesRequestOf :: KeyMap Value -> Either Text ActivitiesEditRequest
 activitiesRequestOf args = do
+    onlyKnown "edit_activities" (argumentsOf R.EditActivities) args
     elements <- parseArrayArg "edits" (Just "Missing required parameter: edits") args
     ActivitiesEditRequest <$> traverse activityEdit elements <*> optionalText "note" args <*> optionalSource args
 
@@ -3218,7 +3300,11 @@ activityEdit :: KeyMap Value -> Either Text ActivityEditAPI
 activityEdit element
     | KM.member "note" element = Left "a note is given once, beside \"edits\", for the whole change"
     | KM.member "source" element = Left "a source is given once, beside \"edits\", for the whole change"
-    | otherwise = ActivityEditAPI <$> requireText "process_id" element <*> exchangeEditRequestOf element
+    | otherwise = do
+        processId <- requireText "process_id" element
+        when (maybe False (/= Null) (KM.lookup "set_products" element)) $ Left (processId <> ": set_products goes alone, in a call of edit_exchanges")
+        onlyKnown "an element of \"edits\"" (argumentsOf R.EditExchanges L.\\ ["database", "set_products", "note", "source"]) (KM.delete "set_products" element)
+        ActivityEditAPI processId <$> exchangeEditRequestOf element
 
 -- | A missing product given a supplier wherever the database asks for it.
 callSupplyMissing :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
@@ -3240,7 +3326,8 @@ have to state four empty arrays to say so. An edit that ends up naming nothing
 is refused by the domain, so the leniency costs no silence.
 -}
 exchangeEditRequestOf :: KeyMap Value -> Either Text ExchangeEditRequest
-exchangeEditRequestOf args =
+exchangeEditRequestOf args = do
+    onlyKnown "an edit" (argumentsOf R.EditExchanges) args
     ExchangeEditRequest
         <$> parseArrayArg "remove" Nothing args
         <*> parseArrayArg "set_amounts" Nothing args
@@ -3257,15 +3344,23 @@ exchangeEditRequestOf args =
         <*> parseArrayArg "set_quality_rating" Nothing args
         <*> parseArrayArg "set_parameters" Nothing args
         <*> parseArrayArg "set_formulas" Nothing args
-        <*> parseArrayArg "set_prices" Nothing args
+        <*> first (spelt [("set_products of edit_exchanges", "setProducts")]) (parseArrayArg "set_prices" Nothing args)
         <*> parseArrayArg "set_dry_masses" Nothing args
         <*> parseArrayArg "set_wet_masses" Nothing args
         <*> parseArrayArg "set_suppliers" Nothing args
         <*> parseArrayArg "set_comments" Nothing args
         <*> parseArrayArg "remove_parameters" Nothing args
+        <*> givenProducts
         <*> optionalText "note" args
         <*> optionalSource args
   where
+    givenProducts :: Either Text (Maybe ProductsInput)
+    givenProducts = case KM.lookup "set_products" args of
+        Nothing -> Right Nothing
+        Just Null -> Right Nothing
+        Just (Object fields) -> onlyKnown "set_products" ["products", "shared_by"] fields *> (Just <$> productsOf fields)
+        Just _ -> Left "Invalid parameter set_products: expected an object {products, shared_by}"
+
     -- Absent leaves the description as it is; an empty list clears it.
     optionalDescription :: Either Text (Maybe [Text])
     optionalDescription = case KM.lookup "set_description" args of
@@ -3369,8 +3464,12 @@ editArguments :: (FromJSON r) => [(Key, Key)] -> KeyMap Value -> Either Text (Te
 editArguments names args = do
     collection <- requireText "collection" args
     mapM_ (\k -> Left ("Unknown parameter '" <> toText k <> "'")) (filter (`notElem` ("collection" : map fst names)) (KM.keys args))
-    request <- first T.pack (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
+    request <- renamed names args
     pure (collection, request)
+
+-- | Read these snake-case fields as the camel-case ones the HTTP endpoints read.
+renamed :: (FromJSON r) => [(Key, Key)] -> KeyMap Value -> Either Text r
+renamed names args = first T.pack (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
 
 callUndoMethodEdit :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
 callUndoMethodEdit dbManager origin rid args = runTool rid $ do

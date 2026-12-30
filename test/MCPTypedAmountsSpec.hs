@@ -23,7 +23,7 @@ import Test.Hspec
 import API.DatabaseHandlers (databaseHistoryHandler)
 import API.MCP (AmountsOutcome (..), CallShape (..), LineRole (..), Missing (..), Place (..), Refusal (..), amountsStep, callTool, fillAmounts, missingAmounts, noRequestId)
 import API.Types (AddedList (..), AmountList (..), DatabaseHistoryEntry (..))
-import ActivityWriteHandlerSpec (buildFixture, cheese, create, keyOf, supplierPid, uploadedConfig, withDb, withWritableDb)
+import ActivityWriteHandlerSpec (buildFixture, cheese, create, factoryKey, keyOf, supplierPid, uploadedConfig, withDb, withFactory, withWritableDb)
 import App.Env (AppEnv (..), runApp)
 import Config (DatabaseConfig (..))
 import qualified Data.Set as S
@@ -365,6 +365,11 @@ spec = do
                 isError r `shouldBe` True
                 textOf r `shouldSatisfy` T.isInfixOf "milk production (FR), kg, in cheese, at dairy (FR), now 8.0"
                 details env `shouldReturn` before
+
+        it "names the line of a process of several products, and what the whole holds now" $
+            withFactory $ \env -> do
+                r <- call env InChat "edit_exchanges" [("process_id", String factoryKey), ("set_amounts", toArray [object ["select" .= milkLine]])]
+                textOf r `shouldSatisfy` T.isInfixOf "milk production (FR), kg, in Sugar factory (FR), now 6.67"
 
         it "asks a client that shows forms, then sets the typed amount, marked" $
             withCheese $ \env -> do

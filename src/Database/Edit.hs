@@ -55,6 +55,7 @@ module Database.Edit (
     WriteVerb (..),
     WriteRefusal (..),
     WriteReport (..),
+    SeveralWritten (..),
     writeActivities,
     judgeWrite,
     JudgedWrite (..),
@@ -66,6 +67,7 @@ module Database.Edit (
     MissingRequest (..),
     supplyMissing,
     supplyEdits,
+    setProducts,
     ParametersReport (..),
     editDatabaseParameters,
     FlowsReport (..),
@@ -88,7 +90,7 @@ import Data.Either (isLeft, isRight, lefts, partitionEithers)
 import Data.Indexing (groupInOrder, repeated)
 import qualified Data.IntSet as IS
 import Data.List (nub, partition)
-import Data.List.NonEmpty (NonEmpty)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
@@ -111,24 +113,34 @@ import Database.Author (
     ActivityText (..),
     AuthorContext (..),
     AuthoredActivity (..),
+    AuthoredProduct (..),
+    AuthoredProducts,
     EditedActivity (..),
     ExchangeEdit (..),
     ExchangeSelector,
     FlowEdit (..),
+    Minted (..),
+    NewProducts (..),
     ResolvedInsert (..),
     RestatedLine (..),
     WithIdentity (..),
     amountsBeforeEach,
     applyExchangeEdits,
+    editTarget,
     inputSelector,
     lineSelector,
+    mapProducts,
     retextsAuthoredIdentity,
+    sharedBy,
     validateRecorded,
+    withProducts,
  )
+import Database.Block (Row (..), blockProducts, listed, partOfWhole, processName, productKey, productName, resolveRow, rowActivity, rowActivityId, rowProducts, rowText, undividable, writtenOf, writtenRows)
 import Database.Crate (CarriedFile (..), CarriedOriginal (..), Work (..), underFolder)
 import Database.History (Carried, Journal (..), Original (..), Provenance (..), describeJournal, namerFor)
 import Database.Journal (
     Change (..),
+    CreatedProcess (..),
     EditLine (..),
     FlowLine (..),
     HandedOver (..),
@@ -145,6 +157,7 @@ import Database.Journal (
     journalHasEntries,
     journalPath,
     journalStamp,
+    productsSet,
     readJournal,
     writeAppliedStamp,
  )
@@ -178,7 +191,7 @@ import Database.Manager (
     uploadMetaToConfig,
     withReservedName,
  )
-import Database.Rebuild (activityMap, processKey, resolveProcess)
+import Database.Rebuild (processKey, resolveProcess)
 import Database.RelinkMapping (SupplierMapping (..), readSupplierMapping)
 import Database.SystemModel (parseSystemModel, severalProducts)
 import Database.Upload (DatabaseFormat (..), detectDatabaseFormat, slugify)
@@ -195,6 +208,7 @@ import Types (
     AllocationKey (..),
     AllocationProperty (..),
     BiosphereFlow (..),
+    Block (..),
     ClassificationFilter,
     Database (..),
     Exchange,
@@ -1083,8 +1097,16 @@ data WriteRefusal
 -- | What a write produced.
 data WriteReport = WriteReport
     { wrWritten :: [Text]
+    , wrWholes :: [SeveralWritten]
+    -- ^ The processes of several products among them, in the order of the request.
     , wrPersisted :: Bool
     , wrWarnings :: [Text]
+    }
+
+-- | A process of several products just written: its bare identifier, and those of its products as stated.
+data SeveralWritten = SeveralWritten
+    { swProcess :: Text
+    , swProducts :: [Text]
     }
 
 {- | Validate a batch of authored activities against a loaded database and, if
@@ -1136,10 +1158,22 @@ writeThrough mutate manager dbName stated verb authored =
             Right done ->
                 Right
                     WriteReport
-                        { wrWritten = map (processRefText . riKey) (jwResolved judged)
+                        { wrWritten = concatMap productsIn rows
+                        , wrWholes = mapMaybe wholeWritten rows
                         , wrPersisted = moPersisted done
                         , wrWarnings = jwWarnings judged <> moWarnings done
                         }
+      where
+        rows :: [Row]
+        rows = map riRow (jwResolved judged)
+
+        productsIn :: Row -> [Text]
+        productsIn = map processRefText . rowProducts
+
+        wholeWritten :: Row -> Maybe SeveralWritten
+        wholeWritten row = case row of
+            WholeRow _ _ -> Just (SeveralWritten (rowText row) (productsIn row))
+            ProcessRow _ _ -> Nothing
 
 -- | A batch judged and not yet written: what it was judged in, the rows it writes, their warnings, and the operation the journal records.
 data JudgedWrite = JudgedWrite
@@ -1163,18 +1197,47 @@ judgeWrite manager dbName verb stated =
         Nothing -> pure (Left (NotLoaded dbName))
         Just loaded
             | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
+            | refusals@(_ : _) <- unfitHere loaded -> pure (Left (Malformed refusals))
             | otherwise -> do
                 ctx <- authorContext manager (ldDatabase loaded)
                 required <- stillRequired manager dbName
                 pure $ do
-                    (authored, (resolved, warnings)) <- named ctx
+                    (authored, (minted, warnings)) <- named ctx
                     required
-                    JudgedWrite ctx resolved (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored resolved) <> concat (zipWith (staleRating (ldDatabase loaded)) authored resolved)) <$> operation authored resolved
+                    JudgedWrite ctx (map miInsert minted) (warnings <> concat (zipWith (nothingToErase (ldDatabase loaded)) authored minted) <> concat (zipWith (staleRating (ldDatabase loaded)) authored minted)) <$> operation authored minted
   where
+    -- What no correction of the process would make writable here, whatever it states.
+    unfitHere :: LoadedDatabase -> [Text]
+    unfitHere loaded = case verb of
+        ReplaceActivity target
+            | Just whole <- wholeAt (ldDatabase loaded) target -> [whole]
+            | several -> ["A process is replaced by one of the same single product: change its products by an edit."]
+            | otherwise -> []
+        CreateActivities
+            | several -> keptForChildren loaded
+            | otherwise -> []
+
+    several :: Bool
+    several = any (isJust . sharedBy . aaProducts) stated
+
+    -- A process of several products, or one of its products, is not replaced.
+    wholeAt :: Database -> Text -> Maybe Text
+    wholeAt db target = do
+        activity <- rowActivityId <$> resolveRow db target
+        block <- M.lookup activity (dbBlocks db)
+        pure
+            ( activityName (blWhole block)
+                <> " makes "
+                <> T.pack (show (length (blockProducts activity block)))
+                <> " products: edit "
+                <> UUID.toText activity
+                <> ", its lines or its products, instead of replacing it."
+            )
+
     -- A process is named without the spaces around what was typed: they would
     -- hide its place from the factors and make another identity. One rewritten
     -- under the very texts its identity was made from keeps them.
-    named :: AuthorContext -> Either WriteRefusal ([AuthoredActivity], ([ResolvedInsert], [Text]))
+    named :: AuthorContext -> Either WriteRefusal ([AuthoredActivity], ([Minted], [Text]))
     named ctx = case verb of
         CreateActivities -> resolvedAs trimmed
         ReplaceActivity _ -> case resolvedAs stated of
@@ -1182,24 +1245,24 @@ judgeWrite manager dbName verb stated =
             other -> other
       where
         trimmed :: [AuthoredActivity]
-        trimmed = [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProductName = T.strip (aaProductName a)} | a <- stated]
-        resolvedAs :: [AuthoredActivity] -> Either WriteRefusal ([AuthoredActivity], ([ResolvedInsert], [Text]))
+        trimmed = [a{aaName = T.strip (aaName a), aaLocation = T.strip (aaLocation a), aaProducts = mapProducts (\p -> p{apName = T.strip (apName p)}) (aaProducts a)} | a <- stated]
+        resolvedAs :: [AuthoredActivity] -> Either WriteRefusal ([AuthoredActivity], ([Minted], [Text]))
         resolvedAs authored = do
-            read' <- first Malformed (validateRecorded ctx (map (`WithIdentity` addressed (acDb ctx)) authored))
-            maybe (Right (authored, read')) Left (presenceRefusal (acDb ctx) verb (fst read'))
-    nothingToErase :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
-    nothingToErase db activity insert = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` fromMaybe (riActivity insert) (held db insert)) (aaEntries activity))
+            (minted, warnings) <- first Malformed (validateRecorded ctx (map (`WithIdentity` (pure <$> addressed (acDb ctx))) authored))
+            maybe (Right (authored, (minted, warnings <> besideWarnings (acDb ctx) verb minted))) Left (presenceRefusal (acDb ctx) verb minted)
+    nothingToErase :: Database -> AuthoredActivity -> Minted -> [Text]
+    nothingToErase db activity minted = map ((aaName activity <> ": ") <>) (mapMaybe (`absentEntry` fromMaybe (rowActivity (riRow (miInsert minted))) (held db minted)) (aaEntries activity))
     -- A replace keeps the quality rating, as it keeps the edition, but the rating judged the inventory it rewrites.
-    staleRating :: Database -> AuthoredActivity -> ResolvedInsert -> [Text]
-    staleRating db activity insert =
+    staleRating :: Database -> AuthoredActivity -> Minted -> [Text]
+    staleRating db activity minted =
         [ aaName activity <> ": its quality rating is kept, but it rated the inventory this replaces, so it may no longer hold"
         | ReplaceActivity _ <- [verb]
-        , Just before <- [held db insert]
+        , Just before <- [held db minted]
         , activityQuality before /= noQualityRating
         , all ((/= QualityRatings) . etKind . entryText) (aaEntries activity)
         ]
-    held :: Database -> ResolvedInsert -> Maybe Activity
-    held db insert = either (const Nothing) (getActivity db) (resolveProcess db (processRefText (riKey insert)))
+    held :: Database -> Minted -> Maybe Activity
+    held db minted = getActivity db =<< M.lookup (productKey (NE.head (miProducts minted))) (dbProcessIdLookup db)
     -- A replace keeps the identity of the process it addresses, whichever
     -- spelling of its unit the body states.
     addressed :: Database -> Maybe ProcessRef
@@ -1210,14 +1273,23 @@ judgeWrite manager dbName verb stated =
     description, so the record and the result cannot disagree. Its identities
     are the canonical ones minted here, which is also what a replay compares
     against. -}
-    operation authored resolved = case (verb, zip authored (map (processRefText . riKey) resolved)) of
+    operation :: [AuthoredActivity] -> [Minted] -> Either WriteRefusal JournalOp
+    operation authored minted = case (verb, zipWith CreatedProcess authored (map (fmap processRefText . miProducts) minted)) of
         -- Refused rather than journalled: a line recording that nothing
         -- happened would be replayed forever for nothing.
         (CreateActivities, []) -> Left (Malformed ["a create writes at least one process"])
-        (CreateActivities, written) -> Right (Created authored (map snd written))
-        (ReplaceActivity _, [(activity, key)]) -> Right (Replaced key activity)
+        (CreateActivities, written) -> Right (Created written)
+        (ReplaceActivity _, [CreatedProcess activity (key :| [])]) -> Right (Replaced key activity)
         (ReplaceActivity target, _) ->
             Left (Malformed ["a replace writes exactly one process over " <> target])
+
+-- | Why a database takes no process of several products: one its children divide is not divided itself.
+keptForChildren :: LoadedDatabase -> [Text]
+keptForChildren loaded = case dcReading (ldConfig loaded) of
+    FromFiles ReadWhole -> ["This database keeps its processes of several products whole, for its children to divide. Write this one in another database."]
+    FromFiles ReadDeclared -> []
+    ByModel _ -> []
+    FromJournal -> []
 
 -- | What an inventory edit produced, counted the way the request stated it.
 data EditReport = EditReport
@@ -1235,6 +1307,8 @@ data EditReport = EditReport
     , erParametersSet :: [Text]
     , erParametersRemoved :: [Text]
     , erRestated :: [RestatedLine]
+    , erProducts :: [Text]
+    -- ^ The process of each product the process now makes, in the order stated; none when its products were not given.
     , erPersisted :: Bool
     , erWarnings :: [Text]
     }
@@ -1292,12 +1366,12 @@ editActivities manager dbName origin stated requests =
         pure $ case outcome of
             Left err -> Left (WriteFailed err)
             Right done -> Right (fmap (reportOf done) edits, done)
-    -- The identity is recorded canonically even when the caller addressed the
-    -- activity by its bare UUID, so the journal keeps naming the same process
-    -- if that activity ever gains a second product.
+    -- The process of one product is recorded under its pair even when the caller
+    -- addressed it by its bare UUID, so the journal keeps naming the same process
+    -- if that activity ever gains a second product. A whole process has no pair.
     journalled :: JudgedEdit -> JournalOp
-    journalled (JudgedEdit key edits priors edited) =
-        Edited (processRefText key) (zipWith3 (\edit n prior -> EditLine edit n (Prior prior)) edits (eaMatched edited) priors)
+    journalled (JudgedEdit row edits priors edited) =
+        Edited (rowText row) (zipWith3 (\edit n prior -> EditLine edit n (Prior prior)) edits (eaMatched edited) priors)
 
 {- | Judge an edit of several activities exactly as 'editActivities' does, and
 write nothing: what it would refuse, or the context it was judged in with
@@ -1335,13 +1409,25 @@ judgeActivities manager dbName requests
         | length requests > 1 = target <> ": " <> msg
         | otherwise = msg
     judged :: AuthorContext -> Addressed -> Either WriteRefusal JudgedEdit
-    judged ctx (Addressed target key activity edits)
-        | Just refusal <- retextsAuthoredIdentity key activity edits = Left (Malformed [situate target refusal])
-        | otherwise =
-            either
-                (Left . Malformed . map (situate target))
-                (Right . JudgedEdit key edits (amountsBeforeEach ctx activity edits))
-                (applyExchangeEdits ctx edits activity)
+    judged ctx (Addressed target named edits) = first (Malformed . map (situate target)) $ do
+        row <- first pure (editTarget (acDb ctx) named edits)
+        case renaming row edits of
+            Just refusal -> Left [refusal]
+            Nothing -> Right ()
+        edited <- applyExchangeEdits ctx edits (rowActivity row)
+        case unshareable ctx row (eaActivity edited) of
+            [] -> Right (JudgedEdit row edits (amountsBeforeEach ctx (rowActivity row) edits) edited)
+            reasons@(_ : _) -> Left reasons
+    -- Judged here and not by 'editTarget': a journal may hold a renaming older than its refusal.
+    renaming :: Row -> [ExchangeEdit] -> Maybe Text
+    renaming row edits = case row of
+        ProcessRow key activity -> retextsAuthoredIdentity key activity edits
+        WholeRow _ _ -> Nothing
+    -- What the edits leave a whole process without, to be shared between its products.
+    unshareable :: AuthorContext -> Row -> Activity -> [Text]
+    unshareable ctx row edited = case row of
+        ProcessRow _ _ -> []
+        WholeRow _ block -> undividable (acUnitConfig ctx) (dbUnits (acDb ctx)) (dbTechFlows (acDb ctx)) block{blWhole = edited}
 
 {- | Give a missing product a supplier: every input of the database that asks
 for this product, naming this supplier activity or none, and that nothing
@@ -1382,14 +1468,14 @@ data MissingRequest = MissingRequest
     , mrProvider :: !Text
     }
 
-{- | The edits 'supplyMissing' makes, one per activity holding such a line,
-and how many waste outputs of that name it leaves: a waste names its treatment
+{- | The edits 'supplyMissing' makes, one per process holding such a line, a
+whole process once for its products, and how many waste outputs of that name it leaves: a waste names its treatment
 rather than a supplier, so only inputs move.
 -}
 supplyEdits :: Database -> MissingRequest -> Either Text (NonEmpty (Text, [ExchangeEdit]), Int)
 supplyEdits db (MissingRequest wanted named provider) =
     case NE.nonEmpty (M.toList byActivity) of
-        Just activities -> Right (fmap (\(key, selectors) -> (processRefText key, [SetSupplier sel provider | sel <- nub (NE.toList selectors)])) activities, length wastes)
+        Just activities -> Right (fmap (\(key, selectors) -> (edited key, [SetSupplier sel provider | sel <- nub (NE.toList selectors)])) activities, length wastes)
         Nothing
             | null demands -> Left ("No input of this database asks for " <> wanted <> asked <> " without a supplier.")
             | otherwise -> Left (wanted <> " is a waste: a waste names the treatment that takes it, not a supplier.")
@@ -1400,14 +1486,16 @@ supplyEdits db (MissingRequest wanted named provider) =
     (inputs, wastes) = partition (isRight . inputSelector . snd) [(key, sel) | (key, ex) <- demands, Just sel <- [lineSelector ex]]
     byActivity :: M.Map ProcessRef (NonEmpty ExchangeSelector)
     byActivity = groupInOrder inputs
+    edited :: ProcessRef -> Text
+    edited key = maybe (processRefText key) (rowText . WholeRow (prActivity key)) (M.lookup (prActivity key) (dbBlocks db))
     asked :: Text
     asked = maybe "" (" from " <>) named
 
--- | An activity a request names, found in the database.
-data Addressed = Addressed Text ProcessRef Activity [ExchangeEdit]
+-- | A process a request names, found in the database.
+data Addressed = Addressed Text Row [ExchangeEdit]
 
 -- | An edit judged valid against the database: what it changes, the amounts it found, and its result.
-data JudgedEdit = JudgedEdit ProcessRef [ExchangeEdit] [[Double]] EditedActivity
+data JudgedEdit = JudgedEdit Row [ExchangeEdit] [[Double]] EditedActivity
 
 {- | Find every activity a request names, refusing the ones the database does
 not hold, all at once, and an activity named twice.
@@ -1415,17 +1503,12 @@ not hold, all at once, and an activity named twice.
 addressEdits :: AuthorContext -> NonEmpty (Text, [ExchangeEdit]) -> Either WriteRefusal (NonEmpty Addressed)
 addressEdits ctx requests = do
     found <- first NotPresent (collect (fmap address requests))
-    case repeated [prActivity key | Addressed _ key _ _ <- NE.toList found] of
+    case repeated [rowActivityId row | Addressed _ row _ <- NE.toList found] of
         [] -> Right found
         twice -> Left (Malformed ["The activity " <> UUID.toText activity <> " is named more than once; edit each activity once per request." | activity <- twice])
   where
-    db = acDb ctx
     address :: (Text, [ExchangeEdit]) -> Either Text Addressed
-    address (target, edits) = maybe (Left target) Right $ do
-        pid <- either (const Nothing) Just (resolveProcess db target)
-        key <- either (const Nothing) Just (processKey db pid)
-        activity <- getActivity db pid
-        pure (Addressed target key activity edits)
+    address (target, edits) = maybe (Left target) (\row -> Right (Addressed target row edits)) (resolveRow (acDb ctx) target)
     collect :: NonEmpty (Either Text Addressed) -> Either [Text] (NonEmpty Addressed)
     collect results = case lefts (NE.toList results) of
         [] -> first pure (sequence results)
@@ -1448,11 +1531,68 @@ reportOf done (JudgedEdit _ edits _ edited) =
         , erParametersSet = [name | SetParameter name _ <- edits]
         , erParametersRemoved = [name | RemoveParameter name <- edits]
         , erRestated = eaRestated edited
+        , erProducts = []
         , erPersisted = moPersisted done
         , erWarnings = eaWarnings edited
         }
   where
     matched = eaMatched edited
+
+{- | Give a process written here the products stated, or another way to share
+it ('withProducts'). Judged, recorded and applied as an edit of its lines is,
+and refused for the same reasons in the same order.
+-}
+setProducts :: DatabaseManager -> Text -> Origin -> Stated -> Text -> AuthoredProducts -> IO (Either WriteRefusal EditReport)
+setProducts manager dbName origin stated target products =
+    getDatabase manager dbName >>= \case
+        Nothing -> pure (Left (NotLoaded dbName))
+        Just loaded
+            | not (dcIsUploaded (ldConfig loaded)) -> pure (Left (NotWritable dbName))
+            | isJust (sharedBy products)
+            , refusals@(_ : _) <- keptForChildren loaded ->
+                pure (Left (Malformed refusals))
+            | otherwise -> do
+                ctx <- authorContext manager (ldDatabase loaded)
+                required <- stillRequired manager dbName
+                either (pure . Left) commit $ do
+                    row <- maybe (Left (NotPresent [target])) Right (resolveRow (acDb ctx) target)
+                    new <- first Malformed (withProducts ctx Nothing row (trimmedBeside (acDb ctx) row))
+                    -- Here and not in 'withProducts': a journal may hold such a line, and it replays.
+                    when (npStated new == npBefore new) $
+                        Left (Malformed ["There is nothing to change: the process already makes these products, shared this way."])
+                    required
+                    pure (row, new)
+  where
+    commit :: (Row, NewProducts) -> IO (Either WriteRefusal EditReport)
+    commit (row, new) = bimap WriteFailed (reported new) <$> mutateUploadedDatabase manager dbName origin (pure (Change stated (productsSet row new)))
+
+    -- As a write does, spaces typed around a name go, unless the process makes a product of that very name.
+    trimmedBeside :: Database -> Row -> AuthoredProducts
+    trimmedBeside db row = mapProducts (\p -> if apName p `elem` held then p else p{apName = T.strip (apName p)}) products
+      where
+        held :: [Text]
+        held = map (productName (dbTechFlows db) . prProduct) (rowProducts row)
+
+    reported :: NewProducts -> MutationOutcome -> EditReport
+    reported new done =
+        EditReport
+            { erRemoved = []
+            , erAmountsSet = []
+            , erAdded = 0
+            , erTextsSet = []
+            , erFormulasSet = []
+            , erPricesSet = []
+            , erDryMassesSet = []
+            , erWetMassesSet = []
+            , erSuppliersSet = []
+            , erCommentsSet = []
+            , erParametersSet = []
+            , erParametersRemoved = []
+            , erRestated = []
+            , erProducts = map processRefText (NE.toList (npWritten new))
+            , erPersisted = moPersisted done
+            , erWarnings = npWarnings new <> moWarnings done
+            }
 
 -- | What an edit of a database's parameters produced.
 data ParametersReport = ParametersReport
@@ -1623,11 +1763,11 @@ the caller learns which happened rather than reading it out of a message.
 addressed. Identity is minted from the name, location, product and unit, so a
 body that mints elsewhere would silently become a second row.
 -}
-presenceRefusal :: Database -> WriteVerb -> [ResolvedInsert] -> Maybe WriteRefusal
-presenceRefusal db verb resolved = case verb of
-    CreateActivities -> case filter (present . riKey) resolved of
+presenceRefusal :: Database -> WriteVerb -> [Minted] -> Maybe WriteRefusal
+presenceRefusal db verb minted = case verb of
+    CreateActivities -> case mapMaybe clash minted of
         [] -> Nothing
-        clashes -> Just (AlreadyPresent (map named clashes))
+        clashes -> Just (AlreadyPresent clashes)
     -- The mismatch is checked before presence on purpose: a body that mints
     -- elsewhere describes a process the database may well not have, and
     -- answering "no such activity" would send the author looking for the wrong
@@ -1647,12 +1787,43 @@ presenceRefusal db verb resolved = case verb of
             [] -> Nothing
             absent -> Just (NotPresent (map processRefText absent))
   where
-    keys = map riKey resolved
+    keys :: [ProcessRef]
+    keys = concatMap (NE.toList . miProducts) minted
     present :: ProcessRef -> Bool
-    present key = M.member (prActivity key, prProduct key) (dbProcessIdLookup db)
-    named :: ResolvedInsert -> Text
-    named ResolvedInsert{riKey = key, riActivity = act} =
-        activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")"
+    present key = M.member (productKey key) (dbProcessIdLookup db)
+    clash :: Minted -> Maybe Text
+    clash one =
+        sameNameAndPlace db one >>= \there -> case riRow (miInsert one) of
+            WholeRow _ _ -> Just (toChange there)
+            ProcessRow key act
+                | M.member (prActivity key) (dbBlocks db) -> Just (toChange there)
+                | present key -> Just (activityName act <> " {" <> activityLocation act <> "} (" <> processRefText key <> ")")
+                | otherwise -> Nothing
+    toChange :: AlreadyMaking -> Text
+    toChange there = amProcess there <> ", which makes " <> amProducts there <> ": change its products instead of writing it again"
+
+{- | A process of one product written beside another of the same name and place:
+two processes, where the author may have meant one with both products.
+-}
+besideWarnings :: Database -> WriteVerb -> [Minted] -> [Text]
+besideWarnings db verb minted = case verb of
+    ReplaceActivity _ -> []
+    CreateActivities -> [amProcess there <> " already makes " <> amProducts there <> ": this is another process, with its own lines." | there <- mapMaybe (sameNameAndPlace db) minted]
+
+-- | A process the database holds, and its products, as a person reads them.
+data AlreadyMaking = AlreadyMaking
+    { amProcess :: Text
+    , amProducts :: Text
+    }
+
+-- | The process the database already holds under the name and place of this one.
+sameNameAndPlace :: Database -> Minted -> Maybe AlreadyMaking
+sameNameAndPlace db minted = do
+    let activity = prActivity (NE.head (miProducts minted))
+    pids <- M.lookup activity (dbActivityUUIDIndex db)
+    act <- getActivity db (NE.head pids)
+    let products = maybe (mapMaybe (processIdToRef db) (NE.toList pids)) (blockProducts activity) (M.lookup activity (dbBlocks db))
+    pure AlreadyMaking{amProcess = processName act, amProducts = listed (map (productName (dbTechFlows db) . prProduct) products)}
 
 {- | The PUT target in the currency 'processRefText' speaks. A process is addressed
 by the canonical @activityUUID_productUUID@ pair, or by the bare activity UUID
@@ -1927,7 +2098,7 @@ planDeletion choice db matched = case choice of
     remaining = filter (`IS.notMember` matchedSet) [0 .. V.length (dbActivities db) - 1]
 
     used :: IS.IntSet
-    used = reachable (linkedSuppliers db (activityMap db)) remaining
+    used = reachable (linkedSuppliers db (writtenRows (writtenOf db))) remaining
 
     pids :: IS.IntSet -> [ProcessId]
     pids = map fromIntegral . IS.toList
@@ -1993,7 +2164,8 @@ filteredProcessIds geographies db req =
 selection modes: the filter fields select the whole matching set (@drIds =
 Nothing@), or @drIds@ names the set exactly: every filter field and exclusion
 must then be absent, so a request can never silently mean two things. @drKeep@
-spares and @drExtra@ adds explicit process ids in both modes. @drExcluded@
+spares and @drExtra@ adds explicit process ids in both modes. In the three, the
+bare identifier of a whole process stands for its products. @drExcluded@
 leaves processes out of the filtered set, and @drSpare@ says what happens to the
 matched processes the remaining ones use.
 -}
@@ -2032,17 +2204,44 @@ data DeleteOutcome = DeleteOutcome
 {- | What a request deletes and what it spares in a database: its selection
 resolved ('drIds' verbatim, else the filter's full matching set), adjusted by
 the explicit keep and extra process ids, then divided by 'planDeletion'. Pure,
-so the delete and its dry run ask the same question and cannot disagree.
+so the delete and its dry run ask the same question and cannot disagree. A plan
+that takes a part of a whole process is refused here rather than by the rebuild,
+which does not know that a product was spared.
 -}
 deletionPlan :: Geographies -> Database -> DeleteRequest -> Either Text DeletePlan
 deletionPlan geographies db req = do
-    keepPids <- traverse (resolveProcess db) (drKeep req)
-    extraPids <- traverse (resolveProcess db) (drExtra req)
+    keepPids <- concat <$> traverse processesNamed (drKeep req)
+    extraPids <- concat <$> traverse processesNamed (drExtra req)
     filtered <- selection
     refuseIdle (idleExclusions geographies db (placeReading (drExactName req)) (drExcluded req))
-    pure . planDeletion (drSpare req) db $
-        resolveDeleteSelection DeleteSelection{dsFiltered = filtered, dsKeep = keepPids, dsExtra = extraPids}
+    let plan = planDeletion (drSpare req) db (resolveDeleteSelection DeleteSelection{dsFiltered = filtered, dsKeep = keepPids, dsExtra = extraPids})
+    deleted <- traverse (processKey db) (dpDeleted plan)
+    spared <- traverse (processKey db) (dpSpared plan)
+    case partOfWhole (dbTechFlows db) (writtenOf db) (S.fromList (map productKey deleted)) of
+        [] -> Right plan
+        refusals@(_ : _) -> Left (T.unwords (refusals <> keptFor (partlyDeleted deleted spared)))
   where
+    -- The bare identifier of a whole process names all its products, so that keeping or deleting it takes them together.
+    processesNamed :: Text -> Either Text [ProcessId]
+    processesNamed named = case resolveRow db named of
+        Just row -> traverse (resolveProcess db . processRefText) (rowProducts row)
+        Nothing -> pure <$> resolveProcess db named
+
+    -- A whole process stands alone under its activity, so a product spared under a deleted activity is one of its own.
+    partlyDeleted :: [ProcessRef] -> [ProcessRef] -> [Text]
+    partlyDeleted deleted spared =
+        [ productName (dbTechFlows db) (prProduct ref)
+        | let torn = M.restrictKeys (dbBlocks db) (S.fromList (map prActivity deleted))
+        , ref <- spared
+        , M.member (prActivity ref) torn
+        ]
+
+    keptFor :: [Text] -> [Text]
+    keptFor = \case
+        [] -> []
+        [only] -> ["Kept because other processes use it: " <> only <> "."]
+        several@(_ : _ : _) -> ["Kept because other processes use them: " <> listed several <> "."]
+
     -- The two selection modes are exclusive: ids name the set verbatim,
     -- filters compute it. A request carrying both is ambiguous, so it is
     -- refused rather than guessed at: exact included, since it only modifies
@@ -2051,7 +2250,7 @@ deletionPlan geographies db req = do
     selection = case drIds req of
         Just ids
             | hasFilter -> Left "ids cannot be combined with name/location/product/classification/exact filters or exclusions"
-            | otherwise -> traverse (resolveProcess db) ids
+            | otherwise -> concat <$> traverse processesNamed ids
         Nothing -> Right (filteredProcessIds geographies db req)
 
     hasFilter :: Bool

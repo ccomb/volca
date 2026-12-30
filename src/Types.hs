@@ -2413,6 +2413,20 @@ dbBiosphereCount = fromIntegral . V.length . dbBiosphereOrder
 dbActivityCount :: Database -> Int32
 dbActivityCount = biosphereColumnCount . dbBiosphere
 
+-- | What a whole process is shared by between its products: the shares typed for them, or one of their properties.
+data BlockKey = ByShares | By !AllocationProperty
+    deriving (Eq, Show, Generic, NFData, Store)
+
+{- | A process of several products as its author wrote it: every product, and
+the amounts of all of them together. 'Database.Block.dividedProcesses' makes
+the process of each product from it.
+-}
+data Block = Block
+    { blWhole :: !Activity
+    , blKey :: !BlockKey
+    }
+    deriving (Generic, NFData, Store)
+
 -- | Complete database with indexes for efficient searches
 data Database = Database
     { -- UUID interning tables for ProcessId ↔ (UUID, UUID) conversion
@@ -2441,6 +2455,7 @@ data Database = Database
     , dbParameters :: !(M.Map Text Parameter) -- Parameters every process reads unless it defines its own of the same name
     , dbProductSystems :: ![ProductSystem] -- The product systems the source ships, with their parameter sets
     , dbReferenceConvention :: !ReferenceConvention -- How its inputs read a supplier whose reference is negative
+    , dbBlocks :: !(M.Map UUID Block) -- Its whole processes, by activity: 'dbActivities' holds the process of each of their products
     , -- Runtime-only fields (not serialized to cache)
       dbSynonymDB :: !(Maybe SynonymDB) -- Embedded synonym database for flow matching
     , dbFlowsByName :: !FlowsByName -- Biosphere flow name index for LCIA matching
@@ -2481,6 +2496,7 @@ instance Store Database where
             + getSize (dbParameters db)
             + getSize (dbProductSystems db)
             + getSize (dbReferenceConvention db)
+            + getSize (dbBlocks db)
 
     poke db = do
         poke (dbProcessIdTable db)
@@ -2508,6 +2524,7 @@ instance Store Database where
         poke (dbParameters db)
         poke (dbProductSystems db)
         poke (dbReferenceConvention db)
+        poke (dbBlocks db)
 
     -- Runtime-only fields are NOT serialized
 
@@ -2536,6 +2553,7 @@ instance Store Database where
         parameters <- peek
         productSystems <- peek
         referenceConvention <- peek
+        blocks <- peek
         when (fromIntegral biosphereCount /= V.length biosphereOrder) $ fail "the biosphere matrix does not have as many rows as the database says"
         bioMatrix <- either (fail . T.unpack) pure (biosphereMatrix biosphereOrder activityCount bioTriples)
         return
@@ -2562,6 +2580,7 @@ instance Store Database where
                 , dbParameters = parameters
                 , dbProductSystems = productSystems
                 , dbReferenceConvention = referenceConvention
+                , dbBlocks = blocks
                 , -- Runtime-only fields set to defaults
                   dbSynonymDB = Nothing
                 , dbFlowsByName = FlowsByName M.empty
@@ -3077,6 +3096,16 @@ instance FromJSON AllocationProperty where
 instance ToSchema AllocationProperty where
     declareNamedSchema _ = declareNamedSchema (Proxy :: Proxy Text)
 
+instance ToJSON BlockKey where
+    toJSON = toJSON . blockKeyText
+
+instance FromJSON BlockKey where
+    parseJSON raw = parseJSON raw >>= either (fail . T.unpack) pure . parseBlockKey
+
+-- | Nameless, so that a client reads the four words where the field is.
+instance ToSchema BlockKey where
+    declareNamedSchema _ = pure (NamedSchema Nothing (mempty & type_ ?~ OpenApiString & enum_ ?~ map toJSON blockKeys))
+
 {- | How the shares of a multi-output activity are decided. Maps to TOML field
 @allocation@ on a database entry.
 
@@ -3123,12 +3152,25 @@ nobody asked for, carrying the name of the key they did ask for, is the silent
 misbehaviour this returns 'Left' to avoid.
 -}
 parseAllocationKey :: Text -> Either Text AllocationKey
-parseAllocationKey raw =
-    maybe (Left refusal) Right (lookup (T.toLower (T.strip raw)) table)
-  where
-    table :: [(Text, AllocationKey)]
-    table = [(allocationKeyText k, k) | k <- [Declared, ByProperty DryMass, ByProperty WetMass, ByProperty Price, Unallocated]]
+parseAllocationKey = parseWord [(allocationKeyText k, k) | k <- [Declared, ByProperty DryMass, ByProperty WetMass, ByProperty Price, Unallocated]]
 
+-- | The word for what a whole process is shared by, wherever one is written. Inverse of 'parseBlockKey'.
+blockKeyText :: BlockKey -> Text
+blockKeyText key = case key of
+    ByShares -> "shares"
+    By prop -> propertyName prop
+
+-- | What a word shares a whole process by, case-blind, with the words it could have been when it names nothing.
+parseBlockKey :: Text -> Either Text BlockKey
+parseBlockKey = parseWord [(blockKeyText k, k) | k <- blockKeys]
+
+-- | Everything a whole process can be shared by, in the order a message offers them.
+blockKeys :: [BlockKey]
+blockKeys = [By Price, By WetMass, By DryMass, ByShares]
+
+parseWord :: [(Text, a)] -> Text -> Either Text a
+parseWord table raw = maybe (Left refusal) Right (lookup (T.toLower (T.strip raw)) table)
+  where
     refusal :: Text
     refusal = "expected one of " <> T.intercalate " | " (map fst table) <> ", got: " <> raw
 

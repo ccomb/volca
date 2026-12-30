@@ -87,6 +87,7 @@ library
                      , Database.Allocation
                      , Database.ActivityEntry
                      , Database.Author
+                     , Database.Block
                      , Database.Rebuild
                      , Database.Child
                      , Database.SystemModel
@@ -568,6 +569,8 @@ test-suite lca-tests
                      , ScoreWeightsSpec
                      , DatasetDatesSpec
                      , SimaProDocumentationSpec
+                     , WholeProcessFixture
+                     , WholeProcessSpec
   build-depends:       base >=4.14 && <5
                      , volca
                      , hspec
