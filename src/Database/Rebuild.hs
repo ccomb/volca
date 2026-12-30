@@ -32,6 +32,7 @@ module Database.Rebuild (
     AdoptedFlows (..),
     RecipesWritten (..),
     applyRecipes,
+    withAdopted,
     identityWords,
 
     -- * The rebuild itself
@@ -417,19 +418,17 @@ misnamed ctx recipes =
     [ askedFor variant <> " does not make " <> processRefText ref <> ": its name, its place, its product and its unit give another identifier"
     | (variant, ref) <- madeVariants recipes
     , Just (Right texts) <- [M.lookup variant called]
-    , Just named <- [identityWords ctx texts]
+    , Just (_, unit) <- [lookupUnit (unitTable (acUnitConfig ctx) (dbUnits (acDb ctx))) (dsUnit texts)]
+    , let named = identityWords texts unit
     , not (spelledBy ctx named ref)
     ]
   where
     called :: M.Map Variant (Either (NE.NonEmpty Blocking) Described)
     called = described (rsBook recipes)
 
--- | What a variant takes its identity from, when the database knows the unit of its product.
-identityWords :: AuthorContext -> Described -> Maybe IdentityWords
-identityWords ctx texts = named . snd <$> lookupUnit (unitTable (acUnitConfig ctx) (dbUnits (acDb ctx))) (dsUnit texts)
-  where
-    named :: Text -> IdentityWords
-    named unit = IdentityWords{iwProcess = ptName (dsTexts texts), iwPlace = ptPlace (dsTexts texts), iwProduct = dsProduct texts, iwUnit = unit}
+-- | What a variant takes its identity from, under the name its database gives the unit of its product.
+identityWords :: Described -> Text -> IdentityWords
+identityWords texts unit = IdentityWords{iwProcess = ptName (dsTexts texts), iwPlace = ptPlace (dsTexts texts), iwProduct = dsProduct texts, iwUnit = unit}
 
 withAdopted :: AdoptedFlows -> Database -> Database
 withAdopted flows db =

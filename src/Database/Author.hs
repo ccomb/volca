@@ -87,7 +87,6 @@ module Database.Author (
     supplierElsewhere,
     adoptTechFlow,
     adoptWasteFlow,
-    conversionError,
 
     -- * What the database can take
     ResolvedInsert (..),

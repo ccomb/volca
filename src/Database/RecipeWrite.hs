@@ -17,9 +17,14 @@ module Database.RecipeWrite (
     Filled (..),
     Changed (..),
     fillBook,
+    RecipePlan (..),
+    RecipesReport (..),
+    planRecipes,
+    readRecipes,
 ) where
 
 import Control.Applicative ((<|>))
+import Data.Bifunctor (first)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (toList)
 import Data.List (find, transpose)
@@ -36,13 +41,13 @@ import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 
 import Data.Indexing (groupInOrder)
-import Data.Validation (Validation, andThen, failure, refusing, toEither)
+import Data.Validation (Validation (..), andThen, failure, refusing, toEither)
 import Database.Author
-import Database.Block (askedFor, heldRows, listed, listedWith, productKey)
+import Database.Block (askedFor, heldRows, listed, listedWith, processName, productKey, rowActivity, rowsOf, vocabularyOf, writtenOf)
 import Database.CrossLinking (IndexedDatabase (..), RowStanding (..), holdersOf, standings)
-import Database.Line (sameUnit)
-import Database.Rebuild (AdoptedFlows (..), identityWords)
-import Database.Recipe (Blocking (..), described)
+import Database.Line (UnitTable, lookupUnit, productFlowOf, sameUnit, unitRefusal, unitTable)
+import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), identityWords, withAdopted)
+import Database.Recipe (Blocking (..), Described (..), Generated (..), GeneratedProcess (..), Uncounted, VariantAsked (..), described, failedChecks, generate, notFound, notHeld, saidAt)
 import Database.RecipeFile
 import qualified Search.BM25 as BM25
 import Search.Fuzzy (expandTokensGrouped)
@@ -68,7 +73,7 @@ data Background = Background
 data Filled = Filled
     { fiBook :: !RecipeBook
     , fiFlows :: !AdoptedFlows
-    -- ^ What its suppliers and its flows bring, of what the database does not hold yet.
+    -- ^ What its suppliers and its flows bring, and the units its recipes count what they make in, of what the database does not hold yet.
     , fiMissingSuppliers :: !(Map SupplierKey Blocking)
     , fiMissingFlows :: !(Map FlowKey Blocking)
     , fiLost :: ![SupplierKey]
@@ -116,7 +121,7 @@ fillBook given kept sent = do
     pure
         Filled
             { fiBook = book
-            , fiFlows = withTheirUnits market (foldMap seFlows suppliers <> foldMap seFlows flows)
+            , fiFlows = withTheirUnits market (M.elems (shRecipes sheets)) (foldMap seFlows suppliers <> foldMap seFlows flows)
             , fiMissingSuppliers = M.mapMaybe missing suppliers
             , fiMissingFlows = M.mapMaybe missing flows
             , fiLost = [key | (key, Lost) <- M.toAscList standing]
@@ -179,6 +184,242 @@ changedRows before after =
 
 refOf :: SupplierId -> ProcessRef
 refOf found = ProcessRef (siActivity found) (siProduct found)
+
+-- ---------------------------------------------------------------------------
+-- What a write would do
+-- ---------------------------------------------------------------------------
+
+-- | What a write puts in the database, 'Nothing' when it changes nothing, and what the person is told.
+data RecipePlan = RecipePlan
+    { plWritten :: !(Maybe RecipesWritten)
+    , plReport :: !RecipesReport
+    }
+
+-- | The model once written, or as it is when it is only read.
+data RecipesReport = RecipesReport
+    { rtFiles :: !(Map FileName Text)
+    , rtMade :: !(Map Variant ProcessRef)
+    -- ^ The processes that a write adds.
+    , rtRemoved :: !(Map Variant ProcessRef)
+    , rtReady :: ![Variant]
+    -- ^ In a reading, those that a write would add.
+    , rtBlocked :: !(Map Blocking (NonEmpty Variant))
+    , rtUncounted :: ![Uncounted]
+    , rtLost :: ![SupplierKey]
+    , rtElsewhere :: !(Map SupplierKey DatabaseName)
+    , rtSeveral :: !(Map SupplierKey (NonEmpty DatabaseName))
+    , rtChanged :: ![Changed]
+    , rtWarnings :: ![Text]
+    }
+    deriving (Eq, Show)
+
+{- | What writing these files would do, 'Nothing' for one to remove. Refused as a
+whole, every reason at once, when the files mean nothing, or when a process that
+is already made could not be made any more: what buys it would lose it. What only
+keeps a new one from being made is said, and the rest is written.
+-}
+planRecipes :: WriteContext -> Map FileName (Maybe Text) -> Either (NonEmpty Text) RecipePlan
+planRecipes given sent = toEither (refusing absent () *> either Failure accepted (weigh given (M.mapMaybe id (M.union sent (M.map Just files)))))
+  where
+    files :: Map FileName Text
+    files = bookTexts (rsBook (dbRecipes (wcDatabase given)))
+
+    absent :: [Text]
+    absent = [name <> ": this database holds no such file" | (FileName name, Nothing) <- M.toAscList (M.withoutKeys sent (M.keysSet files))]
+
+    accepted :: Weighed -> Checked RecipePlan
+    accepted weighed = refusing (weRefusals weighed) (wePlan weighed)
+
+-- | The model a database holds, and what a write of the same files would do now.
+readRecipes :: WriteContext -> RecipesReport
+readRecipes given = case weigh given files of
+    Left refusals -> unanswered{rtWarnings = map refusal (toList refusals)}
+    Right Weighed{weRefusals = refusals, wePlan = RecipePlan{plReport = told}} ->
+        told{rtFiles = files, rtMade = M.empty, rtReady = M.keys (rtMade told), rtWarnings = rtWarnings told <> map refusal refusals}
+  where
+    files :: Map FileName Text
+    files = bookTexts (rsBook (dbRecipes (wcDatabase given)))
+
+    refusal :: Text -> Text
+    refusal = ("A write of these files would be refused: " <>)
+
+    unanswered :: RecipesReport
+    unanswered = RecipesReport{rtFiles = files, rtMade = M.empty, rtRemoved = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
+
+-- | What a write would do, with what forbids it.
+data Weighed = Weighed
+    { weRefusals :: ![Text]
+    , wePlan :: !RecipePlan
+    }
+
+-- | Refused here when the files do not even say what the model is.
+weigh :: WriteContext -> Map FileName Text -> Either (NonEmpty Text) Weighed
+weigh given files = do
+    sent <- readBook files
+    weighing given <$> first (`NE.appendList` judge sent) (fillBook given (dbRecipes (wcDatabase given)) sent)
+
+weighing :: WriteContext -> Filled -> Weighed
+weighing given filled =
+    Weighed
+        { weRefusals = judge book <> confused <> undone <> stillBought
+        , wePlan =
+            RecipePlan
+                { plWritten = if M.null filesChanged && madeAfter == rsMade kept then Nothing else Just RecipesWritten{rwFiles = filesChanged, rwFlows = fiFlows filled <> mempty{afTech = productsMade}, rwMade = madeAfter}
+                , plReport =
+                    RecipesReport
+                        { rtFiles = bookTexts book
+                        , rtMade = M.filter (`S.notMember` madeBefore) ready
+                        , rtRemoved = removed
+                        , rtReady = []
+                        , rtBlocked = M.mapMaybe (NE.nonEmpty . NE.filter (not . already)) blocked
+                        , rtUncounted = gnUncounted generated
+                        , rtLost = fiLost filled
+                        , rtElsewhere = fiElsewhere filled
+                        , rtSeveral = fiSeveral filled
+                        , rtChanged = fiChanged filled
+                        , rtWarnings = fiWarnings filled <> [blockingText why | why <- M.elems notFoundWhy, why `M.notMember` blocked]
+                        }
+                }
+        }
+  where
+    db :: Database
+    db = wcDatabase given
+
+    kept :: Recipes
+    kept = dbRecipes db
+
+    book :: RecipeBook
+    book = fiBook filled
+
+    filesChanged :: Map FileName (Maybe Text)
+    filesChanged = M.union (M.map Just (M.filterWithKey (\name text -> M.lookup name before /= Just text) after)) (Nothing <$ M.difference before after)
+      where
+        before, after :: Map FileName Text
+        before = bookTexts (rsBook kept)
+        after = bookTexts book
+
+    named :: Map Variant (Either (NonEmpty Blocking) Named)
+    named = namesOf (contextOf given book) kept book
+
+    keptVariants :: Map Variant ProcessRef
+    keptVariants = M.fromList (madeVariants kept)
+
+    madeBefore, called :: Set ProcessRef
+    madeBefore = S.fromList (M.elems keptVariants)
+    called = S.fromList [naRef one | Right one <- M.elems named]
+
+    -- A recipe may have changed its file: a process is the same by its identifier. A variant whose name cannot be written any more has none.
+    already :: Variant -> Bool
+    already variant = case M.lookup variant named of
+        Just (Right one) -> naRef one `S.member` madeBefore
+        Just (Left _) -> variant `M.member` keptVariants
+        Nothing -> False
+
+    removed :: Map Variant ProcessRef
+    removed = M.filterWithKey (\variant ref -> ref `S.notMember` called && not (already variant)) keptVariants
+
+    notFoundWhy :: Map (Either SupplierKey FlowKey) Blocking
+    notFoundWhy = M.union (M.mapKeysMonotonic Left (fiMissingSuppliers filled)) (M.mapKeysMonotonic Right (fiMissingFlows filled))
+
+    -- A process already made keeps a supplier that is lost: a new one would never have had it.
+    lost :: Map SupplierKey Blocking
+    lost =
+        M.fromList [(key, Blocking (supplierPlace key "no loaded database holds this process any more")) | key <- fiLost filled]
+            <> M.mapWithKey (\key names -> Blocking (supplierPlace key (listed (map databaseText (toList names)) <> " hold this process, and the database it was found in does not any more"))) (fiSeveral filled)
+
+    failed :: Map Variant (NonEmpty Blocking)
+    failed = failedChecks book
+
+    asked :: Variant -> Either (NonEmpty Blocking) Named -> VariantAsked
+    asked variant one =
+        VariantAsked
+            { vaProcess = toEither (either Failure (pure . naRef) one <* maybe (pure ()) Failure (M.lookup variant failed))
+            , vaWithheld = if already variant then fiMissingSuppliers filled else fiMissingSuppliers filled <> lost
+            }
+
+    generated :: Generated
+    generated = generate (vocabularyOf (wcUnits given) (withAdopted (fiFlows filled) db)) book (M.mapWithKey asked named)
+
+    ready :: Map Variant ProcessRef
+    ready = M.map gpProcess (gnReady generated)
+
+    madeAfter :: Map RecipeName (Map RowKey ProcessRef)
+    madeAfter = M.fromListWith M.union [(vrRecipe variant, M.singleton (vrKey variant) ref) | (variant, ref) <- M.toList ready]
+
+    productsMade :: [TechnosphereFlow]
+    productsMade = [naProduct one | Right one <- M.elems (M.intersection named ready), tfId (naProduct one) `M.notMember` dbTechFlows db]
+
+    blocked :: Map Blocking (NonEmpty Variant)
+    blocked = groupInOrder [(why, variant) | (variant, whys) <- M.toAscList (gnBlocked generated), why <- nubOrd (map inDetail (toList whys))]
+
+    -- The calculation only knows that a row names nothing: why is what the search found.
+    inDetail :: Blocking -> Blocking
+    inDetail why = M.findWithDefault why why detailed
+
+    detailed :: Map Blocking Blocking
+    detailed = M.fromList [(short key, detail) | (key, detail) <- M.toAscList notFoundWhy, short <- [notFound, notHeld]]
+
+    undone :: [Text]
+    undone =
+        [ blockingText why <> ". What is already made would be lost: " <> listed (map askedFor (toList made))
+        | (why, variants) <- M.toAscList blocked
+        , Just made <- [NE.nonEmpty (NE.filter already variants)]
+        ]
+
+    confused :: [Text]
+    confused =
+        [ listed names <> " have one identifier"
+        | (key, variants) <- M.toAscList (groupInOrder [(productKey (naRef one), variant) | (variant, Right one) <- M.toAscList named])
+        , let names = [processName act | Just act <- [M.lookup key byHand]] <> map askedFor (toList variants)
+        , length names > 1
+        ]
+
+    byHand :: ActivityMap
+    byHand = M.withoutKeys (heldRows db) (S.map productKey madeBefore)
+
+    stillBought :: [Text]
+    stillBought =
+        [ askedFor variant <> " cannot be removed or renamed: what it makes is bought by " <> listed (nubOrd (toList buyers))
+        | (variant, ref) <- M.toAscList removed
+        , Just buyers <- [M.lookup ref boughtByHand]
+        ]
+
+    boughtByHand :: Map ProcessRef (NonEmpty Text)
+    boughtByHand =
+        groupInOrder
+            [ (ref, processName (rowActivity row))
+            | not (M.null removed)
+            , row <- rowsOf (writtenOf db)
+            , line <- nonPlainExchanges (rowActivity row)
+            , Just supplier <- [exchangeActivityLinkId line]
+            , let ref = ProcessRef supplier (exchangeFlowId line)
+            , ref `S.member` S.fromList (M.elems removed)
+            ]
+
+-- | What the texts of a variant name: its process, and the flow of what it makes.
+data Named = Named
+    { naWords :: !IdentityWords
+    , naRef :: !ProcessRef
+    , naProduct :: !TechnosphereFlow
+    }
+
+-- | Every variant of a model, under the identifier it was made under or the one its texts give.
+namesOf :: AuthorContext -> Recipes -> RecipeBook -> Map Variant (Either (NonEmpty Blocking) Named)
+namesOf context kept book = M.mapWithKey (\variant -> (>>= name (vrRecipe variant))) (described book)
+  where
+    name :: RecipeName -> Described -> Either (NonEmpty Blocking) Named
+    name recipe texts = case lookupUnit units (dsUnit texts) of
+        Nothing -> Left (NE.singleton (Blocking (saidAt recipe "product" (unitRefusal units (dsUnit texts)))))
+        Just (unit, label) ->
+            let said = identityWords texts label
+                ref = identityOf context said recorded
+             in Right Named{naWords = said, naRef = ref, naProduct = productFlowOf ref (dsProduct texts) unit}
+
+    units :: UnitTable
+    units = unitsOf context
+
+    recorded :: Maybe (NonEmpty ProcessRef)
+    recorded = NE.nonEmpty (map snd (madeVariants kept))
 
 -- ---------------------------------------------------------------------------
 -- Where the suppliers are looked for
@@ -262,16 +503,15 @@ contextOf given sent = withStatedUnits stated (editingContext (wcUnits given) (w
     stated :: [Text]
     stated = map (rpUnit . rcProduct) (M.elems (shRecipes (bookSheets sent))) <> map flUnit (M.elems (shFlows (bookSheets sent)))
 
+unitsOf :: AuthorContext -> UnitTable
+unitsOf context = unitTable (acUnitConfig context) (dbUnits (acDb context))
+
 variantsOffered :: AuthorContext -> Recipes -> RecipeBook -> [Offer]
 variantsOffered context kept sent =
-    [ Offer{ofRef = identityOf context named recorded, ofWords = said, ofFrom = Left variant}
-    | (variant, Right texts) <- M.toAscList (described sent)
-    , Just named <- [identityWords context texts]
-    , let said = SupplierWords{swProcess = iwProcess named, swPlace = iwPlace named, swProduct = iwProduct named, swUnit = iwUnit named, swDatabase = Here}
+    [ Offer{ofRef = naRef one, ofWords = SupplierWords{swProcess = iwProcess said, swPlace = iwPlace said, swProduct = iwProduct said, swUnit = iwUnit said, swDatabase = Here}, ofFrom = Left variant}
+    | (variant, Right one) <- M.toAscList (namesOf context kept sent)
+    , let said = naWords one
     ]
-  where
-    recorded :: Maybe (NonEmpty ProcessRef)
-    recorded = NE.nonEmpty (map snd (madeVariants kept))
 
 sellerOf :: SupplierHome -> (ProcessRef -> Bool) -> Database -> Seller
 sellerOf home sells db =
@@ -510,9 +750,9 @@ suppliedBy market asking said standing offer = case asSaid asking of
             wastes <- if AsWaste `S.member` asTaken asking then adoptWasteFlow (mkContext market) supplier else Right Nothing
             pure mempty{afTech = toList products, afWaste = toList wastes}
 
--- | Each flow once, with the units the database has no row for.
-withTheirUnits :: Market -> AdoptedFlows -> AdoptedFlows
-withTheirUnits market flows = AdoptedFlows{afTech = tech, afWaste = waste, afBio = bio, afUnits = M.elems (M.restrictKeys (M.withoutKeys units (M.keysSet (mkUnitsHeld market))) needed)}
+-- | Each flow once, with the units that these flows and these recipes need and the database has no row for.
+withTheirUnits :: Market -> [Recipe] -> AdoptedFlows -> AdoptedFlows
+withTheirUnits market recipes flows = AdoptedFlows{afTech = tech, afWaste = waste, afBio = bio, afUnits = M.elems (M.restrictKeys (M.withoutKeys units (M.keysSet (mkUnitsHeld market))) needed)}
   where
     tech = once tfId (afTech flows)
     waste = once wfId (afWaste flows)
@@ -522,7 +762,7 @@ withTheirUnits market flows = AdoptedFlows{afTech = tech, afWaste = waste, afBio
     units = dbUnits (acDb (mkContext market))
 
     needed :: Set UUID
-    needed = S.fromList (map tfUnitId tech <> map wfUnitId waste <> map bfUnitId bio)
+    needed = S.fromList (map tfUnitId tech <> map wfUnitId waste <> map bfUnitId bio <> [unit | recipe <- recipes, Just (unit, _) <- [lookupUnit (unitsOf (mkContext market)) (rpUnit (rcProduct recipe))]])
 
     once :: (flow -> UUID) -> [flow] -> [flow]
     once key = M.elems . M.map NE.head . groupInOrder . map (\flow -> (key flow, flow))

@@ -20,6 +20,8 @@ module Database.Recipe (
     -- * What keeps a variant from being a process
     Blocking (..),
     notFound,
+    notHeld,
+    saidAt,
     failedChecks,
 
     -- * What a variant is called
@@ -89,6 +91,12 @@ notFound :: Either SupplierKey FlowKey -> Blocking
 notFound = \case
     Left (SupplierKey key) -> Blocking ("suppliers.csv, " <> key <> ": no process is recorded")
     Right (FlowKey key) -> Blocking ("flows.csv, " <> key <> ": no flow is recorded")
+
+-- | A supplier or a flow whose identifier leads to no flow of the database.
+notHeld :: Either SupplierKey FlowKey -> Blocking
+notHeld = \case
+    Left (SupplierKey key) -> Blocking ("suppliers.csv, " <> key <> ": its product is not a flow of this database")
+    Right (FlowKey key) -> Blocking ("flows.csv, " <> key <> ": it is not a flow of this database")
 
 -- ---------------------------------------------------------------------------
 -- The cells
@@ -376,14 +384,14 @@ reach context scope = \case
     flow direction key@(FlowKey called) = case flId =<< M.lookup key (shFlows sheets) of
         Nothing -> failure (notFound (Right key))
         Just found -> case M.lookup found bioFlows of
-            Nothing -> blocked ("flows.csv, " <> called <> ": it is not a flow of this database")
+            Nothing -> failure (notHeld (Right key))
             Just held -> Reached (Exchanged direction held) Nothing called <$> unitRow ("flows.csv, " <> called) (bfUnitId held)
 
     supplier :: Taken -> SupplierKey -> Known Reached
     supplier taken key@(SupplierKey called) = case M.lookup key (shSuppliers sheets) of
         Just (Made variant) -> (\reached -> reached{reNamedBy = Just key}) <$> making taken variant
         Just (Ordinary _ (Just found)) -> case productUnit taken (siProduct found) of
-            Nothing -> blocked ("suppliers.csv, " <> called <> ": its product is not a flow of this database")
+            Nothing -> failure (notHeld (Left key))
             Just unit -> Reached (Supplied taken (Recorded found)) (Just key) called <$> unitRow ("suppliers.csv, " <> called) unit
         Just (Ordinary _ Nothing) -> failure (notFound (Left key))
         Nothing -> failure (notFound (Left key))

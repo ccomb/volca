@@ -9,6 +9,7 @@ import Control.Monad (void)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import Data.Maybe (isNothing)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -16,12 +17,12 @@ import qualified Data.UUID as UUID
 import Test.Hspec
 
 import CrossDBRegionalLCIAFixture (mkUUID)
-import Database.Author (authoredBioFlowUUID)
-import Database.Block (productKey)
-import Database.Line (Quantity (..), productFlowOf, productLine)
+import Database.Author (AuthoredActivity (..), AuthoredProducts (..), ResolvedInsert (..), authoredBioFlowUUID, editingContext, validateAuthored)
+import Database.Block (productKey, rowProducts)
+import Database.Line (Quantity (..), productFlowOf, productLine, recorded, supplierLine)
 import Database.Rebuild (AdoptedFlows (..), RecipesWritten (..), applyRecipes, insertActivities)
-import Database.Recipe (Blocking (..))
-import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierKey, bookTexts, readBook)
+import Database.Recipe (Blocking (..), Uncounted (..))
+import Database.RecipeFile (DatabaseName (..), FileName, FlowKey, RecipeBook, SupplierHome (..), SupplierKey, Variant (..), bookTexts, readBook)
 import Database.RecipeWrite
 import RecipeFixture
 import SubstanceRegistry (readCas)
@@ -32,6 +33,7 @@ import UnitConversion (UnitConfig, buildFromCSV)
 spec :: Spec
 spec = describe "RecipeWrite" $ do
     fillBookSpec
+    planRecipesSpec
     describe "applyRecipes" $ do
         it "gives an empty database the processes of the model, with all they need" $ do
             db <- built (applyRecipes (judgedIn emptyDb) firstWrite)
@@ -286,9 +288,6 @@ fillBookSpec = describe "fillBook" $ do
     refusedBeside :: SimpleDatabase -> M.Map FileName Text -> [Text]
     refusedBeside sold = either NE.toList (const []) . fillBook (buyingFrom [("background", sold)] emptyDb) noRecipes . readingOf
 
-    readingOf :: M.Map FileName Text -> RecipeBook
-    readingOf = either (error . T.unpack . T.unlines . NE.toList) id . readBook
-
     -- The model as it is sent, one text of its suppliers in the place of another.
     suppliers :: Text -> Text -> M.Map FileName Text
     suppliers old new = changed "suppliers.csv" old new sentFiles
@@ -296,9 +295,6 @@ fillBookSpec = describe "fillBook" $ do
     -- The model as the engine keeps it, one flow more.
     flow :: Text -> M.Map FileName Text
     flow row = M.adjust (<> row <> "\n") "flows.csv" chainFiles
-
-    fileOf :: FileName -> M.Map FileName Text -> Text
-    fileOf = M.findWithDefault ""
 
     supplierIds :: Filled -> [Text]
     supplierIds found = concatMap (T.splitOn ",") (T.lines (fileOf "suppliers.csv" (bookTexts (fiBook found))))
@@ -330,5 +326,250 @@ fillBookSpec = describe "fillBook" $ do
             M.adjust (<> "\n[[wastes]]\nline     = \"sludge\"\nsupplier = \"common.sludge\"\namount   = \"0.1\"\nunit     = \"kg\"\n") "farm.toml" $
                 M.adjust (<> "sludge,background,sludge treatment,IN,sludge,kg,,,\n") "suppliers.csv" sentFiles
 
-    spelledUnits :: UnitConfig
-    spelledUnits = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nkilogram,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\n")
+planRecipesSpec :: Spec
+planRecipesSpec = do
+    describe "planRecipes" $ do
+        it "makes every variant that nothing blocks, and says once what blocks the others" $ do
+            (db, told) <- writing (beside emptyDb) sentFiles
+            rtMade told `shouldBe` M.fromList mintedMade
+            rtBlocked told `shouldBe` M.singleton (Blocking "chain.csv, TR conventional: lpg_ginning is empty") (ginningTr :| [])
+            (rtRemoved told, rtReady told, rtUncounted told, rtWarnings told) `shouldBe` (M.empty, [], [], [])
+            rtFiles told `shouldBe` chainFiles
+            keysOf db `shouldBe` S.fromList (map snd mintedMade)
+            linesOf (minted "ginning" "IN organic") db `shouldBeNear` [(prActivity (minted "farm" "IN organic"), seedCotton), (prActivity gridInRef, 180 * share / 340 / 3.6), (prActivity lorryRef, 30 * share / 340)]
+
+        it "brings the flows and the units of what is made, and none of what the database holds" $ do
+            brought <- maybe mempty rwFlows . plWritten <$> planning (beside emptyDb) sentFiles
+            S.fromList (map tfName (afTech brought)) `shouldBe` S.fromList ["compost", "urea", "electricity", "lorry transport", "heat", "seed cotton", "cotton fibre"]
+            db <- fst <$> writing (beside emptyDb) sentFiles
+            again <- planning (beside db) (changed "chain.csv" "1.60" "1.70" chainFiles)
+            rwFlows <$> plWritten again `shouldBe` Just mempty
+
+        it "brings the unit a recipe counts its product in" $ do
+            (db, told) <- writing (beside emptyDb) (changed "farm.toml" "amount = 1, unit = \"kg\"" "amount = 0.001, unit = \"t\"" sentFiles)
+            M.keys (rtMade told) `shouldBe` [farmIn, farmTr, ginningIn]
+            [unitName unit | Just ref <- [M.lookup farmIn (rtMade told)], Just flow <- [M.lookup (prProduct ref) (dbTechFlows db)], Just unit <- [M.lookup (tfUnitId flow) (dbUnits db)]] `shouldBe` ["t"]
+            lookup (maybe (mkUUID 0) prActivity (M.lookup farmIn (rtMade told))) (linesOf (minted "ginning" "IN organic") db) `shouldSatisfy` maybe False (\amount -> abs (amount - seedCotton / 1000) < 1e-9)
+
+        it "gives a process the identifier it would have written by hand, whatever the spelling of its unit" $ do
+            let spelled = emptyDb{dbUnits = M.map (\unit -> if unitName unit == "kg" then unit{unitName = "kilogram"} else unit) (dbUnits emptyDb)}
+                given = (beside spelled){wcUnits = spelledUnits}
+                byHand = AuthoredActivity{aaName = "seed cotton production, IN organic", aaLocation = "IN", aaDescription = [], aaProducts = OneProduct (made "seed cotton" 1), aaExchanges = [], aaEntries = []}
+            made' <- rtMade . plReport <$> planning given sentFiles
+            (written, _) <- either (fail . show) pure (validateAuthored (editingContext spelledUnits spelled []) [byHand])
+            [rowProducts (riRow one) | one <- written] `shouldBe` [[ref] | Just ref <- [M.lookup farmIn made']]
+            M.lookup farmIn made' `shouldNotBe` Just (minted "farm" "IN organic")
+
+        it "makes the variant whose missing cell is given, and no other" $ do
+            db <- held
+            (after, told) <- writing (beside db) (M.singleton "chain.csv" (fileOf "chain.csv" filledCell))
+            rtMade told `shouldBe` M.singleton ginningTr (minted "ginning" "TR conventional")
+            (rtRemoved told, rtBlocked told, rtChanged told) `shouldBe` (M.empty, M.empty, [])
+            keysOf after `shouldBe` S.insert (minted "ginning" "TR conventional") (keysOf db)
+
+        it "writes nothing when nothing changes" $ do
+            db <- held
+            map (isNothing . plWritten) <$> traverse (planning (beside db)) [M.empty, chainFiles] `shouldReturn` [True, True]
+
+        it "keeps in the journal only the files that change" $ do
+            db <- held
+            planned <- planning (beside db) filledCell
+            M.keys . rwFiles <$> plWritten planned `shouldBe` Just ["chain.csv"]
+
+        it "refuses at once what no cell reads, what no cell names, and a supplier that cannot be" $
+            refusals (beside emptyDb) (changed "suppliers.csv" "urea,background" "rail,background,rail transport,GLO,rail transport,t*km,,,\nurea,nowhere" (withAltitude sentFiles))
+                `shouldBe` ["suppliers.csv, urea: this database does not buy from nowhere", "chain.csv: altitude is read by no recipe", "suppliers.csv: rail is used by no cell"]
+
+        it "refuses to remove a file the model does not have" $ do
+            db <- held
+            refusalsOf (planRecipes (beside db) (M.fromList [("farms.toml", Nothing), ("chain.csv", Just (fileOf "chain.csv" filledCell))]))
+                `shouldBe` ["farms.toml: this database holds no such file"]
+
+        it "blocks the variants whose supplier is not found, with what comes nearest" $ do
+            (_, told) <- writing (beside emptyDb) (changed "suppliers.csv" "liquefied" "liquified" sentFiles)
+            M.keys (rtMade told) `shouldBe` [farmIn, farmTr]
+            rtBlocked told
+                `shouldBe` M.fromList
+                    [ (Blocking "chain.csv, TR conventional: lpg_ginning is empty", ginningTr :| [])
+                    , (Blocking "suppliers.csv, lpg_heat: no process of background has this name, this place and this product; nearest: heat from liquefied gas (GLO), which makes heat", ginningIn :| [ginningTr])
+                    ]
+
+        it "blocks the variants whose supplier has an identifier that nothing answers" $ do
+            let strange = processRefText (ProcessRef (mkUUID 998) (prProduct compostRef))
+            (_, told) <- writing (beside emptyDb) (changed "suppliers.csv" (processRefText compostRef) strange chainFiles)
+            rtMade told `shouldBe` M.singleton farmTr (minted "farm" "TR conventional")
+            M.lookup (Blocking ("suppliers.csv, compost: no process has the identifier " <> strange <> "; nearest: compost production (IN), which makes compost; urea production (GLO), which makes urea")) (rtBlocked told)
+                `shouldBe` Just (farmIn :| [ginningIn])
+
+        it "says that a supplier is not found though no amount needs it" $ do
+            let strange = processRefText (ProcessRef (mkUUID 998) (prProduct compostRef))
+            db <- held
+            told <- plReport <$> planning (beside db) (changed "suppliers.csv" (processRefText compostRef) strange (changed "fertiliser_use.csv" "compost,5000" "compost,0" chainFiles))
+            rtRemoved told `shouldBe` M.empty
+            rtWarnings told `shouldSatisfy` any (T.isPrefixOf ("suppliers.csv, compost: no process has the identifier " <> strange))
+
+        it "refuses what would stop computing a process already made" $ do
+            db <- held
+            refusals (beside db) (changed "suppliers.csv" ("lpg_heat,background,heat from liquefied gas,GLO,heat,MJ," <> processRefText heatRef) "lpg_heat,background,heat from liquified gas,GLO,heat,MJ," chainFiles)
+                `shouldBe` ["suppliers.csv, lpg_heat: no process of background has this name, this place and this product; nearest: heat from liquefied gas (GLO), which makes heat. What is already made would be lost: the recipe ginning for IN organic"]
+            refusals (beside db) (changed "chain.csv" "180,0,30" "180,,30" chainFiles)
+                `shouldBe` ["chain.csv, IN organic: lpg_ginning is empty. What is already made would be lost: the recipe ginning for IN organic"]
+            refusals (beside db) (changed "chain.csv" "IN,1700" "IN," chainFiles)
+                `shouldBe` ["chain.csv, IN organic: yield is empty. What is already made would be lost: the recipe farm for IN organic and the recipe ginning for IN organic"]
+
+        it "refuses a check that a process already made does not pass, with both values" $ do
+            db <- held
+            refusals (beside db) checked `shouldBe` ["ginning.toml, check mass: 900 where 1000 is expected, within 5. What is already made would be lost: the recipe ginning for IN organic"]
+
+        it "blocks a new variant that does not pass a check" $ do
+            (_, told) <- writing (beside emptyDb) checked
+            M.keys (rtMade told) `shouldBe` [farmIn, farmTr]
+            M.lookup (Blocking "ginning.toml, check mass: 900 where 1000 is expected, within 5") (rtBlocked told) `shouldBe` Just (ginningIn :| [])
+
+        it "keeps the processes already made when the database they buy from is away, and lists what is lost" $ do
+            db <- held
+            (after, told) <- writing (buyingFrom [] db) (changed "chain.csv" "1.60" "1.70" chainFiles)
+            keysOf after `shouldBe` keysOf db
+            rtLost told `shouldBe` ["compost", "grid_in", "grid_tr", "lorry", "lpg_heat", "urea"]
+            (rtMade told, rtRemoved told) `shouldBe` (M.empty, M.empty)
+            linesOf (minted "ginning" "IN organic") after `shouldSatisfy` (/= linesOf (minted "ginning" "IN organic") db)
+
+        it "makes no new process with a supplier that is lost, and writes the rest" $ do
+            db <- held
+            (after, told) <- writing (buyingFrom [] db) oneMore
+            keysOf after `shouldBe` keysOf db
+            M.lookup (Blocking "suppliers.csv, compost: no loaded database holds this process any more") (rtBlocked told)
+                `shouldBe` Just (Variant "farm" "IN modern" :| [Variant "ginning" "IN modern"])
+            bookTexts (rsBook (dbRecipes after)) `shouldBe` oneMore
+
+        it "makes a renamed process anew: the old ones are said removed, and what buys them follows" $ do
+            db <- held
+            (after, told) <- writing (beside db) renamed
+            rtRemoved told `shouldBe` M.fromList [(farmIn, minted "farm" "IN organic"), (farmTr, minted "farm" "TR conventional")]
+            M.keys (rtMade told) `shouldBe` [farmIn, farmTr]
+            S.member (minted "farm" "IN organic") (keysOf after) `shouldBe` False
+            [prActivity ref | (variant, ref) <- M.toList (rtMade told), variant == farmIn] `shouldBe` [buys | (buys, _) <- linesOf (minted "ginning" "IN organic") after, buys `notElem` map prActivity [gridInRef, lorryRef]]
+
+        it "refuses to rename or to remove a process that one written by hand buys, naming it" $ do
+            db <- held >>= buying "Weaving" (minted "farm" "IN organic")
+            refusals (beside db) renamed `shouldBe` ["the recipe farm for IN organic cannot be removed or renamed: what it makes is bought by Weaving (FR)"]
+            sold <- held >>= buying "Spinning" (minted "ginning" "IN organic")
+            refusals (beside sold) withoutOrganic `shouldBe` ["the recipe ginning for IN organic cannot be removed or renamed: what it makes is bought by Spinning (FR)"]
+
+        it "removes a variant that nothing written buys" $ do
+            db <- held
+            (after, told) <- writing (beside db) withoutOrganic
+            rtRemoved told `shouldBe` M.fromList [(farmIn, minted "farm" "IN organic"), (ginningIn, minted "ginning" "IN organic")]
+            keysOf after `shouldBe` S.fromList [minted "farm" "TR conventional"]
+
+        it "keeps the same processes when a recipe changes its file" $ do
+            db <- held
+            planned <- shouldPlan (planRecipes (beside db) (M.fromList [("farm.toml", Nothing), ("growing.toml", M.lookup "farm.toml" chainFiles), ("ginning.toml", M.lookup "ginning.toml" (changed "ginning.toml" "recipe = \"farm\"" "recipe = \"growing\"" chainFiles))]))
+            let told = plReport planned
+            (rtMade told, rtRemoved told) `shouldBe` (M.empty, M.empty)
+            after <- applying (beside db) planned
+            keysOf after `shouldBe` keysOf db
+            M.keys (rsMade (dbRecipes after)) `shouldBe` ["ginning", "growing"]
+
+        it "refuses two variants that would be one process, and one that would be a process written by hand" $ do
+            refusals (beside emptyDb) (changed "farm.toml" "production, {chain}" "production, {place}" (changed "chain.csv" "TR conventional,TR" "TR conventional,IN" sentFiles))
+                `shouldBe` ["the recipe farm for IN organic and the recipe farm for TR conventional have one identifier"]
+            let farm = minted "farm" "IN organic"
+            own <- built (insertActivities fixtureUnits [inserted farm (activityMaking "seed cotton production, IN organic" farm){activityLocation = "IN"}] homeDb)
+            refusals (beside own) sentFiles `shouldBe` ["seed cotton production, IN organic (IN) and the recipe farm for IN organic have one identifier"]
+
+        it "says what is counted nowhere, with the reason written" $ do
+            (_, told) <- writing (beside emptyDb) (changed "fertiliser.csv" "compost,compost" "compost,none: grown on site" (changed "suppliers.csv" "compost,background,compost production,IN,compost,kg,,,\n" "" sentFiles))
+            [(ucVariant one, ucLine one) | one <- rtUncounted told] `shouldBe` [(farmIn, "fertilisers")]
+
+        it "says which row names another process than before" $ do
+            db <- held
+            (after, told) <- writing (beside db) (changed "suppliers.csv" ("grid_in,background,electricity supply,IN,electricity,kWh," <> processRefText gridInRef) ("grid_in,background,,,,," <> processRefText gridTrRef) chainFiles)
+            rtChanged told `shouldBe` [Changed{chKey = Left "grid_in", chBefore = Just (processRefText gridInRef), chAfter = Just (processRefText gridTrRef), chDatabase = Just "background"}]
+            map fst (linesOf (minted "ginning" "IN organic") after) `shouldContain` [prActivity gridTrRef]
+
+    describe "readRecipes" $ do
+        it "gives the files as they are kept, and what blocks the variants that are not made" $ do
+            db <- held
+            let told = readRecipes (beside db)
+            rtFiles told `shouldBe` chainFiles
+            (rtMade told, rtReady told, rtLost told) `shouldBe` (M.empty, [], [])
+            rtBlocked told `shouldBe` M.singleton (Blocking "chain.csv, TR conventional: lpg_ginning is empty") (ginningTr :| [])
+
+        it "says that a variant is ready once its database came back, and a write without any file makes it" $ do
+            (away, told) <- writing (buyingFrom [] emptyDb) chainFiles
+            rtMade told `shouldBe` M.empty
+            rtReady (readRecipes (buyingFrom [] away)) `shouldBe` []
+            rtReady (readRecipes (beside away)) `shouldBe` [farmIn, farmTr, ginningIn]
+            (back, made') <- writing (beside away) M.empty
+            rtMade made' `shouldBe` M.fromList mintedMade
+            keysOf back `shouldBe` S.fromList (map snd mintedMade)
+
+        it "of a database that has no model says nothing" $
+            readRecipes (beside emptyDb) `shouldBe` RecipesReport{rtFiles = M.empty, rtMade = M.empty, rtRemoved = M.empty, rtReady = [], rtBlocked = M.empty, rtUncounted = [], rtLost = [], rtElsewhere = M.empty, rtSeveral = M.empty, rtChanged = [], rtWarnings = []}
+
+        it "still answers when a write of the same files would be refused, and says why" $ do
+            db <- held
+            let told = readRecipes (beside db{dbRecipes = (dbRecipes db){rsBook = readingOf (withAltitude chainFiles)}})
+            rtWarnings told `shouldBe` ["A write of these files would be refused: chain.csv: altitude is read by no recipe"]
+            M.size (rtBlocked told) `shouldBe` 1
+  where
+    beside :: Database -> WriteContext
+    beside = buyingFrom [("background", background)]
+
+    planning :: WriteContext -> M.Map FileName Text -> IO RecipePlan
+    planning given = shouldPlan . planRecipes given . M.map Just
+
+    shouldPlan :: Either (NonEmpty Text) RecipePlan -> IO RecipePlan
+    shouldPlan = either (fail . T.unpack . T.unlines . NE.toList) pure
+
+    applying :: WriteContext -> RecipePlan -> IO Database
+    applying given planned = built (maybe (Right (wcDatabase given)) (applyRecipes (editingContext (wcUnits given) (wcDatabase given) [])) (plWritten planned))
+
+    -- What a write does, done.
+    writing :: WriteContext -> M.Map FileName Text -> IO (Database, RecipesReport)
+    writing given files = planning given files >>= \planned -> (,) <$> applying given planned <*> pure (plReport planned)
+
+    refusals :: WriteContext -> M.Map FileName Text -> [Text]
+    refusals given = refusalsOf . planRecipes given . M.map Just
+
+    refusalsOf :: Either (NonEmpty Text) RecipePlan -> [Text]
+    refusalsOf = either NE.toList (const [])
+
+    held :: IO Database
+    held = fst <$> writing (beside emptyDb) sentFiles
+
+    farmIn, farmTr, ginningIn, ginningTr :: Variant
+    farmIn = Variant "farm" "IN organic"
+    farmTr = Variant "farm" "TR conventional"
+    ginningIn = Variant "ginning" "IN organic"
+    ginningTr = Variant "ginning" "TR conventional"
+
+    filledCell, renamed, checked, oneMore, withoutOrganic :: M.Map FileName Text
+    filledCell = changed "chain.csv" "210,,25" "210,0,25" chainFiles
+    renamed = changed "farm.toml" "seed cotton production" "seed cotton growing" chainFiles
+    -- What the fibre and the seed of a bale weigh, of the thousand kilograms it is ginned from.
+    checked = M.adjust (<> "\n[[checks]]\ncheck = \"mass\"\nname = \"Mass of a bale\"\nleft = \"fibre + seed\"\nright = 1000\nwithin = 5\n") "ginning.toml" chainFiles
+    oneMore =
+        M.adjust (<> "3,IN modern,compost,2000\n") "fertiliser_use.csv" $
+            M.adjust (<> "IN modern,IN,2100,0.01,340,560,1.60,0.25,180,0,30\n") "chain.csv" chainFiles
+    withoutOrganic = changed "chain.csv" "IN organic,IN,1700,0.01,340,560,1.60,0.25,180,0,30\n" "" (changed "fertiliser_use.csv" "1,IN organic,compost,5000\n" "" chainFiles)
+
+    withAltitude :: M.Map FileName Text -> M.Map FileName Text
+    withAltitude = M.adjust (T.unlines . zipWith (flip (<>)) (",altitude" : repeat ",12") . T.lines) "chain.csv"
+
+    -- A process written by hand that buys this one.
+    buying :: Text -> ProcessRef -> Database -> IO Database
+    buying name supplier db = built (insertActivities fixtureUnits [inserted diggerRef (mkActivity name [productLine ReferenceProduct diggerRef kilogram, supplierLine (recorded Here supplier) kilogram])] db)
+      where
+        kilogram :: Quantity
+        kilogram = Quantity 1 (maybe (unitIdOf "kg") tfUnitId (M.lookup (prProduct supplier) (dbTechFlows db))) Nothing
+
+readingOf :: M.Map FileName Text -> RecipeBook
+readingOf = either (error . T.unpack . T.unlines . NE.toList) id . readBook
+
+fileOf :: FileName -> M.Map FileName Text -> Text
+fileOf = M.findWithDefault ""
+
+spelledUnits :: UnitConfig
+spelledUnits = either (error . T.unpack) id (buildFromCSV "name,dimension,factor\nkg,mass,1\nkilogram,mass,1\nt,mass,1000\nkWh,energy,3.6\nMJ,energy,1\nt*km,mass*length,1\n")
