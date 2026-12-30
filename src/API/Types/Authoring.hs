@@ -161,10 +161,15 @@ data ProductInput = ProductInput
     , pdShare :: Maybe Double
     }
     deriving (Generic)
-    deriving (ToJSON, ToSchema) via (Stripped ProductInput)
+    deriving (ToJSON) via (Stripped ProductInput)
 
 instance FromJSON ProductInput where
     parseJSON = parseClosed
+
+instance ToSchema ProductInput where
+    declareNamedSchema _ =
+        (schema . description ?~ "One product of a process. Its wetMass and dryMass are those of one unit of the product. Its share is a percentage, and counts only when the process is shared by shares.")
+            <$> declareNamedSchema (Proxy :: Proxy (Stripped ProductInput))
 
 -- | Every product a process makes, and what it is shared by between them.
 data ProductsInput = ProductsInput
@@ -180,7 +185,7 @@ instance FromJSON ProductsInput where
 instance ToSchema ProductsInput where
     declareNamedSchema _ = do
         named <- declareNamedSchema (Proxy :: Proxy (Stripped ProductsInput))
-        pure (named & schema . description ?~ "Every product the process makes from now on, in place of those it makes, and what it is shared by between them: sharedBy is for two products or more. In an edit, setProducts goes alone, with no other change beside it: only a note and a source.")
+        pure (named & schema . description ?~ "Every product the process makes from now on, in place of those it makes, and what it is shared by between them: sharedBy is for two products or more. In an edit, setProducts goes alone, with no other change beside it: only a note and a source. A price or a mass left out of a product already made stays as it was, and a product left out is no longer made.")
 
 {- | What a process makes, in one of the two forms a client may state it: its
 one product by its name, its amount and its unit, or its products as a list.

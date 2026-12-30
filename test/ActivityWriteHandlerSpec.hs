@@ -25,12 +25,13 @@ import Data.Bifunctor (first, second)
 import Data.ByteString.Builder (toLazyByteString)
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (isLeft)
-import Data.Foldable (toList)
+import Data.Foldable (fold, toList)
 import Data.IORef (atomicModifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, isInfixOf, sort)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing)
+import Data.OpenApi (Referenced (..))
 import qualified Data.OpenApi.Lens as OA
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -1127,6 +1128,18 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
             Just (String text) -> "alone" `T.isInfixOf` text
             _ -> False
         (under ["properties", "setProducts"] =<< described "ActivityEditAPI") `shouldBe` Nothing
+
+    it "says in the published spec what a share and a mass count, what an edit keeps of a product, and the four words where they are read" $ do
+        let published name = volcaOpenApi ^. OA.components . OA.schemas . at name
+            said name = fold ((^. OA.description) =<< published name)
+            fourWords name = [read' | Just whole <- [published name], Just (Inline field) <- [whole ^. OA.properties . at "sharedBy"], Just read' <- [field ^. OA.enum_]]
+        forM_ ["share is a percentage", "wetMass and dryMass are those of one unit of the product"] $ \text ->
+            said "ProductInput" `shouldSatisfy` T.isInfixOf text
+        forM_ ["A price or a mass left out of a product already made stays as it was", "a product left out is no longer made"] $ \text ->
+            said "ProductsInput" `shouldSatisfy` T.isInfixOf text
+        published "BlockKey" `shouldBe` Nothing
+        forM_ ["ProductsInput", "WholeProcessAPI"] $ \name ->
+            fourWords name `shouldBe` [["price", "wet mass", "dry mass", "shares"]]
   where
     bodyText :: BSL.ByteString -> Text
     bodyText = T.decodeUtf8 . BSL.toStrict

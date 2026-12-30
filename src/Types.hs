@@ -3102,8 +3102,9 @@ instance ToJSON BlockKey where
 instance FromJSON BlockKey where
     parseJSON raw = parseJSON raw >>= either (fail . T.unpack) pure . parseBlockKey
 
+-- | Nameless, so that a client reads the four words where the field is.
 instance ToSchema BlockKey where
-    declareNamedSchema _ = pure (NamedSchema (Just "BlockKey") (mempty & type_ ?~ OpenApiString & enum_ ?~ map toJSON blockKeys))
+    declareNamedSchema _ = pure (NamedSchema Nothing (mempty & type_ ?~ OpenApiString & enum_ ?~ map toJSON blockKeys))
 
 {- | How the shares of a multi-output activity are decided. Maps to TOML field
 @allocation@ on a database entry.

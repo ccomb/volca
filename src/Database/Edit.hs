@@ -1159,7 +1159,7 @@ writeThrough mutate manager dbName stated verb authored =
                 Right
                     WriteReport
                         { wrWritten = concatMap productsIn rows
-                        , wrWholes = [SeveralWritten (rowText row) (productsIn row) | row@(WholeRow _ _) <- rows]
+                        , wrWholes = mapMaybe wholeWritten rows
                         , wrPersisted = moPersisted done
                         , wrWarnings = jwWarnings judged <> moWarnings done
                         }
@@ -1169,6 +1169,11 @@ writeThrough mutate manager dbName stated verb authored =
 
         productsIn :: Row -> [Text]
         productsIn = map processRefText . rowProducts
+
+        wholeWritten :: Row -> Maybe SeveralWritten
+        wholeWritten row = case row of
+            WholeRow _ _ -> Just (SeveralWritten (rowText row) (productsIn row))
+            ProcessRow _ _ -> Nothing
 
 -- | A batch judged and not yet written: what it was judged in, the rows it writes, their warnings, and the operation the journal records.
 data JudgedWrite = JudgedWrite
