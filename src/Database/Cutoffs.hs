@@ -52,7 +52,7 @@ import Database.Loader (GapEdge (..), GapReason (..), gapEdgesForLoaded, gapEdge
 import Database.MatrixBuild (wholeBlockSupplier)
 import Matrix (activityNormalizationFactor, linkConsumer, processScaling)
 import SharedSolver (CrossDBSolution (..), Reached (..))
-import Types (Activity (..), BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, blockerReason, dbActivityCount, exchangeAmount, exchangeIsReference, findProcessId, nonPlainExchanges)
+import Types (Activity (..), BlockerReason (..), CrossDBLink (..), Database (..), LinkBlocker (AliasDeclined), ProcessId, RecordedSupplier, blockerReason, dbActivityCount, exchangeAmount, exchangeIsReference, findProcessId, nonPlainExchanges)
 
 {- | A database's unsupplied edges, by the process that asks for them, and
 whether the database takes from another one, which decides what an identity
@@ -190,12 +190,14 @@ one dataset, so in a database that takes from no other it can only be one of
 its own), a link the relink mapping declined, a waste left without a
 treatment. In a database that does take from another one, an identity nobody
 ships may be one of that other database's, missing from the version loaded.
+A supplier that was recorded was found once, so its loss is never one of them.
 -}
 refuses :: Bool -> GapReason -> Bool
 refuses takesFromAnother reason = case reason of
     GapBlocked reasons -> any ((/= brReason (blockerReason AliasDeclined)) . brReason) reasons
     GapDanglingIdentity -> takesFromAnother
     GapWasteInput -> False
+    GapLostSupplier _ -> True
 
 {- | Whether some input of a database refuses a calculation whose chain reaches
 it: an unsupplied edge 'refuses' holds for, or a link the loaded databases do
@@ -246,6 +248,7 @@ data CutoffKey = CutoffKey
     { ckDatabase :: Text
     , ckProduct :: Text
     , ckSupplier :: Maybe Text
+    , ckRecorded :: Maybe RecordedSupplier
     , ckLocation :: Text
     , ckUnit :: Text
     }
@@ -314,10 +317,10 @@ cutoffInputsIn indexOf scalings =
         ]
 
     keyOf :: Text -> GapEdge -> CutoffKey
-    keyOf name e = CutoffKey name (gapFlowName e) (gapSupplierActivity e) (gapLocation e) (gapUnit e)
+    keyOf name e = CutoffKey{ckDatabase = name, ckProduct = gapFlowName e, ckSupplier = gapSupplierActivity e, ckRecorded = gapRecorded e, ckLocation = gapLocation e, ckUnit = gapUnit e}
 
     linkKeyOf :: Text -> CrossDBLink -> CutoffKey
-    linkKeyOf name l = CutoffKey name (cdlFlowName l) Nothing (cdlLocation l) (cdlExchangeUnit l)
+    linkKeyOf name l = CutoffKey{ckDatabase = name, ckProduct = cdlFlowName l, ckSupplier = Nothing, ckRecorded = Nothing, ckLocation = cdlLocation l, ckUnit = cdlExchangeUnit l}
 
     input :: (CutoffKey, Met) -> CutoffInput
     input (k, m) =

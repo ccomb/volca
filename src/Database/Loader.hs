@@ -121,7 +121,7 @@ import Data.Char (toLower)
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (lefts, partitionEithers, rights)
 import Data.Indexing (groupInOrder)
-import Data.List (intercalate, sort, sortBy, sortOn)
+import Data.List (intercalate, mapAccumL, partition, sort, sortBy, sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 
@@ -130,7 +130,7 @@ import qualified Data.Map as M
 -- per dataset) is real, and the lazy API would stack one unforced merge per
 -- occurrence, holding every superseded record until something forced the chain.
 import qualified Data.Map.Strict as MS
-import Data.Maybe (fromMaybe, isJust, isNothing, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, mapMaybe)
 import Data.Ord (Down (..))
 import Data.Proxy (Proxy (..))
 import qualified Data.Set as S
@@ -181,6 +181,7 @@ import Database.CrossLinking (
  )
 import Database.MatrixBuild (findProducer, wholeBlockSupplier)
 import Database.Patch (applyExchangePatches, describeExchangePatch)
+import Database.RecipeFile (DatabaseName (..), SupplierHome (..))
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import EcoSpold.Common (ParsedDataset (..), distributeFiles)
 import EcoSpold.Parser1 (streamParseAllDatasetsFromFile1)
@@ -811,7 +812,8 @@ History of manual bumps:
 - 129: a waste an ILCD process gives out is linked to the process of its
      package taking that waste in. Nothing changes type.
 - 130: SupplierClaim gained ClaimRecorded, the supplier a line was recorded
-     with and the database it was found in, and LinkBlocker RecordedInSeveral.
+     with and the database it was found in, LinkBlocker RecordedInSeveral, and
+     SupplierRequest the supplier recorded.
 
 The signature is stored inside the cache file and checked on load.
 If it doesn't match, the cache is automatically invalidated and rebuilt.
@@ -2798,6 +2800,10 @@ data GapReason
       internally unlinked one is a genuine gap.
       -}
       GapWasteInput
+    | {- | A supplier that was recorded, in this database or the one named, and
+      that no database holds any more.
+      -}
+      GapLostSupplier !SupplierHome
     deriving (Show, Eq)
 
 -- | One consumer edge left unsupplied – the unit of the supplier-gap report.
@@ -2805,6 +2811,8 @@ data GapEdge = GapEdge
     { gapFlowName :: !T.Text
     , gapSupplierActivity :: !(Maybe T.Text)
     -- ^ The supplier activity the demand named, when it named one by name
+    , gapRecorded :: !(Maybe RecordedSupplier)
+    -- ^ The supplier recorded for the demand, when it was
     , gapLocation :: !T.Text
     -- ^ Effective requested location ("" when the demand names none)
     , gapUnit :: !T.Text
@@ -2826,9 +2834,7 @@ data GapConsumer = GapConsumer
     }
     deriving (Show, Eq)
 
-{- | Aggregate over one (flow name, supplier activity, location, unit) key of
-the gap report. Unit is part of the key so 'geDemandSum' never mixes units.
--}
+-- | Aggregate over one 'GapKey' of the gap report.
 data GapEntry = GapEntry
     { geFlowName :: !T.Text
     , geSupplierActivity :: !(Maybe T.Text)
@@ -2859,7 +2865,9 @@ data GapReport = GapReport
 minus per-site cross-DB coverage. The per-site accounting mirrors
 'tallyDangling' (count-based: a partially covered site drops its covered
 occurrences in scan order), so edge counts stay consistent with the dangling
-scans.
+scans. A demand whose supplier was recorded is covered by a link to that very
+supplier and by no other: of two electricities bought at one site, the one
+left unsupplied is the one whose supplier is lost.
 -}
 gapEdgesWith ::
     (Exchange -> Bool) ->
@@ -2870,8 +2878,22 @@ gapEdgesWith ::
 gapEdgesWith hasProducer db links stats =
     concatMap surplus (M.toList bySite)
   where
-    covered = crossDBCoveredCounts links
-    surplus (site, es) = drop (M.findWithDefault 0 site covered) es
+    suppliersAt :: M.Map DemandSite [UUID.UUID]
+    suppliersAt = NE.toList <$> groupInOrder [(linkDemandSite l, cdlSupplierActUUID l) | l <- links]
+
+    surplus :: (DemandSite, [GapEdge]) -> [GapEdge]
+    surplus (site, es) =
+        let (recorded, others) = partition (isJust . gapRecorded) es
+            (left, unmet) = mapAccumL takeOwn (M.findWithDefault [] site suppliersAt) recorded
+         in catMaybes unmet <> drop (length left) others
+
+    -- The links left once this demand has taken the one to its own supplier, and the demand when there is none.
+    takeOwn :: [UUID.UUID] -> GapEdge -> ([UUID.UUID], Maybe GapEdge)
+    takeOwn suppliers edge = case break ((== (rsActivity <$> gapRecorded edge)) . Just) suppliers of
+        (before, _ : after) -> (before <> after, Nothing)
+        (_, []) -> (suppliers, Just edge)
+
+    bySite :: M.Map DemandSite [GapEdge]
     bySite =
         NE.toList
             <$> groupInOrder
@@ -2909,6 +2931,7 @@ mkGapEdge db stats consumer ex = case ex of
         edge name $ case recordedReasons (supplierRequest name (exchangeSupplierClaim ex) (exchangeStatedLocation ex)) of
             Just reasons -> GapBlocked reasons
             Nothing
+                | Just supplier <- claimedRecord (exchangeSupplierClaim ex) -> GapLostSupplier (rsDatabase supplier)
                 | claimsAnActivityUUID (exchangeSupplierClaim ex) -> GapDanglingIdentity
                 | otherwise -> GapBlocked (NE.singleton (blockerReason NoNameMatch))
     -- A name the linker never recorded a refusal for is a name it matched
@@ -2922,6 +2945,7 @@ mkGapEdge db stats consumer ex = case ex of
         GapEdge
             { gapFlowName = name
             , gapSupplierActivity = claimedName (exchangeSupplierClaim ex)
+            , gapRecorded = claimedRecord (exchangeSupplierClaim ex)
             , gapLocation =
                 let loc = exchangeLocation ex
                  in if T.null loc then extractBracketedLocation name else loc
@@ -2936,30 +2960,44 @@ mkGapEdge db stats consumer ex = case ex of
 topConsumerCap :: Int
 topConsumerCap = 20
 
-{- | Group gap edges by (flow name, supplier activity, location, unit), sorted by edge count
+-- | What tells one gap entry from another: the product asked for, the supplier named and the unit, so a sum never mixes units.
+data GapKey = GapKey
+    { gkFlowName :: !T.Text
+    , gkSupplierActivity :: !(Maybe T.Text)
+    , gkRecorded :: !(Maybe RecordedSupplier)
+    , gkLocation :: !T.Text
+    , gkUnit :: !T.Text
+    }
+    deriving (Eq, Ord)
+
+{- | Group gap edges by what they ask for ('GapKey'), sorted by edge count
 descending. Within a group the reason with the richest diagnostic wins
-('GapBlocked' over 'GapDanglingIdentity' over 'GapWasteInput'). Consumer
-processes are named from the database, most-demanding first, and the product of
+('GapLostSupplier' over 'GapBlocked' over 'GapDanglingIdentity' over
+'GapWasteInput'). Consumer processes are named from the database, most-demanding first, and the product of
 a whole process by the whole.
 -}
 gapEntries :: M.Map UUID.UUID Block -> SimpleDatabase -> [GapEdge] -> [GapEntry]
 gapEntries blocks db edges =
     sortOn (Down . geEdges) (map entry (M.toList byKey))
   where
-    byKey = NE.toList <$> groupInOrder [((gapFlowName e, gapSupplierActivity e, gapLocation e, gapUnit e), e) | e <- edges]
+    byKey = NE.toList <$> groupInOrder [(keyOf e, e) | e <- edges]
+    keyOf :: GapEdge -> GapKey
+    keyOf e = GapKey{gkFlowName = gapFlowName e, gkSupplierActivity = gapSupplierActivity e, gkRecorded = gapRecorded e, gkLocation = gapLocation e, gkUnit = gapUnit e}
     reasonRank r = case r of
-        GapBlocked _ -> 0 :: Int
-        GapDanglingIdentity -> 1
-        GapWasteInput -> 2
+        GapLostSupplier _ -> 0 :: Int
+        GapBlocked _ -> 1
+        GapDanglingIdentity -> 2
+        GapWasteInput -> 3
     strongerReason a b = if reasonRank a <= reasonRank b then a else b
-    entry ((name, activity, loc, unit), es) =
+    entry :: (GapKey, [GapEdge]) -> GapEntry
+    entry (key, es) =
         let consumers =
                 M.fromListWith (+) [(ProcessRef (gapConsumerAct e) (gapConsumerProd e), 1 :: Int) | e <- es]
          in GapEntry
-                { geFlowName = name
-                , geSupplierActivity = activity
-                , geLocation = loc
-                , geUnit = unit
+                { geFlowName = gkFlowName key
+                , geSupplierActivity = gkSupplierActivity key
+                , geLocation = gkLocation key
+                , geUnit = gkUnit key
                 , geReason = foldr (strongerReason . gapReason) GapWasteInput es
                 , geEdges = length es
                 , geConsumers = M.size consumers
@@ -3047,6 +3085,12 @@ gapReasons gr = case gr of
     GapBlocked reasons -> reasons
     GapDanglingIdentity -> NE.singleton (BlockerReason "dangling_source_identity" Nothing)
     GapWasteInput -> NE.singleton (BlockerReason "unlinked_waste_input" Nothing)
+    GapLostSupplier home -> NE.singleton (BlockerReason "supplier_lost" (foundIn home))
+  where
+    foundIn :: SupplierHome -> Maybe T.Text
+    foundIn = \case
+        Here -> Nothing
+        In (DatabaseName database) -> Just database
 
 {- | Staged-path counterpart of 'gapReportForLoaded', against the staged
 database's just-computed links and stats, and its whole processes.

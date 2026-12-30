@@ -49,11 +49,13 @@ import Data.Containers.ListUtils (nubOrd)
 import Data.Foldable (toList)
 import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
+import Database.Allocation (producerKeyOf)
 import Database.ExportFormulas (valuesOnly)
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.ExportWaste (wastesAsInputs, wastesAsPurchases)
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingOutcome (..), RenamingTables (..), ReportRow (..), inventoryRenamed, renameElementaryFlows, renamed, renamingFile)
 import Database.Loader (lineInLinkUnit)
+import Database.RecipeFile (SupplierHome (..))
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
@@ -79,6 +81,7 @@ import Types (
     Exchange (..),
     FlowKind (..),
     Licence,
+    RecordedSupplier (..),
     ReferenceConvention (..),
     Release,
     ScenarioValue,
@@ -86,13 +89,16 @@ import Types (
     TechnosphereFlow (..),
     Unit (..),
     WasteFlow (..),
+    claimedRecord,
     exchangeIsReference,
+    exchangeSupplierClaim,
     exchangeUnitId,
     exchanges,
     findProcessId,
     flowKindCAS,
     flowKindName,
     noQualityRating,
+    nonPlainExchanges,
     packExchanges,
     readingSign,
     scaleExchange,
@@ -244,7 +250,7 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
     unitResults = maybe M.empty adUnitScores (byAggregates beyond)
     -- Only the processes of the models are read at the values, so only they are carried.
     modelled :: Database -> SimpleDatabase
-    modelled at = simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems asked), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]]
+    modelled at = linksStated $ simpleDatabaseOf at [pid | Just factors <- map ILCD.agModel (M.elems asked), (act, prod) <- M.keys factors, Just pid <- [findProcessId at act prod]]
     decided :: Maybe RenamingOutcome
     decided = (\targets -> renameElementaryFlows writesPlace targets linked) <$> byRenaming beyond
     -- The places the format writes on an elementary line. EcoSpold 1 writes
@@ -355,8 +361,8 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
         , kept > 0
         ]
     (linked, linkWarnings) = case dependencies of
-        Right deps -> (<> openLcaProductNotes identity deps) . map changed <$> namedAfterLinks units (referenceConventionOf fmt) identity deps (dbCrossDBLinks db) (toSimpleDatabase db)
-        Left _ -> (toSimpleDatabase db, [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
+        Right deps -> bimap linksStated ((<> openLcaProductNotes identity deps) . map changed) (namedAfterLinks units (referenceConventionOf fmt) identity deps (dbCrossDBLinks db) (toSimpleDatabase db))
+        Left _ -> (linksStated (toSimpleDatabase db), [changed "The inputs supplied by other databases are written as their source named them: not all their suppliers could be worked out." | not (null (dbCrossDBLinks db))])
     identity = productIdentityOf fmt
     -- The EcoSpold 1 writer writes no parameter: what it writes as values is said.
     valuesOnlyWith own = fmap (,own <> valuesOnly sdb)
@@ -542,6 +548,34 @@ namedAfterLinks units target identity (Dependencies deps) links sdb0 = foldl' an
 
     newUnit :: Text -> Unit
     newUnit name = Unit{unitId = generateUnitUUID name, unitName = name, unitSymbol = name, unitComment = ""}
+
+{- | The database with each line that buys from a supplier that was recorded
+linked to that supplier, there or gone: a file has no other word for it. A
+process of the file that has the same identifier is not the supplier recorded
+in another database, so a line it would answer keeps no link, and the formats
+that name a supplier name the one of the other database.
+-}
+linksStated :: SimpleDatabase -> SimpleDatabase
+linksStated db = db{sdbActivities = M.map stating (sdbActivities db)}
+  where
+    stating :: Activity -> Activity
+    stating act
+        | any (isJust . claimedRecord . exchangeSupplierClaim) (nonPlainExchanges act) = act{activityLines = packExchanges (map linked (exchanges act))}
+        | otherwise = act
+
+    linked :: Exchange -> Exchange
+    linked ex = case claimedRecord (exchangeSupplierClaim ex) of
+        Nothing -> ex
+        Just supplier -> case ex of
+            TechnosphereExchange{techFlowId = flow} -> ex{techActivityLinkId = answering flow supplier}
+            WasteExchange{waFlowId = flow} -> ex{waActivityLinkId = answering flow supplier}
+            BiosphereExchange{} -> ex
+
+    answering :: UUID -> RecordedSupplier -> Maybe UUID
+    answering flow RecordedSupplier{rsDatabase = home, rsActivity = supplier} = case home of
+        Here -> Just supplier
+        In _ | isJust (producerKeyOf (sdbActivities db) (supplier, flow)) -> Nothing
+        In _ -> Just supplier
 
 {- | Export targets for a method collection – a space of its own, not
 'DatabaseFormat': most database formats carry no method writer, and method

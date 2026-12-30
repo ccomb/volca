@@ -22,6 +22,7 @@ import Database (buildDatabaseWithMatrices)
 import Database.Cutoffs (ChainRefusal (..), CheckedSolution, Cutoffs (..), GapIndex (..), checked, checkedCutoffs, checkedSolution, cutoffsReached, gapIndexIn, gapIndexOf, linkCheckIn, noCutoffs, refuses, refusesSomewhere)
 import Database.Loader (GapReason (..), GapReport (..), gapReportForLoaded)
 import Database.Manager (CachePolicy (..), clearMethodMappingCacheForDb, getGapIndex, initDatabaseManager)
+import Database.RecipeFile (SupplierHome (..))
 import Impact (LicencedSolution (..), WithheldPart (..), partitionByLicence)
 import Service (ServiceError (ChainRefused))
 import qualified Service.Aggregate as Agg
@@ -254,6 +255,8 @@ spec = do
             refuses False GapDanglingIdentity `shouldBe` False
         it "refuses an identity nobody ships in a database that takes from another" $
             refuses True GapDanglingIdentity `shouldBe` True
+        it "refuses a supplier that was recorded and is lost, in a database that takes from no other too" $
+            [refuses takes (GapLostSupplier home) | takes <- [False, True], home <- [Here, In "background"]] `shouldBe` [True, True, True, True]
         it "serves a waste left without a treatment" $
             refuses True GapWasteInput `shouldBe` False
 

@@ -5696,7 +5696,7 @@ rankMissingProducts blocked dangling =
         M.unionWith
             (<>)
             blocked
-            (M.fromList [(SupplierRequest name Nothing LocationNone, UnresolvedProduct (M.singleton NoNameMatch cnt)) | (name, cnt) <- M.toList dangling])
+            (M.fromList [(SupplierRequest{srProduct = name, srActivity = Nothing, srLocation = LocationNone, srRecorded = Nothing}, UnresolvedProduct (M.singleton NoNameMatch cnt)) | (name, cnt) <- M.toList dangling])
     byProduct :: Map Text (NonEmpty (SupplierRequest, UnresolvedProduct))
     byProduct = groupInOrder [(srProduct request, entry) | entry@(request, _) <- M.toList requests]
     productDemands :: MissingProduct -> Int

@@ -593,7 +593,7 @@ data RecordedSupplier = RecordedSupplier
     { rsDatabase :: !SupplierHome
     , rsActivity :: !UUID
     }
-    deriving (Eq, Show, Generic, NFData, Store)
+    deriving (Eq, Ord, Show, Generic, NFData, Store)
     deriving (ToJSON, FromJSON) via (Stripped RecordedSupplier)
 
 instance ToSchema RecordedSupplier where
@@ -619,6 +619,16 @@ claimedId = \case
     ClaimByNameAlone _ -> Nothing
     ClaimByDatasetNumber _ -> Nothing
 
+-- | The supplier a claim recorded, when it is one that was found.
+claimedRecord :: SupplierClaim -> Maybe RecordedSupplier
+claimedRecord = \case
+    ClaimRecorded supplier -> Just supplier
+    ClaimByProduct -> Nothing
+    ClaimById _ -> Nothing
+    ClaimByName _ -> Nothing
+    ClaimByNameAlone _ -> Nothing
+    ClaimByDatasetNumber _ -> Nothing
+
 {- | What one input asked a dependency for: the product, the activity it named
 and the location it stated. The key a refused input is reported under, so two
 inputs buying one product from two activities, or at two locations, read as two
@@ -630,6 +640,8 @@ data SupplierRequest = SupplierRequest
     -- ^ The supplier activity the input named, when it named one by name
     , srLocation :: !ExchangeLocation
     -- ^ The location the input stated
+    , srRecorded :: !(Maybe RecordedSupplier)
+    -- ^ The supplier recorded for the input, when it was
     }
     deriving (Eq, Ord, Show, Generic, NFData, Store)
 
@@ -640,6 +652,7 @@ supplierRequest name claim loc =
         { srProduct = name
         , srActivity = claimedName claim
         , srLocation = loc
+        , srRecorded = claimedRecord claim
         }
 
 -- | A request as a log line names it: @market for lime · lime (RoW)@.
@@ -973,13 +986,7 @@ reads the link alone.
 statedSupplier :: Exchange -> Maybe UUID
 statedSupplier ex = case exchangeActivityLinkId ex of
     Just supplier -> Just supplier
-    Nothing -> case exchangeSupplierClaim ex of
-        ClaimRecorded supplier -> Just (rsActivity supplier)
-        ClaimByProduct -> Nothing
-        ClaimById _ -> Nothing
-        ClaimByName _ -> Nothing
-        ClaimByNameAlone _ -> Nothing
-        ClaimByDatasetNumber _ -> Nothing
+    Nothing -> rsActivity <$> claimedRecord (exchangeSupplierClaim ex)
 
 -- | What the source says about where an exchange happens.
 exchangeStatedLocation :: Exchange -> ExchangeLocation

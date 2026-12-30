@@ -67,6 +67,7 @@ module Database.CrossLinking (
     findSupplierInIndexedDBs,
     findSupplierByActivityProduct,
     findRecordedSupplier,
+    holdersOf,
     Answer (..),
     whoAnswers,
     findWasteTreatmentAcrossDatabases,

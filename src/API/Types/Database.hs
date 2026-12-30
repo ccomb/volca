@@ -255,8 +255,9 @@ location, unit) so @demandSum@ never mixes units. @supplierActivity@ is the
 activity the demands named, @null@ where they named none by name.
 @reasons@ carries every stable blocker code the request was refused under ('Types.blockerReason'), plus
 @dangling_source_identity@ for inputs whose named source activity no dependency
-ships, and @unlinked_waste_input@ for treatment-side waste inputs with no
-internal producer. @reason@ and @detail@ are the first of them, kept so a client
+ships, @supplier_lost@ for a supplier that was found once and that no database
+holds any more, with the database it was found in, and @unlinked_waste_input@
+for treatment-side waste inputs with no internal producer. @reason@ and @detail@ are the first of them, kept so a client
 written before @reasons@ still decodes; what they answer moves all the same, and
 they cannot be made not to. @reason@ used to name whichever blocker the linking
 runs merged first and now names the most demanded, and @detail@ is left out

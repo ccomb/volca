@@ -2379,9 +2379,10 @@ does a request naming a database the engine has not loaded, so a client
 cannot tell "this engine is too old" from "you asked for the wrong thing"
 (revision 168: the claim of a line whose supplier was found and recorded,
 @ClaimRecorded@, with the identifier of that supplier and the database it was
-found in, @null@ for the one that holds the line, and the reason
+found in, @null@ for the one that holds the line, and the reasons
 @recorded_in_several@ of a supplier that several databases hold and the one it
-was found in does not;
+was found in does not, and @supplier_lost@ of one that no database holds any
+more, which refuses a score;
 revision 167: a process of several products, kept as its author wrote it, read
 whole by the bare identifier of its activity, the @wholeProcess@ of a process,
 which names the one it comes from and what it is shared by, the

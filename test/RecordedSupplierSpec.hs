@@ -6,30 +6,42 @@ buys from that supplier, or from nothing: a namesake never takes its place.
 module RecordedSupplierSpec (spec) where
 
 import Data.Aeson (Value (..), decode, encode, object, toJSON, (.=))
+import qualified Data.ByteString.Lazy as BL
 import Data.Foldable (for_)
+import Data.List (sortOn)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import Test.Hspec
 
+import API.Types (CutoffInput (..))
 import API.Types.Activity (ActivityMetadata (..))
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Database.Author (ExchangeSelector (..), lineSelector, selectorPredicate)
 import Database.Block (productKey)
 import Database.CrossLinking (AliasKey (..), AliasMap (..), AliasSupplier (..), AliasTarget (..), Answer (..), Direction (..), IndexedDatabase, buildIndexedDatabase, emptyAliasMap, whoAnswers)
+import Database.Cutoffs (Cutoffs (..), cutoffsReached, gapIndexOf)
+import Database.Export (Exported (..), bytesOf)
+import Database.ExportNote (noteLines)
+import Database.ExportSupplier (dependenciesOf)
 import Database.Line (Bought (..), Quantity (..), productFlowOf, productLine, recorded, supplierLine, treatmentLine)
-import Database.Loader (linkWithinDatabaseByName, relinkSimpleDatabase)
+import Database.Loader (GapEdge (..), GapEntry (..), GapReport (..), gapEdgesForLoaded, gapReasons, gapReportForLoaded, linkWithinDatabaseByName, relinkSimpleDatabase)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Database.RecipeFile (SupplierHome (..))
+import Database.Upload (DatabaseFormat (..))
 import Draw (LineKey (..), drawnLineAt, drawnLineKey)
+import ReadBackFixture (databaseFormats, exportedBeside, readBack)
 import RecipeFixture
 import Service (TargetRef (..), buildCrossDBLinkMap, buildCutoffWaste, calculateActivityMetadata, resolveTarget, wasteRoleOf)
+import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
 import SubstanceRegistry (Cas (..))
 import SynonymDB (emptySynonymDB)
-import TestHelpers (buildFromSimple, mkActivity)
+import TestHelpers (buildFromSimple, mkActivity, mkDepLookupFromMap, mkSolverFromDb)
 import Tree (childTarget)
 import Types
 
@@ -38,6 +50,8 @@ spec = describe "RecordedSupplier" $ do
     claims
     linking
     pages
+    lost
+    files
 
 claims :: Spec
 claims = describe "claim" $ do
@@ -225,13 +239,128 @@ pages = describe "page" $ do
             Nothing -> fail "the farm is not in the database"
             Just pid -> pure [trProcessId <$> resolveTarget db (buildCrossDBLinkMap db pid) ex | ex <- exchanges (dbActivities db V.! fromIntegral pid), not (exchangeIsReference ex)]
 
+lost :: Spec
+lost = describe "lost" $ do
+    it "refuses the score of a chain that reaches it, in a database that buys from no other any more" $
+        withRecorded $ \db -> do
+            met <- cutoffsOf db{dbDependsOn = []} ginningRef
+            [(ciProduct one, NE.toList (ciReasons one), ciRefusing one) | one <- met]
+                `shouldMatchList` [(product', [lostFrom "background"], True) | product' <- ["compost", "electricity", "lorry transport"]]
+
+    it "refuses the score of a process whose waste goes to a treatment that is lost" $ do
+        db <- buildFromSimple (farmStating [treated (In "background") sludgeRef])
+        met <- cutoffsOf db farmRef
+        [(ciProduct one, ciAmount one, NE.toList (ciReasons one), ciRefusing one) | one <- met] `shouldBe` [("sludge", 1, [lostFrom "background"], True)]
+
+    it "is told apart from another supplier of the same product, whichever of the two is lost" $ do
+        let two = [asking 2 $ bought (In "background") compostRef, asking 3 $ bought (In "release-1") compostTwin]
+        gapsOf [holding "background" [compostRef]] two `shouldReturn` [(3, [lostFrom "release-1"])]
+        gapsOf [holding "background" [compostTwin]] two `shouldReturn` [(2, [lostFrom "background"])]
+
+    it "is told apart from a line of the same product that names no supplier" $ do
+        let two = [asking 2 $ bought (In "release-1") compostTwin, asking 3 $ namingNone (bought (In "background") compostRef)]
+        for_ [two, reverse two] $ \stated -> gapsOf [holding "background" [compostRef]] stated `shouldReturn` [(2, [lostFrom "release-1"])]
+
+    it "is told apart from a supplier that several databases hold" $
+        gapsOf [holding "release-1" [compostTwin], holding "release-2" [compostTwin]] [asking 2 $ bought (In "background") compostRef, asking 3 $ bought (In "background") compostTwin]
+            `shouldReturn` [(2, [lostFrom "background"]), (3, [BlockerReason "recorded_in_several" (Just "release-1 | release-2")])]
+
+    it "is one entry of the gap report by supplier, with the processes that buy from it" $
+        do
+            db <- buildFromSimple (stating farmTrRef [bought (In "background") gridInRef] (farmStating (map (bought (In "background")) [gridInRef, gridTrRef])))
+            [(geFlowName one, geEdges one, geConsumers one, NE.toList (gapReasons (geReason one))) | one <- grGaps (gapReportForLoaded "farms" db)]
+                `shouldBe` [("electricity", 2, 2, [lostFrom "background"]), ("electricity", 1, 1, [lostFrom "background"])]
+  where
+    lostFrom :: Text -> BlockerReason
+    lostFrom = BlockerReason "supplier_lost" . Just
+
+    asking :: Double -> Exchange -> Exchange
+    asking = scaleExchange
+
+    -- The same line as a source that names no supplier states it.
+    namingNone :: Exchange -> Exchange
+    namingNone ex = case ex of
+        TechnosphereExchange{} -> ex{techSupplierClaim = ClaimByProduct, techLocation = "IN"}
+        WasteExchange{} -> ex{waSupplierClaim = ClaimByProduct}
+        BiosphereExchange{} -> ex
+
+    -- The cut-offs a score of the process meets, no other database loaded.
+    cutoffsOf :: Database -> ProcessRef -> IO [CutoffInput]
+    cutoffsOf db ref = do
+        solver <- mkSolverFromDb db "farms"
+        pid <- maybe (fail "no such process") pure (findProcessId db (prActivity ref) (prProduct ref))
+        solution <- computeInventoryMatrixWithDepsCached fixtureUnits (mkDepLookupFromMap M.empty) db "farms" solver pid >>= either (fail . show) pure
+        pure (cutoffShown (cutoffsReached (const (gapIndexOf db)) S.empty (NE.toList (csScalings solution))))
+
+    -- What the farm is left without, once linked to these databases.
+    gapsOf :: [IndexedDatabase] -> [Exchange] -> IO [(Double, [BlockerReason])]
+    gapsOf others stated = do
+        db <- besides others (farmStating stated)
+        pure (sortOn fst [(gapAmount one, NE.toList (gapReasons (gapReason one))) | one <- gapEdgesForLoaded db])
+
+files :: Spec
+files = describe "file" $ do
+    for_ shapes $ \Shape{shWords = words', shLine = line, shSupplier = supplier} -> describe words' $
+        for_ databaseFormats $ \format -> do
+            let written others stated = do
+                    db <- besides (M.elems others) (farmStating [stated])
+                    pure (told <$> exportedBeside (dependenciesOf others db) fixtureUnits format db)
+                asByHand others = do
+                    expected <- written others (byHand (line (In "background") supplier))
+                    written others (line (In "background") supplier) `shouldReturn` expected
+            it ("is written to " <> show format <> " as the same line stated by hand, its supplier there or gone") $ do
+                asByHand (M.singleton "background" (holding "background" [supplier]))
+                asByHand M.empty
+
+    it "names the treatment a waste is sent to, in a database that files it as a waste" $ do
+        db <- besides [holding "background" [sludgeRef]] (farmStating [treated (In "background") sludgeRef])
+        let written = exportedBeside (dependenciesOf (M.singleton "background" (holding "background" [sludgeRef])) db) fixtureUnits SimaProCSV db
+        [line | Right one <- [written], line <- T.lines (TE.decodeLatin1 (BL.toStrict (bytesOf (exBytes one)))), "sludge" `T.isInfixOf` line] `shouldBe` ["sludge {IN}| sludge treatment | U;kg;1;Undefined;0;0;0;\r"]
+
+    describe "of a database that holds a process of the same identifier" $ do
+        let copied = processed compostRef (supplying compostRef){activityName = "compost production, copied"} (farmStating [bought (In "background") compostRef])
+            others = M.singleton "background" (holding "background" [compostRef])
+            exported format = do
+                db <- besides (M.elems others) copied
+                pure (exportedBeside (dependenciesOf others db) fixtureUnits format db)
+        for_ [SimaProCSV, EcoSpold1, BrightwayExcel] $ \format ->
+            it ("names the supplier of the other database in " <> show format) $ do
+                back <- exported format >>= either (fail . T.unpack) (readBack fixtureUnits format)
+                [exchangeActivityLinkId ex | act <- V.toList (dbActivities back), activityName act == "seed cotton production", ex <- exchanges act, exchangeIsInput ex] `shouldBe` [Nothing]
+        it "is refused by ILCD, which could name the one of the file alone" $ do
+            refused <- exported ILCDProcess
+            either (const True) (const False) refused `shouldBe` True
+  where
+    told :: Exported -> (BL.ByteString, [Text])
+    told one = (bytesOf (exBytes one), map noteLines (exWarnings one))
+
+    byHand :: Exchange -> Exchange
+    byHand ex = case ex of
+        TechnosphereExchange{} -> ex{techActivityLinkId = claimedId (techSupplierClaim ex), techSupplierClaim = maybe ClaimByProduct ClaimById (claimedId (techSupplierClaim ex))}
+        WasteExchange{} -> ex{waActivityLinkId = claimedId (waSupplierClaim ex), waSupplierClaim = maybe ClaimByProduct ClaimById (claimedId (waSupplierClaim ex))}
+        BiosphereExchange{} -> ex
+
+-- | A database built, and linked to these others.
+besides :: [IndexedDatabase] -> SimpleDatabase -> IO Database
+besides others simple = do
+    built <- buildFromSimple simple
+    let stats = linkedTo emptyAliasMap simple others
+    pure built{dbCrossDBLinks = cdlLinks stats, dbLinkingStats = stats}
+
 -- | A farm that states these lines, in a database that knows their flows.
 farmStating :: [Exchange] -> SimpleDatabase
-farmStating stated = shelf{sdbActivities = M.singleton (productKey farmRef) (making farmRef "seed cotton production" ReferenceProduct stated)}
+farmStating stated = stating farmRef stated shelf
+
+-- | A farm that states these lines, written in this database.
+stating :: ProcessRef -> [Exchange] -> SimpleDatabase -> SimpleDatabase
+stating ref stated = processed ref (making ref "seed cotton production" ReferenceProduct stated)
+
+processed :: ProcessRef -> Activity -> SimpleDatabase -> SimpleDatabase
+processed ref act db = db{sdbActivities = M.insert (productKey ref) act (sdbActivities db)}
 
 -- | The same database, this process written in it too.
 also :: ProcessRef -> SimpleDatabase -> SimpleDatabase
-also ref db = db{sdbActivities = M.insert (productKey ref) (supplying ref) (sdbActivities db)}
+also ref = processed ref (supplying ref)
 
 -- | Another database, that holds these processes.
 holding :: Text -> [ProcessRef] -> IndexedDatabase
