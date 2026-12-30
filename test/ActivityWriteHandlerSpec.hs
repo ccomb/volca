@@ -1032,7 +1032,7 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
             let perTonne unit = ["amount" .= (600 :: Double), "unit" .= (unit :: Text), "per" .= ("t" :: Text)]
                 ofSugar value = [object (("product" .= UUID.toText (authoredProductUUID "white sugar" "kg")) : value)]
                 misread =
-                    [ ("setPrices" .= ofSugar ["price" .= object (perTonne "EUR")], "setPrices[0].price: a price set here is for one unit of the product, as its line counts it: setProducts takes a price per another unit")
+                    [ ("setPrices" .= ofSugar ["price" .= object (perTonne "EUR")], "setPrices[0].price: a price set here is for one unit of the product, as its line counts it: to give a price per another unit, edit this process alone, with setProducts")
                     , ("setDryMasses" .= ofSugar ["dryMass" .= object (perTonne "kg")], "setDryMasses[0].dryMass: a dry mass set here is for one unit of the product, as its line counts it")
                     , ("setWetMasses" .= ofSugar ["wetMass" .= object (perTonne "kg")], "setWetMasses[0].wetMass: a wet mass set here is for one unit of the product, as its line counts it")
                     , ("setPrices" .= ofSugar ["price" .= object ["amount" .= (600 :: Double), "unit" .= ("EUR" :: Text), "currency" .= ("EUR" :: Text)]], "setPrices[0].price: parsing Types.StatedAmount(StatedAmount) failed, unknown fields: [\"currency\"]")

@@ -442,7 +442,7 @@ data SetPriceAPI = SetPriceAPI
     deriving (ToJSON) via (Stripped SetPriceAPI)
 
 instance FromJSON SetPriceAPI where
-    parseJSON = perUnitOfProduct "price" "a price set here is for one unit of the product, as its line counts it: setProducts takes a price per another unit"
+    parseJSON = perUnitOfProduct "price" "a price set here is for one unit of the product, as its line counts it: to give a price per another unit, edit this process alone, with setProducts"
 
 instance ToSchema SetPriceAPI where
     declareNamedSchema _ =

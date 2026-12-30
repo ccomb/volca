@@ -815,7 +815,7 @@ severalProductsTools = describe "a process of several products" $ do
             let perTonne unit = object ["amount" .= (600 :: Double), "unit" .= (unit :: Text), "per" .= ("t" :: Text)]
                 ofSugar value = toJSON [object ["product" .= UUID.toText (prProduct (madeHere "white sugar")), value]]
                 misread =
-                    [ ("set_prices", ofSugar ("price" .= perTonne "EUR"), "a price set here is for one unit of the product, as its line counts it: set_products of edit_exchanges takes a price per another unit")
+                    [ ("set_prices", ofSugar ("price" .= perTonne "EUR"), "a price set here is for one unit of the product, as its line counts it: to give a price per another unit, edit this process alone, with set_products of edit_exchanges")
                     , ("set_dry_masses", ofSugar ("dryMass" .= perTonne "kg"), "a dry mass set here is for one unit of the product")
                     , ("set_wet_masses", ofSugar ("wetMass" .= perTonne "kg"), "a wet mass set here is for one unit of the product")
                     , ("set_prices", ofSugar ("amount" .= (600 :: Double)), "unknown fields: [\"amount\"]")
