@@ -1982,10 +1982,11 @@ class SupplierClaim:
     def from_json(cls, d: dict | None) -> "SupplierClaim | None":
         if not d or "tag" not in d:
             return None
-        kind, contents = ClaimKind(d["tag"]), d.get("contents")
+        kind = ClaimKind(d["tag"])
         if kind is ClaimKind.RECORDED:
-            return cls(kind=kind, value=contents["activity"], database=contents["database"])
-        return cls(kind=kind, value=contents)
+            home = d["contents"]
+            return cls(kind=kind, value=home["activity"], database=home["database"])
+        return cls(kind=kind, value=d.get("contents"))
 
 
 @dataclass
