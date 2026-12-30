@@ -28,6 +28,7 @@ import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
 import Control.Monad (void)
 import Data.Aeson (Value (..), encode)
 import qualified Data.Aeson.KeyMap as KM
+import Data.Bifunctor (first)
 import qualified Data.ByteString.Char8 as BS
 import qualified Data.ByteString.Lazy.Char8 as BSL
 import Data.Either (fromLeft, isRight)
@@ -48,9 +49,9 @@ import Test.Hspec
 import API.MCP (callTool, noRequestId)
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), defaultConfig)
 import Data.Foldable (toList)
-import Database.Author (ExchangeEdit (..))
+import Database.Author (AuthoredProducts (..), ExchangeEdit (..))
 import Database.Child (childOf)
-import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), SpareChoice (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges)
+import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), EditReport (..), SpareChoice (..), WriteVerb (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges, refusalMessage, setProducts, writeActivities)
 import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
@@ -102,6 +103,7 @@ import Types (
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
+import WholeProcessFixture (madeHere, perKilogram, sameProcesses, sugarMade, threeMade, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
@@ -328,6 +330,20 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 -- The child would keep the old shares until loaded again.
                 edited <- editExchanges manager parentName noOrigin nothingStated (dairyActivity parent) [SetProperty Price cheese (Just (StatedAmount "EUR" 4))]
                 isRight edited `shouldBe` False
+
+        it "gives other products to a process its parent wrote, the parent untouched, and still does after a restart" $
+            withParent $ \manager -> do
+                written <- writeActivities manager parentName noOrigin nothingStated CreateActivities [writtenFactory (OneProduct (perKilogram sugarMade))]
+                first refusalMessage (void written) `shouldBe` Right ()
+                parent <- loadedDb manager parentName
+                _ <- deriveChild manager
+                given <- setProducts manager childName noOrigin nothingStated writtenKey (SharedByProperty Price (perKilogram <$> threeMade))
+                erProducts <$> first refusalMessage given `shouldBe` Right (map (processRefText . madeHere) ["white sugar", "molasses", "dried pulp"])
+                loadedDb manager parentName >>= sameProcesses parent
+                child <- loadedDb manager childName
+                rebooted <- initDatabaseManager defaultConfig NoCache
+                loadedDb rebooted childName >>= sameProcesses child
+                loadedDb rebooted parentName >>= sameProcesses parent
 
         it "follows a price edited on the parent, and still does after a restart" $
             withParent $ \manager -> do

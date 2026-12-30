@@ -1536,6 +1536,9 @@ setProducts manager dbName origin stated target products =
                 either (pure . Left) commit $ do
                     row <- maybe (Left (NotPresent [target])) Right (resolveRow (acDb ctx) target)
                     new <- first Malformed (withProducts ctx Nothing row (trimmedBeside (acDb ctx) row))
+                    -- Here and not in 'withProducts': a journal may hold such a line, and it replays.
+                    when (npStated new == npBefore new) $
+                        Left (Malformed ["There is nothing to change: the process already makes these products, shared this way."])
                     required
                     pure (row, new)
   where

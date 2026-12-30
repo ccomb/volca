@@ -1190,6 +1190,11 @@ data ActivityText
 file or divided from a parent: its activity half is the one its name and
 location mint ('authoredActivityUUID'). An authored activity cannot be renamed
 in place ('retextsAuthoredIdentity'), so the two never drift apart.
+
+Two processes pass for written here without being so, since both keep an
+identifier minted here: one written in a parent, which its child inherits, and
+one read back from a file that kept its identifiers. Changing either leaves the
+parent or the file as it is.
 -}
 writtenHere :: ProcessRef -> Activity -> Bool
 writtenHere key act = prActivity key == authoredActivityUUID (activityName act) (activityLocation act)

@@ -20,7 +20,7 @@ would move.
 module PersistenceSpec (spec) where
 
 import Control.Concurrent.STM (atomically, modifyTVar', readTVarIO)
-import Control.Monad (forM_, void, when)
+import Control.Monad (forM, forM_, void, when, (>=>))
 import Data.Bifunctor (first)
 import Data.Either (fromLeft, isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
@@ -103,9 +103,11 @@ import Database.Manager (
     finalizeDatabase,
     getDatabaseSetupInfo,
     getMergedFlowMetadata,
+    getMergedUnitConfig,
     initDatabaseManager,
     listDatabases,
     loadDatabase,
+    mkDepSolverLookup,
     relinkDatabase,
     relinkDatabaseWithMapping,
     removeDatabase,
@@ -118,7 +120,7 @@ import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
 import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
 import Service (noExclusions)
-import SharedSolver (SharedSolver, createSharedSolver)
+import SharedSolver (CrossDBSolution (..), SharedSolver, computeInventoryMatrixWithDepsCached, createSharedSolver)
 import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt)
 import Types (
     Activity (..),
@@ -161,7 +163,7 @@ import Types (
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, writtenFactory, writtenKey)
+import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -1175,6 +1177,29 @@ spec = describe "persisting an edit" $ do
                 mustLoad restarted "bakery"
                 loadedAs restarted "bakery" >>= sameProcesses corrected
 
+        it "keeps its supplier in another database once shared otherwise, and scores as if written so from the start" $
+            withBakeryAndMill $ \_ manager -> do
+                milled <- head' <$> processKeysOf manager "mill"
+                let byPrice = SharedByProperty Price (perKilogram <$> threeMade)
+                    byMass = SharedByProperty WetMass (perKilogram <$> threeMade)
+                    writtenAs name products = do
+                        (void <$> createDatabase manager name ["mill"]) `shouldReturn` Right ()
+                        void (writtenIn manager name [(factoryUsing milled){aaProducts = products}])
+                    linksOf name = dbCrossDBLinks <$> loadedAs manager name
+                    suppliers = map (\link -> (cdlSourceDatabase link, processRefText (ProcessRef (cdlSupplierActUUID link) (cdlSupplierProdUUID link))))
+                writtenAs "study" byPrice
+                writtenAs "by-mass" byMass
+                priced <- emittedByEach manager "study"
+                priced `shouldSatisfy` all (> 0)
+                given <- setProducts manager "study" noOrigin nothingStated writtenKey (withoutPrices byMass)
+                first refusalMessage (void given) `shouldBe` Right ()
+                links <- linksOf "study"
+                suppliers links `shouldBe` replicate 3 ("mill", milled)
+                linksOf "by-mass" `shouldReturn` links
+                shared <- emittedByEach manager "study"
+                shared `shouldNotBe` priced
+                emittedByEach manager "by-mass" `shouldReturn` shared
+
         it "leaves nothing behind when deleted with what consumes it, after a restart from the journal too" $
             withWholeProcess $ \manager whole -> do
                 let consumers = [processRefText key | (key, act) <- zip (map (uncurry ProcessRef) (V.toList (dbProcessIdTable whole))) (V.toList (dbActivities whole)), activityName act `elem` ["porridge", "Sugar factory"]]
@@ -1704,6 +1729,15 @@ writtenIn manager name activities = writeActivities manager name noOrigin nothin
 -- | A database as the engine holds it.
 loadedAs :: DatabaseManager -> Text -> IO Database
 loadedAs manager name = readTVarIO (dmLoadedDbs manager) >>= maybe (fail (T.unpack name <> " is not loaded")) (pure . ldDatabase) . M.lookup name
+
+-- | What one unit of each process of a database emits, through the databases its links reach.
+emittedByEach :: DatabaseManager -> Text -> IO [Double]
+emittedByEach manager name = do
+    loaded <- readTVarIO (dmLoadedDbs manager) >>= maybe (fail (T.unpack name <> " is not loaded")) pure . M.lookup name
+    units <- getMergedUnitConfig manager
+    forM [0 .. fromIntegral (V.length (dbActivities (ldDatabase loaded))) - 1] $
+        computeInventoryMatrixWithDepsCached units (mkDepSolverLookup manager) (ldDatabase loaded) name (ldSharedSolver loaded)
+            >=> either (fail . T.unpack) (pure . sum . csInventory)
 
 -- | An import that has room, and whose package carries its journal only.
 savingOnly :: (FilePath -> IO (Either Text ())) -> Intake

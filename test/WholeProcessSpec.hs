@@ -304,12 +304,26 @@ spec = describe "WholeProcess" $ do
             same `shouldBe` first'
 
         it "keeps everything the process says that is not a product" $ do
-            rated <- either (fail . T.unpack) pure (readEntry (EntryText QualityRatings "inventoryValues.precision" (Just "2.0")))
-            let texts = [SetText (ActivityDescription ["From the 2024 campaign."]), SetText (ActivityStates rated)]
-                notProducts act = (activityDescription act, activityQuality act, encode (packExchanges (filter (not . exchangeIsProductOutput) (exchanges act))))
-            described <- usingBeet byPrice >>= corrected writtenKey texts
-            after <- givenProducts (withoutPrices byWetMass) described
-            map (notProducts . blWhole) (M.elems (dbBlocks after)) `shouldBe` map (notProducts . blWhole) (M.elems (dbBlocks described))
+            entries <-
+                either (fail . T.unpack) pure $
+                    traverse
+                        readEntry
+                        [ EntryText QualityRatings "inventoryValues.precision" (Just "2.0")
+                        , EntryText Documentation "Technology" (Just "Diffusion, then crystallisation.")
+                        , EntryText Classification "ISIC" (Just "1072")
+                        ]
+            let
+                -- No text sets the native type: only a file gives one.
+                typed db = db{dbActivities = V.map (\act -> act{activityNativeType = Just (SimaProProcessType "Unit process")}) (dbActivities db)}
+                notProducts act = encode act{activityLines = packExchanges (filter (not . exchangeIsProductOutput) (exchanges act))}
+                saidBy db = map (notProducts . blWhole) (M.elems (dbBlocks db))
+            alone <- typed <$> (usingBeet sugarAlone >>= corrected writtenKey (SetText (ActivityDescription ["From the 2024 campaign."]) : map (SetText . ActivityStates) entries))
+            before <- processOf (madeHere "white sugar") alone
+            (length (activityDocumentation before), M.toList (activityClassification before)) `shouldBe` (1, [("ISIC", "1072")])
+            byPriced <- givenProducts byPrice alone
+            saidBy byPriced `shouldBe` [notProducts before]
+            byMass <- givenProducts (withoutPrices byWetMass) byPriced
+            saidBy byMass `shouldBe` [notProducts before]
 
     describe "read" $ do
         it "reads the whole process by its activity, with the amounts as written" $ do

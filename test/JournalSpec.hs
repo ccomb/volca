@@ -1,4 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | Tests for the edit journal ("Database.Journal").
@@ -642,28 +641,37 @@ spec = do
 
             it "drifts loudly when the products no longer mint the same" $ do
                 one <- step fixture (changeOp (jeOp (factoryLine alone)))
-                setIn one byPrice >>= \case
-                    ProductsSet change -> do
-                        let recordedAs keys = replayOutcome marketCtx [factoryLine alone, event (ProductsSet change{pcWritten = keys})]
-                        recordedAs (pcWritten change) `shouldBe` Right ()
-                        recordedAs (NE.head (pcWritten change) :| ["8f3c-not-what-this-mints"]) `shouldSatisfy` failsWith "journal event 2 (setProducts): recorded as"
-                        recordedAs (NE.head (pcWritten change) :| []) `shouldSatisfy` failsWith "now mint"
-                    _ -> expectationFailure "the change is not one of products"
+                set <- setIn one byPrice
+                [change] <- pure [change | ProductsSet change <- [set]]
+                let recordedAs keys = replayOutcome marketCtx [factoryLine alone, event (ProductsSet change{pcWritten = keys})]
+                recordedAs (pcWritten change) `shouldBe` Right ()
+                recordedAs (NE.head (pcWritten change) :| ["8f3c-not-what-this-mints"]) `shouldSatisfy` failsWith "journal event 2 (setProducts): recorded as"
+                recordedAs (NE.head (pcWritten change) :| []) `shouldSatisfy` failsWith "now mint"
+
+            it "replays a line that changes nothing, which only the live change refuses" $ do
+                one <- step fixture (changeOp (jeOp (factoryLine alone)))
+                set <- setIn one byPrice
+                both <- step one set
+                unchanged <- setIn both byPrice
+                [pcProducts change == pcBefore change | ProductsSet change <- [unchanged]] `shouldBe` [True]
+                either (fail . T.unpack) (sameProcesses both) (replayJournal marketCtx [factoryLine alone, event set, event unchanged])
 
             it "keeps the identity of a product restated in another spelling of its unit, and once a dependency names that unit" $ do
                 -- The pulp is written in "t" when no row says "t": the change mints one. A dependency
                 -- added since brings a "tonne" row, which answers "t" when the journal is replayed.
                 let inUnit unit p = (perKilogram p){apUnit = unit}
-                    made unit = SharedByProperty Price (AtLeastTwo sugarMade (inUnit unit pulpMade) [])
+                    made unit amount = SharedByProperty Price (AtLeastTwo sugarMade (inUnit unit pulpMade){apAmount = amount} [])
                     later = editingContext spellings fixture [dependency{dbUnits = M.insert tonneUnitId (namedUnit tonneUnitId "tonne") (dbUnits dependency)}]
                 one <- step fixture (changeOp (jeOp (factoryLine alone)))
-                first' <- setIn one (made "t")
+                first' <- setIn one (made "t" 0.373)
                 both <- step one first'
-                again <- setIn both (made "tonne")
-                [pcWritten change | ProductsSet change <- [first', again]] `shouldSatisfy` \case
-                    [written, restated] -> written == restated
-                    _ -> False
-                step both again >>= sameProcesses both
+                again <- setIn both (made "tonne" 0.4)
+                [written, restated] <- pure [pcWritten change | ProductsSet change <- [first', again]]
+                restated `shouldBe` written
+                corrected <- step both again
+                processKeys corrected `shouldBe` processKeys both
+                writtenOnce <- setIn one (made "t" 0.4) >>= step one
+                sameProcesses writtenOnce corrected
                 case replayJournal later [factoryLine alone, event first'] of
                     Left err -> expectationFailure ("replay: " <> show err)
                     Right db -> processKeys both `S.isSubsetOf` processKeys db `shouldBe` True

@@ -137,7 +137,7 @@ import Types (
  )
 import UnitConversion (defaultUnitConfig)
 import Usage (anonymous)
-import WholeProcessFixture (boiler, byShares, factoryId, kitchenOf, madeHere, neighbours, perKilogram, pulpMade, sameProcesses, sugarFactory, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
+import WholeProcessFixture (boiler, byShares, factoryId, kitchenOf, madeHere, molassesMade, neighbours, perKilogram, pulpMade, sameProcesses, sugarFactory, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = do
@@ -865,6 +865,11 @@ productsGivenSpec = describe "giving a process other products" $ do
             refusedWithout env writtenKey sugarAlone
                 `shouldReturn` Left "Molasses is used by Candy (FR) and Distillery (FR): give its consumers another supplier first."
 
+    it "refuses to take away the treatment of a waste others hand to it" $
+        withFactoryMaking (oneProduct "spent syrup" (-1) "kg") buildFixture $ \env -> do
+            writing env (consuming "Candy" "spent syrup"){aaExchanges = [AuthoredLine AuthoredWasteOutput{awProvider = processRefText (madeHere "spent syrup"), awAmount = 0.1, awUnit = Nothing, awComment = Nothing, awSpread = Nothing} FromCall]}
+            refusedWithout env writtenKey byPrice `shouldReturn` Left "Spent syrup is used by Candy (FR): give its consumers another supplier first."
+
     it "refuses to turn a product others consume into a waste it treats" $
         withFactory $ \env -> do
             writing env (consuming "Candy" "white sugar")
@@ -908,9 +913,23 @@ productsGivenSpec = describe "giving a process other products" $ do
             refusedWithout env writtenKey (byShares 70 20 5) `shouldReturn` Left "Sugar factory {FR}: the shares add up to 95.0 %; they must add up to 100 %"
 
     it "answers that a process the database does not hold is not there" $
-        withFactory $ \env -> do
-            told <- refusedWithout env (UUID.toText (mkUUID 999)) byPrice
-            told `shouldSatisfy` isLeft
+        withFactory $ \env ->
+            refusedWithout env (UUID.toText (mkUUID 999)) byPrice `shouldReturn` Left ("Not in this database: " <> UUID.toText (mkUUID 999))
+
+    it "refuses the products the process already makes, shared as they are" $
+        withFactory $ \env ->
+            forM_ [byPrice, withoutPrices byPrice] $ \same ->
+                refusedWithout env writtenKey same `shouldReturn` Left "There is nothing to change: the process already makes these products, shared this way."
+
+    it "names the process in the lines recorded under a product taken away since" $
+        withFactoryMaking sugarAlone buildFixture $ \env -> do
+            correcting env (processRefText (madeHere "white sugar")) [SetAmount (SelectInput supplierPid) 6.8 FromCall KeepSpread]
+            void (either (fail . T.unpack) pure =<< given env writtenKey (SharedByProperty Price (perKilogram <$> AtLeastTwo molassesMade pulpMade [])))
+            told <- either (fail . showErr) pure =<< runHandler (runApp env (databaseHistoryHandler "authored"))
+            [(dheSummary line, dheDetails line) | line <- drop 1 told]
+                `shouldBe` [ ("Edited \"Sugar factory\" (FR)", ["Input from \"milk production\" (FR): amount from 6.67 set to 6.8"])
+                           , ("Changed the products of \"Sugar factory\" (FR)", ["shared by price", "now makes molasses", "now makes dried pulp", "no longer makes white sugar"])
+                           ]
 
 documentingSpec :: Spec
 documentingSpec = describe "documenting the changes made to a database" $ do

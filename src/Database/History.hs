@@ -20,6 +20,7 @@ module Database.History (
     changesReport,
 ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (mfilter)
 import Data.Foldable (asum)
 import Data.List (find)
@@ -81,6 +82,7 @@ import Types (
     NamedSubcompartment (..),
     Parameter (..),
     ParameterDefinition (..),
+    ProcessRef (..),
     Reading (..),
     Release (..),
     StatedAmount (..),
@@ -89,6 +91,7 @@ import Types (
     WasteFlow (..),
     blockKeyText,
     locationCode,
+    parseProcessRef,
     propertyName,
  )
 
@@ -135,7 +138,10 @@ namerFor = \case
     Nothing -> Namer quoted UUID.toText
     Just db ->
         Namer
-            { activityNamed = \pid -> maybe (quoted pid) ((\act -> titled (activityName act) (activityLocation act)) . rowActivity) (resolveRow db pid)
+            { activityNamed = \pid ->
+                -- A product taken away since leaves the process that made it, named by its activity alone.
+                maybe (quoted pid) ((\act -> titled (activityName act) (activityLocation act)) . rowActivity) $
+                    resolveRow db pid <|> (resolveRow db . UUID.toText . prActivity =<< parseProcessRef pid)
             , flowNamed = \flowId ->
                 maybe (UUID.toText flowId) quoted $
                     asum
