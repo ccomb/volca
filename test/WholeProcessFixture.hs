@@ -25,6 +25,7 @@ module WholeProcessFixture (
     sameProcesses,
     litre,
     megajoule,
+    kitchenUnits,
 
     -- * The same factory, as an author states it
     writtenFactory,
@@ -196,16 +197,17 @@ kitchenLacking supplier block = kitchenOf Written{wrProcesses = M.delete (prActi
 kitchenOf :: Written -> Either Text Database
 kitchenOf =
     rebuildFromActivities
-        unitConfig
+        kitchenUnits
         (mkDB 0 [] [])
-            { dbTechFlows = M.fromList [(prProduct ref, mkTechFlow (prProduct ref) name) | (ref, name) <- technosphere]
+            { dbTechFlows = M.fromList [(prProduct ref, (mkTechFlow (prProduct ref) name){tfUnitId = M.findWithDefault kgUnit ref countedIn}) | (ref, name) <- technosphere]
             , dbBioFlows = M.singleton carbonDioxide (BiosphereFlow carbonDioxide "carbon dioxide" kgUnit M.empty CasAbsent Nothing (Just (Compartment Air Nothing)))
             , dbWasteFlows = M.singleton (prProduct treatment) (WasteFlow (prProduct treatment) "wastewater treatment" cubicMetre M.empty CasAbsent Nothing)
             , dbUnits = M.union units (M.fromList [(unit, Unit unit name name "") | (unit, name) <- [(megajoule, "MJ"), (cubicMetre, "m3"), (litre, "L")]])
             }
-  where
-    unitConfig :: UnitConfig
-    unitConfig = mkUnitConfig defaultDimensionOrder (M.fromList [("kg", unitDef "mass" 1), ("MJ", unitDef "energy" 1), ("m3", unitDef "volume" 1), ("L", unitDef "volume" 0.001)])
+
+-- | The units the kitchen counts in.
+kitchenUnits :: UnitConfig
+kitchenUnits = mkUnitConfig defaultDimensionOrder (M.fromList [("kg", unitDef "mass" 1), ("MJ", unitDef "energy" 1), ("m3", unitDef "volume" 1), ("L", unitDef "volume" 0.001)])
 
 -- | What links a database to the suppliers of this one, called @farms@.
 suppliedBy :: Database -> LinkingContext
@@ -219,6 +221,10 @@ suppliedBy db =
         , lcGeographyPolicy = GeoGlobal
         , lcSupplierAliases = emptyAliasMap
         }
+
+-- | The products counted otherwise than in kilograms.
+countedIn :: M.Map ProcessRef UUID
+countedIn = M.fromList [(boiler, megajoule), (treatment, cubicMetre)]
 
 technosphere :: [(ProcessRef, Text)]
 technosphere =

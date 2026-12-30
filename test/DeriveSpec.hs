@@ -49,9 +49,9 @@ import Test.Hspec
 import API.MCP (callTool, noRequestId)
 import Config (DatabaseConfig (..), Dependencies (..), DependencyOrigin (..), defaultConfig)
 import Data.Foldable (toList)
-import Database.Author (AuthoredProducts (..), ExchangeEdit (..))
+import Database.Author (AmountFrom (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), FlowRef (..))
 import Database.Child (childOf)
-import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), EditReport (..), SpareChoice (..), WriteVerb (..), databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges, refusalMessage, setProducts, writeActivities)
+import Database.Edit (DeleteRequest (..), DeleteRun (..), Derivation (..), EditReport (..), SpareChoice (..), WriteVerb (..), copyDatabase, databaseHistory, deleteActivitiesInDB, deriveDatabase, editExchanges, refusalMessage, setProducts, writeActivities)
 import Database.ExportSupplier (Reader (..), Suppliers (..), noDependencies, unnamedWarnings)
 import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..), Provenance (..), changesReport)
 import Database.Journal (Stated (..), noteFrom, nothingStated)
@@ -76,12 +76,15 @@ import TestHelpers (heldOpen, modelDividingBy, withScratchDataDir, withinToleran
 import Types (
     Activity (..),
     AllocationProperty (..),
+    BioDirection (..),
+    Compartment (..),
     Database (..),
     Exchange (..),
     ExchangeFormula (..),
     FileReading (..),
     GeographyPolicy (..),
     Licence (..),
+    Medium (..),
     Modification (..),
     Parameter (..),
     ParameterDefinition (..),
@@ -117,6 +120,19 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
             -- the cheese. 1 kg of cheese beside 3 kg of whey is 25 / 75, and
             -- the whole inventory follows the property that divided the block.
             milkAmounts db `shouldSatisfy` near [2.5, 7.5]
+
+    it "is written over files that state their shares, and is there after a restart" $
+        withSource farmCSV $ \manager -> do
+            _ <- loadedDb manager source
+            copied <- copyDatabase manager source "dairy-mine"
+            void copied `shouldBe` Right ()
+            writeEmittingFactory manager "dairy-mine"
+            db <- loadedDb manager "dairy-mine"
+            -- The file's 51 and 49 of the milk, beside the prices of the factory.
+            inputOf "Cow milk" db `shouldSatisfy` near [5.1, 4.9]
+            factoryEmissions db `shouldSatisfy` near pricedShares
+            rebooted <- initDatabaseManager defaultConfig NoCache
+            loadedDb rebooted "dairy-mine" >>= sameProcesses db
 
     it "names the blocks a property could not divide, and registers nothing" $
         withSource farmCSV $ \manager -> do
@@ -344,6 +360,22 @@ spec = around_ withScratchDataDir $ describe "Database.Edit.deriveDatabase" $ do
                 rebooted <- initDatabaseManager defaultConfig NoCache
                 loadedDb rebooted childName >>= sameProcesses child
                 loadedDb rebooted parentName >>= sameProcesses parent
+
+        it "is written in a child divided by a system model, under its own key" $
+            withParent $ \manager -> do
+                parent <- loadedDb manager parentName
+                let (cheese, whey) = dairyProducts parent
+                    dried flow amount = SetProperty DryMass flow (Just (StatedAmount "kg" amount))
+                edited <- editExchanges manager parentName noOrigin nothingStated (dairyActivity parent) [dried cheese 0.6, dried whey 0.065]
+                isRight edited `shouldBe` True
+                _ <- either (fail . show) pure =<< deriveDatabase manager parentName childName (AsChild (modelDividingBy DryMass))
+                writeEmittingFactory manager childName
+                child <- loadedDb manager childName
+                -- 1 kg at 0.6 kg dry beside 3 kg at 0.065, where the factory's products state no dry mass.
+                inputOf "Cow milk" child `shouldSatisfy` near [6 / 0.795, 1.95 / 0.795]
+                factoryEmissions child `shouldSatisfy` near pricedShares
+                rebooted <- initDatabaseManager defaultConfig NoCache
+                loadedDb rebooted childName >>= sameProcesses child
 
         it "follows a price edited on the parent, and still does after a restart" $
             withParent $ \manager -> do
@@ -591,6 +623,26 @@ withParent k = withSource farmCSV $ \manager -> do
 
 deriveChild :: DatabaseManager -> IO Database
 deriveChild manager = either (fail . show) (pure . ldDatabase . fst) =<< deriveDatabase manager parentName childName (AsChild (modelDividingBy Price))
+
+-- | Write the factory in this database, shared by price and emitting 1 kg.
+writeEmittingFactory :: DatabaseManager -> Text -> IO ()
+writeEmittingFactory manager name = do
+    written <- writeActivities manager name noOrigin nothingStated CreateActivities [(writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))){aaExchanges = [emitted]}]
+    first refusalMessage (void written) `shouldBe` Right ()
+  where
+    emitted :: AuthoredLine
+    emitted = AuthoredLine (AuthoredBio (FlowByName "Carbon dioxide, fossil" (Compartment Air Nothing) "kg") Emission 1 Nothing Nothing Nothing) FromCall
+
+-- | What the process of each product of the factory emits, the largest first.
+factoryEmissions :: Database -> [Double]
+factoryEmissions db = sortOn negate [exchangeAmount ex | a <- V.toList (dbActivities db), activityName a == "Sugar factory", ex@BiosphereExchange{} <- exchanges a]
+
+-- | 86.01, 7.33 and 6.66 %: each amount at its price, over the three together.
+pricedShares :: [Double]
+pricedShares = map (/ sum values) values
+  where
+    values :: [Double]
+    values = [1 * 595, 0.373 * 136, 0.253 * 182]
 
 -- | The child divided by the model the text of a file describes.
 deriveWith :: DatabaseManager -> Text -> IO Database

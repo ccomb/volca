@@ -24,7 +24,7 @@ import Control.Monad (forM, forM_, void, when, (>=>))
 import Data.Bifunctor (first)
 import Data.Either (fromLeft, isRight)
 import Data.IORef (modifyIORef', newIORef, readIORef)
-import Data.JournalFile (noOrigin)
+import Data.JournalFile (Author (..), Channel (..), Origin (..), noOrigin)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, listToMaybe)
@@ -48,7 +48,7 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Time.Calendar (fromGregorian)
 import Database (buildDatabaseWithMatrices)
 import Database.Arrival (Arrival (..), OriginRetained (..), Retained (..))
-import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
+import Database.Author (AmountFrom (..), AtLeastTwo (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredProduct (..), AuthoredProducts (..), ExchangeEdit (..), ExchangeSelector (..), FlowEdit (..), FlowRef (..), SpreadEdit (..), authoredActivityUUID, authoredProductUUID, oneProduct)
 import Database.Crate (CarriedOriginal (..), Changes (..), CrateInput (..), Dependency (..), FilesRead (..), Opened (..), OriginalFiles (..), PackageOriginal (..), Replay (..), Replays (..), ReplaysOn (..), Required (..), Shipped (..), Work (..), WorkOrigin (..), openPackage, packageWork, saveCarried, saveWork, workCarries)
 import Database.DependencyChoices (Keeper (..), Kept (..), readKept)
 import Database.Edit (
@@ -69,6 +69,7 @@ import Database.Edit (
     WriteVerb (..),
     copyDatabase,
     createDatabase,
+    databaseHistory,
     deleteActivitiesInDB,
     deriveDatabase,
     editActivities,
@@ -81,8 +82,8 @@ import Database.Edit (
     supplyMissing,
     writeActivities,
  )
-import Database.History (Original (..))
-import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), journalPath, journalStamp, nothingStated, readJournal, writeAppliedStamp)
+import Database.History (Carried (..), HistoryLine (..), Journal (..), Original (..))
+import Database.Journal (Change (..), Entry (..), JournalOp (..), ProductsChange (..), Stated (..), journalPath, journalStamp, noteFrom, noteText, nothingStated, readJournal, writeAppliedStamp)
 import Database.Loader (matrixCacheFile)
 import Database.Manager (
     CachePolicy (..),
@@ -118,16 +119,17 @@ import Database.Manager (
  )
 import Database.RelinkMapping (SupplierMapping, readSupplierMapping)
 import Database.Upload (DatabaseFormat (..))
-import Database.UploadedDatabase (UploadMeta (..), metaVersion, readUploadMeta, writeUploadMeta)
+import Database.UploadedDatabase (UploadMeta (..), getDatabaseUploadsDir, metaVersion, readUploadMeta, writeUploadMeta)
 import Service (noExclusions)
 import SharedSolver (CrossDBSolution (..), SharedSolver, computeInventoryMatrixWithDepsCached, createSharedSolver)
-import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt)
+import TestHelpers (casNumber, heldOpen, logOf, modelDividingBy, withDataDirAt, withinTolerance)
 import Types (
     Activity (..),
     AllocationProperty (..),
     BioDirection (..),
     BiosphereFlow (..),
     Block (..),
+    BlockKey (..),
     BuildInputs (..),
     Compartment (..),
     CrossDBLink (..),
@@ -160,10 +162,11 @@ import Types (
     noProperties,
     noQualityRating,
     packExchanges,
+    parseProcessRef,
     processRefText,
  )
 import UnitConversion (defaultUnitConfig)
-import WholeProcessFixture (molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
+import WholeProcessFixture (madeHere, molassesMade, perKilogram, pulpMade, sameProcesses, sugarMade, threeMade, withoutPrices, writtenFactory, writtenKey)
 
 spec :: Spec
 spec = describe "persisting an edit" $ do
@@ -1211,6 +1214,114 @@ spec = describe "persisting an edit" $ do
                 mustLoad restarted "bakery"
                 loadedAs restarted "bakery" >>= sameProcesses without
 
+        it "is the same database after a restart, from its cache and from its journal" $
+            withWholeProcess $ \manager whole -> do
+                scored <- emittedByEach manager "bakery"
+                scored `shouldSatisfy` all (> 0)
+                uploads <- getDatabaseUploadsDir
+                let restart = do
+                        restarted <- initDatabaseManager defaultConfig UseCache
+                        mustLoad restarted "granary"
+                        fromCache <- logOf "Matrix cache loaded" (mustLoad restarted "bakery")
+                        loadedAs restarted "bakery" >>= sameProcesses whole
+                        emittedByEach restarted "bakery" `shouldReturn` scored
+                        pure (length fromCache)
+                restart `shouldReturn` 1
+                removeFile (cacheOf (uploads </> "bakery") "bakery")
+                restart `shouldReturn` 0
+
+        it "travels with a copy, and with its package" $
+            withWholeProcess $ \manager whole -> do
+                scored <- emittedByEach manager "bakery"
+                (void <$> copyDatabase manager "bakery" "bakery-mine") `shouldReturn` Right ()
+                (imported, _) <- importedFrom manager (needing [Dependency "granary" (Undeclared "granary")]) =<< packagedFrom manager "bakery"
+                (imName <$> imported) `shouldBe` Right "bakery-again"
+                mustLoad manager "bakery-again"
+                restarted <- initDatabaseManager defaultConfig NoCache
+                forM_ ["granary", "bakery-mine", "bakery-again"] (mustLoad restarted)
+                forM_ [(engine, name) | engine <- [manager, restarted], name <- ["bakery-mine", "bakery-again"]] $ \(engine, name) -> do
+                    loadedAs engine name >>= sameProcesses whole
+                    emittedByEach engine name `shouldReturn` scored
+
+        it "is left alone by the changes of a copy, and leaves alone the copy when it changes" $
+            withWholeProcess $ \manager whole -> do
+                scored <- emittedByEach manager "bakery"
+                (void <$> copyDatabase manager "bakery" "bakery-mine") `shouldReturn` Right ()
+                (first refusalMessage . void <$> setProducts manager "bakery-mine" noOrigin nothingStated writtenKey (withoutPrices (SharedByProperty WetMass (perKilogram <$> threeMade)))) `shouldReturn` Right ()
+                byMass <- loadedAs manager "bakery-mine"
+                map blKey (M.elems (dbBlocks byMass)) `shouldBe` [By WetMass]
+                loadedAs manager "bakery" >>= sameProcesses whole
+                emittedByEach manager "bakery" `shouldReturn` scored
+                (void <$> deleteActivitiesInDB manager "bakery" noOrigin (deleteIds factoryProducts)) `shouldReturn` Right ()
+                without <- loadedAs manager "bakery"
+                M.size (dbBlocks without) `shouldBe` 0
+                loadedAs manager "bakery-mine" >>= sameProcesses byMass
+                restarted <- initDatabaseManager defaultConfig NoCache
+                forM_ [("bakery", without), ("bakery-mine", byMass)] $ \(name, expected) -> do
+                    mustLoad restarted name
+                    loadedAs restarted name >>= sameProcesses expected
+
+        it "stays right beside another it buys from and sells to, both corrected then deleted in either order" $
+            withWholeProcess $ \manager _ -> do
+                fed <- writtenIn manager "bakery" [feedMill]
+                limed <- processIdNamedIn manager "bakery" "kiln"
+                let mill = authoredActivityUUID "Feed mill" "FR"
+                    changing name process edits = (first refusalMessage . void <$> editActivities manager name noOrigin nothingStated (pure (process, edits))) `shouldReturn` Right ()
+                    moreLime name = changing name writtenKey [SetAmount (SelectInput limed) 0.03 FromCall KeepSpread]
+                    morePulp name = changing name (UUID.toText mill) [SetAmount (SelectInput (processRefText (madeHere "dried pulp"))) 3 FromCall KeepSpread]
+                    deleting name ids = (void <$> deleteActivitiesInDB manager name noOrigin (deleteIds ids)) `shouldReturn` Right ()
+                    linesOf name = concatMap (exchanges . blWhole) . M.elems . dbBlocks <$> loadedAs manager name
+                    suppliers held = [techActivityLinkId ex | ex@TechnosphereExchange{techRole = Input} <- held]
+                changing "bakery" writtenKey [AddExchange (AuthoredTechInput (fed !! 1) 0.1 Nothing Nothing Nothing) FromCall]
+                (void <$> copyDatabase manager "bakery" "other") `shouldReturn` Right ()
+
+                moreLime "bakery" >> morePulp "bakery"
+                morePulp "other" >> moreLime "other"
+                corrected <- loadedAs manager "bakery"
+                loadedAs manager "other" >>= sameProcesses corrected
+                -- What the products of each emit together is what its lines emit together.
+                emitted <- M.fromList <$> (zip <$> processKeysOf manager "bakery" <*> emittedByEach manager "bakery")
+                let together amounts = sum [amount * emitted M.! process | (process, amount) <- amounts]
+                together (zip factoryProducts [1, 0.253, 0.373]) `shouldSatisfy` withinTolerance 1e-9 (together [(limed, 0.03), (fed !! 1, 0.1)])
+                together (zip fed [1, 0.5]) `shouldSatisfy` withinTolerance 1e-9 (together [(processRefText (madeHere "dried pulp"), 3)])
+
+                deleting "bakery" factoryProducts
+                suppliers <$> linesOf "bakery" `shouldReturn` [Nothing]
+                deleting "bakery" fed
+                deleting "other" fed
+                suppliers <$> linesOf "other" `shouldReturn` [listToMaybe [prActivity ref | Just ref <- [parseProcessRef limed]], Nothing]
+                deleting "other" factoryProducts
+                without <- loadedAs manager "bakery"
+                M.size (dbBlocks without) `shouldBe` 0
+                loadedAs manager "other" >>= sameProcesses without
+                restarted <- initDatabaseManager defaultConfig NoCache
+                forM_ ["bakery", "other"] $ \name -> do
+                    mustLoad restarted name
+                    loadedAs restarted name >>= sameProcesses without
+
+        it "tells in the history who wrote it, changed it and deleted it, each with the note they left" $
+            withWholeProcess $ \manager _ -> do
+                (void <$> createDatabase manager "study" []) `shouldReturn` Right ()
+                [limed] <- writtenIn manager "study" [kiln]
+                let by name = Origin (Just (Author ("account of " <> name) name)) (Just ThroughMcp)
+                    saying note = Stated (noteFrom note) Nothing
+                    done = (`shouldReturn` Right ()) . fmap (first refusalMessage . void)
+                done (writeActivities manager "study" (by "ana") (saying "From the 2024 report") CreateActivities [factoryUsing limed])
+                done (editActivities manager "study" (by "bea") (saying "Table 3") (pure (writtenKey, [SetAmount (SelectInput limed) 0.03 FromCall KeepSpread])))
+                done (setProducts manager "study" (by "carl") (saying "The prices move too much") writtenKey (withoutPrices (SharedByProperty WetMass (perKilogram <$> threeMade))))
+                let changes =
+                        [ (Just "ana", Just "From the 2024 report", "Added 1 process", ["Sugar factory (FR), which makes white sugar, molasses and dried pulp, shared by price"])
+                        , (Just "bea", Just "Table 3", "Edited \"Sugar factory\" (FR)", ["Input from \"kiln\" (FR): amount from 2.0e-2 set to 3.0e-2"])
+                        , (Just "carl", Just "The prices move too much", "Changed the products of \"Sugar factory\" (FR)", ["shared by wet mass, was by price"])
+                        ]
+                    told = fmap (map (\line -> (authorHandle <$> hlBy line, noteText <$> hlNote line, hlSummary line, hlDetails line)) . drop 1 . journalLines . carriedOwn) <$> databaseHistory manager "study"
+                told `shouldReturn` Right changes
+                (void <$> deleteActivitiesInDB manager "study" (by "dora") (deleteIds factoryProducts){drStated = saying "Not ours"}) `shouldReturn` Right ()
+                afterwards <- told >>= either (fail . T.unpack) pure
+                -- What is deleted has no name left, only its identifiers.
+                [(who, note) | (who, note, _, _) <- afterwards] `shouldBe` [(who, note) | (who, note, _, _) <- changes] <> [(Just "dora", Just "Not ours")]
+                [(summary, length details) | (_, _, summary, details) <- drop 3 afterwards] `shouldBe` [("Deleted 3 processes", 3)]
+
     describe "a database created with no dependency" $ do
         it "keeps a process of emissions alone across a restart, and stays with none" $
             withBakeryAndMill $ \_ manager -> do
@@ -1721,6 +1832,18 @@ withWholeProcess act =
 -- | The factory, its prices per kilogram, using lime of this process.
 factoryUsing :: Text -> AuthoredActivity
 factoryUsing lime = (writtenFactory (SharedByProperty Price (perKilogram <$> threeMade))){aaExchanges = [AuthoredLine (AuthoredTechInput lime 0.02 Nothing Nothing Nothing) FromCall]}
+
+-- | The identifiers of the products of the factory.
+factoryProducts :: [Text]
+factoryProducts = [processRefText (madeHere name) | name <- ["white sugar", "molasses", "dried pulp"]]
+
+-- | A mill making feed and bran of the dried pulp of the factory, shared by price.
+feedMill :: AuthoredActivity
+feedMill =
+    (writtenFactory (SharedByProperty Price (perKilogram <$> AtLeastTwo pulpMade{apName = "feed", apAmount = 1} molassesMade{apName = "bran", apAmount = 0.5} [])))
+        { aaName = "Feed mill"
+        , aaExchanges = [AuthoredLine (AuthoredTechInput (processRefText (madeHere "dried pulp")) 2 Nothing Nothing Nothing) FromCall]
+        }
 
 -- | Write these processes, and say the identifiers they got.
 writtenIn :: DatabaseManager -> Text -> [AuthoredActivity] -> IO [Text]

@@ -12,27 +12,39 @@ module WholeProcessSpec (spec) where
 
 import API.MCP.Brief (briefProcesses)
 import API.Types (ActivityForAPI (..), ActivityInfo (..), ActivitySummary (..), ExchangeWithUnit (..), SearchResults (..), Substitution (..), SubstitutionScope (..), WholeProcessAPI (..), toSelector)
+import Codec.Archive.Zip (ZipOption (..), extractFilesFromArchive, toArchive)
 import Control.Monad (forM, forM_, void)
 import CrossDBRegionalLCIAFixture (mkUUID)
 import Data.Aeson (Value (..), parseJSON, withObject, (.:))
 import Data.Aeson.Types (parseEither)
+import qualified Data.ByteString.Lazy as BL
+import Data.List (sort)
 import qualified Data.Map.Strict as M
 import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Store (decode, encode)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Data.Time.Calendar (fromGregorian)
 import qualified Data.UUID as UUID
 import qualified Data.Vector as V
 import qualified Data.Vector.Unboxed as U
+import Database (buildDatabaseWithMatrices)
 import Database.ActivityEntry (EntryKind (..), EntryText (..), readEntry)
 import Database.Author (ActivityText (..), AmountFrom (..), AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredExchange (..), AuthoredLine (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), EditedActivity (..), ExchangeEdit (..), ExchangeSelector (..), FlowRef (..), ResolvedInsert (..), SpreadEdit (..), applyExchangeEdits, authoredActivityUUID, authoredProductUUID, mapProducts, oneProduct, validateAuthored)
 import Database.Block (Row (..), Written (..), blockProducts, partOfWhole, processesAlone, writtenOf)
+import Database.Export (Beyond (..), Exported (..), ExportedAs (..), bytesOf, serializeDatabase)
+import Database.ExportSupplier (noDependencies)
+import Database.FlowRenaming (RenamingTables (..))
 import Database.Journal (EditLine (..), FlowLine (..), JournalOp (..), Prior (..), Refiling (..), applyOp)
-import Database.Loader (findAllCrossDBLinks)
+import Database.Loader (defaultBuildInputs, findAllCrossDBLinks, loadDatabase)
 import Database.Rebuild (deleteActivities, insertActivities, rebuildFromActivities)
+import Database.Upload (DatabaseFormat (..))
 import Matrix (Inventory, computeInventoryMatrix)
 import Service (ActivityFilterCore (..), SearchFilter (..), ServiceError (..), SortOrder (..), computeScalingVectorWithSubstitutionsCrossDB, getActivityInfo, noExclusions, resolveScorable, searchActivities)
+import SynonymDB (emptySynonymDB)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec
 import TestHelpers (loadSampleDatabase, mkActivity, mkDepLookupFromMap, mkSolverFromDb, mkTechFlow, reference, shippedGeographies, withinTolerance)
 import Types
@@ -325,6 +337,26 @@ spec = describe "WholeProcess" $ do
             byMass <- givenProducts (withoutPrices byWetMass) byPriced
             saidBy byMass `shouldBe` [notProducts before]
 
+    describe "written in a file and read again" $ do
+        let priced = sugarFactory (By Price)
+            sendingNoWaste = priced{blWhole = (blWhole priced){activityLines = packExchanges (filter (not . isWasteExchange) (exchanges (blWhole priced)))}}
+            allKept format db = do
+                again <- readBack format db
+                forM_ ["white sugar", "molasses", "dried pulp", "candy"] $ \name -> do
+                    kept <- contentOf name again
+                    contentOf name db >>= (`shouldSatisfy` sameContent kept)
+
+        -- The waste is apart: the other formats refuse, lose or turn round the one any process sends to such a treatment.
+        forM_ [EcoSpold2, EcoSpold1, SimaProCSV, ILCDProcess, OpenLcaPackage, BrightwayExcel] $ \format ->
+            it ("leaves each product its lines and its emissions, in " <> show format) $ do
+                db <- built (kitchenOf Written{wrProcesses = M.delete (prActivity treatment, prProduct treatment) neighbours, wrBlocks = M.singleton factoryId sendingNoWaste})
+                allKept format db
+
+        forM_ [EcoSpold2, OpenLcaPackage] $ \format ->
+            it ("leaves each product its waste sent to a treatment, in " <> show format) $ do
+                db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.singleton factoryId priced})
+                allKept format db
+
     describe "read" $ do
         it "reads the whole process by its activity, with the amounts as written" $ do
             db <- opened (sugarFactory (By Price))
@@ -428,6 +460,68 @@ givingOutItsWaste = M.adjust (\act -> act{activityLines = packExchanges (map giv
   where
     givenOut :: Exchange -> Exchange
     givenOut ex = if exchangeIsReference ex then ex{techRole = ReferenceProduct, techAmount = -1} else ex
+
+-- | A database written in this format, then read as an engine that never saw it reads the file.
+readBack :: DatabaseFormat -> Database -> IO Database
+readBack format db = withSystemTempDirectory "exported" $ \dir -> do
+    file <- bytesOf . exBytes <$> right (serializeDatabase tables (fromGregorian 2026 12 30) format M.empty (Right noDependencies) described db)
+    let alone name = dir </> name <$ BL.writeFile (dir </> name) file
+        unpacked archive = dir <$ extractFilesFromArchive [OptDestination dir] (toArchive archive)
+        notADatabase = fail (show format <> " holds no database")
+    path <- case format of
+        SimaProCSV -> alone "kitchen.csv"
+        EcoSpold1 -> alone "kitchen.xml"
+        BrightwayExcel -> alone "kitchen.xlsx"
+        EcoSpold2 -> unpacked file
+        ILCDProcess -> unpacked file
+        OpenLcaPackage -> unpacked file
+        OpenLcaImpactCategory -> notADatabase
+        ColumnarCSV -> notADatabase
+        UnknownFormat -> notADatabase
+    loadDatabase kitchenUnits path >>= right >>= buildDatabaseWithMatrices (defaultBuildInputs kitchenUnits) >>= right
+  where
+    described :: ExportedAs
+    described = ExportedAs "kitchen" Nothing LicenceUnstated (Beyond Nothing Nothing) Nothing M.empty
+
+    tables :: RenamingTables
+    tables = RenamingTables kitchenUnits mempty mempty emptySynonymDB
+
+    right :: Either Text a -> IO a
+    right = either (fail . T.unpack) pure
+
+-- | What a file says of the process of a product, without the names: a format may add to one the place, or the process making it.
+data Content = Content
+    { coMade :: Double
+    , coLines :: [(Text, Double)]
+    -- ^ The unit and the amount of each line.
+    , coEmitted :: Double
+    -- ^ By one unit of the product, its suppliers included.
+    }
+    deriving (Show)
+
+contentOf :: Text -> Database -> IO Content
+contentOf name db = case [(pid, act) | (pid, act) <- zip [0 ..] (V.toList (dbActivities db)), any makes (exchanges act)] of
+    [(pid, act)] -> do
+        emission <- computeInventoryMatrix db pid >>= either (fail . T.unpack) (pure . sum)
+        pure
+            Content
+                { coMade = sum [exchangeAmount ex | ex <- exchanges act, exchangeIsReference ex]
+                , coLines = sort [(unitOf ex, exchangeAmount ex) | ex <- exchanges act, not (exchangeIsReference ex)]
+                , coEmitted = emission
+                }
+    found -> fail (show (length found) <> " processes make " <> T.unpack name)
+  where
+    makes :: Exchange -> Bool
+    makes ex = exchangeIsReference ex && maybe False (T.isPrefixOf name . T.toLower . tfName) (M.lookup (exchangeFlowId ex) (dbTechFlows db))
+
+    unitOf :: Exchange -> Text
+    unitOf ex = maybe "no unit" unitName (M.lookup (exchangeUnitId ex) (dbUnits db))
+
+sameContent :: Content -> Content -> Bool
+sameContent a b = map fst (coLines a) == map fst (coLines b) && and (zipWith (withinTolerance 1e-9) (amounts a) (amounts b))
+  where
+    amounts :: Content -> [Double]
+    amounts content = coMade content : coEmitted content : map snd (coLines content)
 
 -- | The context a write or an edit of this database is judged in.
 kitchenContext :: Database -> AuthorContext
