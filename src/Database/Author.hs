@@ -2233,7 +2233,7 @@ data Supplier = Supplier
     }
 
 {- | The unit a line from a provider meets in the matrix. Mirrors
-'Database.MatrixBuild.buildSupplierRefUnits': the matrix converts an amount
+'Database.MatrixBuild.supplierReferences': the matrix converts an amount
 into a produced reference output, and never into a reference input.
 -}
 data SupplierUnit

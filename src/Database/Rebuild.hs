@@ -53,7 +53,6 @@ import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
     buildInterningTables,
-    buildSupplierRefUnits,
     buildTechTriples,
     collectBioFlowOrder,
  )
@@ -215,14 +214,13 @@ rebuildFromActivities :: UnitConfig -> Database -> Written -> Either Text Databa
 rebuildFromActivities unitConfig db written = do
     activities <- dividedProcesses unitConfig (dbUnits db) (dbTechFlows db) written
     let tables = buildInterningTables activities
-        supplierRefUnits = buildSupplierRefUnits (dbUnits db) (itActivities tables)
         indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
         named = namePlaces (dbBioFlows db)
         bioFlowUUIDs = collectBioFlowOrder named (itActivities tables)
         bioTriples = buildBioTriples named bioFlowUUIDs tables
         productIndex = buildProductIndex (itProcessIdTable tables) (dbTechFlows db)
      in do
-            (techTriples, _warnings) <- buildTechTriples unitConfig (dbUnits db) tables supplierRefUnits
+            (techTriples, _warnings) <- buildTechTriples unitConfig (dbUnits db) tables
             biosphere <- biosphereMatrix bioFlowUUIDs (itActivityCount tables) bioTriples
             Right
                 db

@@ -35,6 +35,8 @@ import Types
 SIGN CONVENTION:
 - Technosphere triplets are stored as POSITIVE values (input coefficients per unit output)
 - Matrix.hs negates these when constructing (I-A) system matrix for solving
+- An input asks its supplier for its amount as written, an avoided product for the opposite
+- A waste output asks its treatment to run for its amount: +3 for 3 kg to a reference of +1 kg, -3 to one of -1 kg
 - The biosphere matrix stores ALL flows as POSITIVE (emissions AND resource extractions)
 - Resource extractions represent "outputs" from nature into the technosphere (positive like emissions)
 - This follows Ecoinvent convention where B matrix contains positive values for all environmental flows
@@ -54,13 +56,12 @@ buildDatabaseWithMatrices :: BuildInputs -> SimpleDatabase -> IO (Either Text Da
 buildDatabaseWithMatrices inputs SimpleDatabase{sdbActivities = activityMap, sdbTechFlows = techFlowDB, sdbBioFlows = bioFlowDB, sdbWasteFlows = wasteFlowDB, sdbUnits = unitDB, sdbDocumentation = documentation, sdbParameters = parameters, sdbProductSystems = productSystems, sdbReferenceConvention = referenceConvention} = do
     reportMatrixOperation "Building database with pre-computed sparse matrices"
     let !tables = buildInterningTables activityMap
-        !supplierRefUnits = buildSupplierRefUnits unitDB (itActivities tables)
         !indexes = buildIndexesWithProcessIds (itActivities tables) (itProcessIdTable tables)
         activityCount = itActivityCount tables
 
     reportMatrixOperation ("Activity index built: " ++ show activityCount ++ " activities")
     reportMatrixOperation "Building technosphere matrix triplets"
-    case buildTechTriples (biUnitConfig inputs) unitDB tables supplierRefUnits of
+    case buildTechTriples (biUnitConfig inputs) unitDB tables of
         Left err -> pure (Left err)
         Right (techTriples, techWarnings) -> do
             mapM_ (reportProgress Warning) techWarnings

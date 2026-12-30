@@ -3637,39 +3637,56 @@ swapUnit db pid = maybe (Left noUnit) (Right . getUnitNameForExchange (dbUnits d
     noUnit :: ServiceError
     noUnit = MatrixError $ "swap endpoint has no reference product unit: " <> processIdToText db pid
 
-{- | An amount, in the unit a swap counts that process's product in. 'Left'
-when the two units do not convert: never a silently wrong coefficient.
+{- | A coefficient on a process as the amount it has the process make or treat,
+and that amount as the coefficient: a treatment written as giving out -1 kg
+treats 3 kg for a coefficient of -3, one written as taking in 1 kg for a
+coefficient of 3. A swap keeps the amount, so the coefficient changes sign
+between two treatments written in opposite ways.
 -}
-inSwapUnit :: UnitConfig -> Database -> ProcessId -> StatedAmount -> Either ServiceError Double
-inSwapUnit unitCfg db pid (StatedAmount fromUnit amount) = do
+runForward :: Database -> ProcessId -> Double -> Double
+runForward db pid = (signFactor (referenceSignOf (activityNormalizationFactor db pid)) *)
+
+-- | What a coefficient on a process has it make or treat, in the unit a swap counts its product in.
+amountAsked :: Database -> ProcessId -> Double -> Either ServiceError StatedAmount
+amountAsked db pid coefficient = (\unit -> StatedAmount unit (runForward db pid coefficient)) <$> swapUnit db pid
+
+-- | What the coefficient of a link to another database has its supplier make or treat, in the link's own unit.
+amountLinked :: DepRef -> CrossDBLink -> StatedAmount
+amountLinked supplier link = StatedAmount (cdlExchangeUnit link) (runForward (drDb supplier) (drPid supplier) (cdlCoefficient link))
+
+{- | The coefficient that has a process make or treat this amount. 'Left' when
+the two units do not convert: never a silently wrong coefficient.
+-}
+coefficientFor :: UnitConfig -> Database -> ProcessId -> StatedAmount -> Either ServiceError Double
+coefficientFor unitCfg db pid (StatedAmount fromUnit amount) = do
     toUnit <- swapUnit db pid
     -- Identical units need no conversion table, which may not list every unit.
-    if fromUnit == toUnit
-        then Right amount
-        else maybe (Left $ incompatible toUnit) Right $ convertUnit unitCfg fromUnit toUnit amount
+    runForward db pid
+        <$> if fromUnit == toUnit
+            then Right amount
+            else maybe (Left $ incompatible toUnit) Right $ convertUnit unitCfg fromUnit toUnit amount
   where
     incompatible :: Text -> ServiceError
     incompatible toUnit =
         MatrixError $ "swap units are incompatible: " <> fromUnit <> " -> " <> toUnit <> " (no conversion factor)"
 
-{- | Unit-conversion factor κ for a within-DB substitution @from → to@: how
-many reference units of @to@'s product equal one of @from@'s, so the
-coefficient @a@ (in @from@'s unit) becomes @a·κ@ on @to@.
+{- | The factor κ of a within-DB substitution @from → to@: the coefficient @a@
+on @from@ becomes @a·κ@ on @to@. It is how many reference units of @to@'s
+product equal one of @from@'s, negative between two treatments whose
+references have opposite signs.
 -}
-substitutionUnitFactor :: UnitConfig -> Database -> Swap -> Either ServiceError Double
-substitutionUnitFactor unitCfg db (Swap fromPid toPid) = do
-    fromUnit <- swapUnit db fromPid
-    inSwapUnit unitCfg db toPid (StatedAmount fromUnit 1)
+substitutionFactor :: UnitConfig -> Database -> Swap -> Either ServiceError Double
+substitutionFactor unitCfg db (Swap fromPid toPid) = amountAsked db fromPid 1 >>= coefficientFor unitCfg db toPid
 
 {- | Plan a within-DB global swap @from → to@ as a two-sided rank-1 update:
 @u = e_from - κ·e_to@, @v = from@'s technosphere row. The +1 at @from@
-removes it from every consumer; the @-κ@ at @to@ adds the unit-converted
+removes it from every consumer; the @-κ@ at @to@ adds the converted
 demand. No virtual links (both suppliers live in this DB).
 -}
 planGlobalWithinDB :: UnitConfig -> Database -> Swap -> Either ServiceError RankOneUpdate
 planGlobalWithinDB unitCfg db swap@(Swap fromPid toPid) = do
     v <- requireConsumers db fromPid
-    kappa <- substitutionUnitFactor unitCfg db swap
+    kappa <- substitutionFactor unitCfg db swap
     Right $ RankOneUpdate [(fromIntegral fromPid, 1.0), (fromIntegral toPid, negate kappa)] v []
 
 -- | A supplier, by its database and its process.
@@ -3736,8 +3753,9 @@ Classifies each sub by where its old/new suppliers live relative to
 * Case D – both elsewhere: no matrix change; two virtual @CrossDBLink@
   entries (@-a@ on the old supplier, @+a@ on the new).
 
-The amount bought stays the same: @a'@ is @a@ in the new supplier's unit, and
-so is the coefficient of a virtual link to it.
+The amount bought, or sent to be treated, stays the same: @a'@ is @a@ in the
+new supplier's unit and with the sign of its reference ('runForward'), and so
+is the coefficient of a virtual link to it.
 
 Missing dep DBs, unresolved qualified PIDs, and Case-C without a matching
 static link surface as 'MatrixError' (no silent fallback – the caller
@@ -3833,7 +3851,7 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
     -- Case A: both suppliers in this DB. Symmetric rank-1 on the consumer column.
     planUpdate sub cPid (Here fromPid) (Here toPid) = do
         a <- requireTech sub cPid fromPid
-        kappa <- substitutionUnitFactor unitCfg thisDb (Swap fromPid toPid)
+        kappa <- substitutionFactor unitCfg thisDb (Swap fromPid toPid)
         Right $
             RankOneUpdate
                 [(fromIntegral fromPid, a), (fromIntegral toPid, -(a * kappa))]
@@ -3843,26 +3861,20 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
     -- The link stores the *raw* coefficient, before normalization.
     planUpdate sub cPid (Here fromPid) (Elsewhere toRef) = do
         a <- requireTech sub cPid fromPid
-        fromUnit <- swapUnit thisDb fromPid
-        newLk <- virtualLinkTo cPid toRef (StatedAmount fromUnit (a * activityNormalizationFactor thisDb cPid))
+        newLk <- virtualLinkTo cPid toRef =<< amountAsked thisDb fromPid (a * activityNormalizationFactor thisDb cPid)
         Right $ RankOneUpdate [(fromIntegral fromPid, a)] (atConsumer cPid) [newLk]
     -- Case C: cancel existing cross-DB link, pull new this-DB supplier.
     planUpdate sub cPid (Elsewhere fromRef) (Here toPid) = do
         s <- requireStatic sub cPid fromRef
-        let aRaw = cdlCoefficient s
-            aNorm = aRaw / activityNormalizationFactor thisDb cPid
-            cancel = s{cdlCoefficient = -aRaw}
-        bought <- inSwapUnit unitCfg thisDb toPid StatedAmount{saUnit = cdlExchangeUnit s, saAmount = aNorm}
-        Right $ RankOneUpdate [(fromIntegral toPid, -bought)] (atConsumer cPid) [cancel]
+        raw <- coefficientFor unitCfg thisDb toPid (amountLinked fromRef s)
+        Right $ RankOneUpdate [(fromIntegral toPid, negate raw / activityNormalizationFactor thisDb cPid)] (atConsumer cPid) [cancelled s]
     -- Case D: re-route demand between two other DBs; this-DB x unchanged.
-    -- Unlike Case B, the new-link coefficient is the *raw* static value,
+    -- Unlike Case B, the new link's amount is the *raw* static one,
     -- not aNorm*normFactor – we're forwarding what the cancelled link carried.
     planUpdate sub cPid (Elsewhere fromRef) (Elsewhere toRef) = do
         s <- requireStatic sub cPid fromRef
-        let aRaw = cdlCoefficient s
-            cancel = s{cdlCoefficient = -aRaw}
-        newLk <- virtualLinkTo cPid toRef StatedAmount{saUnit = cdlExchangeUnit s, saAmount = aRaw}
-        Right $ RankOneUpdate [] (atConsumer cPid) [cancel, newLk]
+        newLk <- virtualLinkTo cPid toRef (amountLinked fromRef s)
+        Right $ RankOneUpdate [] (atConsumer cPid) [cancelled s, newLk]
 
     -- Global swap @from → to@ over every consumer of @from@. @from@ must
     -- live in this (root) DB; @to@ either lives here (within-DB, two-sided
@@ -3880,14 +3892,16 @@ applySubstitutionsAt unitCfg depLookup thisDb thisDbObj rootDb solver scalings a
             Here toPid -> planGlobalWithinDB unitCfg thisDb (Swap fromPid toPid)
             Elsewhere toRef -> do
                 v <- requireConsumers thisDb fromPid
-                fromUnit <- swapUnit thisDb fromPid
-                links <- traverse (\(j, a) -> virtualLinkTo (fromIntegral j) toRef (StatedAmount fromUnit (a * activityNormalizationFactor thisDb (fromIntegral j)))) v
+                links <- traverse (\(j, a) -> virtualLinkTo (fromIntegral j) toRef =<< amountAsked thisDb fromPid (a * activityNormalizationFactor thisDb (fromIntegral j))) v
                 Right $ RankOneUpdate [(fromIntegral fromPid, 1.0)] v links
 
     virtualLinkTo :: ProcessId -> DepRef -> StatedAmount -> Either ServiceError CrossDBLink
     virtualLinkTo cPid toRef amount = do
         toUnit <- swapUnit (drDb toRef) (drPid toRef)
-        mkVirtualLink thisDb cPid toRef . StatedAmount toUnit <$> inSwapUnit unitCfg (drDb toRef) (drPid toRef) amount
+        mkVirtualLink thisDb cPid toRef . StatedAmount toUnit <$> coefficientFor unitCfg (drDb toRef) (drPid toRef) amount
+
+    cancelled :: CrossDBLink -> CrossDBLink
+    cancelled link = link{cdlCoefficient = negate (cdlCoefficient link)}
 
     requireTech sub cPid fromPid =
         maybe (Left $ noTechLink sub cPid) Right $

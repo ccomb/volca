@@ -8,11 +8,11 @@ conventions Volca's parsers emit:
   * ILCD: a treatment's reference is a POSITIVE 'ReferenceInput' (+1 kg of the
     waste it consumes) → 'activityNormFactor' = +1 (refInputs is abs-summed).
 
-Each convention is self-consistent on its own. Within a single database the
-convention is uniform, so the only realistic way to mix them is
-cross-database: an ecoinvent-style orphan waste OUTPUT resolved to a
-background treatment in another DB via 'findWasteTreatmentAcrossDatabases'.
-That path scores through the dep-demand solve ('accumulateDepDemandsWith'),
+Each convention is self-consistent in a file. A waste OUTPUT meets either one:
+inside its database, where a treatment written in words or copied from another
+database may be positive, and across databases, where an ecoinvent-style orphan
+is resolved to a background treatment via 'findWasteTreatmentAcrossDatabases'.
+That last path scores through the dep-demand solve ('accumulateDepDemandsWith'),
 NOT the static technosphere triples, and the dep-demand path applies no
 input/output sign, only 'cdlCoefficient'. The other way is a technosphere
 input reaching such a treatment, which each database reads in its own
@@ -23,8 +23,9 @@ every case: treating waste adds burden, it never subtracts it.
 -}
 module WasteTreatmentSignSpec (spec) where
 
-import API.Types (Aggregation (..), AggregationGroup (..), ExchangeWithUnit (..), SupplyChainEntry (..), SupplyChainResponse (..))
+import API.Types (Aggregation (..), AggregationGroup (..), ExchangeWithUnit (..), Substitution (..), SubstitutionScope (..), SupplyChainEntry (..), SupplyChainResponse (..))
 import qualified BrightwayExcel.Writer as BE
+import Control.Monad (forM_)
 import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BL
 import Data.List (elemIndex)
@@ -42,7 +43,7 @@ import Database.ExportSupplier (Dependencies (..), Elsewhere (..), noDependencie
 import Database.Loader (GapReport (..), collectStagedDanglingProductNames, defaultBuildInputs, findAllCrossDBLinks, gapReportInPreparation, loadDatabase, loadSimaProCSV)
 import Matrix (computeInventoryMatrix)
 import OlcaPackageFixture (throughPackage)
-import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, noExclusions, toExchangeWithUnit)
+import Service (ActivityFilterCore (..), Edges (..), SortOrder (..), SupplyChainFilter (..), buildCrossDBLinkMap, inventoryWithSubsAndDeps, noExclusions, toExchangeWithUnit)
 import qualified Service.Aggregate as Agg
 import SharedSolver (CrossDBSolution (..), computeInventoryMatrixWithDepsCached)
 import qualified SimaPro.Writer as SP
@@ -418,6 +419,58 @@ scoreReadBack through root treatments = do
         [pid] -> scoreAcross rootDB "eco-dep" depDB pid
         found -> fail ("expected one producer read back, got " <> show (length found))
 
+-- | A way a database writes the reference of a treatment.
+data WayToTreat = WayToTreat
+    { wtWritten :: T.Text
+    , wtRole :: TechRole
+    , wtAmount :: Double
+    }
+
+waysToTreat :: [WayToTreat]
+waysToTreat =
+    [ WayToTreat "a product of -1" ReferenceProduct (-1.0)
+    , WayToTreat "a product of +1" ReferenceProduct 1.0
+    , WayToTreat "a reference input of +1" ReferenceInput 1.0
+    ]
+
+{- | The CO2 of the producer once its treatment, emitting 2 kg a kg, is swapped
+for one emitting 5 kg a kg: each of the two in the producer's database or in a
+dependency, the swap at the producer alone or at every consumer.
+-}
+swappedScores :: WayToTreat -> WayToTreat -> IO [(T.Text, Double)]
+swappedScores from to = do
+    here <- buildDB "root" (M.fromList [sending tA, first', second])
+    farSecond <- buildDB "root" (M.fromList [sending tA, first'])
+    farFirst <- buildDB "root" (M.fromList [sending tA, second])
+    farBoth <- buildDB "root" (M.fromList [sending tA])
+    dep <- buildDB "dep" (M.fromList [first', second])
+    let linked root = root{dbCrossDBLinks = cdlLinks (findAllCrossDBLinks (ctxWithDep "dep" dep) (toSimpleDatabase root))}
+    sequence
+        [ (,) place <$> swapped dep root (Substitution (prefixFrom <> pidText tA) (prefixTo <> pidText tB) scope)
+        | (place, root, prefixFrom, prefixTo, scope) <-
+            [ ("both here", here, "", "", atProducer)
+            , ("both here, every consumer", here, "", "", AllConsumers)
+            , ("to a dependency", farSecond, "", "dep::", atProducer)
+            , ("to a dependency, every consumer", farSecond, "", "dep::", AllConsumers)
+            , ("from a dependency", linked farFirst, "dep::", "", atProducer)
+            , ("within a dependency", linked farBoth, "dep::", "dep::", atProducer)
+            ]
+        ]
+  where
+    sending act = ((pA, yY), producer (namedWaste act))
+    first' = ((tA, wW), treatment (wtRole from) (wtAmount from))
+    second = ((tB, wW), (treatment (wtRole to) (wtAmount to)){activityLines = packExchanges [techEx wW (wtAmount to) (wtRole to) Nothing, co2Emission 5.0]})
+    pidText act = processRefText (ProcessRef act wW)
+    atProducer = OneEdge (processRefText (ProcessRef pA yY))
+
+    swapped :: Database -> Database -> Substitution -> IO Double
+    swapped dep root swap = do
+        rootSolver <- mkSolverFromDb root "root"
+        depSolver <- mkSolverFromDb dep "dep"
+        pid <- maybe (fail "producer not interned") pure (processIdOf root (pA, yY))
+        inventoryWithSubsAndDeps defaultUnitConfig (mkDepLookupFromMap (MS.singleton "dep" (dep, depSolver))) root "root" rootSolver pid [swap]
+            >>= either (fail . show) (pure . co2Of . csInventory)
+
 throughSimaPro :: Dependencies -> SimpleDatabase -> IO SimpleDatabase
 throughSimaPro deps sdb = do
     bytes <- either (fail . T.unpack) pure (SP.serializeSimaProCSV SP.defaultWriterConfig{SP.wcDependencies = deps} sdb)
@@ -445,6 +498,25 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
                     , ((tA, wW), treatment ReferenceProduct (-1.0))
                     ]
                 )
+        withinTolerance 1.0e-9 6.0 score `shouldBe` True
+
+    -- A treatment written in words is a product of +1 kg, and one copied from
+    -- an ILCD database takes in +1 kg. The waste output sent to either says
+    -- 3 kg to treat, as it does to a treatment of -1 kg.
+    forM_ [("a product of +1", ReferenceProduct), ("a reference input of +1", ReferenceInput)] $ \(written, role) -> do
+        let sending = M.fromList [((pA, yY), producer (wasteEx False (Just tA) 3.0)), ((tA, wW), treatment role 1.0)]
+
+        it ("intra-DB waste output to a treatment written as " <> T.unpack written <> " scores +6") $ do
+            score <- scoreIntra "intra-positive" sending
+            withinTolerance 1.0e-9 6.0 score `shouldBe` True
+
+        it ("reports 3 kg sent to a treatment written as " <> T.unpack written) $ do
+            quantity <- supplierQuantityOf "chain-positive" (pA, yY) sending
+            withinTolerance 1.0e-9 3.0 quantity `shouldBe` True
+
+    it "intra-DB waste output to a treatment taking in its waste, written as an openLCA package and read back, scores +6" $ do
+        back <- throughPackage (simpleDB (M.fromList [((pA, yY), producer (wasteEx False (Just tA) 3.0)), ((tA, wW), treatment ReferenceInput 1.0)]))
+        score <- scoreSimple "package-taken-in" (pA, yY) back
         withinTolerance 1.0e-9 6.0 score `shouldBe` True
 
     -- The treatment asked for itself, with no producer sending it anything: one
@@ -654,6 +726,14 @@ spec = describe "Waste-treatment scoring sign across reference conventions" $ do
     it "a waste sent to a treatment taking in its waste comes back charged through Brightway" $ do
         score <- scoreSentToSecond throughBrightway ReferenceInput 1.0
         withinTolerance 1.0e-9 15.0 score `shouldBe` True
+
+    -- The swap keeps the 3 kg the producer sends: the second treatment, at 5 kg
+    -- CO2 a kg, has them to treat, whichever way each of the two writes its reference.
+    describe "swapping the treatment a waste is sent to" $
+        forM_ [(from, to) | from <- waysToTreat, to <- waysToTreat] $ \(from, to) ->
+            it ("sends as much to one written as " <> T.unpack (wtWritten to) <> " as to one written as " <> T.unpack (wtWritten from)) $ do
+                scores <- swappedScores from to
+                filter (not . withinTolerance 1.0e-9 15.0 . snd) scores `shouldBe` []
 
     it "a database keeps how it reads a negative reference through the cache" $ do
         db <- buildDB "cached" (M.singleton (tA, wW) (treatment ReferenceProduct (-1.0)))

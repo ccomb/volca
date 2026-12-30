@@ -11,7 +11,6 @@ Sign and normalization conventions are documented on
 module Database.MatrixBuild (
     InterningTables (..),
     buildInterningTables,
-    buildSupplierRefUnits,
     collectBioFlowOrder,
     buildTechTriples,
     buildBioTriples,
@@ -85,13 +84,21 @@ buildInterningTables activityMap =
     -- as before, with the activity carried alongside instead of looked up again.
     indexed = [(pid, k, act) | (pid, (k, act)) <- zip [0 ..] (M.toAscList activityMap)]
 
-{- | Reference-product output unit for each activity (empty when the activity
-has no produced reference exchange – same fallback as the previous inline
-expression).
--}
-buildSupplierRefUnits :: UnitDB -> V.Vector Activity -> V.Vector Text
-buildSupplierRefUnits unitDB = V.map refUnit
+-- | What a line needs to know of its supplier's reference to enter A.
+data SupplierReference = SupplierReference
+    { srUnit :: !Text
+    -- ^ The unit of the product it gives out, empty when it gives out none.
+    , srSign :: ReferenceSign
+    -- ^ Lazy: only a waste output reads it.
+    }
+
+supplierReferences :: UnitDB -> V.Vector (UUID, UUID) -> V.Vector Activity -> V.Vector SupplierReference
+supplierReferences unitDB = V.zipWith reference
   where
+    reference :: (UUID, UUID) -> Activity -> SupplierReference
+    reference key act = SupplierReference{srUnit = refUnit act, srSign = referenceSignOf (activityNormFactor act key)}
+
+    refUnit :: Activity -> Text
     refUnit act =
         case [ex | ex <- nonPlainExchanges act, exchangeIsReference ex, not (exchangeIsInput ex)] of
             (ex : _) -> getUnitNameForExchange unitDB ex
@@ -226,32 +233,32 @@ buildTechTriples ::
     UnitConfig ->
     UnitDB ->
     InterningTables ->
-    V.Vector Text ->
     Either Text (VU.Vector SparseTriple, [String])
-buildTechTriples unitConfig unitDB tables supplierRefUnits =
+buildTechTriples unitConfig unitDB tables =
     fmap pack (traverse step rows)
   where
     -- A plain biosphere line enters B alone, so A is built without reading one.
     (refusals, rows) = perActivity nonPlainExchanges tables
     lkp = itProcessIdLookup tables
     actCount = itActivityCount tables
+    references = supplierReferences unitDB (itProcessIdTable tables) (itActivities tables)
     step (normFactor, j, allocated, ex)
         | isJust (wholeBlockSupplier ((itActivities tables V.!) . fromIntegral) lkp ex) = Right mempty
-        | otherwise = techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j (allocatedActivity allocated) ex
+        | otherwise = techTriple unitConfig unitDB lkp references actCount normFactor j (allocatedActivity allocated) ex
     pack rs = let (ts, ws) = fold rs in (VU.fromList ts, refusals ++ ws)
 
 techTriple ::
     UnitConfig ->
     UnitDB ->
     M.Map (UUID, UUID) ProcessId ->
-    V.Vector Text ->
+    V.Vector SupplierReference ->
     Int32 ->
     Double ->
     ProcessId ->
     Activity ->
     Exchange ->
     Either Text ([SparseTriple], [String])
-techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j consumer ex
+techTriple unitConfig unitDB lkp references actCount normFactor j consumer ex
     -- Biosphere flows live in B; reference products sit on the diagonal of (I-A).
     -- WasteExchanges share A: same product-link calculation as a technosphere flow.
     -- Orphan waste outputs (no activityLinkId) drop out below when findProducer is Nothing.
@@ -275,20 +282,29 @@ techTriple unitConfig unitDB lkp supplierRefUnits actCount normFactor j consumer
     emitTriple idx =
         let raw = exchangeAmount ex
             exchUnit = getUnitNameForExchange unitDB ex
-            suppUnit = supplierRefUnits V.! fromIntegral idx
+            supplier = references V.! fromIntegral idx
+            suppUnit = srUnit supplier
             needsConversion =
                 unitKey unitConfig exchUnit /= unitKey unitConfig suppUnit
                     && not (T.null exchUnit)
                     && not (T.null suppUnit)
          in case (needsConversion, convertUnit unitConfig exchUnit suppUnit raw) of
                 (True, Nothing) -> Left (unitConversionError unitConfig consumer exchUnit suppUnit)
-                (True, Just v) -> Right (triplesFor idx v, [])
-                (False, _) -> Right (triplesFor idx raw, [])
+                (True, Just v) -> Right (triplesFor supplier idx v, [])
+                (False, _) -> Right (triplesFor supplier idx raw, [])
 
-    triplesFor idx v =
-        let sign = if exchangeIsInput ex then 1 else -1
-            value = sign * v / safeDenom normFactor
+    triplesFor :: SupplierReference -> ProcessId -> Double -> [SparseTriple]
+    triplesFor supplier idx v =
+        let value = lineSign supplier * v / safeDenom normFactor
          in [SparseTriple idx j value | v /= 0, idx /= j]
+
+    -- A waste output of 3 kg asks its treatment to run for 3 kg, whichever way
+    -- that treatment writes its reference, as a link to another database does.
+    lineSign :: SupplierReference -> Double
+    lineSign supplier
+        | exchangeIsInput ex = 1
+        | isWasteExchange ex = signFactor (srSign supplier)
+        | otherwise = -1
 
 {- | Biosphere sparse triplets. No unit conversion or producer cascade – each
 biosphere exchange maps directly to its row via 'collectBioFlowOrder'.
@@ -337,8 +353,8 @@ its position among the activity's exchanges.
 lineRows :: UnitConfig -> Database -> ProcessId -> Activity -> Either Text LineRows
 lineRows unitConfig db = rowsOf
   where
-    supplierRefUnits :: V.Vector Text
-    supplierRefUnits = buildSupplierRefUnits (dbUnits db) (dbActivities db)
+    references :: V.Vector SupplierReference
+    references = supplierReferences (dbUnits db) (dbProcessIdTable db) (dbActivities db)
 
     bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
@@ -355,7 +371,7 @@ lineRows unitConfig db = rowsOf
         numbered = zip [0 ..] (exchanges act)
         techRows allocated (n, ex) =
             (\(triples, _) -> [LineRow n ex i v | SparseTriple i _ v <- triples])
-                <$> techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) supplierRefUnits (dbActivityCount db) 1 j (allocatedActivity allocated) (withAmount 1 ex)
+                <$> techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) references (dbActivityCount db) 1 j (allocatedActivity allocated) (withAmount 1 ex)
 
 {- | A line whose amount a run draws, and what it puts in a cell: the row of
 A (a supplier) or of B (a flow), the consumer's column, and the value the
@@ -540,8 +556,8 @@ withActivities unitConfig db changed
     activities :: V.Vector Activity
     activities = dbActivities db V.// [(fromIntegral j, act) | (j, act) <- M.toList changed]
 
-    supplierRefUnits :: V.Vector Text
-    supplierRefUnits = buildSupplierRefUnits (dbUnits db) activities
+    references :: V.Vector SupplierReference
+    references = supplierReferences (dbUnits db) (dbProcessIdTable db) activities
 
     bioIndex :: M.Map BioRow Int32
     bioIndex = bioRows (dbBiosphereOrder db)
@@ -556,5 +572,5 @@ withActivities unitConfig db changed
     column (j, act) = do
         (normFactor, allocated) <- first T.pack (columnSource (dbProcessIdTable db V.! fromIntegral j) act)
         -- The warnings name links the load already could not resolve: amounts do not change them.
-        (tech, _) <- fold <$> traverse (techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) supplierRefUnits (dbActivityCount db) normFactor j (allocatedActivity allocated)) (nonPlainExchanges act)
+        (tech, _) <- fold <$> traverse (techTriple unitConfig (dbUnits db) (dbProcessIdLookup db) references (dbActivityCount db) normFactor j (allocatedActivity allocated)) (nonPlainExchanges act)
         pure (tech, concatMap (bioTriple bioIndex normFactor j) (biosphereAmounts named act))

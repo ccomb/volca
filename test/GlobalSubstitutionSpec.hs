@@ -31,7 +31,7 @@ import Service (
     ServiceError (..),
     Swap (..),
     computeScalingVectorWithSubstitutionsCrossDB,
-    substitutionUnitFactor,
+    substitutionFactor,
     technosphereRow,
  )
 import SharedSolver (SharedSolver, createSharedSolver, solveWithSharedSolver)
@@ -127,14 +127,14 @@ spec = do
                             byPair triples `shouldSatisfy` pairsNear (byPair (deleteRow root aPid))
                         Left e -> expectationFailure ("cross-DB global failed: " <> show e)
 
-    describe "substitutionUnitFactor (κ guard)" $
+    describe "substitutionFactor (κ guard)" $
         it "κ = 1 for identical units, Left for incompatible reference products" $ do
             db <- loadSampleDatabase "SAMPLE.units"
             -- electricity is in MJ, steel in kg – energy vs mass, no conversion.
             case (activityByInfix db "electricity generation", activityByInfix db "steel production") of
                 (Just elec, Just steel) -> do
-                    substitutionUnitFactor defaultUnitConfig db (Swap elec steel) `shouldSatisfy` isLeft
-                    substitutionUnitFactor defaultUnitConfig db (Swap elec elec) `shouldSatisfy` isRightNear 1.0
+                    substitutionFactor defaultUnitConfig db (Swap elec steel) `shouldSatisfy` isLeft
+                    substitutionFactor defaultUnitConfig db (Swap elec elec) `shouldSatisfy` isRightNear 1.0
                 _ -> expectationFailure "SAMPLE.units missing electricity/steel activities"
 
 -- | A fresh 'SharedSolver' over a database's own technosphere triples.
