@@ -167,6 +167,7 @@ import Types (
     ProcessId,
     ProcessRef (..),
     ProductShare (..),
+    ReferenceSign (..),
     Spread,
     StatedAmount (..),
     SupplierClaim (..),
@@ -209,6 +210,7 @@ import Types (
     parseProcessRef,
     processRefText,
     propertyName,
+    referenceSignOf,
     spreadAround,
     withAmount,
     withFormula,
@@ -2254,12 +2256,17 @@ supplierUnitOf db act
     produced = refUnitOf db act (\e -> exchangeIsReference e && not (exchangeIsInput e))
     anyRef = refUnitOf db act exchangeIsReference
 
--- | Whether a line naming this process as its supplier hands it a waste to treat.
+{- | Whether a line naming this process as its supplier hands it a waste to
+treat: it takes the waste in, or is written as giving out minus the waste.
+-}
 treatsWaste :: Database -> Activity -> Bool
 treatsWaste db act = case supplierUnitOf db act of
     TreatedIn _ -> True
-    ProducedIn _ -> False
+    ProducedIn _ -> any givenOutNegative (exchanges act)
     NoReferenceUnit -> False
+  where
+    givenOutNegative :: Exchange -> Bool
+    givenOutNegative ex = exchangeIsReference ex && not (exchangeIsInput ex) && referenceSignOf (exchangeAmount ex) == NegativeReference
 
 {- | Where a resolved provider lives, and what a foreign one obliges the edited
 database to adopt.

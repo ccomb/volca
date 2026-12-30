@@ -416,6 +416,19 @@ spec = describe "WholeProcess" $ do
             brief <- either fail pure (parseEither (withObject "answer" (.: "results")) (briefProcesses "results" answer))
             [(M.lookup "processId" row, said) | row <- brief :: [M.Map Text Value], Just said <- [M.lookup "treatsWaste" row]] `shouldBe` [(Just (String (processRefText treatment)), Bool True)]
 
+        it "says it of a treatment written as giving out minus the waste it takes" $ do
+            db <- built (kitchenOf Written{wrProcesses = givingOutItsWaste, wrBlocks = M.empty})
+            answer <- searchActivities shippedGeographies db everyProcess >>= either (fail . show) pure
+            found <- either fail pure (parseEither parseJSON answer)
+            [prsProcessId row | row <- srResults found, prsTreatsWaste row == Just True] `shouldBe` [processRefText treatment]
+
+-- | The processes around the factory, the treatment written as giving out minus the waste it takes.
+givingOutItsWaste :: M.Map (UUID, UUID) Activity
+givingOutItsWaste = M.adjust (\act -> act{activityLines = packExchanges (map givenOut (exchanges act))}) (prActivity treatment, prProduct treatment) neighbours
+  where
+    givenOut :: Exchange -> Exchange
+    givenOut ex = if exchangeIsReference ex then ex{techRole = ReferenceProduct, techAmount = -1} else ex
+
 -- | The context a write or an edit of this database is judged in.
 kitchenContext :: Database -> AuthorContext
 kitchenContext db = AuthorContext{acDb = db, acDeps = [], acUnitConfig = defaultUnitConfig}
