@@ -206,6 +206,7 @@ import Types (
     noProperties,
     noQualityRating,
     nonBlankText,
+    nonPlainExchanges,
     packExchanges,
     parseProcessRef,
     processRefText,
@@ -914,9 +915,9 @@ takesProducts db row stated = do
         (WholeRow _ _, _) -> pure ()
     when (alike > 1) $
         Left (processName act <> " is written as " <> T.pack (show alike) <> " processes, each with its own lines: " <> leavingOne)
-    when (not (M.null (activityParameters act)) || any (isJust . exchangeFormula) (exchanges act)) $
+    when (not (M.null (activityParameters act)) || any (isJust . exchangeFormula) (nonPlainExchanges act)) $
         Left (activityName act <> " has formulas or parameters, which a process of several products does not take: remove them first.")
-    case [exchangeFlowId ex | ex <- exchanges act, consumes (rowActivityId row) ex] of
+    case [exchangeFlowId ex | ex <- nonPlainExchanges act, consumes (rowActivityId row) ex] of
         [] -> pure ()
         own : _ -> Left (consumesOwn (productName (dbTechFlows db) own))
   where
@@ -939,7 +940,7 @@ stillConsumed :: Database -> Row -> Row -> [Text]
 stillConsumed db before after =
     [ capitalised (productName (dbTechFlows db) gone) <> " is used by " <> listed consumers <> ": give its consumers another supplier first."
     | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
-    , consumers@(_ : _) <- [nub (map (processName . rowActivity) (filter (any (takes gone) . exchanges . rowActivity) others))]
+    , consumers@(_ : _) <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
     ]
   where
     stays :: Exchange -> Bool
@@ -984,7 +985,7 @@ productOnLine db line =
     properties = exchangeProperties line
 
 productLines :: Activity -> [Exchange]
-productLines = filter exchangeIsProductOutput . exchanges
+productLines = filter exchangeIsProductOutput . nonPlainExchanges
 
 {- | How a complaint names the line it is about. What an author can act on is
 which supplier or which flow, not a position in a list – an API caller may not
@@ -2262,7 +2263,7 @@ treat: it takes the waste in, or is written as giving out minus the waste.
 treatsWaste :: Database -> Activity -> Bool
 treatsWaste db act = case supplierUnitOf db act of
     TreatedIn _ -> True
-    ProducedIn _ -> any givenOutNegative (exchanges act)
+    ProducedIn _ -> any givenOutNegative (nonPlainExchanges act)
     NoReferenceUnit -> False
   where
     givenOutNegative :: Exchange -> Bool
@@ -2445,7 +2446,7 @@ resolveProcess db queryText = case parseProcessRef queryText of
     Nothing -> UUID.fromText queryText >>= findProcessIdByActivityUUID db
 
 refUnitOf :: Database -> Activity -> (Exchange -> Bool) -> Text
-refUnitOf db act keep = case filter keep (exchanges act) of
+refUnitOf db act keep = case filter keep (nonPlainExchanges act) of
     (ex : _) -> getUnitNameForExchange (dbUnits db) ex
     [] -> ""
 
