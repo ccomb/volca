@@ -938,9 +938,9 @@ become what a process supplies.
 -}
 stillConsumed :: Database -> Row -> Row -> [Text]
 stillConsumed db before after =
-    [ told consumers (productName (dbTechFlows db) gone)
+    [ told one more (productName (dbTechFlows db) gone)
     | gone <- map exchangeFlowId (filter (not . stays) (productLines (rowActivity before)))
-    , consumers@(_ : _) <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
+    , one : more <- [nub (map (processName . rowActivity) (filter (any (takes gone) . nonPlainExchanges . rowActivity) others))]
     ]
   where
     stays :: Exchange -> Bool
@@ -952,11 +952,10 @@ stillConsumed db before after =
     takes :: UUID -> Exchange -> Bool
     takes product' ex = exchangeFlowId ex == product' && consumes (rowActivityId before) ex
 
-    told :: [Text] -> Text -> Text
-    told consumers product' =
-        listed consumers <> case consumers of
-            [_] -> " still consumes " <> product' <> ": give it another supplier first."
-            _ -> " still consume " <> product' <> ": give them another supplier first."
+    told :: Text -> [Text] -> Text -> Text
+    told one more product' = case more of
+        [] -> one <> " still consumes " <> product' <> ": give it another supplier first."
+        _ : _ -> listed (one : more) <> " still consume " <> product' <> ": give them another supplier first."
 
 -- | Whether a line names this process as what supplies it, or treats it.
 consumes :: UUID -> Exchange -> Bool
