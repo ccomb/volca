@@ -2595,8 +2595,8 @@ relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases
 
 {- | Supplier demands a dependency answers, counted as demands rather than as
 links. A link stands for one demand at most, so several links made at one
-demand site answer no more than the demands made there, and a waste output
-naming no treatment answers none: it is no demand ('isSupplierDemand'). Counting the links instead
+demand site answer no more than the demands made there ('unansweredBy'), and a
+waste output naming no treatment is no demand ('isSupplierDemand'). Counting the links instead
 let a database with as many such links as unanswered demands report itself
 complete and ready, while the impact routes refused it.
 
@@ -2607,21 +2607,42 @@ asking for the same product at the same consumer.
 -}
 countAnsweredDemands :: SimpleDatabase -> [CrossDBLink] -> Int
 countAnsweredDemands db links =
-    sum [min n (M.findWithDefault 0 site covered) | (site, n) <- M.toList demands]
+    sum [length asked - length (unansweredBy id (M.findWithDefault [] site linksAt) (NE.toList asked)) | (site, asked) <- M.toList demands]
   where
-    covered :: M.Map DemandSite Int
-    covered = crossDBCoveredCounts (filter ((/= 0) . cdlCoefficient) links)
+    linksAt :: M.Map DemandSite [UUID.UUID]
+    linksAt = suppliersBySite (filter ((/= 0) . cdlCoefficient) links)
 
-    demands :: M.Map DemandSite Int
+    demands :: M.Map DemandSite (NE.NonEmpty (Maybe RecordedSupplier))
     demands =
-        M.fromListWith
-            (+)
-            [ (exchangeDemandSite (uncurry ProcessRef key) ex, 1 :: Int)
+        groupInOrder
+            [ (exchangeDemandSite (uncurry ProcessRef key) ex, claimedRecord (exchangeSupplierClaim ex))
             | (key, act) <- M.toList (sdbActivities db)
             , ex <- nonPlainExchanges act
             , isSupplierDemand ex
             , not (hasInternalProducer db ex)
             ]
+
+-- | The suppliers the links of each site go to.
+suppliersBySite :: [CrossDBLink] -> M.Map DemandSite [UUID.UUID]
+suppliersBySite links = NE.toList <$> groupInOrder [(linkDemandSite l, cdlSupplierActUUID l) | l <- links]
+
+{- | Of the demands made at one site, those left once the links that go from it
+to these suppliers have answered. A demand whose supplier was recorded is
+answered by a link to that very supplier and by no other: of two electricities
+bought at one site, the one left unsupplied is the one whose supplier is lost.
+The links left answer as many of the other demands, the first ones read.
+-}
+unansweredBy :: forall demand. (demand -> Maybe RecordedSupplier) -> [UUID.UUID] -> [demand] -> [demand]
+unansweredBy recordedOf suppliers demands = catMaybes unmet <> drop (length left) others
+  where
+    (recorded, others) = partition (isJust . recordedOf) demands
+    (left, unmet) = mapAccumL takeOwn suppliers recorded
+
+    -- The links left once this demand has taken the one to its own supplier, and the demand when there is none.
+    takeOwn :: [UUID.UUID] -> demand -> ([UUID.UUID], Maybe demand)
+    takeOwn links demand = case break ((== (rsActivity <$> recordedOf demand)) . Just) links of
+        (before, _ : after) -> (before <> after, Nothing)
+        (_, []) -> (links, Just demand)
 
 -- | Count supplier demands with no resolved internal producer.
 countUnlinkedExchanges :: SimpleDatabase -> Int
@@ -2872,12 +2893,10 @@ data GapReport = GapReport
     deriving (Show, Eq)
 
 {- | Shared gap-edge scan: every supplier demand with no internal producer,
-minus per-site cross-DB coverage. The per-site accounting mirrors
+minus per-site cross-DB coverage ('unansweredBy'). The accounting mirrors
 'tallyDangling' (count-based: a partially covered site drops its covered
 occurrences in scan order), so edge counts stay consistent with the dangling
-scans. A demand whose supplier was recorded is covered by a link to that very
-supplier and by no other: of two electricities bought at one site, the one
-left unsupplied is the one whose supplier is lost.
+scans.
 -}
 gapEdgesWith ::
     (Exchange -> Bool) ->
@@ -2886,22 +2905,10 @@ gapEdgesWith ::
     CrossDBLinkingStats ->
     [GapEdge]
 gapEdgesWith hasProducer db links stats =
-    concatMap surplus (M.toList bySite)
+    concat [unansweredBy gapRecorded (M.findWithDefault [] site suppliersAt) edges | (site, edges) <- M.toList bySite]
   where
     suppliersAt :: M.Map DemandSite [UUID.UUID]
-    suppliersAt = NE.toList <$> groupInOrder [(linkDemandSite l, cdlSupplierActUUID l) | l <- links]
-
-    surplus :: (DemandSite, [GapEdge]) -> [GapEdge]
-    surplus (site, es) =
-        let (recorded, others) = partition (isJust . gapRecorded) es
-            (left, unmet) = mapAccumL takeOwn (M.findWithDefault [] site suppliersAt) recorded
-         in catMaybes unmet <> drop (length left) others
-
-    -- The links left once this demand has taken the one to its own supplier, and the demand when there is none.
-    takeOwn :: [UUID.UUID] -> GapEdge -> ([UUID.UUID], Maybe GapEdge)
-    takeOwn suppliers edge = case break ((== (rsActivity <$> gapRecorded edge)) . Just) suppliers of
-        (before, _ : after) -> (before <> after, Nothing)
-        (_, []) -> (suppliers, Just edge)
+    suppliersAt = suppliersBySite links
 
     bySite :: M.Map DemandSite [GapEdge]
     bySite =
@@ -2970,7 +2977,7 @@ mkGapEdge db stats consumer ex = case ex of
 topConsumerCap :: Int
 topConsumerCap = 20
 
--- | What tells one gap entry from another: the product asked for, the supplier named and the unit, so a sum never mixes units.
+-- | What tells one gap entry from another: the product asked for, the supplier named or recorded and the unit, so a sum never mixes units.
 data GapKey = GapKey
     { gkFlowName :: !T.Text
     , gkSupplierActivity :: !(Maybe T.Text)

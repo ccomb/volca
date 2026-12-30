@@ -552,7 +552,7 @@ data MissingSupplier = MissingSupplier
     , msLocations :: ![Text]
     -- ^ The locations the inputs refused for this reason stated, most demanded first
     , msReason :: !Text
-    -- ^ "unit_incompatible", "location_unavailable", "no_name_match", "recorded_in_several", "supplier_lost"
+    -- ^ The code of the reason, as the gap report spells it ('Loader.gapReasons')
     , msDetail :: !(Maybe Text)
     -- ^ e.g. "kg vs ton", "FR not available"
     }
@@ -5620,11 +5620,12 @@ lcInternalLinks :: LinkCounts -> Int
 lcInternalLinks lc = max 0 (lcTotalInputs lc - lcUnlinked lc)
 
 {- | Inputs no link, internal or cross-DB, resolves, a supplier that is gone
-apart. Links are counted by site, so one of a waste sent from the site of a
-lost supplier can count as its answer: hence the floor.
+apart. The subtraction needs no floor: a lost supplier is a demand no link
+answers, so 'Loader.countAnsweredDemands' leaves it out, and both read the same
+inputs 'Loader.countUnlinkedExchanges' counts.
 -}
 lcUnresolvedLinks :: LinkCounts -> Int
-lcUnresolvedLinks lc = max 0 (lcUnlinked lc - lcCrossDBLinks lc - lcLostSuppliers lc)
+lcUnresolvedLinks lc = lcUnlinked lc - lcCrossDBLinks lc - lcLostSuppliers lc
 
 {- | A staged database's config on the dependencies it was linked within,
 which finalizing keeps: settled or not, those are the ones it needs.

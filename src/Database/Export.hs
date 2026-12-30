@@ -36,7 +36,7 @@ import Data.Bifunctor (bimap, first)
 import qualified Data.ByteString.Lazy as BL
 import Data.List (find)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, isJust)
+import Data.Maybe (fromMaybe, isJust, listToMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -51,11 +51,12 @@ import Data.List.NonEmpty (NonEmpty)
 import Data.UUID (UUID)
 import Database.Allocation (producerKeyOf)
 import Database.ExportFormulas (valuesOnly)
+import qualified Database.ExportFormulas as EF
 import Database.ExportSupplier (Dependencies (..), Elsewhere (..))
 import Database.ExportWaste (wastesAsInputs, wastesAsPurchases)
 import Database.FlowRenaming (Decision (..), RenameContext, RenamingOutcome (..), RenamingTables (..), ReportRow (..), inventoryRenamed, renameElementaryFlows, renamed, renamingFile)
 import Database.Loader (lineInLinkUnit)
-import Database.RecipeFile (SupplierHome (..))
+import Database.RecipeFile (DatabaseName (..), SupplierHome (..))
 import Database.Upload (DatabaseFormat (..), referenceConventionOf)
 import qualified EcoSpold.Writer1 as ES1
 import qualified EcoSpold.Writer2 as ES2
@@ -90,6 +91,7 @@ import Types (
     Unit (..),
     WasteFlow (..),
     claimedRecord,
+    exchangeFlowId,
     exchangeIsReference,
     exchangeSupplierClaim,
     exchangeUnitId,
@@ -229,7 +231,10 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             dependencies >>= \deps ->
                 let opts = (ES1.canonicalWriterOptions today){ES1.woDependencies = deps, ES1.woUnits = units, ES1.woRelease = release, ES1.woLicence = licence}
                  in valuesOnlyWith (ES1.renamedProducts sdb ++ ES1.blockWarnings opts sdb) (Streamed . BL.fromChunks . map TE.encodeUtf8 <$> ES1.writeSimpleDatabaseChunks opts sdb)
-        EcoSpold2 -> ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb >>= \(files, said) -> (,said) . Whole <$> zipText files
+        EcoSpold2 -> do
+            supplierToldApart "EcoSpold 2" db
+            (files, said) <- ES2.writeEcoSpold2WithWarnings ES2.noVolatileMeta sdb
+            (,said) . Whole <$> zipText files
         ILCDProcess -> do
             deps <- dependencies
             AsWritten{awMade = aggregates, awAtValues = atValues, awNotes = aggregateNotes} <- aggregatedAsWritten
@@ -239,7 +244,10 @@ serializeDatabase tables today fmt saved dependencies ExportedAs{eaName = name, 
             Left "openLCA JSON-LD export is not supported"
         ColumnarCSV ->
             Left "a columnar CSV holds a method collection, not a database"
-        OpenLcaPackage -> OLCA.serializeOlcaPackage units saved (ownProductsAsOpenLca openLcaProducts sdb) >>= \(files, said) -> (,ownProductNote openLcaProducts <> said) . Whole <$> zipFiles files
+        OpenLcaPackage -> do
+            supplierToldApart "openLCA" db
+            (files, said) <- OLCA.serializeOlcaPackage units saved (ownProductsAsOpenLca openLcaProducts sdb)
+            (,ownProductNote openLcaProducts <> said) . Whole <$> zipFiles files
         UnknownFormat ->
             Left "cannot export to an unknown format"
   where
@@ -552,8 +560,9 @@ namedAfterLinks units target identity (Dependencies deps) links sdb0 = foldl' an
 {- | The database with each line that buys from a supplier that was recorded
 linked to that supplier, there or gone: a file has no other word for it. A
 process of the file that has the same identifier is not the supplier recorded
-in another database, so a line it would answer keeps no link, and the formats
-that name a supplier name the one of the other database.
+in another database, so a line it would answer keeps no link: the formats that
+name a supplier name the one of the other database, and those that point at it
+by its identifier refuse ('supplierToldApart').
 -}
 linksStated :: SimpleDatabase -> SimpleDatabase
 linksStated db = db{sdbActivities = M.map stating (sdbActivities db)}
@@ -576,6 +585,31 @@ linksStated db = db{sdbActivities = M.map stating (sdbActivities db)}
         Here -> Just supplier
         In _ | isJust (producerKeyOf (sdbActivities db) (supplier, flow)) -> Nothing
         In _ -> Just supplier
+
+{- | Refuses a database whose file would name the wrong supplier, in a format
+that names one by its identifier alone: a line buys from another database, and
+a process of this one has the identifier of its supplier. Written without a
+supplier the line would be no better, since a reader links it to the process of
+the file that makes its product.
+-}
+supplierToldApart :: Text -> Database -> Either Text ()
+supplierToldApart format db = maybe (Right ()) Left (listToMaybe refusals)
+  where
+    held :: SimpleDatabase
+    held = toSimpleDatabase db
+
+    refusals :: [Text]
+    refusals =
+        [ format <> " export cannot name the supplier of " <> quoted (EF.flowName held ex) <> " bought by " <> quoted (activityName act) <> ": it was found in " <> quoted home <> ", and " <> quoted (activityName own) <> " of this database has the same identifier, which is all the format names a supplier by."
+        | act <- M.elems (sdbActivities held)
+        , ex <- nonPlainExchanges act
+        , Just RecordedSupplier{rsDatabase = In (DatabaseName home), rsActivity = supplier} <- [claimedRecord (exchangeSupplierClaim ex)]
+        , Just key <- [producerKeyOf (sdbActivities held) (supplier, exchangeFlowId ex)]
+        , Just own <- [M.lookup key (sdbActivities held)]
+        ]
+
+    quoted :: Text -> Text
+    quoted name = "\"" <> name <> "\""
 
 {- | Export targets for a method collection – a space of its own, not
 'DatabaseFormat': most database formats carry no method writer, and method
