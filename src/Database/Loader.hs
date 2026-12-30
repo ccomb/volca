@@ -2721,15 +2721,15 @@ collectDanglingProductNames db =
 {- | The lines of a loaded database that one row of the missing-supplier table
 counts: the demands for this product, naming this supplier activity (or none),
 that nothing answers. They are read from what the table is built from, so a
-row's lines are its own. A line naming its supplier by identity is answered
-when a cross-DB link at its site goes to that very activity. A line naming it
-otherwise is unsupplied when the linker recorded a refusal for its request and
-the cross-DB links do not cover its site entirely. A line of a whole process is
-given once, as the whole states it, under one of its products.
-
-shortcut: a request carries no unit and a link names no line, so where one
-line of a request was linked and another refused at the same site, both are
-returned; the edit then judges each against the supplier chosen.
+row's lines are its own. A line whose supplier is recorded is none of them: it
+is corrected where it was recorded. A line naming its supplier by identity is
+answered when a cross-DB link at its site goes to that very activity. A line
+naming it otherwise is unsupplied when the linker recorded a refusal for its
+request and the cross-DB links do not cover its site entirely. A line of a
+whole process is given once, as the whole states it, under one of its
+products. shortcut: a request carries no unit and a link names no line, so
+where one line of a request was linked and another refused at the same site,
+both are returned; the edit then judges each against the supplier chosen.
 -}
 unsuppliedDemands :: Database -> T.Text -> Maybe T.Text -> [(ProcessRef, Exchange)]
 unsuppliedDemands db wanted named =
@@ -2747,6 +2747,7 @@ unsuppliedDemands db wanted named =
         , not (answeredHere db ex)
         , demandedName (dbTechFlows db) (dbWasteFlows db) ex == Just wanted
         , claimedName (exchangeSupplierClaim ex) == named
+        , isNothing (claimedRecord (exchangeSupplierClaim ex))
         ]
     unsupplied :: DemandSite -> Exchange -> Bool
     unsupplied site ex = case claimedId (exchangeSupplierClaim ex) of

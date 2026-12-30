@@ -140,7 +140,7 @@ import qualified Data.Vector as V
 import Numeric (showFFloat)
 
 import Database.ActivityEntry (ActivityEntry, absentEntry, applyEntry)
-import Database.Block (Row (..), blockProducts, heldRows, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
+import Database.Block (ResolvedRow (..), Row (..), blockProducts, heldRows, listed, listedWith, mapRow, processName, productKey, productName, productsNamed, resolveRow, rowActivity, rowActivityId, rowProducts, rowsOf, undividable, writtenOf)
 import Database.Line (ProcessTexts (..), Quantity (..), UnitTable, boughtFrom, buildActivity, flowLine, isUsableAmount, lookupUnit, productFlowOf, productLine, recordsSpelling, sameUnit, supplierLine, treatmentLine, unitRefusal, unitTable, unitsMeant)
 import qualified Expr
 import Parametric (Before (..), describeParameterRefusal, formulaProblems, parameterProblems, restated, shareFormulas)
@@ -2244,8 +2244,9 @@ resolveSupplier ctx provider =
 wholeSupplier :: AuthorContext -> Text -> Maybe Text
 wholeSupplier ctx provider = case listToMaybe [(db, row) | db <- contextDbs ctx, Just row <- [resolveRow db provider]] of
     Nothing -> Nothing
-    Just (_, ProcessRow _ _) -> Nothing
-    Just (db, WholeRow activity block) ->
+    Just (_, MadeRow _) -> Nothing
+    Just (_, WrittenRow (ProcessRow _ _)) -> Nothing
+    Just (db, WrittenRow (WholeRow activity block)) ->
         let products = blockProducts activity block
          in Just $
                 provider

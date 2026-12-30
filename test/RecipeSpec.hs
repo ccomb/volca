@@ -259,11 +259,6 @@ farmTr = Variant "farm" "TR conventional"
 ginningIn = Variant "ginning" "IN organic"
 ginningTr = Variant "ginning" "TR conventional"
 
--- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
-share, seedCotton :: Double
-share = 340 * 1.60 / (340 * 1.60 + 560 * 0.25)
-seedCotton = 1000 / 340 * share
-
 reading :: M.Map FileName Text -> IO RecipeBook
 reading = either (fail . T.unpack . T.intercalate "\n" . NE.toList) pure . readBook
 

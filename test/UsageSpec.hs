@@ -8,7 +8,7 @@ collector says it has them.
 The fixture is the root and dependency of "DependencyLicenceSpec": the root
 buys from the dependency, so a computation on the root reads both.
 -}
-module UsageSpec (spec) where
+module UsageSpec (spec, callMcp, counting) where
 
 import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.Aeson (encode, object, (.=))

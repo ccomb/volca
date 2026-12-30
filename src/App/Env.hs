@@ -24,7 +24,7 @@ import Control.Monad.Reader (MonadReader, ReaderT (..), asks)
 import Data.Foldable (for_)
 import Data.JournalFile (Author, Channel (..), Origin (..))
 import Data.Text (Text)
-import Database.Block (Row (..), resolveRow, rowActivity)
+import Database.Block (ResolvedRow (..), Row (..), resolveRow, resolvedActivity)
 import Database.Manager (DatabaseManager (..), LoadedDatabase (..), getDatabase, releasesRead)
 import Servant (Handler, ServerError)
 import qualified Service
@@ -67,15 +67,16 @@ usageLookup manager = Lookup{releasesOf = releasesRead manager, namingOf = namin
         namedIn :: Database -> Maybe ProcessNaming
         namedIn db = describe <$> resolveRow db pid
           where
-            describe :: Row -> ProcessNaming
+            describe :: ResolvedRow -> ProcessNaming
             describe row =
-                let a = rowActivity row
+                let a = resolvedActivity row
                  in ProcessNaming (activityName a) (productOf row) (activityLocation a)
 
-            productOf :: Row -> Maybe Text
+            productOf :: ResolvedRow -> Maybe Text
             productOf row = case row of
-                ProcessRow _ a -> Service.getReferenceProductName (dbTechFlows db) a
-                WholeRow _ _ -> Nothing
+                WrittenRow (WholeRow _ _) -> Nothing
+                WrittenRow (ProcessRow _ _) -> Service.getReferenceProductName (dbTechFlows db) (resolvedActivity row)
+                MadeRow _ -> Service.getReferenceProductName (dbTechFlows db) (resolvedActivity row)
 
 {- | Run a computation on a process, and note it in the usage log once it has
 answered: a refused or failed one read nothing.

@@ -27,25 +27,37 @@ module RecipeFixture (
     chainMade,
     chainRecipes,
     modelDb,
+    withModel,
+    withModelBeside,
+    share,
+    seedCotton,
     shouldBeNear,
 ) where
 
+import Control.Concurrent.STM (atomically, modifyTVar')
 import Data.List (sort)
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.UUID as UUID
+import System.Directory (createDirectoryIfMissing)
+import System.FilePath ((</>))
+import System.IO.Temp (withSystemTempDirectory)
 import Test.Hspec (Expectation, expectationFailure)
 
+import Config (DatabaseConfig (..), defaultConfig)
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
 import Database.Block (Written (..), processesAlone, productKey)
+import Database.CrossLinking (buildIndexedDatabaseFromDB)
 import Database.Line (Quantity (..), flowLine, productLine, unitRowsOf, unitTable)
+import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), initDatabaseManager, relinkDatabase)
 import Database.Rebuild (rebuildFromActivities)
 import Database.Recipe (Generated (..), GeneratedProcess (..), VariantAsked (..), Vocabulary (..), generate)
 import Database.RecipeFile (FileName (..), Variant (..), readBook)
 import SubstanceRegistry (Cas (..))
-import TestHelpers (mkActivity)
+import SynonymDB (emptySynonymDB)
+import TestHelpers (dbConfigFor, install, mkActivity, withDataDirAt)
 import Types
 import UnitConversion (UnitConfig, buildFromCSV)
 
@@ -166,6 +178,35 @@ chainRecipes = madeOf chainFiles chainMade
 -- | A database that holds this model, and no written process.
 modelDb :: Recipes -> Either Text Database
 modelDb recipes = rebuildFromActivities fixtureUnits homeDb (processesAlone M.empty){wrRecipes = recipes}
+
+-- | An engine that holds the model, written in a database of its own and linked to the one it buys from.
+withModel :: (DatabaseManager -> IO a) -> IO a
+withModel = withModelBeside background (modelDb chainRecipes)
+
+-- | The same, these being the database it buys from and the one that holds the model.
+withModelBeside :: SimpleDatabase -> Either Text Database -> (DatabaseManager -> IO a) -> IO a
+withModelBeside sold holding act =
+    withSystemTempDirectory "volca-model" $ \root -> withDataDirAt root $ do
+        let own = (dbConfigFor "model"){dcIsUploaded = True, dcPath = root </> "uploads" </> "databases" </> "model" </> "data"}
+        createDirectoryIfMissing True (dcPath own)
+        manager <- initDatabaseManager defaultConfig NoCache
+        supplying <- held (rebuildFromActivities fixtureUnits homeDb{dbDependsOn = []} (processesAlone (sdbActivities sold)))
+        install manager "background" supplying
+        held holding >>= install manager "model"
+        atomically $ do
+            modifyTVar' (dmLoadedDbs manager) (M.adjust (\loaded -> loaded{ldConfig = own}) "model")
+            modifyTVar' (dmAvailableDbs manager) (M.union (M.fromList [("background", dbConfigFor "background"), ("model", own)]))
+            modifyTVar' (dmIndexedDbs manager) (M.insert "background" (buildIndexedDatabaseFromDB "background" emptySynonymDB supplying))
+        _ <- held =<< relinkDatabase manager "model"
+        act manager
+  where
+    held :: Either Text a -> IO a
+    held = either (fail . T.unpack) pure
+
+-- | What the fibre of one hectare of the first chain weighs in the value of its seed cotton, and what one kilogram of it takes.
+share, seedCotton :: Double
+share = 340 * 1.60 / (340 * 1.60 + 560 * 0.25)
+seedCotton = 1000 / 340 * share
 
 -- | The model as a person sends it, no supplier and no flow looked for yet.
 sentFiles :: M.Map FileName Text

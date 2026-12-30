@@ -35,7 +35,7 @@ import Database (FlowQuery, Geographies, IdentifierReach (..), activitiesIdentif
 import Database.ActivityEntry (EntryText (..), entryText, qualityEntries)
 import Database.Allocation (asAllocated, describeRefusal, propertyShares)
 import Database.Author (lineSelector, treatsWaste)
-import Database.Block (Row (..), blockProducts, productsNamed, resolveRow)
+import Database.Block (ResolvedRow (..), Row (..), blockProducts, productsNamed, resolveRow)
 import Database.Cutoffs (Cutoffs (..), GapIndex, cutoffsOf)
 import Database.MatrixBuild (findProducer, linkedProducer)
 import Impact (PartScore (..))
@@ -379,11 +379,12 @@ whole process gives it with the amounts of all its products together, as written
 getActivityInfo :: Database -> Text -> Either ServiceError Value
 getActivityInfo db queryText = do
     (activityForAPI, activity) <- case resolveRow db queryText of
-        Just (WholeRow named block) -> do
+        Just (WrittenRow (WholeRow named block)) -> do
             -- The process of any product has the links of the whole to other databases.
             processId <- maybe (Left (ActivityNotFound queryText)) Right (listToMaybe (productProcesses db named block))
             Right ((convertActivityForAPI db processId (blWhole block)){pfaProcessId = UUID.toText named}, blWhole block)
-        Just (ProcessRow _ _) -> alone
+        Just (WrittenRow (ProcessRow _ _)) -> alone
+        Just (MadeRow _) -> alone
         Nothing -> alone
     let metadata = calculateActivityMetadata db activity
         stats = calculateActivityStats activity

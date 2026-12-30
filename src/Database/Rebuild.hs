@@ -48,7 +48,7 @@ import Data.Maybe (isNothing)
 import Database (buildIndexesWithProcessIds, buildProductIndex)
 import Database.Allocation (producerKeyOf)
 import Database.Author (ResolvedInsert (..))
-import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
+import Database.Block (Row (..), Written (..), blockProducts, dividedProcesses, heldRows, partOfWhole, processName, productKey, refuseMade, rowActivity, rowActivityId, rowProducts, vocabularyOf, writtenOf)
 import Database.MatrixBuild (
     InterningTables (..),
     buildBioTriples,
@@ -111,7 +111,8 @@ Steps, all pure:
 
 Fails (Left) when an out-of-range 'ProcessId' is requested, or when matrix
 construction reports an inconsistency (e.g. an unknown unit conversion under
-the given config), or when the request takes some of the products of a whole
+the given config), when the request takes a process the model computes, which
+the rebuild would compute again, or when it takes some of the products of a whole
 process and leaves the others: all of them together take the whole process. A
 result with no process is a database like any other: whether a delete may empty
 one is the caller's to decide ('Database.Journal.applyOp').
@@ -119,6 +120,7 @@ one is the caller's to decide ('Database.Journal.applyOp').
 deleteActivitiesWith :: UnitConfig -> [ProcessId] -> Database -> Either Text Database
 deleteActivitiesWith unitConfig pids db = do
     deletedKeys <- resolveDeleteKeys db pids
+    refuseMade db deletedKeys
     let written = writtenOf db
     case partOfWhole (dbTechFlows db) written deletedKeys of
         [] -> Right ()
@@ -276,9 +278,10 @@ insertActivities = applyResolved Insert
 
 {- | Rewrite activities the database already holds, keeping their identity.
 
-Every key must be present. Replacing keeps the old version's flows in the
-vocabulary, exactly as deletion does: a flow no activity uses any more is
-inert, and dropping it would break a relink that still resolves through it.
+Every key must be present, and none that of a process the model computes.
+Replacing keeps the old version's flows in the vocabulary, exactly as deletion
+does: a flow no activity uses any more is inert, and dropping it would break a
+relink that still resolves through it.
 -}
 replaceActivities :: UnitConfig -> [ResolvedInsert] -> Database -> Either Text Database
 replaceActivities = applyResolved Replace
@@ -297,12 +300,18 @@ applyResolved :: WriteIntent -> UnitConfig -> [ResolvedInsert] -> Database -> Ei
 applyResolved intent unitConfig inserts db
     | null inserts = Right db
     | otherwise = do
-        checkKeys intent (heldRows db) (concatMap rowProducts rows)
+        checkKeys intent (heldRows db) written
+        case intent of
+            Insert -> Right ()
+            Replace -> refuseMade db (S.fromList (map productKey written))
         checkAlone intent db rows
         rebuildFromActivities unitConfig (withVocabulary inserts db) (foldl' putRow (writtenOf db) rows)
   where
     rows :: [Row]
     rows = map riRow inserts
+
+    written :: [ProcessRef]
+    written = concatMap rowProducts rows
 
 {- | Put a process in the place of every process of its activity: it makes other
 products, so the ones it made alone or together are not its own any more.

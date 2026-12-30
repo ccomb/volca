@@ -1,3 +1,4 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 
 {- | The processes of a database as they were written.
@@ -19,7 +20,14 @@ module Database.Block (
     rowActivityId,
     rowText,
     mapRow,
+    ResolvedRow (..),
+    MadeBy (..),
     resolveRow,
+    resolvedActivity,
+    writtenRow,
+    madeProcesses,
+    madeByModel,
+    refuseMade,
     processesAlone,
     blockProducts,
     heldRows,
@@ -38,11 +46,11 @@ module Database.Block (
 import Data.Containers.ListUtils (nubOrd)
 import Data.Either (partitionEithers)
 import Data.Indexing (groupInOrder)
-import Data.List (unsnoc)
+import Data.List (find, unsnoc)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust, isNothing)
+import Data.Maybe (isJust, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -120,21 +128,75 @@ mapRow change row = case row of
     ProcessRow ref act -> ProcessRow ref (change act)
     WholeRow activity block -> WholeRow activity block{blWhole = change (blWhole block)}
 
+-- | What an identifier names: a process as it was written, or one the model computes, which is corrected in the files of the model alone.
+data ResolvedRow
+    = WrittenRow !Row
+    | MadeRow !MadeBy
+
+-- | A process the model computes, and the variant it is computed for.
+data MadeBy = MadeBy
+    { mbVariant :: !Variant
+    , mbProcess :: !ProcessRef
+    , mbActivity :: !Activity
+    }
+
+resolvedActivity :: ResolvedRow -> Activity
+resolvedActivity = \case
+    WrittenRow row -> rowActivity row
+    MadeRow made -> mbActivity made
+
+-- | The process as written, or where to correct one the model computes.
+writtenRow :: ResolvedRow -> Either Text Row
+writtenRow = \case
+    WrittenRow row -> Right row
+    MadeRow made -> Left (madeByModel made)
+
+madeProcesses :: Database -> [MadeBy]
+madeProcesses db = mapMaybe held (madeVariants (dbRecipes db))
+  where
+    held :: (Variant, ProcessRef) -> Maybe MadeBy
+    held (variant, ref) = MadeBy variant ref <$> (getActivity db =<< M.lookup (productKey ref) (dbProcessIdLookup db))
+
+-- | Why a process the model computes is not corrected by hand: the next rebuild would compute it again.
+madeByModel :: MadeBy -> Text
+madeByModel made = processName (mbActivity made) <> " is computed by " <> askedFor (mbVariant made) <> ": correct it in the files of the model"
+
+-- | A variant as a person reads it.
+askedFor :: Variant -> Text
+askedFor (Variant (RecipeName recipe) (RowKey row)) = "the recipe " <> recipe <> " for " <> row
+
+-- | Refuse a change of these processes when the model computes some of them.
+refuseMade :: Database -> S.Set (UUID, UUID) -> Either Text ()
+refuseMade db changed = case filter ((`S.member` changed) . productKey . mbProcess) (madeProcesses db) of
+    [] -> Right ()
+    one : others -> Left (madeByModel one <> besides (length others))
+  where
+    besides :: Int -> Text
+    besides = \case
+        0 -> ""
+        1 -> "; 1 other process of the selection is computed by the model too"
+        count -> "; " <> T.pack (show count) <> " other processes of the selection are computed by the model too"
+
 {- | What a process identifier names: the process of one product, or by its bare
 activity identifier a whole process, which has no product of its own to name it by.
 -}
-resolveRow :: Database -> Text -> Maybe Row
+resolveRow :: Database -> Text -> Maybe ResolvedRow
 resolveRow db query = case parseProcessRef query of
     Just ref -> processRow =<< M.lookup (productKey ref) (dbProcessIdLookup db)
     Nothing -> UUID.fromText query >>= named
   where
-    named :: UUID -> Maybe Row
+    named :: UUID -> Maybe ResolvedRow
     named activity = case M.lookup activity (dbBlocks db) of
-        Just block -> Just (WholeRow activity block)
+        Just block -> Just (WrittenRow (WholeRow activity block))
         Nothing -> processRow =<< findProcessIdByActivityUUID db activity
 
-    processRow :: ProcessId -> Maybe Row
-    processRow pid = ProcessRow <$> processIdToRef db pid <*> getActivity db pid
+    processRow :: ProcessId -> Maybe ResolvedRow
+    processRow pid = resolvedAs <$> processIdToRef db pid <*> getActivity db pid
+
+    resolvedAs :: ProcessRef -> Activity -> ResolvedRow
+    resolvedAs ref act = case find ((== ref) . snd) (madeVariants (dbRecipes db)) of
+        Just (variant, _) -> MadeRow MadeBy{mbVariant = variant, mbProcess = ref, mbActivity = act}
+        Nothing -> WrittenRow (ProcessRow ref act)
 
 -- | The products of a whole process, in the order written.
 blockProducts :: UUID -> Block -> [ProcessRef]
@@ -286,9 +348,6 @@ dividedProcesses vocabulary written = case unmade <> confused <> beside <> refus
         , let names = [processName act | Just act <- [M.lookup key (wrProcesses written)]] <> map (askedFor . fst) (NE.toList made)
         , length names > 1
         ]
-
-    askedFor :: Variant -> Text
-    askedFor (Variant (RecipeName recipe) (RowKey row)) = "the recipe " <> recipe <> " for " <> row
 
     alone :: M.Map (UUID, UUID) Activity
     alone = M.union (wrProcesses written) (M.map (snd . NE.head) generated)

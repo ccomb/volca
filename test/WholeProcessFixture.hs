@@ -43,12 +43,13 @@ module WholeProcessFixture (
 ) where
 
 import CrossDBRegionalLCIAFixture (mkDB, mkUUID)
+import Data.Bifunctor (first)
 import qualified Data.Map.Strict as M
 import Data.Store (encode)
 import Data.Text (Text)
 import qualified Data.UUID as UUID
 import Database.Author (AtLeastTwo (..), AuthorContext (..), AuthoredActivity (..), AuthoredPrice (..), AuthoredProduct (..), AuthoredProducts (..), SharedProduct (..), authoredActivityUUID, authoredProductUUID, mapProducts, withProducts)
-import Database.Block (Written (..), resolveRow)
+import Database.Block (Written (..), resolveRow, writtenRow)
 import Database.CrossLinking (LinkingContext (..), buildIndexedDatabaseFromDB, defaultLinkingThreshold, emptyAliasMap)
 import Database.Journal (JournalOp, productsSet)
 import Database.Rebuild (rebuildFromActivities)
@@ -153,7 +154,7 @@ madeHere name = ProcessRef (authoredActivityUUID "Sugar factory" "FR") (authored
 -- | The journal line giving these products to the process this identifier names, as the live change judges it.
 productsSetAs :: AuthorContext -> Text -> AuthoredProducts -> Either [Text] JournalOp
 productsSetAs ctx target made = do
-    row <- maybe (Left ["no process " <> target]) Right (resolveRow (acDb ctx) target)
+    row <- maybe (Left ["no process " <> target]) (first pure . writtenRow) (resolveRow (acDb ctx) target)
     productsSet row <$> withProducts ctx Nothing row made
 
 -- | A line saying where it buys by its link alone, with no place of its own.
