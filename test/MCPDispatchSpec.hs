@@ -35,7 +35,7 @@ import Database.Journal (nothingStated)
 import Database.Manager (CachePolicy (..), DatabaseManager (..), LoadedDatabase (..), addDatabase, getDatabase, getMethodCollection, initDatabaseManager, loadDatabase)
 import Method.Types (Method (..), MethodCF (..), MethodCollection (..), ScoringSet (..))
 import TestHelpers (withScratchDataDir)
-import Types (AllocationProperty (..), ClassificationMatch (..), Database, FileReading (..), GeographyPolicy (..), Licence (..), Reading (..), StatedAmount (..), processRefText)
+import Types (AllocationProperty (..), ClassificationMatch (..), Database, FileReading (..), GeographyPolicy (..), Licence (..), ProcessRef (..), Reading (..), StatedAmount (..), processRefText)
 import Usage (Asking (..), Caller (..), anonymous)
 import WholeProcessFixture (madeHere, sameProcesses, threeMade, writtenKey)
 
@@ -809,6 +809,21 @@ severalProductsTools = describe "a process of several products" $ do
                     said = "Error in $." <> toText field <> ": parsing Types.StatedAmount(StatedAmount) failed, unknown fields: [\"per\"]"
                 refusedAs (`creating` factory shared) empty said
                 refusedAs (`editing` [("set_products", object shared)]) env said
+
+    it "refuses a price or a mass set per something else, or beside its object" $
+        withFactory $ \env -> do
+            let perTonne unit = object ["amount" .= (600 :: Double), "unit" .= (unit :: Text), "per" .= ("t" :: Text)]
+                ofSugar value = toJSON [object ["product" .= UUID.toText (prProduct (madeHere "white sugar")), value]]
+                misread =
+                    [ ("set_prices", ofSugar ("price" .= perTonne "EUR"), "a price set here is for one unit of the product, as its line counts it: set_products of edit_exchanges takes a price per another unit")
+                    , ("set_dry_masses", ofSugar ("dryMass" .= perTonne "kg"), "a dry mass set here is for one unit of the product")
+                    , ("set_wet_masses", ofSugar ("wetMass" .= perTonne "kg"), "a wet mass set here is for one unit of the product")
+                    , ("set_prices", ofSugar ("amount" .= (600 :: Double)), "unknown fields: [\"amount\"]")
+                    , ("set_dry_masses", ofSugar ("dry_mass" .= perTonne "kg"), "unknown fields: [\"dry_mass\"]")
+                    ]
+            forM_ misread $ \(argument, value, said) -> do
+                refusedAs (`editing` [(argument, value)]) env said
+                refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, argument .= value]])]) env said
 
     it "refuses a database named in an element of edits, which nobody would read" $
         withFactory $ \env -> do

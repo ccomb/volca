@@ -1,5 +1,6 @@
 {-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE DerivingVia #-}
+{-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -437,7 +438,26 @@ data SetPriceAPI = SetPriceAPI
     , sprPrice :: Maybe StatedAmount
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetPriceAPI)
+    deriving (ToJSON) via (Stripped SetPriceAPI)
+
+instance FromJSON SetPriceAPI where
+    parseJSON = perUnitOfProduct "price" "a price set here is for one unit of the product, as its line counts it: setProducts takes a price per another unit"
+
+instance ToSchema SetPriceAPI where
+    declareNamedSchema _ =
+        (schema . description ?~ "The price to give a product output, for one unit of the product; null or no price removes it. setProducts takes a price per another unit.")
+            <$> declareNamedSchema (Proxy :: Proxy (Stripped SetPriceAPI))
+
+{- | Read what a change states for one unit of a product. Closed, the element
+and the amount it states: a field left unread would be another price or mass
+stored, or the one there removed.
+-}
+perUnitOfProduct :: (Generic a, GFromJSON Zero (Rep a)) => Key -> String -> Value -> Parser a
+perUnitOfProduct field perAnother value =
+    parseClosed value <* withObject "a change to a product" (\o -> explicitParseFieldMaybe stated o field) value
+  where
+    stated :: Value -> Parser StatedAmount
+    stated amount = withObject "an amount" (\fields -> when (KM.member "per" fields) (fail perAnother)) amount *> parseClosed amount
 
 {- | The dry mass of one unit of a product output, named by its flow, in a unit
 of mass; none removes it. What a @dry mass@ key divides a block on.
@@ -447,7 +467,15 @@ data SetDryMassAPI = SetDryMassAPI
     , sdmDryMass :: Maybe StatedAmount
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetDryMassAPI)
+    deriving (ToJSON) via (Stripped SetDryMassAPI)
+
+instance FromJSON SetDryMassAPI where
+    parseJSON = perUnitOfProduct "dryMass" "a dry mass set here is for one unit of the product, as its line counts it"
+
+instance ToSchema SetDryMassAPI where
+    declareNamedSchema _ =
+        (schema . description ?~ "The dry mass to give a product output, for one unit of the product; null or no dryMass removes it.")
+            <$> declareNamedSchema (Proxy :: Proxy (Stripped SetDryMassAPI))
 
 {- | The wet mass of one unit of a product output, named by its flow, in a unit
 of mass; none removes it. What a @wet mass@ key divides a block on: on a
@@ -459,7 +487,15 @@ data SetWetMassAPI = SetWetMassAPI
     , swmWetMass :: Maybe StatedAmount
     }
     deriving (Generic)
-    deriving (ToJSON, FromJSON, ToSchema) via (Stripped SetWetMassAPI)
+    deriving (ToJSON) via (Stripped SetWetMassAPI)
+
+instance FromJSON SetWetMassAPI where
+    parseJSON = perUnitOfProduct "wetMass" "a wet mass set here is for one unit of the product, as its line counts it"
+
+instance ToSchema SetWetMassAPI where
+    declareNamedSchema _ =
+        (schema . description ?~ "The wet mass to give a product output, for one unit of the product; null or no wetMass removes it.")
+            <$> declareNamedSchema (Proxy :: Proxy (Stripped SetWetMassAPI))
 
 {- | A parameter of the activity to add, or to replace under the same spelling:
 a value, or a formula in Volca's language whose value the engine computes.

@@ -858,7 +858,7 @@ paramsToSchema ps =
                     , "price"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the price of one unit of the product, and its currency as written (e.g. EUR2005); null removes the price" :: Text)
+                            , "description" .= ("{amount, unit}: the price for one unit of the product, with its currency as written for the unit (e.g. EUR2005); null removes the price. set_products of edit_exchanges takes a price per another unit" :: Text)
                             ]
                     ]
             , "required" .= (["product", "price"] :: [Text])
@@ -892,7 +892,7 @@ paramsToSchema ps =
                     , "dryMass"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the dry mass of one unit of the product, in a unit of mass (e.g. 0.59 kg for a kilogram of cheese at 59 % dry matter); null removes it" :: Text)
+                            , "description" .= ("{amount, unit}: the dry mass for one unit of the product, in a unit of mass (e.g. 0.59 kg for a kilogram of cheese at 59 % dry matter); null removes it" :: Text)
                             ]
                     ]
             , "required" .= (["product", "dryMass"] :: [Text])
@@ -907,7 +907,7 @@ paramsToSchema ps =
                     , "wetMass"
                         .= object
                             [ "type" .= (["object", "null"] :: [Text])
-                            , "description" .= ("{amount, unit}: the wet mass of one unit of the product, in a unit of mass; for a product in litres or cubic metres this is its density (e.g. 0.92 kg for a litre of wine); null removes it" :: Text)
+                            , "description" .= ("{amount, unit}: the wet mass for one unit of the product, in a unit of mass; for a product in litres or cubic metres this is its density (e.g. 0.92 kg for a litre of wine); null removes it" :: Text)
                             ]
                     ]
             , "required" .= (["product", "wetMass"] :: [Text])
@@ -3343,7 +3343,7 @@ exchangeEditRequestOf args = do
         <*> parseArrayArg "set_quality_rating" Nothing args
         <*> parseArrayArg "set_parameters" Nothing args
         <*> parseArrayArg "set_formulas" Nothing args
-        <*> parseArrayArg "set_prices" Nothing args
+        <*> first (spelt [("set_products of edit_exchanges", "setProducts")]) (parseArrayArg "set_prices" Nothing args)
         <*> parseArrayArg "set_dry_masses" Nothing args
         <*> parseArrayArg "set_wet_masses" Nothing args
         <*> parseArrayArg "set_suppliers" Nothing args

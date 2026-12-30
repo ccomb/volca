@@ -1027,6 +1027,27 @@ overHttpSpec = describe "a process of several products over HTTP" $ do
             (KM.lookup "write" =<< decode answer)
                 `shouldBe` Just (object ["written" .= three, "transient" .= False, "warnings" .= ([] :: [Text]), "wholeProcesses" .= [object ["processId" .= writtenKey, "products" .= three]]])
 
+    it "refuses a price or a mass set per something else, or beside its object, and writes nothing" $
+        withFactory $ \env -> do
+            let perTonne unit = ["amount" .= (600 :: Double), "unit" .= (unit :: Text), "per" .= ("t" :: Text)]
+                ofSugar value = [object (("product" .= UUID.toText (authoredProductUUID "white sugar" "kg")) : value)]
+                misread =
+                    [ ("setPrices" .= ofSugar ["price" .= object (perTonne "EUR")], "setPrices[0].price: a price set here is for one unit of the product, as its line counts it: setProducts takes a price per another unit")
+                    , ("setDryMasses" .= ofSugar ["dryMass" .= object (perTonne "kg")], "setDryMasses[0].dryMass: a dry mass set here is for one unit of the product, as its line counts it")
+                    , ("setWetMasses" .= ofSugar ["wetMass" .= object (perTonne "kg")], "setWetMasses[0].wetMass: a wet mass set here is for one unit of the product, as its line counts it")
+                    , ("setPrices" .= ofSugar ["price" .= object ["amount" .= (600 :: Double), "unit" .= ("EUR" :: Text), "currency" .= ("EUR" :: Text)]], "setPrices[0].price: parsing Types.StatedAmount(StatedAmount) failed, unknown fields: [\"currency\"]")
+                    , ("setPrices" .= ofSugar ["amount" .= (600 :: Double), "unit" .= ("EUR" :: Text)], "setPrices[0]: parsing API.Types.Authoring.SetPriceAPI(SetPriceAPI) failed, unknown fields: [\"amount\",\"unit\"]")
+                    , ("setDryMasses" .= ofSugar ["dry_mass" .= object []], "setDryMasses[0]: parsing API.Types.Authoring.SetDryMassAPI(SetDryMassAPI) failed, unknown fields: [\"dry_mass\"]")
+                    , ("setWetMasses" .= ofSugar ["wet_mass" .= object []], "setWetMasses[0]: parsing API.Types.Authoring.SetWetMassAPI(SetWetMassAPI) failed, unknown fields: [\"wet_mass\"]")
+                    ]
+            before <- recorded env
+            forM_ misread $ \(change, told) -> do
+                one <- editing env writtenKey [change]
+                second bodyText one `shouldBe` (400, "Error in $." <> told)
+                several <- sent env "POST" ["authored", "activities", "exchanges"] (object ["edits" .= [object ["processId" .= writtenKey, change]]])
+                second bodyText several `shouldBe` (400, "Error in $.edits[0]." <> told)
+            recorded env `shouldReturn` before
+
     let oneForm = "state productName, productAmount and productUnit, or products"
         bare name = made name 1 []
         perTonne = object ["amount" .= (750 :: Double), "unit" .= ("kg" :: Text), "per" .= ("t" :: Text)]
