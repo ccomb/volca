@@ -24,7 +24,7 @@ import Test.Hspec
 
 import API.DatabaseHandlers (gapReportToAPI)
 import API.Types (GapConsumerAPI (..), GapEntryAPI (..), GapReportAPI (..))
-import Database.Block (Written (..), processesAlone, resolveRow)
+import Database.Block (processesAlone, resolveRow)
 import Database.CrossLinking (
     AliasKey (..),
     AliasMap (..),

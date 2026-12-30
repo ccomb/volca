@@ -257,7 +257,7 @@ data LinkingContext = LinkingContext
     -}
     }
 
--- | What links a database in no other yet, and with no mapping: its caller says which, at the usual threshold.
+-- | How a database is linked, at the usual threshold: its caller adds the databases to search and any supplier mapping.
 linkingContext :: SynonymDB -> UC.UnitConfig -> M.Map Location [Location] -> GeographyPolicy -> LinkingContext
 linkingContext synonymDB unitConfig hierarchy policy =
     LinkingContext

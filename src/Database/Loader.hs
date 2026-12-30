@@ -2570,8 +2570,8 @@ relinkSimpleDatabase ::
     AliasMap ->
     SimpleDatabase ->
     CrossDBLinkingStats
-relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases db =
-    findAllCrossDBLinks (linkingContext synonymDB unitConfig locationHier policy){lcIndexedDatabases = indexedDbs, lcSupplierAliases = aliases} db
+relinkSimpleDatabase indexedDbs synonymDB unitConfig locationHier policy aliases =
+    findAllCrossDBLinks (linkingContext synonymDB unitConfig locationHier policy){lcIndexedDatabases = indexedDbs, lcSupplierAliases = aliases}
 
 {- | Supplier demands a dependency answers, counted as demands rather than as
 links. A link stands for one demand at most, so several links made at one
