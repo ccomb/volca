@@ -3244,7 +3244,7 @@ productsOf fields =
         <*> sharedByOf fields
 
 productOf :: KeyMap Value -> Either Text ProductInput
-productOf fields = onlyKnown "a product" (map (toText . fst) names) fields *> renamed names fields
+productOf fields = onlyKnown "a product" (map (toText . fst) names) fields *> first (spelt names) (renamed names fields)
   where
     names :: [(Key, Key)]
     names = [("name", "name"), ("amount", "amount"), ("unit", "unit"), ("price", "price"), ("wet_mass", "wetMass"), ("dry_mass", "dryMass"), ("share", "share")]
@@ -3301,8 +3301,8 @@ activityEdit element
     | KM.member "source" element = Left "a source is given once, beside \"edits\", for the whole change"
     | otherwise = do
         processId <- requireText "process_id" element
-        when (KM.member "set_products" element) $ Left (processId <> ": set_products goes alone, in a call of edit_exchanges")
-        onlyKnown "an element of \"edits\"" (argumentsOf R.EditExchanges L.\\ ["database", "set_products", "note", "source"]) element
+        when (maybe False (/= Null) (KM.lookup "set_products" element)) $ Left (processId <> ": set_products goes alone, in a call of edit_exchanges")
+        onlyKnown "an element of \"edits\"" (argumentsOf R.EditExchanges L.\\ ["database", "set_products", "note", "source"]) (KM.delete "set_products" element)
         ActivityEditAPI processId <$> exchangeEditRequestOf element
 
 -- | A missing product given a supplier wherever the database asks for it.
@@ -3466,9 +3466,9 @@ editArguments names args = do
     request <- renamed names args
     pure (collection, request)
 
--- | Read these snake-case fields as the camel-case ones the HTTP endpoints read, a refusal naming them as the call does.
+-- | Read these snake-case fields as the camel-case ones the HTTP endpoints read.
 renamed :: (FromJSON r) => [(Key, Key)] -> KeyMap Value -> Either Text r
-renamed names args = first (spelt names . T.pack) (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
+renamed names args = first T.pack (parseEither parseJSON (Object (KM.fromList [(camel, v) | (snake, camel) <- names, Just v <- [KM.lookup snake args]])))
 
 callUndoMethodEdit :: DatabaseManager -> Origin -> RequestId -> KeyMap Value -> IO Value
 callUndoMethodEdit dbManager origin rid args = runTool rid $ do

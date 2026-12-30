@@ -278,6 +278,12 @@ spec = describe "MCP database load/unload tools" $ do
                         resultText after `shouldBe` resultText history
                     found -> expectationFailure ("expected one Methane, fossil factor, found " <> show (length found))
 
+        it "name a field missing from a factor as the factor spells it" $ do
+            manager <- initDatabaseManager defaultConfig NoCache
+            resp <- callTool anonymous manager [] Nothing Nothing noRequestId "edit_method_factors" (KM.fromList [("collection", String "any"), ("op", String "add"), ("factor", object ["name" .= ("Methane" :: Text)])])
+            isError resp `shouldBe` True
+            resultText resp `shouldSatisfy` maybe False ("key \"flowId\" not found" `T.isInfixOf`)
+
         it "list a method held by two collections once in each, named with its collection" $
             withScratchDataDir $ do
                 manager <- initDatabaseManager defaultConfig NoCache
@@ -778,6 +784,14 @@ severalProductsTools = describe "a process of several products" $ do
             refusedAs (`editing` [given, ("set_name", String "Refinery")]) env "set_products goes alone"
             refusedAs (\e -> toolAsking (InForm mempty) e "edit_exchanges" [("process_id", String writtenKey), given, ("add_inputs", toJSON [object ["provider" .= supplierPid]])]) env "set_products goes alone"
             refusedAs (\e -> tool e "edit_activities" [("edits", toJSON [object ["process_id" .= writtenKey, "set_products" .= snd given]])]) env (writtenKey <> ": set_products goes alone, in a call of edit_exchanges")
+
+    it "takes set_products left null as not given, in an edit of one process or of several" $
+        withFactory $ \env -> do
+            let restating amount = [("set_products", Null), ("set_amounts", toJSON [object ["select" .= object ["kind" .= ("input" :: Text), "provider" .= supplierPid], "amount" .= (amount :: Double)]])]
+            one <- editing env (restating 7)
+            (isError one, jsonField "amountsSet" one) `shouldBe` (False, Just (toJSON [1 :: Int]))
+            several <- tool env "edit_activities" [("edits", toJSON [Object (KM.fromList (("process_id", String writtenKey) : restating 8))])]
+            (isError several, resultText several) `shouldSatisfy` \(refused, text) -> not refused && maybe False ("\"amountsSet\":[1]" `T.isInfixOf`) text
 
     it "refuses one product shared, naming the argument as the tool spells it" $
         withFactory $ \env -> do
